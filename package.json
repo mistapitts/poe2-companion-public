@@ -1,6 +1,7 @@
 {
   "name": "poe2-companion-public",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "author": "PoE2 Companion Contributors",
   "private": false,
   "license": "MIT",
   "description": "Open-Source Path of Exile 2 Overlay — Bring Your Own API Key (Gemini, OpenAI, Claude, Grok, OpenRouter, Ollama), Awakened-Style Price Checker, Waystone Danger Scanner, Campaign Fast-Path & Boss Tips, Regex Creator & Trade Whisper Bar",
@@ -12,7 +13,7 @@
   "scripts": {
     "start": "electron overlay/main.js",
     "start:api": "node hub/server.js",
-    "dist:win": "electron-builder --win nsis portable",
+    "dist:win": "electron-builder --win nsis portable zip",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
@@ -36,9 +37,11 @@
       "package.json"
     ],
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        { "target": "portable", "arch": ["x64"] },
+        { "target": "zip", "arch": ["x64"] }
       ]
     },
     "nsis": {

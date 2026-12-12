@@ -34,8 +34,8 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 
 ## Quick Start
 
-### Option 1: Windows Installer / Portable `.exe`
-1. Download the latest **`PoE2-Companion-Setup.exe`** (or portable `.exe`) from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
+### Option 1: Windows Installer / Plain `.zip`
+1. Download the latest **`PoE2-Companion-Setup.exe`** or **`PoE2-Companion-win-x64.zip`** (unzip & run `PoE2 Companion.exe`) from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
 2. Set Path of Exile 2 to **Windowed Fullscreen** in Graphics Settings.
 3. Launch **PoE2 Companion**, open **🔑 AI Setup**, pick your AI platform, paste your API key, click **Fetch Available Models**, choose a model, and click **Save AI Settings**.
 

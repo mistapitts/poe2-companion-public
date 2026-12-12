@@ -25,10 +25,6 @@ using System.Runtime.InteropServices;
 public static class WinUser32 {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
-  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 }
 "@
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -51,14 +47,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       Start-Sleep -Milliseconds 60
       [Console]::Out.WriteLine('OK|copied')
     } elseif ($cmd -eq 'PAUSE') {
-      $vk = if ($arg -eq 'p') { [byte]0x50 } else { [byte]0x1B }
-      $scan = [byte]([WinUser32]::MapVirtualKey([uint32]$vk, 0))
       $waited = 0
-      while ($waited -lt 360) {
-        $ctrlDown = ([WinUser32]::GetAsyncKeyState(0x11) -band 0x8000) -ne 0
-        $altDown = ([WinUser32]::GetAsyncKeyState(0x12) -band 0x8000) -ne 0
-        $shiftDown = ([WinUser32]::GetAsyncKeyState(0x10) -band 0x8000) -ne 0
-        if (-not ($ctrlDown -or $altDown -or $shiftDown)) { break }
+      while ($waited -lt 360 -and ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None)) {
         Start-Sleep -Milliseconds 15
         $waited += 15
       }
@@ -67,23 +57,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       [void][WinUser32]::GetWindowText($h, $sb, 256)
       if ($sb.ToString() -notmatch 'Path of Exile 2') {
         [Console]::Out.WriteLine('OK|not-focused')
+      } elseif ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None) {
+        [Console]::Out.WriteLine('OK|modifiers-held')
       } else {
-        $modsStillDown = (([WinUser32]::GetAsyncKeyState(0x11) -band 0x8000) -ne 0) -or (([WinUser32]::GetAsyncKeyState(0x12) -band 0x8000) -ne 0)
-        if (-not $modsStillDown) {
-          [WinUser32]::keybd_event($vk, $scan, 0, [UIntPtr]::Zero)
-          Start-Sleep -Milliseconds 25
-          [WinUser32]::keybd_event($vk, $scan, 2, [UIntPtr]::Zero)
-          Start-Sleep -Milliseconds 25
-          [Console]::Out.WriteLine('OK|paused-keybd')
-        } else {
-          $lDown = [IntPtr]([long](1L -bor ([long]$scan -shl 16)))
-          $lUp = [IntPtr]([long](0xC0000001L -bor ([long]$scan -shl 16)))
-          [void][WinUser32]::PostMessage($h, 0x0100, [IntPtr]$vk, $lDown)
-          Start-Sleep -Milliseconds 25
-          [void][WinUser32]::PostMessage($h, 0x0101, [IntPtr]$vk, $lUp)
-          Start-Sleep -Milliseconds 25
-          [Console]::Out.WriteLine('OK|paused-post')
-        }
+        $keySeq = if ($arg -eq 'p') { 'p' } else { '{ESC}' }
+        [System.Windows.Forms.SendKeys]::SendWait($keySeq)
+        Start-Sleep -Milliseconds 35
+        [Console]::Out.WriteLine('OK|paused')
       }
     } elseif ($cmd -eq 'CHAT') {
       $escaped = $arg -replace '([+^%~(){}\\[\\]])', '{$1}'
@@ -105,8 +85,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
     this.proc = spawn(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
-      { stdio: ['pipe', 'pipe', 'ignore'] }
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
     );
 
     this.proc.stdout.on('data', (chunk) => {
