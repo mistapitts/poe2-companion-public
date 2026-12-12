@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-12T18:25:00Z",
+  "updatedAt": "2026-12-12T22:25:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -840,7 +840,7 @@
       "questName": "Act 5 — Restoring the Supply (+5% Max Life!)",
       "requiredObjective": "MUST-GRAB: Destroy the Roach Nests, restart the Waterwheel, & defeat The Vermin Lord — then return to Elwynian in The Hideaway for the Mysterious Vial (★ +5% Permanent Max Life)!",
       "nextZone": "Plaza of Patrons",
-      "exitTip": "Follow the drainage channels to the Waterwheel & Roach Nests, then turn in to Elwynian in The Hideaway before advancing to Plaza of Patrons.",
+      "exitTip": "NO WAYPOINT here (entered from Slums of Theopolis) — commit in one pass! Wall-map perimeter loops & check wet side tunnels for Roach Nests, then turn in to Elwynian in The Hideaway for +5% Max Life.",
       "bossTips": {
         "boss": "The Vermin Lord",
         "damageType": "Physical / Chaos",
@@ -920,7 +920,7 @@
       "questName": "Act 5 — Oriath Campaign (Branch to Blighted Crypt!)",
       "requiredObjective": "Navigate The Hallowed Tombs — watch for the side-area entrance to Blighted Crypt (★ +40 Spirit!) as well as the exit toward Gardens of Cecilia.",
       "nextZone": "Blighted Crypt",
-      "exitTip": "Blighted Crypt (+40 Permanent Spirit!) branches off The Hallowed Tombs — grab it here or right after Gardens of Cecilia!",
+      "exitTip": "Hug the outer edges (skip empty center rooms) to spot the descending crypt archway into Blighted Crypt (+40 Permanent Spirit!) quickly.",
       "rewards": [],
       "connectedZones": ["Eternal Pantheon", "Blighted Crypt", "Gardens of Cecilia"]
     },
@@ -946,7 +946,7 @@
       "questName": "Act 5 — Oriath Campaign",
       "requiredObjective": "Progress through Fallen Estates — watch for the side branch toward Den of Pleasure (+2 Skill Points) between Fallen Estates and The Undercroft!",
       "nextZone": "Blighted Crypt",
-      "exitTip": "Push through the ruined courtyards; make sure you grab both Blighted Crypt (+40 Spirit) and Den of Pleasure (+2 SP).",
+      "exitTip": "Outdoor manor ruins flow diagonally — Den of Pleasure (+2 SP) has dual access doors bridging Fallen Estates and The Undercroft, so you can duck in from either side!",
       "rewards": [],
       "connectedZones": ["Gardens of Cecilia", "Blighted Crypt", "Den of Pleasure", "Estate of the High Templar"]
     },
@@ -999,7 +999,7 @@
       "questName": "Act 5 — The Undercroft (Makeshift Prison)",
       "requiredObjective": "Locate Rafe in the makeshift prison inside The Undercroft and branch to Den of Pleasure (+2 Skill Points) before Cradle of the Nine.",
       "nextZone": "Den of Pleasure",
-      "exitTip": "Look for the makeshift prison to find Rafe, and don't skip Den of Pleasure (Armando = +2 Skill Points)!",
+      "exitTip": "Indoor dungeon tileset — sweep walls in a C-shape; exits (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the makeshift prison!",
       "rewards": [],
       "connectedZones": ["Estate of the High Templar", "Den of Pleasure"]
     },
@@ -1444,6 +1444,24 @@
       "watchOut": "Top-tier Atlas Pinnacle encounter — farm Origin Spark (Patriarch Halls) + Origin Cradle (Matriarch Halls), assemble the Origin Core in the Origin Tower Engine Room, and bring capped resistances + high movement speed.",
       "special": "Defeating him activates ancient tower mechanisms that auto-clear fortress sections and grant huge Atlas Passive Point rewards! Origin Core is also tradable.",
       "drops": ["Her Declaration (Lineage Support)", "Seraph's Heart (Lineage Support)", "Atlas Passive Points"]
+    },
+    {
+      "boss": "Sevira, Sovereign of Silas",
+      "category": "Conquerors of Wraeclast 1.0 Bosses",
+      "location": "Sanguar Sanctuary (Collect Sevira's 1st, 2nd & 3rd Signets from the 3 Castle Warlords)",
+      "damageType": "Physical / Blood / Elemental",
+      "watchOut": "Climax boss of the Conquerors of Wraeclast 1.0 endgame storyline — multi-phase Sanguar blood-magic arena with heavy burst patterns; keep moving around guards and watch phase transitions.",
+      "special": "Unlocked after defeating Warlords Laukoto (Morukoa), Rithva (Lazarin), and Eldra (Rathmire) for their Vault Keys & Sevira's Signets.",
+      "drops": ["Bloodvial of Sevira (Reforging Bench)", "Sevira's Signets / League Uniques", "The Reaper Challenge"]
+    },
+    {
+      "boss": "Conqueror Warlords (Laukoto, Rithva & Eldra)",
+      "category": "Conquerors of Wraeclast 1.0 Bosses",
+      "location": "Morukoa Castle (Frozen Lake), Lazarin Castle & Rathmire Castle",
+      "damageType": "Physical / Elemental / Blood",
+      "watchOut": "Defeat each castle lord to engage its Warlord (Laukoto of Morukoa, Rithva of Lazarin, Eldra of Rathmire) — watch faction guard adds and heavy arena bursts.",
+      "special": "Each Warlord drops their Castle Vault Key + one of Sevira's Signets required to unlock Sanguar Sanctuary!",
+      "drops": ["Bloodvial of Rithva / Eldra (Reforging Bench)", "Castle Vault Keys & Sevira's Signets", "Conqueror League Uniques"]
     },
     {
       "boss": "Xesht, We That Are One",
