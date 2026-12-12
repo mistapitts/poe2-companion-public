@@ -1483,7 +1483,26 @@ async function init() {
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $('close-btn').addEventListener('click', () => closeModal());
-  $('modal-shell').addEventListener('mousedown', (e) => { if (e.target === $('modal-shell')) closeModal(); });
+  $('open-feedback-btn').addEventListener('click', async () => {
+    const ver = await api.getAppVersion().catch(() => '1.1.2');
+    const body = encodeURIComponent(`**App Version:** v${ver}\n**Current Zone:** ${state.currentZone || 'Unknown'}\n\n### Idea or Bug Description\nDescribe your suggestion or issue here...`);
+    const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent('[Idea / Feedback] ')}&body=${body}`;
+    api.openExternal(url);
+  });
+  $('modal-shell').addEventListener('mousedown', (e) => {
+    if (e.target !== $('modal-shell')) return;
+    for (const [btnId, delta] of [['zone-step-prev-btn', -1], ['zone-step-next-btn', 1]]) {
+      const el = $(btnId);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        e.stopPropagation();
+        nudgeQuestStep(delta);
+        return;
+      }
+    }
+    closeModal();
+  });
   $('tutorial-shell').addEventListener('mousedown', (e) => { if (e.target === $('tutorial-shell')) closeTutorial(true); });
 
   // Tutorial wiring

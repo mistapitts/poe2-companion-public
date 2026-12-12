@@ -68,7 +68,8 @@ html, body {
   pointer-events: none;
 }
 
-.hud-widget.hud-interactive {
+.hud-widget.hud-interactive,
+.hud-interactive {
   pointer-events: auto;
 }
 
