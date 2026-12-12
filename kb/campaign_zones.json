@@ -768,10 +768,10 @@
       "stepOrder": 36,
       "isTown": true,
       "infoPending": true,
-      "questName": "Act 5 Town Hub — Return to Oriath",
-      "requiredObjective": "Act 5 town hub in Oriath — speak with NPCs and push into Slums of Theopolis.",
+      "questName": "Act 5 Town Hub — Return to Oriath (The Hideaway)",
+      "requiredObjective": "Act 5 town hub (Oriath Harbour / The Hideaway with Cedrus, Elwynian & Varric) — push into Slums of Theopolis.",
       "nextZone": "Slums of Theopolis",
-      "exitTip": "Exit the harbour docks into Slums of Theopolis.",
+      "exitTip": "Exit the harbour / hideaway docks into Slums of Theopolis.",
       "rewards": [],
       "connectedZones": ["Slums of Theopolis"]
     },
@@ -782,9 +782,15 @@
       "stepOrder": 37,
       "infoPending": true,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Push through the Slums of Theopolis toward The Cisterns.",
+      "requiredObjective": "Battle through Slums of Theopolis (Boss: Ursea, Matron of the Slumborn) toward The Cisterns.",
       "nextZone": "The Cisterns",
       "exitTip": "Follow the main urban streets toward The Cisterns entrance.",
+      "bossTips": {
+        "boss": "Ursea, Matron of the Slumborn",
+        "damageType": "Physical / Chaos (verifying)",
+        "watchOut": "Confirmed Act 5 Lv 54 zone boss — detailed dodge mechanics updating live as confirmed.",
+        "special": "Found in Slums of Theopolis."
+      },
       "rewards": [],
       "connectedZones": ["Oriath Harbour", "The Cisterns"]
     },
@@ -795,9 +801,15 @@
       "stepOrder": 38,
       "infoPending": true,
       "questName": "Act 5 — The Waterwheel",
-      "requiredObjective": "Locate the Waterwheel landmark in The Cisterns and advance to Plaza of Patrons.",
+      "requiredObjective": "Locate the Waterwheel landmark & defeat The Vermin Lord in The Cisterns, then advance to Plaza of Patrons.",
       "nextZone": "Plaza of Patrons",
       "exitTip": "Look for the Waterwheel objective along the drainage channels.",
+      "bossTips": {
+        "boss": "The Vermin Lord",
+        "damageType": "Physical / Chaos (verifying)",
+        "watchOut": "Confirmed Act 5 Lv 55 zone boss — detailed dodge mechanics updating live as confirmed.",
+        "special": "Found in The Cisterns."
+      },
       "rewards": [],
       "connectedZones": ["Slums of Theopolis", "Plaza of Patrons"]
     },
@@ -808,9 +820,15 @@
       "stepOrder": 39,
       "infoPending": true,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Clear through Plaza of Patrons toward The Grand Arena.",
+      "requiredObjective": "Clear through Plaza of Patrons (Boss: The Profane Colossus) toward The Grand Arena.",
       "nextZone": "The Grand Arena",
       "exitTip": "Follow the upper plaza walkways to The Grand Arena.",
+      "bossTips": {
+        "boss": "The Profane Colossus",
+        "damageType": "Physical / Elemental (verifying)",
+        "watchOut": "Confirmed Act 5 Lv 55 zone boss — detailed dodge mechanics updating live as confirmed.",
+        "special": "Found in Plaza of Patrons."
+      },
       "rewards": [],
       "connectedZones": ["The Cisterns", "The Grand Arena"]
     },
@@ -820,11 +838,19 @@
       "areaLevel": 56,
       "stepOrder": 40,
       "infoPending": true,
-      "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Fight through The Grand Arena and continue into Eternal Pantheon.",
+      "questName": "Act 5 — The Grand Arena (Rescue Veronica)",
+      "requiredObjective": "Defeat Thrax, Cyclops of Trarthus and rescue Veronica for ★ +2 Weapon Set Passive Skill Points, then continue into Eternal Pantheon.",
       "nextZone": "Eternal Pantheon",
-      "exitTip": "Watch for arena encounter rooms along the main coliseum loop.",
-      "rewards": [],
+      "exitTip": "Do NOT skip Thrax in the arena — he grants permanent +2 Passive Skill Points!",
+      "bossTips": {
+        "boss": "Thrax, Cyclops of Trarthus",
+        "damageType": "Physical (verifying)",
+        "watchOut": "Heavy cyclops slams — dodge sideways around his windups. Detailed mechanics updating live.",
+        "special": "Defeating Thrax and rescuing Veronica grants permanent +2 Weapon Set Passive Skill Points!"
+      },
+      "rewards": [
+        { "id": "a5_thrax_sp", "target": "Thrax, Cyclops of Trarthus (Rescue Veronica)", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+      ],
       "connectedZones": ["Plaza of Patrons", "Eternal Pantheon"]
     },
     {
@@ -885,11 +911,13 @@
       "areaLevel": 58,
       "stepOrder": 45,
       "infoPending": true,
-      "questName": "Act 5 — Source of the Blight",
-      "requiredObjective": "Find the Source of the Blight inside Blighted Crypt, then continue to Estate of the High Templar.",
+      "questName": "Act 5 — Source of the Blight (+40 Spirit!)",
+      "requiredObjective": "MUST-GRAB: Claim the Gemcrust Skull (+40 Permanent Maximum Spirit!) at the Source of the Blight, then continue to Estate of the High Templar.",
       "nextZone": "Estate of the High Templar",
-      "exitTip": "Follow the blighted corruption trails to the landmark encounter.",
-      "rewards": [],
+      "exitTip": "Follow the blighted corruption trails to the landmark encounter — do NOT skip this +40 Spirit!",
+      "rewards": [
+        { "id": "a5_blighted_spirit", "target": "Source of the Blight (Gemcrust Skull)", "reward": "+40 Permanent Maximum Spirit (brings total campaign Spirit to 100!)", "permanent": true, "priority": "must-grab" }
+      ],
       "connectedZones": ["Fallen Estates", "Estate of the High Templar"]
     },
     {
@@ -924,11 +952,19 @@
       "areaLevel": 59,
       "stepOrder": 48,
       "infoPending": true,
-      "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Push through Den of Pleasure toward Cradle of the Nine.",
+      "questName": "Act 5 — Den of Pleasure (+2 Skill Points)",
+      "requiredObjective": "Defeat Armando for ★ +2 Weapon Set Passive Skill Points, then push toward Cradle of the Nine.",
       "nextZone": "Cradle of the Nine",
-      "exitTip": "Clear carefully — area level 59 enemies hit hard if resistances are uncapped.",
-      "rewards": [],
+      "exitTip": "Clear carefully (Lv 59) — do NOT skip Armando for your +2 Skill Points!",
+      "bossTips": {
+        "boss": "Armando",
+        "damageType": "Physical / Elemental (verifying)",
+        "watchOut": "Confirmed Act 5 Lv 59 side boss — detailed dodge mechanics updating live.",
+        "special": "Drops permanent +2 Weapon Set Passive Skill Points!"
+      },
+      "rewards": [
+        { "id": "a5_armando_sp", "target": "Armando", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+      ],
       "connectedZones": ["The Undercroft", "Cradle of the Nine"]
     },
     {
@@ -976,12 +1012,34 @@
       "areaLevel": 60,
       "stepOrder": 52,
       "infoPending": true,
-      "questName": "Act 5 Finale — Heretical Temple",
-      "requiredObjective": "Complete the Heretical Temple / Act 5 finale encounter to enter Act 6: Corrupted Expanse.",
+      "questName": "Act 5 Finale — Heretical Temple (Lumerius)",
+      "requiredObjective": "Defeat Act 5 Final Boss Lumerius, the Saviour in Square of the Saviour to enter Act 6!",
+      "nextZone": "All That Remains",
+      "exitTip": "Major 1.0 difficulty spike! Cap all elemental resistances and grab +40 Spirit from Blighted Crypt before fighting Lumerius.",
+      "bossTips": {
+        "boss": "Lumerius, the Saviour (Act 5 Final Boss)",
+        "damageType": "Elemental / Physical (Cap All Res!)",
+        "watchOut": "Overlapping energy beams/lasers & multi-phase arena hazards — avoid panic rolling, thread diagonally through beam gaps, and save movement skills for phase transitions.",
+        "special": "Major Act 5 progression check with intermission/arena-shift phases; unlocks Act 6 on defeat."
+      },
+      "rewards": [
+        { "id": "a5_lumerius", "target": "Lumerius, the Saviour", "reward": "Act 5 Boss — unlocks Act 6", "permanent": false, "priority": "required" }
+      ],
+      "connectedZones": ["Noble Terraces", "All That Remains", "Corrupted Expanse"]
+    },
+    {
+      "name": "All That Remains",
+      "act": 6,
+      "areaLevel": 61,
+      "stepOrder": 52.5,
+      "isTown": true,
+      "infoPending": true,
+      "questName": "Act 6 Town Hub",
+      "requiredObjective": "Act 6 Town Hub — prep gear/Support Gem recutting and enter Corrupted Expanse.",
       "nextZone": "Corrupted Expanse",
-      "exitTip": "Prep flasks & resistances before entering the final Act 5 encounter.",
+      "exitTip": "Final campaign hub before the Dreamscape boss gauntlet and Nexus of Nightmare.",
       "rewards": [],
-      "connectedZones": ["Noble Terraces", "Corrupted Expanse"]
+      "connectedZones": ["Corrupted Expanse"]
     },
     {
       "name": "Corrupted Expanse",
@@ -990,11 +1048,17 @@
       "stepOrder": 53,
       "infoPending": true,
       "questName": "Act 6 — The Beast & Nexus",
-      "requiredObjective": "Push through the Corrupted Expanse to begin the Dreamscape sequence (Asala's, Doryani's, Tavakai's Dreams).",
+      "requiredObjective": "Push through the Corrupted Expanse (Boss: Asala, the Divine Sekhema) to begin the Dreamscape sequence.",
       "nextZone": "Asala's Dream",
       "exitTip": "Watch for Chaos/Corruption ground effects across the expanse.",
+      "bossTips": {
+        "boss": "Asala, the Divine Sekhema",
+        "damageType": "Elemental / Physical (verifying)",
+        "watchOut": "Confirmed Act 6 Lv 61 boss — detailed dodge mechanics updating live.",
+        "special": "Encountered in Corrupted Expanse / Asala's Dream."
+      },
       "rewards": [],
-      "connectedZones": ["Square of the Saviour", "Asala's Dream", "Doryani's Dream", "Tavakai's Dream"]
+      "connectedZones": ["All That Remains", "Asala's Dream", "Doryani's Dream", "Tavakai's Dream"]
     },
     {
       "name": "Asala's Dream",
@@ -1016,9 +1080,15 @@
       "stepOrder": 55,
       "infoPending": true,
       "questName": "Act 6 — Dreamscapes",
-      "requiredObjective": "Complete Doryani's Dream and continue to Tavakai's Dream.",
+      "requiredObjective": "Defeat Doryani, the Prodigium inside Doryani's Dream and continue to Tavakai's Dream.",
       "nextZone": "Tavakai's Dream",
       "exitTip": "Follow the dreamscape path to the encounter at the end.",
+      "bossTips": {
+        "boss": "Doryani, the Prodigium",
+        "damageType": "Fire / Lightning / Cold (verifying)",
+        "watchOut": "Expect upgraded Doryani laser & construct mechanics — stay mobile and cap elemental resistances.",
+        "special": "Part of the Act 6 Dreamscape gauntlet."
+      },
       "rewards": [],
       "connectedZones": ["Asala's Dream", "Tavakai's Dream"]
     },
@@ -1041,11 +1111,19 @@
       "areaLevel": 63,
       "stepOrder": 57,
       "infoPending": true,
-      "questName": "Act 6 — Oriana's Dream",
-      "requiredObjective": "Complete Oriana's Dream to open the path into Domain of the Beast.",
+      "questName": "Act 6 — Oriana's Dream (+2 Skill Points)",
+      "requiredObjective": "Defeat Oriana for ★ +2 Weapon Set Passive Skill Points and open the path into Domain of the Beast.",
       "nextZone": "Domain of the Beast",
       "exitTip": "Area level 63 — verify capped elemental resistances and life pool!",
-      "rewards": [],
+      "bossTips": {
+        "boss": "Oriana",
+        "damageType": "Elemental / Chaos (verifying)",
+        "watchOut": "Confirmed Act 6 Lv 63 boss — detailed dodge mechanics updating live.",
+        "special": "Awards final ★ +2 Weapon Set Passive Skill Points (24 total across Acts 1–6)!"
+      },
+      "rewards": [
+        { "id": "a6_oriana_sp", "target": "Oriana", "reward": "+2 Weapon Set Passive Skill Points (completes all 24 campaign points!)", "permanent": true, "priority": "must-grab" }
+      ],
       "connectedZones": ["Tavakai's Dream", "Domain of the Beast"]
     },
     {
@@ -1067,11 +1145,19 @@
       "areaLevel": 64,
       "stepOrder": 59,
       "infoPending": true,
-      "questName": "Act 6 Finale — Campaign End",
-      "requiredObjective": "Defeat the final campaign boss in Nexus of Nightmare to unlock the Endgame Atlas!",
+      "questName": "Act 6 Finale — The Beast",
+      "requiredObjective": "Defeat The Beast (Final Campaign Boss) in Nexus of Nightmare to unlock the Endgame Atlas!",
       "nextZone": "Endgame Atlas / Hideout",
-      "exitTip": "Final campaign boss arena — cap resistances and upgrade flasks before engaging!",
-      "rewards": [],
+      "exitTip": "Final campaign boss arena — cap resistances, upgrade flasks & recut support gems if needed before engaging!",
+      "bossTips": {
+        "boss": "The Beast (Act 6 Final Campaign Boss)",
+        "damageType": "Physical / Chaos / Elemental",
+        "watchOut": "Arena-wide corruption transitions & heavy multi-phase slams — prioritize mobility, capped resistances, and flask recovery. Detailed phase breakdown updating live.",
+        "special": "Final boss of the 6-Act PoE2 1.0 campaign; unlocks Endgame Atlas mapping!"
+      },
+      "rewards": [
+        { "id": "a6_the_beast", "target": "The Beast", "reward": "Campaign Complete — Unlocks Endgame Atlas!", "permanent": false, "priority": "required" }
+      ],
       "connectedZones": ["Domain of the Beast"]
     },
     {
