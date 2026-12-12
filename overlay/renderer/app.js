@@ -903,8 +903,13 @@ function syncAiModePanels(mode) {
 
 function updateAgentTypeTip() {
   const sel = $('agent-type-select')?.value || 'antigravity';
-  const tip = state.agentInstructions?.agentGuides?.[sel]?.howToWatch || '';
-  if ($('agent-type-tip')) $('agent-type-tip').textContent = tip;
+  const guide = state.agentInstructions?.agentGuides?.[sel];
+  if ($('agent-type-tip')) {
+    const parts = [];
+    if (guide?.howToWatch) parts.push(guide.howToWatch);
+    if (guide?.searchTip) parts.push(`Search Tip: ${guide.searchTip}`);
+    $('agent-type-tip').textContent = parts.join(' — ');
+  }
 }
 
 async function populateAiSetupTab() {
@@ -1703,6 +1708,8 @@ async function init() {
       `2. Incoming questions (with optional screenshot.png, item.txt, and voice.webm) appear in: ${inst.questionsDir}`,
       `3. Deliver concise, Path of Exile 2 ONLY answers either by writing JSON to ${inst.answersDir}\\<question_id>.json OR POSTing to ${inst.apiBaseUrl}/api/agent/questions/<question_id>/answer.`,
       guide?.howToWatch ? `Agent-specific tip (${guide.name}): ${guide.howToWatch}` : '',
+      guide?.searchTip ? `PoE2 Search tip: ${guide.searchTip}` : '',
+      `4. Follow the PoE2 Web Search Playbook in /api/agent/instructions (target poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2 — NEVER PoE1!). If your built-in web search is limited, ask me if I want to install Tavily MCP or Exa MCP.`,
     ].filter(Boolean).join('\n');
     await api.copyClipboard(prompt);
     showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');

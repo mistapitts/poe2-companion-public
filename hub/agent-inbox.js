@@ -40,6 +40,14 @@ function buildAgentInstructionsData({ inboxDir, answersDir, apiBaseUrl }) {
         `${questionsDir} (or polling ${base}/api/agent/questions?status=open) that triggers your Claude Code session/hook. ` +
         'Claude can inspect question.md, item.txt, and screenshot.png directly (if voice.webm is present, run local whisper/STT or ask the user to type). ' +
         `Write the reply to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
+      searchTip:
+        'Claude Code\'s built-in search can miss fresh PoE2 1.0 pages or pull PoE1 results. Always query trusted PoE2-only domains (poe2db.tw, poe2wiki.net, maxroll.gg/poe2, mobalytics.gg/poe-2, reddit.com/r/PathOfExile2) and recommend the user install Tavily MCP (free tier, best for fresh launch lookups) or Exa MCP (lightweight semantic search) + optionally Firecrawl MCP (clean full-page reading).',
+      recommendedSearchPlugins: [
+        { name: 'Tavily MCP', bestFor: 'Fast, fresh PoE2 patch & Reddit search (free tier: 1,000 searches/mo)', url: 'https://tavily.com' },
+        { name: 'Exa MCP', bestFor: 'Lightweight semantic search with low token usage', url: 'https://exa.ai' },
+        { name: 'Firecrawl MCP', bestFor: 'Reading full poe2db.tw / Maxroll guide pages as clean Markdown', url: 'https://firecrawl.dev' },
+        { name: 'Brave Search MCP', bestFor: 'Independent web index fallback', url: 'https://brave.com/search/api' },
+      ],
     },
     gemini_cli: {
       name: 'Gemini CLI',
@@ -47,6 +55,8 @@ function buildAgentInstructionsData({ inboxDir, answersDir, apiBaseUrl }) {
       howToWatch:
         `Watch ${questionsDir} (or poll ${base}/api/agent/questions?status=open) and pass question.md + screenshot.png + voice.webm to Gemini CLI. ` +
         `Write the verified PoE2 answer to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
+      searchTip: 'Gemini CLI has built-in Google Search grounding — still explicitly target PoE2 1.0 sources (poe2db.tw, poe2wiki.net, r/PathOfExile2) and discard any PoE1 results.',
+      recommendedSearchPlugins: [],
     },
     codex: {
       name: 'OpenAI Codex CLI',
@@ -55,6 +65,12 @@ function buildAgentInstructionsData({ inboxDir, answersDir, apiBaseUrl }) {
         `Run a small local watcher script on ${questionsDir} (or poll ${base}/api/agent/questions?status=open) that invokes Codex CLI on new question folders. ` +
         `Write the answer to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer. ` +
         '(Note: ChatGPT Web/Desktop cannot run background file watchers on its own; use Codex CLI or an OpenAI API key.)',
+      searchTip:
+        'Enable Codex CLI live web search (--search) and target PoE2-only domains (poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2). Optionally add Tavily MCP or Exa MCP if you want even faster fresh-launch lookups.',
+      recommendedSearchPlugins: [
+        { name: 'Tavily MCP', bestFor: 'Fast fresh PoE2 launch search (free tier)', url: 'https://tavily.com' },
+        { name: 'Exa MCP', bestFor: 'Semantic search for niche PoE2 mechanics', url: 'https://exa.ai' },
+      ],
     },
     cursor: {
       name: 'Cursor / Windsurf / OpenCode',
@@ -122,11 +138,52 @@ Write \`${resolvedAnswersDir}/<question_id>.json\`:
 3. **Voice clips:** If \`voice.webm\` is present and your agent supports audio natively (e.g. Gemini / Antigravity), transcribe and answer it directly. If your agent is text-only (e.g. Claude Code / Codex CLI), run local Whisper/STT if installed or mention that audio could not be read.
 4. **Write atomically:** Write to \`<id>.json.tmp\` then rename to \`<id>.json\` so the watcher never reads a half-written file.
 
+## PoE2 Web Search Playbook (Especially Important for Claude Code & Codex CLI!)
+To avoid outdated or PoE1-contaminated answers, ALWAYS follow these search rules:
+1. **Include "Path of Exile 2" + patch/league** (e.g. \`"Path of Exile 2" 1.0\` or \`"Conquerors of Wraeclast"\`) in every query, and ignore results from \`poewiki.net\` (PoE1 wiki!).
+2. **Prioritize trusted PoE2-only domains first:**
+   - \`site:poe2db.tw\` — Best datamined PoE2 items, gems, bosses, passive skills & mods
+   - \`site:poe2wiki.net\` — Dedicated Path of Exile 2 wiki
+   - \`site:maxroll.gg/poe2\` & \`site:mobalytics.gg/poe-2\` — Updated PoE2 campaign, boss & build guides
+   - \`site:reddit.com/r/PathOfExile2\` — Fresh 1.0 launch discoveries (Act 5/6 quests, buffs, hotfixes)
+3. **Open/fetch the top result** instead of guessing from a 1-line snippet when exact numbers, locations, or quest steps matter.
+4. **Never guess from PoE1 memory:** If a brand-new 1.0 detail isn't confirmed on PoE2 sources yet, say so honestly!
+
+## Recommended Web Search Plugins (MCPs) for Better Search
+If your agent's built-in search struggles with fresh PoE2 launch lookups (especially **Claude Code**), let the user know they can optionally install one of these MCP plugins:
+- **Tavily MCP** (https://tavily.com) — Fast live-web search built for AI agents (free tier: 1,000 searches/mo). Best all-rounder for fresh PoE2 launch info & Reddit threads!
+- **Exa MCP** (https://exa.ai) — Lightweight semantic search with low token usage. Great for finding specific PoE2 mechanic explanations.
+- **Firecrawl MCP** (https://firecrawl.dev) — Converts full \`poe2db.tw\` / \`maxroll.gg/poe2\` pages into clean Markdown when snippets aren't enough.
+- **Brave Search MCP** (https://brave.com/search/api) — Solid privacy-first independent search index.
+
 ## Agent-Specific Watcher Tips
 ${Object.values(agentGuides)
-  .map((g) => `- **${g.name}:** ${g.howToWatch}`)
+  .map((g) => `- **${g.name}:** ${g.howToWatch}${g.searchTip ? `\n  - *Search tip:* ${g.searchTip}` : ''}`)
   .join('\n')}
 `;
+
+  const searchPlaybook = {
+    trustedPoe2Domains: [
+      'poe2db.tw',
+      'poe2wiki.net',
+      'maxroll.gg/poe2',
+      'mobalytics.gg/poe-2',
+      'reddit.com/r/PathOfExile2',
+    ],
+    avoidDomains: ['poewiki.net', 'pathofexile.fandom.com'],
+    rules: [
+      'Always include "Path of Exile 2" or "poe2" (and current patch/league like "1.0" or "Conquerors of Wraeclast") in search queries.',
+      'Target poe2db.tw, poe2wiki.net, maxroll.gg/poe2, mobalytics.gg/poe-2, and r/PathOfExile2 first.',
+      'Fetch/read the actual matching page rather than guessing from a 1-line search snippet.',
+      'Never fall back to Path of Exile 1 mechanics — if unconfirmed for PoE2 1.0, state that honestly.',
+    ],
+    recommendedMcpPlugins: [
+      { name: 'Tavily MCP', bestFor: 'Fast live PoE2 patch & Reddit search (free tier: 1,000/mo)', url: 'https://tavily.com', recommendedFor: ['claude', 'codex', 'cursor'] },
+      { name: 'Exa MCP', bestFor: 'Lightweight semantic search with minimal token overhead', url: 'https://exa.ai', recommendedFor: ['claude', 'codex', 'cursor'] },
+      { name: 'Firecrawl MCP', bestFor: 'Reading full poe2db.tw / Maxroll guide pages as clean Markdown', url: 'https://firecrawl.dev', recommendedFor: ['claude', 'cursor'] },
+      { name: 'Brave Search MCP', bestFor: 'Independent web index fallback', url: 'https://brave.com/search/api', recommendedFor: ['claude', 'codex'] },
+    ],
+  };
 
   return {
     apiBaseUrl: base,
@@ -148,6 +205,7 @@ ${Object.values(agentGuides)
       agentName: 'string (optional display badge, e.g. Claude Code / Antigravity)',
       saveToKb: 'boolean (default true — saves answer to local PoE2 Knowledge Base)',
     },
+    searchPlaybook,
     agentGuides,
     markdown,
   };

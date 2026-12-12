@@ -278,10 +278,12 @@ test('Local Agent Inbox (No API Key Mode): creates per-question folder with medi
     assert.equal(cfgRes.ok, true);
     assert.ok(fs.existsSync(path.join(inboxDir, 'AGENT_INSTRUCTIONS.md')));
 
-    // 2. Agent reads instructions endpoint
+    // 2. Agent reads instructions endpoint (including PoE2 Search Playbook & MCP search plugin recommendations)
     const instRes = await fetch(`${base}/api/agent/instructions`).then((r) => r.json());
     assert.equal(instRes.ok, true);
     assert.ok(instRes.agentGuides.claude && instRes.agentGuides.antigravity && instRes.agentGuides.codex);
+    assert.ok(instRes.searchPlaybook?.trustedPoe2Domains?.includes('poe2db.tw'));
+    assert.ok(instRes.searchPlaybook?.recommendedMcpPlugins?.some((p) => /Tavily/i.test(p.name)));
 
     // 3. User asks a question with screenshot, item & voice — NO API key needed!
     const askRes = await fetch(`${base}/api/ask`, {
