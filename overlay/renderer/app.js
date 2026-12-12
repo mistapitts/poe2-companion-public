@@ -407,19 +407,32 @@ function renderZoneGuideWidget() {
     }
   }
 
-  if (g && opts.showExitTips !== false && g.exitTip) {
-    parts.push(`<div class="zone-section"><div class="zone-section-label">Exit Layout Tip</div><div class="muted">${escapeHtml(g.exitTip)}</div></div>`);
+  const effectiveExitTip = smart.stageOverride
+    ? (smart.stageOverride.exitTip || '')
+    : (smart.isRevisitingEarlier && smart.activeCampaignStep)
+      ? (smart.activeCampaignStep.exitTip || '')
+      : (g?.exitTip || '');
+
+  if (g && opts.showExitTips !== false && effectiveExitTip) {
+    const exitLabel = (smart.isRevisitingEarlier && smart.activeCampaignStep)
+      ? 'Active Quest Layout Tip'
+      : 'Exit Layout Tip';
+    parts.push(`<div class="zone-section"><div class="zone-section-label">${exitLabel}</div><div class="muted">${escapeHtml(effectiveExitTip)}</div></div>`);
   }
 
-  if (g && opts.showRewardsAdvisor !== false && Array.isArray(g.rewards) && g.rewards.length) {
-    const items = g.rewards
+  const visibleRewards = (g?.rewards || []).filter((r) => {
+    if (smart.isRevisitingEarlier && !r.permanent) return false;
+    return true;
+  });
+  if (g && opts.showRewardsAdvisor !== false && visibleRewards.length) {
+    const items = visibleRewards
       .map((r) => {
         const cls = r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
         const icon = r.permanent ? '★ ' : r.priority === 'skip' ? '↷ ' : '• ';
         return `<div class="reward-item ${cls}"><strong>${icon}${escapeHtml(r.target)}:</strong> ${escapeHtml(r.reward)}</div>`;
       })
       .join('');
-    parts.push(`<div class="zone-section"><div class="zone-section-label">Area Rewards</div>${items}</div>`);
+    parts.push(`<div class="zone-section"><div class="zone-section-label">${smart.isRevisitingEarlier ? 'Permanent Buffs in This Zone' : 'Area Rewards'}</div>${items}</div>`);
   }
 
   if (g && opts.showBossTips !== false && g.bossTips) {
@@ -1602,9 +1615,19 @@ async function init() {
   });
   api.onOpenTutorial(() => openTutorial(0));
 
-  // HUD Edit Mode, Zone Step Nudges & PoE2 Guide Tab
-  $('zone-step-prev-btn').addEventListener('click', (e) => { e.stopPropagation(); nudgeQuestStep(-1); });
-  $('zone-step-next-btn').addEventListener('click', (e) => { e.stopPropagation(); nudgeQuestStep(1); });
+  // HUD Edit Mode, Zone Step Nudges & PoE2 Guide Tab (fire on mousedown so 1st click works immediately on unfocused HUD!)
+  $('zone-step-prev-btn').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    nudgeQuestStep(-1);
+    if (!state.modalOpen && !state.hudEditMode) api.setHoverPassthrough(false);
+  });
+  $('zone-step-next-btn').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    nudgeQuestStep(1);
+    if (!state.modalOpen && !state.hudEditMode) api.setHoverPassthrough(false);
+  });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.guideSubTab = btn.dataset.guideSub;
