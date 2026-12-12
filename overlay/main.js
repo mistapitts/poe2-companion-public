@@ -1,0 +1,529 @@
+const fs = require('fs');
+const path = require('path');
+const {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  clipboard,
+  desktopCapturer,
+  ipcMain,
+  screen,
+  shell,
+  Tray,
+  Menu,
+  nativeImage,
+} = require('electron');
+
+const { createLocalHubServer } = require('../hub/server');
+const { WindowsInputBridge } = require('./win-input');
+const { ClientLogWatcher } = require('./client-log');
+
+let mainWindow = null;
+let tray = null;
+let localServer = null;
+let localApiUrl = 'http://127.0.0.1:4829';
+let registeredPoe2MacroKeys = [];
+let focusPollTimer = null;
+let modalOrEditInteractive = false;
+let lastPoe2Focused = false;
+
+const winInput = new WindowsInputBridge();
+let logWatcher = null;
+
+function getClientConfigPath() {
+  return path.join(app.getPath('userData'), 'overlay-config.json');
+}
+
+function getDefaultClientConfig() {
+  return {
+    configSchemaVersion: 1,
+    buildCard: '',
+    autoCharacter: null,
+    clientLogPath: '',
+    voiceTldrEnabled: false,
+    onlyShowInPoe2: true,
+    autoPauseOnOpen: true,
+    pauseKey: 'esc',
+    hasSeenTutorial: false,
+    hotkeys: {
+      itemAsk: 'Alt+Q',
+      screenAsk: 'Alt+S',
+      bothAsk: 'Alt+A',
+      priceCheck: 'CommandOrControl+D',
+      drawer: 'Alt+H',
+      connectedZones: 'Alt+C',
+      editHud: 'Alt+L',
+    },
+    quickChatHotkeys: [
+      { key: 'F5', command: '/hideout' },
+      { key: 'F6', command: '/deaths' },
+      { key: 'F7', command: '/remaining' },
+      { key: 'F8', command: '' },
+    ],
+    zoneGuideOptions: {
+      enabled: true,
+      showCampaignGuide: true,
+      showRewardsAdvisor: true,
+      showExitTips: true,
+      showBossTips: true,
+      autoShowOnZoneChange: true,
+      persistent: true,
+    },
+    whisperOptions: {
+      enabled: true,
+      tradeOnly: false,
+      autoHideSec: 45,
+      replies: [
+        { label: 'Invite', template: '/invite {sender}' },
+        { label: '1 min', template: '@{sender} 1 min, in a boss/map!' },
+        { label: 'Sold', template: '@{sender} Sorry, already sold!' },
+        { label: 'Ty', template: '@{sender} ty gl!' },
+      ],
+    },
+    dangerFilters: [
+      {
+        id: 'default-safe',
+        name: 'Default Safe Waystones',
+        rules: [
+          'cannot reg',
+          'less recov',
+          'ele.*weak',
+          'penetr',
+          'temporal',
+          'extra chaos',
+          'burning g',
+          'max.*res',
+        ],
+      },
+    ],
+    activeDangerFilterId: 'default-safe',
+    savedRegexes: [],
+    hudLayout: {
+      zoneGuide: { x: 18, y: 18, width: 375, height: 270, visible: true },
+      answerCard: { x: -410, y: 18, width: 390, height: 220, visible: true },
+      whisperBar: { x: 18, y: -155, width: 460, height: 125, visible: true },
+      toastStack: { x: -380, y: -180, width: 360, height: 150, visible: true },
+    },
+  };
+}
+
+function loadClientConfig() {
+  const defaults = getDefaultClientConfig();
+  const p = getClientConfigPath();
+  if (fs.existsSync(p)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return {
+        ...defaults,
+        ...saved,
+        hotkeys: { ...defaults.hotkeys, ...(saved.hotkeys || {}) },
+        quickChatHotkeys: Array.isArray(saved.quickChatHotkeys) && saved.quickChatHotkeys.length
+          ? saved.quickChatHotkeys
+          : defaults.quickChatHotkeys,
+        zoneGuideOptions: { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) },
+        whisperOptions: {
+          ...defaults.whisperOptions,
+          ...(saved.whisperOptions || {}),
+          replies: Array.isArray(saved.whisperOptions?.replies) && saved.whisperOptions.replies.length
+            ? saved.whisperOptions.replies
+            : defaults.whisperOptions.replies,
+        },
+        dangerFilters: Array.isArray(saved.dangerFilters) && saved.dangerFilters.length
+          ? saved.dangerFilters
+          : defaults.dangerFilters,
+        hudLayout: {
+          zoneGuide: { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) },
+          answerCard: { ...defaults.hudLayout.answerCard, ...(saved.hudLayout?.answerCard || {}) },
+          whisperBar: { ...defaults.hudLayout.whisperBar, ...(saved.hudLayout?.whisperBar || {}) },
+          toastStack: { ...defaults.hudLayout.toastStack, ...(saved.hudLayout?.toastStack || {}) },
+        },
+      };
+    } catch {
+      return defaults;
+    }
+  }
+  return defaults;
+}
+
+function saveClientConfig(patch) {
+  const current = loadClientConfig();
+  const next = {
+    ...current,
+    ...patch,
+    hotkeys: { ...current.hotkeys, ...(patch.hotkeys || {}) },
+    quickChatHotkeys: patch.quickChatHotkeys !== undefined ? patch.quickChatHotkeys : current.quickChatHotkeys,
+    zoneGuideOptions: { ...current.zoneGuideOptions, ...(patch.zoneGuideOptions || {}) },
+    whisperOptions: {
+      ...current.whisperOptions,
+      ...(patch.whisperOptions || {}),
+      replies: patch.whisperOptions?.replies !== undefined ? patch.whisperOptions.replies : current.whisperOptions.replies,
+    },
+    dangerFilters: patch.dangerFilters !== undefined ? patch.dangerFilters : current.dangerFilters,
+    hudLayout: patch.hudLayout
+      ? {
+          zoneGuide: { ...current.hudLayout.zoneGuide, ...(patch.hudLayout.zoneGuide || {}) },
+          answerCard: { ...current.hudLayout.answerCard, ...(patch.hudLayout.answerCard || {}) },
+          whisperBar: { ...current.hudLayout.whisperBar, ...(patch.hudLayout.whisperBar || {}) },
+          toastStack: { ...current.hudLayout.toastStack, ...(patch.hudLayout.toastStack || {}) },
+        }
+      : current.hudLayout,
+  };
+  const p = getClientConfigPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
+async function startEmbeddedLocalApi() {
+  const dataDir = path.join(app.getPath('userData'), 'data');
+  const kbDir = path.join(__dirname, '..', 'kb');
+  const { server } = createLocalHubServer({ dataDir, kbDir });
+  localServer = server;
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      localApiUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+}
+
+async function captureItemFromCursor() {
+  const before = clipboard.readText();
+  const focused = await winInput.isPoe2Focused();
+  if (focused) await winInput.sendCopy();
+  const after = clipboard.readText();
+  return after || before || '';
+}
+
+async function captureScreenBase64() {
+  const primary = screen.getPrimaryDisplay();
+  const { width, height } = primary.size;
+  const targetWidth = Math.min(width, 1920);
+  const targetHeight = Math.min(height, 1080);
+
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: targetWidth, height: targetHeight },
+  });
+  if (!sources.length) return null;
+  return sources[0].thumbnail.toDataURL();
+}
+
+function setOverlayInteractive(interactive) {
+  modalOrEditInteractive = Boolean(interactive);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cfg = loadClientConfig();
+  if (interactive) {
+    mainWindow.setIgnoreMouseEvents(false);
+    mainWindow.show();
+    mainWindow.focus();
+  } else {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    mainWindow.blur();
+    if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
+      mainWindow.hide();
+    }
+  }
+}
+
+function setHoverPassthrough(allowClick) {
+  if (modalOrEditInteractive) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (allowClick) mainWindow.setIgnoreMouseEvents(false);
+  else mainWindow.setIgnoreMouseEvents(true, { forward: true });
+}
+
+async function maybePausePoe2BeforeOpening() {
+  const cfg = loadClientConfig();
+  if (cfg.autoPauseOnOpen === false) return;
+  if (modalOrEditInteractive) return;
+  await winInput.sendPauseKey(cfg.pauseKey || 'esc');
+}
+
+async function triggerAskMode({ includeItem = false, includeScreenshot = false }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  let itemText = '';
+  let screenshotBase64 = null;
+
+  if (includeItem) itemText = await captureItemFromCursor();
+  if (includeScreenshot) screenshotBase64 = await captureScreenBase64();
+
+  await maybePausePoe2BeforeOpening();
+  setOverlayInteractive(true);
+  mainWindow.webContents.send('overlay:open-ask', {
+    itemText,
+    screenshotBase64,
+    zone: logWatcher ? logWatcher.currentZone : null,
+  });
+}
+
+async function triggerPriceCheck() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const itemText = await captureItemFromCursor();
+  await maybePausePoe2BeforeOpening();
+  setOverlayInteractive(true);
+  mainWindow.webContents.send('overlay:open-price-check', {
+    itemText,
+    zone: logWatcher ? logWatcher.currentZone : null,
+  });
+}
+
+function unregisterPoe2Macros() {
+  for (const k of registeredPoe2MacroKeys) {
+    try { globalShortcut.unregister(k); } catch { /* ignore */ }
+  }
+  registeredPoe2MacroKeys = [];
+}
+
+function registerPrimaryHotkeys(cfg) {
+  globalShortcut.unregisterAll();
+  registeredPoe2MacroKeys = [];
+
+  const hk = cfg.hotkeys;
+  const tryReg = (accel, fn) => {
+    if (!accel) return;
+    try { globalShortcut.register(accel, fn); } catch (err) {
+      console.warn(`[overlay] Could not register hotkey ${accel}:`, err.message);
+    }
+  };
+
+  tryReg(hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
+  tryReg(hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
+  tryReg(hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
+  tryReg(hk.priceCheck, () => triggerPriceCheck());
+  tryReg(hk.drawer, async () => {
+    await maybePausePoe2BeforeOpening();
+    setOverlayInteractive(true);
+    mainWindow?.webContents.send('overlay:open-drawer', { tab: 'kb' });
+  });
+  tryReg(hk.connectedZones, () => mainWindow?.webContents.send('overlay:toggle-connected-zones'));
+  tryReg(hk.editHud, () => mainWindow?.webContents.send('overlay:toggle-hud-edit'));
+}
+
+async function syncPoe2FocusAndMacros() {
+  const title = await winInput.getActiveWindowTitle();
+  const inPoe2 = /path of exile 2/i.test(title);
+  const inOverlay = /poe2 companion/i.test(title);
+  lastPoe2Focused = inPoe2;
+
+  const cfg = loadClientConfig();
+
+  if (inPoe2 && registeredPoe2MacroKeys.length === 0) {
+    for (const entry of cfg.quickChatHotkeys || []) {
+      const k = String(entry.key || '').trim();
+      const cmd = String(entry.command || '').trim();
+      if (!k || !cmd) continue;
+      try {
+        if (globalShortcut.register(k, () => winInput.sendChatCommand(cmd))) {
+          registeredPoe2MacroKeys.push(k);
+        }
+      } catch { /* ignore */ }
+    }
+  } else if (!inPoe2 && registeredPoe2MacroKeys.length > 0) {
+    unregisterPoe2Macros();
+  }
+
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (cfg.onlyShowInPoe2 === false) {
+    if (!mainWindow.isVisible()) mainWindow.showInactive();
+    return;
+  }
+
+  if (modalOrEditInteractive || inOverlay) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    return;
+  }
+
+  if (inPoe2) {
+    if (!mainWindow.isVisible()) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.showInactive();
+    }
+  } else if (mainWindow.isVisible()) {
+    mainWindow.hide();
+  }
+}
+
+function createWindow() {
+  const fullBounds = screen.getPrimaryDisplay().bounds;
+
+  mainWindow = new BrowserWindow({
+    x: fullBounds.x,
+    y: fullBounds.y,
+    width: fullBounds.width,
+    height: fullBounds.height,
+    show: false,
+    transparent: true,
+    frame: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
+    roundedCorners: false,
+    resizable: false,
+    movable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.setMenu(null);
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  mainWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.webContents.once('did-finish-load', () => {
+    const cfg = loadClientConfig();
+    if (!cfg.hasSeenTutorial) {
+      setOverlayInteractive(true);
+      mainWindow?.webContents.send('overlay:open-tutorial');
+    } else if (cfg.onlyShowInPoe2 !== false) {
+      mainWindow?.hide();
+    } else {
+      mainWindow?.showInactive();
+    }
+    if (logWatcher?.currentZone) {
+      mainWindow?.webContents.send('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
+    }
+    if (logWatcher?.character) {
+      mainWindow?.webContents.send('overlay:character-updated', logWatcher.character);
+    }
+  });
+}
+
+function createTray() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+    <rect width="32" height="32" rx="6" fill="#181410"/>
+    <polygon points="16,4 28,16 16,28 4,16" fill="#d4a24c" stroke="#f5d796" stroke-width="2"/>
+  </svg>`;
+  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip(`PoE2 Companion v${app.getVersion()}`);
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Ask AI (Alt+Q / Alt+S / Alt+A)',
+      click: () => triggerAskMode({ includeItem: false, includeScreenshot: false }),
+    },
+    {
+      label: 'Price Check & Waystone Danger (Ctrl+D)',
+      click: () => triggerPriceCheck(),
+    },
+    {
+      label: 'Custom Regex Filter Creator',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'regex' });
+      },
+    },
+    {
+      label: 'AI Provider & API Key Setup',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'aiSetup' });
+      },
+    },
+    {
+      label: 'Move & Resize HUD (Alt+L)',
+      click: () => mainWindow?.webContents.send('overlay:toggle-hud-edit'),
+    },
+    {
+      label: 'Starter Guide & Tutorial',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-tutorial');
+      },
+    },
+    {
+      label: 'Settings',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'settings' });
+      },
+    },
+    { type: 'separator' },
+    { label: 'Quit PoE2 Companion', click: () => app.quit() },
+  ]);
+
+  tray.setContextMenu(menu);
+  tray.on('click', () => {
+    setOverlayInteractive(true);
+    mainWindow?.webContents.send('overlay:open-drawer', { tab: 'ask' });
+  });
+}
+
+app.whenReady().then(async () => {
+  await startEmbeddedLocalApi();
+  winInput.start();
+  const cfg = loadClientConfig();
+  createWindow();
+  createTray();
+  registerPrimaryHotkeys(cfg);
+
+  logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath());
+  logWatcher.on('zone', ({ zone, initial }) => {
+    mainWindow?.webContents.send('overlay:zone-changed', { zone, initial });
+  });
+  logWatcher.on('character', (ch) => {
+    const cur = loadClientConfig();
+    const merged = { ...(cur.autoCharacter || {}), ...ch };
+    saveClientConfig({ autoCharacter: merged });
+    mainWindow?.webContents.send('overlay:character-updated', merged);
+  });
+  logWatcher.on('whisper', (whisper) => {
+    mainWindow?.webContents.send('overlay:whisper', whisper);
+  });
+  logWatcher.start();
+
+  focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
+
+  ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
+  ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
+  ipcMain.handle('overlay:get-app-version', () => app.getVersion());
+  ipcMain.handle('overlay:get-local-api-url', () => localApiUrl);
+  ipcMain.handle('overlay:open-external', (_e, url) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
+    return false;
+  });
+  ipcMain.handle('overlay:copy-clipboard', (_e, text) => {
+    clipboard.writeText(String(text || ''));
+    return true;
+  });
+  ipcMain.handle('overlay:get-client-config', () => loadClientConfig());
+  ipcMain.handle('overlay:save-client-config', (_e, patch) => {
+    const next = saveClientConfig(patch);
+    registerPrimaryHotkeys(next);
+    unregisterPoe2Macros();
+    if (patch.clientLogPath !== undefined && logWatcher) {
+      logWatcher.setPath(next.clientLogPath);
+    }
+    return next;
+  });
+  ipcMain.handle('overlay:chat-command', async (_e, cmd) => {
+    const res = await winInput.sendChatCommand(cmd);
+    if (!res.ok) clipboard.writeText(String(cmd || ''));
+    return res;
+  });
+  ipcMain.handle('overlay:capture-now', async (_e, mode) => {
+    const itemText = mode === 'item' || mode === 'both' ? await captureItemFromCursor() : '';
+    const screenshotBase64 = mode === 'screen' || mode === 'both' ? await captureScreenBase64() : null;
+    return { itemText, screenshotBase64, zone: logWatcher ? logWatcher.currentZone : null };
+  });
+});
+
+app.on('will-quit', () => {
+  if (focusPollTimer) clearInterval(focusPollTimer);
+  if (logWatcher) logWatcher.stop();
+  winInput.stop();
+  globalShortcut.unregisterAll();
+  if (localServer) {
+    try { localServer.close(); } catch { /* ignore */ }
+  }
+});

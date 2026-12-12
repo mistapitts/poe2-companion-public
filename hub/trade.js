@@ -1,0 +1,329 @@
+const fs = require('fs');
+const path = require('path');
+const { ensureDir, atomicWriteJson } = require('./config');
+
+const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
+const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
+const USER_AGENT = 'OAuth poe2-companion/0.1.0 (contact: local-squad-tool)';
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function normalizeKey(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\((local|global)\)/g, '')
+    .replace(/[+-]?#/g, '#')
+    .replace(/[^a-z0-9#% ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatAge(isoString) {
+  if (!isoString) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoString).getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+class Poe2TradeClient {
+  constructor(cacheDir) {
+    this.cacheDir = path.resolve(cacheDir);
+    ensureDir(this.cacheDir);
+    this.leaguesCache = null;
+    this.statsIndex = null; // Map<normalizedTemplate, Array<{id, text, type}>>
+  }
+
+  async _fetchJson(url, options = {}) {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`PoE2 Trade API HTTP ${res.status}: ${txt.slice(0, 220)}`);
+    }
+    return res.json();
+  }
+
+  _readCache(name) {
+    const p = path.join(this.cacheDir, `${name}.json`);
+    if (!fs.existsSync(p)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (Date.now() - (parsed.savedAt || 0) < CACHE_TTL_MS) {
+        return parsed.data;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  _writeCache(name, data) {
+    const p = path.join(this.cacheDir, `${name}.json`);
+    atomicWriteJson(p, { savedAt: Date.now(), data });
+  }
+
+  async getLeagues() {
+    if (this.leaguesCache) return this.leaguesCache;
+    const cached = this._readCache('leagues');
+    if (cached) {
+      this.leaguesCache = cached;
+      return cached;
+    }
+    try {
+      const data = await this._fetchJson(`${POE2_TRADE_API}/data/leagues`);
+      const leagues = (data?.result || []).map((l) => ({ id: l.id, text: l.text || l.id }));
+      if (leagues.length) {
+        this.leaguesCache = leagues;
+        this._writeCache('leagues', leagues);
+        return leagues;
+      }
+    } catch {
+      // Offline / rate-limited fallback
+    }
+    return [
+      { id: 'Standard', text: 'Standard' },
+      { id: 'Hardcore', text: 'Hardcore' },
+    ];
+  }
+
+  async _ensureStatsIndex() {
+    if (this.statsIndex) return this.statsIndex;
+    let rawGroups = this._readCache('stats');
+    if (!rawGroups) {
+      try {
+        const data = await this._fetchJson(`${POE2_TRADE_API}/data/stats`);
+        rawGroups = data?.result || [];
+        if (rawGroups.length) this._writeCache('stats', rawGroups);
+      } catch {
+        rawGroups = [];
+      }
+    }
+
+    const index = new Map();
+    for (const group of rawGroups) {
+      const groupType = group.id || 'explicit';
+      for (const entry of group.entries || []) {
+        const key = normalizeKey(entry.text);
+        if (!key) continue;
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push({
+          id: entry.id,
+          text: entry.text,
+          type: entry.type || groupType,
+        });
+      }
+    }
+    this.statsIndex = index;
+    return index;
+  }
+
+  async matchItemMods(parsedItem) {
+    if (!parsedItem || !Array.isArray(parsedItem.mods)) return parsedItem;
+    const index = await this._ensureStatsIndex();
+
+    const matchedMods = parsedItem.mods.map((mod) => {
+      const key = normalizeKey(mod.template);
+      const candidates = index.get(key) || [];
+      let chosen = null;
+
+      if (candidates.length) {
+        // Prefer exact mod type (implicit -> implicit, rune -> rune, explicit -> explicit)
+        chosen =
+          candidates.find((c) => c.type === mod.type) ||
+          candidates.find((c) => c.type === 'explicit') ||
+          candidates[0];
+      }
+
+      return {
+        ...mod,
+        tradeStatId: chosen ? chosen.id : null,
+        tradeStatText: chosen ? chosen.text : null,
+      };
+    });
+
+    return { ...parsedItem, mods: matchedMods };
+  }
+
+  buildTradeQuery({ parsedItem, selectedMods = [], options = {} }) {
+    const query = {
+      status: { option: options.onlineOnly === false ? 'any' : 'online' },
+      stats: [{ type: 'and', filters: [] }],
+      filters: {},
+    };
+
+    const rarity = (parsedItem.rarity || '').toLowerCase();
+    if (rarity === 'unique' && parsedItem.name) {
+      query.name = parsedItem.name;
+      if (parsedItem.baseType) query.type = parsedItem.baseType;
+    } else if (parsedItem.isWaystone) {
+      if (options.matchBaseType !== false && parsedItem.baseType) {
+        query.type = parsedItem.baseType;
+      }
+    } else if (rarity === 'currency' || rarity === 'gem' || rarity === 'divination card') {
+      if (parsedItem.baseType) query.type = parsedItem.baseType;
+    } else if (options.matchBaseType !== false && parsedItem.baseType) {
+      query.type = parsedItem.baseType;
+    }
+
+    // Waystone / Map filters (Tier, Quantity, Rarity, Pack Size)
+    if (parsedItem.isWaystone) {
+      const mapFilters = {};
+      const tierMin = options.minWaystoneTier ? Number(options.minWaystoneTier) : parsedItem.waystoneTier;
+      if (tierMin && tierMin > 0) mapFilters.map_tier = { min: tierMin };
+      if (options.minMapRarity && Number(options.minMapRarity) > 0) mapFilters.map_iir = { min: Number(options.minMapRarity) };
+      if (options.minMapQuantity && Number(options.minMapQuantity) > 0) mapFilters.map_iiq = { min: Number(options.minMapQuantity) };
+      if (options.minPackSize && Number(options.minPackSize) > 0) mapFilters.map_packsize = { min: Number(options.minPackSize) };
+      if (Object.keys(mapFilters).length) {
+        query.filters.map_filters = { filters: mapFilters };
+      }
+    }
+
+    // Item level / Waystone tier / Corrupted filters
+    const miscFilters = {};
+    if (options.minIlvl && Number(options.minIlvl) > 0) {
+      miscFilters.ilvl = { min: Number(options.minIlvl) };
+    }
+    if (options.corrupted === true || options.corrupted === false) {
+      miscFilters.corrupted = { option: String(options.corrupted) };
+    }
+    if (parsedItem.gemLevel && options.minGemLevel) {
+      miscFilters.gem_level = { min: Number(options.minGemLevel) };
+    }
+    if (Object.keys(miscFilters).length) {
+      query.filters.misc_filters = { filters: miscFilters };
+    }
+
+    // Equipment DPS / Defence filters
+    const equipFilters = {};
+    if (options.minDps && Number(options.minDps) > 0) {
+      equipFilters.dps = { min: Number(options.minDps) };
+    }
+    if (options.minPdps && Number(options.minPdps) > 0) {
+      equipFilters.pdps = { min: Number(options.minPdps) };
+    }
+    if (options.minArmour && Number(options.minArmour) > 0) {
+      equipFilters.ar = { min: Number(options.minArmour) };
+    }
+    if (options.minEvasion && Number(options.minEvasion) > 0) {
+      equipFilters.ev = { min: Number(options.minEvasion) };
+    }
+    if (options.minEs && Number(options.minEs) > 0) {
+      equipFilters.es = { min: Number(options.minEs) };
+    }
+    if (Object.keys(equipFilters).length) {
+      query.filters.equipment_filters = { filters: equipFilters };
+    }
+
+    // Selected modifier filters
+    for (const mod of selectedMods) {
+      if (!mod.tradeStatId || mod.enabled === false) continue;
+      const value = {};
+      if (mod.min !== '' && mod.min !== null && mod.min !== undefined && !Number.isNaN(Number(mod.min))) {
+        value.min = Number(mod.min);
+      }
+      if (mod.max !== '' && mod.max !== null && mod.max !== undefined && !Number.isNaN(Number(mod.max))) {
+        value.max = Number(mod.max);
+      }
+      query.stats[0].filters.push({
+        id: mod.tradeStatId,
+        ...(Object.keys(value).length ? { value } : {}),
+        disabled: false,
+      });
+    }
+
+    return {
+      query,
+      sort: { price: 'asc' },
+    };
+  }
+
+  async search({ league = 'Standard', parsedItem, selectedMods = [], options = {} }) {
+    const payload = this.buildTradeQuery({ parsedItem, selectedMods, options });
+    const searchUrl = `${POE2_TRADE_API}/search/${encodeURIComponent(league)}`;
+    const searchRes = await this._fetchJson(searchUrl, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    const queryId = searchRes.id;
+    const total = searchRes.total || 0;
+    const ids = (searchRes.result || []).slice(0, 10);
+    const tradeUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`;
+
+    if (!ids.length) {
+      return {
+        league,
+        queryId,
+        total,
+        tradeUrl,
+        summary: null,
+        listings: [],
+      };
+    }
+
+    const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}`;
+    const fetchRes = await this._fetchJson(fetchUrl);
+    const listings = (fetchRes.result || []).map((entry) => {
+      const price = entry?.listing?.price || null;
+      return {
+        id: entry.id,
+        amount: price ? price.amount : null,
+        currency: price ? price.currency : 'unpriced',
+        priceType: price ? price.type : '',
+        indexed: entry?.listing?.indexed || null,
+        age: formatAge(entry?.listing?.indexed),
+        seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Unknown',
+        whisper: entry?.listing?.whisper || '',
+        ilvl: entry?.item?.ilvl || null,
+        corrupted: Boolean(entry?.item?.corrupted),
+        itemName: entry?.item?.name || entry?.item?.typeLine || '',
+      };
+    });
+
+    // Summarize by most common currency in top results
+    const priced = listings.filter((l) => typeof l.amount === 'number');
+    let summary = null;
+    if (priced.length) {
+      const counts = new Map();
+      for (const l of priced) counts.set(l.currency, (counts.get(l.currency) || 0) + 1);
+      const primaryCurrency = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      const amounts = priced
+        .filter((l) => l.currency === primaryCurrency)
+        .map((l) => l.amount)
+        .sort((a, b) => a - b);
+      const mid = Math.floor(amounts.length / 2);
+      const median =
+        amounts.length % 2 === 0
+          ? Number(((amounts[mid - 1] + amounts[mid]) / 2).toFixed(1))
+          : amounts[mid];
+      summary = {
+        currency: primaryCurrency,
+        min: amounts[0],
+        median,
+        max: amounts[amounts.length - 1],
+        sampleSize: amounts.length,
+      };
+    }
+
+    return {
+      league,
+      queryId,
+      total,
+      tradeUrl,
+      summary,
+      listings,
+    };
+  }
+}
+
+module.exports = { Poe2TradeClient, normalizeKey };

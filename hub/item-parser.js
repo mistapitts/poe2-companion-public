@@ -1,0 +1,335 @@
+/**
+ * Path of Exile 2 Ctrl+C clipboard item parser.
+ * Parses standard GGG clipboard format separated by "--------".
+ */
+
+function parseNumberList(str) {
+  const matches = String(str || '').match(/-?\d+(?:\.\d+)?/g);
+  return matches ? matches.map(Number) : [];
+}
+
+function parseDamageRange(line) {
+  // e.g. "Physical Damage: 52-98 (augmented)" or "Elemental Damage: 12-24 (augmented), 18-36 (augmented)"
+  const ranges = [...String(line).matchAll(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/g)];
+  if (!ranges.length) return null;
+  let minSum = 0;
+  let maxSum = 0;
+  for (const m of ranges) {
+    minSum += Number(m[1]);
+    maxSum += Number(m[2]);
+  }
+  return { min: minSum, max: maxSum, avg: (minSum + maxSum) / 2 };
+}
+
+function normalizeModTemplate(rawLine) {
+  // Strip trailing tags like "(implicit)", "(enchant)", "(rune)", "(fractured)", "(desecrated)"
+  const clean = rawLine
+    .replace(/\s*\((implicit|enchant|rune|crafted|fractured|desecrated|scourge)\)\s*$/i, '')
+    .trim();
+
+  const numbers = parseNumberList(clean);
+  const template = clean
+    .replace(/[+-]?\d+(?:\.\d+)?/g, (match) => (match.startsWith('+') ? '+#' : '#'))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Compute primary numeric value (average if "Adds X to Y" two-number range)
+  let value = null;
+  if (numbers.length === 1) {
+    value = numbers[0];
+  } else if (numbers.length === 2 && /to\s+#/i.test(template)) {
+    value = Number(((numbers[0] + numbers[1]) / 2).toFixed(1));
+  } else if (numbers.length > 0) {
+    value = numbers[0];
+  }
+
+  return { text: clean, template, numbers, value };
+}
+
+function detectModType(rawLine) {
+  const lower = rawLine.toLowerCase();
+  if (lower.includes('(implicit)')) return 'implicit';
+  if (lower.includes('(enchant)')) return 'enchant';
+  if (lower.includes('(rune)')) return 'rune';
+  if (lower.includes('(fractured)')) return 'fractured';
+  return 'explicit';
+}
+
+function isLikelyPoeItem(rawText) {
+  if (!rawText || typeof rawText !== 'string') return false;
+  const trimmed = rawText.trim();
+  return /^Item Class:/i.test(trimmed) || /^Rarity:/i.test(trimmed);
+}
+
+function parsePoe2Item(rawText) {
+  if (!isLikelyPoeItem(rawText)) {
+    return null;
+  }
+
+  const sections = rawText
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .split(/\n-{5,}\n/)
+    .map((s) => s.split('\n').map((l) => l.trim()).filter(Boolean))
+    .filter((lines) => lines.length > 0);
+
+  if (!sections.length) return null;
+
+  const item = {
+    raw: rawText.trim(),
+    itemClass: '',
+    rarity: 'Normal',
+    name: '',
+    baseType: '',
+    displayName: '',
+    itemLevel: null,
+    quality: null,
+    sockets: null,
+    stackSize: null,
+    gemLevel: null,
+    waystoneTier: null,
+    waystoneDropChance: null,
+    mapRarity: null,
+    mapQuantity: null,
+    mapPackSize: null,
+    isWaystone: false,
+    corrupted: false,
+    unidentified: false,
+    requirements: {},
+    defences: {},
+    weapon: null,
+    mods: [],
+  };
+
+  // Section 0: Header (Item Class, Rarity, Name, BaseType)
+  const header = sections[0];
+  const nameLines = [];
+  for (const line of header) {
+    if (/^Item Class:/i.test(line)) {
+      item.itemClass = line.replace(/^Item Class:\s*/i, '').trim();
+    } else if (/^Rarity:/i.test(line)) {
+      item.rarity = line.replace(/^Rarity:\s*/i, '').trim();
+    } else {
+      nameLines.push(line);
+    }
+  }
+
+  if (nameLines.length >= 2) {
+    item.name = nameLines[0];
+    item.baseType = nameLines[1];
+    item.displayName = `${item.name} — ${item.baseType}`;
+  } else if (nameLines.length === 1) {
+    item.baseType = nameLines[0];
+    item.displayName = nameLines[0];
+  }
+
+  // Track weapon stats for DPS calculation
+  let physDmg = null;
+  let elemDmg = null;
+  let chaosDmg = null;
+  let aps = null;
+  let critChance = null;
+
+  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed)/i;
+
+  for (let i = 1; i < sections.length; i++) {
+    const lines = sections[i];
+
+    // Check single-line status sections
+    if (lines.length === 1 && /^Corrupted$/i.test(lines[0])) {
+      item.corrupted = true;
+      continue;
+    }
+    if (lines.length === 1 && /^Unidentified$/i.test(lines[0])) {
+      item.unidentified = true;
+      continue;
+    }
+    if (lines.length === 1 && /^Item Level:\s*(\d+)/i.test(lines[0])) {
+      item.itemLevel = Number(lines[0].match(/(\d+)/)[1]);
+      continue;
+    }
+    if (lines.length === 1 && /^Sockets:/i.test(lines[0])) {
+      item.sockets = lines[0].replace(/^Sockets:\s*/i, '').trim();
+      continue;
+    }
+
+    // Requirements block
+    if (/^Requirements:/i.test(lines[0])) {
+      for (const line of lines.slice(1)) {
+        const m = line.match(/^([A-Za-z ]+):\s*(\d+)/);
+        if (m) item.requirements[m[1].trim().toLowerCase()] = Number(m[2]);
+      }
+      continue;
+    }
+
+    // Properties block (Quality, Defences, Weapon stats, Stack Size, Waystone Tier, Gem Level)
+    const isMetaBlock = lines.every((l) => metadataStartRe.test(l) || /^Note:/i.test(l));
+    if (isMetaBlock) {
+      for (const line of lines) {
+        if (/^Quality:/i.test(line)) {
+          const m = line.match(/([+-]?\d+)/);
+          if (m) item.quality = Number(m[1]);
+        } else if (/^Stack Size:/i.test(line)) {
+          item.stackSize = line.replace(/^Stack Size:\s*/i, '').trim();
+        } else if (/^Waystone Tier:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.waystoneTier = Number(m[1]);
+        } else if (/^Waystone Drop Chance:/i.test(line)) {
+          const m = line.match(/([+-]?\d+)/);
+          if (m) item.waystoneDropChance = Number(m[1]);
+        } else if (/^Item Rarity:/i.test(line)) {
+          const m = line.match(/([+-]?\d+)/);
+          if (m) item.mapRarity = Number(m[1]);
+        } else if (/^Item Quantity:/i.test(line)) {
+          const m = line.match(/([+-]?\d+)/);
+          if (m) item.mapQuantity = Number(m[1]);
+        } else if (/^Monster Pack Size:/i.test(line)) {
+          const m = line.match(/([+-]?\d+)/);
+          if (m) item.mapPackSize = Number(m[1]);
+        } else if (/^Level:/i.test(line) && /Gem/i.test(item.itemClass || item.rarity)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.gemLevel = Number(m[1]);
+        } else if (/^Armour:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.defences.armour = Number(m[1]);
+        } else if (/^Evasion Rating:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.defences.evasion = Number(m[1]);
+        } else if (/^Energy Shield:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.defences.energyShield = Number(m[1]);
+        } else if (/^Block Chance:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.defences.block = Number(m[1]);
+        } else if (/^Physical Damage:/i.test(line)) {
+          physDmg = parseDamageRange(line);
+        } else if (/^(Elemental|Fire|Cold|Lightning) Damage:/i.test(line)) {
+          const d = parseDamageRange(line);
+          if (d) {
+            elemDmg = elemDmg
+              ? { min: elemDmg.min + d.min, max: elemDmg.max + d.max, avg: elemDmg.avg + d.avg }
+              : d;
+          }
+        } else if (/^Chaos Damage:/i.test(line)) {
+          chaosDmg = parseDamageRange(line);
+        } else if (/^Attacks per Second:/i.test(line)) {
+          const m = line.match(/(\d+(?:\.\d+)?)/);
+          if (m) aps = Number(m[1]);
+        } else if (/^Critical Hit Chance:/i.test(line)) {
+          const m = line.match(/(\d+(?:\.\d+)?)/);
+          if (m) critChance = Number(m[1]);
+        } else if (/^Item Level:/i.test(line)) {
+          const m = line.match(/(\d+)/);
+          if (m) item.itemLevel = Number(m[1]);
+        } else if (/^Sockets:/i.test(line)) {
+          item.sockets = line.replace(/^Sockets:\s*/i, '').trim();
+        }
+      }
+      continue;
+    }
+
+    // Flavor text (often on Uniques at the very end, no digits and no mod tags)
+    const isLikelyFlavor =
+      item.rarity === 'Unique' &&
+      i === sections.length - 1 &&
+      lines.every((l) => !/\d/.test(l) && !/\((implicit|enchant|rune)\)/i.test(l) && l.length > 12);
+    if (isLikelyFlavor) continue;
+
+    // Skip instructional tooltip text
+    if (lines.every((l) => /^(Right click|Shift click|Place into|Can only be|Combine|Applies to|Corrupted)/i.test(l))) {
+      continue;
+    }
+
+    // Otherwise, treat lines in this section as modifiers!
+    for (const line of lines) {
+      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line)) {
+        if (/^Corrupted$/i.test(line)) item.corrupted = true;
+        continue;
+      }
+      const modType = detectModType(line);
+      const parsedMod = normalizeModTemplate(line);
+      item.mods.push({
+        type: modType,
+        text: parsedMod.text,
+        template: parsedMod.template,
+        numbers: parsedMod.numbers,
+        value: parsedMod.value,
+        suggestedMin:
+          parsedMod.value !== null && parsedMod.value > 0
+            ? Math.max(1, Math.floor(parsedMod.value * 0.8))
+            : null,
+        tradeStatId: null,
+        tradeStatText: null,
+      });
+    }
+  }
+
+  // Compute Weapon DPS if applicable
+  if (aps && (physDmg || elemDmg || chaosDmg)) {
+    const pDps = physDmg ? Number((physDmg.avg * aps).toFixed(1)) : 0;
+    const eDps = elemDmg ? Number((elemDmg.avg * aps).toFixed(1)) : 0;
+    const cDps = chaosDmg ? Number((chaosDmg.avg * aps).toFixed(1)) : 0;
+    item.weapon = {
+      aps,
+      critChance,
+      pDps,
+      eDps,
+      cDps,
+      totalDps: Number((pDps + eDps + cDps).toFixed(1)),
+    };
+  }
+
+  if (/^Waystone/i.test(item.itemClass) || /Waystone/i.test(item.baseType) || item.waystoneTier !== null) {
+    item.isWaystone = true;
+  }
+
+  return item;
+}
+
+const DEFAULT_DANGER_MODS = [
+  'cannot regenerate',
+  'less recovery rate',
+  'elemental weakness',
+  'penetrates',
+  'temporal chains',
+  'extra chaos damage',
+  'burning ground',
+  'elemental ailment threshold',
+  'critical strike chance',
+  'minus maximum',
+  'less armour',
+  'less cooldown recovery',
+];
+
+function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
+  if (!parsedItem || !parsedItem.isWaystone) {
+    return { isWaystone: false, dangerous: false, matches: [] };
+  }
+  const rules = (Array.isArray(avoidList) ? avoidList : [])
+    .map((r) => String(r || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  const matches = [];
+  for (let i = 0; i < (parsedItem.mods || []).length; i++) {
+    const mod = parsedItem.mods[i];
+    const lower = String(mod.text || '').toLowerCase();
+    const hitRule = rules.find((rule) => lower.includes(rule));
+    if (hitRule) {
+      matches.push({ modIndex: i, modText: mod.text, matchedRule: hitRule });
+    }
+  }
+
+  return {
+    isWaystone: true,
+    dangerous: matches.length > 0,
+    matches,
+  };
+}
+
+module.exports = {
+  parsePoe2Item,
+  isLikelyPoeItem,
+  normalizeModTemplate,
+  DEFAULT_DANGER_MODS,
+  evaluateWaystoneDanger,
+};

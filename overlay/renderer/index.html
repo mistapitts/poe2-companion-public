@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PoE2 Companion Overlay</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- HUD Edit Mode Top Banner (Alt+L) -->
+  <div id="hud-edit-bar" class="hud-edit-bar hidden">
+    <span><strong>HUD Layout Mode</strong> — Drag headers to move, drag bottom-right corner to resize, click outside to lock</span>
+    <div class="hud-edit-actions">
+      <select id="hud-preview-zone-select" title="Preview a zone guide"></select>
+      <button id="hud-reset-btn" class="btn btn-secondary btn-sm">Reset Positions</button>
+      <button id="hud-done-btn" class="btn btn-primary btn-sm">Done &amp; Lock HUD (Esc)</button>
+    </div>
+  </div>
+
+  <!-- FLOATING WIDGET 1: Campaign Speedrun, Zone Rewards & Boss Dodge Tips -->
+  <div id="widget-zoneGuide" class="hud-widget hud-card zone-card hidden" data-widget="zoneGuide">
+    <div class="hud-widget-header drag-handle">
+      <div class="header-left">
+        <span class="badge badge-blue" id="zone-widget-act">Act 1</span>
+        <strong id="zone-widget-name">Clearfell</strong>
+      </div>
+      <div class="header-right">
+        <span class="muted small">Alt+C Zones · Alt+L Move</span>
+      </div>
+    </div>
+    <div id="zone-widget-body" class="hud-widget-body"></div>
+    <div class="resize-handle" data-resize="zoneGuide"></div>
+  </div>
+
+  <!-- FLOATING WIDGET 2: AI Answer Card -->
+  <div id="widget-answerCard" class="hud-widget hud-card answer-card hidden" data-widget="answerCard">
+    <div class="hud-widget-header drag-handle">
+      <span class="badge" id="answer-badge">AI Answer</span>
+      <span class="muted small" id="answer-meta"></span>
+    </div>
+    <div id="answer-body" class="hud-widget-body"></div>
+    <div id="answer-sources" class="answer-sources hidden"></div>
+    <div class="resize-handle" data-resize="answerCard"></div>
+  </div>
+
+  <!-- FLOATING WIDGET 3: Trade Whisper Quick-Reply Bar -->
+  <div id="widget-whisperBar" class="hud-widget hud-card whisper-card hud-interactive hidden" data-widget="whisperBar">
+    <div class="hud-widget-header drag-handle">
+      <div class="header-left">
+        <span class="badge badge-gold" id="whisper-badge">Trade Whisper</span>
+        <strong id="whisper-sender">Exile</strong>
+        <span class="muted small" id="whisper-price"></span>
+      </div>
+      <button id="whisper-close-btn" class="icon-btn small-close" title="Dismiss">✕</button>
+    </div>
+    <div id="whisper-item-line" class="whisper-item-line"></div>
+    <div id="whisper-actions" class="whisper-actions"></div>
+    <div class="whisper-hint muted small">Tip: Customize these quick replies anytime in Settings (Alt+H)</div>
+    <div class="resize-handle" data-resize="whisperBar"></div>
+  </div>
+
+  <!-- FLOATING WIDGET 4: Live Toasts -->
+  <div id="widget-toastStack" class="hud-widget toast-widget" data-widget="toastStack">
+    <div class="hud-widget-header drag-handle edit-only-header">
+      <span class="badge">Notifications</span>
+      <span class="muted small">Status Toasts</span>
+    </div>
+    <div id="toast-stack" class="toast-stack"></div>
+    <div class="resize-handle" data-resize="toastStack"></div>
+  </div>
+
+  <!-- INTERACTIVE MODAL -->
+  <div id="modal-shell" class="modal-shell hidden">
+    <div class="panel">
+      <div class="panel-topbar">
+        <div class="topbar-row-1">
+          <div class="brand">
+            <span class="diamond">◆</span>
+            <span>PoE2 Companion</span>
+            <button id="active-provider-pill" class="pill" style="cursor:pointer;" title="Click to configure AI provider & API key">AI: Setup Needed</button>
+          </div>
+          <div class="topbar-right">
+            <button id="open-tutorial-btn" class="btn btn-secondary btn-sm" title="Starter Guide & Interactive Tutorial">? Guide</button>
+            <button id="close-btn" class="icon-btn" title="Close (Esc)">✕</button>
+          </div>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="ask">Ask AI</button>
+          <button class="tab-btn" data-tab="price">Price Check</button>
+          <button class="tab-btn" data-tab="regex">Regex Creator</button>
+          <button class="tab-btn" data-tab="guides">Trials &amp; Rates</button>
+          <button class="tab-btn" data-tab="kb">Knowledge Base <span id="kb-count-badge" class="count-pill">0</span></button>
+          <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
+          <button class="tab-btn" data-tab="settings">Settings</button>
+        </div>
+      </div>
+
+      <!-- TAB 1: ASK AI -->
+      <section id="tab-ask" class="tab-view active">
+        <div id="ask-char-banner" class="auto-char-strip hidden"></div>
+        <div class="chips-row" id="ask-chips"></div>
+        <div id="screenshot-preview-wrap" class="screenshot-preview hidden">
+          <img id="screenshot-preview-img" alt="Captured screenshot" />
+        </div>
+        <div class="ask-input-row">
+          <button id="mic-btn" class="btn btn-mic" title="Record voice question (Gemini & OpenAI)">🎤 Record</button>
+          <input
+            id="ask-input"
+            type="text"
+            placeholder="Ask a Path of Exile 2 question (Enter to send, or click Record on Gemini/OpenAI)..."
+            autocomplete="off"
+          />
+          <button id="ask-send-btn" class="btn btn-primary">Send</button>
+        </div>
+        <div class="hotkey-hints">
+          <span><kbd>Alt+Q</kbd> Item</span>
+          <span><kbd>Alt+S</kbd> Screen</span>
+          <span><kbd>Alt+A</kbd> Both</span>
+          <span><kbd>Ctrl+D</kbd> Open / Price Check</span>
+          <span><kbd>Alt+C</kbd> Connected Zones</span>
+          <span><kbd>Alt+L</kbd> Move HUD</span>
+          <span><kbd>Esc</kbd> or Click Outside to Close</span>
+        </div>
+        <div id="ask-status" class="status-line hidden"></div>
+        <div id="ask-last-answer-box" class="list-card hidden">
+          <div class="list-card-head">
+            <span class="list-card-title" id="ask-last-title">Last Answer</span>
+            <button id="ask-save-kb-btn" class="btn btn-secondary btn-sm">★ Save to Knowledge Base</button>
+          </div>
+          <div id="ask-last-body" class="list-card-body"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (+ WAYSTONE DANGER UNDERNEATH) -->
+      <section id="tab-price" class="tab-view hidden">
+        <div id="price-empty" class="empty-state">
+          <p>Hover any item, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it (you can also press <kbd>Ctrl+D</kbd> anytime without an item just to open the overlay!).</p>
+          <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
+          <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
+          <button id="price-parse-paste-btn" class="btn btn-secondary">Parse Pasted Item</button>
+        </div>
+
+        <div id="price-content" class="hidden">
+          <div id="price-item-header" class="item-header rarity-rare">
+            <div class="item-title-block">
+              <div id="price-item-name" class="item-name"></div>
+              <div id="price-item-sub" class="item-sub"></div>
+            </div>
+            <div class="item-actions">
+              <button id="price-ask-ai-btn" class="btn btn-secondary btn-sm">Ask AI About Item</button>
+            </div>
+          </div>
+
+          <div id="price-stat-strip" class="stat-strip"></div>
+
+          <div class="price-controls">
+            <label>League <select id="price-league-select"></select></label>
+            <label class="checkbox-inline"><input type="checkbox" id="price-online-only" checked /> Online only</label>
+            <label class="checkbox-inline"><input type="checkbox" id="price-match-base" checked /> Base type</label>
+            <label class="mini-num">Min ilvl <input type="number" id="price-min-ilvl" placeholder="any" /></label>
+            <label class="mini-num hidden" id="price-min-tier-wrap">Min Tier <input type="number" id="price-min-tier" placeholder="15" /></label>
+            <label class="mini-num hidden" id="price-min-dps-wrap">Min DPS <input type="number" id="price-min-dps" placeholder="any" /></label>
+          </div>
+
+          <div id="price-mods-list" class="mods-list"></div>
+
+          <div class="price-footer-actions">
+            <button id="price-search-btn" class="btn btn-primary">Search PoE2 Trade</button>
+            <button id="price-open-web-btn" class="btn btn-secondary hidden">Open on Trade Site ↗</button>
+            <span id="price-search-status" class="muted small"></span>
+          </div>
+
+          <div id="price-results-wrap" class="price-results hidden">
+            <div id="price-summary-bar" class="price-summary-bar"></div>
+            <div id="price-listings" class="price-listings"></div>
+          </div>
+
+          <div id="waystone-banner" class="waystone-banner hidden">
+            <div class="waystone-banner-row">
+              <div>
+                <strong id="waystone-banner-title"></strong>
+                <div id="waystone-banner-details" class="small"></div>
+              </div>
+              <div class="form-actions">
+                <button id="waystone-edit-filter-btn" class="btn btn-secondary btn-sm">Edit Danger Filter</button>
+                <button id="waystone-copy-regex-btn" class="btn btn-secondary btn-sm">Copy Safe Stash Regex</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CUSTOM REGEX FILTER CREATOR (+ SAVED WAYSTONE DANGER FILTERS) -->
+      <section id="tab-regex" class="tab-view hidden">
+        <div class="danger-filter-bar">
+          <label class="inline-field">
+            <span>Active Waystone Danger Filter:</span>
+            <select id="active-danger-filter-select"></select>
+          </label>
+          <button id="load-active-danger-btn" class="btn btn-secondary btn-sm">Load Into Builder</button>
+          <button id="delete-danger-filter-btn" class="btn btn-secondary btn-sm">Delete</button>
+        </div>
+
+        <div id="regex-limit-error" class="limit-error-popup hidden">
+          ⚠ <strong>PoE2 Search Limit Reached (250 characters max)!</strong> Remove a filter or shorten a term before adding more — PoE2's vendor/stash search box cuts off anything past 250 characters.
+        </div>
+
+        <div class="regex-output-bar">
+          <input id="regex-output" type="text" readonly placeholder="Click options from the item dropdowns below to build your filter..." />
+          <span id="regex-char-count" class="pill">0 / 250</span>
+          <button id="regex-copy-btn" class="btn btn-primary">Copy Regex</button>
+          <button id="regex-clear-btn" class="btn btn-secondary">Clear</button>
+        </div>
+
+        <div id="regex-active-chips" class="chips-row"></div>
+
+        <div class="regex-custom-row">
+          <input id="regex-custom-name" type="text" placeholder="Filter name (e.g., Safe Maps or Vendor Boots)" />
+          <button id="regex-save-danger-btn" class="btn btn-primary btn-sm">Save as Waystone Danger Filter</button>
+          <button id="regex-save-btn" class="btn btn-secondary btn-sm">Save Stash Favorite</button>
+        </div>
+
+        <div id="regex-saved-list" class="chip-grid"></div>
+
+        <div class="kb-toolbar">
+          <input id="regex-search-input" type="text" placeholder="Search regex options (e.g., regen, movement, spirit, chaos, sockets)..." />
+        </div>
+        <div class="regex-label">Browse Filters by Item Type (Shortest Safe Phrasing Shown — Click to Open)</div>
+        <div id="regex-catalog-accordion" class="regex-accordion"></div>
+      </section>
+
+      <!-- TAB 4: ASCENDANCY TRIALS CHEAT SHEET & LIVE CURRENCY RATES -->
+      <section id="tab-guides" class="tab-view hidden">
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h3>Trial of the Sekhemas (Honour)</h3>
+            <div class="trial-box good">
+              <strong>✓ Always Grab (Best Boons &amp; Relics):</strong>
+              <div>• Cap <strong>Honour Resistance (75%)</strong> on Relics first!</div>
+              <div>• <strong>Hare Foot</strong> (+40% Move Speed), <strong>Silver Tongue</strong> (50% Merchant discount), <strong>All-Seeing Eye</strong> (reveals rooms)</div>
+              <div>• <strong>Righteous Fury</strong> (+50% Damage), <strong>Sacred Water</strong> fountain rooms early</div>
+            </div>
+            <div class="trial-box bad">
+              <strong>✕ NEVER Pick (Run-Ending Afflictions):</strong>
+              <div>• <strong>No Armour / No Evasion / No Energy Shield</strong> (whichever your build uses)</div>
+              <div>• <strong>-25% Movement Speed</strong> (Lethargy) or <strong>Random Room Destination</strong> (Deceptive Mirror)</div>
+              <div>• <strong>Take 5% Life/Mana/ES damage on Hit</strong> or <strong>Cannot restore Honour</strong></div>
+            </div>
+
+            <h3 style="margin-top:6px;">Trial of Chaos (Ultimatum)</h3>
+            <div class="trial-box bad">
+              <strong>✕ Deadliest Mods to Avoid:</strong>
+              <div>• <strong>Ruin / Stalking Shade</strong> (7 stacks = instant fail!)</div>
+              <div>• <strong>Petrification Statues</strong> (freeze-lock) &amp; <strong>Blood Globules</strong> (huge burst)</div>
+              <div>• <strong>Less Defences / Reduced Recovery</strong> if your build relies on leech/regen</div>
+            </div>
+            <div class="trial-box good">
+              <strong>✓ Generally Safer Picks:</strong>
+              <div>• <strong>Stormcaller Runes</strong> (easy to walk out of), <strong>Pyramid Beams</strong> (dodgeable), <strong>Monster Resistances / Speed</strong> (if high DPS)</div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="list-card-head">
+              <h3>Currency Exchange Rates</h3>
+              <button id="currency-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+            <div id="currency-meta" class="muted small">Exalted Orb equivalents (via poe.ninja)</div>
+            <div id="currency-list" class="currency-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PERSONAL KNOWLEDGE BASE -->
+      <section id="tab-kb" class="tab-view hidden">
+        <div class="kb-toolbar">
+          <input id="kb-search-input" type="text" placeholder="Search your PoE2 Knowledge Base (quests, bosses, spirit, zones)..." />
+          <button id="kb-new-toggle-btn" class="btn btn-secondary">+ Add Note</button>
+        </div>
+
+        <div id="kb-new-form" class="card-form hidden">
+          <input id="kb-new-title" type="text" placeholder="Title (e.g., Act 3 - Venom Crypts Rewards)" />
+          <div class="form-row">
+            <input id="kb-new-zone" type="text" placeholder="Zone (optional, for auto-display)" />
+            <input id="kb-new-tags" type="text" placeholder="Tags (comma separated)" />
+          </div>
+          <textarea id="kb-new-body" rows="4" placeholder="Concise PoE2 notes..."></textarea>
+          <div class="form-actions">
+            <button id="kb-publish-btn" class="btn btn-primary">Save to Knowledge Base</button>
+            <button id="kb-cancel-btn" class="btn btn-secondary">Cancel</button>
+          </div>
+        </div>
+
+        <div id="kb-list" class="scroll-list"></div>
+      </section>
+
+      <!-- TAB 6: BRING YOUR OWN API KEY (ALL MAJOR AI PLATFORMS + LIVE MODEL DROPDOWN) -->
+      <section id="tab-aiSetup" class="tab-view hidden">
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h3>1. Choose Your AI Platform &amp; API Key</h3>
+            <p class="muted small">Your API keys are saved <strong>locally on your PC only</strong> and sent directly to your chosen AI provider — no middleman servers.</p>
+
+            <label>AI Platform
+              <select id="ai-provider-select"></select>
+            </label>
+            <div id="ai-provider-notes" class="muted small"></div>
+
+            <div id="ai-key-wrap">
+              <label>
+                API Key <span id="ai-key-status" class="muted small"></span>
+                <input id="ai-api-key-input" type="password" placeholder="Paste your API key here..." autocomplete="off" />
+              </label>
+              <div class="form-actions">
+                <button id="ai-get-key-btn" class="btn btn-secondary btn-sm">Get API Key ↗</button>
+                <button id="ai-clear-key-btn" class="btn btn-secondary btn-sm">Clear Saved Key</button>
+              </div>
+            </div>
+
+            <div id="ai-ollama-wrap" class="hidden">
+              <label>Local Server Base URL (Ollama / LM Studio / vLLM)
+                <input id="ai-ollama-url" type="text" placeholder="http://127.0.0.1:11434/v1" />
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>2. Choose Your Model (Live Dropdown)</h3>
+            <div class="form-actions">
+              <button id="ai-fetch-models-btn" class="btn btn-primary btn-sm">↻ Fetch Available Models</button>
+              <span id="ai-models-status" class="muted small"></span>
+            </div>
+
+            <label>Filter Models (optional — great for OpenRouter's 100+ list)
+              <input id="ai-model-filter" type="text" placeholder="Filter by name (e.g. flash, sonnet, gpt-4o, grok)..." />
+            </label>
+
+            <label>Selected Model
+              <select id="ai-model-select"></select>
+            </label>
+
+            <label class="checkbox-inline" id="ai-gemini-search-wrap">
+              <input type="checkbox" id="ai-gemini-search" checked />
+              Enable Google Search grounding (Gemini verifies latest PoE2 patches)
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="ai-check-kb-first" checked />
+              Check built-in PoE2 Knowledge Base first (instant &amp; $0 for saved answers)
+            </label>
+
+            <div class="form-actions" style="margin-top:6px;">
+              <button id="ai-save-btn" class="btn btn-primary">Save AI Settings</button>
+              <button id="ai-test-btn" class="btn btn-secondary">Test Connection</button>
+            </div>
+            <div id="ai-setup-status" class="status-line hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: SETTINGS -->
+      <section id="tab-settings" class="tab-view hidden">
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h3>Character &amp; Game Settings</h3>
+            <div id="settings-auto-char" class="auto-char-strip">Auto-tracking character name, class, level &amp; furthest act from PoE2...</div>
+            <label>Optional Main Skill / Build Note (auto-sent with AI questions)
+              <input id="set-build-card" type="text" placeholder="e.g. Lightning Spear / Bleed" />
+            </label>
+            <label>Default Trade League
+              <input id="set-poe2-league" type="text" placeholder="Conquerors of Wraeclast" />
+            </label>
+            <label>Custom PoE2 Client.txt Path (leave blank to auto-detect from running PoE2)
+              <input id="set-client-log" type="text" placeholder="Auto-detect" />
+            </label>
+
+            <h3 style="margin-top:6px;">HUD Blocks &amp; Behavior</h3>
+            <div class="form-actions">
+              <button id="open-hud-edit-btn" class="btn btn-primary btn-sm">Move &amp; Resize HUD (Alt+L)</button>
+              <button id="test-whisper-btn" class="btn btn-secondary btn-sm">Test Whisper Bar</button>
+            </div>
+            <label class="checkbox-inline"><input type="checkbox" id="set-only-in-poe2" /> Only show floating HUD while Path of Exile 2 is active</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (1 game key press)</label>
+            <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
+              <select id="set-pause-key">
+                <option value="esc">Esc — Pause Menu (default)</option>
+                <option value="p">P — Passive Tree (pauses without closing Inventory)</option>
+              </select>
+            </label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-zone-campaign" /> Campaign Fast-Path &amp; Next Zone</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-zone-rewards" /> Area Kill Rewards &amp; Permanent Buffs</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-zone-exits" /> Exit Direction Tips</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-zone-boss" /> Boss Mechanics &amp; Dodge Tips</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-whisper-enabled" /> Show Trade Whisper Quick-Reply Bar</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-whisper-trade-only" /> Only show Trade Whispers (ignore normal chat)</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-voice-tldr" /> Speak a 1-sentence answer summary out loud (Windows voice)</label>
+          </div>
+
+          <div class="settings-card">
+            <h3>Quick PoE2 Chat Hotkeys <span class="muted small">(Only active inside PoE2)</span></h3>
+            <div id="quick-hotkeys-editor" class="mini-editor-list"></div>
+
+            <h3 style="margin-top:6px;">Trade Whisper Quick-Reply Buttons</h3>
+            <p class="muted small">Use <code>{sender}</code> for the buyer's name.</p>
+            <div id="whisper-replies-editor" class="mini-editor-list"></div>
+
+            <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- INTERACTIVE STARTER GUIDE & TUTORIAL MODAL -->
+  <div id="tutorial-shell" class="modal-shell hidden">
+    <div class="panel tutorial-panel">
+      <div class="panel-topbar">
+        <div class="brand">
+          <span class="diamond">◆</span>
+          <span>PoE2 Companion — Starter Guide</span>
+        </div>
+        <button id="tut-close-btn" class="icon-btn" title="Skip / Close (Esc)">✕</button>
+      </div>
+      <div class="tutorial-body">
+        <div class="tutorial-head">
+          <h2 id="tut-title"></h2>
+          <p id="tut-subtitle" class="muted"></p>
+        </div>
+        <div id="tut-visual" class="tutorial-visual"></div>
+        <ul id="tut-bullets" class="tutorial-bullets"></ul>
+        <div id="tut-action-wrap" class="tutorial-action-wrap hidden">
+          <button id="tut-action-btn" class="btn btn-primary"></button>
+        </div>
+      </div>
+      <div class="tutorial-footer">
+        <div class="tut-nav-strip">
+          <button id="tut-arrow-left" class="tut-arrow-btn" title="Previous page">‹</button>
+          <div id="tut-dots" class="tut-dots"></div>
+          <button id="tut-arrow-right" class="tut-arrow-btn" title="Next page">›</button>
+          <span id="tut-page-label" class="muted small">1 / 5</span>
+        </div>
+        <div class="form-actions">
+          <button id="tut-skip-btn" class="btn btn-secondary btn-sm">Skip — I'm Ready</button>
+          <button id="tut-prev-btn" class="btn btn-secondary btn-sm hidden">← Back</button>
+          <button id="tut-next-btn" class="btn btn-primary btn-sm">Next →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="regex-catalog.js"></script>
+  <script src="tutorial.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

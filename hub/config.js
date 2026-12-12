@@ -1,0 +1,161 @@
+const fs = require('fs');
+const path = require('path');
+const { PROVIDERS } = require('./providers');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+function ensureDir(dir) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+function atomicWriteJson(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function getDefaultConfig() {
+  return {
+    port: Number(process.env.PORT || 4829),
+    host: '127.0.0.1',
+    aiProvider: 'gemini',
+    aiModels: {
+      gemini: PROVIDERS.gemini.defaultModel,
+      openai: PROVIDERS.openai.defaultModel,
+      anthropic: PROVIDERS.anthropic.defaultModel,
+      xai: PROVIDERS.xai.defaultModel,
+      openrouter: PROVIDERS.openrouter.defaultModel,
+      ollama: PROVIDERS.ollama.defaultModel,
+    },
+    apiKeys: {
+      gemini: process.env.GEMINI_API_KEY || '',
+      openai: process.env.OPENAI_API_KEY || '',
+      anthropic: process.env.ANTHROPIC_API_KEY || '',
+      xai: process.env.XAI_API_KEY || '',
+      openrouter: process.env.OPENROUTER_API_KEY || '',
+      ollama: '',
+    },
+    ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1',
+    geminiSearchGrounding: true,
+    checkLocalKbFirst: true,
+    poe2League: process.env.POE2_LEAGUE || 'Conquerors of Wraeclast',
+    poe2PatchTag: 'poe2-launch',
+  };
+}
+
+function loadConfig(settingsPath) {
+  const defaults = getDefaultConfig();
+  if (settingsPath && fs.existsSync(settingsPath)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      return {
+        ...defaults,
+        ...saved,
+        aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) },
+        apiKeys: { ...defaults.apiKeys, ...(saved.apiKeys || {}) },
+      };
+    } catch {
+      return defaults;
+    }
+  }
+  return defaults;
+}
+
+function saveConfig(patch, settingsPath) {
+  const current = loadConfig(settingsPath);
+  const next = {
+    ...current,
+    aiModels: { ...current.aiModels },
+    apiKeys: { ...current.apiKeys },
+  };
+
+  if (patch.aiProvider && PROVIDERS[patch.aiProvider]) {
+    next.aiProvider = patch.aiProvider;
+  }
+  if (patch.aiModel && next.aiProvider) {
+    next.aiModels[next.aiProvider] = String(patch.aiModel).trim();
+  }
+  if (patch.aiModels && typeof patch.aiModels === 'object') {
+    for (const [prov, modelId] of Object.entries(patch.aiModels)) {
+      if (PROVIDERS[prov] && typeof modelId === 'string' && modelId.trim()) {
+        next.aiModels[prov] = modelId.trim();
+      }
+    }
+  }
+  if (patch.apiKey !== undefined && next.aiProvider) {
+    if (patch.apiKey !== '__KEEP__') {
+      next.apiKeys[next.aiProvider] = String(patch.apiKey || '').trim();
+    }
+  }
+  if (patch.apiKeys && typeof patch.apiKeys === 'object') {
+    for (const [prov, keyVal] of Object.entries(patch.apiKeys)) {
+      if (PROVIDERS[prov] && keyVal !== '__KEEP__') {
+        next.apiKeys[prov] = String(keyVal || '').trim();
+      }
+    }
+  }
+  if (patch.ollamaBaseUrl !== undefined) {
+    next.ollamaBaseUrl = String(patch.ollamaBaseUrl || 'http://127.0.0.1:11434/v1').trim();
+  }
+  if (patch.geminiSearchGrounding !== undefined) {
+    next.geminiSearchGrounding = Boolean(patch.geminiSearchGrounding);
+  }
+  if (patch.checkLocalKbFirst !== undefined) {
+    next.checkLocalKbFirst = Boolean(patch.checkLocalKbFirst);
+  }
+  if (patch.poe2League !== undefined && String(patch.poe2League).trim()) {
+    next.poe2League = String(patch.poe2League).trim();
+  }
+
+  atomicWriteJson(settingsPath, next);
+  return next;
+}
+
+function maskKey(k) {
+  const s = String(k || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••';
+  return `${s.slice(0, 6)}...${s.slice(-4)}`;
+}
+
+function isProviderReady(cfg, providerId = cfg.aiProvider) {
+  const meta = PROVIDERS[providerId];
+  if (!meta) return false;
+  if (!meta.requiresKey) return true;
+  return Boolean(String(cfg.apiKeys?.[providerId] || '').trim());
+}
+
+function toPublicConfig(cfg) {
+  const keyStatus = {};
+  for (const prov of Object.keys(PROVIDERS)) {
+    const raw = cfg.apiKeys?.[prov] || '';
+    keyStatus[prov] = {
+      hasKey: Boolean(String(raw).trim()),
+      masked: maskKey(raw),
+      model: cfg.aiModels?.[prov] || PROVIDERS[prov].defaultModel,
+    };
+  }
+  return {
+    aiProvider: cfg.aiProvider,
+    aiModel: cfg.aiModels?.[cfg.aiProvider] || PROVIDERS[cfg.aiProvider]?.defaultModel || '',
+    aiReady: isProviderReady(cfg),
+    keyStatus,
+    ollamaBaseUrl: cfg.ollamaBaseUrl,
+    geminiSearchGrounding: Boolean(cfg.geminiSearchGrounding),
+    checkLocalKbFirst: cfg.checkLocalKbFirst !== false,
+    poe2League: cfg.poe2League,
+  };
+}
+
+module.exports = {
+  ROOT_DIR,
+  ensureDir,
+  atomicWriteJson,
+  loadConfig,
+  saveConfig,
+  isProviderReady,
+  toPublicConfig,
+};

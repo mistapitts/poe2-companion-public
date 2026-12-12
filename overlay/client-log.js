@@ -1,0 +1,266 @@
+const fs = require('fs');
+const path = require('path');
+const EventEmitter = require('events');
+
+const DEFAULT_CLIENT_LOG_PATHS = [
+  'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
+  'D:\\SteamLibrary\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
+  'E:\\SteamLibrary\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
+  'F:\\SteamLibrary\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
+  'C:\\Program Files (x86)\\Grinding Gear Games\\Path of Exile 2\\logs\\Client.txt',
+  'C:\\Program Files\\Grinding Gear Games\\Path of Exile 2\\logs\\Client.txt',
+  'D:\\Games\\Path of Exile 2\\logs\\Client.txt',
+];
+
+// Real Path of Exile 2 Client.txt patterns (verified against live PoE2 Client.txt!)
+const LOADING_SCREEN_ZONE_RE = /\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
+const SCENE_SOURCE_ZONE_RE = /\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
+const ENTERED_ZONE_RE = /You have entered ([^.\r\n]+)\./i;
+const LEVEL_UP_CHAR_RE = /:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
+
+const IGNORED_SCENE_NAMES = new Set([
+  '(null)',
+  'null',
+  'login',
+  'character select',
+  'character selection',
+  'title',
+  'act 1',
+  'act 2',
+  'act 3',
+  'act 4',
+  'act 5',
+  'cruel',
+  'interlude',
+  'endgame',
+  'atlas',
+]);
+
+// Area code fallback for any zones that only emit Generating level X area "..."
+const AREA_CODE_MAP = {
+  G1_1: 'The Riverbank',
+  G1_town: 'Clearfell Encampment',
+  G1_2: 'Clearfell',
+  G1_3: 'Mud Burrow',
+  G1_4: 'The Grelwood',
+  G1_5: 'The Red Vale',
+  G1_6: 'The Grim Tangle',
+  G1_7: 'Cemetery of the Eternals',
+  G1_8: 'The Hunting Grounds',
+  G1_9: 'Freythorn',
+  G1_11: 'Ogham Farmlands',
+  G1_12: 'Ogham Village',
+  G1_13_1: 'The Manor Ramparts',
+  G1_13_2: 'Ogham Manor',
+  G2_town: 'The Ardura Caravan',
+  G3_town: 'Ziggurat Encampment',
+};
+const GEN_AREA_RE = /Generating level\s+(\d+)\s+area\s+"([^"]+)"/i;
+
+const WHISPER_FROM_RE = /@From\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
+const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
+
+function findClientLogPath(customPath = '', runningExePath = '') {
+  if (customPath && fs.existsSync(customPath)) return customPath;
+  if (runningExePath) {
+    const fromProc = path.join(path.dirname(runningExePath), 'logs', 'Client.txt');
+    if (fs.existsSync(fromProc)) return fromProc;
+  }
+  for (const candidate of DEFAULT_CLIENT_LOG_PATHS) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function parseZoneFromLine(line) {
+  const ls = String(line || '').match(LOADING_SCREEN_ZONE_RE);
+  if (ls) {
+    const z = ls[1].trim();
+    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
+  }
+
+  const sc = String(line || '').match(SCENE_SOURCE_ZONE_RE);
+  if (sc) {
+    const z = sc[1].trim();
+    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
+  }
+
+  const ent = String(line || '').match(ENTERED_ZONE_RE);
+  if (ent) {
+    const z = ent[1].trim();
+    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
+  }
+
+  const gen = String(line || '').match(GEN_AREA_RE);
+  if (gen) {
+    const code = gen[2].trim();
+    if (AREA_CODE_MAP[code]) return AREA_CODE_MAP[code];
+  }
+
+  return null;
+}
+
+function parseCharacterLevelLine(line) {
+  const m = String(line || '').match(LEVEL_UP_CHAR_RE);
+  if (!m) return null;
+  return {
+    name: m[1].trim(),
+    className: m[2].trim(),
+    level: Number(m[3]),
+  };
+}
+
+function parseWhisperLine(line) {
+  const m = String(line || '').match(WHISPER_FROM_RE);
+  if (!m) return null;
+  const sender = m[1].trim();
+  const message = m[2].trim();
+  const tradeMatch = message.match(TRADE_WHISPER_RE);
+  return {
+    sender,
+    message,
+    isTrade: Boolean(tradeMatch),
+    item: tradeMatch ? tradeMatch[1].trim() : null,
+    price: tradeMatch && tradeMatch[2] ? tradeMatch[2].trim() : null,
+    league: tradeMatch && tradeMatch[3] ? tradeMatch[3].trim() : null,
+    stashTab: tradeMatch && tradeMatch[4] ? tradeMatch[4].trim() : null,
+    stashPos: tradeMatch && tradeMatch[5] ? { left: Number(tradeMatch[5]), top: Number(tradeMatch[6]) } : null,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+class ClientLogWatcher extends EventEmitter {
+  constructor(customPath = '', getRunningExeFn = null) {
+    super();
+    this.customPath = customPath;
+    this.getRunningExeFn = getRunningExeFn;
+    this.filePath = null;
+    this.offset = 0;
+    this.timer = null;
+    this.currentZone = null;
+    this.character = null; // { name, className, level }
+  }
+
+  async _resolveFilePath() {
+    let exePath = '';
+    if (typeof this.getRunningExeFn === 'function') {
+      try {
+        exePath = await this.getRunningExeFn();
+      } catch {
+        exePath = '';
+      }
+    }
+    return findClientLogPath(this.customPath, exePath);
+  }
+
+  _readTailAndParse(filePath) {
+    try {
+      const stat = fs.statSync(filePath);
+      // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
+      const startPos = Math.max(0, stat.size - 524288);
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(stat.size - startPos);
+      fs.readSync(fd, buf, 0, buf.length, startPos);
+      fs.closeSync(fd);
+      this.offset = stat.size;
+      this._parseChunk(buf.toString('utf8'), true);
+    } catch {
+      this.offset = 0;
+    }
+  }
+
+  async start() {
+    this.stop();
+    this.filePath = await this._resolveFilePath();
+    if (this.filePath) {
+      this._readTailAndParse(this.filePath);
+    }
+    this.timer = setInterval(() => this._poll(), 1200);
+  }
+
+  setPath(newPath) {
+    this.customPath = newPath;
+    this.start();
+  }
+
+  async _poll() {
+    if (!this.filePath || !fs.existsSync(this.filePath)) {
+      const discovered = await this._resolveFilePath();
+      if (discovered) {
+        this.filePath = discovered;
+        this._readTailAndParse(discovered);
+      }
+      return;
+    }
+
+    try {
+      const stat = fs.statSync(this.filePath);
+      if (stat.size < this.offset) {
+        this.offset = 0;
+      }
+      if (stat.size === this.offset) return;
+
+      const delta = stat.size - this.offset;
+      const fd = fs.openSync(this.filePath, 'r');
+      const buf = Buffer.alloc(delta);
+      fs.readSync(fd, buf, 0, delta, this.offset);
+      fs.closeSync(fd);
+      this.offset = stat.size;
+      this._parseChunk(buf.toString('utf8'), false);
+    } catch {
+      // Ignore transient lock
+    }
+  }
+
+  _parseChunk(text, initial) {
+    let lastZone = null;
+    let lastChar = null;
+
+    for (const line of text.split(/\r?\n/)) {
+      const zone = parseZoneFromLine(line);
+      if (zone) lastZone = zone;
+
+      const ch = parseCharacterLevelLine(line);
+      if (ch) lastChar = ch;
+
+      if (!initial) {
+        const whisper = parseWhisperLine(line);
+        if (whisper) {
+          this.emit('whisper', whisper);
+        }
+      }
+    }
+
+    if (lastZone && lastZone !== this.currentZone) {
+      this.currentZone = lastZone;
+      this.emit('zone', { zone: lastZone, initial });
+    }
+
+    if (lastChar) {
+      const changed =
+        !this.character ||
+        this.character.name !== lastChar.name ||
+        this.character.className !== lastChar.className ||
+        this.character.level !== lastChar.level;
+      if (changed) {
+        this.character = lastChar;
+        this.emit('character', { ...lastChar, initial });
+      }
+    }
+  }
+
+  stop() {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+}
+
+module.exports = {
+  ClientLogWatcher,
+  findClientLogPath,
+  parseZoneFromLine,
+  parseCharacterLevelLine,
+  parseWhisperLine,
+};

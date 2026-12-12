@@ -1,0 +1,288 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { fetchAvailableModels, callAiProvider, listProviderMetadata } = require('../hub/providers');
+const { createLocalHubServer } = require('../hub/server');
+const { parsePoe2Item, evaluateWaystoneDanger } = require('../hub/item-parser');
+const { parseZoneFromLine, parseCharacterLevelLine } = require('../overlay/client-log');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function mockJsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() { return body; },
+    async text() { return JSON.stringify(body); },
+  };
+}
+
+test('All 6 major AI providers fetch & filter live models cleanly', async () => {
+  const providers = listProviderMetadata();
+  assert.equal(providers.length, 6);
+
+  // 1. Gemini
+  const gemModels = await fetchAvailableModels({
+    provider: 'gemini',
+    apiKey: 'AIzaTestKey',
+    fetchImpl: async (url) => {
+      assert.ok(url.includes('generativelanguage.googleapis.com/v1beta/models'));
+      return mockJsonResponse({
+        models: [
+          { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/text-embedding-004', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+        ],
+      });
+    },
+  });
+  assert.equal(gemModels.length, 1);
+  assert.equal(gemModels[0].id, 'gemini-2.5-flash');
+
+  // 2. OpenAI
+  const oaiModels = await fetchAvailableModels({
+    provider: 'openai',
+    apiKey: 'sk-test',
+    fetchImpl: async (url, opts) => {
+      assert.equal(url, 'https://api.openai.com/v1/models');
+      assert.equal(opts.headers.Authorization, 'Bearer sk-test');
+      return mockJsonResponse({
+        data: [
+          { id: 'gpt-4o-mini', created: 200, owned_by: 'openai' },
+          { id: 'o3-mini', created: 300, owned_by: 'openai' },
+          { id: 'text-embedding-3-large', created: 400, owned_by: 'openai' },
+          { id: 'whisper-1', created: 100, owned_by: 'openai' },
+        ],
+      });
+    },
+  });
+  assert.deepEqual(oaiModels.map((m) => m.id), ['o3-mini', 'gpt-4o-mini']);
+
+  // 3. Anthropic
+  const claudeModels = await fetchAvailableModels({
+    provider: 'anthropic',
+    apiKey: 'sk-ant-test',
+    fetchImpl: async (url, opts) => {
+      assert.ok(url.startsWith('https://api.anthropic.com/v1/models'));
+      assert.equal(opts.headers['x-api-key'], 'sk-ant-test');
+      return mockJsonResponse({
+        data: [{ id: 'claude-sonnet-4-5-20250929', display_name: 'Claude Sonnet 4.5' }],
+      });
+    },
+  });
+  assert.equal(claudeModels[0].id, 'claude-sonnet-4-5-20250929');
+
+  // 4. xAI
+  const xaiModels = await fetchAvailableModels({
+    provider: 'xai',
+    apiKey: 'xai-test',
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://api.x.ai/v1/models');
+      return mockJsonResponse({
+        data: [{ id: 'grok-3-mini' }, { id: 'grok-2-image' }],
+      });
+    },
+  });
+  assert.deepEqual(xaiModels.map((m) => m.id), ['grok-3-mini']);
+
+  // 5. OpenRouter
+  const orModels = await fetchAvailableModels({
+    provider: 'openrouter',
+    apiKey: 'sk-or-test',
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://openrouter.ai/api/v1/models');
+      return mockJsonResponse({
+        data: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', context_length: 200000 }],
+      });
+    },
+  });
+  assert.equal(orModels[0].id, 'anthropic/claude-sonnet-4');
+
+  // 6. Ollama / Local
+  const ollamaModels = await fetchAvailableModels({
+    provider: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    fetchImpl: async () => mockJsonResponse({ data: [{ id: 'llama3.2:latest' }] }),
+  });
+  assert.equal(ollamaModels[0].id, 'llama3.2:latest');
+});
+
+test('Multi-provider callAiProvider formats requests properly for Gemini, OpenAI, and Anthropic', async () => {
+  // Gemini with screenshot + search grounding
+  const gOut = await callAiProvider({
+    provider: 'gemini',
+    apiKey: 'AIzaTest',
+    model: 'gemini-2.5-flash',
+    systemPrompt: 'PoE2 only',
+    userPrompt: 'Explain Spirit',
+    screenshotBase64: 'data:image/png;base64,AAAA',
+    enableGeminiSearch: true,
+    fetchImpl: async (url, opts) => {
+      assert.ok(url.includes('gemini-2.5-flash:generateContent'));
+      const payload = JSON.parse(opts.body);
+      assert.ok(payload.tools?.[0]?.google_search);
+      assert.equal(payload.contents[0].parts.length, 2);
+      return mockJsonResponse({ candidates: [{ content: { parts: [{ text: 'Spirit reserves persistent buffs.' }] } }] });
+    },
+  });
+  assert.equal(gOut.text, 'Spirit reserves persistent buffs.');
+
+  // Anthropic with screenshot
+  const aOut = await callAiProvider({
+    provider: 'anthropic',
+    apiKey: 'sk-ant-test',
+    model: 'claude-sonnet-4-5-20250929',
+    systemPrompt: 'PoE2 only',
+    userPrompt: 'Check item',
+    screenshotBase64: 'data:image/png;base64,BBBB',
+    fetchImpl: async (_url, opts) => {
+      const payload = JSON.parse(opts.body);
+      assert.equal(payload.messages[0].content[0].type, 'image');
+      return mockJsonResponse({ content: [{ type: 'text', text: 'Great bow!' }] });
+    },
+  });
+  assert.equal(aOut.text, 'Great bow!');
+
+  // OpenAI reasoning model omits temperature
+  const oOut = await callAiProvider({
+    provider: 'openai',
+    apiKey: 'sk-test',
+    model: 'o3-mini',
+    systemPrompt: 'PoE2 only',
+    userPrompt: 'How do Waystones work?',
+    fetchImpl: async (_url, opts) => {
+      const payload = JSON.parse(opts.body);
+      assert.equal(payload.temperature, undefined);
+      return mockJsonResponse({ choices: [{ message: { content: 'Waystones open Atlas maps.' } }] });
+    },
+  });
+  assert.equal(oOut.text, 'Waystones open Atlas maps.');
+});
+
+test('Local BYOK Hub API end-to-end: settings, live model fetch, KB save, and Waystone parse', async () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-'));
+  const mockFetch = async (url) => {
+    if (String(url).includes('api.openai.com/v1/models')) {
+      return mockJsonResponse({ data: [{ id: 'gpt-4o-mini', created: 100 }] });
+    }
+    if (String(url).includes('api.openai.com/v1/chat/completions')) {
+      return mockJsonResponse({ choices: [{ message: { content: '**TL;DR:** Test PoE2 answer.' } }] });
+    }
+    return mockJsonResponse({}, 404);
+  };
+
+  const { server } = createLocalHubServer({
+    dataDir: tmpData,
+    fetchImpl: mockFetch,
+    tradeClient: {
+      matchItemMods: async (item) => item,
+      getLeagues: async () => [{ id: 'Conquerors of Wraeclast', text: 'Conquerors of Wraeclast' }],
+      search: async () => ({ total: 0, listings: [] }),
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    // Save OpenAI key & provider
+    const saveRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiProvider: 'openai', apiKey: 'sk-local-test-1234', aiModel: 'gpt-4o-mini' }),
+    }).then((r) => r.json());
+    assert.equal(saveRes.settings.aiProvider, 'openai');
+    assert.equal(saveRes.settings.aiReady, true);
+    assert.equal(saveRes.settings.keyStatus.openai.hasKey, true);
+
+    // Fetch live models using saved key
+    const modRes = await fetch(`${base}/api/providers/models`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'openai', apiKey: '__KEEP__' }),
+    }).then((r) => r.json());
+    assert.equal(modRes.ok, true);
+    assert.equal(modRes.models[0].id, 'gpt-4o-mini');
+
+    // Ask AI -> calls OpenAI
+    const askRes = await fetch(`${base}/api/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'How does Delirium Instilling work in PoE2?' }),
+    }).then((r) => r.json());
+    assert.equal(askRes.ok, true);
+    assert.equal(askRes.provider, 'openai');
+    assert.ok(askRes.answer.includes('Test PoE2 answer'));
+
+    // Save note to Personal KB
+    const kbRes = await fetch(`${base}/api/kb/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'My Custom Note', body: 'Always cap honour res.', zone: 'Trial of the Sekhemas' }),
+    }).then((r) => r.json());
+    assert.equal(kbRes.ok, true);
+    assert.equal(kbRes.entry.sourceFile, 'personal_notes.md');
+  } finally {
+    server.close();
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
+});
+
+test('Waystone Danger & Client.txt parsers work cleanly in public edition', () => {
+  const ws = parsePoe2Item(`Item Class: Waystones
+Rarity: Rare
+Grim Vault
+Waystone (Tier 15)
+--------
+Waystone Tier: 15
+Waystone Drop Chance: +310%
+--------
+Item Level: 81
+--------
+Players cannot Regenerate Life, Mana or Energy Shield
+30% increased Monster Pack Size`);
+  const danger = evaluateWaystoneDanger(ws, ['cannot reg']);
+  assert.equal(danger.dangerous, true);
+
+  assert.equal(parseZoneFromLine('[INFO Client 1] [LOADING SCREEN] (The Jade Isles) Duration = 1.2s'), 'The Jade Isles');
+  assert.deepEqual(
+    parseCharacterLevelLine('2026/12/11 20:48:12 74375984 3ef23181 [INFO Client 47212] : HeroName (Huntress) is now level 12'),
+    { name: 'HeroName', className: 'Huntress', level: 12 }
+  );
+});
+
+test('Public repository hygiene check: zero private squad URLs, passphrases, or personal paths leaked', () => {
+  const forbidden = [
+    'poe2-companion-hub.onrender.com',
+    'poe2-squad',
+    'WAITING_ON_YOU',
+    'Katana Research Studio',
+    'OWNER_TOKEN',
+    'Randy Only',
+  ];
+
+  const filesToScan = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (['node_modules', 'dist', '.git', 'data'].includes(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|json|html|css|md)$/i.test(entry.name) && entry.name !== 'public-edition.test.js') {
+        filesToScan.push(full);
+      }
+    }
+  }
+  walk(ROOT);
+
+  for (const f of filesToScan) {
+    const content = fs.readFileSync(f, 'utf8');
+    for (const bad of forbidden) {
+      assert.ok(
+        !content.includes(bad),
+        `Public repo hygiene violation: "${bad}" found in ${path.relative(ROOT, f)}`
+      );
+    }
+  }
+});
