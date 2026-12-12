@@ -83,5 +83,14 @@ npm run dist:win
 - **Zero game injection or memory reading:** Only reads PoE2's plain-text `Client.txt` log file and standard clipboard (`Ctrl+C`) text.
 - **1-action-per-keypress rule:** Auto-pause, `F5`–`F8` chat commands, and Trade Whisper buttons each send at most one single game action per user keypress/click and only fire while Path of Exile 2 is the active window.
 
+## Credits & Acknowledgements
+PoE2 Companion is written from scratch in Electron & Node.js, standing on the shoulders of the incredible Path of Exile open-source and community ecosystem:
+- **[Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2)** (Kvan7) & **[Awakened PoE Trade](https://github.com/SnosMe/awakened-poe-trade)** (SnosMe) — Design inspiration for the `Ctrl+D` price-checking UX, mod filtering workflow, and GGG ToS-safe read-only overlay philosophy.
+- **[poe.re](https://poe.re/)** (veiset) — Inspiration for the shortest-safe-phrasing vendor & stash Regex Filter Creator.
+- **[PoE2DB](https://poe2db.tw/)** (Chuanhsing), **[PoE2 Wiki](https://www.poe2wiki.net/)**, and **[PathOfExile.gg](https://pathofexile.gg/)** — Community-maintained Path of Exile 2 campaign, boss, and item databases.
+- **[poe.ninja](https://poe.ninja/poe2)** — Live Path of Exile 2 Currency Exchange rates API.
+- **Grinding Gear Games** — Official Path of Exile 2 Trade API (`pathofexile.com/api/trade2`) and `Client.txt` log format.
+- **Open-Source Runtime & Tooling:** Electron, Express, and electron-builder.
+
 ## License
 MIT License — see [LICENSE](LICENSE). Not affiliated with Grinding Gear Games.
