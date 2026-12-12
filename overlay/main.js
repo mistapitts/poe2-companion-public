@@ -39,6 +39,7 @@ function getDefaultClientConfig() {
     configSchemaVersion: 1,
     buildCard: '',
     autoCharacter: null,
+    characterProgress: {},
     clientLogPath: '',
     voiceTldrEnabled: false,
     onlyShowInPoe2: true,
@@ -131,6 +132,7 @@ function loadClientConfig() {
         dangerFilters: Array.isArray(saved.dangerFilters) && saved.dangerFilters.length
           ? saved.dangerFilters
           : defaults.dangerFilters,
+        characterProgress: { ...(saved.characterProgress || {}) },
         hudLayout: {
           zoneGuide: { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) },
           answerCard: { ...defaults.hudLayout.answerCard, ...(saved.hudLayout?.answerCard || {}) },
@@ -159,6 +161,9 @@ function saveClientConfig(patch) {
       replies: patch.whisperOptions?.replies !== undefined ? patch.whisperOptions.replies : current.whisperOptions.replies,
     },
     dangerFilters: patch.dangerFilters !== undefined ? patch.dangerFilters : current.dangerFilters,
+    characterProgress: patch.characterProgress !== undefined
+      ? { ...(current.characterProgress || {}), ...patch.characterProgress }
+      : (current.characterProgress || {}),
     hudLayout: patch.hudLayout
       ? {
           zoneGuide: { ...current.hudLayout.zoneGuide, ...(patch.hudLayout.zoneGuide || {}) },
@@ -177,14 +182,20 @@ function saveClientConfig(patch) {
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   const kbDir = path.join(__dirname, '..', 'kb');
-  const { server } = createLocalHubServer({ dataDir, kbDir });
+  const { server, agentInbox } = createLocalHubServer({ dataDir, kbDir });
   localServer = server;
   await new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
+    const finish = () => {
       const addr = server.address();
       localApiUrl = `http://127.0.0.1:${addr.port}`;
+      agentInbox.configure({ apiBaseUrl: localApiUrl });
       resolve();
+    };
+    server.once('error', () => {
+      // Fallback to any free port if 4829 is occupied
+      server.listen(0, '127.0.0.1', finish);
     });
+    server.listen(4829, '127.0.0.1', finish);
   });
 }
 
@@ -490,6 +501,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('overlay:get-local-api-url', () => localApiUrl);
   ipcMain.handle('overlay:open-external', (_e, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
+    return false;
+  });
+  ipcMain.handle('overlay:open-folder', (_e, dirPath) => {
+    if (typeof dirPath === 'string' && dirPath.trim()) {
+      fs.mkdirSync(dirPath, { recursive: true });
+      return shell.openPath(dirPath);
+    }
     return false;
   });
   ipcMain.handle('overlay:copy-clipboard', (_e, text) => {

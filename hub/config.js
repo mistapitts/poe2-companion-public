@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { PROVIDERS } = require('./providers');
+const { getDefaultInboxDir } = require('./agent-inbox');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -18,9 +19,20 @@ function atomicWriteJson(filePath, data) {
 }
 
 function getDefaultConfig() {
+  const hasAnyEnvKey = Boolean(
+    process.env.GEMINI_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      process.env.ANTHROPIC_API_KEY ||
+      process.env.XAI_API_KEY ||
+      process.env.OPENROUTER_API_KEY
+  );
   return {
     port: Number(process.env.PORT || 4829),
     host: '127.0.0.1',
+    // Default to Local Agent Inbox (no API key required!) unless an API key env var is set
+    aiMode: hasAnyEnvKey ? 'api' : 'agent-inbox',
+    agentInboxDir: process.env.POE2_AGENT_INBOX_DIR || getDefaultInboxDir(),
+    agentAnswersDir: process.env.POE2_AGENT_ANSWERS_DIR || '',
     aiProvider: 'gemini',
     aiModels: {
       gemini: PROVIDERS.gemini.defaultModel,
@@ -42,7 +54,7 @@ function getDefaultConfig() {
     geminiSearchGrounding: true,
     checkLocalKbFirst: true,
     poe2League: process.env.POE2_LEAGUE || 'Conquerors of Wraeclast',
-    poe2PatchTag: 'poe2-launch',
+    poe2PatchTag: 'poe2-1.0-conquerors',
   };
 }
 
@@ -72,6 +84,16 @@ function saveConfig(patch, settingsPath) {
     apiKeys: { ...current.apiKeys },
   };
 
+  if (patch.aiMode === 'api' || patch.aiMode === 'agent-inbox') {
+    next.aiMode = patch.aiMode;
+  }
+  if (patch.agentInboxDir !== undefined) {
+    const clean = String(patch.agentInboxDir || '').trim();
+    next.agentInboxDir = clean || getDefaultInboxDir();
+  }
+  if (patch.agentAnswersDir !== undefined) {
+    next.agentAnswersDir = String(patch.agentAnswersDir || '').trim();
+  }
   if (patch.aiProvider && PROVIDERS[patch.aiProvider]) {
     next.aiProvider = patch.aiProvider;
   }
@@ -139,9 +161,13 @@ function toPublicConfig(cfg) {
     };
   }
   return {
+    aiMode: cfg.aiMode || 'agent-inbox',
+    agentInboxDir: cfg.agentInboxDir || getDefaultInboxDir(),
+    agentAnswersDir: cfg.agentAnswersDir || '',
     aiProvider: cfg.aiProvider,
     aiModel: cfg.aiModels?.[cfg.aiProvider] || PROVIDERS[cfg.aiProvider]?.defaultModel || '',
-    aiReady: isProviderReady(cfg),
+    aiReady: cfg.aiMode === 'agent-inbox' ? true : isProviderReady(cfg),
+    apiKeyReady: isProviderReady(cfg),
     keyStatus,
     ollamaBaseUrl: cfg.ollamaBaseUrl,
     geminiSearchGrounding: Boolean(cfg.geminiSearchGrounding),

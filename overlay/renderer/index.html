@@ -25,7 +25,11 @@
         <strong id="zone-widget-name">Clearfell</strong>
       </div>
       <div class="header-right">
-        <span class="muted small">Alt+C Zones · Alt+L Move</span>
+        <span class="zone-step-controls hud-interactive" title="Adjust active campaign quest step">
+          <button id="zone-step-prev-btn" class="zone-step-btn" title="Previous quest step">◀</button>
+          <button id="zone-step-next-btn" class="zone-step-btn" title="Mark step done / next quest">✓</button>
+        </span>
+        <span class="muted small">Alt+C · Alt+L</span>
       </div>
     </div>
     <div id="zone-widget-body" class="hud-widget-body"></div>
@@ -88,6 +92,7 @@
           <button class="tab-btn active" data-tab="ask">Ask AI</button>
           <button class="tab-btn" data-tab="price">Price Check</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
+          <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
           <button class="tab-btn" data-tab="guides">Trials &amp; Rates</button>
           <button class="tab-btn" data-tab="kb">Knowledge Base <span id="kb-count-badge" class="count-pill">0</span></button>
           <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
@@ -229,6 +234,23 @@
         <div id="regex-catalog-accordion" class="regex-accordion"></div>
       </section>
 
+      <!-- TAB 3B: POE2 GUIDE (6-ACT ZONES, QUESTS, BOSS DIRECTORY & PERMANENT BUFFS) -->
+      <section id="tab-guide" class="tab-view hidden">
+        <div class="guide-subtabs">
+          <div class="guide-subtab-btns">
+            <button class="btn btn-secondary btn-sm guide-subtab-btn active" data-guide-sub="zones">🗺️ Zones &amp; Quests</button>
+            <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="bosses">☠ Boss Directory</button>
+            <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="buffs">★ Permanent Buffs</button>
+          </div>
+          <span id="guide-sync-meta" class="muted small">Acts 1–6 (1.0 Launch · Auto-Updates Without Reinstall)</span>
+        </div>
+        <div class="kb-toolbar">
+          <input id="guide-search-input" type="text" placeholder="Search quest name, area, map, boss name (e.g. Rust King, Manoki, Hooded One, Spirit, Rakiata)..." />
+          <button id="guide-sync-btn" class="btn btn-secondary btn-sm" title="Download latest Acts 1–6 quest & boss updates from GitHub without reinstalling">↻ Check for Guide Updates</button>
+        </div>
+        <div id="guide-accordion" class="regex-accordion"></div>
+      </section>
+
       <!-- TAB 4: ASCENDANCY TRIALS CHEAT SHEET & LIVE CURRENCY RATES -->
       <section id="tab-guides" class="tab-view hidden">
         <div class="settings-grid">
@@ -294,9 +316,72 @@
         <div id="kb-list" class="scroll-list"></div>
       </section>
 
-      <!-- TAB 6: BRING YOUR OWN API KEY (ALL MAJOR AI PLATFORMS + LIVE MODEL DROPDOWN) -->
+      <!-- TAB 6: AI SETUP (OPTIONAL API KEY — LOCAL AGENT INBOX BY DEFAULT OR DIRECT BYOK!) -->
       <section id="tab-aiSetup" class="tab-view hidden">
-        <div class="settings-grid">
+        <div class="settings-card" style="margin-bottom:10px;">
+          <div class="list-card-head">
+            <h3>How Should PoE2 Companion Answer Your Questions?</h3>
+            <span id="ai-mode-badge" class="pill">Mode: Local AI Agent Inbox (No API Key Needed)</span>
+          </div>
+          <div class="form-actions" style="margin-top:4px;">
+            <label class="checkbox-inline" style="cursor:pointer;">
+              <input type="radio" name="ai-mode-radio" id="ai-mode-agent" value="agent-inbox" checked />
+              <strong>🤖 Local AI Agent Inbox Folder (Default — No API Key Needed!)</strong>
+            </label>
+            <label class="checkbox-inline" style="cursor:pointer;">
+              <input type="radio" name="ai-mode-radio" id="ai-mode-api" value="api" />
+              <strong>🔑 Direct API Key (Optional — Gemini, OpenAI, Claude, Grok, OpenRouter, Ollama)</strong>
+            </label>
+          </div>
+          <label class="checkbox-inline" style="margin-top:4px;">
+            <input type="checkbox" id="ai-check-kb-first" checked />
+            Check built-in PoE2 Knowledge Base first (instant &amp; $0 for saved answers)
+          </label>
+        </div>
+
+        <!-- MODE A: LOCAL AGENT INBOX FOLDER + SELF-SETUP AGENT API -->
+        <div id="ai-agent-panel" class="settings-grid">
+          <div class="settings-card">
+            <h3>1. Local Agent Inbox &amp; Watched Answers Folder</h3>
+            <p class="muted small">Each question saves a folder (<code>question.json</code>, <code>question.md</code>, <code>screenshot.png</code>, <code>item.txt</code>, <code>voice.webm</code>) for your local AI agent to answer — PoE2 Companion watches the answers folder and pops replies onto your HUD automatically!</p>
+
+            <label>Inbox Folder Path (questions &amp; AGENT_INSTRUCTIONS.md)
+              <input id="agent-inbox-dir" type="text" placeholder="Documents\PoE2-Companion-Inbox" />
+            </label>
+            <label>Custom Answers Folder Path (optional — blank = &lt;Inbox&gt;\answers)
+              <input id="agent-answers-dir" type="text" placeholder="Auto: <Inbox>\answers" />
+            </label>
+            <div class="form-actions">
+              <button id="agent-save-paths-btn" class="btn btn-primary btn-sm">Save Inbox Folders</button>
+              <button id="agent-open-folder-btn" class="btn btn-secondary btn-sm">📂 Open Inbox Folder</button>
+            </div>
+            <div id="agent-status-line" class="status-line hidden"></div>
+          </div>
+
+          <div class="settings-card">
+            <h3>2. 1-Click Setup Prompt for Your AI Agent</h3>
+            <p class="muted small">Pick your AI agent, click copy, and paste it into your agent chat — it will read our local API (<code>/api/agent/instructions</code>) and set up its own watcher automatically!</p>
+            <label>Which AI Agent Are You Using?
+              <select id="agent-type-select">
+                <option value="antigravity">Google Antigravity</option>
+                <option value="claude">Claude Code</option>
+                <option value="gemini_cli">Gemini CLI</option>
+                <option value="codex">OpenAI Codex CLI (note: ChatGPT Web cannot run watchers)</option>
+                <option value="cursor">Cursor / Windsurf / OpenCode</option>
+                <option value="other">Other Local AI Agent / Custom Script</option>
+              </select>
+            </label>
+            <div id="agent-type-tip" class="muted small"></div>
+            <div class="form-actions">
+              <button id="agent-copy-prompt-btn" class="btn btn-primary btn-sm">📋 Copy Setup Prompt for My Agent</button>
+              <button id="agent-copy-api-btn" class="btn btn-secondary btn-sm">Copy Local API URL</button>
+            </div>
+            <div id="agent-queue-summary" class="muted small" style="margin-top:4px;"></div>
+          </div>
+        </div>
+
+        <!-- MODE B: OPTIONAL DIRECT API KEY (ALL MAJOR PLATFORMS + LIVE MODEL DROPDOWN) -->
+        <div id="ai-direct-panel" class="settings-grid hidden">
           <div class="settings-card">
             <h3>1. Choose Your AI Platform &amp; API Key</h3>
             <p class="muted small">Your API keys are saved <strong>locally on your PC only</strong> and sent directly to your chosen AI provider — no middleman servers.</p>
@@ -343,13 +428,9 @@
               <input type="checkbox" id="ai-gemini-search" checked />
               Enable Google Search grounding (Gemini verifies latest PoE2 patches)
             </label>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="ai-check-kb-first" checked />
-              Check built-in PoE2 Knowledge Base first (instant &amp; $0 for saved answers)
-            </label>
 
             <div class="form-actions" style="margin-top:6px;">
-              <button id="ai-save-btn" class="btn btn-primary">Save AI Settings</button>
+              <button id="ai-save-btn" class="btn btn-primary">Save API Key &amp; Model</button>
               <button id="ai-test-btn" class="btn btn-secondary">Test Connection</button>
             </div>
             <div id="ai-setup-status" class="status-line hidden"></div>
@@ -449,6 +530,7 @@
   </div>
 
   <script src="regex-catalog.js"></script>
+  <script src="guide.js"></script>
   <script src="tutorial.js"></script>
   <script src="app.js"></script>
 </body>

@@ -187,12 +187,13 @@ test('Local BYOK Hub API end-to-end: settings, live model fetch, KB save, and Wa
   const base = `http://127.0.0.1:${server.address().port}`;
 
   try {
-    // Save OpenAI key & provider
+    // Save OpenAI key & provider (explicitly switches to Direct API mode)
     const saveRes = await fetch(`${base}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ aiProvider: 'openai', apiKey: 'sk-local-test-1234', aiModel: 'gpt-4o-mini' }),
+      body: JSON.stringify({ aiMode: 'api', aiProvider: 'openai', apiKey: 'sk-local-test-1234', aiModel: 'gpt-4o-mini' }),
     }).then((r) => r.json());
+    assert.equal(saveRes.settings.aiMode, 'api');
     assert.equal(saveRes.settings.aiProvider, 'openai');
     assert.equal(saveRes.settings.aiReady, true);
     assert.equal(saveRes.settings.keyStatus.openai.hasKey, true);
@@ -251,6 +252,85 @@ Players cannot Regenerate Life, Mana or Energy Shield
     parseCharacterLevelLine('2026/12/11 20:48:12 74375984 3ef23181 [INFO Client 47212] : HeroName (Huntress) is now level 12'),
     { name: 'HeroName', className: 'Huntress', level: 12 }
   );
+});
+
+test('Local Agent Inbox (No API Key Mode): creates per-question folder with media, exposes Agent API, and watches answers/', async () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-agent-'));
+  const inboxDir = path.join(tmpData, 'my-inbox');
+  const answersDir = path.join(tmpData, 'my-answers');
+
+  const { server, agentInbox } = createLocalHubServer({
+    dataDir: tmpData,
+    watchAnswers: false,
+    tradeClient: { matchItemMods: async (i) => i, getLeagues: async () => [], search: async () => ({ total: 0, listings: [] }) },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  agentInbox.configure({ apiBaseUrl: base });
+
+  try {
+    // 1. Agent configures custom inbox & answers folder via API
+    const cfgRes = await fetch(`${base}/api/agent/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiMode: 'agent-inbox', agentInboxDir: inboxDir, agentAnswersDir: answersDir }),
+    }).then((r) => r.json());
+    assert.equal(cfgRes.ok, true);
+    assert.ok(fs.existsSync(path.join(inboxDir, 'AGENT_INSTRUCTIONS.md')));
+
+    // 2. Agent reads instructions endpoint
+    const instRes = await fetch(`${base}/api/agent/instructions`).then((r) => r.json());
+    assert.equal(instRes.ok, true);
+    assert.ok(instRes.agentGuides.claude && instRes.agentGuides.antigravity && instRes.agentGuides.codex);
+
+    // 3. User asks a question with screenshot, item & voice — NO API key needed!
+    const askRes = await fetch(`${base}/api/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Is this bow good for Act 5 Oriath?',
+        zone: 'Oriath Harbour',
+        itemText: 'Item Class: Bows\nRarity: Rare\nTest Bow',
+        screenshotBase64: 'data:image/png;base64,iVBORw0KGgo=',
+        audioBase64: 'data:audio/webm;base64,GkXfoA==',
+      }),
+    }).then((r) => r.json());
+    assert.equal(askRes.ok, true);
+    assert.equal(askRes.queuedToInbox, true);
+    assert.ok(askRes.questionId);
+
+    const qFolder = path.join(inboxDir, 'questions', askRes.questionId);
+    assert.ok(fs.existsSync(path.join(qFolder, 'question.json')));
+    assert.ok(fs.existsSync(path.join(qFolder, 'question.md')));
+    assert.ok(fs.existsSync(path.join(qFolder, 'item.txt')));
+    assert.ok(fs.existsSync(path.join(qFolder, 'screenshot.png')));
+    assert.ok(fs.existsSync(path.join(qFolder, 'voice.webm')));
+
+    // 4. Agent drops an answer file into answersDir -> watcher picks it up & auto-saves to KB!
+    let receivedEvent = null;
+    agentInbox.once('answer', (rec) => { receivedEvent = rec; });
+    fs.writeFileSync(
+      path.join(answersDir, `${askRes.questionId}.json`),
+      JSON.stringify({
+        questionId: askRes.questionId,
+        title: 'Act 5 Bow Upgrade Check',
+        tldr: 'Solid leveling bow for Oriath.',
+        answer: '- Good physical rolls for Act 5 Oriath.',
+        agentName: 'Test Agent',
+        saveToKb: true,
+      }),
+      'utf8'
+    );
+    const delivered = agentInbox.scanAnswersFolder();
+    assert.equal(delivered.length, 1);
+    assert.equal(receivedEvent?.agentName, 'Test Agent');
+
+    const kbRes = await fetch(`${base}/api/kb`).then((r) => r.json());
+    assert.ok(kbRes.entries.some((e) => e.heading === 'Act 5 Bow Upgrade Check'));
+  } finally {
+    server.close();
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  }
 });
 
 test('Public repository hygiene check: zero private squad URLs, passphrases, or personal paths leaked', () => {

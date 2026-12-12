@@ -796,4 +796,75 @@ kbd {
   font-size: 12px;
 }
 .advanced-details summary:hover { color: var(--gold-bright); }
-.panel { width: 840px; max-width: 96vw; }
+.panel { width: 880px; max-width: 96vw; }
+
+/* Smart Quest Tracker & PoE2 Guide Tab */
+.guide-pending-banner {
+  background: rgba(94, 152, 240, 0.14);
+  border: 1px solid rgba(118, 176, 255, 0.55);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #cbe2ff;
+  margin-bottom: 5px;
+}
+.guide-active-quest-banner {
+  background: rgba(212, 162, 76, 0.14);
+  border: 1px solid rgba(235, 188, 104, 0.6);
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 5px;
+}
+.guide-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+.guide-subtab-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.guide-subtab-btn.active {
+  background: rgba(212, 162, 76, 0.22);
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+.guide-card-body {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.guide-rewards-wrap {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.guide-reward-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.guide-reward-row.permanent { color: var(--gold-bright); }
+.zone-step-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 4px;
+}
+.zone-step-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--gold-bright);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.zone-step-btn:hover { background: rgba(212, 162, 76, 0.25); border-color: var(--gold-bright); }

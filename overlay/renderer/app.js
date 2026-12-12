@@ -6,6 +6,11 @@ const state = {
   hubSettings: null,
   providers: [],
   fetchedModels: [],
+  agentInstructions: null,
+  allCampaignZones: [],
+  extraBosses: [],
+  guideSubTab: 'zones',
+  eventSource: null,
   currentZone: null,
   currentZoneGuide: null,
   currentZoneKbEntries: [],
@@ -79,9 +84,15 @@ function updateActiveProviderPill() {
   const pill = $('active-provider-pill');
   const s = state.hubSettings;
   if (!s) return;
+  if (s.aiMode !== 'api') {
+    pill.textContent = '🤖 Local Agent Inbox (No API Key)';
+    pill.style.borderColor = 'rgba(104, 211, 136, 0.55)';
+    pill.style.color = '#9df0b3';
+    return;
+  }
   const prov = state.providers.find((p) => p.id === s.aiProvider);
   const badge = prov?.badge || s.aiProvider;
-  if (s.aiReady) {
+  if (s.apiKeyReady) {
     pill.textContent = `AI: ${badge} · ${s.aiModel}`;
     pill.style.borderColor = 'rgba(104, 211, 136, 0.5)';
     pill.style.color = '#9df0b3';
@@ -256,8 +267,90 @@ function setHudEditMode(enabled) {
 }
 
 // ==========================================
-// ZONE GUIDE, BOSS DODGE TIPS & CHASE DROPS
+// PER-CHARACTER QUEST PROGRESS & SMART ZONE GUIDE
 // ==========================================
+function getActiveCharKey() {
+  const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
+  return (ch?.name || 'default').trim().toLowerCase() || 'default';
+}
+
+function getActiveCharProgress() {
+  const key = getActiveCharKey();
+  const map = state.clientConfig?.characterProgress || {};
+  return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
+}
+
+async function saveActiveCharProgress(patch) {
+  const key = getActiveCharKey();
+  const cur = getActiveCharProgress();
+  const nextEntry = { ...cur, ...patch };
+  state.clientConfig = await api.saveClientConfig({
+    characterProgress: { [key]: nextEntry },
+  });
+  return nextEntry;
+}
+
+async function recordVisitedZone(zoneName) {
+  if (!zoneName) return;
+  const cur = getActiveCharProgress();
+  const exists = (cur.visitedZones || []).some((z) => z.toLowerCase() === zoneName.toLowerCase());
+  const nextVisited = exists ? cur.visitedZones : [...(cur.visitedZones || []), zoneName];
+  const zoneObj = (state.allCampaignZones || []).find((z) => z.name.toLowerCase() === zoneName.toLowerCase());
+  const patch = { visitedZones: nextVisited };
+  if (zoneObj && typeof zoneObj.stepOrder === 'number' && cur.manualStepOrder && zoneObj.stepOrder >= cur.manualStepOrder) {
+    patch.manualStepOrder = null;
+  }
+  if (!exists || patch.manualStepOrder !== undefined) {
+    await saveActiveCharProgress(patch);
+  }
+}
+
+async function nudgeQuestStep(delta) {
+  const steps = (state.allCampaignZones || [])
+    .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
+    .map((z) => z.stepOrder)
+    .filter((v, i, a) => a.indexOf(v) === i)
+    .sort((a, b) => a - b);
+  if (!steps.length) return;
+  const view = window.POE2_GUIDE.resolveSmartZoneView({
+    guide: state.currentZoneGuide,
+    allZones: state.allCampaignZones,
+    charProgress: getActiveCharProgress(),
+  });
+  const curOrder = view.effectiveOrder || (state.currentZoneGuide?.stepOrder || steps[0]);
+  let idx = steps.findIndex((s) => s >= curOrder);
+  if (idx === -1) idx = steps.length - 1;
+  const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + delta));
+  await saveActiveCharProgress({ manualStepOrder: steps[nextIdx] });
+  renderZoneGuideWidget();
+  const targetZ = state.allCampaignZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown);
+  if (targetZ) showToast('Quest Step Updated', `Active Quest: Act ${targetZ.act} · ${targetZ.name}`);
+}
+
+function renderPoE2GuideView() {
+  if (!window.POE2_GUIDE) return;
+  window.POE2_GUIDE.renderPoE2GuideTab({
+    containerEl: $('guide-accordion'),
+    allZones: state.allCampaignZones,
+    extraBosses: state.extraBosses,
+    subTab: state.guideSubTab,
+    searchQuery: $('guide-search-input')?.value || '',
+    charProgress: getActiveCharProgress(),
+    onToggleReward: async (rewardId, checked) => {
+      const cur = getActiveCharProgress();
+      const set = new Set(cur.checkedRewards || []);
+      if (checked) set.add(rewardId);
+      else set.delete(rewardId);
+      await saveActiveCharProgress({ checkedRewards: Array.from(set) });
+      renderPoE2GuideView();
+    },
+    onPreviewZone: (zoneName) => {
+      loadZoneGuide(zoneName, { recordVisit: false });
+      showToast('Zone HUD Preview', zoneName);
+    },
+  });
+}
+
 function renderZoneGuideWidget() {
   const opts = state.clientConfig?.zoneGuideOptions || {};
   const widget = $('widget-zoneGuide');
@@ -269,81 +362,114 @@ function renderZoneGuideWidget() {
   }
 
   widget.classList.remove('hidden');
-  widget.classList.toggle('chase-boss-alert', Boolean(g?.specialBossDrop));
-  $('zone-widget-act').textContent = g?.specialBossDrop ? '🔥 CHASE BOSS' : (g?.act || 'PoE2');
-  $('zone-widget-name').textContent = g?.zone || state.currentZone || 'Unknown Zone';
+  widget.classList.toggle('chase-boss', Boolean(g?.isEndgameBossMap));
+  const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : 'PoE2';
+  $('zone-widget-act').textContent = g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
+  $('zone-widget-name').textContent = g?.name || state.currentZone || 'Unknown Zone';
+
+  const smart = window.POE2_GUIDE
+    ? window.POE2_GUIDE.resolveSmartZoneView({
+        guide: g,
+        allZones: state.allCampaignZones,
+        charProgress: getActiveCharProgress(),
+      })
+    : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, infoPendingBanner: null };
 
   const parts = [];
-  if (g?.specialBossDrop) {
-    parts.push(`<div class="zone-chase-banner">★ SPECIAL BOSS DROP MAP — ${escapeHtml(g.specialBossDrop.boss)}</div>`);
-    parts.push(`<div class="zone-section-label">HIGH-VALUE EXCLUSIVE DROPS</div>`);
-    for (const drop of g.specialBossDrop.drops || []) {
-      parts.push(`<div class="zone-reward-item permanent">★ <strong>${escapeHtml(drop)}</strong></div>`);
-    }
-    if (g.specialBossDrop.note) parts.push(`<div class="zone-chase-note">${escapeHtml(g.specialBossDrop.note)}</div>`);
+  if (smart.infoPendingBanner) {
+    parts.push(`<div class="guide-pending-banner">${escapeHtml(smart.infoPendingBanner)}</div>`);
+  }
+  if (g?.isEndgameBossMap && Array.isArray(g.chaseDrops) && g.chaseDrops.length) {
+    const drops = g.chaseDrops.map((d) => `<div>★ ${escapeHtml(d)}</div>`).join('');
+    parts.push(`<div class="chase-drop-banner"><strong>🔥 SPECIAL BOSS DROP MAP — ${escapeHtml(g.bossName || g.name)}</strong>${drops}</div>`);
   }
 
   if (g && opts.showCampaignGuide !== false) {
-    parts.push(`<div class="zone-section-label">REQUIRED CAMPAIGN OBJECTIVE</div>`);
-    parts.push(`<div>${escapeHtml(g.requiredObjective)}</div>`);
-    if (g.nextZone) parts.push(`<div class="zone-next">→ Next: ${escapeHtml(g.nextZone)}</div>`);
+    if (smart.stageOverride) {
+      parts.push(`<div class="guide-active-quest-banner">
+        <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label)}</div>
+        <div>${escapeHtml(smart.stageOverride.objective)}</div>
+        ${smart.stageOverride.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(smart.stageOverride.nextZone)}</div>` : ''}
+      </div>`);
+    } else if (smart.isRevisitingEarlier && smart.activeCampaignStep) {
+      const cur = smart.activeCampaignStep;
+      parts.push(`<div class="guide-active-quest-banner">
+        <div class="zone-section-label" style="color:#f5d48e;">Your Current Quest (Act ${escapeHtml(cur.act)} · ${escapeHtml(cur.name)})</div>
+        <div>${escapeHtml(cur.requiredObjective)}</div>
+        ${cur.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(cur.nextZone)}</div>` : ''}
+      </div>`);
+    } else {
+      parts.push(`<div class="zone-section">
+        <div class="zone-section-label">${g.isEndgameBossMap ? 'Map Priority' : (g.questName ? `Quest · ${escapeHtml(g.questName)}` : 'Required Campaign Objective')}</div>
+        <div>${escapeHtml(g.requiredObjective)}</div>
+        ${g.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(g.nextZone)}</div>` : ''}
+      </div>`);
+    }
   }
 
   if (g && opts.showExitTips !== false && g.exitTip) {
-    parts.push(`<div class="zone-section-label">EXIT LAYOUT TIP</div>`);
-    parts.push(`<div class="muted">${escapeHtml(g.exitTip)}</div>`);
+    parts.push(`<div class="zone-section"><div class="zone-section-label">Exit Layout Tip</div><div class="muted">${escapeHtml(g.exitTip)}</div></div>`);
   }
 
   if (g && opts.showRewardsAdvisor !== false && Array.isArray(g.rewards) && g.rewards.length) {
-    parts.push(`<div class="zone-section-label">AREA REWARDS</div>`);
-    for (const r of g.rewards) {
-      parts.push(`<div class="zone-reward-item ${r.permanent ? 'permanent' : ''}">${r.permanent ? '★' : '•'} <strong>${escapeHtml(r.source)}:</strong> ${escapeHtml(r.reward)}</div>`);
-    }
+    const items = g.rewards
+      .map((r) => {
+        const cls = r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
+        const icon = r.permanent ? '★ ' : r.priority === 'skip' ? '↷ ' : '• ';
+        return `<div class="reward-item ${cls}"><strong>${icon}${escapeHtml(r.target)}:</strong> ${escapeHtml(r.reward)}</div>`;
+      })
+      .join('');
+    parts.push(`<div class="zone-section"><div class="zone-section-label">Area Rewards</div>${items}</div>`);
   }
 
   if (g && opts.showBossTips !== false && g.bossTips) {
     const bt = g.bossTips;
-    parts.push(`<div class="zone-boss-box"><div class="zone-boss-title">☠ BOSS TIPS — ${escapeHtml(bt.boss || 'Area Boss')}</div><div><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut || '')}</div>${bt.special ? `<div class="muted" style="margin-top:3px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}</div>`);
+    parts.push(`<div class="boss-tip-box"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss Tips · ${escapeHtml(bt.boss || 'Area Boss')}</div><div><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut || '')}</div>${bt.special ? `<div class="muted" style="margin-top:2px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}</div>`);
   }
 
-  if (g && g.endgameHeadsUp) {
-    parts.push(`<div class="zone-endgame-hint">🔮 <strong>Endgame Chase Heads-Up:</strong> ${escapeHtml(g.endgameHeadsUp)}</div>`);
+  if (g && g.endgameForeshadow) {
+    parts.push(`<div class="foreshadow-note"><strong>Later in Endgame Maps:</strong> ${escapeHtml(g.endgameForeshadow)}</div>`);
   }
 
-  if (g && state.showConnectedZones && Array.isArray(g.connectedZones) && g.connectedZones.length) {
-    parts.push(`<div class="zone-section-label">CONNECTED ZONES (Alt+C to hide)</div>`);
-    for (const cz of g.connectedZones) {
-      parts.push(`<div class="zone-connected-row"><strong>${escapeHtml(cz.zone)}</strong> — ${escapeHtml(cz.summary)}</div>`);
-    }
+  if (g && state.showConnectedZones && Array.isArray(g.connectedDetails) && g.connectedDetails.length) {
+    const connHtml = g.connectedDetails
+      .map((c) => {
+        const perm = (c.rewards || []).filter((r) => r.permanent);
+        const summary = perm.length
+          ? perm.map((p) => `★ ${p.target}: ${p.reward}`).join(' | ')
+          : c.nextZone ? `Leads → ${c.nextZone}` : 'No permanent buffs';
+        return `<div class="reward-item ${perm.length ? 'permanent' : ''}"><strong>${escapeHtml(c.name)}:</strong> ${escapeHtml(summary)}</div>`;
+      })
+      .join('');
+    parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (Alt+C to hide)</div>${connHtml}</div>`);
   }
 
   if (state.currentZoneKbEntries.length) {
-    parts.push(`<div class="zone-section-label">PERSONAL NOTES</div>`);
-    for (const e of state.currentZoneKbEntries.slice(0, 2)) {
-      parts.push(`<div class="zone-connected-row"><strong>${escapeHtml(e.heading)}</strong></div>`);
-    }
+    const notes = state.currentZoneKbEntries.slice(0, 2).map((e) => `<div class="reward-item"><strong>KB · ${escapeHtml(e.heading)}</strong></div>`).join('');
+    parts.push(`<div class="zone-section"><div class="zone-section-label">Personal Notes</div>${notes}</div>`);
   }
 
   $('zone-widget-body').innerHTML = parts.join('');
 }
 
-async function loadZoneGuide(zoneName) {
+async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
   state.currentZone = zoneName;
+  if (recordVisit) await recordVisitedZone(zoneName);
   try {
     const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
     state.currentZoneGuide = data.campaignGuide || null;
     state.currentZoneKbEntries = data.entries || [];
-    if (data.campaignGuide?.act && /^Act\s+\d|^Interlude|^Endgame/i.test(data.campaignGuide.act)) {
+    if (data.campaignGuide?.act !== undefined) {
+      const actStr = typeof data.campaignGuide.act === 'number' ? `Act ${data.campaignGuide.act}` : String(data.campaignGuide.act);
       const rank = (a) => {
         if (/Endgame/i.test(a)) return 99;
-        if (/Interlude/i.test(a)) return 5;
         const m = String(a).match(/Act\s*(\d+)/i);
         return m ? Number(m[1]) : 0;
       };
       const cur = state.autoCharacter || {};
-      if (rank(data.campaignGuide.act) >= rank(cur.furthestAct || '')) {
-        state.autoCharacter = { ...cur, furthestAct: data.campaignGuide.act };
+      if (rank(actStr) >= rank(cur.furthestAct || '')) {
+        state.autoCharacter = { ...cur, furthestAct: actStr };
         api.saveClientConfig({ autoCharacter: state.autoCharacter });
         renderAutoCharacterStrip();
       }
@@ -356,13 +482,19 @@ async function populatePreviewZonesDropdown() {
   const sel = $('hud-preview-zone-select');
   try {
     const data = await localFetch('/api/campaign/zones');
+    state.allCampaignZones = data.zones || [];
+    state.extraBosses = data.extraBosses || [];
+    if ($('guide-sync-meta')) {
+      $('guide-sync-meta').textContent = `Acts 1–6 (1.0 Launch · ${data.source === 'live-github' ? 'Live Synced' : 'Built-In'}${data.updatedAt ? ` ${data.updatedAt}` : ''})`;
+    }
     sel.innerHTML = '<option value="">Preview Zone...</option>';
-    for (const z of data.zones || []) {
+    for (const z of state.allCampaignZones) {
       const opt = document.createElement('option');
-      opt.value = z.zone;
-      opt.textContent = `${z.act} · ${z.zone}`;
+      opt.value = z.name;
+      opt.textContent = `${typeof z.act === 'number' ? `Act ${z.act}` : z.act} · ${z.name}`;
       sel.appendChild(opt);
     }
+    if (state.currentZone) renderZoneGuideWidget();
   } catch { /* ignore */ }
 }
 
@@ -485,6 +617,7 @@ function switchTab(tab) {
   if (tab === 'ask') setTimeout(() => $('ask-input')?.focus(), 30);
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
+  if (tab === 'guide') renderPoE2GuideView();
   if (tab === 'guides') loadCurrencyRates();
   if (tab === 'aiSetup') populateAiSetupTab();
   if (tab === 'settings') populateSettingsForm();
@@ -627,7 +760,11 @@ async function submitAsk() {
       return;
     }
 
-    const badge = res.answeredFromKb ? 'Personal KB (Instant · $0)' : `${res.provider.toUpperCase()} · ${res.model}`;
+    const badge = res.answeredFromKb
+      ? 'Personal KB (Instant · $0)'
+      : res.queuedToInbox
+        ? `🤖 Local Agent Inbox (${res.questionId})`
+        : `${res.provider.toUpperCase()} · ${res.model}`;
     state.lastAskQA = {
       title: (res.transcript || question || `${state.currentZone || 'PoE2'} Note`).slice(0, 72),
       body: res.answer,
@@ -637,8 +774,12 @@ async function submitAsk() {
     $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
     $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer);
     $('ask-last-answer-box').classList.remove('hidden');
-    $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb);
-    $('ask-save-kb-btn').textContent = res.answeredFromKb ? '✓ Already in Knowledge Base' : '★ Save to Knowledge Base';
+    $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
+    $('ask-save-kb-btn').textContent = res.answeredFromKb
+      ? '✓ Already in Knowledge Base'
+      : res.queuedToInbox
+        ? '⏳ Waiting for Agent Reply...'
+        : '★ Save to Knowledge Base';
 
     showAnswerCard({
       badge,
@@ -749,15 +890,47 @@ function syncProviderUiFields() {
   }
 }
 
+function syncAiModePanels(mode) {
+  const isApi = mode === 'api';
+  $('ai-mode-agent').checked = !isApi;
+  $('ai-mode-api').checked = isApi;
+  $('ai-agent-panel').classList.toggle('hidden', isApi);
+  $('ai-direct-panel').classList.toggle('hidden', !isApi);
+  $('ai-mode-badge').textContent = isApi
+    ? 'Mode: Direct API Key (BYOK)'
+    : 'Mode: Local AI Agent Inbox (No API Key Needed)';
+}
+
+function updateAgentTypeTip() {
+  const sel = $('agent-type-select')?.value || 'antigravity';
+  const tip = state.agentInstructions?.agentGuides?.[sel]?.howToWatch || '';
+  if ($('agent-type-tip')) $('agent-type-tip').textContent = tip;
+}
+
 async function populateAiSetupTab() {
   try {
     if (!state.providers.length) {
       const pRes = await localFetch('/api/providers');
       state.providers = pRes.providers || [];
     }
-    const sRes = await localFetch('/api/settings');
+    const [sRes, instRes, qRes] = await Promise.all([
+      localFetch('/api/settings'),
+      localFetch('/api/agent/instructions'),
+      localFetch('/api/agent/questions'),
+    ]);
     state.hubSettings = sRes.settings;
+    state.agentInstructions = instRes;
     updateActiveProviderPill();
+
+    syncAiModePanels(state.hubSettings.aiMode || 'agent-inbox');
+    $('ai-check-kb-first').checked = state.hubSettings.checkLocalKbFirst !== false;
+
+    $('agent-inbox-dir').value = state.hubSettings.agentInboxDir || instRes.inboxDir || '';
+    $('agent-answers-dir').value = state.hubSettings.agentAnswersDir || '';
+    updateAgentTypeTip();
+    const qs = qRes.questions || [];
+    const openCount = qs.filter((q) => q.status === 'open').length;
+    $('agent-queue-summary').textContent = `Local API: ${instRes.apiBaseUrl}/api/agent/instructions · ${openCount} open / ${qs.length} total inbox questions`;
 
     const sel = $('ai-provider-select');
     if (sel.options.length === 0) {
@@ -771,7 +944,6 @@ async function populateAiSetupTab() {
     sel.value = state.hubSettings.aiProvider || 'gemini';
     $('ai-ollama-url').value = state.hubSettings.ollamaBaseUrl || 'http://127.0.0.1:11434/v1';
     $('ai-gemini-search').checked = state.hubSettings.geminiSearchGrounding !== false;
-    $('ai-check-kb-first').checked = state.hubSettings.checkLocalKbFirst !== false;
     syncProviderUiFields();
   } catch (err) {
     $('ai-setup-status').textContent = `Could not load AI setup: ${err.message}`;
@@ -787,6 +959,7 @@ async function saveAiSettings() {
   const res = await localFetch('/api/settings', {
     method: 'POST',
     body: JSON.stringify({
+      aiMode: 'api',
       aiProvider: provider,
       aiModel: model,
       apiKey: rawKey || '__KEEP__',
@@ -796,6 +969,7 @@ async function saveAiSettings() {
     }),
   });
   state.hubSettings = res.settings;
+  syncAiModePanels('api');
   updateActiveProviderPill();
   const st = state.hubSettings.keyStatus?.[provider];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
@@ -803,6 +977,35 @@ async function saveAiSettings() {
   $('ai-setup-status').textContent = `✓ Saved! Active AI: ${provider} (${state.hubSettings.aiModel})`;
   $('ai-setup-status').classList.remove('hidden');
   showToast('AI Settings Saved', `${provider} · ${state.hubSettings.aiModel}`);
+}
+
+function connectLocalEventStream() {
+  if (state.eventSource) {
+    try { state.eventSource.close(); } catch { /* ignore */ }
+  }
+  const es = new EventSource(`${state.apiBase}/api/events`);
+  state.eventSource = es;
+  es.addEventListener('agent:answer', (ev) => {
+    try {
+      const rec = JSON.parse(ev.data);
+      const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
+      state.lastAskQA = { title: rec.title, body: rec.answer, zone: rec.zone || '' };
+      $('ask-last-title').textContent = `${badge} — ${rec.title}`;
+      $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
+      $('ask-last-answer-box').classList.remove('hidden');
+      $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
+      $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+
+      showAnswerCard({
+        badge,
+        meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${rec.questionId}`,
+        body: rec.answer,
+        tldr: rec.tldr || '',
+      });
+      showToast('Agent Answered Your Question!', rec.title);
+      loadKbList();
+    } catch { /* ignore */ }
+  });
 }
 
 // ==========================================
@@ -1266,6 +1469,11 @@ async function init() {
 
   loadKbList();
   populatePreviewZonesDropdown();
+  connectLocalEventStream();
+  // Quietly check GitHub once on startup for fresh Act 5 & Act 6 guide updates (no reinstall needed!)
+  localFetch('/api/campaign/sync', { method: 'POST' })
+    .then(() => populatePreviewZonesDropdown())
+    .catch(() => {});
 
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -1370,9 +1578,32 @@ async function init() {
   });
   api.onOpenTutorial(() => openTutorial(0));
 
-  // HUD Edit Mode
+  // HUD Edit Mode, Zone Step Nudges & PoE2 Guide Tab
+  $('zone-step-prev-btn').addEventListener('click', (e) => { e.stopPropagation(); nudgeQuestStep(-1); });
+  $('zone-step-next-btn').addEventListener('click', (e) => { e.stopPropagation(); nudgeQuestStep(1); });
+  document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.guideSubTab = btn.dataset.guideSub;
+      document.querySelectorAll('.guide-subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      renderPoE2GuideView();
+    });
+  });
+  $('guide-search-input').addEventListener('input', () => renderPoE2GuideView());
+  $('guide-sync-btn').addEventListener('click', async () => {
+    $('guide-sync-btn').disabled = true;
+    try {
+      await localFetch('/api/campaign/sync', { method: 'POST' });
+      await populatePreviewZonesDropdown();
+      renderPoE2GuideView();
+      showToast('PoE2 Guide Updated!', 'Downloaded latest Acts 1–6 quest & boss data (no reinstall needed).');
+    } catch (err) {
+      showToast('Using Built-In Guide', `Could not reach GitHub (${err.message}).`);
+    } finally {
+      $('guide-sync-btn').disabled = false;
+    }
+  });
   $('hud-done-btn').addEventListener('click', () => setHudEditMode(false));
-  $('hud-preview-zone-select').addEventListener('change', (e) => { if (e.target.value) loadZoneGuide(e.target.value); });
+  $('hud-preview-zone-select').addEventListener('change', (e) => { if (e.target.value) loadZoneGuide(e.target.value, { recordVisit: false }); });
   $('hud-reset-btn').addEventListener('click', async () => {
     state.clientConfig = await api.saveClientConfig({
       hudLayout: {
@@ -1408,7 +1639,76 @@ async function init() {
     }
   });
 
-  // AI Setup events
+  // AI Mode Switch & Local Agent Inbox events
+  const onModeChange = async (mode) => {
+    syncAiModePanels(mode);
+    try {
+      const res = await localFetch('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ aiMode: mode, checkLocalKbFirst: $('ai-check-kb-first').checked }),
+      });
+      state.hubSettings = res.settings;
+      updateActiveProviderPill();
+    } catch { /* ignore */ }
+  };
+  $('ai-mode-agent').addEventListener('change', () => onModeChange('agent-inbox'));
+  $('ai-mode-api').addEventListener('change', () => onModeChange('api'));
+  $('ai-check-kb-first').addEventListener('change', async () => {
+    try {
+      const res = await localFetch('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ checkLocalKbFirst: $('ai-check-kb-first').checked }),
+      });
+      state.hubSettings = res.settings;
+    } catch { /* ignore */ }
+  });
+  $('agent-type-select').addEventListener('change', updateAgentTypeTip);
+  $('agent-save-paths-btn').addEventListener('click', async () => {
+    try {
+      const res = await localFetch('/api/agent/config', {
+        method: 'POST',
+        body: JSON.stringify({
+          aiMode: 'agent-inbox',
+          agentInboxDir: $('agent-inbox-dir').value.trim(),
+          agentAnswersDir: $('agent-answers-dir').value.trim(),
+        }),
+      });
+      state.hubSettings = res.settings;
+      state.agentInstructions = res.instructions;
+      updateActiveProviderPill();
+      $('agent-status-line').textContent = `✓ Saved! Watching ${res.instructions.answersDir}`;
+      $('agent-status-line').classList.remove('hidden');
+      showToast('Agent Inbox Updated', res.instructions.inboxDir);
+    } catch (err) {
+      $('agent-status-line').textContent = `Error: ${err.message}`;
+      $('agent-status-line').classList.remove('hidden');
+    }
+  });
+  $('agent-open-folder-btn').addEventListener('click', () => {
+    const dir = $('agent-inbox-dir').value.trim() || state.agentInstructions?.inboxDir;
+    if (dir) api.openFolder(dir);
+  });
+  $('agent-copy-api-btn').addEventListener('click', async () => {
+    const url = `${state.apiBase}/api/agent/instructions`;
+    await api.copyClipboard(url);
+    showToast('Copied Agent API URL', url);
+  });
+  $('agent-copy-prompt-btn').addEventListener('click', async () => {
+    const agentKey = $('agent-type-select').value;
+    const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
+    const guide = inst.agentGuides?.[agentKey];
+    const prompt = [
+      `Please connect yourself to my local PoE2 Companion overlay and set up a watcher for my in-game Path of Exile 2 questions.`,
+      `1. Read the full setup instructions & schema from: ${inst.apiBaseUrl}/api/agent/instructions (or read ${inst.inboxDir}\\AGENT_INSTRUCTIONS.md).`,
+      `2. Incoming questions (with optional screenshot.png, item.txt, and voice.webm) appear in: ${inst.questionsDir}`,
+      `3. Deliver concise, Path of Exile 2 ONLY answers either by writing JSON to ${inst.answersDir}\\<question_id>.json OR POSTing to ${inst.apiBaseUrl}/api/agent/questions/<question_id>/answer.`,
+      guide?.howToWatch ? `Agent-specific tip (${guide.name}): ${guide.howToWatch}` : '',
+    ].filter(Boolean).join('\n');
+    await api.copyClipboard(prompt);
+    showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
+  });
+
+  // Direct BYOK AI Setup events
   $('ai-provider-select').addEventListener('change', syncProviderUiFields);
   $('ai-model-filter').addEventListener('input', renderModelDropdown);
   $('ai-fetch-models-btn').addEventListener('click', () => fetchModelsForSelectedProvider({ silent: false }));

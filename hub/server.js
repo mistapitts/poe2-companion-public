@@ -4,13 +4,17 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, loadConfig, saveConfig, toPublicConfig } = require('./config');
+const { ROOT_DIR, atomicWriteJson, loadConfig, saveConfig, toPublicConfig } = require('./config');
 const { KnowledgeBase } = require('./kb');
+const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
 const { answerQuestion } = require('./ai');
 const { parsePoe2Item, evaluateWaystoneDanger, DEFAULT_DANGER_MODS } = require('./item-parser');
 const { Poe2TradeClient } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
+
+const LIVE_GUIDE_URL =
+  'https://raw.githubusercontent.com/mistapitts/poe2-companion-public/main/kb/campaign_zones.json';
 
 function createLocalHubServer({
   kbDir = path.join(ROOT_DIR, 'kb'),
@@ -18,54 +22,174 @@ function createLocalHubServer({
   tradeClient = null,
   currencyClient = null,
   fetchImpl = fetch,
+  watchAnswers = true,
 } = {}) {
   const settingsPath = path.join(dataDir, 'settings.json');
   const personalNotesPath = path.join(dataDir, 'personal_notes.md');
+  const liveCampaignZonesPath = path.join(dataDir, 'campaign_zones_live.json');
   const cacheDir = path.join(dataDir, 'cache');
+
   const kb = new KnowledgeBase(kbDir, personalNotesPath);
   const trade = tradeClient || new Poe2TradeClient(cacheDir);
   const currency = currencyClient || new CurrencyRatesClient(cacheDir);
-  const campaignZonesPath = path.join(kbDir, 'campaign_zones.json');
+  const bundledCampaignZonesPath = path.join(kbDir, 'campaign_zones.json');
 
-  let cachedCampaignZones = null;
-  function loadCampaignZones() {
-    if (cachedCampaignZones) return cachedCampaignZones;
-    try {
-      const data = JSON.parse(fs.readFileSync(campaignZonesPath, 'utf8'));
-      cachedCampaignZones = Array.isArray(data.zones) ? data.zones : [];
-    } catch {
-      cachedCampaignZones = [];
+  const initialCfg = loadConfig(settingsPath);
+  const agentInbox = new AgentInboxManager({
+    inboxDir: initialCfg.agentInboxDir,
+    answersDir: initialCfg.agentAnswersDir,
+    apiBaseUrl: `http://127.0.0.1:${initialCfg.port || 4829}`,
+  });
+
+  // SSE clients for real-time local overlay updates (e.g., when a local AI agent drops an answer!)
+  const sseClients = new Set();
+  function emitEvent(event, payload) {
+    const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of sseClients) {
+      try {
+        res.write(data);
+      } catch {
+        sseClients.delete(res);
+      }
     }
-    return cachedCampaignZones;
+  }
+
+  agentInbox.on('answer', (record) => {
+    if (record.saveToKb) {
+      try {
+        kb.publishEntry({
+          title: record.title,
+          body: record.answer,
+          zone: record.zone || '',
+          tags: ['agent-answer'],
+        });
+      } catch {
+        // ignore duplicate/empty
+      }
+    }
+    emitEvent('agent:answer', record);
+  });
+
+  if (watchAnswers) {
+    agentInbox.startWatching(1200);
+  }
+
+  function loadCampaignData() {
+    for (const candidate of [liveCampaignZonesPath, bundledCampaignZonesPath]) {
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        if (Array.isArray(parsed.zones) && parsed.zones.length) {
+          return {
+            zones: parsed.zones,
+            extraBosses: Array.isArray(parsed.extraBosses) ? parsed.extraBosses : [],
+            updatedAt: parsed.updatedAt || null,
+            patchTag: parsed.patch_tag || 'poe2-1.0',
+            source: candidate === liveCampaignZonesPath ? 'live-github' : 'bundled',
+          };
+        }
+      } catch {
+        // fall through to bundled
+      }
+    }
+    return { zones: [], extraBosses: [], updatedAt: null, patchTag: 'poe2-1.0', source: 'bundled' };
   }
 
   function findCampaignZone(zoneName) {
-    if (!zoneName) return null;
-    const target = String(zoneName).trim().toLowerCase();
+    const { zones } = loadCampaignData();
+    const target = String(zoneName || '').trim().toLowerCase();
     if (!target) return null;
-    const zones = loadCampaignZones();
-    return (
-      zones.find((z) => z.zone.toLowerCase() === target) ||
-      zones.find((z) => (z.aliases || []).some((a) => a.toLowerCase() === target)) ||
-      zones.find((z) => z.zone.toLowerCase().includes(target) || target.includes(z.zone.toLowerCase())) ||
-      null
-    );
+    const exact = zones.find((z) => z.name.toLowerCase() === target);
+    const hit = exact || zones.find((z) => z.name.toLowerCase().includes(target) || target.includes(z.name.toLowerCase()));
+    if (!hit) return null;
+
+    const connectedDetails = (hit.connectedZones || []).map((czName) => {
+      const cz = zones.find((z) => z.name.toLowerCase() === czName.toLowerCase());
+      return {
+        name: czName,
+        act: cz?.act || hit.act,
+        nextZone: cz?.nextZone || null,
+        rewards: cz?.rewards || [],
+      };
+    });
+    return { ...hit, connectedDetails };
   }
 
   const app = express();
   app.use(cors());
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
     const cfg = loadConfig(settingsPath);
     res.json({
       ok: true,
-      edition: 'public-byok',
+      edition: 'public-byok-agent',
       kbCount: kb.listAll().length,
+      openAgentQuestions: agentInbox.listQuestions({ status: 'open' }).length,
       settings: toPublicConfig(cfg),
     });
   });
 
+  // Server-Sent Events stream so Electron overlay instantly receives answers written by local AI agents
+  app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => sseClients.delete(res));
+  });
+
+  // ==========================================================
+  // LOCAL AI AGENT SELF-SETUP API & INBOX ENDPOINTS
+  // ==========================================================
+  app.get('/api/agent/instructions', (_req, res) => {
+    res.json({ ok: true, ...agentInbox.getInstructions() });
+  });
+
+  app.get('/api/agent/config', (_req, res) => {
+    const cfg = loadConfig(settingsPath);
+    res.json({
+      ok: true,
+      aiMode: cfg.aiMode,
+      agentInboxDir: agentInbox.inboxDir,
+      questionsDir: agentInbox.questionsDir,
+      agentAnswersDir: agentInbox.answersDir,
+      apiBaseUrl: agentInbox.apiBaseUrl,
+    });
+  });
+
+  app.post('/api/agent/config', (req, res) => {
+    const patch = {};
+    if (req.body?.agentInboxDir !== undefined) patch.agentInboxDir = req.body.agentInboxDir;
+    if (req.body?.agentAnswersDir !== undefined) patch.agentAnswersDir = req.body.agentAnswersDir;
+    if (req.body?.aiMode === 'agent-inbox' || req.body?.aiMode === 'api') patch.aiMode = req.body.aiMode;
+    const next = saveConfig(patch, settingsPath);
+    const instructions = agentInbox.configure({
+      inboxDir: next.agentInboxDir,
+      answersDir: next.agentAnswersDir,
+    });
+    res.json({ ok: true, settings: toPublicConfig(next), instructions });
+  });
+
+  app.get('/api/agent/questions', (req, res) => {
+    const status = req.query.status ? String(req.query.status) : null;
+    res.json({ ok: true, questions: agentInbox.listQuestions({ status }) });
+  });
+
+  app.post('/api/agent/questions/:id/answer', (req, res) => {
+    try {
+      const record = agentInbox.recordAnswer(req.params.id, req.body || {});
+      res.json({ ok: true, answer: record });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  // ==========================================================
+  // BYOK PROVIDERS & SETTINGS
+  // ==========================================================
   app.get('/api/providers', (_req, res) => {
     res.json({ ok: true, providers: listProviderMetadata() });
   });
@@ -116,9 +240,15 @@ function createLocalHubServer({
 
   app.post('/api/settings', (req, res) => {
     const next = saveConfig(req.body || {}, settingsPath);
+    if (req.body?.agentInboxDir !== undefined || req.body?.agentAnswersDir !== undefined) {
+      agentInbox.configure({ inboxDir: next.agentInboxDir, answersDir: next.agentAnswersDir });
+    }
     res.json({ ok: true, settings: toPublicConfig(next) });
   });
 
+  // ==========================================================
+  // KNOWLEDGE BASE & LIVE-SYNCING 6-ACT CAMPAIGN GUIDE
+  // ==========================================================
   app.get('/api/kb', (_req, res) => {
     res.json({ patchTag: kb.patchTag, entries: kb.listAll() });
   });
@@ -139,7 +269,22 @@ function createLocalHubServer({
   });
 
   app.get('/api/campaign/zones', (_req, res) => {
-    res.json({ zones: loadCampaignZones() });
+    res.json(loadCampaignData());
+  });
+
+  app.post('/api/campaign/sync', async (_req, res) => {
+    try {
+      const r = await fetchImpl(LIVE_GUIDE_URL, { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const parsed = await r.json();
+      if (!Array.isArray(parsed.zones) || parsed.zones.length < 10) {
+        throw new Error('Remote guide payload invalid');
+      }
+      atomicWriteJson(liveCampaignZonesPath, parsed);
+      res.json({ ok: true, ...loadCampaignData() });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err.message, ...loadCampaignData() });
+    }
   });
 
   app.post('/api/kb/publish', (req, res) => {
@@ -151,6 +296,9 @@ function createLocalHubServer({
     }
   });
 
+  // ==========================================================
+  // ASK AI (LOCAL KB FIRST -> LOCAL AGENT INBOX OR DIRECT API KEY)
+  // ==========================================================
   app.post('/api/ask', async (req, res) => {
     const cfg = loadConfig(settingsPath);
     const {
@@ -164,6 +312,54 @@ function createLocalHubServer({
     } = req.body || {};
 
     try {
+      const effectiveQuery = String(question || '').trim();
+      // 1. Instant $0 Personal KB check for text-only questions
+      if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !screenshotBase64 && !audioBase64) {
+        const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
+        if (hits.length && hits[0].score >= 6) {
+          const top = hits[0];
+          const firstBullet = top.body.split('\n').find((l) => l.trim().startsWith('-')) || top.body.slice(0, 140);
+          return res.json({
+            ok: true,
+            provider: 'local-kb',
+            model: 'Personal PoE2 KB',
+            answeredFromKb: true,
+            kbCitations: [top.heading],
+            transcript: effectiveQuery,
+            answer: `**From Your PoE2 Knowledge Base — ${top.heading}**\n\n${top.body}`,
+            tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
+            sources: [],
+          });
+        }
+      }
+
+      // 2. Default Local Agent Inbox mode (no API key needed!)
+      if (cfg.aiMode !== 'api') {
+        const qMeta = agentInbox.createQuestion({
+          question,
+          zone,
+          buildCard,
+          itemText,
+          screenshotBase64,
+          audioBase64,
+          audioMimeType,
+        });
+        emitEvent('agent:question', qMeta);
+        return res.json({
+          ok: true,
+          provider: 'agent-inbox',
+          model: 'Local AI Agent',
+          queuedToInbox: true,
+          questionId: qMeta.id,
+          questionDir: path.dirname(qMeta.files.item || qMeta.files.screenshot || qMeta.files.voice || path.join(agentInbox.questionsDir, qMeta.id, 'question.json')),
+          answerTargetJson: qMeta.answerTargetJson,
+          answer: `Sent to your Local Agent Inbox (\`${qMeta.id}\`)!\n\n- Saved question + any attached screenshot/item/voice inside \`questions/${qMeta.id}/\`.\n- Waiting for your AI agent to drop the answer in \`answers/${qMeta.id}.json\` (it will pop up right here automatically!).`,
+          tldr: 'Question saved to your Local Agent Inbox — waiting for your AI agent to reply.',
+          sources: [],
+        });
+      }
+
+      // 3. Direct BYOK API Key mode
       const result = await answerQuestion({
         question,
         zone,
@@ -182,6 +378,9 @@ function createLocalHubServer({
     }
   });
 
+  // ==========================================================
+  // PRICE CHECK, WAYSTONE DANGER & CURRENCY RATES
+  // ==========================================================
   app.post('/api/item/parse', async (req, res) => {
     const rawText = String(req.body?.itemText || '');
     const avoidMods = Array.isArray(req.body?.avoidMods) ? req.body.avoidMods : DEFAULT_DANGER_MODS;
@@ -224,14 +423,18 @@ function createLocalHubServer({
   });
 
   const server = http.createServer(app);
-  return { app, server, kb, trade, settingsPath };
+  server.on('close', () => agentInbox.stopWatching());
+
+  return { app, server, kb, trade, agentInbox, settingsPath };
 }
 
 if (require.main === module) {
   const cfg = loadConfig();
-  const { server } = createLocalHubServer();
+  const { server, agentInbox } = createLocalHubServer();
   server.listen(cfg.port, '127.0.0.1', () => {
-    console.log(`[poe2-companion-public] Local API listening on http://127.0.0.1:${cfg.port}`);
+    const url = `http://127.0.0.1:${server.address().port}`;
+    agentInbox.configure({ apiBaseUrl: url });
+    console.log(`[poe2-companion-public] Local API listening on ${url}`);
   });
 }
 

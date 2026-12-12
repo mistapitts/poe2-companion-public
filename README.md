@@ -1,8 +1,18 @@
 # PoE2 Companion (Open-Source BYOK Edition)
 
-A sleek, **100% GGG-safe read-only desktop overlay** for **Path of Exile 2** — bring your own AI API key from any major platform (no subscriptions, no middleman servers, zero DLL injection).
+A sleek, **100% GGG-safe read-only desktop overlay** for **Path of Exile 2** — use your own local AI agent via a **Local Agent Inbox Folder (no API key needed!)** OR bring your own API key from any major AI platform.
 
-## Supported AI Platforms (Bring Your Own Key)
+## Two Ways to Power AI (API Key Is 100% Optional!)
+
+### Option A: Local AI Agent Inbox Folder (Default — No API Key Required!)
+Already use **Google Antigravity**, **Claude Code**, **Gemini CLI**, **OpenAI Codex CLI**, **Cursor**, or another local AI agent?
+1. Pick any local folder (defaults to `Documents\PoE2-Companion-Inbox\`) in **🔑 AI Setup**.
+2. Click **📋 Copy Setup Prompt for My Agent** and paste it into your agent — your agent reads our local self-setup API (`http://127.0.0.1:4829/api/agent/instructions` + `AGENT_INSTRUCTIONS.md`) and sets up its own watcher!
+3. Every question saves a neat subfolder (`questions/<id>/` with `question.json`, `question.md`, `screenshot.png`, `item.txt`, and `voice.webm`).
+4. When your agent writes `answers/<id>.json` (or `.md`) or `POST`s to `/api/agent/questions/<id>/answer`, PoE2 Companion automatically pops the answer onto your in-game HUD and saves it to your Knowledge Base!
+*(Note: Cloud-only web chats like ChatGPT Web or Grok Web cannot run local background watchers; use Codex CLI or Option B below instead.)*
+
+### Option B: Direct API Key (Bring Your Own Key + Live Model Dropdown)
 
 Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, and choose any available model directly from the live model dropdown:
 
@@ -25,7 +35,7 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 - **Voice, Item & Screenshot AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Ask Path of Exile 2 questions with your hovered item stats, screen capture, voice clip, and auto-tracked character level/class/Act attached automatically. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
 - **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D`):** Press `Ctrl+D` on any item, chat-linked item, or Waystone to check live official PoE2 Trade API listings (with Weapon DPS / Waystone stats) and highlight dangerous Waystone mods in red right underneath. Press `Ctrl+D` without hovering an item anytime to open the overlay.
 - **Custom Regex Filter Creator:** Organized item-type dropdowns with live search, shortest safe phrasings, 250-character PoE2 search limit warning, and multiple saved Waystone Danger Filters.
-- **Automatic Zone Guide, Permanent Buffs & Boss Dodge Tips:** Silently reads PoE2's plain-text `Client.txt` log (auto-detected from the running game on any drive) across Acts 1–4, Interludes, and Endgame chase-drop maps (*The Jade Isles → Rakiata's Flow*, Citadels, etc.), showing fast-path objectives, permanent buffs, exit directions, and Boss Mechanics & Dodge Tips.
+- **Smart 6-Act Quest & Zone Tracker + 📖 PoE2 Guide Tab:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus) so revisiting town shows your *current* quest step instead of reverting to step 1! Includes a searchable **📖 PoE2 Guide** tab (Zones & Quests, Boss Directory, and Permanent Buffs Checklist) that auto-syncs fresh 1.0 Act 5 & Act 6 updates from GitHub with **no reinstall required**.
 - **Customizable Trade Whisper Bar & `F5`–`F8` Chat Hotkeys:** 1-click `[Invite] [1 min] [Sold] [Ty]` replies and customizable `/hideout`, `/deaths`, `/remaining` hotkeys (only active while Path of Exile 2 is focused).
 - **Ascendancy Trials Cheat Sheets & Live Currency Rates:** Quick Sekhema & Chaos Trial boon/affliction cheat sheets + live `poe.ninja` PoE2 Currency Exchange rates.
 - **Auto-Hides Outside PoE2 & Drag/Resize HUD (`Alt+L`):** 100% frameless click-through HUD that hides whenever you alt-tab away from PoE2.

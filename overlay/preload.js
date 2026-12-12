@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   getAppVersion: () => ipcRenderer.invoke('overlay:get-app-version'),
   getLocalApiUrl: () => ipcRenderer.invoke('overlay:get-local-api-url'),
   openExternal: (url) => ipcRenderer.invoke('overlay:open-external', url),
+  openFolder: (dirPath) => ipcRenderer.invoke('overlay:open-folder', dirPath),
   copyClipboard: (text) => ipcRenderer.invoke('overlay:copy-clipboard', text),
   getClientConfig: () => ipcRenderer.invoke('overlay:get-client-config'),
   saveClientConfig: (patch) => ipcRenderer.invoke('overlay:save-client-config', patch),

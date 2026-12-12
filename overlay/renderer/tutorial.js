@@ -6,7 +6,7 @@ const TUTORIAL_SLIDES = [
   {
     id: 'overview',
     title: 'Welcome to PoE2 Companion!',
-    subtitle: 'Bring your own AI key (Gemini, ChatGPT, Claude, Grok, OpenRouter, or free local Ollama) — zero subscriptions, zero game injection.',
+    subtitle: 'API key is 100% optional! Use your own local AI agent (Claude Code, Antigravity, Gemini CLI, Codex) via a local Inbox folder OR connect any API key.',
     svg: `<svg viewBox="0 0 640 190" xmlns="http://www.w3.org/2000/svg">
       <rect width="640" height="190" rx="10" fill="#121012" stroke="#d4a24c" stroke-opacity="0.45"/>
       <rect x="14" y="14" width="612" height="162" rx="6" fill="#1b1817" stroke="#2c2623"/>
@@ -30,9 +30,9 @@ const TUTORIAL_SLIDES = [
       <text x="416" y="151" fill="#ccc" font-size="9.5">Auto-pauses PoE2 &amp; opens overlay</text>
     </svg>`,
     bullets: [
-      '<b>Bring Your Own Key (100% Local):</b> Choose Gemini, OpenAI, Anthropic Claude, xAI Grok, OpenRouter, or free local Ollama — your key never leaves your PC.',
-      '<b>Auto-Pause on Open:</b> Opening the overlay in PoE2 automatically sends 1 Pause key press (Esc or P) so you never die mid-fight. Toggle anytime in Settings.',
-      '<b>Zero Game Injection &amp; Auto-Hides:</b> Only reads plain-text game logs and automatically hides whenever you alt-tab away from Path of Exile 2.',
+      '<b>No API Key Needed by Default:</b> Drops questions (with screenshots, items &amp; voice) into a local Inbox folder for your own AI agent — with a 1-click "Copy Setup Prompt" so your agent wires up its own watcher! Or switch to Direct API Key mode anytime.',
+      '<b>Smart 6-Act Quest Tracker &amp; 📖 PoE2 Guide Tab:</b> Tracks your quest step per character (never reverts in town!), searchable Boss Directory &amp; Permanent Buffs Checklist, and auto-updates Act 5 &amp; Act 6 details with NO reinstall required.',
+      '<b>Auto-Pause on Open &amp; Zero Injection:</b> Safely pauses PoE2 (Esc or P) before opening, auto-hides outside PoE2, and only reads plain-text game logs.',
     ],
     actionButton: { id: 'open-ai-setup', label: '🔑 Set Up My AI Provider & API Key Now' },
   },
