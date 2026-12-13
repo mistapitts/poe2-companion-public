@@ -144,7 +144,7 @@
           <p>Hover any item, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it (you can also press <kbd>Ctrl+D</kbd> anytime without an item just to open the overlay!).</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
           <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
-          <button id="price-parse-paste-btn" class="btn btn-secondary">Parse Pasted Item</button>
+          <button id="price-parse-paste-btn" class="btn btn-secondary">Check Pasted Item</button>
         </div>
 
         <div id="price-content" class="hidden">
@@ -271,7 +271,7 @@
           <button id="ninja-open-site-btn" class="btn btn-secondary btn-sm" title="Open current category on poe.ninja">poe.ninja ↗</button>
         </div>
         <div id="ninja-category-pills" class="ninja-cat-pills"></div>
-        <div id="ninja-meta" class="muted small">Live ad-free PoE 2 exchange prices powered by poe.ninja API</div>
+        <div id="ninja-meta" class="muted small">Live ad-free PoE 2 prices from poe.ninja</div>
         <div id="ninja-list" class="ninja-list"></div>
       </section>
 
@@ -436,9 +436,9 @@
               <input id="set-client-log" type="text" placeholder="Auto-detect" />
             </label>
 
-            <h3 style="margin-top:6px;">HUD Blocks &amp; Behavior</h3>
+            <h3 style="margin-top:6px;">Overlay Windows &amp; Behavior</h3>
             <div class="form-actions">
-              <button id="open-hud-edit-btn" class="btn btn-primary btn-sm">Move &amp; Resize HUD (Alt+L)</button>
+              <button id="open-hud-edit-btn" class="btn btn-primary btn-sm">Move &amp; Resize Overlay (Alt+L)</button>
               <button id="test-whisper-btn" class="btn btn-secondary btn-sm">Test Whisper Bar</button>
             </div>
             <label class="checkbox-inline"><input type="checkbox" id="set-only-in-poe2" /> Only show floating HUD while Path of Exile 2 is active</label>
@@ -458,7 +458,7 @@
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-boss" /> Boss Mechanics &amp; Dodge Tips</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-whisper-enabled" /> Show Trade Whisper Quick-Reply Bar</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-whisper-trade-only" /> Only show Trade Whispers (ignore normal chat)</label>
-            <label class="checkbox-inline"><input type="checkbox" id="set-voice-tldr" /> Speak a 1-sentence answer summary out loud (Windows voice)</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-voice-tldr" /> Automatically read AI answers out loud (short summary)</label>
           </div>
 
           <div class="settings-card">

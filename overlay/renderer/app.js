@@ -774,7 +774,7 @@ async function loadNinjaHub(forceRefresh = false) {
     );
     state.ninjaData = data;
     const divNote = data.divineExaltedRate ? ` · 1 Divine = ${data.divineExaltedRate} ex` : '';
-    metaEl.textContent = `${data.league} · ${data.categoryLabel || data.category} (${data.totalItems || (data.rates || []).length} items)${divNote}${data.cached ? ' · cached' : ' · live'}`;
+    metaEl.textContent = `${data.league} · ${data.categoryLabel || data.category} (${data.totalItems || (data.rates || []).length} items)${divNote}${data.cached ? ' · updated recently' : ' · live'}`;
     renderNinjaList();
   } catch (err) {
     listEl.innerHTML = `<div class="muted small">Could not load poe.ninja prices: ${escapeHtml(err.message)}</div>`;
@@ -1354,7 +1354,7 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
       <span class="mod-tag ${mod.type}">${tagShort}</span>
-      <span title="${escapeHtml(mod.tradeStatId || 'No exact trade stat match')}">${escapeHtml(mod.text)}${hvTag && !isDanger ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
+      <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag && !isDanger ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
       <input type="number" class="mod-min" data-mod-idx="${idx}" placeholder="min" value="${mod.suggestedMin ?? ''}" ${matched ? '' : 'disabled'} />
       <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" ${matched ? '' : 'disabled'} />
     `;
@@ -1380,7 +1380,7 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
 
 async function runTradeSearch() {
   if (!state.parsedItem) return;
-  $('price-search-status').textContent = 'Querying official PoE2 Trade API...';
+  $('price-search-status').textContent = 'Searching PoE 2 Trade...';
   $('price-search-btn').disabled = true;
 
   const selectedMods = (state.parsedItem.mods || []).map((mod, idx) => {
