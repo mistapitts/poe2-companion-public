@@ -17,6 +17,14 @@ const {
 } = require('./item-parser');
 const { Poe2TradeClient } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
+const {
+  resolvePobInputToXml,
+  parsePobXml,
+  analyzeBuild,
+  summarizeBuildForAi,
+  buildTradeSearchUrl,
+  FOCUS_LABELS,
+} = require('./pob-parser');
 
 const LIVE_GUIDE_URL =
   'https://raw.githubusercontent.com/mistapitts/poe2-companion-public/main/kb/campaign_zones.json';
@@ -474,6 +482,154 @@ function createLocalHubServer({
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(502).json({ error: err.message || 'PoE2 Trade API search failed' });
+    }
+  });
+
+  // Build Advisor: Decode PoB2 code / XML / pobb.in link + instant deterministic bottleneck analysis
+  app.post('/api/build/parse', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const rawCode = String(req.body?.code || req.body?.xml || '').trim();
+      const characterNameHint = String(req.body?.characterName || '').trim();
+      const focusTick = Math.max(1, Math.min(7, Number(req.body?.focusTick || 4)));
+      const budget = String(req.body?.budget || '1-5 div');
+      const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
+
+      const xml = await resolvePobInputToXml(rawCode);
+      if (!xml) return res.status(400).json({ error: 'Could not read that Path of Building 2 code or link.' });
+      const build = parsePobXml(xml, { characterNameHint });
+      if (!build) return res.status(400).json({ error: 'That text did not contain a valid Path of Building 2 build.' });
+      const analysis = analyzeBuild(build, { focusTick, budget, league });
+      res.json({ ok: true, build, analysis });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Failed to decode PoB2 build.' });
+    }
+  });
+
+  // Build Advisor: Upgrade Plan (uses configured BYOK AI provider, or instant PoB2 math + Local Agent Inbox)
+  app.post('/api/build/advise', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const { build = null, focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
+      if (!build || typeof build !== 'object') return res.status(400).json({ error: 'Import your character first.' });
+
+      const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const snapshot = summarizeBuildForAi(build, analysis);
+
+      const hasKey = cfg.aiDeliveryMode === 'api_key' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.aiApiKey || '').trim()));
+      if (!hasKey) {
+        return res.json({
+          ok: true,
+          mode: 'local-math',
+          modelLabel: 'Path of Building Math (Add API Key in Settings for full AI plan)',
+          analysis,
+          plan: {
+            summary: analysis.bottlenecks[0]?.title || `Balanced upgrade plan for ${build.characterName} (${budget}).`,
+            topGearUpgrades: (analysis.quickGearUpgrades || []).length
+              ? analysis.quickGearUpgrades.map((g) => ({
+                  slot: g.slot,
+                  kind: g.kind,
+                  title: g.title,
+                  targetStats: ['30%+ Movement Speed', 'Maximum Life / ES', 'Elemental Resistance'],
+                  estimatedCost: budget,
+                  why: g.reason,
+                  tradeUrl: g.tradeUrl,
+                }))
+              : [
+                  {
+                    slot: 'Weapon 1',
+                    kind: 'Rare Blueprint',
+                    title: `Higher DPS ${build.mainSkillName} Weapon`,
+                    targetStats: ['High Local Damage / +Skill Levels', 'Attack or Cast Speed', 'Crit or Elemental Damage'],
+                    estimatedCost: budget,
+                    why: 'Weapon upgrades scale your main skill DPS more than any other slot.',
+                    tradeUrl: buildTradeSearchUrl({ league, category: 'weapon' }),
+                  },
+                ],
+            easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
+            skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
+            passiveAndAnoint: {
+              nextNodes: ['Path toward nearest Life/ES + Main Damage Cluster'],
+              bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 Distilled Emotion anoint lookup',
+              why: 'Instant PoB math summary — connect any AI key in Settings for live PoE 2 unique/anoint research.',
+            },
+            buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
+          },
+          sources: [],
+        });
+      }
+
+      const systemPrompt =
+        'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor. Return ONLY valid JSON (no markdown fences) with keys: summary, topGearUpgrades ([{slot,kind,title,uniqueName,tradeCategory,targetStats,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
+      const userPrompt = `League: ${league}\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budget}\n\n${snapshot}`;
+      const raw = await callAiProvider({
+        provider: cfg.aiProvider,
+        apiKey: cfg.aiApiKey,
+        model: cfg.aiModel,
+        baseUrl: cfg.aiBaseUrl,
+        systemPrompt,
+        userText: userPrompt,
+      });
+      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+      let plan = null;
+      try { plan = JSON.parse(cleaned); } catch {
+        const m = cleaned.match(/\{[\s\S]*\}/);
+        if (m) try { plan = JSON.parse(m[0]); } catch { /* ignore */ }
+      }
+      if (!plan) {
+        plan = { summary: 'Generated upgrade advice.', topGearUpgrades: [], easyCrafts: [], skillAndSupportUpgrades: [], passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) }, buffsAndTattoos: '' };
+      }
+      if (Array.isArray(plan.topGearUpgrades)) {
+        plan.topGearUpgrades = plan.topGearUpgrades.slice(0, 4).map((g) => ({
+          ...g,
+          tradeUrl: buildTradeSearchUrl({ league, itemName: g.kind === 'Unique' && g.uniqueName ? g.uniqueName : null, category: g.kind !== 'Unique' ? (g.tradeCategory || null) : null }),
+        }));
+      }
+      res.json({ ok: true, mode: 'byok-build-advisor', modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`, analysis, plan, sources: raw.sources || [] });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Build Advisor failed' });
+    }
+  });
+
+  // Build Advisor: "💬 Ask About This" contextual what-if question
+  app.post('/api/build/ask', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
+      if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
+      const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const snapshot = summarizeBuildForAi(build, analysis);
+      const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
+
+      const hasKey = cfg.aiDeliveryMode === 'api_key' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.aiApiKey || '').trim()));
+      if (!hasKey) {
+        const queued = agentInbox.submitQuestion({
+          question: fullQ,
+          zone: 'Build Advisor',
+          buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+        });
+        return res.json({
+          ok: true,
+          modelLabel: 'Local Agent Inbox',
+          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats attached!`,
+          tldr: 'Sent to Local Agent Inbox.',
+          sources: [],
+        });
+      }
+
+      const raw = await callAiProvider({
+        provider: cfg.aiProvider,
+        apiKey: cfg.aiApiKey,
+        model: cfg.aiModel,
+        baseUrl: cfg.aiBaseUrl,
+        systemPrompt: 'You are a Path of Exile 2 (PoE 2 1.0) Build Advisor. Use the exact Path of Building 2 stats provided (DPS, EHP, Phys/Fire/Cold/Lightning/Chaos Max Hit, Resistances, Skills) to answer the player clearly in plain English.',
+        userText: fullQ,
+      });
+      res.json({ ok: true, modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Build question failed' });
     }
   });
 

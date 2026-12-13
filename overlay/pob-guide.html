@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>PoB2 Import Guide</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #f4eee1;
+      user-select: none;
+    }
+    .top-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      background: rgba(15, 12, 11, 0.95);
+      border-bottom: 2px solid #d4a24c;
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.72);
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: auto;
+    }
+    .top-bar.done {
+      border-bottom-color: #6ee7b7;
+      background: rgba(12, 26, 20, 0.96);
+    }
+    .bar-row-1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 13px;
+      color: #f7d996;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sub-hint {
+      font-size: 11px;
+      color: #b7aa96;
+      font-weight: 500;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button {
+      background: rgba(212, 162, 76, 0.2);
+      border: 1px solid rgba(235, 188, 104, 0.65);
+      color: #f7d996;
+      border-radius: 5px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(212, 162, 76, 0.38); color: #fff; }
+    button.close-btn { background: rgba(239, 68, 68, 0.22); border-color: rgba(252, 165, 165, 0.6); color: #fecaca; }
+    .steps-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .step-pill {
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #a99d8b;
+    }
+    .step-pill.done {
+      background: rgba(46, 204, 113, 0.16);
+      border-color: rgba(110, 231, 183, 0.5);
+      color: #86efac;
+    }
+    .step-pill.active {
+      background: rgba(212, 162, 76, 0.28);
+      border-color: #f7d996;
+      color: #fff6dc;
+      font-weight: 700;
+      box-shadow: 0 0 10px rgba(212, 162, 76, 0.35);
+    }
+    .active-detail {
+      font-size: 12px;
+      color: #fff;
+      line-height: 1.35;
+    }
+    .done-banner {
+      font-size: 13px;
+      color: #a7f3d0;
+      font-weight: 700;
+      line-height: 1.4;
+    }
+
+    /* Click-through glowing pointer arrow positioned over PoB2 canvas */
+    .pointer-callout {
+      position: fixed;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: rgba(18, 14, 11, 0.93);
+      border: 2px solid #f7d996;
+      color: #fff4d2;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.78), 0 0 14px rgba(247, 217, 150, 0.45);
+      animation: bob 1.3s ease-in-out infinite;
+    }
+    .pointer-arrow {
+      font-size: 18px;
+      color: #f7d996;
+      line-height: 1;
+    }
+    .hidden { display: none !important; }
+    @keyframes bob {
+      0%, 100% { transform: translateX(0); }
+      50% { transform: translateX(6px); }
+    }
+  </style>
+</head>
+<body>
+  <div id="top-bar" class="top-bar">
+    <div class="bar-row-1">
+      <div class="brand">
+        <span>◆ PoE2 Companion — Path of Building Guide</span>
+        <span class="sub-hint">Open and click on your PoB window if the overlay guide does not appear.</span>
+      </div>
+      <div class="controls">
+        <button id="prev-btn">◀ Back</button>
+        <button id="next-btn">Next Step ›</button>
+        <button id="close-btn" class="close-btn">✕ Close</button>
+      </div>
+    </div>
+    <div id="steps-row" class="steps-row"></div>
+    <div id="active-detail" class="active-detail"></div>
+  </div>
+
+  <div id="pointer-callout" class="pointer-callout hidden">
+    <span class="pointer-arrow" id="pointer-arrow">⬅</span>
+    <span id="pointer-text">Click here</span>
+  </div>
+
+  <script>
+    const api = window.pobGuideApi;
+    const topBar = document.getElementById('top-bar');
+    const stepsRow = document.getElementById('steps-row');
+    const activeDetail = document.getElementById('active-detail');
+    const callout = document.getElementById('pointer-callout');
+    const pointerArrow = document.getElementById('pointer-arrow');
+    const pointerText = document.getElementById('pointer-text');
+
+    topBar.addEventListener('mouseenter', () => api.setInteractive(true));
+    topBar.addEventListener('mouseleave', () => api.setInteractive(false));
+    document.getElementById('prev-btn').addEventListener('click', () => api.prevStep());
+    document.getElementById('next-btn').addEventListener('click', () => api.nextStep());
+    document.getElementById('close-btn').addEventListener('click', () => api.closeGuide());
+
+    function render(st) {
+      if (!st) return;
+      topBar.classList.toggle('done', Boolean(st.completed));
+
+      if (st.completed) {
+        stepsRow.innerHTML = `<span class="step-pill done">✓ Character Imported (${st.importedName || 'Build Ready'})</span>`;
+        activeDetail.className = 'done-banner';
+        activeDetail.textContent = st.completedMessage || 'Character Imported! You can save this profile in PoB if you want, or just close PoB without saving.';
+        callout.classList.add('hidden');
+        return;
+      }
+
+      activeDetail.className = 'active-detail';
+      const steps = st.steps || [];
+      const curIdx = Math.max(0, Math.min(steps.length - 1, Number(st.stepIndex || 0)));
+      stepsRow.innerHTML = steps.map((s, idx) => {
+        const cls = idx < curIdx ? 'done' : idx === curIdx ? 'active' : '';
+        const prefix = idx < curIdx ? '✓' : `${idx + 1})`;
+        return `<span class="step-pill ${cls}">${prefix} ${s.shortTitle}</span>`;
+      }).join('');
+
+      const cur = steps[curIdx];
+      if (!cur) return;
+      activeDetail.innerHTML = `<strong>Step ${curIdx + 1}:</strong> ${cur.instruction}`;
+
+      if (cur.pointer) {
+        callout.style.left = `${cur.pointer.x}px`;
+        callout.style.top = `${cur.pointer.y}px`;
+        pointerArrow.textContent = cur.pointer.arrow || '⬅';
+        pointerText.textContent = cur.pointer.label || cur.shortTitle;
+        callout.classList.remove('hidden');
+      } else {
+        callout.classList.add('hidden');
+      }
+    }
+
+    api.onState(render);
+  </script>
+</body>
+</html>

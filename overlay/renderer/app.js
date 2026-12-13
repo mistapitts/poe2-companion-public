@@ -680,11 +680,14 @@ function closeModal(keepInteractive = false) {
   if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) api.setInteractive(false);
 }
 
+let buildAdvisor = null;
+
 function switchTab(tab) {
   state.activeTab = tab;
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
   if (tab === 'ask') setTimeout(() => $('ask-input')?.focus(), 30);
+  if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
   if (tab === 'guide') renderPoE2GuideView();
@@ -1693,6 +1696,17 @@ async function init() {
   applyHudLayout();
   renderAutoCharacterStrip();
   initDragAndResize();
+  if (typeof window.createBuildAdvisor === 'function') {
+    buildAdvisor = window.createBuildAdvisor({
+      api,
+      state,
+      hubFetch: localFetch,
+      showCornerAnswer,
+      showToast,
+      renderCleanMarkdown,
+    });
+    buildAdvisor.init();
+  }
 
   try {
     const [pRes, sRes] = await Promise.all([localFetch('/api/providers'), localFetch('/api/settings')]);

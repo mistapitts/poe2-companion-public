@@ -17,6 +17,8 @@ const {
 
 const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
+const { Pob2Bridge } = require('./pob-bridge');
+const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { ClientLogWatcher } = require('./client-log');
 const {
   isSafeTownOrHideout,
@@ -37,6 +39,7 @@ let isFlushingFrame = false;
 let lastHoverAllowClick = false;
 
 const winInput = new WindowsInputBridge();
+let pobBridge = null;
 let logWatcher = null;
 
 function getClientConfigPath() {
@@ -668,11 +671,55 @@ app.whenReady().then(async () => {
     const screenshotBase64 = mode === 'screen' || mode === 'both' ? await captureScreenBase64() : null;
     return { itemText, screenshotBase64, zone: logWatcher ? logWatcher.currentZone : null };
   });
+
+  // Path of Building 2 Bridge (4-state detection, auto-installer, guided PoB2 overlay, clipboard/file auto-capture)
+  pobBridge = new Pob2Bridge({
+    userDataDir: app.getPath('userData'),
+    winInput,
+    onBuildImported: (payload) => sendToRenderer('overlay:pob-imported', payload),
+    onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
+  });
+
+  ipcMain.handle('pob:status', (_e, currentCharName) => pobBridge.getStatus(currentCharName || ''));
+  ipcMain.handle('pob:load-build', (_e, charName) => {
+    const build = pobBridge.loadSavedBuild(charName || '');
+    const analysis = build ? analyzeBuild(build) : null;
+    return { build, analysis };
+  });
+  ipcMain.handle('pob:save-build', (_e, build) => {
+    if (!build) return { ok: false };
+    pobBridge.saveBuild(build);
+    return { ok: true, analysis: analyzeBuild(build) };
+  });
+  ipcMain.handle('pob:parse-code', async (_e, { code, characterName, focusTick, budget, league }) => {
+    try {
+      const xml = await resolvePobInputToXml(code || '');
+      if (!xml) return { ok: false, error: 'Could not read that Path of Building 2 code or pobb.in link.' };
+      const build = parsePobXml(xml, { characterNameHint: characterName || '' });
+      if (!build) return { ok: false, error: 'That text did not contain a valid Path of Building 2 build.' };
+      pobBridge.saveBuild(build);
+      const analysis = analyzeBuild(build, { focusTick: focusTick || 4, budget: budget || '1-5 div', league: league || 'Conquerors of Wraeclast' });
+      return { ok: true, build, analysis };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Failed to parse build.' };
+    }
+  });
+  ipcMain.handle('pob:smart-action', async (_e, currentCharName) => {
+    const status = pobBridge.getStatus(currentCharName || '');
+    if (status.stateCode === 'not_installed') return pobBridge.installAndLaunch(currentCharName || '');
+    return pobBridge.startGuideSession(currentCharName || '');
+  });
+  ipcMain.handle('pob:stop-guide', () => {
+    pobBridge.stopGuideSession();
+    return { ok: true };
+  });
+  ipcMain.handle('overlay:read-clipboard', () => clipboard.readText() || '');
 });
 
 app.on('will-quit', () => {
   if (focusPollTimer) clearInterval(focusPollTimer);
   if (logWatcher) logWatcher.stop();
+  if (pobBridge) pobBridge.dispose();
   winInput.stop();
   globalShortcut.unregisterAll();
   if (localServer) {

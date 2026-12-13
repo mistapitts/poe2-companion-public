@@ -25,9 +25,12 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class WinUser32 {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
 }
 "@
 $script:ocrReady = $false
@@ -77,6 +80,33 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       [Console]::Out.WriteLine("OK|" + $(if ($p) { $p } else { '' }))
     } elseif ($cmd -eq 'FOCUS_POE') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      if ($p) {
+        try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
+        try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
+        [Console]::Out.WriteLine('OK|focused')
+      } else {
+        [Console]::Out.WriteLine('OK|not-found')
+      }
+    } elseif ($cmd -eq 'POB_WINDOW') {
+      $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      if ($p) {
+        $rect = New-Object WinUser32+RECT
+        $okRect = [WinUser32]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
+        $min = [WinUser32]::IsIconic($p.MainWindowHandle)
+        $fg = [WinUser32]::GetForegroundWindow()
+        $isFg = ($fg -eq $p.MainWindowHandle)
+        if ($okRect -and -not $min) {
+          $w = [Math]::Max(300, $rect.Right - $rect.Left)
+          $h = [Math]::Max(200, $rect.Bottom - $rect.Top)
+          [Console]::Out.WriteLine(("OK|{0},{1},{2},{3},{4}" -f $rect.Left, $rect.Top, $w, $h, $(if ($isFg) { '1' } else { '0' })))
+        } else {
+          [Console]::Out.WriteLine('OK|minimized')
+        }
+      } else {
+        [Console]::Out.WriteLine('OK|not-found')
+      }
+    } elseif ($cmd -eq 'FOCUS_POB') {
+      $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
       if ($p) {
         try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
         try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
@@ -210,6 +240,31 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   async focusPoe2() {
     const res = await this._send('FOCUS_POE', '', 800);
+    return Boolean(res.ok && res.value === 'focused');
+  }
+
+  async getPobWindowBounds() {
+    const res = await this._send('POB_WINDOW', '', 800);
+    if (!res.ok || !res.value || res.value === 'not-found' || res.value === 'minimized') {
+      return { found: false, minimized: res.value === 'minimized' };
+    }
+    const parts = res.value.split(',').map((n) => Number(n));
+    if (parts.length < 5 || parts.slice(0, 4).some((n) => !Number.isFinite(n))) {
+      return { found: false, minimized: false };
+    }
+    return {
+      found: true,
+      minimized: false,
+      x: parts[0],
+      y: parts[1],
+      width: parts[2],
+      height: parts[3],
+      focused: parts[4] === 1,
+    };
+  }
+
+  async focusPob() {
+    const res = await this._send('FOCUS_POB', '', 800);
     return Boolean(res.ok && res.value === 'focused');
   }
 

@@ -12,8 +12,18 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   saveClientConfig: (patch) => ipcRenderer.invoke('overlay:save-client-config', patch),
   sendChatCommand: (cmd) => ipcRenderer.invoke('overlay:chat-command', cmd),
   captureNow: (mode) => ipcRenderer.invoke('overlay:capture-now', mode),
+  readClipboard: () => ipcRenderer.invoke('overlay:read-clipboard'),
+
+  pobGetStatus: (charName) => ipcRenderer.invoke('pob:status', charName),
+  pobSmartAction: (charName) => ipcRenderer.invoke('pob:smart-action', charName),
+  pobStopGuide: () => ipcRenderer.invoke('pob:stop-guide'),
+  pobLoadBuild: (charName) => ipcRenderer.invoke('pob:load-build', charName),
+  pobSaveBuild: (build) => ipcRenderer.invoke('pob:save-build', build),
+  pobParseCode: (payload) => ipcRenderer.invoke('pob:parse-code', payload),
 
   onOpenAsk: (cb) => ipcRenderer.on('overlay:open-ask', (_e, data) => cb(data)),
+  onPobImported: (cb) => ipcRenderer.on('overlay:pob-imported', (_e, data) => cb(data)),
+  onPobInstallProgress: (cb) => ipcRenderer.on('overlay:pob-install-progress', (_e, data) => cb(data)),
   onOpenPriceCheck: (cb) => ipcRenderer.on('overlay:open-price-check', (_e, data) => cb(data)),
   onOpenDrawer: (cb) => ipcRenderer.on('overlay:open-drawer', (_e, data) => cb(data)),
   onOpenTutorial: (cb) => ipcRenderer.on('overlay:open-tutorial', () => cb()),

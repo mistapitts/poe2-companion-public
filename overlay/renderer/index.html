@@ -95,6 +95,7 @@
         </div>
         <div class="tabs">
           <button class="tab-btn active" data-tab="ask">Ask AI</button>
+          <button class="tab-btn" data-tab="build">⚔️ Build Advisor</button>
           <button class="tab-btn" data-tab="price">Price Check</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
@@ -138,6 +139,113 @@
             <button id="ask-save-kb-btn" class="btn btn-secondary btn-sm">★ Save to Knowledge Base</button>
           </div>
           <div id="ask-last-body" class="list-card-body"></div>
+        </div>
+      </section>
+
+      <!-- TAB 1B: BUILD ADVISOR (PATH OF BUILDING 2 GUIDED IMPORT + UPGRADE PLANNER!) -->
+      <section id="tab-build" class="tab-view hidden">
+        <div class="build-disclaimer">
+          <span>ℹ️ <strong>Until GGG approves PoE2 Companion's OAuth, we use Path of Building to assist with character imports.</strong></span>
+          <span id="build-pob-status-pill" class="pill">Checking PoB2...</span>
+        </div>
+
+        <div class="build-import-bar">
+          <button id="build-smart-pob-btn" class="btn btn-primary">Import Character from PoB (Opens PoB)</button>
+          <button id="build-paste-toggle-btn" class="btn btn-secondary btn-sm">📋 Paste PoB / pobb.in</button>
+          <button id="build-quick-slot-toggle-btn" class="btn btn-secondary btn-sm">⚡ Quick-Update 1 Item or Skill</button>
+        </div>
+        <div class="muted small">Tip: <strong>Open and click on your PoB window if the overlay guide does not appear.</strong> Clicking Generate → Copy inside PoB updates your character here automatically — no need to save over your PoB profiles!</div>
+        <div id="build-pob-progress" class="status-line hidden"></div>
+
+        <div id="build-paste-box" class="card-form hidden">
+          <textarea id="build-paste-input" rows="2" placeholder="Paste a Path of Building 2 code or https://pobb.in/... link here"></textarea>
+          <div class="form-actions">
+            <button id="build-paste-import-btn" class="btn btn-primary btn-sm">Import Build Code</button>
+          </div>
+        </div>
+
+        <div id="build-quick-swap-box" class="card-form hidden">
+          <div class="build-quick-grid">
+            <div>
+              <strong class="small gold-text">Quick-Swap 1 Gear Slot (Ctrl+C item in PoE 2)</strong>
+              <div class="form-row" style="margin-top:4px;">
+                <select id="build-quick-slot-select">
+                  <option value="Weapon 1">Weapon 1</option>
+                  <option value="Weapon 2">Weapon 2 / Offhand</option>
+                  <option value="Helmet">Helmet</option>
+                  <option value="Body Armour">Body Armour</option>
+                  <option value="Gloves">Gloves</option>
+                  <option value="Boots">Boots</option>
+                  <option value="Amulet">Amulet</option>
+                  <option value="Ring 1">Ring 1</option>
+                  <option value="Ring 2">Ring 2</option>
+                  <option value="Belt">Belt</option>
+                </select>
+                <button id="build-quick-slot-apply-btn" class="btn btn-primary btn-sm">Update Slot</button>
+              </div>
+              <textarea id="build-quick-slot-text" rows="2" placeholder="Paste item text here (or leave blank to grab what's currently copied in your clipboard!)"></textarea>
+            </div>
+            <div>
+              <strong class="small gold-text">Update a Recent Skill / Support Gem</strong>
+              <input id="build-quick-skill-name" type="text" placeholder="Active skill name (e.g. Lightning Spear)" style="margin-top:4px;" />
+              <input id="build-quick-skill-supports" type="text" placeholder="Support gems comma-separated (e.g. Primal Armament, Volt, Martial Tempo)" style="margin-top:4px;" />
+              <button id="build-quick-skill-apply-btn" class="btn btn-primary btn-sm" style="margin-top:4px;">Save Skill Setup</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="build-empty-state" class="empty-state">
+          <p><strong>No character imported yet.</strong></p>
+          <p class="muted small">Click the gold button above to open Path of Building 2 with our step-by-step guided overlay — it pulls your exact DPS, Effective HP, Max Hit Taken, Resistances, Passive Tree, Equipped Gear, and All Active &amp; Support Skills in seconds!</p>
+        </div>
+
+        <div id="build-main-content" class="hidden">
+          <div id="build-char-summary" class="build-char-summary"></div>
+
+          <details class="build-skills-details">
+            <summary>💎 Active Skills &amp; Support Gems (Click to view all imported skills)</summary>
+            <div id="build-skills-strip" class="build-skills-strip"></div>
+          </details>
+
+          <div class="build-controls-bar">
+            <div class="build-slider-wrap">
+              <div class="build-slider-labels">
+                <span>⚔️ More Damage</span>
+                <strong id="build-focus-label" class="gold-text">4/7 · Balanced</strong>
+                <span>🛡 More Defense</span>
+              </div>
+              <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" />
+            </div>
+            <label class="inline-field" style="flex:0 0 auto;">
+              <span>Budget:</span>
+              <select id="build-budget-select">
+                <option value="<20 ex">Starter (&lt; 20 ex)</option>
+                <option value="20-100 ex">Budget (20–100 ex)</option>
+                <option value="1-5 div" selected>Mid-Tier (1–5 div)</option>
+                <option value="5-20 div">Endgame (5–20 div)</option>
+                <option value="20+ div">High Budget (20+ div)</option>
+              </select>
+            </label>
+            <button id="build-generate-btn" class="btn btn-primary">✨ Generate Full Upgrade Plan</button>
+          </div>
+          <div id="build-advisor-status" class="status-line hidden"></div>
+
+          <div id="build-ask-box" class="build-ask-box hidden">
+            <div class="build-ask-head">
+              <strong id="build-ask-tag" class="gold-text small">Ask about this upgrade</strong>
+              <button id="build-ask-close-btn" class="icon-btn small-close" title="Close">✕</button>
+            </div>
+            <div class="ask-input-row">
+              <input id="build-ask-input" type="text" placeholder="e.g. How will lightning damage do against me if I swap to this?" />
+              <button id="build-ask-send-btn" class="btn btn-primary btn-sm">Ask Build AI</button>
+            </div>
+            <div id="build-ask-answer" class="hidden"></div>
+          </div>
+
+          <div class="build-two-col">
+            <div id="build-recs-main" class="build-recs-main"></div>
+            <aside id="build-buffs-side" class="build-buffs-side"></aside>
+          </div>
         </div>
       </section>
 
@@ -520,6 +628,7 @@
   <script src="regex-catalog.js"></script>
   <script src="guide.js"></script>
   <script src="tutorial.js"></script>
+  <script src="build-advisor.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
