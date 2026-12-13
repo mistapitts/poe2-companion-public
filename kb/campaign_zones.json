@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-13T02:25:00Z",
+  "updatedAt": "2026-12-13T06:22:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -938,7 +938,6 @@
       "act": 5,
       "areaLevel": 55,
       "stepOrder": 38,
-      "infoPending": true,
       "questName": "Act 5 — Restoring the Supply (+5% Max Life!)",
       "requiredObjective": "MUST-GRAB: Destroy the Roach Nests, restart the Waterwheel, & defeat The Vermin Lord — then return to Elwynian in The Hideaway for the Mysterious Vial (★ +5% Permanent Max Life)!",
       "nextZone": "Plaza of Patrons",
@@ -978,7 +977,6 @@
       "act": 5,
       "areaLevel": 56,
       "stepOrder": 40,
-      "infoPending": true,
       "questName": "Act 5 — Dear Veronica (The Grand Arena)",
       "requiredObjective": "Defeat Thrax, Cyclops of Trarthus and return Veronica to The Hideaway for ★ +2 Weapon Set Passive Skill Points, then continue into Eternal Pantheon.",
       "nextZone": "Eternal Pantheon",
@@ -1057,7 +1055,6 @@
       "act": 5,
       "areaLevel": 58,
       "stepOrder": 45,
-      "infoPending": true,
       "questName": "Act 5 — The Blighted (+40 Spirit!)",
       "requiredObjective": "MUST-GRAB: Destroy the Heart of the Blight / Blighted Revulsion & consume the Gemcrust Skull (★ +40 Permanent Maximum Spirit!), then turn in to Varric in The Hideaway.",
       "nextZone": "Estate of the High Templar",
@@ -1110,8 +1107,7 @@
       "act": 5,
       "areaLevel": 59,
       "stepOrder": 48,
-      "infoPending": true,
-      "questName": "Act 5 — Den of Pleasure / Theater of Flesh (+2 Skill Points)",
+      "questName": "Act 5 — Pleasure and Pain / Den of Pleasure (+2 Skill Points)",
       "requiredObjective": "Defeat Armando, the Showman for ★ +2 Weapon Set Passive Skill Points, then push toward Cradle of the Nine.",
       "nextZone": "Cradle of the Nine",
       "exitTip": "Optional side area (Lv 59) — do NOT skip Armando for your +2 Skill Points! Cold damage works especially well here.",
@@ -1188,16 +1184,15 @@
       "act": 5,
       "areaLevel": 60,
       "stepOrder": 52,
-      "infoPending": true,
       "questName": "Act 5 Finale — Heretical Temple (Lumerius)",
       "requiredObjective": "Defeat Act 5 Final Boss Lumerius, the Saviour in Square of the Saviour to enter Act 6!",
       "nextZone": "All That Remains",
-      "exitTip": "Major 1.0 difficulty spike! Cap all elemental resistances and grab +40 Spirit from Blighted Crypt before fighting Lumerius.",
+      "exitTip": "Major 1.0 difficulty spike! Cap Lightning Resistance first, then Fire Resistance, and grab +40 Spirit from Blighted Crypt before fighting Lumerius.",
       "bossTips": {
         "boss": "Lumerius, the Saviour (Act 5 Final Boss)",
-        "damageType": "Elemental / Chaos / Physical (Cap All Res!)",
-        "watchOut": "Rotating divine beams, cascading 'three rings' floor blasts, and screen-wide bullet-hell overlaps — NEVER panic-roll blindly into delayed explosions; learn the ring timing, thread diagonal gaps, and play for steady endurance across phases.",
-        "special": "Major Act 5 progression check with multi-phase transitions; unlocks Act 6 (All That Remains) on defeat."
+        "damageType": "Lightning / Physical / Fire (Cap Lightning & Fire Res!)",
+        "watchOut": "Rapid laser sweeps, cascading 'three rings' floor blasts, and multi-phase regen windows — dodge-roll THROUGH fast laser paths with i-frames, avoid edge overlaps, and save dodge rolls for his heavy tracking ground slams.",
+        "special": "Major Act 5 progression check with multi-phase health bars; unlocks Act 6 (All That Remains) on defeat."
       },
       "rewards": [
         { "id": "a5_lumerius", "target": "Lumerius, the Saviour", "reward": "Act 5 Boss — unlocks Act 6", "permanent": false, "priority": "required" }
@@ -1293,7 +1288,6 @@
       "act": 6,
       "areaLevel": 63,
       "stepOrder": 57,
-      "infoPending": true,
       "questName": "Act 6 — The Edge of Oblivion / Church of the Fractured (+2 Skill Points)",
       "requiredObjective": "Defeat Oriana, the Fractured for a Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and open the path into Domain of the Beast.",
       "nextZone": "Domain of the Beast",
@@ -1327,7 +1321,6 @@
       "act": 6,
       "areaLevel": 64,
       "stepOrder": 59,
-      "infoPending": true,
       "questName": "Act 6 Finale — The Beast (+2 Final Skill Points!)",
       "requiredObjective": "Defeat The Beast (Final Campaign Boss) and speak to Doryani at Ziggurat Refuge for your final ★ +2 Weapon Set Passive Skill Points + Endgame Atlas unlock!",
       "nextZone": "Ziggurat Refuge (Endgame Atlas)",
@@ -1543,9 +1536,9 @@
       "category": "Endgame Pinnacle Bosses",
       "location": "Origin Tower Apex (Origin Core = Origin Spark + Origin Cradle)",
       "damageType": "Elemental / Physical (Endgame Pinnacle)",
-      "watchOut": "Top-tier Atlas Pinnacle encounter — farm Origin Spark (Patriarch Halls) + Origin Cradle (Matriarch Halls), assemble the Origin Core in the Origin Tower Engine Room, and bring capped resistances + high movement speed.",
-      "special": "Defeating him activates ancient tower mechanisms that auto-clear fortress sections and grant huge Atlas Passive Point rewards! Origin Core is also tradable.",
-      "drops": ["Her Declaration (Lineage Support)", "Seraph's Heart (Lineage Support)", "Atlas Passive Points"]
+      "watchOut": "Top-tier Atlas Pinnacle encounter — farm Origin Spark (Patriarch) + Origin Cradle (Matriarch), combine into Origin Core at Origin Tower, and invest in Atlas boss difficulty nodes to unlock top chase Unique drop tiers!",
+      "special": "Defeating him activates ancient tower mechanisms and grants huge Atlas Passive Point rewards; Origin Core is tradable.",
+      "drops": ["The Ordained (Grand Spear — Chase Unique)", "Decree of Loyalty (Ancient Mail)", "Decree of Acuity (Ancient Visor)", "Decree of Flight / Divine Flight", "Her Declaration / Seraph's Heart (Lineage Supports)", "Atlas Passive Points"]
     },
     {
       "boss": "Sevira, Sovereign of Silas",
