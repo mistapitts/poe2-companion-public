@@ -2290,6 +2290,10 @@ async function init() {
     loadPriceCheckItem(itemText);
   });
   api.onOpenDrawer(({ tab }) => openModal(tab || 'kb'));
+  api.onForceCloseModal?.(() => {
+    if (state.modalOpen) closeModal();
+    if (state.hudEditMode) setHudEditMode(false);
+  });
   api.onToggleConnectedZones(() => { state.showConnectedZones = !state.showConnectedZones; renderZoneGuideWidget(); });
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone }) => loadZoneGuide(zone));

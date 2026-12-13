@@ -273,20 +273,33 @@ function setOverlayInteractive(interactive) {
     mainWindow.blur();
     mainWindow.setFocusable(false);
     if (shouldRefocusPoe2) {
-      lastPoe2Focused = true;
-      isFlushingFrame = true;
-      try {
-        if (mainWindow.isVisible()) mainWindow.hide();
-      } finally {
-        setTimeout(() => {
-          isFlushingFrame = false;
-        }, 80);
-      }
-      winInput.focusPoe2().finally(() => {
+      winInput.getActiveWindowTitle().then((fgTitle) => {
         if (!mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
-        mainWindow.setAlwaysOnTop(true, 'screen-saver');
-        mainWindow.showInactive();
-      });
+        const switchedToOtherApp = Boolean(
+          fgTitle &&
+          !/path of exile 2/i.test(fgTitle) &&
+          !/poe2 companion/i.test(fgTitle)
+        );
+        if (switchedToOtherApp) {
+          lastPoe2Focused = false;
+          if (cfg.onlyShowInPoe2 !== false && mainWindow.isVisible()) mainWindow.hide();
+          return;
+        }
+        lastPoe2Focused = true;
+        isFlushingFrame = true;
+        try {
+          if (mainWindow.isVisible()) mainWindow.hide();
+        } finally {
+          setTimeout(() => {
+            isFlushingFrame = false;
+          }, 80);
+        }
+        winInput.focusPoe2().finally(() => {
+          if (!mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+          mainWindow.setAlwaysOnTop(true, 'screen-saver');
+          mainWindow.showInactive();
+        });
+      }).catch(() => {});
     } else if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
       mainWindow.hide();
     } else {
@@ -511,7 +524,7 @@ function createWindow() {
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  // Guard against Windows 11 DWM painting an inactive white caption strip on blur
+  // Guard against Windows 11 DWM white caption bar on blur, AND auto-close overlay cleanly if user Alt+Tabs to another app!
   mainWindow.on('blur', () => {
     if (isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
     if (!modalOrEditInteractive) {
@@ -523,7 +536,21 @@ function createWindow() {
       setTimeout(() => {
         if (!modalOrEditInteractive) flushOverlayWindowFrame();
       }, 20);
+      return;
     }
+
+    setTimeout(async () => {
+      if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
+      const fgTitle = await winInput.getActiveWindowTitle().catch(() => '');
+      const inOverlay = /poe2 companion/i.test(fgTitle);
+      const inPoe2 = /path of exile 2/i.test(fgTitle);
+      if (!inOverlay && !inPoe2 && fgTitle) {
+        returnFocusToPoe2OnClose = false;
+        lastPoe2Focused = false;
+        sendToRenderer('overlay:force-close-modal', {});
+        setOverlayInteractive(false);
+      }
+    }, 80);
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));

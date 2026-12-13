@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   pobParseCode: (payload) => ipcRenderer.invoke('pob:parse-code', payload),
 
   onOpenAsk: (cb) => ipcRenderer.on('overlay:open-ask', (_e, data) => cb(data)),
+  onForceCloseModal: (cb) => ipcRenderer.on('overlay:force-close-modal', () => cb()),
   onPobImported: (cb) => ipcRenderer.on('overlay:pob-imported', (_e, data) => cb(data)),
   onPobInstallProgress: (cb) => ipcRenderer.on('overlay:pob-install-progress', (_e, data) => cb(data)),
   onOpenPriceCheck: (cb) => ipcRenderer.on('overlay:open-price-check', (_e, data) => cb(data)),
