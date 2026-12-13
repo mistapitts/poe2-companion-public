@@ -317,18 +317,57 @@ async function saveActiveCharProgress(patch) {
   return nextEntry;
 }
 
+const QUEST_DWELL_MS = 30_000;
+
 async function recordVisitedZone(zoneName) {
   if (!zoneName) return;
+  if (state.questAdvanceTimer) {
+    clearTimeout(state.questAdvanceTimer);
+    state.questAdvanceTimer = null;
+  }
   const cur = getActiveCharProgress();
   const exists = (cur.visitedZones || []).some((z) => z.toLowerCase() === zoneName.toLowerCase());
   const nextVisited = exists ? cur.visitedZones : [...(cur.visitedZones || []), zoneName];
   const zoneObj = (state.allCampaignZones || []).find((z) => z.name.toLowerCase() === zoneName.toLowerCase());
-  const patch = { visitedZones: nextVisited };
-  if (zoneObj && typeof zoneObj.stepOrder === 'number' && cur.manualStepOrder && zoneObj.stepOrder >= cur.manualStepOrder) {
-    patch.manualStepOrder = null;
+
+  let currentQuestOrder = typeof cur.questProgressOrder === 'number' ? cur.questProgressOrder : 0;
+  if (currentQuestOrder === 0 && (cur.visitedZones || []).length > 0) {
+    for (const vName of cur.visitedZones) {
+      const z = (state.allCampaignZones || []).find((c) => c.name.toLowerCase() === vName.toLowerCase());
+      if (z && typeof z.stepOrder === 'number' && !z.isTown && z.stepOrder > currentQuestOrder) {
+        currentQuestOrder = z.stepOrder;
+      }
+    }
   }
-  if (!exists || patch.manualStepOrder !== undefined) {
+
+  const patch = { visitedZones: nextVisited };
+  const isNewForwardZone =
+    zoneObj && typeof zoneObj.stepOrder === 'number' && !zoneObj.isTown && zoneObj.stepOrder > currentQuestOrder;
+
+  if (isNewForwardZone && currentQuestOrder === 0) {
+    patch.questProgressOrder = zoneObj.stepOrder;
+  } else if (currentQuestOrder > 0 && typeof cur.questProgressOrder !== 'number') {
+    patch.questProgressOrder = currentQuestOrder;
+  }
+
+  if (!exists || patch.questProgressOrder !== undefined) {
     await saveActiveCharProgress(patch);
+  }
+
+  if (isNewForwardZone && currentQuestOrder > 0) {
+    const targetZoneName = zoneObj.name;
+    const targetOrder = zoneObj.stepOrder;
+    state.questAdvanceTimer = setTimeout(async () => {
+      state.questAdvanceTimer = null;
+      if (String(state.currentZone || '').toLowerCase() !== targetZoneName.toLowerCase()) return;
+      const latest = getActiveCharProgress();
+      const nextPatch = { questProgressOrder: Math.max(Number(latest.questProgressOrder || 0), targetOrder) };
+      if (latest.manualStepOrder && targetOrder >= latest.manualStepOrder) {
+        nextPatch.manualStepOrder = null;
+      }
+      await saveActiveCharProgress(nextPatch);
+      renderZoneGuideWidget();
+    }, QUEST_DWELL_MS);
   }
 }
 
@@ -958,19 +997,20 @@ async function submitAsk() {
         ? '⏳ Waiting for Agent Reply...'
         : '★ Save to Knowledge Base';
 
-    showAnswerCard({
-      badge,
-      meta: state.currentZone ? `Zone: ${state.currentZone}` : '',
-      body: res.answer,
-      sources: res.sources || [],
-      tldr: res.tldr || '',
-    });
+    if (state.clientConfig?.voiceTldrEnabled && res.tldr && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(res.tldr);
+        u.rate = 1.08;
+        u.volume = 0.65;
+        window.speechSynthesis.speak(u);
+      } catch { /* ignore */ }
+    }
 
     $('ask-input').value = '';
     state.askAttachments = { itemText: '', screenshotBase64: null, audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
     renderAskChips();
     $('ask-status').classList.add('hidden');
-    closeModal();
   } catch (err) {
     $('ask-status').textContent = `Error: ${err.message}`;
   } finally {

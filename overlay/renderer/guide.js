@@ -126,7 +126,7 @@
 
     if (waypointShortcut && shortcutIdx === pathZones.length - 1) {
       goNextZone = waypointShortcut;
-      fromHereTip = `You already unlocked the Waypoint — warp straight to ${waypointShortcut}!`;
+      fromHereTip = `Visited earlier — warp via Waypoint to ${waypointShortcut} (if you clicked its Waypoint)!`;
     } else if (waypointShortcut && shortcutIdx < pathZones.length - 1) {
       const warpZ = pathZones[shortcutIdx];
       const afterWarpZ = pathZones[shortcutIdx + 1];
@@ -193,11 +193,17 @@
       .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
       .sort((a, b) => a.stepOrder - b.stepOrder);
 
-    // Find furthest campaign step this character has visited (or manual override)
+    // Find furthest campaign step this character has genuinely progressed to.
+    // If questProgressOrder is tracked (30s dwell protection against quick Waypoint dips),
+    // prefer it so stepping into a future zone for 10s to grab its Waypoint won't prematurely advance the quest!
     let autoFurthestOrder = 0;
-    for (const z of allZones || []) {
-      if (typeof z.stepOrder === 'number' && visited.has(norm(z.name))) {
-        if (z.stepOrder > autoFurthestOrder) autoFurthestOrder = z.stepOrder;
+    if (typeof charProgress?.questProgressOrder === 'number' && charProgress.questProgressOrder > 0) {
+      autoFurthestOrder = charProgress.questProgressOrder;
+    } else {
+      for (const z of allZones || []) {
+        if (typeof z.stepOrder === 'number' && visited.has(norm(z.name))) {
+          if (z.stepOrder > autoFurthestOrder) autoFurthestOrder = z.stepOrder;
+        }
       }
     }
     const effectiveOrder =

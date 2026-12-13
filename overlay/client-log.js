@@ -21,15 +21,19 @@ const LEVEL_UP_CHAR_RE = /:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+
 const IGNORED_SCENE_NAMES = new Set([
   '(null)',
   'null',
+  '(unknown)',
+  'unknown',
   'login',
   'character select',
   'character selection',
   'title',
+  'world map',
   'act 1',
   'act 2',
   'act 3',
   'act 4',
   'act 5',
+  'act 6',
   'cruel',
   'interlude',
   'endgame',
@@ -91,12 +95,9 @@ function parseZoneFromLine(line) {
     if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
   }
 
-  const gen = String(line || '').match(GEN_AREA_RE);
-  if (gen) {
-    const code = gen[2].trim();
-    if (AREA_CODE_MAP[code]) return AREA_CODE_MAP[code];
-  }
-
+  // Note: Do NOT emit zones from raw "Generating level X area 'G1_12'" internal IDs!
+  // GGG renumbers internal area IDs (e.g. G1_12 is Freythorn, not Ogham Village), and PoE 2
+  // always logs the exact English zone name via [SCENE] Set Source [...] and [LOADING SCREEN] (...) immediately after.
   return null;
 }
 
