@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-13T06:22:00Z",
+  "updatedAt": "2026-12-13T07:42:46Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -19,9 +19,17 @@
         "special": "Summons drowned adds at 50% HP; keep moving so you don't get body-blocked."
       },
       "rewards": [
-        { "id": "a1_miller", "target": "Bloated Miller", "reward": "Campaign gate (Clearfell Encampment unlock)", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_miller",
+          "target": "Bloated Miller",
+          "reward": "Campaign gate (Clearfell Encampment unlock)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Clearfell Encampment"]
+      "connectedZones": [
+        "Clearfell Encampment"
+      ]
     },
     {
       "name": "Clearfell Encampment",
@@ -35,22 +43,33 @@
       "exitTip": "Fixed town layout — main exit gate into Clearfell is north/northeast.",
       "questStages": [
         {
-          "ifVisited": ["The Red Vale"],
-          "unlessVisited": ["The Grim Tangle", "Cemetery of the Eternals"],
+          "ifVisited": [
+            "The Red Vale"
+          ],
+          "unlessVisited": [
+            "The Grim Tangle",
+            "Cemetery of the Eternals"
+          ],
           "label": "Secrets in the Dark → The Mysterious Shade",
           "objective": "Turn in/prep in town (Renly / Una), then waypoint back to The Grelwood → stab the Tree of Souls with your Runed Spikes to free The Hooded One!",
           "nextZone": "The Grelwood"
         },
         {
-          "ifVisited": ["Ogham Farmlands"],
-          "unlessVisited": ["Ogham Manor"],
+          "ifVisited": [
+            "Ogham Farmlands"
+          ],
+          "unlessVisited": [
+            "Ogham Manor"
+          ],
           "label": "Una's Lute & Salvage Bench Turn-In",
           "objective": "Turn in Una's Lute to Una (+2 Weapon Set Skill Points) and Renly's Tools if grabbed (Salvage Bench), then push through Ogham Village → Ogham Manor!",
           "nextZone": "Ogham Village"
         }
       ],
       "rewards": [],
-      "connectedZones": ["Clearfell"]
+      "connectedZones": [
+        "Clearfell"
+      ]
     },
     {
       "name": "Clearfell",
@@ -68,10 +87,26 @@
         "special": "Consuming her drop (Head of the Winter Wolf) grants permanent +10% Cold Resistance."
       },
       "rewards": [
-        { "id": "a1_beira_cold", "target": "Beira of the Rotten Pack", "reward": "+10% Permanent Cold Resistance (Head of the Winter Wolf)", "permanent": true, "priority": "must-grab" },
-        { "id": "a1_mud_burrow", "target": "Mud Burrow (Side Zone)", "reward": "Uncut Support Gem (Optional — skippable for speedrun)", "permanent": false, "priority": "skip" }
+        {
+          "id": "a1_beira_cold",
+          "target": "Beira of the Rotten Pack",
+          "reward": "+10% Permanent Cold Resistance (Head of the Winter Wolf)",
+          "permanent": true,
+          "priority": "must-grab"
+        },
+        {
+          "id": "a1_mud_burrow",
+          "target": "Mud Burrow (Side Zone)",
+          "reward": "Uncut Support Gem (Optional — skippable for speedrun)",
+          "permanent": false,
+          "priority": "skip"
+        }
       ],
-      "connectedZones": ["Clearfell Encampment", "Mud Burrow", "The Grelwood"]
+      "connectedZones": [
+        "Clearfell Encampment",
+        "Mud Burrow",
+        "The Grelwood"
+      ]
     },
     {
       "name": "Mud Burrow",
@@ -89,9 +124,17 @@
         "special": "Optional side boss; awards an early Uncut Support Gem."
       },
       "rewards": [
-        { "id": "a1_devourer", "target": "The Devourer", "reward": "Uncut Support Gem (Optional)", "permanent": false, "priority": "optional" }
+        {
+          "id": "a1_devourer",
+          "target": "The Devourer",
+          "reward": "Uncut Support Gem (Optional)",
+          "permanent": false,
+          "priority": "optional"
+        }
       ],
-      "connectedZones": ["Clearfell"]
+      "connectedZones": [
+        "Clearfell"
+      ]
     },
     {
       "name": "The Grelwood",
@@ -104,23 +147,40 @@
       "exitTip": "Follow the main dirt paths to find the central Tree of Souls, then hug edges for The Red Vale & The Grim Tangle.",
       "questStages": [
         {
-          "ifVisited": ["The Red Vale"],
-          "unlessVisited": ["The Grim Tangle", "Cemetery of the Eternals"],
+          "ifVisited": [
+            "The Red Vale"
+          ],
+          "unlessVisited": [
+            "The Grim Tangle",
+            "Cemetery of the Eternals"
+          ],
           "label": "Free The Hooded One (Tree of Souls)",
           "objective": "Use the Runed Spikes on the Tree of Souls to free The Hooded One, talk to Una, then enter The Grim Tangle!",
           "nextZone": "The Grim Tangle"
         },
         {
-          "ifVisited": ["The Grim Tangle"],
+          "ifVisited": [
+            "The Grim Tangle"
+          ],
           "label": "Tree of Souls Complete",
           "objective": "The Hooded One is already freed — continue through The Grim Tangle or waypoint to your latest campaign zone.",
           "nextZone": "The Grim Tangle"
         }
       ],
       "rewards": [
-        { "id": "a1_bramble", "target": "Brambleghast", "reward": "Bonus loot only — skippable for speedrun", "permanent": false, "priority": "skip" }
+        {
+          "id": "a1_bramble",
+          "target": "Brambleghast",
+          "reward": "Bonus loot only — skippable for speedrun",
+          "permanent": false,
+          "priority": "skip"
+        }
       ],
-      "connectedZones": ["Clearfell", "The Red Vale", "The Grim Tangle"]
+      "connectedZones": [
+        "Clearfell",
+        "The Red Vale",
+        "The Grim Tangle"
+      ]
     },
     {
       "name": "The Red Vale",
@@ -138,9 +198,17 @@
         "special": "Spawns right at the 3rd Runed Obelisk you activate; clear nearby mobs before clicking the 3rd one."
       },
       "rewards": [
-        { "id": "a1_rust_king", "target": "The Rust King (3 Obelisks)", "reward": "Runed Spikes (Required to free The Hooded One)", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_rust_king",
+          "target": "The Rust King (3 Obelisks)",
+          "reward": "Runed Spikes (Required to free The Hooded One)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["The Grelwood"]
+      "connectedZones": [
+        "The Grelwood"
+      ]
     },
     {
       "name": "The Grim Tangle",
@@ -158,9 +226,18 @@
         "special": "Drops bonus early gear only; no permanent buff."
       },
       "rewards": [
-        { "id": "a1_druid", "target": "The Rotten Druid", "reward": "Optional boss — skip for pure speed", "permanent": false, "priority": "skip" }
+        {
+          "id": "a1_druid",
+          "target": "The Rotten Druid",
+          "reward": "Optional boss — skip for pure speed",
+          "permanent": false,
+          "priority": "skip"
+        }
       ],
-      "connectedZones": ["The Grelwood", "Cemetery of the Eternals"]
+      "connectedZones": [
+        "The Grelwood",
+        "Cemetery of the Eternals"
+      ]
     },
     {
       "name": "Cemetery of the Eternals",
@@ -178,9 +255,20 @@
         "special": "Chilled ground slows your roll recovery; Cold Resistance & Move Speed boots make this fight way smoother."
       },
       "rewards": [
-        { "id": "a1_lachlann", "target": "Lachlann of Endless Lament", "reward": "Count's Gate Key (Required progression)", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_lachlann",
+          "target": "Lachlann of Endless Lament",
+          "reward": "Count's Gate Key (Required progression)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["The Grim Tangle", "Mausoleum of the Praetor", "Tomb of the Consort", "The Hunting Grounds"]
+      "connectedZones": [
+        "The Grim Tangle",
+        "Mausoleum of the Praetor",
+        "Tomb of the Consort",
+        "The Hunting Grounds"
+      ]
     },
     {
       "name": "Mausoleum of the Praetor",
@@ -198,9 +286,17 @@
         "special": "Required half of Lachlann's Memorial Key."
       },
       "rewards": [
-        { "id": "a1_draven", "target": "Draven, the Eternal Praetor", "reward": "Memorial Key Piece (1 of 2)", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_draven",
+          "target": "Draven, the Eternal Praetor",
+          "reward": "Memorial Key Piece (1 of 2)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Cemetery of the Eternals"]
+      "connectedZones": [
+        "Cemetery of the Eternals"
+      ]
     },
     {
       "name": "Tomb of the Consort",
@@ -218,9 +314,17 @@
         "special": "Required half of Lachlann's Memorial Key."
       },
       "rewards": [
-        { "id": "a1_asinia", "target": "Asinia, the Praetor's Consort", "reward": "Memorial Key Piece (2 of 2)", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_asinia",
+          "target": "Asinia, the Praetor's Consort",
+          "reward": "Memorial Key Piece (2 of 2)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Cemetery of the Eternals"]
+      "connectedZones": [
+        "Cemetery of the Eternals"
+      ]
     },
     {
       "name": "The Hunting Grounds",
@@ -233,8 +337,12 @@
       "exitTip": "Crowbell arena is a walled enclosure; Freythorn & Ogham Farmlands exits lie along opposite outer edges.",
       "questStages": [
         {
-          "ifVisited": ["Freythorn"],
-          "unlessVisited": ["Ogham Farmlands"],
+          "ifVisited": [
+            "Freythorn"
+          ],
+          "unlessVisited": [
+            "Ogham Farmlands"
+          ],
           "label": "Freythorn Complete → Ogham Farmlands",
           "objective": "You've visited Freythorn (+30 Spirit)! Make sure The Crowbell (+2 Skill Points) is down, then head to Ogham Farmlands.",
           "nextZone": "Ogham Farmlands"
@@ -247,9 +355,19 @@
         "special": "Multi-stage chase! He breaks through walls into deeper arenas twice before you finish him for +2 Skill Points."
       },
       "rewards": [
-        { "id": "a1_crowbell_sp", "target": "The Crowbell", "reward": "+2 Weapon Set Passive Skill Points (Book of Specialisation)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a1_crowbell_sp",
+          "target": "The Crowbell",
+          "reward": "+2 Weapon Set Passive Skill Points (Book of Specialisation)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Cemetery of the Eternals", "Freythorn", "Ogham Farmlands"]
+      "connectedZones": [
+        "Cemetery of the Eternals",
+        "Freythorn",
+        "Ogham Farmlands"
+      ]
     },
     {
       "name": "Freythorn",
@@ -267,9 +385,17 @@
         "special": "Two phases — Phase 2 adds blood tornadoes and vine snares. Drops permanent +30 Spirit (Gembloom Skull)."
       },
       "rewards": [
-        { "id": "a1_king_spirit", "target": "The King in the Mists", "reward": "+30 Permanent Maximum Spirit (Gembloom Skull) + Ritual unlock", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a1_king_spirit",
+          "target": "The King in the Mists",
+          "reward": "+30 Permanent Maximum Spirit (Gembloom Skull) + Ritual unlock",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Hunting Grounds"]
+      "connectedZones": [
+        "The Hunting Grounds"
+      ]
     },
     {
       "name": "Ogham Farmlands",
@@ -281,9 +407,18 @@
       "nextZone": "Ogham Village",
       "exitTip": "Layout rotates (exit direction varies — check outer edges opposite your Hunting Grounds entrance, often NE, NW, or E). Check small fenced farmsteads near the center for Una's Lute.",
       "rewards": [
-        { "id": "a1_unas_lute", "target": "Una's Lute (Quest Object)", "reward": "+2 Weapon Set Passive Skill Points (return to Una)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a1_unas_lute",
+          "target": "Una's Lute (Quest Object)",
+          "reward": "+2 Weapon Set Passive Skill Points (return to Una)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Hunting Grounds", "Ogham Village"]
+      "connectedZones": [
+        "The Hunting Grounds",
+        "Ogham Village"
+      ]
     },
     {
       "name": "Ogham Village",
@@ -301,10 +436,25 @@
         "special": "He calls in flaming waves of village adds between phases; clear them quickly so you have room to dodge."
       },
       "rewards": [
-        { "id": "a1_salvage_bench", "target": "Renly's Tools", "reward": "Unlocks Salvage Bench in town (Quality/Socket shards)", "permanent": true, "priority": "must-grab" },
-        { "id": "a1_executioner", "target": "The Executioner", "reward": "Required progression to Manor Ramparts", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_salvage_bench",
+          "target": "Renly's Tools",
+          "reward": "Unlocks Salvage Bench in town (Quality/Socket shards)",
+          "permanent": true,
+          "priority": "must-grab"
+        },
+        {
+          "id": "a1_executioner",
+          "target": "The Executioner",
+          "reward": "Required progression to Manor Ramparts",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Ogham Farmlands", "The Manor Ramparts"]
+      "connectedZones": [
+        "Ogham Farmlands",
+        "The Manor Ramparts"
+      ]
     },
     {
       "name": "The Manor Ramparts",
@@ -316,7 +466,10 @@
       "nextZone": "Ogham Manor",
       "exitTip": "Follow the linear wall path; grab the Gallows quest item if passing right by it.",
       "rewards": [],
-      "connectedZones": ["Ogham Village", "Ogham Manor"]
+      "connectedZones": [
+        "Ogham Village",
+        "Ogham Manor"
+      ]
     },
     {
       "name": "Ogham Manor",
@@ -325,7 +478,7 @@
       "stepOrder": 13,
       "questName": "The Mad Wolf of Ogham",
       "requiredObjective": "Kill Candlemass on Floor 1 (+20 Max Life), descend to Count Geonor to finish Act 1.",
-      "nextZone": "The Ardura Caravan",
+      "nextZone": "Vastiri Outskirts",
       "exitTip": "Candlemass is in an optional candle-lit chapel off Floor 1; take stairs down to reach Geonor.",
       "bossTips": {
         "boss": "Count Geonor (Act 1 Boss) & Candlemass",
@@ -335,10 +488,47 @@
       },
       "endgameForeshadow": "Count Geonor returns in Endgame Iron Citadels to drop the Weathered Crisis Fragment (Arbiter of Ash Pinnacle key).",
       "rewards": [
-        { "id": "a1_candlemass_life", "target": "Candlemass, the Living Rite", "reward": "+20 Permanent Maximum Life (Essence of the Living Rite)", "permanent": true, "priority": "must-grab" },
-        { "id": "a1_geonor", "target": "Count Geonor", "reward": "Act 1 Boss — unlocks Act 2", "permanent": false, "priority": "required" }
+        {
+          "id": "a1_candlemass_life",
+          "target": "Candlemass, the Living Rite",
+          "reward": "+20 Permanent Maximum Life (Essence of the Living Rite)",
+          "permanent": true,
+          "priority": "must-grab"
+        },
+        {
+          "id": "a1_geonor",
+          "target": "Count Geonor",
+          "reward": "Act 1 Boss — unlocks Act 2",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["The Manor Ramparts", "The Ardura Caravan"]
+      "connectedZones": [
+        "The Manor Ramparts",
+        "Vastiri Outskirts",
+        "The Ardura Caravan"
+      ]
+    },
+    {
+      "name": "Vastiri Outskirts",
+      "act": 2,
+      "areaLevel": 16,
+      "stepOrder": 13.5,
+      "questName": "Earning Passage",
+      "requiredObjective": "Kill Rathbreaker on the cliff plateau to unlock The Ardura Caravan town hub.",
+      "nextZone": "The Ardura Caravan",
+      "exitTip": "Layout rotates (direction varies) — follow the cliff edge upward/outward to Rathbreaker's arena; speak to Zarka afterward to enter the Caravan.",
+      "bossTips": {
+        "boss": "Rathbreaker",
+        "damageType": "Physical",
+        "watchOut": "Hyena pack + sweeping spear cleave and overhead slam — clear adds quickly and dodge behind him on the wind-up.",
+        "special": "Stay inside the plateau arena; stepping too far back down the ramp resets him."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Ogham Manor",
+        "The Ardura Caravan"
+      ]
     },
     {
       "name": "The Ardura Caravan",
@@ -352,22 +542,75 @@
       "exitTip": "Click the Desert Map at the front of the Caravan to move to new Act 2 zones.",
       "questStages": [
         {
-          "ifVisited": ["Traitor's Passage"],
-          "unlessVisited": ["Keth"],
+          "ifVisited": [
+            "Traitor's Passage"
+          ],
+          "unlessVisited": [
+            "Keth"
+          ],
           "label": "Ascent to Power → Keth",
           "objective": "You can run Trial of the Sekhemas (1st Ascendancy) with Balbala's Djinn Barya, or head to Keth for +2 Skill Points & the Kabala Relic!",
           "nextZone": "Keth"
         },
         {
-          "ifVisited": ["Deshar"],
-          "unlessVisited": ["The Dreadnought"],
+          "ifVisited": [
+            "Deshar"
+          ],
+          "unlessVisited": [
+            "The Dreadnought"
+          ],
           "label": "Final Letter Turn-In → Spires of Deshar",
           "objective": "Turn in the Final Letter to Shambrin (+2 Skill Points), then push Spires of Deshar (+10% Lightning Res) → The Dreadnought!",
           "nextZone": "The Spires of Deshar"
         }
       ],
       "rewards": [],
-      "connectedZones": ["Traitor's Passage", "Keth", "Valley of the Titans", "Deshar", "The Dreadnought"]
+      "connectedZones": [
+        "Vastiri Outskirts",
+        "Mawdun Quarry",
+        "Traitor's Passage",
+        "Mastodon Badlands",
+        "Keth",
+        "Valley of the Titans",
+        "Deshar",
+        "The Dreadnought"
+      ]
+    },
+    {
+      "name": "Mawdun Quarry",
+      "act": 2,
+      "areaLevel": 17,
+      "stepOrder": 14.2,
+      "questName": "The Trail of Corruption",
+      "requiredObjective": "Push through Mawdun Quarry to reach Mawdun Mine and rescue Risu.",
+      "nextZone": "Mawdun Mine",
+      "exitTip": "Layout rotates (direction varies) — hug one outer cliff wall and cross the wooden bridges toward the Mawdun Mine entrance.",
+      "rewards": [],
+      "connectedZones": [
+        "The Ardura Caravan",
+        "Mawdun Mine"
+      ]
+    },
+    {
+      "name": "Mawdun Mine",
+      "act": 2,
+      "areaLevel": 18,
+      "stepOrder": 14.4,
+      "questName": "The Trail of Corruption",
+      "requiredObjective": "Defeat Rudja, the Dread Engineer, free Risu, and return to The Ardura Caravan.",
+      "nextZone": "Traitor's Passage",
+      "exitTip": "Push deeper along the mine rail tracks to Rudja's explosive arena.",
+      "bossTips": {
+        "boss": "Rudja, the Dread Engineer",
+        "damageType": "Fire / Physical",
+        "watchOut": "Throws volatile fire bombs and detonates oil patches — keep moving out of glowing blast circles.",
+        "special": "Free Risu right behind the boss arena before portaling back to the Caravan."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Mawdun Quarry",
+        "The Ardura Caravan"
+      ]
     },
     {
       "name": "Traitor's Passage",
@@ -385,9 +628,83 @@
         "special": "Drops the Djinn Barya required to unlock Trial of the Sekhemas (your 1st Ascendancy)."
       },
       "rewards": [
-        { "id": "a2_balbala_asc", "target": "Balbala, the Traitor", "reward": "Djinn Barya — unlocks Trial of the Sekhemas (1st Ascendancy)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a2_balbala_asc",
+          "target": "Balbala, the Traitor",
+          "reward": "Djinn Barya — unlocks Trial of the Sekhemas (1st Ascendancy)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Ardura Caravan", "The Halani Gates"]
+      "connectedZones": [
+        "The Ardura Caravan",
+        "The Halani Gates"
+      ]
+    },
+    {
+      "name": "The Halani Gates",
+      "act": 2,
+      "areaLevel": 20,
+      "stepOrder": 15.2,
+      "questName": "The Trail of Corruption",
+      "requiredObjective": "Push across the bridge and defeat Jamanra, the Risen King (first encounter) to open the rest of Act 2.",
+      "nextZone": "Keth",
+      "exitTip": "Mostly linear canyon push toward the main gate bridge — talk to Asala to open the sealed gate.",
+      "bossTips": {
+        "boss": "Jamanra, the Risen King",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Lightning spears, sweeping halberd arcs, and summoned lightning pylons — dodge laterally when he raises his spear.",
+        "special": "Story retreat fight at the Halani Gates; unlocks the 3-branch Act 2 Desert Map (Keth, Mastodon Badlands, Valley of the Titans)."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Traitor's Passage",
+        "The Ardura Caravan"
+      ]
+    },
+    {
+      "name": "Mastodon Badlands",
+      "act": 2,
+      "areaLevel": 22,
+      "stepOrder": 15.5,
+      "questName": "A Theft of Ivory",
+      "requiredObjective": "Push through Mastodon Badlands to enter The Bone Pits (optional Lightless Passage / Well of Souls side area).",
+      "nextZone": "The Bone Pits",
+      "exitTip": "Layout rotates (direction varies) — follow the bone trails and outer perimeter to locate The Bone Pits entrance.",
+      "rewards": [],
+      "connectedZones": [
+        "The Ardura Caravan",
+        "The Bone Pits"
+      ]
+    },
+    {
+      "name": "The Bone Pits",
+      "act": 2,
+      "areaLevel": 23,
+      "stepOrder": 15.7,
+      "questName": "A Theft of Ivory",
+      "requiredObjective": "Defeat Iktab, the Deathlord & Ekbab, Ancient Steed to claim the Mastodon Tusks (also drops Sun Clan Relic for Valley of the Titans!).",
+      "nextZone": "Keth",
+      "exitTip": "Explore the outer bone ridges for the dual-boss arena; farm mobs if you still need the Sun Clan Relic.",
+      "bossTips": {
+        "boss": "Ekbab & Iktab",
+        "damageType": "Physical / Chaos / Lightning",
+        "watchOut": "Dual boss fight — Ekbab charges heavily while Iktab casts necrotic beams. Focus one down first (killing Ekbab stops the charges).",
+        "special": "Drops Mastodon Tusks for the Horn of the Vastiri; trash mobs here drop the Sun Clan Relic."
+      },
+      "rewards": [
+        {
+          "id": "a2_sun_relic",
+          "target": "Sun Clan Relic (Drop)",
+          "reward": "Second half of Valley of the Titans permanent altar buff",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [
+        "Mastodon Badlands",
+        "The Ardura Caravan"
+      ]
     },
     {
       "name": "Keth",
@@ -405,10 +722,61 @@
         "special": "Heavy Poison/Chaos damage; drops +2 Weapon Set Passive Skill Points."
       },
       "rewards": [
-        { "id": "a2_kabala_sp", "target": "Kabala, Constrictor Queen", "reward": "+2 Weapon Set Passive Skill Points (Book of Specialisation)", "permanent": true, "priority": "must-grab" },
-        { "id": "a2_kabala_relic", "target": "Kabala Clan Relic (Random Drop)", "reward": "Half of Valley of the Titans permanent altar buff", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a2_kabala_sp",
+          "target": "Kabala, Constrictor Queen",
+          "reward": "+2 Weapon Set Passive Skill Points (Book of Specialisation)",
+          "permanent": true,
+          "priority": "must-grab"
+        },
+        {
+          "id": "a2_kabala_relic",
+          "target": "Kabala Clan Relic (Random Drop)",
+          "reward": "Half of Valley of the Titans permanent altar buff",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Ardura Caravan", "The Lost City"]
+      "connectedZones": [
+        "The Ardura Caravan",
+        "The Lost City"
+      ]
+    },
+    {
+      "name": "The Lost City",
+      "act": 2,
+      "areaLevel": 26,
+      "stepOrder": 16.3,
+      "questName": "The City of Seven Waters",
+      "requiredObjective": "Navigate The Lost City to reach Buried Shrines (optional Golden Tomb beetle cache).",
+      "nextZone": "Buried Shrines",
+      "exitTip": "Layout rotates (direction varies) — push across the sunken courtyards and staircases toward the Buried Shrines archway.",
+      "rewards": [],
+      "connectedZones": [
+        "Keth",
+        "Buried Shrines"
+      ]
+    },
+    {
+      "name": "Buried Shrines",
+      "act": 2,
+      "areaLevel": 27,
+      "stepOrder": 16.6,
+      "questName": "The City of Seven Waters",
+      "requiredObjective": "Defeat Azarian, the Forsaken Son and ignite the Water Goddess ember to claim the Essence of Water.",
+      "nextZone": "Valley of the Titans",
+      "exitTip": "Follow the brazier-lit corridors to the circular fire arena; grab the Essence of Water from the shrine behind Azarian.",
+      "bossTips": {
+        "boss": "Azarian, the Forsaken Son",
+        "damageType": "Fire / Physical",
+        "watchOut": "Spinning fire slashes & expanding flame rings — break braziers carefully or dodge around the outer ring.",
+        "special": "Talk to the Water Goddess right after the fight to collect the Essence of Water for the Horn of the Vastiri."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "The Lost City",
+        "The Ardura Caravan"
+      ]
     },
     {
       "name": "Valley of the Titans",
@@ -420,9 +788,39 @@
       "nextZone": "The Titan Grotto",
       "exitTip": "Waypoint sits right next to the Medallion Altar — return anytime to swap your permanent buff.",
       "rewards": [
-        { "id": "a2_titan_altar", "target": "Ancient Vows Medallion Altar", "reward": "Permanent +30% Charm Charges OR +15% Mana Recovery from Flasks (swappable)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a2_titan_altar",
+          "target": "Ancient Vows Medallion Altar",
+          "reward": "Permanent +30% Charm Charges OR +15% Mana Recovery from Flasks (swappable)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Ardura Caravan", "The Titan Grotto"]
+      "connectedZones": [
+        "The Ardura Caravan",
+        "The Titan Grotto"
+      ]
+    },
+    {
+      "name": "The Titan Grotto",
+      "act": 2,
+      "areaLevel": 27,
+      "stepOrder": 17.5,
+      "questName": "A Crown of Stone",
+      "requiredObjective": "Defeat Zalmarath, the Colossus to obtain the Flame Ruby.",
+      "nextZone": "Deshar",
+      "exitTip": "Follow the carved stone walkways into the subterranean cliff platform for Zalmarath.",
+      "bossTips": {
+        "boss": "Zalmarath, the Colossus",
+        "damageType": "Physical / Fire",
+        "watchOut": "Giant sweeping stone blade & sweeping chest laser — hide right behind his planted dagger during the arena-wide fire beam!",
+        "special": "Drops the Flame Ruby needed to assemble the Horn of the Vastiri."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Valley of the Titans",
+        "The Ardura Caravan"
+      ]
     },
     {
       "name": "Deshar",
@@ -434,9 +832,34 @@
       "nextZone": "Path of Mourning",
       "exitTip": "Layout rotates (positions vary by seed) — sweep central ruined plazas for the Fallen Dekhara icon, then push to the far outer edge opposite your entrance for Path of Mourning / Spires of Deshar.",
       "rewards": [
-        { "id": "a2_final_letter", "target": "Final Letter (Fallen Dekhara)", "reward": "+2 Weapon Set Passive Skill Points (turn in to Shambrin)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a2_final_letter",
+          "target": "Final Letter (Fallen Dekhara)",
+          "reward": "+2 Weapon Set Passive Skill Points (turn in to Shambrin)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Ardura Caravan", "Path of Mourning", "The Spires of Deshar"]
+      "connectedZones": [
+        "The Ardura Caravan",
+        "Path of Mourning",
+        "The Spires of Deshar"
+      ]
+    },
+    {
+      "name": "Path of Mourning",
+      "act": 2,
+      "areaLevel": 29,
+      "stepOrder": 18.5,
+      "questName": "The Trail of Corruption",
+      "requiredObjective": "Push through Path of Mourning to reach The Spires of Deshar.",
+      "nextZone": "The Spires of Deshar",
+      "exitTip": "Layout rotates (direction varies) — stick to the upper stone terraces and bridges toward The Spires of Deshar exit.",
+      "rewards": [],
+      "connectedZones": [
+        "Deshar",
+        "The Spires of Deshar"
+      ]
     },
     {
       "name": "The Spires of Deshar",
@@ -454,10 +877,26 @@
         "special": "Required progression boss to unlock The Dreadnought."
       },
       "rewards": [
-        { "id": "a2_garukhan_light", "target": "Sisters of Garukhan Shrine", "reward": "+10% Permanent Lightning Resistance", "permanent": true, "priority": "must-grab" },
-        { "id": "a2_torgul", "target": "Tor Gul, the Defiler", "reward": "Required progression to Dreadnought", "permanent": false, "priority": "required" }
+        {
+          "id": "a2_garukhan_light",
+          "target": "Sisters of Garukhan Shrine",
+          "reward": "+10% Permanent Lightning Resistance",
+          "permanent": true,
+          "priority": "must-grab"
+        },
+        {
+          "id": "a2_torgul",
+          "target": "Tor Gul, the Defiler",
+          "reward": "Required progression to Dreadnought",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Deshar", "The Dreadnought"]
+      "connectedZones": [
+        "Path of Mourning",
+        "Deshar",
+        "The Dreadnought"
+      ]
     },
     {
       "name": "The Dreadnought",
@@ -466,7 +905,7 @@
       "stepOrder": 20,
       "questName": "The Trail of Corruption (Act 2 Finale)",
       "requiredObjective": "Fight across the caravan bridges to Dreadnought Vanguard and defeat Jamanra to finish Act 2.",
-      "nextZone": "Ziggurat Encampment",
+      "nextZone": "Dreadnought Vanguard",
       "exitTip": "Linear bridge layout — stack Lightning Resistance before Jamanra!",
       "bossTips": {
         "boss": "Jamanra, the Abomination (Act 2 Boss)",
@@ -476,9 +915,39 @@
       },
       "endgameForeshadow": "Jamanra returns in Endgame Copper Citadels to drop the Faded Crisis Fragment (Arbiter of Ash Pinnacle key).",
       "rewards": [
-        { "id": "a2_jamanra", "target": "Jamanra, the Abomination", "reward": "Act 2 Boss — unlocks Act 3", "permanent": false, "priority": "required" }
+        {
+          "id": "a2_jamanra",
+          "target": "Jamanra, the Abomination",
+          "reward": "Act 2 Boss — unlocks Act 3",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["The Spires of Deshar", "Ziggurat Encampment"]
+      "connectedZones": [
+        "The Spires of Deshar",
+        "Dreadnought Vanguard"
+      ]
+    },
+    {
+      "name": "Dreadnought Vanguard",
+      "act": 2,
+      "areaLevel": 32,
+      "stepOrder": 20.5,
+      "questName": "Act 2 Finale — The Trail of Corruption",
+      "requiredObjective": "Defeat Jamanra, the Abomination at the front of the Dreadnought to finish Act 2 and travel to Act 3 (Ziggurat Encampment).",
+      "nextZone": "Ziggurat Encampment",
+      "exitTip": "Linear final stretch across the Dreadnought bridges straight to Jamanra's boss platform.",
+      "bossTips": {
+        "boss": "Jamanra, the Abomination",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Phase 1 sandstorm — stand inside Asala's protective dome! Phase 2 adds giant sweeping lightning gates and slam portals; stack Lightning Resistance!",
+        "special": "Act 2 Final Boss. Speak to Asala & the Hooded One afterward to unlock Act 3."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "The Dreadnought",
+        "Ziggurat Encampment"
+      ]
     },
     {
       "name": "Ziggurat Encampment",
@@ -492,15 +961,23 @@
       "exitTip": "Main jungle exit leads into Sandswept Marsh / Jungle Ruins.",
       "questStages": [
         {
-          "ifVisited": ["The Venom Crypts"],
-          "unlessVisited": ["Jiquani's Machinarium"],
+          "ifVisited": [
+            "The Venom Crypts"
+          ],
+          "unlessVisited": [
+            "Jiquani's Machinarium"
+          ],
           "label": "Slithering Dead — Servi's Venom Draught",
           "objective": "Turn in Corpse-snake Venom to Servi for your PERMANENT buff (Stun / Ailment / Mana Regen — cannot swap!), then push Infested Barrens → Azak Bog (+30 Spirit)!",
           "nextZone": "The Infested Barrens"
         }
       ],
       "rewards": [],
-      "connectedZones": ["Sandswept Marsh", "Jungle Ruins", "The Venom Crypts"]
+      "connectedZones": [
+        "Sandswept Marsh",
+        "Jungle Ruins",
+        "The Venom Crypts"
+      ]
     },
     {
       "name": "Sandswept Marsh",
@@ -512,9 +989,18 @@
       "nextZone": "Ziggurat Encampment",
       "exitTip": "Look for the glowing Azak Campfire (hanging basket) for a guaranteed early Lesser Jeweller's Orb.",
       "rewards": [
-        { "id": "a3_marsh_jeweller", "target": "Azak Campfire", "reward": "Guaranteed Lesser Jeweller's Orb (3rd support socket)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "a3_marsh_jeweller",
+          "target": "Azak Campfire",
+          "reward": "Guaranteed Lesser Jeweller's Orb (3rd support socket)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Ziggurat Encampment", "Jungle Ruins"]
+      "connectedZones": [
+        "Ziggurat Encampment",
+        "Jungle Ruins"
+      ]
     },
     {
       "name": "Jungle Ruins",
@@ -532,9 +1018,19 @@
         "special": "Optional boss that drops +2 Weapon Set Passive Skill Points."
       },
       "rewards": [
-        { "id": "a3_silverfist_sp", "target": "Mighty Silverfist", "reward": "+2 Weapon Set Passive Skill Points (dodge slams sideways!)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_silverfist_sp",
+          "target": "Mighty Silverfist",
+          "reward": "+2 Weapon Set Passive Skill Points (dodge slams sideways!)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Ziggurat Encampment", "The Venom Crypts", "The Infested Barrens"]
+      "connectedZones": [
+        "Ziggurat Encampment",
+        "The Venom Crypts",
+        "The Infested Barrens"
+      ]
     },
     {
       "name": "The Venom Crypts",
@@ -546,9 +1042,18 @@
       "nextZone": "Ziggurat Encampment",
       "exitTip": "Venom phial is at the end of the crypt; portal straight back to Servi.",
       "rewards": [
-        { "id": "a3_venom_draught", "target": "Servi's Venom Draught (Permanent — Cannot Swap!)", "reward": "Choose +25% Stun Threshold OR +30% Elemental Ailment Threshold OR +25% Mana Regen", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_venom_draught",
+          "target": "Servi's Venom Draught (Permanent — Cannot Swap!)",
+          "reward": "Choose +25% Stun Threshold OR +30% Elemental Ailment Threshold OR +25% Mana Regen",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Jungle Ruins", "Ziggurat Encampment"]
+      "connectedZones": [
+        "Jungle Ruins",
+        "Ziggurat Encampment"
+      ]
     },
     {
       "name": "The Infested Barrens",
@@ -561,15 +1066,24 @@
       "exitTip": "Hub zone — grab the waypoint and branch to Azak Bog & Chimeral Wetlands.",
       "questStages": [
         {
-          "ifVisited": ["The Azak Bog"],
-          "unlessVisited": ["Chimeral Wetlands"],
+          "ifVisited": [
+            "The Azak Bog"
+          ],
+          "unlessVisited": [
+            "Chimeral Wetlands"
+          ],
           "label": "Azak Bog Done → Chimeral Wetlands",
           "objective": "Azak Bog (+30 Spirit) visited! Next head to Chimeral Wetlands for Trial of Chaos & Jiquani's Machinarium.",
           "nextZone": "Chimeral Wetlands"
         }
       ],
       "rewards": [],
-      "connectedZones": ["Jungle Ruins", "The Azak Bog", "Chimeral Wetlands", "The Matlan Waterways"]
+      "connectedZones": [
+        "Jungle Ruins",
+        "The Azak Bog",
+        "Chimeral Wetlands",
+        "The Matlan Waterways"
+      ]
     },
     {
       "name": "The Azak Bog",
@@ -587,9 +1101,17 @@
         "special": "Drops permanent +30 Maximum Spirit (Gembloom Skull)."
       },
       "rewards": [
-        { "id": "a3_ignagduk_spirit", "target": "Ignagduk, the Bog Witch", "reward": "+30 Permanent Maximum Spirit (Gembloom Skull)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_ignagduk_spirit",
+          "target": "Ignagduk, the Bog Witch",
+          "reward": "+30 Permanent Maximum Spirit (Gembloom Skull)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Infested Barrens"]
+      "connectedZones": [
+        "The Infested Barrens"
+      ]
     },
     {
       "name": "Chimeral Wetlands",
@@ -607,9 +1129,18 @@
         "special": "Drops the Chimeral Inscribed Ultimatum unlocking Trial of Chaos (2nd Ascendancy)."
       },
       "rewards": [
-        { "id": "a3_trial_chaos", "target": "Xyclucian, the Chimera", "reward": "Inscribed Ultimatum — unlocks Trial of Chaos (2nd Ascendancy)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_trial_chaos",
+          "target": "Xyclucian, the Chimera",
+          "reward": "Inscribed Ultimatum — unlocks Trial of Chaos (2nd Ascendancy)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Infested Barrens", "Jiquani's Machinarium"]
+      "connectedZones": [
+        "The Infested Barrens",
+        "Jiquani's Machinarium"
+      ]
     },
     {
       "name": "Jiquani's Machinarium",
@@ -627,9 +1158,18 @@
         "special": "Drops Flame Core (+10% Permanent Fire Resistance)."
       },
       "rewards": [
-        { "id": "a3_blackjaw_fire", "target": "Blackjaw, the Remnant", "reward": "+10% Permanent Fire Resistance (Flame Core)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_blackjaw_fire",
+          "target": "Blackjaw, the Remnant",
+          "reward": "+10% Permanent Fire Resistance (Flame Core)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Chimeral Wetlands", "Jiquani's Sanctum"]
+      "connectedZones": [
+        "Chimeral Wetlands",
+        "Jiquani's Sanctum"
+      ]
     },
     {
       "name": "Jiquani's Sanctum",
@@ -647,9 +1187,18 @@
         "special": "Drops the Large Soul Core needed to unlock The Matlan Waterways from The Infested Barrens."
       },
       "rewards": [
-        { "id": "a3_zicoatl_core", "target": "Zicoatl, Warden of the Core", "reward": "Large Soul Core (unlocks Matlan Waterways)", "permanent": false, "priority": "required" }
+        {
+          "id": "a3_zicoatl_core",
+          "target": "Zicoatl, Warden of the Core",
+          "reward": "Large Soul Core (unlocks Matlan Waterways)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Jiquani's Machinarium", "The Infested Barrens"]
+      "connectedZones": [
+        "Jiquani's Machinarium",
+        "The Infested Barrens"
+      ]
     },
     {
       "name": "The Matlan Waterways",
@@ -661,7 +1210,11 @@
       "nextZone": "The Drowned City",
       "exitTip": "Linear waterwheel canal — follow the bridges, pull each glowing lever to lower the next sluice gate, then return to Ziggurat Encampment stairs → The Drowned City.",
       "rewards": [],
-      "connectedZones": ["The Infested Barrens", "Ziggurat Encampment", "The Drowned City"]
+      "connectedZones": [
+        "The Infested Barrens",
+        "Ziggurat Encampment",
+        "The Drowned City"
+      ]
     },
     {
       "name": "The Drowned City",
@@ -673,9 +1226,19 @@
       "nextZone": "The Apex of Filth",
       "exitTip": "Layout rotates (exit positions vary by seed) — grab the waypoint near the entrance, hug the outer ruined walls opposite your entry for The Apex of Filth, and check side plazas for The Molten Vault.",
       "rewards": [
-        { "id": "a3_molten_reforge", "target": "The Molten Vault (Side Zone · Mektul)", "reward": "Unlocks Reforging Bench (Optional — skippable if already unlocked)", "permanent": false, "priority": "optional" }
+        {
+          "id": "a3_molten_reforge",
+          "target": "The Molten Vault (Side Zone · Mektul)",
+          "reward": "Unlocks Reforging Bench (Optional — skippable if already unlocked)",
+          "permanent": false,
+          "priority": "optional"
+        }
       ],
-      "connectedZones": ["The Matlan Waterways", "Ziggurat Encampment", "The Apex of Filth"]
+      "connectedZones": [
+        "The Matlan Waterways",
+        "Ziggurat Encampment",
+        "The Apex of Filth"
+      ]
     },
     {
       "name": "The Apex of Filth",
@@ -693,9 +1256,18 @@
         "special": "Drops the Temple Door Idol required to enter The Temple of Kopec."
       },
       "rewards": [
-        { "id": "a3_queen_filth_idol", "target": "The Queen of Filth", "reward": "Temple Door Idol (opens Temple of Kopec)", "permanent": false, "priority": "required" }
+        {
+          "id": "a3_queen_filth_idol",
+          "target": "The Queen of Filth",
+          "reward": "Temple Door Idol (opens Temple of Kopec)",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["The Drowned City", "The Temple of Kopec"]
+      "connectedZones": [
+        "The Drowned City",
+        "The Temple of Kopec"
+      ]
     },
     {
       "name": "The Temple of Kopec",
@@ -713,7 +1285,12 @@
         "special": "Unlocks the Vaal Time Portal back at Ziggurat Encampment leading to Utzaal."
       },
       "rewards": [],
-      "connectedZones": ["The Apex of Filth", "The Drowned City", "Ziggurat Encampment", "Utzaal"]
+      "connectedZones": [
+        "The Apex of Filth",
+        "The Drowned City",
+        "Ziggurat Encampment",
+        "Utzaal"
+      ]
     },
     {
       "name": "Utzaal",
@@ -731,7 +1308,11 @@
         "special": "One of the deadliest Act 3 campaign bosses — watch the glowing green spear telegraphs when the shield wall shrinks."
       },
       "rewards": [],
-      "connectedZones": ["The Temple of Kopec", "Ziggurat Encampment", "Aggorat"]
+      "connectedZones": [
+        "The Temple of Kopec",
+        "Ziggurat Encampment",
+        "Aggorat"
+      ]
     },
     {
       "name": "Aggorat",
@@ -743,9 +1324,18 @@
       "nextZone": "The Black Chambers",
       "exitTip": "Layout rotates (direction varies — follow the main temple steps away from your Utzaal entrance). Heart drops from Vaal enemies in Utzaal/Aggorat; Altar sits in the raised temple plaza before The Black Chambers.",
       "rewards": [
-        { "id": "a3_sacrificial_sp", "target": "Sacrificial Heart Altar", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a3_sacrificial_sp",
+          "target": "Sacrificial Heart Altar",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Utzaal", "The Black Chambers"]
+      "connectedZones": [
+        "Utzaal",
+        "The Black Chambers"
+      ]
     },
     {
       "name": "The Black Chambers",
@@ -764,9 +1354,19 @@
       },
       "endgameForeshadow": "Doryani returns in Endgame Stone Citadels to drop the Ancient Crisis Fragment (Arbiter of Ash Pinnacle key).",
       "rewards": [
-        { "id": "a3_doryani", "target": "Doryani, Royal Thaumaturge", "reward": "Act 3 Boss — unlocks Act 4", "permanent": false, "priority": "required" }
+        {
+          "id": "a3_doryani",
+          "target": "Doryani, Royal Thaumaturge",
+          "reward": "Act 3 Boss — unlocks Act 4",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Aggorat", "Kingsmarch", "Isle of Kin"]
+      "connectedZones": [
+        "Aggorat",
+        "Kingsmarch",
+        "Isle of Kin"
+      ]
     },
     {
       "name": "Kingsmarch",
@@ -775,11 +1375,20 @@
       "stepOrder": 30,
       "isTown": true,
       "questName": "Act 4 Town Hub (The Karui Archipelago)",
-      "requiredObjective": "Use the ship/island chart in Kingsmarch to sail across the Karui islands: Isle of Kin → Halls of the Dead → Eye of Hinekora → Abandoned Prison → Journey's End.",
+      "requiredObjective": "Sail from Kingsmarch docks across the Karui Archipelago (Isle of Kin, Whakapanu Island, Eye of Hinekora, Kedge Bay, Shrike Island/Abandoned Prison), then Arastas → Ngakanu!",
       "nextZone": "Isle of Kin",
       "exitTip": "Talk to Makoru / ship map at the docks to sail to the next Karui island.",
       "rewards": [],
-      "connectedZones": ["Isle of Kin", "Halls of the Dead", "Eye of Hinekora", "Abandoned Prison", "Journey's End"]
+      "connectedZones": [
+        "Isle of Kin",
+        "Whakapanu Island",
+        "Eye of Hinekora",
+        "Kedge Bay",
+        "Shrike Island",
+        "Abandoned Prison",
+        "Arastas",
+        "Ngakanu"
+      ]
     },
     {
       "name": "Isle of Kin",
@@ -788,7 +1397,7 @@
       "stepOrder": 31,
       "questName": "The Karui Archipelago",
       "requiredObjective": "Slay the Blind Beast (+2 Passive Skill Points) and progress the island main quest.",
-      "nextZone": "Halls of the Dead",
+      "nextZone": "Volcanic Warrens",
       "exitTip": "Follow the island shoreline and cliff paths; watch for the Skull+ icon for the Blind Beast.",
       "bossTips": {
         "boss": "The Blind Beast",
@@ -797,9 +1406,81 @@
         "special": "Drops +2 Weapon Set Passive Skill Points."
       },
       "rewards": [
-        { "id": "a4_blind_beast_sp", "target": "The Blind Beast", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a4_blind_beast_sp",
+          "target": "The Blind Beast",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Kingsmarch", "Halls of the Dead", "Abandoned Prison"]
+      "connectedZones": [
+        "Kingsmarch",
+        "Volcanic Warrens"
+      ]
+    },
+    {
+      "name": "Volcanic Warrens",
+      "act": 4,
+      "areaLevel": 48,
+      "stepOrder": 31.5,
+      "questName": "The Karui Archipelago",
+      "requiredObjective": "Defeat Krutog, Lord of Kin to claim the Torn Map Piece.",
+      "nextZone": "Whakapanu Island",
+      "exitTip": "Follow the glowing magma tunnels deeper into the cavern to Krutog's arena.",
+      "bossTips": {
+        "boss": "Krutog, Lord of Kin",
+        "damageType": "Fire / Physical",
+        "watchOut": "Molten boulder throws and heavy ground fissures — dodge sideways and avoid standing in burning pools.",
+        "special": "Awards the Torn Map Piece for Makoru's island chart."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Isle of Kin",
+        "Kingsmarch"
+      ]
+    },
+    {
+      "name": "Whakapanu Island",
+      "act": 4,
+      "areaLevel": 48,
+      "stepOrder": 31.7,
+      "questName": "The Karui Archipelago / Tribal Medicine",
+      "requiredObjective": "Defeat The Great White One in the shark pit (Shark Fin turn-in) and enter Singing Caverns.",
+      "nextZone": "Singing Caverns",
+      "exitTip": "Explore the beaches for the Shark Pit and follow the coastal path to the Singing Caverns entrance.",
+      "bossTips": {
+        "boss": "The Great White One",
+        "damageType": "Physical / Cold",
+        "watchOut": "Submerges and bursts upward from ripples — sprint/roll away when water ripples converge under you.",
+        "special": "Drops the Shark Fin quest item for Kingsmarch Tribal Medicine rewards."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Kingsmarch",
+        "Singing Caverns"
+      ]
+    },
+    {
+      "name": "Singing Caverns",
+      "act": 4,
+      "areaLevel": 49,
+      "stepOrder": 31.9,
+      "questName": "The Karui Archipelago",
+      "requiredObjective": "Defeat Diamora, Song of Death to claim the Frayed Map Piece.",
+      "nextZone": "Eye of Hinekora",
+      "exitTip": "Follow the bioluminescent coral caverns to Diamora's coastal chamber.",
+      "bossTips": {
+        "boss": "Diamora, Song of Death",
+        "damageType": "Cold / Physical",
+        "watchOut": "Petrifying siren gaze & tidal wave sweeps — break line of sight or dodge behind pillars during her channeled gaze!",
+        "special": "Drops the Frayed Map Piece for Kingsmarch."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Whakapanu Island",
+        "Kingsmarch"
+      ]
     },
     {
       "name": "Halls of the Dead",
@@ -811,9 +1492,18 @@
       "nextZone": "Eye of Hinekora",
       "exitTip": "Check each trial shrine room — pick +5% Ele Res or +5 Attributes (3 shrines total) + 5% Max Mana.",
       "rewards": [
-        { "id": "a4_tattoo_shrines", "target": "Ancestor Tattoo Shrines", "reward": "3x Permanent Choices (+5% Fire/Cold/Light Res OR +5 Str/Dex/Int) + 5% Max Mana", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a4_tattoo_shrines",
+          "target": "Ancestor Tattoo Shrines",
+          "reward": "3x Permanent Choices (+5% Fire/Cold/Light Res OR +5 Str/Dex/Int) + 5% Max Mana",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Isle of Kin", "Eye of Hinekora"]
+      "connectedZones": [
+        "Eye of Hinekora",
+        "Kingsmarch"
+      ]
     },
     {
       "name": "Eye of Hinekora",
@@ -825,9 +1515,48 @@
       "nextZone": "Abandoned Prison",
       "exitTip": "Linear ancestral path — make sure to talk to Hinekora before portaling out!",
       "rewards": [
-        { "id": "a4_hinekora_sp", "target": "Hinekora", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a4_hinekora_sp",
+          "target": "Hinekora",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Halls of the Dead", "Abandoned Prison"]
+      "connectedZones": [
+        "Kingsmarch",
+        "Halls of the Dead"
+      ]
+    },
+    {
+      "name": "Kedge Bay",
+      "act": 4,
+      "areaLevel": 50,
+      "stepOrder": 33.5,
+      "questName": "The Karui Archipelago",
+      "requiredObjective": "Push through Kedge Bay (Captain Hartlin / Ripped Map Piece) to reach Journey's End.",
+      "nextZone": "Journey's End",
+      "exitTip": "Follow the shipwrecked shoreline and docks toward Journey's End.",
+      "rewards": [],
+      "connectedZones": [
+        "Kingsmarch",
+        "Journey's End"
+      ]
+    },
+    {
+      "name": "Shrike Island",
+      "act": 4,
+      "areaLevel": 51,
+      "stepOrder": 33.8,
+      "questName": "The Karui Archipelago",
+      "requiredObjective": "Defeat the Scourge of the Skies and cross into Abandoned Prison.",
+      "nextZone": "Abandoned Prison",
+      "exitTip": "Push up the cliffside nests toward the bridge into Abandoned Prison.",
+      "rewards": [],
+      "connectedZones": [
+        "Kingsmarch",
+        "Abandoned Prison"
+      ]
     },
     {
       "name": "Abandoned Prison",
@@ -836,21 +1565,52 @@
       "stepOrder": 34,
       "questName": "The Karui Archipelago",
       "requiredObjective": "Interact with the Goddess of Justice shrine for permanent Flask Recovery, then continue to Journey's End.",
-      "nextZone": "Journey's End",
+      "nextZone": "Solitary Confinement",
       "exitTip": "Goddess of Justice buff (+30% Life OR Mana Flask Recovery) can be swapped later if you revisit.",
       "rewards": [
-        { "id": "a4_justice_flask", "target": "Goddess of Justice", "reward": "Permanent +30% Life Recovery OR +30% Mana Recovery from Flasks (swappable)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a4_justice_flask",
+          "target": "Goddess of Justice",
+          "reward": "Permanent +30% Life Recovery OR +30% Mana Recovery from Flasks (swappable)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Eye of Hinekora", "Journey's End"]
+      "connectedZones": [
+        "Shrike Island",
+        "Kingsmarch",
+        "Solitary Confinement"
+      ]
+    },
+    {
+      "name": "Solitary Confinement",
+      "act": 4,
+      "areaLevel": 52,
+      "stepOrder": 34.4,
+      "questName": "The Karui Archipelago",
+      "requiredObjective": "Defeat The Prisoner at the bottom of the prison wing and rescue Matiki.",
+      "nextZone": "Arastas",
+      "exitTip": "Follow the cellblock corridors downward to The Prisoner's flooded cell.",
+      "bossTips": {
+        "boss": "The Prisoner",
+        "damageType": "Physical / Cold",
+        "watchOut": "Massive chained ballista/anchor slams & sweeping arcs — use the arena ballistas when prompted and stay behind his back.",
+        "special": "Completes the Abandoned Prison island objective."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Abandoned Prison",
+        "Kingsmarch"
+      ]
     },
     {
       "name": "Journey's End",
       "act": 4,
       "areaLevel": 53,
       "stepOrder": 35,
-      "questName": "Act 4 Finale",
-      "requiredObjective": "Defeat Omniphobia (+2 Passive Skill Points) and finish Act 4 to sail to Act 5: Oriath!",
-      "nextZone": "Oriath Harbour",
+      "questName": "The Karui Archipelago (Kedge Bay Island)",
+      "requiredObjective": "Defeat Omniphobia (+2 Weapon Set Passive Skill Points), then return to Kingsmarch for the remaining islands / Arastas → Ngakanu!",
+      "nextZone": "Kingsmarch",
       "exitTip": "Push toward the summit arena for Omniphobia.",
       "bossTips": {
         "boss": "Omniphobia",
@@ -859,9 +1619,92 @@
         "special": "Drops +2 Weapon Set Passive Skill Points and advances you to Act 5 (Oriath)."
       },
       "rewards": [
-        { "id": "a4_omniphobia_sp", "target": "Omniphobia", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a4_omniphobia_sp",
+          "target": "Omniphobia",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Abandoned Prison", "Oriath Harbour"]
+      "connectedZones": [
+        "Kedge Bay",
+        "Kingsmarch"
+      ]
+    },
+    {
+      "name": "Arastas",
+      "act": 4,
+      "areaLevel": 53,
+      "stepOrder": 35.5,
+      "questName": "The Search / Road to Ngakanu",
+      "requiredObjective": "Defeat Torvian, Hand of the Saviour and push into The Excavation.",
+      "nextZone": "The Excavation",
+      "exitTip": "Push uphill through the town square to Torvian's cathedral courtyard, then enter The Excavation.",
+      "bossTips": {
+        "boss": "Torvian, Hand of the Saviour",
+        "damageType": "Fire / Physical",
+        "watchOut": "Throw-axe barrages & consecrated slam shockwaves — bait his heavy leap slam and punish during recovery.",
+        "special": "Mandatory late-Act 4 story gate before Ngakanu."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Kingsmarch",
+        "The Excavation"
+      ]
+    },
+    {
+      "name": "The Excavation",
+      "act": 4,
+      "areaLevel": 54,
+      "stepOrder": 35.7,
+      "questName": "Road to Ngakanu",
+      "requiredObjective": "Clear The Excavation (Benedictus, First Herald) and return to Kingsmarch to sail to Ngakanu.",
+      "nextZone": "Ngakanu",
+      "exitTip": "Descend through the dig site trenches to the final excavation chamber.",
+      "rewards": [],
+      "connectedZones": [
+        "Arastas",
+        "Kingsmarch",
+        "Ngakanu"
+      ]
+    },
+    {
+      "name": "Ngakanu",
+      "act": 4,
+      "areaLevel": 54,
+      "stepOrder": 35.8,
+      "questName": "Act 4 Finale — Heart of the Tribe",
+      "requiredObjective": "Fight through the burning Karui village of Ngakanu into Heart of the Tribe.",
+      "nextZone": "Heart of the Tribe",
+      "exitTip": "Push straight through the village paths toward the central ceremonial entrance to Heart of the Tribe.",
+      "rewards": [],
+      "connectedZones": [
+        "Kingsmarch",
+        "The Excavation",
+        "Heart of the Tribe"
+      ]
+    },
+    {
+      "name": "Heart of the Tribe",
+      "act": 4,
+      "areaLevel": 55,
+      "stepOrder": 36,
+      "questName": "Act 4 Finale — Tavakai",
+      "requiredObjective": "Defeat Tavakai, Tukohama Chieftain to finish Act 4 and sail to Act 5 (Oriath Harbour)!",
+      "nextZone": "Oriath Harbour",
+      "exitTip": "Push to the inner volcanic sanctum arena for Tavakai.",
+      "bossTips": {
+        "boss": "Tavakai, Tukohama Chieftain",
+        "damageType": "Fire / Physical / Chaos",
+        "watchOut": "Multi-phase chieftain fight with sweeping fire cleaves, volcanic slams, and corrupted lunge combos — stack Fire Res and dodge perpendicular to his slam lines.",
+        "special": "True Act 4 Final Boss! Unlocks Act 5 (Oriath Harbour)."
+      },
+      "rewards": [],
+      "connectedZones": [
+        "Ngakanu",
+        "Oriath Harbour"
+      ]
     },
     {
       "name": "Oriath Harbour",
@@ -875,7 +1718,11 @@
       "nextZone": "The Hideaway",
       "exitTip": "Head up from the docks into The Hideaway safe house, then enter Slums of Theopolis.",
       "rewards": [],
-      "connectedZones": ["The Hideaway", "Slums of Theopolis"]
+      "connectedZones": [
+        "Heart of the Tribe",
+        "The Hideaway",
+        "Slums of Theopolis"
+      ]
     },
     {
       "name": "The Hideaway",
@@ -912,7 +1759,10 @@
         }
       ],
       "rewards": [],
-      "connectedZones": ["Oriath Harbour", "Slums of Theopolis"]
+      "connectedZones": [
+        "Oriath Harbour",
+        "Slums of Theopolis"
+      ]
     },
     {
       "name": "Slums of Theopolis",
@@ -931,7 +1781,11 @@
         "special": "Found in Slums of Theopolis (Lv 54)."
       },
       "rewards": [],
-      "connectedZones": ["The Hideaway", "Oriath Harbour", "The Cisterns"]
+      "connectedZones": [
+        "The Hideaway",
+        "Oriath Harbour",
+        "The Cisterns"
+      ]
     },
     {
       "name": "The Cisterns",
@@ -949,9 +1803,18 @@
         "special": "Found in The Cisterns alongside Elwynian's Roach Nests / Waterwheel objective."
       },
       "rewards": [
-        { "id": "a5_cisterns_life", "target": "Roach Nests / Elwynian (Mysterious Vial)", "reward": "+5% Increased Maximum Life (Permanent — return to Elwynian in The Hideaway)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a5_cisterns_life",
+          "target": "Roach Nests / Elwynian (Mysterious Vial)",
+          "reward": "+5% Increased Maximum Life (Permanent — return to Elwynian in The Hideaway)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Slums of Theopolis", "Plaza of Patrons"]
+      "connectedZones": [
+        "Slums of Theopolis",
+        "Plaza of Patrons"
+      ]
     },
     {
       "name": "Plaza of Patrons",
@@ -970,7 +1833,10 @@
         "special": "Found in Plaza of Patrons (Lv 55)."
       },
       "rewards": [],
-      "connectedZones": ["The Cisterns", "The Grand Arena"]
+      "connectedZones": [
+        "The Cisterns",
+        "The Grand Arena"
+      ]
     },
     {
       "name": "The Grand Arena",
@@ -988,9 +1854,18 @@
         "special": "Defeating Thrax and bringing Veronica back to The Hideaway grants permanent +2 Weapon Set Passive Skill Points!"
       },
       "rewards": [
-        { "id": "a5_thrax_sp", "target": "Thrax, Cyclops of Trarthus (Rescue Veronica)", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a5_thrax_sp",
+          "target": "Thrax, Cyclops of Trarthus (Rescue Veronica)",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Plaza of Patrons", "Eternal Pantheon"]
+      "connectedZones": [
+        "Plaza of Patrons",
+        "Eternal Pantheon"
+      ]
     },
     {
       "name": "Eternal Pantheon",
@@ -1009,7 +1884,10 @@
         "special": "Area boss of Eternal Pantheon (Lv 56). High Fire Resistance."
       },
       "rewards": [],
-      "connectedZones": ["The Grand Arena", "The Hallowed Tombs"]
+      "connectedZones": [
+        "The Grand Arena",
+        "The Hallowed Tombs"
+      ]
     },
     {
       "name": "The Hallowed Tombs",
@@ -1022,7 +1900,11 @@
       "nextZone": "Blighted Crypt",
       "exitTip": "Hug the outer edges (skip empty center rooms) to spot the descending crypt archway into Blighted Crypt (+40 Permanent Spirit!) quickly.",
       "rewards": [],
-      "connectedZones": ["Eternal Pantheon", "Blighted Crypt", "Gardens of Cecilia"]
+      "connectedZones": [
+        "Eternal Pantheon",
+        "Blighted Crypt",
+        "Gardens of Cecilia"
+      ]
     },
     {
       "name": "Gardens of Cecilia",
@@ -1035,7 +1917,10 @@
       "nextZone": "Fallen Estates",
       "exitTip": "Hedge-maze layout — hug the outer wall edges to uncover pathing boundaries faster.",
       "rewards": [],
-      "connectedZones": ["The Hallowed Tombs", "Fallen Estates"]
+      "connectedZones": [
+        "The Hallowed Tombs",
+        "Fallen Estates"
+      ]
     },
     {
       "name": "Fallen Estates",
@@ -1048,7 +1933,12 @@
       "nextZone": "Blighted Crypt",
       "exitTip": "Outdoor manor ruins flow diagonally — Den of Pleasure (+2 SP) has dual access doors bridging Fallen Estates and The Undercroft, so you can duck in from either side!",
       "rewards": [],
-      "connectedZones": ["Gardens of Cecilia", "Blighted Crypt", "Den of Pleasure", "Estate of the High Templar"]
+      "connectedZones": [
+        "Gardens of Cecilia",
+        "Blighted Crypt",
+        "Den of Pleasure",
+        "Estate of the High Templar"
+      ]
     },
     {
       "name": "Blighted Crypt",
@@ -1066,9 +1956,19 @@
         "special": "Guarding the Gemcrust Skull (+40 Permanent Maximum Spirit — brings total campaign Spirit to 100!)."
       },
       "rewards": [
-        { "id": "a5_blighted_spirit", "target": "Blighted Revulsion (Gemcrust Skull)", "reward": "+40 Permanent Maximum Spirit (brings total campaign Spirit to 100!)", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a5_blighted_spirit",
+          "target": "Blighted Revulsion (Gemcrust Skull)",
+          "reward": "+40 Permanent Maximum Spirit (brings total campaign Spirit to 100!)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["The Hallowed Tombs", "Fallen Estates", "Estate of the High Templar"]
+      "connectedZones": [
+        "The Hallowed Tombs",
+        "Fallen Estates",
+        "Estate of the High Templar"
+      ]
     },
     {
       "name": "Estate of the High Templar",
@@ -1087,7 +1987,11 @@
         "special": "Fire-resistant Lv 58 boss guarding The Undercroft entrance; tameable by Spirit Walker builds."
       },
       "rewards": [],
-      "connectedZones": ["Blighted Crypt", "Fallen Estates", "The Undercroft"]
+      "connectedZones": [
+        "Blighted Crypt",
+        "Fallen Estates",
+        "The Undercroft"
+      ]
     },
     {
       "name": "The Undercroft",
@@ -1100,7 +2004,10 @@
       "nextZone": "Den of Pleasure",
       "exitTip": "Indoor dungeon tileset — sweep walls in a C-shape; exits (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the makeshift prison!",
       "rewards": [],
-      "connectedZones": ["Estate of the High Templar", "Den of Pleasure"]
+      "connectedZones": [
+        "Estate of the High Templar",
+        "Den of Pleasure"
+      ]
     },
     {
       "name": "Den of Pleasure",
@@ -1118,9 +2025,19 @@
         "special": "Notable Cold weakness! Drops permanent +2 Weapon Set Passive Skill Points!"
       },
       "rewards": [
-        { "id": "a5_armando_sp", "target": "Armando, the Showman", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a5_armando_sp",
+          "target": "Armando, the Showman",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Fallen Estates", "The Undercroft", "Cradle of the Nine"]
+      "connectedZones": [
+        "Fallen Estates",
+        "The Undercroft",
+        "Cradle of the Nine"
+      ]
     },
     {
       "name": "Cradle of the Nine",
@@ -1139,7 +2056,10 @@
         "special": "Area boss of Cradle of the Nine (Lv 59)."
       },
       "rewards": [],
-      "connectedZones": ["Den of Pleasure", "The Procession Hall"]
+      "connectedZones": [
+        "Den of Pleasure",
+        "The Procession Hall"
+      ]
     },
     {
       "name": "The Procession Hall",
@@ -1158,7 +2078,10 @@
         "special": "Area boss of The Procession Hall (Lv 59). High Lightning Resistance."
       },
       "rewards": [],
-      "connectedZones": ["Cradle of the Nine", "Noble Terraces"]
+      "connectedZones": [
+        "Cradle of the Nine",
+        "Noble Terraces"
+      ]
     },
     {
       "name": "Noble Terraces",
@@ -1177,7 +2100,10 @@
         "special": "Defeating Magnus unlocks the Sea Gate into Square of the Saviour."
       },
       "rewards": [],
-      "connectedZones": ["The Procession Hall", "Square of the Saviour"]
+      "connectedZones": [
+        "The Procession Hall",
+        "Square of the Saviour"
+      ]
     },
     {
       "name": "Square of the Saviour",
@@ -1195,9 +2121,19 @@
         "special": "Major Act 5 progression check with multi-phase health bars; unlocks Act 6 (All That Remains) on defeat."
       },
       "rewards": [
-        { "id": "a5_lumerius", "target": "Lumerius, the Saviour", "reward": "Act 5 Boss — unlocks Act 6", "permanent": false, "priority": "required" }
+        {
+          "id": "a5_lumerius",
+          "target": "Lumerius, the Saviour",
+          "reward": "Act 5 Boss — unlocks Act 6",
+          "permanent": false,
+          "priority": "required"
+        }
       ],
-      "connectedZones": ["Noble Terraces", "All That Remains", "Corrupted Expanse"]
+      "connectedZones": [
+        "Noble Terraces",
+        "All That Remains",
+        "Corrupted Expanse"
+      ]
     },
     {
       "name": "All That Remains",
@@ -1211,7 +2147,9 @@
       "nextZone": "Corrupted Expanse",
       "exitTip": "Final campaign hub before the Dreamscape boss gauntlet and Nexus of Nightmare.",
       "rewards": [],
-      "connectedZones": ["Corrupted Expanse"]
+      "connectedZones": [
+        "Corrupted Expanse"
+      ]
     },
     {
       "name": "Corrupted Expanse",
@@ -1224,7 +2162,12 @@
       "nextZone": "Asala's Dream",
       "exitTip": "You can tackle the 3 ally dreams in any order — pick the dream whose boss matches your highest elemental resistances first!",
       "rewards": [],
-      "connectedZones": ["All That Remains", "Asala's Dream", "Doryani's Dream", "Tavakai's Dream"]
+      "connectedZones": [
+        "All That Remains",
+        "Asala's Dream",
+        "Doryani's Dream",
+        "Tavakai's Dream"
+      ]
     },
     {
       "name": "Asala's Dream",
@@ -1243,7 +2186,10 @@
         "special": "First boss of the Act 6 Ally Dreamscape gauntlet."
       },
       "rewards": [],
-      "connectedZones": ["Corrupted Expanse", "Doryani's Dream"]
+      "connectedZones": [
+        "Corrupted Expanse",
+        "Doryani's Dream"
+      ]
     },
     {
       "name": "Doryani's Dream",
@@ -1262,7 +2208,10 @@
         "special": "Part of the 3-Dreamscape gauntlet (clearable in any order)."
       },
       "rewards": [],
-      "connectedZones": ["Asala's Dream", "Tavakai's Dream"]
+      "connectedZones": [
+        "Asala's Dream",
+        "Tavakai's Dream"
+      ]
     },
     {
       "name": "Tavakai's Dream",
@@ -1281,7 +2230,10 @@
         "special": "Third boss of the Act 6 Ally Dreamscape gauntlet; unlocks Oriana's Dream."
       },
       "rewards": [],
-      "connectedZones": ["Doryani's Dream", "Oriana's Dream"]
+      "connectedZones": [
+        "Doryani's Dream",
+        "Oriana's Dream"
+      ]
     },
     {
       "name": "Oriana's Dream",
@@ -1299,9 +2251,18 @@
         "special": "Awards Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and unlocks Domain of the Beast!"
       },
       "rewards": [
-        { "id": "a6_oriana_sp", "target": "Oriana, the Fractured (Book of Specialisation)", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a6_oriana_sp",
+          "target": "Oriana, the Fractured (Book of Specialisation)",
+          "reward": "+2 Weapon Set Passive Skill Points",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Tavakai's Dream", "Domain of the Beast"]
+      "connectedZones": [
+        "Tavakai's Dream",
+        "Domain of the Beast"
+      ]
     },
     {
       "name": "Domain of the Beast",
@@ -1314,7 +2275,10 @@
       "nextZone": "Nexus of Nightmare",
       "exitTip": "Push through the final corridors toward the Nexus of Nightmare.",
       "rewards": [],
-      "connectedZones": ["Oriana's Dream", "Nexus of Nightmare"]
+      "connectedZones": [
+        "Oriana's Dream",
+        "Nexus of Nightmare"
+      ]
     },
     {
       "name": "Nexus of Nightmare",
@@ -1332,9 +2296,17 @@
         "special": "Final boss of the 6-Act PoE2 1.0 campaign; speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Weapon Set Passive Skill Points + Endgame Atlas unlock!"
       },
       "rewards": [
-        { "id": "a6_the_beast_sp", "target": "The Beast / Doryani (Book of Specialisation)", "reward": "+2 Weapon Set Passive Skill Points (Final Campaign Points!) + Unlocks Endgame Atlas", "permanent": true, "priority": "must-grab" }
+        {
+          "id": "a6_the_beast_sp",
+          "target": "The Beast / Doryani (Book of Specialisation)",
+          "reward": "+2 Weapon Set Passive Skill Points (Final Campaign Points!) + Unlocks Endgame Atlas",
+          "permanent": true,
+          "priority": "must-grab"
+        }
       ],
-      "connectedZones": ["Domain of the Beast"]
+      "connectedZones": [
+        "Domain of the Beast"
+      ]
     },
     {
       "name": "The Jade Isles",
@@ -1356,7 +2328,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Base Lineage drop chance is unaffected by map rarity — prioritize surviving & killing the boss cleanly!",
       "rewards": [
-        { "id": "eg_jade_isles", "target": "Manoki, the Chosen", "reward": "CHASE DROP: Rakiata's Flow / Tawhoa's Tending (Lineage Supports)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_jade_isles",
+          "target": "Manoki, the Chosen",
+          "reward": "CHASE DROP: Rakiata's Flow / Tawhoa's Tending (Lineage Supports)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1381,7 +2359,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Watch dual-boss ground slams — kill cleanly to roll the Anomaly Lineage drop pool.",
       "rewards": [
-        { "id": "eg_sealed_vault", "target": "Ytzara & Maztli", "reward": "CHASE DROP: Atziri's Allure / Atalui's Bloodletting / Paquate's Pact", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_sealed_vault",
+          "target": "Ytzara & Maztli",
+          "reward": "CHASE DROP: Atziri's Allure / Atalui's Bloodletting / Paquate's Pact",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1406,7 +2390,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Play safe on final portal — high-value Lineage Support drop pool.",
       "rewards": [
-        { "id": "eg_mansion", "target": "Varloch & Avelyne", "reward": "CHASE DROP: Ailith's Chimes / Einhar's Beastrite / Rigwald's Ferocity", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_mansion",
+          "target": "Varloch & Avelyne",
+          "reward": "CHASE DROP: Ailith's Chimes / Einhar's Beastrite / Rigwald's Ferocity",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1429,7 +2419,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Clear carefully around boss arena before engaging.",
       "rewards": [
-        { "id": "eg_reservoir", "target": "Anomaly Boss", "reward": "CHASE DROP: Garukhan's Resolve (Lineage Support)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_reservoir",
+          "target": "Anomaly Boss",
+          "reward": "CHASE DROP: Garukhan's Resolve (Lineage Support)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1452,7 +2448,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Higher Waystone Drop Chance % directly increases how many Crisis Fragments drop here!",
       "rewards": [
-        { "id": "eg_iron_citadel", "target": "Count Geonor", "reward": "CHASE DROP: Weathered Crisis Fragment(s)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_iron_citadel",
+          "target": "Count Geonor",
+          "reward": "CHASE DROP: Weathered Crisis Fragment(s)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1475,7 +2477,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Higher Waystone Drop Chance % can drop multiple Crisis Fragments from one Citadel!",
       "rewards": [
-        { "id": "eg_copper_citadel", "target": "Jamanra", "reward": "CHASE DROP: Faded Crisis Fragment(s)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_copper_citadel",
+          "target": "Jamanra",
+          "reward": "CHASE DROP: Faded Crisis Fragment(s)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     },
@@ -1498,7 +2506,13 @@
       "nextZone": "Atlas Map",
       "exitTip": "Higher Waystone Drop Chance % scales Crisis Fragment drops!",
       "rewards": [
-        { "id": "eg_stone_citadel", "target": "Doryani", "reward": "CHASE DROP: Ancient Crisis Fragment(s)", "permanent": false, "priority": "must-grab" }
+        {
+          "id": "eg_stone_citadel",
+          "target": "Doryani",
+          "reward": "CHASE DROP: Ancient Crisis Fragment(s)",
+          "permanent": false,
+          "priority": "must-grab"
+        }
       ],
       "connectedZones": []
     }
@@ -1511,7 +2525,11 @@
       "damageType": "Cold / Physical / Honour",
       "watchOut": "Spinning lightning/orb bullet-hell & time-freeze hourglass mini-game — collect EVERY glowing hourglass before the timer ends or you die instantly! Movement speed (+Hare Foot boon) is king here.",
       "special": "Awards your 4th Ascendancy (8th point) and drops exclusive Sekhema Relics (including Temporalis unique relic run).",
-      "drops": ["4th Ascendancy Points", "Unique Sekhema Relics", "Time-Lost Jewels"]
+      "drops": [
+        "4th Ascendancy Points",
+        "Unique Sekhema Relics",
+        "Time-Lost Jewels"
+      ]
     },
     {
       "boss": "The Trialmaster",
@@ -1520,7 +2538,10 @@
       "damageType": "Physical / Fire / Chaos",
       "watchOut": "Time-stop tether & massive crimson ground slams — dodge sideways when he freezes the arena and watch for overlapping Ultimatum hazards.",
       "special": "Requires all 3 Fate fragments (Victorious, Deadly, Cowardly) to open the locked door after Room 10.",
-      "drops": ["4th Ascendancy Points", "Adorned / Mahuxotl's Machination / Trialmaster Uniques"]
+      "drops": [
+        "4th Ascendancy Points",
+        "Adorned / Mahuxotl's Machination / Trialmaster Uniques"
+      ]
     },
     {
       "boss": "The Arbiter of Ash",
@@ -1529,7 +2550,13 @@
       "damageType": "Fire / Physical",
       "watchOut": "Instant-kill Flame Corridor & Falling Meteor rings! Watch the safe circle positions as they spawn — high Movement Speed (30%+ boots) makes surviving the meteor chain way easier.",
       "special": "Main PoE2 Atlas Pinnacle Boss; unlocked by slotting Weathered + Faded + Ancient Crisis Fragments.",
-      "drops": ["Morior Invictus", "Sine Aequo", "Solus Ipse", "Arbiter's Ignition (Lineage Support)", "Atlas Boss Skill Points"]
+      "drops": [
+        "Morior Invictus",
+        "Sine Aequo",
+        "Solus Ipse",
+        "Arbiter's Ignition (Lineage Support)",
+        "Atlas Boss Skill Points"
+      ]
     },
     {
       "boss": "The Arbiter of Divinity",
@@ -1538,7 +2565,14 @@
       "damageType": "Elemental / Physical (Endgame Pinnacle)",
       "watchOut": "Top-tier Atlas Pinnacle encounter — farm Origin Spark (Patriarch) + Origin Cradle (Matriarch), combine into Origin Core at Origin Tower, and invest in Atlas boss difficulty nodes to unlock top chase Unique drop tiers!",
       "special": "Defeating him activates ancient tower mechanisms and grants huge Atlas Passive Point rewards; Origin Core is tradable.",
-      "drops": ["The Ordained (Grand Spear — Chase Unique)", "Decree of Loyalty (Ancient Mail)", "Decree of Acuity (Ancient Visor)", "Decree of Flight / Divine Flight", "Her Declaration / Seraph's Heart (Lineage Supports)", "Atlas Passive Points"]
+      "drops": [
+        "The Ordained (Grand Spear — Chase Unique)",
+        "Decree of Loyalty (Ancient Mail)",
+        "Decree of Acuity (Ancient Visor)",
+        "Decree of Flight / Divine Flight",
+        "Her Declaration / Seraph's Heart (Lineage Supports)",
+        "Atlas Passive Points"
+      ]
     },
     {
       "boss": "Sevira, Sovereign of Silas",
@@ -1547,7 +2581,11 @@
       "damageType": "Physical / Blood / Elemental",
       "watchOut": "Climax boss of the Conquerors of Wraeclast 1.0 endgame storyline — multi-phase Sanguar blood-magic arena with heavy burst patterns; keep moving around guards and watch phase transitions.",
       "special": "Unlocked after defeating Warlords Laukoto (Morukoa), Rithva (Lazarin), and Eldra (Rathmire) for their Vault Keys & Sevira's Signets.",
-      "drops": ["Bloodvial of Sevira (Reforging Bench)", "Sevira's Signets / League Uniques", "The Reaper Challenge"]
+      "drops": [
+        "Bloodvial of Sevira (Reforging Bench)",
+        "Sevira's Signets / League Uniques",
+        "The Reaper Challenge"
+      ]
     },
     {
       "boss": "Conqueror Warlords (Laukoto, Rithva & Eldra)",
@@ -1556,7 +2594,11 @@
       "damageType": "Physical / Elemental / Blood",
       "watchOut": "Defeat each castle lord to engage its Warlord (Laukoto of Morukoa, Rithva of Lazarin, Eldra of Rathmire) — watch faction guard adds and heavy arena bursts.",
       "special": "Each Warlord drops their Castle Vault Key + one of Sevira's Signets required to unlock Sanguar Sanctuary!",
-      "drops": ["Bloodvial of Rithva / Eldra (Reforging Bench)", "Castle Vault Keys & Sevira's Signets", "Conqueror League Uniques"]
+      "drops": [
+        "Bloodvial of Rithva / Eldra (Reforging Bench)",
+        "Castle Vault Keys & Sevira's Signets",
+        "Conqueror League Uniques"
+      ]
     },
     {
       "boss": "Xesht, We That Are One",
@@ -1565,7 +2607,11 @@
       "damageType": "Chaos / Physical / Cold / Fire / Lightning",
       "watchOut": "Giant falling Breach hands & sweeping finger beams — keep moving sideways in wide arcs around the arena.",
       "special": "Breach Pinnacle Boss; grants Breach Atlas Passive Points on kill.",
-      "drops": ["Hand of Wisdom and Action (HOWA)", "Beyond Reach", "Breach Atlas Points"]
+      "drops": [
+        "Hand of Wisdom and Action (HOWA)",
+        "Beyond Reach",
+        "Breach Atlas Points"
+      ]
     },
     {
       "boss": "Olroth, Origin of the Fall",
@@ -1574,7 +2620,11 @@
       "damageType": "Cold / Physical",
       "watchOut": "Swords falling from the sky & wide shield slams — keep moving when he channels his sword rain and don't let his ward recharge.",
       "special": "Expedition Pinnacle Boss; grants Expedition Atlas Passive Points.",
-      "drops": ["Olroth's Resolve", "Svalinn", "Expedition Atlas Points"]
+      "drops": [
+        "Olroth's Resolve",
+        "Svalinn",
+        "Expedition Atlas Points"
+      ]
     }
   ]
 }
