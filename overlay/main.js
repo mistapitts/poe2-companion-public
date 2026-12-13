@@ -18,7 +18,11 @@ const {
 const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
 const { ClientLogWatcher } = require('./client-log');
-const { isSafeTownOrHideout, detectPoe2PausedFromOcrText } = require('./pause-guard');
+const {
+  isSafeTownOrHideout,
+  detectPoe2PausedFromOcrText,
+  detectPoe2LeftPanelFromOcrText,
+} = require('./pause-guard');
 
 let mainWindow = null;
 let tray = null;
@@ -26,6 +30,9 @@ let localServer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
 let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
+let panelPollTimer = null;
+let panelPollBusy = false;
+let lastPanelOpen = false;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
 let overlayPausedGame = false;
@@ -68,6 +75,7 @@ function getDefaultClientConfig() {
     ],
     zoneGuideOptions: {
       enabled: true,
+      autoMinimizeOnPanel: true,
       showCampaignGuide: true,
       showRewardsAdvisor: true,
       showExitTips: true,
@@ -277,6 +285,64 @@ function setHoverPassthrough(allowClick) {
     mainWindow.setIgnoreMouseEvents(false);
   } else {
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  }
+}
+
+async function pollLeftSidePanelOpen() {
+  if (process.platform !== 'win32' || panelPollBusy) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cfg = loadClientConfig();
+  const enabled =
+    cfg.zoneGuideOptions?.enabled !== false &&
+    cfg.zoneGuideOptions?.autoMinimizeOnPanel !== false;
+
+  if (!enabled || !lastPoe2Focused || modalOrEditInteractive) {
+    if (lastPanelOpen) {
+      lastPanelOpen = false;
+      mainWindow.webContents.send('overlay:panel-state', { open: false, panel: null });
+    }
+    return;
+  }
+
+  panelPollBusy = true;
+  let tmpPath = null;
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 960, height: 540 },
+    });
+    if (!sources.length) return;
+    const thumb = sources[0].thumbnail;
+    const size = thumb.getSize();
+    if (!size.width || !size.height) return;
+
+    const cropRect = {
+      x: 0,
+      y: 0,
+      width: size.width,
+      height: Math.max(120, Math.floor(size.height * 0.63)),
+    };
+    const croppedPng = thumb.crop(cropRect).toPNG();
+    tmpPath = path.join(os.tmpdir(), `poe2-panel-check-${process.pid}.png`);
+    fs.writeFileSync(tmpPath, croppedPng);
+
+    const ocrText = await winInput.ocrImageFile(tmpPath, 900);
+    const detected = detectPoe2LeftPanelFromOcrText(ocrText);
+    if (detected.open !== lastPanelOpen) {
+      lastPanelOpen = detected.open;
+      mainWindow?.webContents.send('overlay:panel-state', detected);
+    }
+  } catch {
+    // ignore transient capture errors
+  } finally {
+    if (tmpPath) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+    panelPollBusy = false;
   }
 }
 
@@ -586,6 +652,10 @@ app.whenReady().then(async () => {
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath());
   logWatcher.on('zone', ({ zone, initial }) => {
+    if (lastPanelOpen) {
+      lastPanelOpen = false;
+      mainWindow?.webContents.send('overlay:panel-state', { open: false, panel: null });
+    }
     mainWindow?.webContents.send('overlay:zone-changed', { zone, initial });
   });
   logWatcher.on('character', (ch) => {
@@ -600,6 +670,7 @@ app.whenReady().then(async () => {
   logWatcher.start();
 
   focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
+  panelPollTimer = setInterval(pollLeftSidePanelOpen, 1000);
 
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
@@ -644,6 +715,7 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   if (focusPollTimer) clearInterval(focusPollTimer);
+  if (panelPollTimer) clearInterval(panelPollTimer);
   if (logWatcher) logWatcher.stop();
   winInput.stop();
   globalShortcut.unregisterAll();

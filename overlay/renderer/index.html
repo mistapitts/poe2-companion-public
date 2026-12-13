@@ -25,11 +25,12 @@
         <strong id="zone-widget-name">Clearfell</strong>
       </div>
       <div class="header-right">
-        <span class="zone-step-controls hud-interactive" title="Adjust active campaign quest step">
+        <span class="zone-step-controls hud-interactive" title="Adjust active campaign quest step or minimize">
           <button id="zone-step-prev-btn" class="zone-step-btn" title="Previous quest step">◀</button>
           <button id="zone-step-next-btn" class="zone-step-btn" title="Mark step done / next quest">✓</button>
+          <button id="zone-minimize-btn" class="zone-step-btn zone-min-btn" title="Minimize / Expand Zone Guide">—</button>
         </span>
-        <span class="muted small">Alt+C · Alt+L</span>
+        <span class="muted small zone-hotkey-hint">Alt+C · Alt+L</span>
       </div>
     </div>
     <div id="zone-widget-body" class="hud-widget-body"></div>
@@ -470,6 +471,7 @@
               </select>
             </label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide when Stash, Vendor, Map, or Character panels open</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-campaign" /> Campaign Fast-Path &amp; Next Zone</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-rewards" /> Area Kill Rewards &amp; Permanent Buffs</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-exits" /> Exit Direction Tips</label>

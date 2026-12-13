@@ -40,6 +40,9 @@ const state = {
   activeWhisper: null,
   regexInc: [],
   regexExc: [],
+  zoneHudManualMinimized: false,
+  zoneHudAutoMinimized: false,
+  zoneHudPanelOverride: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -152,8 +155,29 @@ function applyHudLayout() {
     const top = box.y < 0 ? Math.max(8, vh + box.y) : Math.min(vh - 80, box.y);
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
-    el.style.width = `${box.width}px`;
-    el.style.maxHeight = key === 'zoneGuide' ? 'none' : `${box.height}px`;
+    if (key === 'zoneGuide') {
+      const minimized = !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
+      el.classList.toggle('zone-minimized', minimized);
+      const minBtn = $('zone-minimize-btn');
+      if (minBtn) {
+        minBtn.textContent = minimized ? '+' : '—';
+        minBtn.title = minimized ? 'Expand Zone Guide' : 'Minimize Zone Guide to Slim Bar';
+      }
+      if (minimized) {
+        el.style.width = 'auto';
+        el.style.minWidth = '210px';
+        el.style.maxWidth = '340px';
+        el.style.maxHeight = '44px';
+      } else {
+        el.style.width = `${box.width}px`;
+        el.style.minWidth = '';
+        el.style.maxWidth = '';
+        el.style.maxHeight = 'none';
+      }
+    } else {
+      el.style.width = `${box.width}px`;
+      el.style.maxHeight = `${box.height}px`;
+    }
   }
 }
 
@@ -1500,6 +1524,7 @@ async function populateSettingsForm() {
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
   $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
+  $('set-zone-automin').checked = c.zoneGuideOptions?.autoMinimizeOnPanel !== false;
   $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
   $('set-zone-rewards').checked = c.zoneGuideOptions?.showRewardsAdvisor !== false;
   $('set-zone-exits').checked = c.zoneGuideOptions?.showExitTips !== false;
@@ -1544,8 +1569,31 @@ async function init() {
     const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent('[Idea / Feedback] ')}&body=${body}`;
     api.openExternal(url);
   });
+  function toggleZoneHudMinimize() {
+    const currentlyMinimized = state.zoneHudManualMinimized || state.zoneHudAutoMinimized;
+    if (currentlyMinimized) {
+      state.zoneHudManualMinimized = false;
+      if (state.zoneHudAutoMinimized) {
+        state.zoneHudAutoMinimized = false;
+        state.zoneHudPanelOverride = true;
+      }
+    } else {
+      state.zoneHudManualMinimized = true;
+    }
+    applyHudLayout();
+  }
+
   $('modal-shell').addEventListener('mousedown', (e) => {
     if (e.target !== $('modal-shell')) return;
+    const minEl = $('zone-minimize-btn');
+    if (minEl) {
+      const mr = minEl.getBoundingClientRect();
+      if (mr.width > 0 && e.clientX >= mr.left && e.clientX <= mr.right && e.clientY >= mr.top && e.clientY <= mr.bottom) {
+        e.stopPropagation();
+        toggleZoneHudMinimize();
+        return;
+      }
+    }
     for (const [btnId, delta] of [['zone-step-prev-btn', -1], ['zone-step-next-btn', 1]]) {
       const el = $(btnId);
       if (!el) continue;
@@ -1667,6 +1715,11 @@ async function init() {
     e.preventDefault();
     e.stopPropagation();
     nudgeQuestStep(1);
+  });
+  $('zone-minimize-btn').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleZoneHudMinimize();
   });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1984,6 +2037,7 @@ async function init() {
       quickChatHotkeys,
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
+        autoMinimizeOnPanel: $('set-zone-automin').checked,
         showCampaignGuide: $('set-zone-campaign').checked,
         showRewardsAdvisor: $('set-zone-rewards').checked,
         showExitTips: $('set-zone-exits').checked,
@@ -2023,6 +2077,28 @@ async function init() {
   api.onToggleConnectedZones(() => { state.showConnectedZones = !state.showConnectedZones; renderZoneGuideWidget(); });
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone }) => loadZoneGuide(zone));
+  if (api.onPanelState) {
+    api.onPanelState(({ open }) => {
+      if (state.clientConfig?.zoneGuideOptions?.autoMinimizeOnPanel === false) {
+        if (state.zoneHudAutoMinimized) {
+          state.zoneHudAutoMinimized = false;
+          applyHudLayout();
+        }
+        return;
+      }
+      if (open) {
+        if (!state.zoneHudPanelOverride && !state.zoneHudAutoMinimized) {
+          state.zoneHudAutoMinimized = true;
+          applyHudLayout();
+        }
+      } else {
+        const changed = state.zoneHudAutoMinimized || state.zoneHudPanelOverride;
+        state.zoneHudAutoMinimized = false;
+        state.zoneHudPanelOverride = false;
+        if (changed) applyHudLayout();
+      }
+    });
+  }
   api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
 }

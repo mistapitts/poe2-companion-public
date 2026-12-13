@@ -896,3 +896,18 @@ kbd {
   cursor: pointer;
 }
 .zone-step-btn:hover { background: rgba(212, 162, 76, 0.25); border-color: var(--gold-bright); }
+.zone-min-btn { font-weight: 700; min-width: 22px; }
+
+/* Slim Single-Row Minimized Zone Bar (auto-triggers on Stash / Map / Panels or 1-click "—") */
+.zone-card.zone-minimized {
+  padding: 4px 9px;
+  border-color: rgba(102, 179, 255, 0.45);
+  background: rgba(14, 13, 15, 0.84);
+}
+.zone-card.zone-minimized .hud-widget-header {
+  margin-bottom: 0;
+}
+.zone-card.zone-minimized .hud-widget-body,
+.zone-card.zone-minimized .zone-hotkey-hint {
+  display: none !important;
+}

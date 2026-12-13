@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   onToggleConnectedZones: (cb) => ipcRenderer.on('overlay:toggle-connected-zones', () => cb()),
   onToggleHudEdit: (cb) => ipcRenderer.on('overlay:toggle-hud-edit', () => cb()),
   onZoneChanged: (cb) => ipcRenderer.on('overlay:zone-changed', (_e, data) => cb(data)),
+  onPanelState: (cb) => ipcRenderer.on('overlay:panel-state', (_e, data) => cb(data)),
   onCharacterUpdated: (cb) => ipcRenderer.on('overlay:character-updated', (_e, data) => cb(data)),
   onWhisper: (cb) => ipcRenderer.on('overlay:whisper', (_e, data) => cb(data)),
 });
