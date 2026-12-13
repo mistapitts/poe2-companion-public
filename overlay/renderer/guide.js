@@ -19,6 +19,169 @@
     return typeof act === 'number' ? `Act ${act}` : String(act || 'PoE2');
   }
 
+  function hasWaypoint(zone) {
+    if (!zone) return false;
+    if (zone.noWaypoint) return false;
+    if (/no waypoint/i.test(zone.exitTip || '')) return false;
+    return true;
+  }
+
+  /**
+   * Computes the shortest zone-by-zone route (BFS across connectedZones + nextZone)
+   * from the player's current zone to their active quest zone, including Waypoint shortcuts
+   * and directional travel/exit tips for the immediate next hop!
+   */
+  function findZoneRoute({ fromZone, toZone, allZones = [], visitedZones = null }) {
+    const fromName = typeof fromZone === 'string' ? fromZone : fromZone?.name;
+    const toName = typeof toZone === 'string' ? toZone : toZone?.name;
+    const fromKey = norm(fromName);
+    const toKey = norm(toName);
+    if (!fromKey || !toKey || fromKey === toKey) return null;
+
+    const byKey = new Map();
+    for (const z of allZones || []) {
+      byKey.set(norm(z.name), z);
+    }
+    if (!byKey.has(fromKey) || !byKey.has(toKey)) return null;
+
+    const visited =
+      visitedZones instanceof Set
+        ? visitedZones
+        : new Set((visitedZones || []).map(norm));
+
+    const adj = new Map();
+    const addEdge = (a, b) => {
+      const ka = norm(a);
+      const kb = norm(b);
+      if (!byKey.has(ka) || !byKey.has(kb) || ka === kb) return;
+      if (!adj.has(ka)) adj.set(ka, new Set());
+      if (!adj.has(kb)) adj.set(kb, new Set());
+      adj.get(ka).add(kb);
+      adj.get(kb).add(ka);
+    };
+
+    for (const z of allZones || []) {
+      for (const c of z.connectedZones || []) addEdge(z.name, c);
+      if (z.nextZone) {
+        for (const part of String(z.nextZone).split(/[→,/]|(?:\bor\b)|(?:\bthen\b)/i)) {
+          const cleaned = part.replace(/\(.*?\)/g, '').trim();
+          if (byKey.has(norm(cleaned))) addEdge(z.name, cleaned);
+        }
+      }
+    }
+
+    // BFS shortest path
+    const parent = new Map([[fromKey, null]]);
+    const queue = [fromKey];
+    let found = false;
+    while (queue.length) {
+      const cur = queue.shift();
+      if (cur === toKey) {
+        found = true;
+        break;
+      }
+      for (const nxt of adj.get(cur) || []) {
+        if (!parent.has(nxt)) {
+          parent.set(nxt, cur);
+          queue.push(nxt);
+        }
+      }
+    }
+    if (!found) return null;
+
+    const pathZones = [];
+    for (let cur = toKey; cur !== null; cur = parent.get(cur)) {
+      pathZones.push(byKey.get(cur));
+    }
+    pathZones.reverse();
+    if (pathZones.length < 2) return null;
+
+    const path = pathZones.map((z) => z.name);
+    const curZ = pathZones[0];
+    const nextZ = pathZones[1];
+    const afterZ = pathZones[2] || null;
+    const destZ = pathZones[pathZones.length - 1];
+
+    // Check if an already-visited zone further along the route lets them Waypoint-skip walking zones!
+    let shortcutIdx = -1;
+    for (let i = pathZones.length - 1; i >= 1; i--) {
+      if (visited.has(norm(pathZones[i].name)) && hasWaypoint(pathZones[i])) {
+        shortcutIdx = i;
+        break;
+      }
+    }
+    const useWaypointShortcut =
+      shortcutIdx >= 2 || (Boolean(curZ.isTown) && shortcutIdx >= 1);
+    const waypointShortcut = useWaypointShortcut ? pathZones[shortcutIdx].name : null;
+    const shortcutRemainingPath = useWaypointShortcut
+      ? pathZones.slice(shortcutIdx).map((z) => z.name)
+      : null;
+
+    const nextHopVisitedWp = visited.has(norm(nextZ.name)) && hasWaypoint(nextZ);
+
+    let goNextZone = nextZ.name;
+    let fromHereTip = '';
+    let nextHopTip = null;
+    let nextHopTipZone = null;
+
+    if (waypointShortcut && shortcutIdx === pathZones.length - 1) {
+      goNextZone = waypointShortcut;
+      fromHereTip = `You already unlocked the Waypoint — warp straight to ${waypointShortcut}!`;
+    } else if (waypointShortcut && shortcutIdx < pathZones.length - 1) {
+      const warpZ = pathZones[shortcutIdx];
+      const afterWarpZ = pathZones[shortcutIdx + 1];
+      goNextZone = `${warpZ.name} (Waypoint) → ${afterWarpZ.name}`;
+      fromHereTip = `Warp via Waypoint to ${warpZ.name}, then head into ${afterWarpZ.name}.`;
+      const warpMentionsAfter =
+        norm(warpZ.nextZone).includes(norm(afterWarpZ.name)) ||
+        norm(warpZ.exitTip).includes(norm(afterWarpZ.name));
+      if (warpZ.exitTip && warpMentionsAfter) {
+        nextHopTip = warpZ.exitTip;
+        nextHopTipZone = warpZ.name;
+      }
+    } else {
+      // Normal walking hop: curZ -> nextZ
+      const curMentionsNext =
+        norm(curZ.nextZone).includes(norm(nextZ.name)) ||
+        norm(curZ.exitTip).includes(norm(nextZ.name));
+      const curIsDeadEnd = (curZ.connectedZones || []).length <= 1;
+
+      if (curIsDeadEnd && afterZ) {
+        fromHereTip = `Leave ${curZ.name} back to ${nextZ.name}${nextHopVisitedWp ? ' (or Waypoint)' : ''}, then head to ${afterZ.name}.`;
+        if (nextZ.exitTip) {
+          nextHopTip = nextZ.exitTip;
+          nextHopTipZone = nextZ.name;
+        }
+      } else if (curMentionsNext && curZ.exitTip) {
+        fromHereTip = curZ.exitTip;
+      } else {
+        fromHereTip = `Head out of ${curZ.name} to ${nextZ.name}${nextHopVisitedWp ? ' (or Waypoint)' : ''}${afterZ ? `, then push to ${afterZ.name}` : ''}.`;
+        const nextMentionsAfter =
+          afterZ &&
+          (norm(nextZ.nextZone).includes(norm(afterZ.name)) ||
+            norm(nextZ.exitTip).includes(norm(afterZ.name)));
+        if (nextMentionsAfter && nextZ.exitTip) {
+          nextHopTip = nextZ.exitTip;
+          nextHopTipZone = nextZ.name;
+        }
+      }
+    }
+
+    return {
+      fromZone: curZ.name,
+      toZone: destZ.name,
+      path,
+      hops: path.length - 1,
+      nextHop: nextZ.name,
+      goNextZone,
+      waypointShortcut,
+      shortcutRemainingPath,
+      fromHereTip,
+      nextHopTip,
+      nextHopTipZone,
+    };
+  }
+
   /**
    * Resolves what the floating Zone Guide HUD should show for the current zone,
    * taking into account the character's visited zones so revisiting Town or Grelwood
@@ -53,6 +216,7 @@
         activeCampaignStep,
         effectiveOrder,
         isRevisitingEarlier: false,
+        routeToQuest: null,
         infoPendingBanner: null,
       };
     }
@@ -99,6 +263,20 @@
       zoneOrder > 0 &&
       (hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
 
+    const routeTargetName = stageOverride?.nextZone
+      ? stageOverride.nextZone
+      : isRevisitingEarlier && activeCampaignStep && norm(activeCampaignStep.name) !== norm(guide.name)
+        ? activeCampaignStep.name
+        : null;
+    const routeToQuest = routeTargetName
+      ? findZoneRoute({
+          fromZone: guide.name,
+          toZone: routeTargetName,
+          allZones,
+          visitedZones: visited,
+        })
+      : null;
+
     const infoPendingBanner = guide.infoPending
       ? '🆕 1.0 Launch Zone — Detailed quest steps, permanent buffs & boss tips are being updated ASAP and will appear here automatically with NO reinstall required!'
       : null;
@@ -108,6 +286,7 @@
       activeCampaignStep,
       effectiveOrder,
       isRevisitingEarlier,
+      routeToQuest,
       infoPendingBanner,
     };
   }
@@ -427,6 +606,7 @@
   }
 
   globalObj.POE2_GUIDE = {
+    findZoneRoute,
     resolveSmartZoneView,
     buildBossDirectory,
     renderPoE2GuideTab,

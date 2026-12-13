@@ -50,7 +50,7 @@
         }
       ],
       "rewards": [],
-      "connectedZones": ["Clearfell", "The Grelwood"]
+      "connectedZones": ["Clearfell"]
     },
     {
       "name": "Clearfell",
@@ -632,9 +632,111 @@
       "connectedZones": ["Chimeral Wetlands", "Jiquani's Sanctum"]
     },
     {
-      "name": "Aggorat",
+      "name": "Jiquani's Sanctum",
+      "act": 3,
+      "areaLevel": 40,
+      "stepOrder": 27.2,
+      "questName": "Legacy of the Vaal",
+      "requiredObjective": "Place Medium Soul Cores into the two generators, defeat Zicoatl for the Large Soul Core, then return to The Infested Barrens to open The Matlan Waterways.",
+      "nextZone": "The Infested Barrens",
+      "exitTip": "Generators sit in side wings off the central chamber; portal/waypoint back to The Infested Barrens once Zicoatl drops the Large Soul Core.",
+      "bossTips": {
+        "boss": "Zicoatl, Warden of the Core",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Expanding triangular lightning cages & sweeping shockwave beams — dodge roll out of the triangle before it detonates.",
+        "special": "Drops the Large Soul Core needed to unlock The Matlan Waterways from The Infested Barrens."
+      },
+      "rewards": [
+        { "id": "a3_zicoatl_core", "target": "Zicoatl, Warden of the Core", "reward": "Large Soul Core (unlocks Matlan Waterways)", "permanent": false, "priority": "required" }
+      ],
+      "connectedZones": ["Jiquani's Machinarium", "The Infested Barrens"]
+    },
+    {
+      "name": "The Matlan Waterways",
+      "act": 3,
+      "areaLevel": 41,
+      "stepOrder": 27.4,
+      "questName": "Legacy of the Vaal",
+      "requiredObjective": "Pull the canal levers along the boardwalks to drain the Ziggurat water, then pull the giant final lever to open The Drowned City.",
+      "nextZone": "The Drowned City",
+      "exitTip": "Linear waterwheel canal — follow the bridges, pull each glowing lever to lower the next sluice gate, then return to Ziggurat Encampment stairs → The Drowned City.",
+      "rewards": [],
+      "connectedZones": ["The Infested Barrens", "Ziggurat Encampment", "The Drowned City"]
+    },
+    {
+      "name": "The Drowned City",
+      "act": 3,
+      "areaLevel": 41,
+      "stepOrder": 27.6,
+      "questName": "Legacy of the Vaal / Treasures of Utzaal",
+      "requiredObjective": "Push through to The Apex of Filth (optional: dip into The Molten Vault to unlock the Reforging Bench).",
+      "nextZone": "The Apex of Filth",
+      "exitTip": "Grab the waypoint near the entrance; The Apex of Filth exit is toward the upper/outer ruins, and The Molten Vault is along a side plaza.",
+      "rewards": [
+        { "id": "a3_molten_reforge", "target": "The Molten Vault (Side Zone · Mektul)", "reward": "Unlocks Reforging Bench (Optional — skippable if already unlocked)", "permanent": false, "priority": "optional" }
+      ],
+      "connectedZones": ["The Matlan Waterways", "Ziggurat Encampment", "The Apex of Filth"]
+    },
+    {
+      "name": "The Apex of Filth",
+      "act": 3,
+      "areaLevel": 42,
+      "stepOrder": 27.7,
+      "questName": "Legacy of the Vaal",
+      "requiredObjective": "Kill The Queen of Filth to grab the Temple Door Idol, then return to The Drowned City / Temple of Kopec.",
+      "nextZone": "The Temple of Kopec",
+      "exitTip": "Follow the mushroom-lit trenches toward the outer edge to find The Queen of Filth's arena.",
+      "bossTips": {
+        "boss": "The Queen of Filth",
+        "damageType": "Chaos / Physical",
+        "watchOut": "Heavy club slams and mushroom poison pools — dodge behind her during the overhead windup and stay out of toxic puddles.",
+        "special": "Drops the Temple Door Idol required to enter The Temple of Kopec."
+      },
+      "rewards": [
+        { "id": "a3_queen_filth_idol", "target": "The Queen of Filth", "reward": "Temple Door Idol (opens Temple of Kopec)", "permanent": false, "priority": "required" }
+      ],
+      "connectedZones": ["The Drowned City", "The Temple of Kopec"]
+    },
+    {
+      "name": "The Temple of Kopec",
       "act": 3,
       "areaLevel": 43,
+      "stepOrder": 27.8,
+      "questName": "Legacy of the Vaal",
+      "requiredObjective": "Ascend the sunlit temple stairs, defeat Ketzuli, High Priest of the Sun, then return to Ziggurat Encampment Gateway → Utzaal.",
+      "nextZone": "Utzaal",
+      "exitTip": "Stay in the SHADOWS of walls/pillars — standing in direct sunlight stacks lethal burning damage! Stairs sit near the corners of each floor.",
+      "bossTips": {
+        "boss": "Ketzuli, High Priest of the Sun",
+        "damageType": "Fire",
+        "watchOut": "Huge solar orb laser & fire dashes — stack Fire Resistance and circle tightly around him when he channels the beam.",
+        "special": "Unlocks the Vaal Time Portal back at Ziggurat Encampment leading to Utzaal."
+      },
+      "rewards": [],
+      "connectedZones": ["The Apex of Filth", "The Drowned City", "Ziggurat Encampment", "Utzaal"]
+    },
+    {
+      "name": "Utzaal",
+      "act": 3,
+      "areaLevel": 43,
+      "stepOrder": 27.9,
+      "questName": "Legacy of the Vaal",
+      "requiredObjective": "Fight through past-Vaal city streets, defeat Viper Napuatzi, and continue into Aggorat.",
+      "nextZone": "Aggorat",
+      "exitTip": "Follow the main paved city avenues toward the grand arena where Viper Napuatzi guards the gate to Aggorat.",
+      "bossTips": {
+        "boss": "Viper Napuatzi",
+        "damageType": "Chaos / Poison / Lightning",
+        "watchOut": "Closing phalanx shield wall + poison spear volleys & purple chaos meteors — bring Chaos Resistance and dodge INTO the gaps between spear thrusts!",
+        "special": "One of the deadliest Act 3 campaign bosses — watch the glowing green spear telegraphs when the shield wall shrinks."
+      },
+      "rewards": [],
+      "connectedZones": ["The Temple of Kopec", "Ziggurat Encampment", "Aggorat"]
+    },
+    {
+      "name": "Aggorat",
+      "act": 3,
+      "areaLevel": 44,
       "stepOrder": 28,
       "questName": "The Sacrificial Heart / Legacy of the Vaal",
       "requiredObjective": "Find the Sacrificial Heart drop, stab it on the Sacrificial Altar (+2 Skill Points), then push to The Black Chambers.",
@@ -643,7 +745,7 @@
       "rewards": [
         { "id": "a3_sacrificial_sp", "target": "Sacrificial Heart Altar", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
       ],
-      "connectedZones": ["The Black Chambers"]
+      "connectedZones": ["Utzaal", "The Black Chambers"]
     },
     {
       "name": "The Black Chambers",

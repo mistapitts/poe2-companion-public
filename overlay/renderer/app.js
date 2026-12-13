@@ -373,7 +373,7 @@ function renderZoneGuideWidget() {
         allZones: state.allCampaignZones,
         charProgress: getActiveCharProgress(),
       })
-    : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, infoPendingBanner: null };
+    : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
 
   const parts = [];
   if (smart.infoPendingBanner) {
@@ -389,14 +389,14 @@ function renderZoneGuideWidget() {
       parts.push(`<div class="guide-active-quest-banner">
         <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label || smart.stageOverride.questName || '')}</div>
         <div>${escapeHtml(smart.stageOverride.objective || smart.stageOverride.requiredObjective || '')}</div>
-        ${smart.stageOverride.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(smart.stageOverride.nextZone)}</div>` : ''}
+        ${smart.stageOverride.nextZone && !smart.routeToQuest ? `<div class="zone-next-line">→ Next: ${escapeHtml(smart.stageOverride.nextZone)}</div>` : ''}
       </div>`);
     } else if (smart.isRevisitingEarlier && smart.activeCampaignStep) {
       const cur = smart.activeCampaignStep;
       parts.push(`<div class="guide-active-quest-banner">
         <div class="zone-section-label" style="color:#f5d48e;">Your Current Quest (Act ${escapeHtml(cur.act)} · ${escapeHtml(cur.name)})</div>
         <div>${escapeHtml(cur.requiredObjective)}</div>
-        ${cur.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(cur.nextZone)}</div>` : ''}
+        ${cur.nextZone ? `<div class="muted small" style="margin-top:2px;">After ${escapeHtml(cur.name)} → ${escapeHtml(cur.nextZone)}</div>` : ''}
       </div>`);
     } else {
       parts.push(`<div class="zone-section">
@@ -407,6 +407,28 @@ function renderZoneGuideWidget() {
     }
   }
 
+  if (g && opts.showCampaignGuide !== false && smart.routeToQuest) {
+    const r = smart.routeToQuest;
+    const chainHtml = r.path
+      .map((zName, idx) => {
+        if (idx === 0) return `<span class="route-here">${escapeHtml(zName)}</span>`;
+        if (idx === 1 && !r.waypointShortcut) return `<strong class="route-next">${escapeHtml(zName)}</strong>`;
+        if (r.waypointShortcut && zName.toLowerCase() === r.waypointShortcut.toLowerCase()) {
+          return `<strong class="route-wp">⚡ ${escapeHtml(zName)}</strong>`;
+        }
+        if (idx === r.path.length - 1) return `<strong class="route-dest">${escapeHtml(zName)}</strong>`;
+        return `<span>${escapeHtml(zName)}</span>`;
+      })
+      .join(' <span class="muted">→</span> ');
+    const stepsLabel = r.hops === 1 ? '1 Zone Away' : `${r.hops} Zones Away`;
+    parts.push(`<div class="zone-route-box">
+      <div class="zone-section-label" style="color:#8ec5ff;">🧭 Route From Here (${stepsLabel})</div>
+      <div class="zone-route-chain">${chainHtml}</div>
+      ${r.fromHereTip ? `<div class="zone-route-tip"><strong>Go Next:</strong> ${escapeHtml(r.fromHereTip)}</div>` : ''}
+      ${r.nextHopTip && opts.showExitTips !== false ? `<div class="zone-route-subtip muted"><strong>In ${escapeHtml(r.nextHopTipZone)}:</strong> ${escapeHtml(r.nextHopTip)}</div>` : ''}
+    </div>`);
+  }
+
   const effectiveExitTip = smart.stageOverride
     ? (smart.stageOverride.exitTip || '')
     : (smart.isRevisitingEarlier && smart.activeCampaignStep)
@@ -415,9 +437,9 @@ function renderZoneGuideWidget() {
 
   if (g && opts.showExitTips !== false && effectiveExitTip) {
     const exitLabel = (smart.isRevisitingEarlier && smart.activeCampaignStep)
-      ? 'Active Quest Layout Tip'
+      ? `Destination Tip (${smart.activeCampaignStep.name})`
       : 'Exit Layout Tip';
-    parts.push(`<div class="zone-section"><div class="zone-section-label">${exitLabel}</div><div class="muted">${escapeHtml(effectiveExitTip)}</div></div>`);
+    parts.push(`<div class="zone-section"><div class="zone-section-label">${escapeHtml(exitLabel)}</div><div class="muted">${escapeHtml(effectiveExitTip)}</div></div>`);
   }
 
   const visibleRewards = (g?.rewards || []).filter((r) => {
@@ -1635,18 +1657,16 @@ async function init() {
   });
   api.onOpenTutorial(() => openTutorial(0));
 
-  // HUD Edit Mode, Zone Step Nudges & PoE2 Guide Tab (fire on mousedown so 1st click works immediately on unfocused HUD!)
+  // HUD Edit Mode, Zone Step Nudges & PoE2 Guide Tab (fire on mousedown so 1st click works immediately without stealing focus!)
   $('zone-step-prev-btn').addEventListener('mousedown', (e) => {
     e.preventDefault();
     e.stopPropagation();
     nudgeQuestStep(-1);
-    if (!state.modalOpen && !state.hudEditMode) api.setHoverPassthrough(false);
   });
   $('zone-step-next-btn').addEventListener('mousedown', (e) => {
     e.preventDefault();
     e.stopPropagation();
     nudgeQuestStep(1);
-    if (!state.modalOpen && !state.hudEditMode) api.setHoverPassthrough(false);
   });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {

@@ -29,6 +29,7 @@ let focusPollTimer = null;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
 let overlayPausedGame = false;
+let isFlushingFrame = false;
 
 const winInput = new WindowsInputBridge();
 let logWatcher = null;
@@ -225,11 +226,31 @@ async function captureScreenBase64() {
   return sources[0].thumbnail.toDataURL();
 }
 
+function flushOverlayWindowFrame() {
+  if (!mainWindow || mainWindow.isDestroyed() || isFlushingFrame || modalOrEditInteractive) return;
+  const cfg = loadClientConfig();
+  isFlushingFrame = true;
+  try {
+    if (mainWindow.isVisible()) {
+      mainWindow.hide();
+      if (lastPoe2Focused || cfg.onlyShowInPoe2 === false) {
+        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+        mainWindow.showInactive();
+      }
+    }
+  } finally {
+    setTimeout(() => {
+      isFlushingFrame = false;
+    }, 60);
+  }
+}
+
 function setOverlayInteractive(interactive) {
   modalOrEditInteractive = Boolean(interactive);
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
   if (interactive) {
+    mainWindow.setFocusable(true);
     mainWindow.setIgnoreMouseEvents(false);
     mainWindow.show();
     mainWindow.focus();
@@ -237,8 +258,11 @@ function setOverlayInteractive(interactive) {
     overlayPausedGame = false;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     mainWindow.blur();
+    mainWindow.setFocusable(false);
     if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
       mainWindow.hide();
+    } else {
+      flushOverlayWindowFrame();
     }
   }
 }
@@ -246,8 +270,14 @@ function setOverlayInteractive(interactive) {
 function setHoverPassthrough(allowClick) {
   if (modalOrEditInteractive) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (allowClick) mainWindow.setIgnoreMouseEvents(false);
-  else mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  if (allowClick) {
+    // Keep window non-focusable so clicking HUD buttons (◀ / ✓ / Whisper) NEVER steals
+    // focus from PoE2 or triggers Windows 11 DWM's ghost white title bar on blur!
+    if (mainWindow.isFocusable()) mainWindow.setFocusable(false);
+    mainWindow.setIgnoreMouseEvents(false);
+  } else {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  }
 }
 
 async function isPoe2ScreenAlreadyPaused() {
@@ -435,7 +465,8 @@ function createWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
-    focusable: true,
+    backgroundMaterial: 'none',
+    focusable: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -448,6 +479,21 @@ function createWindow() {
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  // Guard against Windows 11 DWM painting an inactive white caption strip on blur
+  mainWindow.on('blur', () => {
+    if (isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
+    if (!modalOrEditInteractive) {
+      try {
+        mainWindow.setFocusable(false);
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        if (!modalOrEditInteractive) flushOverlayWindowFrame();
+      }, 20);
+    }
+  });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {

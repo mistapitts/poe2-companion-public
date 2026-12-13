@@ -817,6 +817,33 @@ kbd {
   padding: 5px 8px;
   margin-bottom: 5px;
 }
+.zone-route-box {
+  background: rgba(74, 144, 226, 0.12);
+  border: 1px solid rgba(118, 176, 255, 0.5);
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 5px;
+}
+.zone-route-chain {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #d6e4f7;
+  margin-bottom: 3px;
+}
+.route-here { color: var(--muted); }
+.route-next { color: #8fe3a3; }
+.route-wp { color: #ffd97d; }
+.route-dest { color: #f5d48e; }
+.zone-route-tip {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text);
+}
+.zone-route-subtip {
+  font-size: 10.5px;
+  line-height: 1.32;
+  margin-top: 2px;
+}
 .guide-subtabs {
   display: flex;
   flex-wrap: wrap;
