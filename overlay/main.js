@@ -35,6 +35,7 @@ let panelPollBusy = false;
 let lastPanelOpen = false;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
+let returnFocusToPoe2OnClose = false;
 let overlayPausedGame = false;
 let isFlushingFrame = false;
 
@@ -258,16 +259,34 @@ function setOverlayInteractive(interactive) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
   if (interactive) {
+    if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
     mainWindow.setFocusable(true);
     mainWindow.setIgnoreMouseEvents(false);
     mainWindow.show();
     mainWindow.focus();
   } else {
+    const shouldRefocusPoe2 = returnFocusToPoe2OnClose;
+    returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     mainWindow.blur();
     mainWindow.setFocusable(false);
-    if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
+    if (shouldRefocusPoe2) {
+      lastPoe2Focused = true;
+      isFlushingFrame = true;
+      try {
+        if (mainWindow.isVisible()) mainWindow.hide();
+      } finally {
+        setTimeout(() => {
+          isFlushingFrame = false;
+        }, 80);
+      }
+      winInput.focusPoe2().finally(() => {
+        if (!mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+        mainWindow.showInactive();
+      });
+    } else if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
       mainWindow.hide();
     } else {
       flushOverlayWindowFrame();

@@ -19,6 +19,7 @@ class WindowsInputBridge {
 
     const psScript = `
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName Microsoft.VisualBasic
 Add-Type @"
 using System;
 using System.Text;
@@ -26,6 +27,7 @@ using System.Runtime.InteropServices;
 public static class WinUser32 {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
 $script:ocrReady = $false
@@ -73,6 +75,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($cmd -eq 'POE_PATH') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path } | Select-Object -First 1 -ExpandProperty Path
       [Console]::Out.WriteLine("OK|" + $(if ($p) { $p } else { '' }))
+    } elseif ($cmd -eq 'FOCUS_POE') {
+      $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      if ($p) {
+        try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
+        try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
+        [Console]::Out.WriteLine('OK|focused')
+      } else {
+        [Console]::Out.WriteLine('OK|not-found')
+      }
     } elseif ($cmd -eq 'OCR_FILE') {
       if (-not (Test-Path -LiteralPath $arg) -or -not (Ensure-WinRtOcr)) {
         [Console]::Out.WriteLine('OK|')
@@ -195,6 +206,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async getPoe2ExecutablePath() {
     const res = await this._send('POE_PATH');
     return res.ok ? res.value.trim() : '';
+  }
+
+  async focusPoe2() {
+    const res = await this._send('FOCUS_POE', '', 800);
+    return Boolean(res.ok && res.value === 'focused');
   }
 
   async ocrImageFile(filePath, timeoutMs = 700) {
