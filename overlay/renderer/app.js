@@ -2857,13 +2857,17 @@ async function init() {
   });
   api.onOpenPriceCheck(({ itemText, ocrRitualText, zone }) => {
     if (zone) loadZoneGuide(zone);
+    const fbWrap = $('price-ritual-fallback-wrap');
     if (itemText) {
+      if (fbWrap) fbWrap.open = false;
       $('price-ritual-result')?.classList.add('hidden');
       loadPriceCheckItem(itemText);
     } else if (ocrRitualText) {
+      if (fbWrap) fbWrap.open = true;
       openModal('price');
       lookupRitualItemByName(ocrRitualText);
     } else {
+      if (fbWrap) fbWrap.open = false;
       loadPriceCheckItem('');
     }
   });
@@ -2931,6 +2935,11 @@ async function init() {
   }
   api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
+  api.onHotkeyErrors?.((list) => {
+    if (Array.isArray(list) && list.length) {
+      showToast('⚠ Hotkey Already In Use', list.join(' '));
+    }
+  });
 }
 
 init();

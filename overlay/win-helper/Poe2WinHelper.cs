@@ -15,6 +15,25 @@ namespace Poe2WinHelper
     internal static class Native
     {
         public const uint WM_CLOSE = 0x0010;
+        public const uint INPUT_KEYBOARD = 1;
+        public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        public const uint KEYEVENTF_KEYUP = 0x0002;
+        public const uint MAPVK_VK_TO_VSC = 0;
+        public const uint CF_UNICODETEXT = 13;
+
+        public const ushort VK_SHIFT = 0x10;
+        public const ushort VK_CONTROL = 0x11;
+        public const ushort VK_MENU = 0x12;
+        public const ushort VK_LSHIFT = 0xA0;
+        public const ushort VK_RSHIFT = 0xA1;
+        public const ushort VK_LCONTROL = 0xA2;
+        public const ushort VK_RCONTROL = 0xA3;
+        public const ushort VK_LMENU = 0xA4;
+        public const ushort VK_RMENU = 0xA5;
+        public const ushort VK_A = 0x41;
+        public const ushort VK_C = 0x43;
+        public const ushort VK_D = 0x44;
+        public const ushort VK_Q = 0x51;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
@@ -23,6 +42,50 @@ namespace Poe2WinHelper
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        public struct InputUnion
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
         }
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -56,6 +119,39 @@ namespace Poe2WinHelper
 
         [DllImport("user32.dll")]
         public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetClipboardSequenceNumber();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool CloseClipboard();
+
+        [DllImport("user32.dll")]
+        public static extern bool IsClipboardFormatAvailable(uint format);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr GetClipboardData(uint uFormat);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GlobalUnlock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern UIntPtr GlobalSize(IntPtr hMem);
     }
 
     internal static class WinRtOcrHelper
@@ -347,6 +443,201 @@ namespace Poe2WinHelper
             return Regex.Replace(raw ?? "", @"([+^%~(){}\[\]])", "{$1}");
         }
 
+        private static bool IsKeyPhysicallyDown(ushort vk)
+        {
+            return (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+
+        private static bool SendKeyEvent(ushort vk, bool keyUp)
+        {
+            var scan = (ushort)Native.MapVirtualKey(vk, Native.MAPVK_VK_TO_VSC);
+            var input = new Native.INPUT
+            {
+                type = Native.INPUT_KEYBOARD,
+                U = new Native.InputUnion
+                {
+                    ki = new Native.KEYBDINPUT
+                    {
+                        wVk = vk,
+                        wScan = scan,
+                        dwFlags = keyUp ? Native.KEYEVENTF_KEYUP : 0,
+                        time = 0,
+                        dwExtraInfo = IntPtr.Zero
+                    }
+                }
+            };
+            return Native.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
+        }
+
+        private static bool IsPoe2ForegroundWindow()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(fg, out pid);
+            if (pid == 0) return false;
+            try
+            {
+                var proc = Process.GetProcessById((int)pid);
+                if (Regex.IsMatch(proc.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase))
+                {
+                    var title = GetWindowTitle(fg);
+                    if (Regex.IsMatch(title, @"Path of Exile 2", RegexOptions.IgnoreCase)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool DispatchCopyChord(bool includeAlt)
+        {
+            // Refuse to dispatch if non-allowed modifiers are physically held (never release user-held keys!)
+            if (!includeAlt && (IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU))) return false;
+            if (IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT)) return false;
+
+            bool ctrlHeldBefore = IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL);
+            bool altHeldBefore = IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU);
+            bool pressedCtrl = false;
+            bool pressedAlt = false;
+            try
+            {
+                // Always inject LCtrl-down so releasing physical Ctrl mid-chord can NEVER leak a bare 'C' press to PoE 2!
+                if (!SendKeyEvent(Native.VK_LCONTROL, false)) return false;
+                pressedCtrl = true;
+                Thread.Sleep(12);
+
+                if (includeAlt && !altHeldBefore)
+                {
+                    if (!SendKeyEvent(Native.VK_LMENU, false)) return false;
+                    pressedAlt = true;
+                    Thread.Sleep(12);
+                }
+
+                if (!SendKeyEvent(Native.VK_C, false)) return false;
+                Thread.Sleep(18);
+                SendKeyEvent(Native.VK_C, true);
+                Thread.Sleep(10);
+                return true;
+            }
+            finally
+            {
+                if (pressedAlt) SendKeyEvent(Native.VK_LMENU, true);
+                // Only send LCtrl-up if the user isn't STILL physically holding Ctrl right now (or wasn't holding it before)
+                if (pressedCtrl && (!ctrlHeldBefore || (!IsKeyPhysicallyDown(Native.VK_LCONTROL) && !IsKeyPhysicallyDown(Native.VK_RCONTROL))))
+                {
+                    SendKeyEvent(Native.VK_LCONTROL, true);
+                }
+            }
+        }
+
+        private static string ReadClipboardTextWithRetry()
+        {
+            const int MaxChars = 16384; // 32 KB cap — PoE 2 item tooltips are < 4 KB
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                if (Native.OpenClipboard(IntPtr.Zero))
+                {
+                    try
+                    {
+                        if (!Native.IsClipboardFormatAvailable(Native.CF_UNICODETEXT)) return "";
+                        IntPtr handle = Native.GetClipboardData(Native.CF_UNICODETEXT);
+                        if (handle == IntPtr.Zero) return "";
+                        ulong byteSize = Native.GlobalSize(handle).ToUInt64();
+                        if (byteSize < 2) return "";
+                        int maxLen = (int)Math.Min((ulong)MaxChars, byteSize / 2);
+                        IntPtr ptr = Native.GlobalLock(handle);
+                        if (ptr == IntPtr.Zero) return "";
+                        try
+                        {
+                            string raw = Marshal.PtrToStringUni(ptr, maxLen) ?? "";
+                            int nul = raw.IndexOf('\0');
+                            return nul >= 0 ? raw.Substring(0, nul) : raw;
+                        }
+                        finally
+                        {
+                            Native.GlobalUnlock(handle);
+                        }
+                    }
+                    finally
+                    {
+                        Native.CloseClipboard();
+                    }
+                }
+                Thread.Sleep(12);
+            }
+            return "";
+        }
+
+        private static bool WaitForClipboardSequenceChange(uint seqBefore, int maxMs)
+        {
+            var waited = 0;
+            while (waited < maxMs)
+            {
+                if (Native.GetClipboardSequenceNumber() != seqBefore) return true;
+                Thread.Sleep(15);
+                waited += 15;
+            }
+            return Native.GetClipboardSequenceNumber() != seqBefore;
+        }
+
+        private static string CopyHoveredPoe2Item(string mode)
+        {
+            // 1. Wait cleanly for trigger keys (D/Q/A + Alt/Shift) to release; abort cleanly if still physically held
+            int waited = 0;
+            while (waited < 280 && (
+                IsKeyPhysicallyDown(Native.VK_D) ||
+                IsKeyPhysicallyDown(Native.VK_Q) ||
+                IsKeyPhysicallyDown(Native.VK_A) ||
+                IsKeyPhysicallyDown(Native.VK_LMENU) ||
+                IsKeyPhysicallyDown(Native.VK_RMENU) ||
+                IsKeyPhysicallyDown(Native.VK_LSHIFT) ||
+                IsKeyPhysicallyDown(Native.VK_RSHIFT)))
+            {
+                Thread.Sleep(12);
+                waited += 12;
+            }
+            if (IsKeyPhysicallyDown(Native.VK_D) || IsKeyPhysicallyDown(Native.VK_Q) || IsKeyPhysicallyDown(Native.VK_A) ||
+                IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU) ||
+                IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT))
+            {
+                return "KEYS_HELD";
+            }
+
+            // Brief wait for Ctrl release too (DispatchCopyChord safely handles Ctrl whether held or released)
+            int ctrlWait = 0;
+            while (ctrlWait < 100 && (IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL)))
+            {
+                Thread.Sleep(12);
+                ctrlWait += 12;
+            }
+
+            // 2. Strictly verify Path of Exile 2 process + HWND is foreground before dispatching SendInput
+            if (!IsPoe2ForegroundWindow())
+            {
+                return "NOT_FOCUSED";
+            }
+
+            // 3. Snapshot Win32 clipboard sequence counter — increments on EVERY PoE2 copy even if text is identical!
+            uint seqBefore = Native.GetClipboardSequenceNumber();
+            if (!DispatchCopyChord(false)) return "DISPATCH_FAILED";
+            bool changed = WaitForClipboardSequenceChange(seqBefore, 360);
+
+            // 4. Optional single Ctrl+Alt+C fallback ONLY if Ctrl+C didn't update clipboard
+            if (!changed && !string.Equals(mode, "basic", StringComparison.OrdinalIgnoreCase) && IsPoe2ForegroundWindow())
+            {
+                uint seqBeforeAdv = Native.GetClipboardSequenceNumber();
+                if (DispatchCopyChord(true))
+                {
+                    changed = WaitForClipboardSequenceChange(seqBeforeAdv, 240);
+                }
+            }
+
+            if (!changed) return "EMPTY";
+            var copiedText = ReadClipboardTextWithRetry();
+            if (string.IsNullOrEmpty(copiedText)) return "EMPTY";
+            return "ITEM:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(copiedText));
+        }
+
         [STAThread]
         public static void Main(string[] args)
         {
@@ -457,9 +748,17 @@ namespace Poe2WinHelper
                             val = WinRtOcrHelper.RecognizeFile(arg);
                             break;
 
+                        case "CLIP_SEQ":
+                            val = Native.GetClipboardSequenceNumber().ToString();
+                            break;
+
+                        case "COPY_ITEM":
+                            val = CopyHoveredPoe2Item(arg);
+                            break;
+
                         case "COPY":
                             Thread.Sleep(40);
-                            SendKeys.SendWait("^c");
+                            DispatchCopyChord(false);
                             Thread.Sleep(60);
                             val = "copied";
                             break;

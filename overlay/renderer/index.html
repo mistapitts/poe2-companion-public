@@ -470,19 +470,22 @@
 
       <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (WORKS ON RITUAL REWARDS + WAYSTONE DANGER) -->
       <section id="tab-price" class="tab-view hidden">
-        <div id="price-ritual-bar" class="price-ritual-bar">
-          <button id="price-ritual-ocr-btn" class="btn btn-secondary btn-sm" title="Lowers overlay & lets you snip any Ritual Reward tooltip to read its name & check live prices!">🔮 Snip Ritual Item (OCR)</button>
-          <input id="price-ritual-name-input" type="text" placeholder="Or type any Ritual Reward / Omen / Unique name (e.g. Omen of Whittling, Audience with the King)..." style="flex:1;" />
-          <button id="price-ritual-lookup-btn" class="btn btn-primary btn-sm">Check Price</button>
-        </div>
-        <div id="price-ritual-result" class="ninja-instant-banner hidden"></div>
-
         <div id="price-empty" class="empty-state">
-          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it (when GGG blocks Ctrl+C in Ritual windows, PoE2 Companion automatically scans the hovered tooltip via OCR!).</p>
+          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it directly.</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
           <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
           <button id="price-parse-paste-btn" class="btn btn-secondary">Check Pasted Item</button>
         </div>
+
+        <details id="price-ritual-fallback-wrap" style="margin:6px 0 8px;">
+          <summary class="small muted" style="cursor:pointer;">🔮 Manual Name / Screen-Snip Fallback (only needed if a special window blocks Ctrl+C)</summary>
+          <div id="price-ritual-bar" class="price-ritual-bar" style="margin-top:6px;">
+            <button id="price-ritual-ocr-btn" class="btn btn-secondary btn-sm" title="Lowers overlay & lets you snip any item tooltip to read its name & check live prices!">🔮 Snip Item (OCR)</button>
+            <input id="price-ritual-name-input" type="text" placeholder="Type any Omen / Unique / Currency name (e.g. Omen of Whittling)..." style="flex:1;" />
+            <button id="price-ritual-lookup-btn" class="btn btn-primary btn-sm">Check Price</button>
+          </div>
+          <div id="price-ritual-result" class="ninja-instant-banner hidden" style="margin-top:6px;"></div>
+        </details>
 
         <div id="price-content" class="hidden">
           <div id="price-item-header" class="item-header rarity-rare">

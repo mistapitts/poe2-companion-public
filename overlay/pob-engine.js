@@ -457,7 +457,8 @@ if ($rc -ne 0) {
       farmingGoal: opts.farmingGoal || 'balanced',
       includeAnoints: opts.includeAnoints !== false,
       socketGroupIndex: opts.socketGroupIndex ? Number(opts.socketGroupIndex) : undefined,
-    }, 45000);
+      selectedSkillGroups: Array.isArray(opts.selectedSkillGroups) ? opts.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+    }, 55000);
   }
 
   async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced' } = {}) {
@@ -491,6 +492,9 @@ if ($rc -ne 0) {
       removeNodeNames: req.removeNodeNames || [],
       slot: req.slot || '',
       itemText: req.itemText || '',
+      configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
+      addSupportName: req.addSupportName || '',
+      removeSupportName: req.removeSupportName || '',
       exportXml: Boolean(req.exportCode),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',

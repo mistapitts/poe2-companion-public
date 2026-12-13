@@ -171,38 +171,38 @@ function parseAttrs(attrText = '') {
   return out;
 }
 
-function looksLikePobCode(text = '') {
-  const s = String(text || '').trim();
-  if (!s || s.length < 40) return false;
-  if (s.startsWith('<PathOfBuilding') || s.startsWith('<?xml')) return true;
-  if (/^https?:\/\/(?:www\.)?pobb\.in\/[A-Za-z0-9_-]+/i.test(s)) return true;
-  // Base64url PoB code starts with eJ (zlib header 0x78) almost always
-  if (/^[A-Za-z0-9+/_-]{60,}={0,2}$/.test(s) && (s.startsWith('eJ') || s.startsWith('eN') || s.startsWith('eF'))) {
-    return true;
+const POB_SHARE_ALLOWED_HOSTS = new Set([
+  'pobb.in',
+  'www.pobb.in',
+  'maxroll.gg',
+  'www.maxroll.gg',
+  'pob.codes',
+  'www.pob.codes',
+  'api.pob.codes',
+  'poe.ninja',
+  'www.poe.ninja',
+]);
+
+function isPrivateOrBlockedHost(hostname = '') {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+  if (/^(?:fe80|fc|fd)[0-9a-f:]*$/i.test(h)) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+      return true;
+    }
   }
   return false;
 }
 
-async function resolvePobInputToXml(rawInput = '') {
-  let trimmed = String(rawInput || '').trim();
-  if (!trimmed) return null;
-
-  // Handle pobb.in links cleanly
-  const pobbMatch = trimmed.match(/^https?:\/\/(?:www\.)?pobb\.in\/([A-Za-z0-9_-]+)/i);
-  if (pobbMatch) {
-    const rawUrl = `https://pobb.in/${pobbMatch[1]}/raw`;
-    const res = await fetch(rawUrl, { headers: { 'User-Agent': 'poe2-companion' } });
-    if (!res.ok) throw new Error(`Could not fetch pobb.in build (HTTP ${res.status})`);
-    trimmed = (await res.text()).trim();
-  }
-
-  if (trimmed.includes('<PathOfBuilding')) {
-    return trimmed;
-  }
-
-  // Decode Base64url + zlib inflate with a strict 4 MB expanded-size cap (zip-bomb protection!)
-  if (trimmed.length > 1024 * 1024) return null;
-  const cleanB64 = trimmed.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+function tryInflatePobCodeToXml(raw = '') {
+  const compact = String(raw || '').replace(/\s+/g, '');
+  if (compact.length < 40 || compact.length > 1024 * 1024) return null;
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return null;
+  const cleanB64 = compact.replace(/-/g, '+').replace(/_/g, '/');
   const buf = Buffer.from(cleanB64, 'base64');
   let xml = '';
   try {
@@ -215,6 +215,145 @@ async function resolvePobInputToXml(rawInput = '') {
     }
   }
   return xml.includes('<PathOfBuilding') ? xml : null;
+}
+
+function parsePobShareUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  const pobb = s.match(/^https?:\/\/(?:www\.)?pobb\.in\/(?:pob\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  if (pobb) {
+    return {
+      provider: 'pobb.in',
+      urls: [`https://pobb.in/${pobb[1]}/raw`, `https://pobb.in/pob/${pobb[1]}`],
+    };
+  }
+  const maxroll = s.match(/^https?:\/\/(?:www\.)?maxroll\.gg\/poe2\/pob\/([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  if (maxroll) {
+    return {
+      provider: 'maxroll',
+      urls: [`https://maxroll.gg/poe2/api/pob/${maxroll[1]}`],
+    };
+  }
+  // Real PoB2 pob.codes share links use https://pob.codes/b/<id> (plus direct /<id>)
+  const pobCodes = s.match(/^https?:\/\/(?:www\.)?pob\.codes\/(?:b\/|poe\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  if (pobCodes) {
+    return {
+      provider: 'pob.codes',
+      urls: [`https://api.pob.codes/${pobCodes[1]}/raw`, `https://pob.codes/poe/${pobCodes[1]}`],
+    };
+  }
+  // Real PoB2 poe.ninja share links use /poe2/pob/raw/<id> (or /pob/raw/<id>)
+  const ninja = s.match(/^https?:\/\/(?:www\.)?poe\.ninja\/(poe2\/)?pob\/(?:raw\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  if (ninja) {
+    const prefix = ninja[1] ? 'poe2/' : '';
+    return {
+      provider: 'poe.ninja',
+      urls: [
+        `https://poe.ninja/${prefix}pob/raw/${ninja[2]}`,
+        `https://poe.ninja/${prefix}pob/${ninja[2]}/raw`,
+      ],
+    };
+  }
+  return null;
+}
+
+function looksLikePobCode(text = '') {
+  const s = String(text || '').trim();
+  if (!s || s.length < 18) return false;
+  if (s.startsWith('<PathOfBuilding') || s.startsWith('<?xml')) return true;
+  if (parsePobShareUrl(s)) return true;
+  const compact = s.replace(/\s+/g, '');
+  if (compact.length < 60) return false;
+  if (/^[A-Za-z0-9+/_-]{60,}={0,2}$/.test(compact)) {
+    if (/^(?:eA|eF|eJ|eN)/.test(compact)) return true;
+    return Boolean(tryInflatePobCodeToXml(compact));
+  }
+  return false;
+}
+
+async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024 * 1024, allowedHosts = null } = {}) {
+  let currentUrl = url;
+  for (let hop = 0; hop < 3; hop += 1) {
+    const u = new URL(currentUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Unsupported URL protocol');
+    if (isPrivateOrBlockedHost(u.hostname)) throw new Error('Blocked private/local URL host');
+    if (allowedHosts && !allowedHosts.has(u.hostname.toLowerCase())) {
+      throw new Error(`Host not allowed: ${u.hostname}`);
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(currentUrl, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'poe2-companion' },
+        redirect: 'manual',
+      });
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        currentUrl = new URL(res.headers.get('location'), currentUrl).toString();
+        continue;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const cl = Number(res.headers.get('content-length') || 0);
+      if (cl > maxBytes) throw new Error('Response exceeds size limit');
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        const txt = await res.text();
+        if (Buffer.byteLength(txt, 'utf8') > maxBytes) throw new Error('Response exceeds size limit');
+        return txt;
+      }
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw new Error('Response exceeds size limit');
+        }
+        chunks.push(Buffer.from(value));
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Too many redirects');
+}
+
+async function resolvePobInputToXml(rawInput = '') {
+  let trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+
+  const shareSpec = parsePobShareUrl(trimmed);
+  if (shareSpec) {
+    let lastErr = null;
+    let body = '';
+    for (const u of shareSpec.urls) {
+      try {
+        body = (await fetchTextWithTimeout(u, { allowedHosts: POB_SHARE_ALLOWED_HOSTS })).trim();
+        if (body) break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!body && lastErr) throw lastErr;
+    if (body.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(body);
+        trimmed = String(parsed.code || parsed.pob || parsed.build || parsed.data || '').trim();
+      } catch {
+        trimmed = body;
+      }
+    } else {
+      trimmed = body;
+    }
+  }
+
+  if (trimmed.includes('<PathOfBuilding')) {
+    return trimmed;
+  }
+  return tryInflatePobCodeToXml(trimmed);
 }
 
 function parsePobItemBlock(rawBody = '') {
@@ -408,24 +547,68 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     }
   }
 
-  // 3. <Tree> passive nodes
+  // 3. <Tree> passive nodes & allocated Jewel Sockets (strictly scoped to activeSpec!)
   let passiveNodes = [];
   let treeVersion = '';
-  const specMatch = xmlText.match(/<Spec\b([^>]*)>/i);
-  if (specMatch) {
-    const sa = parseAttrs(specMatch[1]);
-    treeVersion = sa.treeVersion || '';
-    if (sa.nodes) {
-      passiveNodes = sa.nodes.split(',').map((n) => n.trim()).filter(Boolean);
+  const jewelSocketMap = [];
+  const treeBlockMatch = xmlText.match(/<Tree\b([^>]*)>([\s\S]*?)<\/Tree>/i);
+  const activeSpecIdx = treeBlockMatch ? Math.max(1, Number(parseAttrs(treeBlockMatch[1]).activeSpec || 1)) : 1;
+  const specSource = treeBlockMatch ? treeBlockMatch[2] : xmlText;
+  const specRe = /<Spec\b([^>]*?)\/>|<Spec\b([^>]*)>([\s\S]*?)<\/Spec>/gi;
+  let spm;
+  let specCount = 0;
+  let chosenSpecAttrs = null;
+  let chosenSpecInner = '';
+  while ((spm = specRe.exec(specSource))) {
+    specCount += 1;
+    const attrs = parseAttrs(spm[1] !== undefined ? spm[1] : (spm[2] || ''));
+    const inner = spm[3] || '';
+    if (!chosenSpecAttrs || specCount === activeSpecIdx) {
+      chosenSpecAttrs = attrs;
+      chosenSpecInner = inner;
+      if (specCount === activeSpecIdx) break;
+    }
+  }
+  if (chosenSpecAttrs) {
+    treeVersion = chosenSpecAttrs.treeVersion || '';
+    if (chosenSpecAttrs.nodes) {
+      passiveNodes = chosenSpecAttrs.nodes.split(',').map((n) => n.trim()).filter(Boolean);
+    }
+    if (chosenSpecInner) {
+      const sockRe = /<Socket\b([^>]*)\/>/gi;
+      let socm;
+      while ((socm = sockRe.exec(chosenSpecInner))) {
+        const soa = parseAttrs(socm[1]);
+        if (soa.nodeId) {
+          jewelSocketMap.push({ nodeId: String(soa.nodeId), itemId: String(soa.itemId || '0') });
+        }
+      }
     }
   }
 
-  // 4. <Skills> -> ALL active skills, support gems, spirit gems!
+  // 4. <Skills> -> ALL active skills, support gems, spirit gems (strictly scoped to activeSkillSet!)
   const skills = [];
+  const skillsBlockMatch = xmlText.match(/<Skills\b([^>]*)>([\s\S]*?)<\/Skills>/i);
+  let skillSearchArea = skillsBlockMatch ? skillsBlockMatch[2] : xmlText;
+  if (skillsBlockMatch && /<SkillSet\b/i.test(skillSearchArea)) {
+    const activeSkillSetId = parseAttrs(skillsBlockMatch[1]).activeSkillSet || '1';
+    const ssRe = /<SkillSet\b([^>]*?)\/>|<SkillSet\b([^>]*)>([\s\S]*?)<\/SkillSet>/gi;
+    let ssm;
+    let picked = null;
+    while ((ssm = ssRe.exec(skillSearchArea))) {
+      const ssa = parseAttrs(ssm[1] !== undefined ? ssm[1] : (ssm[2] || ''));
+      const inner = ssm[3] || '';
+      if (picked === null || ssa.id === activeSkillSetId) {
+        picked = inner;
+        if (ssa.id === activeSkillSetId) break;
+      }
+    }
+    if (picked !== null) skillSearchArea = picked;
+  }
   const skillRe = /<Skill\b([^>]*)>([\s\S]*?)<\/Skill>/gi;
   let skm;
   let groupIdx = 0;
-  while ((skm = skillRe.exec(xmlText))) {
+  while ((skm = skillRe.exec(skillSearchArea))) {
     groupIdx += 1;
     const sa = parseAttrs(skm[1]);
     const inner = skm[2];
@@ -487,6 +670,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
 
   const equipped = {};
   const jewels = [];
+  const flasks = [];
+  const charms = [];
   const slotSource = itemSetInner || xmlText;
   const slotRe = /<Slot\b([^>]*)\/>/gi;
   let slm;
@@ -497,13 +682,21 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     if (!item) continue;
     if (/jewel/i.test(sla.name)) {
       jewels.push({ slot: sla.name, ...item });
+    } else if (/flask/i.test(sla.name)) {
+      flasks.push({ slot: sla.name, ...item });
+    } else if (/charm/i.test(sla.name)) {
+      charms.push({ slot: sla.name, ...item });
     } else {
       equipped[sla.name] = { slot: sla.name, ...item };
     }
   }
+  const passiveSet = new Set(passiveNodes);
+  const emptyJewelSockets = jewelSocketMap
+    .filter((s) => passiveSet.has(s.nodeId) && (!s.itemId || s.itemId === '0'))
+    .map((s) => s.nodeId);
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
-  const mainSkillGroup = skills[mainGroupIdx - 1] || skills.find((s) => s.enabled) || skills[0] || null;
+  const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills[mainGroupIdx - 1] || skills.find((s) => s.enabled) || skills[0] || null;
   const mainSkillName = mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
 
   // Build normalized summary metrics directly from PoB2 calculations
@@ -580,6 +773,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     skills,
     equipped,
     jewels,
+    flasks,
+    charms,
+    emptyJewelSockets,
     rawXml: xmlText,
   };
 }
@@ -979,6 +1175,60 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     }
   }
 
+  // 5b. Flasks, Charms, Empty Jewel Sockets & Permanent Campaign Spirit Audit
+  // Also support legacy saved snapshots where Flasks/Charms were stored inside build.equipped!
+  const legacyCharms = Object.values(build.equipped || {}).filter((it) => it && /charm/i.test(it.slot || ''));
+  const legacyFlasks = Object.values(build.equipped || {}).filter((it) => it && /flask/i.test(it.slot || ''));
+  const charmsList = Array.isArray(build.charms) && build.charms.length ? build.charms : legacyCharms;
+  const flasksList = Array.isArray(build.flasks) && build.flasks.length ? build.flasks : legacyFlasks;
+  const emptySockets = Array.isArray(build.emptyJewelSockets) ? build.emptyJewelSockets : [];
+  if (emptySockets.length > 0) {
+    bottlenecks.push({
+      severity: 'high',
+      category: 'utility',
+      title: `${emptySockets.length} Empty Allocated Jewel Socket${emptySockets.length > 1 ? 's' : ''}`,
+      detail: 'You spent passive points to allocate a Jewel Socket on your tree with no Jewel equipped! Even a cheap 2–3 mod Magic/Rare Jewel gives huge free DPS or defenses.',
+    });
+  }
+  if (level >= 25 && charmsList.length === 0) {
+    bottlenecks.push({
+      severity: 'medium',
+      category: 'defense',
+      title: 'No Charms Equipped (Freeze / Stun / Bleed Protection Missing)',
+      detail: 'Once your belt has Charm slot(s), equip a Thawing Charm (Freeze immunity) or Stone Charm (Stun immunity) — missing Charms is one of the #1 causes of sudden deaths in PoE 2!',
+    });
+  } else if (level >= 55 && charmsList.length > 0) {
+    const charmNames = charmsList.map((c) => `${c.name} ${c.baseType}`.toLowerCase()).join(' ');
+    if (!/thawing|freeze/i.test(charmNames) && !/stone|stun/i.test(charmNames)) {
+      bottlenecks.push({
+        severity: 'medium',
+        category: 'defense',
+        title: 'No Freeze (Thawing) or Stun (Stone) Charm Equipped',
+        detail: `Current charms: ${charmsList.map((c) => c.baseType || c.name).join(', ')}. Consider slotting a Thawing Charm or Stone Charm to prevent chain-freeze / stun-lock deaths.`,
+      });
+    }
+  }
+  if (level >= 50 && flasksList.length > 0) {
+    const lifeFlask = flasksList.find((f) => /life/i.test(`${f.slot} ${f.baseType} ${f.name}`));
+    if (lifeFlask && /lesser|medium|greater|grand|giant/i.test(`${lifeFlask.baseType} ${lifeFlask.name}`) && !/ultimate|colossal|gargantuan/i.test(`${lifeFlask.baseType} ${lifeFlask.name}`)) {
+      bottlenecks.push({
+        severity: 'medium',
+        category: 'defense',
+        title: `Outdated Life Flask (${lifeFlask.baseType || lifeFlask.name} at Level ${level})`,
+        detail: 'Upgrade to an Ultimate / Colossal Life Flask with Quality (Glassblower\'s Bauble) and Instant Recovery for emergency boss hits!',
+      });
+    }
+  }
+  const expectedMinBaseSpirit = level >= 60 ? 100 : level >= 42 ? 60 : level >= 18 ? 30 : 0;
+  if (expectedMinBaseSpirit > 0 && (s.spirit || 0) < expectedMinBaseSpirit) {
+    bottlenecks.push({
+      severity: 'high',
+      category: 'utility',
+      title: `Missing Free Campaign Permanent Spirit (${s.spirit || 0} total — expected at least ${expectedMinBaseSpirit}+)`,
+      detail: 'PoE 2 grants +100 permanent Spirit across the campaign: Act 1 King in the Mists (+30), Act 3 Ignagduk (+30), and Act 5 Blighted Crypt (+40). Grab any you skipped!',
+    });
+  }
+
   // 6. Skill & Support Gem Checks (Recent Skills + Quality + Jeweller Sockets!)
   for (const sk of build.skills || []) {
     if (!sk.enabled || !sk.activeSkill) continue;
@@ -1066,6 +1316,24 @@ function summarizeBuildForAi(build, analysis) {
     for (const item of slots) {
       const modSummary = (item.mods || []).slice(0, 6).join(' ; ');
       lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${item.openSlots} open craft slots): ${modSummary}`);
+    }
+  }
+
+  if (build.charms?.length || build.flasks?.length || build.emptyJewelSockets?.length) {
+    lines.push('\nFlasks, Charms & Jewels:');
+    if (build.flasks?.length) {
+      lines.push(`- Flasks: ${build.flasks.map((f) => `${f.name} (${f.baseType}${f.mods?.length ? `: ${f.mods.slice(0, 2).join('; ')}` : ''})`).join(' | ')}`);
+    }
+    if (build.charms?.length) {
+      lines.push(`- Charms: ${build.charms.map((c) => `${c.name} (${c.baseType})`).join(' | ')}`);
+    } else {
+      lines.push('- Charms: NONE EQUIPPED');
+    }
+    if (build.jewels?.length) {
+      lines.push(`- Equipped Jewels (${build.jewels.length}): ${build.jewels.slice(0, 5).map((j) => `${j.name} (${(j.mods || []).slice(0, 3).join('; ')})`).join(' | ')}`);
+    }
+    if (build.emptyJewelSockets?.length) {
+      lines.push(`- EMPTY ALLOCATED JEWEL SOCKETS: ${build.emptyJewelSockets.length}`);
     }
   }
 
@@ -1160,20 +1428,13 @@ async function parseTargetBuildInput(rawInput = '') {
     }
   }
 
-  // 2. Build Guide Web URL -> try fetching lightweight readable text + keep URL for Google Search Grounding
+  // 2. Build Guide Web URL -> strictly public HTTP(S) hosts only (SSRF guard + 1 MB streamed cap!)
   if (/^https?:\/\//i.test(input)) {
     let title = '';
     let excerpt = '';
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 7000);
-      const res = await fetch(input, {
-        signal: ctrl.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PoE2Companion/0.5)' },
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const html = await res.text();
+      const html = await fetchTextWithTimeout(input, { timeoutMs: 7000, maxBytes: 1024 * 1024 });
+      if (html) {
         const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
         title = tMatch ? decodeXmlEntities(tMatch[1]).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
         excerpt = html

@@ -53,4 +53,5 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   onPanelState: (cb) => ipcRenderer.on('overlay:panel-state', (_e, data) => cb(data)),
   onCharacterUpdated: (cb) => ipcRenderer.on('overlay:character-updated', (_e, data) => cb(data)),
   onWhisper: (cb) => ipcRenderer.on('overlay:whisper', (_e, data) => cb(data)),
+  onHotkeyErrors: (cb) => ipcRenderer.on('overlay:hotkey-errors', (_e, list) => cb(list)),
 });

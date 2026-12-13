@@ -33,6 +33,46 @@ function getPobDocsDir() {
   return path.join(os.homedir(), 'Documents', 'Path of Building (PoE2)');
 }
 
+function decodeBasicXmlEntities(str = '') {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function getPobSettingsCandidates(customDir = '') {
+  const out = [];
+  const cleanCustom = String(customDir || '').trim();
+  if (cleanCustom) out.push(path.join(cleanCustom, 'Settings.xml'));
+  const detectedDir = findPobInstallDir(cleanCustom);
+  if (detectedDir) out.push(path.join(detectedDir, 'Settings.xml'));
+  out.push(path.join(getPobDocsDir(), 'Settings.xml'));
+  return Array.from(new Set(out));
+}
+
+function getPobBuildsDir(customDir = '') {
+  for (const settingsFile of getPobSettingsCandidates(customDir)) {
+    if (!fs.existsSync(settingsFile)) continue;
+    try {
+      const raw = fs.readFileSync(settingsFile, 'utf8');
+      const m = raw.match(/\bbuildPath\s*=\s*"([^"]+)"/i);
+      if (m && m[1]) {
+        const customBuilds = decodeBasicXmlEntities(m[1]).trim();
+        if (customBuilds && fs.existsSync(customBuilds)) return path.resolve(customBuilds);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const cleanCustom = String(customDir || '').trim();
+  if (cleanCustom && fs.existsSync(path.join(cleanCustom, 'Builds'))) {
+    return path.join(cleanCustom, 'Builds');
+  }
+  return path.join(getPobDocsDir(), 'Builds');
+}
+
 function findPobExecutable(customDir = '') {
   const candidates = [];
   if (customDir && isValidPob2Dir(String(customDir).trim())) {
@@ -87,7 +127,13 @@ function buildGuideSteps({ needsAuth }) {
       id: 'open-import',
       shortTitle: 'Click Import/Export Build',
       instruction: 'Click <strong>Import/Export Build</strong> in the top-left of Path of Building.',
-      pointer: { x: 152, y: 56, arrow: '⬅', label: 'Click Import/Export Build' },
+      pointer: {
+        x: 152,
+        y: 56,
+        arrow: '⬅',
+        label: 'Click Import/Export Build',
+        subLabel: 'Click "Next Step" below when done',
+      },
     },
   ];
   if (needsAuth) {
@@ -95,7 +141,13 @@ function buildGuideSteps({ needsAuth }) {
       id: 'authorize',
       shortTitle: 'Authorize with Path of Exile',
       instruction: 'Click <strong>Authorize with Path of Exile</strong> — your browser will open to sign in/approve. This guide advances automatically once connected!',
-      pointer: { x: 560, y: 108, arrow: '⬅', label: 'Click Authorize with Path of Exile' },
+      pointer: {
+        x: 560,
+        y: 108,
+        arrow: '⬅',
+        label: 'Click Authorize with Path of Exile',
+        subLabel: 'Auto-advances on login — or click "Next Step" below when done',
+      },
     });
   }
   steps.push(
@@ -103,13 +155,25 @@ function buildGuideSteps({ needsAuth }) {
       id: 'import-char',
       shortTitle: 'Pick Character & Import Both',
       instruction: 'Choose your character (change League if needed), leave the 3 Delete boxes checked, then click <strong>Passive Tree and Jewels</strong> followed by <strong>Items and Skills</strong>.',
-      pointer: { x: 910, y: 192, arrow: '⬅', label: 'Click Passive Tree, then Items & Skills' },
+      pointer: {
+        x: 910,
+        y: 192,
+        arrow: '⬅',
+        label: 'Click Passive Tree, then Items & Skills',
+        subLabel: 'Click "Next Step" below when done',
+      },
     },
     {
       id: 'generate-copy',
       shortTitle: 'Click Generate → Copy',
-      instruction: 'In <strong>Build Sharing</strong> right below, click <strong>Generate</strong> and then <strong>Copy</strong> — PoE2 Companion catches it automatically (no need to paste or save!).',
-      pointer: { x: 975, y: 295, arrow: '⬅', label: 'Click Generate, then Copy!' },
+      instruction: 'In <strong>Build Sharing</strong> right below, click <strong>Generate</strong> and then <strong>Copy</strong> — PoE2 Companion catches it automatically (or click <strong>Import Copied Build</strong> below)!',
+      pointer: {
+        x: 975,
+        y: 295,
+        arrow: '⬅',
+        label: 'Click Generate, then Copy!',
+        subLabel: 'Auto-catches Copy — or click "Import Copied Build" below when done',
+      },
     }
   );
   return steps;
@@ -131,8 +195,13 @@ class Pob2Bridge {
     this.stepIndex = 0;
     this.completed = false;
     this.completedMessage = '';
+    this.statusMessage = '';
+    this.statusTone = '';
     this.importedName = '';
     this.lastClipboardSnapshot = '';
+    this.lastClipSeq = null;
+    this.importInFlight = false;
+    this.sessionGen = 0;
     this.knownBuildFileMtimes = new Map();
     this.trackTimer = null;
     this.watchTimer = null;
@@ -155,17 +224,117 @@ class Pob2Bridge {
     });
     ipcMain.on('pob-guide:next-step', () => {
       if (!this.sessionActive || this.completed) return;
+      if (this.stepIndex >= this.steps.length - 1) {
+        // On final step, force-read clipboard (ignoring baseline snapshot!) & check saved Builds/ folder!
+        this.importFromClipboardNow({ manualTrigger: true }).catch(() => {});
+        return;
+      }
       this.stepIndex = Math.min(this.steps.length - 1, this.stepIndex + 1);
+      this.statusMessage = '';
+      this.statusTone = '';
       this._pushGuideState();
     });
     ipcMain.on('pob-guide:prev-step', () => {
       if (!this.sessionActive || this.completed) return;
       this.stepIndex = Math.max(0, this.stepIndex - 1);
+      this.statusMessage = '';
+      this.statusTone = '';
       this._pushGuideState();
+    });
+    ipcMain.on('pob-guide:jump-step', (_e, idx) => {
+      if (!this.sessionActive || this.completed) return;
+      const n = Number(idx);
+      if (Number.isInteger(n) && n >= 0 && n < this.steps.length) {
+        this.stepIndex = n;
+        this.statusMessage = '';
+        this.statusTone = '';
+        this._pushGuideState();
+      }
+    });
+    ipcMain.on('pob-guide:import-now', () => {
+      if (!this.sessionActive || this.completed) return;
+      this.importFromClipboardNow({ manualTrigger: true }).catch(() => {});
     });
     ipcMain.on('pob-guide:close', () => {
       this.stopGuideSession();
     });
+  }
+
+  async importFromClipboardNow({ manualTrigger = false, clipOverride = null } = {}) {
+    if (!this.sessionActive || this.completed || this.importInFlight) return false;
+    const gen = this.sessionGen;
+    const charHintAtStart = this.currentCharacterHint;
+    this.importInFlight = true;
+    try {
+      const clip = String(clipOverride !== null ? clipOverride : (clipboard.readText() || '')).trim();
+      if (clip) {
+        if (looksLikePobCode(clip)) {
+          if (manualTrigger) {
+            this.statusMessage = 'Reading copied Path of Building 2 code...';
+            this.statusTone = 'info';
+            this._pushGuideState();
+          }
+          try {
+            const xml = await resolvePobInputToXml(clip);
+            if (gen !== this.sessionGen || !this.sessionActive || this.completed) return false;
+            if (xml && (await this._handleCapturedXml(xml, manualTrigger ? 'clipboard-manual' : 'clipboard', charHintAtStart, gen))) {
+              return true;
+            }
+            if (gen === this.sessionGen && manualTrigger) {
+              this.statusMessage = 'Could not decode the copied build code. Click "Generate" and then "Copy" inside Build Sharing (avoid Share if offline), then click "Import Copied Build" again.';
+              this.statusTone = 'error';
+              this._pushGuideState();
+            }
+            return false;
+          } catch (err) {
+            if (gen === this.sessionGen && manualTrigger) {
+              this.statusMessage = `Import error: ${err.message || 'Could not resolve copied link/code'}. Try clicking Generate → Copy (raw code) instead of Share.`;
+              this.statusTone = 'error';
+              this._pushGuideState();
+            }
+            return false;
+          }
+        } else if (manualTrigger) {
+          this.statusMessage = 'Your clipboard does not hold a Path of Building 2 code yet. Inside Build Sharing above, click "Generate" first, then click "Copy", then click "Import Copied Build"!';
+          this.statusTone = 'error';
+          this._pushGuideState();
+          return false;
+        }
+      } else if (manualTrigger) {
+        // Also check if user saved a .xml build file via Ctrl+S
+        const fileImported = await this._checkBuildsFolderForChanges(gen, charHintAtStart);
+        if (fileImported) return true;
+        if (gen !== this.sessionGen) return false;
+        this.statusMessage = 'Clipboard is empty — click "Generate" and then "Copy" in Path of Building 2 first!';
+        this.statusTone = 'error';
+        this._pushGuideState();
+        return false;
+      }
+      return false;
+    } finally {
+      this.importInFlight = false;
+    }
+  }
+
+  async _checkBuildsFolderForChanges(expectedGen = this.sessionGen, charHint = this.currentCharacterHint) {
+    const dir = getPobBuildsDir(this.customDir);
+    if (!fs.existsSync(dir)) return false;
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.toLowerCase().endsWith('.xml')) continue;
+        const full = path.join(dir, f);
+        const st = fs.statSync(full);
+        const prevMtime = this.knownBuildFileMtimes.get(full) || 0;
+        if (st.mtimeMs > prevMtime) {
+          this.knownBuildFileMtimes.set(full, st.mtimeMs);
+          const xml = fs.readFileSync(full, 'utf8');
+          if (await this._handleCapturedXml(xml, 'pob-file', charHint, expectedGen)) return true;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return false;
   }
 
   listSavedBuilds() {
@@ -435,7 +604,7 @@ class Pob2Bridge {
 
   _snapshotBuildFiles() {
     this.knownBuildFileMtimes.clear();
-    const dir = path.join(getPobDocsDir(), 'Builds');
+    const dir = getPobBuildsDir(this.customDir);
     if (!fs.existsSync(dir)) return;
     try {
       for (const f of fs.readdirSync(dir)) {
@@ -490,13 +659,15 @@ class Pob2Bridge {
       stepIndex: this.stepIndex,
       completed: this.completed,
       completedMessage: this.completedMessage,
+      statusMessage: this.statusMessage,
+      statusTone: this.statusTone,
       importedName: this.importedName,
     });
   }
 
-  async _handleCapturedXml(xmlText, sourceLabel = 'clipboard') {
-    if (!xmlText || this.completed) return false;
-    const build = parsePobXml(xmlText, { characterNameHint: this.currentCharacterHint });
+  async _handleCapturedXml(xmlText, sourceLabel = 'clipboard', charHint = this.currentCharacterHint, expectedGen = this.sessionGen) {
+    if (!xmlText || this.completed || !this.sessionActive || expectedGen !== this.sessionGen) return false;
+    const build = parsePobXml(xmlText, { characterNameHint: charHint });
     if (!build) return false;
 
     this.saveBuild(build);
@@ -544,12 +715,19 @@ class Pob2Bridge {
     const alreadyAuthed = isPobAuthenticated();
     this.steps = buildGuideSteps({ needsAuth: !alreadyAuthed });
     this.stepIndex = 0;
+    this.sessionGen += 1;
+    const activeGen = this.sessionGen;
     this.completed = false;
     this.completedMessage = '';
+    this.statusMessage = '';
+    this.statusTone = '';
     this.importedName = '';
     this.sessionActive = true;
     this.lastBoundsKey = '';
     this.lastClipboardSnapshot = clipboard.readText() || '';
+    this.lastClipSeq = typeof this.winInput?.getClipboardSequenceNumber === 'function'
+      ? await this.winInput.getClipboardSequenceNumber().catch(() => null)
+      : null;
     this._snapshotBuildFiles();
     this._createGuideWindow();
 
@@ -602,45 +780,40 @@ class Pob2Bridge {
         this._pushGuideState();
       }
 
-      // Check clipboard for newly copied PoB2 build code (Generate -> Copy)
+      // Skip clipboard poll while an import/fetch is already running (so we never drop a 2nd copy or show a false error!)
+      if (this.importInFlight || activeGen !== this.sessionGen) return;
+
+      // Check clipboard via Win32 GetClipboardSequenceNumber (catches Copy EVEN IF identical code was already on clipboard!)
+      // with text-diff fallback if helper sequence counter is unavailable.
+      const curSeq = typeof this.winInput?.getClipboardSequenceNumber === 'function'
+        ? await this.winInput.getClipboardSequenceNumber().catch(() => null)
+        : null;
+      if (this.importInFlight || activeGen !== this.sessionGen) return;
       const clip = clipboard.readText() || '';
-      if (clip && clip !== this.lastClipboardSnapshot) {
+      const seqChanged = curSeq !== null && this.lastClipSeq !== null && curSeq !== this.lastClipSeq;
+      const textChanged = Boolean(clip && clip !== this.lastClipboardSnapshot);
+      if (seqChanged || textChanged) {
+        if (curSeq !== null) this.lastClipSeq = curSeq;
         this.lastClipboardSnapshot = clip;
-        if (looksLikePobCode(clip)) {
-          try {
-            const xml = await resolvePobInputToXml(clip);
-            if (xml && (await this._handleCapturedXml(xml, 'clipboard'))) return;
-          } catch {
-            // ignore non-build clipboard
-          }
+        if (clip && looksLikePobCode(clip)) {
+          const ok = await this.importFromClipboardNow({ manualTrigger: false, clipOverride: clip });
+          if (ok || activeGen !== this.sessionGen || this.completed) return;
+          // Show visible feedback instead of silently swallowing errors!
+          this.statusMessage = 'Detected a copied link/code but could not decode it — click Generate → Copy (raw code) or click "Import Copied Build" below to retry.';
+          this.statusTone = 'error';
+          this._pushGuideState();
         }
       }
 
-      // Also watch Builds/ folder in case user prefers saving with Ctrl+S
-      const dir = path.join(getPobDocsDir(), 'Builds');
-      if (fs.existsSync(dir)) {
-        try {
-          for (const f of fs.readdirSync(dir)) {
-            if (!f.toLowerCase().endsWith('.xml')) continue;
-            const full = path.join(dir, f);
-            const st = fs.statSync(full);
-            const prevMtime = this.knownBuildFileMtimes.get(full) || 0;
-            if (st.mtimeMs > prevMtime + 200) {
-              this.knownBuildFileMtimes.set(full, st.mtimeMs);
-              const xml = fs.readFileSync(full, 'utf8');
-              if (await this._handleCapturedXml(xml, 'pob-file')) return;
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
+      // Also watch PoB2's active Builds/ folder in case user prefers saving with Ctrl+S
+      if (await this._checkBuildsFolderForChanges(activeGen, this.currentCharacterHint)) return;
     }, 750);
 
     return { ok: true, alreadyRunning: launched.alreadyRunning };
   }
 
   stopGuideSession() {
+    this.sessionGen += 1;
     this.sessionActive = false;
     if (this.trackTimer) {
       clearInterval(this.trackTimer);

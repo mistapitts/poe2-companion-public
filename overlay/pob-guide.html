@@ -67,6 +67,13 @@
       cursor: pointer;
     }
     button:hover { background: rgba(212, 162, 76, 0.38); color: #fff; }
+    button.finish-btn {
+      background: rgba(34, 197, 94, 0.28);
+      border-color: rgba(110, 231, 183, 0.85);
+      color: #d1fae5;
+      box-shadow: 0 0 10px rgba(34, 197, 94, 0.3);
+    }
+    button.finish-btn:hover { background: rgba(34, 197, 94, 0.45); color: #fff; }
     button.close-btn { background: rgba(239, 68, 68, 0.22); border-color: rgba(252, 165, 165, 0.6); color: #fecaca; }
     .steps-row {
       display: flex;
@@ -81,6 +88,11 @@
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid rgba(255, 255, 255, 0.12);
       color: #a99d8b;
+      cursor: pointer;
+    }
+    .step-pill:hover {
+      border-color: rgba(247, 217, 150, 0.5);
+      color: #fff6dc;
     }
     .step-pill.done {
       background: rgba(46, 204, 113, 0.16);
@@ -99,6 +111,22 @@
       color: #fff;
       line-height: 1.35;
     }
+    .guide-status {
+      font-size: 11.5px;
+      line-height: 1.35;
+      padding: 4px 8px;
+      border-radius: 5px;
+    }
+    .guide-status.info {
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(125, 211, 252, 0.45);
+      color: #e0f2fe;
+    }
+    .guide-status.error {
+      background: rgba(239, 68, 68, 0.2);
+      border: 1px solid rgba(252, 165, 165, 0.55);
+      color: #fee2e2;
+    }
     .done-banner {
       font-size: 13px;
       color: #a7f3d0;
@@ -112,16 +140,28 @@
       pointer-events: none;
       display: flex;
       align-items: center;
-      gap: 7px;
-      padding: 6px 11px;
+      gap: 8px;
+      padding: 7px 12px;
       border-radius: 8px;
-      background: rgba(18, 14, 11, 0.93);
+      background: rgba(18, 14, 11, 0.94);
       border: 2px solid #f7d996;
       color: #fff4d2;
       font-size: 12px;
       font-weight: 700;
       box-shadow: 0 4px 18px rgba(0, 0, 0, 0.78), 0 0 14px rgba(247, 217, 150, 0.45);
       animation: bob 1.3s ease-in-out infinite;
+      max-width: 310px;
+    }
+    .pointer-body {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .pointer-sub {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #d6c8ad;
+      line-height: 1.25;
     }
     .pointer-arrow {
       font-size: 18px;
@@ -150,11 +190,15 @@
     </div>
     <div id="steps-row" class="steps-row"></div>
     <div id="active-detail" class="active-detail"></div>
+    <div id="guide-status" class="guide-status hidden"></div>
   </div>
 
   <div id="pointer-callout" class="pointer-callout hidden">
     <span class="pointer-arrow" id="pointer-arrow">⬅</span>
-    <span id="pointer-text">Click here</span>
+    <div class="pointer-body">
+      <span id="pointer-text">Click here</span>
+      <span id="pointer-sub" class="pointer-sub">Click "Next Step" below when done</span>
+    </div>
   </div>
 
   <script>
@@ -162,14 +206,28 @@
     const topBar = document.getElementById('top-bar');
     const stepsRow = document.getElementById('steps-row');
     const activeDetail = document.getElementById('active-detail');
+    const guideStatus = document.getElementById('guide-status');
+    const prevBtn = document.getElementById('prev-btn');
+    const nextBtn = document.getElementById('next-btn');
     const callout = document.getElementById('pointer-callout');
     const pointerArrow = document.getElementById('pointer-arrow');
     const pointerText = document.getElementById('pointer-text');
+    const pointerSub = document.getElementById('pointer-sub');
 
-    topBar.addEventListener('mouseenter', () => api.setInteractive(true));
-    topBar.addEventListener('mouseleave', () => api.setInteractive(false));
-    document.getElementById('prev-btn').addEventListener('click', () => api.prevStep());
-    document.getElementById('next-btn').addEventListener('click', () => api.nextStep());
+    let isBarInteractive = false;
+    function setBarInteractive(on) {
+      if (isBarInteractive === on) return;
+      isBarInteractive = on;
+      api.setInteractive(on);
+    }
+
+    topBar.addEventListener('pointerenter', () => setBarInteractive(true));
+    topBar.addEventListener('mouseenter', () => setBarInteractive(true));
+    topBar.addEventListener('mousemove', () => setBarInteractive(true));
+    topBar.addEventListener('pointerleave', () => setBarInteractive(false));
+    topBar.addEventListener('mouseleave', () => setBarInteractive(false));
+    prevBtn.addEventListener('click', () => api.prevStep());
+    nextBtn.addEventListener('click', () => api.nextStep());
     document.getElementById('close-btn').addEventListener('click', () => api.closeGuide());
 
     function render(st) {
@@ -177,33 +235,64 @@
       topBar.classList.toggle('done', Boolean(st.completed));
 
       if (st.completed) {
-        stepsRow.innerHTML = `<span class="step-pill done">✓ Character Imported (${st.importedName || 'Build Ready'})</span>`;
+        stepsRow.textContent = '';
+        const pill = document.createElement('span');
+        pill.className = 'step-pill done';
+        pill.textContent = `✓ Character Imported (${st.importedName || 'Build Ready'})`;
+        stepsRow.appendChild(pill);
         activeDetail.className = 'done-banner';
         activeDetail.textContent = st.completedMessage || 'Character Imported! You can save this profile in PoB if you want, or just close PoB without saving.';
+        guideStatus.className = 'guide-status hidden';
+        guideStatus.textContent = '';
+        prevBtn.classList.add('hidden');
+        nextBtn.classList.add('hidden');
         callout.classList.add('hidden');
         return;
       }
 
+      prevBtn.classList.remove('hidden');
+      nextBtn.classList.remove('hidden');
       activeDetail.className = 'active-detail';
       const steps = st.steps || [];
       const curIdx = Math.max(0, Math.min(steps.length - 1, Number(st.stepIndex || 0)));
-      stepsRow.innerHTML = steps.map((s, idx) => {
+      const isLastStep = curIdx >= steps.length - 1;
+      prevBtn.disabled = curIdx <= 0;
+      prevBtn.style.opacity = curIdx <= 0 ? '0.45' : '1';
+      nextBtn.textContent = isLastStep ? '✓ Import Copied Build' : 'Next Step ›';
+      nextBtn.classList.toggle('finish-btn', isLastStep);
+
+      stepsRow.textContent = '';
+      steps.forEach((s, idx) => {
+        const pill = document.createElement('span');
         const cls = idx < curIdx ? 'done' : idx === curIdx ? 'active' : '';
         const prefix = idx < curIdx ? '✓' : `${idx + 1})`;
-        return `<span class="step-pill ${cls}">${prefix} ${s.shortTitle}</span>`;
-      }).join('');
+        pill.className = `step-pill ${cls}`.trim();
+        pill.textContent = `${prefix} ${s.shortTitle || ''}`;
+        pill.title = 'Click to jump to this step';
+        pill.addEventListener('click', () => api.jumpStep?.(idx));
+        stepsRow.appendChild(pill);
+      });
 
       const cur = steps[curIdx];
       if (!cur) return;
       activeDetail.innerHTML = `<strong>Step ${curIdx + 1}:</strong> ${cur.instruction}`;
 
+      if (st.statusMessage) {
+        guideStatus.className = `guide-status ${st.statusTone === 'error' ? 'error' : 'info'}`;
+        guideStatus.textContent = st.statusMessage;
+      } else {
+        guideStatus.className = 'guide-status hidden';
+        guideStatus.textContent = '';
+      }
+
       if (cur.pointer) {
-        const clampedX = Math.max(8, Math.min(window.innerWidth - 250, Number(cur.pointer.x || 150)));
-        const clampedY = Math.max(8, Math.min(window.innerHeight - 135, Number(cur.pointer.y || 50)));
+        const clampedX = Math.max(8, Math.min(window.innerWidth - 315, Number(cur.pointer.x || 150)));
+        const clampedY = Math.max(8, Math.min(window.innerHeight - 155, Number(cur.pointer.y || 50)));
         callout.style.left = `${clampedX}px`;
         callout.style.top = `${clampedY}px`;
         pointerArrow.textContent = cur.pointer.arrow || '⬅';
         pointerText.textContent = cur.pointer.label || cur.shortTitle;
+        pointerSub.textContent = cur.pointer.subLabel || 'Click "Next Step" below when done';
         callout.classList.remove('hidden');
       } else {
         callout.classList.add('hidden');

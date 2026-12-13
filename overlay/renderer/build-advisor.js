@@ -667,7 +667,11 @@
         }
       }
 
-      if (bState.loadingLab) return;
+      if (bState.loadingLab) {
+        bState.pendingLabRescan = true;
+        return;
+      }
+      bState.pendingLabRescan = false;
       const runChar = bState.build.characterName;
       const runXml = bState.build.rawXml;
       const startedAt = Date.now();
@@ -678,6 +682,13 @@
 
       try {
         const hasCachedAnoints = !forceRefreshAnoints && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
+        const primaryNames = new Set((bState.playstyle?.primarySkills || []).map((n) => String(n || '').toLowerCase()));
+        const selectedGroups = (bState.build?.skills || [])
+          .filter((sk) => sk.enabled && sk.activeSkill && primaryNames.has(String(sk.activeSkill.name || '').toLowerCase()))
+          .map((sk) => Number(sk.index))
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .slice(0, 4);
+        const primaryGroupIdx = bState.activeLabSkillGroup || selectedGroups[0] || bState.build?.mainSocketGroup || undefined;
         const [loadRes, labRes] = await Promise.all([
           api.pobEngineLoad({
             characterName: runChar,
@@ -692,7 +703,8 @@
             waystoneTier: bState.playstyle.waystoneTier,
             farmingGoal: bState.playstyle.farmingGoal,
             includeAnoints: !hasCachedAnoints,
-            socketGroupIndex: bState.activeLabSkillGroup || bState.build?.mainSocketGroup || undefined,
+            socketGroupIndex: primaryGroupIdx,
+            selectedSkillGroups: selectedGroups.length > 1 ? selectedGroups : undefined,
           }),
         ]);
 
@@ -741,6 +753,10 @@
         renderCharacterSummary();
         renderLabView();
         renderCoachFreshnessBanner();
+        if (bState.pendingLabRescan) {
+          bState.pendingLabRescan = false;
+          runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
+        }
       }
     }
 
@@ -929,7 +945,7 @@
               renderMainSkillBanner();
               const firstGroup = checkedEls[0] ? Number(checkedEls[0].dataset.skillGroup) : null;
               await persistMemoryPatch({ playstyle: bState.playstyle });
-              if (firstGroup && firstGroup !== bState.activeLabSkillGroup) {
+              if (firstGroup) {
                 bState.activeLabSkillGroup = firstGroup;
                 runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
               }
@@ -996,8 +1012,12 @@
 
       const sg = lab.supportGems || {};
       const normalSupps = (sg.availableNow || []).slice(0, 8);
+      const synergySupps = (sg.synergySupports || []).slice(0, 5);
       const lineageSupps = (sg.lineageSupports || []).slice(0, 5);
       const utilitySupps = (sg.utilityOptions || []).slice(0, 5);
+      const additionalSkills = Array.isArray(lab.additionalSkillSupports) ? lab.additionalSkillSupports.slice(0, 3) : [];
+      const mechProf = lab.mechanicProfile || null;
+      const mechDiagnostics = Array.isArray(mechProf?.diagnostics) ? mechProf.diagnostics : [];
       const nextPassives = (lab.nextPassives || []).slice(0, 10);
       const respecWins = lab.respecWins || [];
       const ascOrder = lab.ascendancyOrder || [];
@@ -1015,15 +1035,24 @@
       const activeSkillName = sg.mainSkill || bState.build?.mainSkillName || 'Main Skill';
       hideActiveGemTooltip();
       bState.supportGemCatalog.clear();
-      [...normalSupps, ...utilitySupps, ...lineageSupps].forEach((g) => {
-        if (g?.name) bState.supportGemCatalog.set(String(g.name).toLowerCase(), g);
+      const registerGemTip = (skillNm, g) => {
+        if (!g?.name) return;
+        const gKey = String(g.name).toLowerCase();
+        const scopedKey = `${String(skillNm || activeSkillName).toLowerCase()}::${gKey}`;
+        bState.supportGemCatalog.set(scopedKey, g);
+        if (!bState.supportGemCatalog.has(gKey)) bState.supportGemCatalog.set(gKey, g);
+      };
+      [...normalSupps, ...synergySupps, ...utilitySupps, ...lineageSupps].forEach((g) => registerGemTip(activeSkillName, g));
+      additionalSkills.forEach((sub) => {
+        [...(sub?.availableNow || []), ...(sub?.synergySupports || [])].forEach((g) => registerGemTip(sub.mainSkill, g));
       });
 
-      const renderSuppRow = (g, isLineage = false) => {
+      const renderSuppRow = (g, isLineage = false, skillLabelOverride = '') => {
+        const targetSkillLabel = skillLabelOverride || activeSkillName;
         const gKey = String(g.name || '').toLowerCase();
-        const key = `${activeSkillName.toLowerCase()}::${gKey}`;
+        const key = `${targetSkillLabel.toLowerCase()}::${gKey}`;
         const checked = bState.exportSelections.supports.has(key) ? 'checked' : '';
-        const note = `${fmtDelta(g.dpsDeltaPct)} DPS on ${activeSkillName}${g.warnings?.length ? ` · ${g.warnings[0]}` : ''}`;
+        const note = `${fmtDelta(g.dpsDeltaPct)} DPS on ${targetSkillLabel}${g.synergyReason ? ` · ${g.synergyReason}` : ''}${g.warnings?.length ? ` · ${g.warnings[0]}` : ''}`;
         const manaNum = Number(g.manaCostDelta || 0);
         const manaStr = manaNum > 0 ? `+${manaNum}` : manaNum < 0 ? `${manaNum}` : '0';
         const manaColor = manaNum > 0 ? 'color:#fbbf24;' : manaNum < 0 ? 'color:#86efac;' : 'color:var(--muted);';
@@ -1031,13 +1060,14 @@
         <div class="build-lab-row-compact">
           <div class="build-supp-row-grid">
             <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
-              <input type="checkbox" class="export-select-chk" style="margin-top:2px;" data-exp-kind="supports" data-exp-key="${esc(key)}" data-exp-name="${esc(g.name)}" data-exp-target-skill="${esc(activeSkillName)}" data-exp-note="${esc(note)}" ${checked} title="Check to Ask Build Coach or Export to Build" />
+              <input type="checkbox" class="export-select-chk" style="margin-top:2px;" data-exp-kind="supports" data-exp-key="${esc(key)}" data-exp-name="${esc(g.name)}" data-exp-target-skill="${esc(targetSkillLabel)}" data-exp-note="${esc(note)}" ${checked} title="Check to Ask Build Coach or Export to Build" />
               <div style="display:flex;flex-direction:column;min-width:0;line-height:1.22;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <strong class="gem-name-tip" data-gem-key="${esc(gKey)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
+                  <strong class="gem-name-tip" data-gem-key="${esc(key)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
                   ${isLineage ? '<span class="pill" style="font-size:9.5px;padding:0 5px;">Lineage</span>' : ''}
+                  ${g.synergyReason ? '<span class="pill" style="font-size:9.5px;padding:0 5px;border-color:rgba(247,217,150,0.6);color:#f7d996;">Charge Synergy</span>' : ''}
                 </div>
-                <span class="muted" style="font-size:10px;">For: ${esc(activeSkillName)}</span>
+                <span class="muted" style="font-size:10px;">For: ${esc(targetSkillLabel)}</span>
               </div>
             </div>
             <div class="build-supp-mana-col" style="${manaColor}">${esc(manaStr)}</div>
@@ -1045,6 +1075,7 @@
               <span class="pob-delta-pill">${fmtDelta(g.dpsDeltaPct)} DPS</span>
             </div>
           </div>
+          ${g.synergyReason ? `<div class="small" style="padding-left:20px;color:#fde68a;font-size:10.5px;">⚡ ${esc(g.synergyReason)}</div>` : ''}
           ${g.warnings?.length ? `<div class="build-trap-warn" style="padding-left:20px;">⚠ ${esc(g.warnings.join(' · '))}</div>` : ''}
         </div>
       `;
@@ -1066,6 +1097,23 @@
             <div class="small" style="margin-top:3px;">${bestNextMoves.join(' &nbsp;·&nbsp; ')}</div>
           </div>
         ` : ''}
+        ${mechDiagnostics.length ? `
+          <div class="build-card" style="border-color:rgba(247,217,150,0.45);">
+            <div class="build-section-head">
+              <div class="build-card-title">🔍 Build Mechanics &amp; Sustain Checks (${mechDiagnostics.length})</div>
+              <span class="muted" style="font-size:10px;">Charges, Mana, Accuracy &amp; Defense Layers</span>
+            </div>
+            ${mechDiagnostics.map((dg) => `
+              <div class="build-lab-row" style="align-items:flex-start;gap:8px;">
+                <div style="min-width:0;">
+                  <strong style="color:${dg.severity === 'high' ? '#fca5a5' : dg.severity === 'medium' ? '#fde68a' : '#f7d996'};">${dg.severity === 'high' ? '⚠ ' : '⚡ '}${esc(dg.title)}</strong>
+                  <div class="small muted" style="line-height:1.35;">${esc(dg.detail)}</div>
+                </div>
+                <button class="btn btn-secondary btn-sm build-ask-trigger" style="flex:0 0 auto;" data-chip-type="Mechanic Check" data-tag="${esc(dg.title)}" data-detail="${esc(dg.detail)}">💬 Ask Build Coach</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
         <div class="build-lab-grid">
           <!-- CARD 1: SUPPORT GEMS -->
           <div class="build-card">
@@ -1081,6 +1129,18 @@
               <span style="text-align:right;">DPS Change</span>
             </div>
             ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : '<div class="small muted">No compatible upgrades found for current weapon/skill setup.</div>'}
+            ${synergySupps.length ? `
+              <div class="small gold-text" style="margin-top:8px;"><strong>⚡ Charge / Infusion Synergy Supports (Weigh vs. Raw DPS)</strong></div>
+              ${synergySupps.map((g) => renderSuppRow(g, false)).join('')}
+            ` : ''}
+            ${additionalSkills.length ? additionalSkills.map((sub) => `
+              <details style="margin-top:7px;">
+                <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${(sub.availableNow || []).slice(0, 5).length})</summary>
+                <div class="small muted" style="margin:3px 0;">Equipped: ${esc((sub.currentSupports || []).join(', ') || 'None')}</div>
+                ${(sub.availableNow || []).slice(0, 5).map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
+                ${(sub.synergySupports || []).slice(0, 3).map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
+              </details>
+            `).join('') : ''}
             ${utilitySupps.length ? `
               <details style="margin-top:5px;">
                 <summary class="small gold-text" style="cursor:pointer;">⚡ Utility / Crowd Control / Clear Feel Options (${utilitySupps.length})</summary>
@@ -2121,6 +2181,15 @@
       }
     }
 
+    function sanitizeOutboundHistory(list = []) {
+      return (Array.isArray(list) ? list : []).map((m) => ({
+        role: m?.role === 'user' ? 'user' : 'assistant',
+        text: String(m?.text || '').slice(0, 1200),
+        attachedLabels: Array.isArray(m?.attachedLabels) ? m.attachedLabels.slice(0, 8) : undefined,
+        at: m?.at || undefined,
+      }));
+    }
+
     async function runDreamConsolidation({ clearAfter = true } = {}) {
       if (!bState.build) return;
       const msgs = bState.memory?.chatMessages || [];
@@ -2131,7 +2200,7 @@
           body: JSON.stringify({
             characterName: bState.build.characterName,
             existingNotes: bState.memory?.dreamNotes || [],
-            chatMessages: msgs,
+            chatMessages: sanitizeOutboundHistory(msgs),
             playstyle: bState.playstyle,
           }),
         });
@@ -2152,6 +2221,11 @@
       const input = $('build-ask-input');
       const q = input?.value.trim() || '';
       if (!bState.build || !q || bState.loadingChat) return;
+      // Pin build revision & playstyle for the entire turn so mid-turn imports never mix character revisions!
+      const turnBuild = bState.build;
+      const turnChar = turnBuild.characterName;
+      const turnImportedAt = turnBuild.importedAt;
+      const turnPlaystyle = { ...bState.playstyle };
       bState.loadingChat = true;
       const sendBtn = $('build-ask-send-btn');
       const traceEl = $('build-coach-live-trace');
@@ -2180,14 +2254,14 @@
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
-          build: stripRawXml(bState.build),
+          build: stripRawXml(turnBuild),
           pobLab: bState.pobLab,
-          playstyle: bState.playstyle,
+          playstyle: turnPlaystyle,
           dreamNotes: bState.memory?.dreamNotes || [],
           attachments: attachedNow,
-          history: msgs.slice(-10),
+          history: sanitizeOutboundHistory(msgs.slice(-10)),
           question: q,
-          focusTick: bState.playstyle.focusTick,
+          focusTick: turnPlaystyle.focusTick,
           budget: getEffectiveBudget(),
           league: getCurrentLeague(),
           forceSmarter,
@@ -2197,42 +2271,57 @@
           method: 'POST',
           body: JSON.stringify(basePayload),
         });
+        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          traceEl.classList.add('hidden');
+          return;
+        }
 
         let latestShareCode = '';
-        // If AI requested on-demand local PoB2 simulations, run them locally in milliseconds & feed verified numbers right back!
-        if (Array.isArray(res?.simRequests) && res.simRequests.length && bState.build.rawXml && bState.engineStatus?.available) {
-          traceEl.textContent = `⚙️ Running ${res.simRequests.length} custom Path of Building 2 simulation${res.simRequests.length > 1 ? 's' : ''} locally...`;
+        // If AI requested on-demand local PoB2 simulations, validate & run them locally against the pinned build!
+        const validSims = Array.isArray(res?.simRequests)
+          ? res.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 3)
+          : [];
+        if (validSims.length && turnBuild.rawXml && bState.engineStatus?.available) {
+          traceEl.textContent = `⚙️ Running ${validSims.length} custom Path of Building 2 simulation${validSims.length > 1 ? 's' : ''} locally...`;
           const simResults = [];
-          for (const sr of res.simRequests.slice(0, 3)) {
+          for (const sr of validSims) {
+            const label = String(sr.label || sr.kind || 'Simulation').slice(0, 80);
             try {
-              const sim = sr.kind === 'item' && sr.itemText
+              const sim = sr.kind === 'item' && typeof sr.itemText === 'string' && sr.itemText.trim()
                 ? await api.pobEngineSimulateItem({
-                    characterName: bState.build.characterName,
-                    rawXml: bState.build.rawXml,
-                    slot: sr.slot || '',
+                    characterName: turnChar,
+                    rawXml: turnBuild.rawXml,
+                    slot: typeof sr.slot === 'string' ? sr.slot : '',
                     itemText: sr.itemText,
-                    waystoneTier: bState.playstyle.waystoneTier,
-                    farmingGoal: bState.playstyle.farmingGoal,
+                    waystoneTier: turnPlaystyle.waystoneTier,
+                    farmingGoal: turnPlaystyle.farmingGoal,
                   })
                 : await api.pobEngineSimulateWhatIf({
-                    characterName: bState.build.characterName,
-                    rawXml: bState.build.rawXml,
-                    addNodeNames: sr.addNodeNames || [],
-                    removeNodeNames: sr.removeNodeNames || [],
-                    slot: sr.slot || '',
-                    itemText: sr.itemText || '',
+                    characterName: turnChar,
+                    rawXml: turnBuild.rawXml,
+                    addNodeNames: Array.isArray(sr.addNodeNames) ? sr.addNodeNames.filter((x) => typeof x === 'string').slice(0, 8) : [],
+                    removeNodeNames: Array.isArray(sr.removeNodeNames) ? sr.removeNodeNames.filter((x) => typeof x === 'string').slice(0, 8) : [],
+                    addSupportName: typeof sr.addSupportName === 'string' ? sr.addSupportName : '',
+                    removeSupportName: typeof sr.removeSupportName === 'string' ? sr.removeSupportName : '',
+                    configOverrides: sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) ? sr.configOverrides : undefined,
+                    slot: typeof sr.slot === 'string' ? sr.slot : '',
+                    itemText: typeof sr.itemText === 'string' ? sr.itemText : '',
                     exportCode: Boolean(sr.exportCode),
-                    waystoneTier: bState.playstyle.waystoneTier,
-                    farmingGoal: bState.playstyle.farmingGoal,
+                    waystoneTier: turnPlaystyle.waystoneTier,
+                    farmingGoal: turnPlaystyle.farmingGoal,
                   });
               if (sim?.pobShareCode) latestShareCode = sim.pobShareCode;
               // Never upload reversible full-build share code back to the server — keep it 100% local!
-              const safeSim = { ...sim };
+              const safeSim = { ...(sim || {}) };
               delete safeSim.pobShareCode;
-              simResults.push({ label: sr.label || sr.kind, ...safeSim });
+              simResults.push({ label, ...safeSim });
             } catch (simErr) {
-              simResults.push({ label: sr.label || sr.kind, ok: false, error: simErr.message });
+              simResults.push({ label, ok: false, error: simErr.message });
             }
+          }
+          if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+            traceEl.classList.add('hidden');
+            return;
           }
           traceEl.textContent = '🧠 Synthesizing final answer with verified local PoB2 simulation numbers...';
           res = await hubFetch('/api/build/chat', {
@@ -2244,6 +2333,10 @@
               simFollowupToken: res.simFollowupToken || '',
             }),
           });
+        }
+        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          traceEl.classList.add('hidden');
+          return;
         }
 
         if (res?.playstylePatch) {

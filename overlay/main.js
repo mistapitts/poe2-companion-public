@@ -279,19 +279,42 @@ async function startEmbeddedLocalApi() {
   });
 }
 
+const { normalizeRawPoeItemText, isLikelyPoeItem } = require('../hub/item-parser');
+
 function isLikelyPoeItemText(txt) {
-  const s = String(txt || '').trim();
-  return s.length > 10 && /^(Item Class:|Rarity:)/im.test(s);
+  return isLikelyPoeItem(txt);
 }
 
-async function captureItemFromCursor() {
-  const before = clipboard.readText();
+async function captureItemFromCursor(mode = 'price') {
   const focused = await winInput.isPoe2Focused();
   if (!focused) return '';
-  await winInput.sendCopy();
-  const after = clipboard.readText();
-  if (after && after !== before && isLikelyPoeItemText(after)) {
-    return after;
+
+  let copied = '';
+  if (typeof winInput.copyHoveredItem === 'function') {
+    const res = await winInput.copyHoveredItem(mode);
+    if (res?.ok && res.text) {
+      copied = res.text;
+    }
+  } else {
+    const prevClip = clipboard.readText();
+    if (isLikelyPoeItem(prevClip)) {
+      try { clipboard.writeText(''); } catch { /* ignore */ }
+    }
+    await winInput.sendCopy();
+    const deadline = Date.now() + 420;
+    while (Date.now() < deadline) {
+      const cur = clipboard.readText();
+      if (cur && isLikelyPoeItem(cur)) {
+        copied = cur;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 35));
+    }
+  }
+
+  const normalized = normalizeRawPoeItemText(copied);
+  if (normalized && isLikelyPoeItem(normalized)) {
+    return normalized;
   }
   return '';
 }
@@ -575,9 +598,10 @@ async function captureScreenSnipFromUser() {
 
 async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const itemText = await captureItemFromCursor();
+  const focused = await winInput.isPoe2Focused();
+  const itemText = focused ? await captureItemFromCursor('price') : '';
   let ocrRitualText = '';
-  if (!itemText) {
+  if (!itemText && focused) {
     ocrRitualText = await captureCursorRegionOcr();
   }
   await maybePausePoe2BeforeOpening();
@@ -596,30 +620,48 @@ function unregisterPoe2Macros() {
   registeredPoe2MacroKeys = [];
 }
 
+let hotkeyRegistrationErrors = [];
+
 function registerPrimaryHotkeys(cfg) {
   globalShortcut.unregisterAll();
   registeredPoe2MacroKeys = [];
+  hotkeyRegistrationErrors = [];
 
   const hk = cfg.hotkeys;
-  const tryReg = (accel, fn) => {
+  const tryReg = (name, accel, fn) => {
     if (!accel) return;
-    try { globalShortcut.register(accel, fn); } catch (err) {
+    try {
+      const ok = globalShortcut.register(accel, fn);
+      if (!ok) {
+        const msg = `${accel} (${name}) is already used by another app (e.g. Exiled Exchange 2).`;
+        hotkeyRegistrationErrors.push(msg);
+        console.warn(`[overlay] Hotkey conflict: ${msg}`);
+      }
+    } catch (err) {
+      hotkeyRegistrationErrors.push(`${accel} (${name}): ${err.message}`);
       console.warn(`[overlay] Could not register hotkey ${accel}:`, err.message);
     }
   };
 
-  tryReg(hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
-  tryReg(hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
-  tryReg(hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
-  tryReg(hk.priceCheck, () => triggerPriceCheck());
-  tryReg(hk.drawer, async () => {
+  tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
+  tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
+  tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
+  tryReg('Price Check', hk.priceCheck, () => triggerPriceCheck());
+  tryReg('Open Overlay', hk.drawer, async () => {
     await maybePausePoe2BeforeOpening();
     setOverlayInteractive(true);
     mainWindow?.webContents.send('overlay:open-drawer', { tab: 'kb' });
   });
-  tryReg(hk.connectedZones, () => mainWindow?.webContents.send('overlay:toggle-connected-zones'));
-  tryReg(hk.toggleZoneMinimize, () => mainWindow?.webContents.send('overlay:toggle-zone-minimize'));
-  tryReg(hk.editHud, () => mainWindow?.webContents.send('overlay:toggle-hud-edit'));
+  tryReg('Connected Zones', hk.connectedZones, () => mainWindow?.webContents.send('overlay:toggle-connected-zones'));
+  tryReg('Minimize Zone HUD', hk.toggleZoneMinimize, () => mainWindow?.webContents.send('overlay:toggle-zone-minimize'));
+  tryReg('Edit HUD', hk.editHud, () => mainWindow?.webContents.send('overlay:toggle-hud-edit'));
+  if (hotkeyRegistrationErrors.length && mainWindow && !mainWindow.isDestroyed()) {
+    setTimeout(() => {
+      try {
+        mainWindow?.webContents.send('overlay:hotkey-errors', [...hotkeyRegistrationErrors]);
+      } catch { /* ignore */ }
+    }, 1500);
+  }
 }
 
 async function syncPoe2FocusAndMacros() {

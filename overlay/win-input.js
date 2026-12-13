@@ -124,6 +124,7 @@ public static class WinUser32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
 }
 "@
 $script:ocrReady = $false
@@ -230,6 +231,35 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           }
         } finally {
           if ($stream) { $stream.Dispose() }
+        }
+      }
+    } elseif ($cmd -eq 'CLIP_SEQ') {
+      & $reply 'OK' ([WinUser32]::GetClipboardSequenceNumber().ToString())
+    } elseif ($cmd -eq 'COPY_ITEM') {
+      $h = [WinUser32]::GetForegroundWindow()
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][WinUser32]::GetWindowText($h, $sb, 256)
+      if ($sb.ToString() -notmatch 'Path of Exile 2') {
+        & $reply 'OK' 'NOT_FOCUSED'
+      } else {
+        $seqBefore = [WinUser32]::GetClipboardSequenceNumber()
+        Start-Sleep -Milliseconds 60
+        [System.Windows.Forms.SendKeys]::SendWait('^c')
+        $waited = 0
+        while ($waited -lt 450 -and ([WinUser32]::GetClipboardSequenceNumber() -eq $seqBefore)) {
+          Start-Sleep -Milliseconds 20
+          $waited += 20
+        }
+        if ([WinUser32]::GetClipboardSequenceNumber() -eq $seqBefore) {
+          & $reply 'OK' 'EMPTY'
+        } else {
+          $txt = [System.Windows.Forms.Clipboard]::GetText()
+          if ([string]::IsNullOrEmpty($txt)) {
+            & $reply 'OK' 'EMPTY'
+          } else {
+            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($txt))
+            & $reply 'OK' ('ITEM:' + $b64)
+          }
         }
       }
     } elseif ($cmd -eq 'COPY') {
@@ -381,6 +411,28 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (!filePath) return '';
     const res = await this._send('OCR_FILE', filePath, timeoutMs);
     return res.ok ? res.value : '';
+  }
+
+  async getClipboardSequenceNumber() {
+    const res = await this._send('CLIP_SEQ', '', 500);
+    if (!res.ok) return null;
+    const n = Number(String(res.value || '').trim());
+    return Number.isFinite(n) ? n : null;
+  }
+
+  async copyHoveredItem(mode = 'price') {
+    const res = await this._send('COPY_ITEM', mode, 1600);
+    if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
+    const val = String(res.value || '');
+    if (val.startsWith('ITEM:')) {
+      try {
+        const text = Buffer.from(val.slice(5), 'base64').toString('utf8');
+        return { ok: Boolean(text), status: text ? 'copied' : 'empty', text };
+      } catch {
+        return { ok: false, status: 'decode-error', text: '' };
+      }
+    }
+    return { ok: false, status: val.toLowerCase() || 'empty', text: '' };
   }
 
   async sendCopy() {

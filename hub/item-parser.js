@@ -58,28 +58,62 @@ function detectModType(rawLine) {
   return 'explicit';
 }
 
+const LEADING_RITUAL_UI_RE = /^(?:Cost:\s*[\d,]+\s*Tribute|Tribute(?:\s+Cost)?:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Ritual\b|You cannot use this item\b|-{5,})/i;
+
+function normalizeRawPoeItemText(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  // Strip ONLY leading blank lines or anchored Ritual UI lines before "Item Class:" / "Rarity:"
+  let startIdx = 0;
+  const maxScan = Math.min(lines.length, 8);
+  while (startIdx < maxScan) {
+    const trimmed = lines[startIdx].trim();
+    if (/^(?:Item Class:|Rarity:)/i.test(trimmed)) break;
+    if (trimmed === '' || LEADING_RITUAL_UI_RE.test(trimmed)) {
+      startIdx += 1;
+      continue;
+    }
+    // Non-UI leading text (e.g. normal chat paragraph) — do not silently skip!
+    return rawText.trim();
+  }
+  return lines.slice(startIdx).join('\n').trim();
+}
+
 function isLikelyPoeItem(rawText) {
-  if (!rawText || typeof rawText !== 'string') return false;
-  const trimmed = rawText.trim();
-  return /^Item Class:/i.test(trimmed) || /^Rarity:/i.test(trimmed);
+  const normalized = normalizeRawPoeItemText(rawText);
+  if (!normalized || normalized.length < 12) return false;
+  return /^Item Class:/i.test(normalized) || /^Rarity:/i.test(normalized);
 }
 
 function parsePoe2Item(rawText) {
-  if (!isLikelyPoeItem(rawText)) {
+  const normalized = normalizeRawPoeItemText(rawText);
+  if (!isLikelyPoeItem(normalized)) {
     return null;
   }
 
-  const sections = rawText
-    .replace(/\r\n/g, '\n')
-    .trim()
+  const sections = normalized
     .split(/\n-{5,}\n/)
     .map((s) => s.split('\n').map((l) => l.trim()).filter(Boolean))
     .filter((lines) => lines.length > 0);
 
   if (!sections.length) return null;
 
+  // Handle PoE 2's "You cannot use this item. Its stats will be ignored" warning section
+  // AND any inline Ritual Tribute/Defer lines in section 0 or section 1
+  const cannotUseRe = /^You cannot use this item\b/i;
+  const ritualHeaderRe = /^(?:Cost:\s*[\d,]+\s*Tribute|Tribute(?:\s+Cost)?:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:)/i;
+  sections[0] = sections[0].filter((l) => !cannotUseRe.test(l) && !ritualHeaderRe.test(l));
+  while (sections.length > 1 && sections[1].every((l) => cannotUseRe.test(l) || ritualHeaderRe.test(l))) {
+    sections.splice(1, 1);
+  }
+  const hasNameAlready = sections[0].some((l) => !/^(?:Item Class:|Rarity:)/i.test(l));
+  if (!hasNameAlready && sections.length > 1) {
+    sections[0] = sections[0].concat(sections[1].filter((l) => !cannotUseRe.test(l) && !ritualHeaderRe.test(l)));
+    sections.splice(1, 1);
+  }
+
   const item = {
-    raw: rawText.trim(),
+    raw: normalized,
     itemClass: '',
     rarity: 'Normal',
     name: '',
@@ -124,6 +158,8 @@ function parsePoe2Item(rawText) {
   } else if (nameLines.length === 1) {
     item.baseType = nameLines[0];
     item.displayName = nameLines[0];
+  } else {
+    return null;
   }
 
   // Track weapon stats for DPS calculation
@@ -451,6 +487,7 @@ function evaluateItemCraftAndValue(parsedItem) {
 module.exports = {
   parsePoe2Item,
   isLikelyPoeItem,
+  normalizeRawPoeItemText,
   normalizeModTemplate,
   parseStackCount,
   evaluateItemCraftAndValue,

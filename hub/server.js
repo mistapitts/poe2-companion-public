@@ -884,7 +884,7 @@ function createLocalHubServer({
           recs.push({ source: 'Upgrade Shopper · Option B', title: shopOpts.B.title, detail: shopOpts.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
         }
       } else if (g === 'bosses') {
-        const topSup = (pobLab?.supportGems?.normal || [])[0];
+        const topSup = (pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [])[0];
         if (topSup) recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
         const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
@@ -997,8 +997,47 @@ function createLocalHubServer({
       const snapshot = summarizeBuildForAi(build, analysis);
       const attachText = (attachments || []).map((a, i) => `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}`).join('\n');
       const labBits = [];
+      if (pobLab?.stats) {
+        const st = pobLab.stats;
+        labBits.push(`Expanded Telemetry: Speed=${st.speed || 0}/s | ManaCost/s=${st.manaCostPerSec || 0} vs ManaRegen+Leech=${((st.manaRegen || 0) + (st.manaLeech || 0)).toFixed(1)}/s | Deflect=${st.deflectChance || 0}% | RunicWard=${st.ward || 0} | ESRechargeDelay=${st.esRechargeDelay || 0}s | StunThresh=${st.stunThreshold || 0} | MoveSpeed=${st.moveSpeedPct >= 0 ? '+' : ''}${st.moveSpeedPct || 0}% | UnreservedSpirit=${st.spiritUnreserved ?? 0}`);
+      }
+      if (pobLab?.mechanicProfile) {
+        const mp = pobLab.mechanicProfile;
+        const mFlags = [];
+        if (mp.consumesFrenzy) mFlags.push('Consumes Frenzy Charges');
+        if (mp.consumesPower) mFlags.push('Consumes Power Charges');
+        if (mp.consumesEndurance) mFlags.push('Consumes Endurance Charges');
+        if (mp.usesInfusions) mFlags.push('Uses Infusions/Remnants');
+        if (mp.usesCombo) mFlags.push('Combo Stacking');
+        if (mp.isRangedAttack) mFlags.push('Ranged Attack');
+        if (mp.cannotPierce) mFlags.push('Cannot Pierce');
+        if (mp.cannotFork) mFlags.push('Cannot Fork');
+        if (mp.cannotChain) mFlags.push('Cannot Chain');
+        if (mp.hasRakiataFlow) mFlags.push("Has Rakiata's Flow");
+        labBits.push(`Mechanic Profile (${mp.mainSkill || 'Main Skill'}): ${mFlags.join(', ') || 'Standard'}`);
+        if (mp.chargePayoffLines?.length) labBits.push(`Charge Payoff: ${mp.chargePayoffLines.join(' ; ')}`);
+        if (mp.consumesAnyCharge || mp.usesInfusions) {
+          labBits.push(`Generators — Passive: ${(mp.passiveGenerators || []).join(', ') || 'NONE'} | Manual: ${(mp.manualGenerators || []).join(', ') || 'NONE'}`);
+        }
+        if (mp.rangedAccuracyProbe) {
+          labBits.push(`Ranged Accuracy: Close(1m)=${mp.rangedAccuracyProbe.closeHitChance}% vs Long-Range(12m)=${mp.rangedAccuracyProbe.rangedHitChance}%`);
+        }
+        if (mp.diagnostics?.length) {
+          labBits.push('Deterministic Diagnostics: ' + mp.diagnostics.map((d) => `[${d.code}] ${d.title}: ${d.detail}`).join(' | '));
+        }
+      }
       if (pobLab?.supportGems?.availableNow?.length) {
-        labBits.push('PoB2 Top Normal Supports: ' + pobLab.supportGems.availableNow.slice(0, 6).map((x) => `${x.name} (+${x.dpsDeltaPct}%)`).join(', '));
+        labBits.push('PoB2 Top Normal Supports: ' + pobLab.supportGems.availableNow.slice(0, 6).map((x) => `${x.name} (+${x.dpsDeltaPct}%${x.warnings?.length ? `; WARN: ${x.warnings[0]}` : ''})`).join(', '));
+      }
+      if (pobLab?.supportGems?.synergySupports?.length) {
+        labBits.push('PoB2 Charge/Infusion Synergy Supports: ' + pobLab.supportGems.synergySupports.slice(0, 4).map((x) => `${x.name} (${x.synergyReason || 'sustain'})`).join(', '));
+      }
+      if (pobLab?.additionalSkillSupports?.length) {
+        for (const sub of pobLab.additionalSkillSupports.slice(0, 3)) {
+          if (sub?.mainSkill && sub.availableNow?.length) {
+            labBits.push(`Secondary Skill (${sub.mainSkill}) Top Supports: ` + sub.availableNow.slice(0, 4).map((x) => `${x.name} (+${x.dpsDeltaPct}%)`).join(', '));
+          }
+        }
       }
       if (pobLab?.nextPassives?.length) {
         labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
@@ -1047,7 +1086,7 @@ function createLocalHubServer({
         model: activeModel,
         baseUrl: activeBaseUrl,
         reasoningEffort: feat.reasoningEffort,
-        systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math. Cite exact numbers, warn about PoB-warrior traps (like Elemental Focus disabling Shock/Freeze/Ignite or expensive Lineage Supports), and answer clearly in plain English.',
+        systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math and deterministic mechanics diagnostics. Cite exact numbers, weigh Charge/Infusion generation & retention (Combat Frenzy, Perpetual Charge, Profusion, Sniper\'s Mark, Resonance) against pure paper-DPS supports whenever the main skill consumes charges, flag PoB-warrior traps (Ambrosia/Concoct flask drain, Hit and Run/Volt/Close Combat conditional inflation, Elemental Focus killing Shock/Freeze/Ignite, Inhibitor blocking charges, Rakiata\'s Flow inverting enemy res vs Curses/Penetration, Penetration flooring at 0%, Chaos 2x damage to ES, low Stun/Ailment Threshold on ES builds, Ranged Accuracy drop, Mana sustain deficits), respect Button Comfort, and answer clearly in plain English.',
         userPrompt: fullPrompt,
       });
       res.json({
