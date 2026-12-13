@@ -116,7 +116,7 @@ class CurrencyRatesClient {
   _cachePath(league, type = 'Currency') {
     const safeLg = String(league || 'Conquerors of Wraeclast').replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeType = String(type || 'Currency').replace(/[^a-zA-Z0-9_-]/g, '_');
-    return path.join(this.cacheDir, `ninja_${safeLg}_${safeType}.json`);
+    return path.join(this.cacheDir, `ninja_v2_${safeLg}_${safeType}.json`);
   }
 
   async _getDivineExaltedRate(league) {
@@ -162,18 +162,42 @@ class CurrencyRatesClient {
       }
 
       const lSlug = leagueToSlug(league);
+      const primaryUnit = String(json?.core?.primary || 'exalted').toLowerCase();
+      const coreRates = json?.core?.rates || {};
+
+      // poe.ninja flips core.primary between "exalted" (early league) and "divine" (mid/late league)!
+      // Compute the exact conversion multiplier from primaryValue -> Exalted Orbs AND exact Divine-in-Exalted rate.
+      let primaryToExalted = 1;
+      let divineInEx = null;
+      if (primaryUnit === 'divine') {
+        divineInEx = Number(coreRates.exalted) > 0 ? roundPrice(Number(coreRates.exalted)) : null;
+        if (!divineInEx && cat.id !== 'Currency') {
+          divineInEx = await this._getDivineExaltedRate(league);
+        }
+        primaryToExalted = divineInEx && divineInEx > 0 ? divineInEx : 1;
+      } else if (primaryUnit === 'chaos') {
+        const chaosToEx = Number(coreRates.exalted) > 0 ? Number(coreRates.exalted) : 1;
+        primaryToExalted = chaosToEx;
+        divineInEx = Number(coreRates.divine) > 0 ? roundPrice(chaosToEx / Number(coreRates.divine)) : null;
+      } else {
+        // primaryUnit === 'exalted'
+        primaryToExalted = 1;
+        divineInEx = Number(coreRates.divine) > 0 ? roundPrice(1 / Number(coreRates.divine)) : null;
+      }
+
       const rawItems = [];
       const byLower = new Map();
 
       for (const line of json?.lines || []) {
         const meta = itemMeta.get(line.id);
         const name = meta?.name || line.id;
-        const val = Number(line.primaryValue || 0);
-        if (!name || val <= 0) continue;
+        const valPrimary = Number(line.primaryValue || 0);
+        if (!name || valPrimary <= 0) continue;
+        const exVal = roundPrice(valPrimary * primaryToExalted);
         const entry = {
           id: line.id,
           name,
-          exaltedValue: roundPrice(val),
+          exaltedValue: exVal,
           changePct: line?.sparkline?.totalChange ?? null,
           volume: line?.volumePrimaryValue ? Math.round(line.volumePrimaryValue) : null,
           icon: meta?.image || null,
@@ -186,13 +210,13 @@ class CurrencyRatesClient {
         byLower.set(name.toLowerCase(), entry);
       }
 
-      // Ensure Divine Orb is present in Currency category even if only in core.rates
-      if (cat.id === 'Currency' && !byLower.has('divine orb') && json?.core?.rates?.divine > 0) {
-        const divInEx = roundPrice(1 / json.core.rates.divine);
+      // Ensure Divine Orb is present in Currency category even when core.primary is 'divine' (not listed in lines)
+      if (cat.id === 'Currency' && !byLower.has('divine orb') && divineInEx && divineInEx > 0) {
         const divEntry = {
           id: 'divine',
           name: 'Divine Orb',
-          exaltedValue: divInEx,
+          exaltedValue: divineInEx,
+          divineValue: 1,
           changePct: null,
           volume: null,
           icon: itemMeta.get('divine')?.image || null,
@@ -203,11 +227,10 @@ class CurrencyRatesClient {
         byLower.set('divine orb', divEntry);
       }
 
-      let divineInEx =
-        byLower.get('divine orb')?.exaltedValue ||
-        (json?.core?.rates?.divine > 0 ? roundPrice(1 / json.core.rates.divine) : null);
-      if (!divineInEx && cat.id !== 'Currency') {
-        divineInEx = await this._getDivineExaltedRate(league);
+      if (!divineInEx) {
+        divineInEx =
+          byLower.get('divine orb')?.exaltedValue ||
+          (cat.id !== 'Currency' ? await this._getDivineExaltedRate(league) : null);
       }
 
       // Sort by exaltedValue descending; for Currency, pin KEY_CURRENCIES at top

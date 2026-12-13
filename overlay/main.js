@@ -127,7 +127,7 @@ function loadClientConfig() {
   const p = getClientConfigPath();
   if (fs.existsSync(p)) {
     try {
-      const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const saved = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
       return {
         ...defaults,
         ...saved,
