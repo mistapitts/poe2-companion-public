@@ -1950,7 +1950,7 @@ async function init() {
   $('hud-reset-btn').addEventListener('click', async () => {
     state.clientConfig = await api.saveClientConfig({
       hudLayout: {
-        zoneGuide: { x: 18, y: 18, width: 375, height: 270, visible: true },
+        zoneGuide: { x: 18, y: 86, width: 375, height: 270, visible: true },
         answerCard: { x: -410, y: 18, width: 390, height: 220, visible: true },
         whisperBar: { x: 18, y: -155, width: 460, height: 125, visible: true },
         toastStack: { x: -380, y: -180, width: 360, height: 150, visible: true },

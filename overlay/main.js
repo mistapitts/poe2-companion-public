@@ -114,7 +114,7 @@ function getDefaultClientConfig() {
     activeDangerFilterId: 'default-safe',
     savedRegexes: [],
     hudLayout: {
-      zoneGuide: { x: 18, y: 18, width: 375, height: 270, visible: true },
+      zoneGuide: { x: 18, y: 86, width: 375, height: 270, visible: true },
       answerCard: { x: -410, y: 18, width: 390, height: 220, visible: true },
       whisperBar: { x: 18, y: -155, width: 460, height: 125, visible: true },
       toastStack: { x: -380, y: -180, width: 360, height: 150, visible: true },
@@ -148,7 +148,11 @@ function loadClientConfig() {
           : defaults.dangerFilters,
         characterProgress: { ...(saved.characterProgress || {}) },
         hudLayout: {
-          zoneGuide: { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) },
+          zoneGuide: (() => {
+            const zg = { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) };
+            if (zg.x === 18 && zg.y === 18) zg.y = 86;
+            return zg;
+          })(),
           answerCard: { ...defaults.hudLayout.answerCard, ...(saved.hudLayout?.answerCard || {}) },
           whisperBar: { ...defaults.hudLayout.whisperBar, ...(saved.hudLayout?.whisperBar || {}) },
           toastStack: { ...defaults.hudLayout.toastStack, ...(saved.hudLayout?.toastStack || {}) },
