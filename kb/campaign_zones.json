@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-12T22:25:00Z",
+  "updatedAt": "2026-12-13T02:25:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -877,7 +877,7 @@
       "areaLevel": 56,
       "stepOrder": 40,
       "infoPending": true,
-      "questName": "Act 5 — The Grand Arena (Rescue Veronica)",
+      "questName": "Act 5 — Dear Veronica (The Grand Arena)",
       "requiredObjective": "Defeat Thrax, Cyclops of Trarthus and return Veronica to The Hideaway for ★ +2 Weapon Set Passive Skill Points, then continue into Eternal Pantheon.",
       "nextZone": "Eternal Pantheon",
       "exitTip": "Optional side area off Plaza of Patrons — do NOT skip Thrax (+2 Permanent Skill Points)!",
@@ -957,7 +957,7 @@
       "stepOrder": 45,
       "infoPending": true,
       "questName": "Act 5 — The Blighted (+40 Spirit!)",
-      "requiredObjective": "MUST-GRAB: Defeat the Blighted Revulsion & consume the Gemcrust Skull (★ +40 Permanent Maximum Spirit!), then turn in to Varric in The Hideaway.",
+      "requiredObjective": "MUST-GRAB: Destroy the Heart of the Blight / Blighted Revulsion & consume the Gemcrust Skull (★ +40 Permanent Maximum Spirit!), then turn in to Varric in The Hideaway.",
       "nextZone": "Estate of the High Templar",
       "exitTip": "Side area off The Hallowed Tombs — pick up and right-click the Gemcrust Skull for +40 Spirit!",
       "bossTips": {
@@ -978,7 +978,7 @@
       "stepOrder": 46,
       "infoPending": true,
       "questName": "Act 5 — Estate of the High Templar",
-      "requiredObjective": "Defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
+      "requiredObjective": "Place the 4 busts and defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
       "nextZone": "The Undercroft",
       "exitTip": "Defeating Siro opens the descent into The Undercroft (Spirit Walker builds can also tame Siro as a beast companion!).",
       "bossTips": {
@@ -1123,9 +1123,9 @@
       "stepOrder": 53,
       "infoPending": true,
       "questName": "Act 6 — The Beast & Nexus",
-      "requiredObjective": "Push through the Corrupted Expanse to enter the three Ally Dreamscapes (Asala's Dream, Doryani's Dream, Tavakai's Dream).",
+      "requiredObjective": "Hub zone branching into the 3 Ally Dreamscapes (Asala's, Doryani's, Tavakai's) — clear them in ANY order to unlock Oriana's Dream!",
       "nextZone": "Asala's Dream",
-      "exitTip": "Watch for Chaos/Corruption ground hazards across the expanse as you unlock the Dreamscapes.",
+      "exitTip": "You can tackle the 3 ally dreams in any order — pick the dream whose boss matches your highest elemental resistances first!",
       "rewards": [],
       "connectedZones": ["All That Remains", "Asala's Dream", "Doryani's Dream", "Tavakai's Dream"]
     },
@@ -1160,9 +1160,9 @@
       "exitTip": "Follow the dreamscape path to Doryani's encounter.",
       "bossTips": {
         "boss": "Doryani, the Prodigium",
-        "damageType": "Fire / Lightning / Cold",
-        "watchOut": "Upgraded Doryani beam & construct mechanics — stay mobile, walk with rotating beams, and cap elemental resistances.",
-        "special": "Second boss of the Act 6 Ally Dreamscape gauntlet."
+        "damageType": "Lightning / Fire",
+        "watchOut": "Ground-targeted static fields, pulsing elemental beams & sweeping Lightning/Fire swirls — circle-strafe tightly in melee or sidestep arrays at medium range; dodge proactive cast wind-ups.",
+        "special": "Part of the 3-Dreamscape gauntlet (clearable in any order)."
       },
       "rewards": [],
       "connectedZones": ["Asala's Dream", "Tavakai's Dream"]
@@ -1199,7 +1199,7 @@
       "bossTips": {
         "boss": "Oriana, the Fractured",
         "damageType": "Elemental / Chaos",
-        "watchOut": "High-damage Lv 63 dream encounter inside Church of the Fractured — keep elemental/chaos mitigation up and save Dodge Roll for telegraphed bursts.",
+        "watchOut": "Reality Tears create delayed-detonation geometric grid lines across the church floor (move out immediately!) and she teleports frequently into fast melee/spell sweeps — save movement skills to reposition behind her.",
         "special": "Awards Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and unlocks Domain of the Beast!"
       },
       "rewards": [
@@ -1233,8 +1233,8 @@
       "bossTips": {
         "boss": "The Beast (Act 6 Final Campaign Boss)",
         "damageType": "Physical + Fire / Cold / Lightning (3 Phases — Cap 75% All Res!)",
-        "watchOut": "3 distinct phases: P1 heavy physical sweeps & ground slams (roll late on impact windup); P2 sweeping Fire/Cold/Lightning beams + elemental puddles (dodge-roll THROUGH beams using i-frames or sprint wide); P3 enraged combo of fast lunges + elemental clutter (take short 1–2 hit DPS windows, never get greedy!).",
-        "special": "Final boss of the 6-Act PoE2 1.0 campaign; unlocks Endgame Atlas at Ziggurat Refuge AND grants the final ★ +2 Weapon Set Passive Skill Points (speak to Doryani afterward)!"
+        "watchOut": "3 phases: P1 physical front-facing shockwaves + crawling adds (stay off front hitbox); P2 Aperture of Nightmare sweeping Fire/Cold/Lightning lines & tracking projectiles (dodge-roll THROUGH beams with i-frames); P3 Dread Abomination tracking Death Beam (watch head tracking & dash behind its turning radius!) + heavy physical flurries.",
+        "special": "Final boss of the 6-Act PoE2 1.0 campaign; speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Weapon Set Passive Skill Points + Endgame Atlas unlock!"
       },
       "rewards": [
         { "id": "a6_the_beast_sp", "target": "The Beast / Doryani (Book of Specialisation)", "reward": "+2 Weapon Set Passive Skill Points (Final Campaign Points!) + Unlocks Endgame Atlas", "permanent": true, "priority": "must-grab" }
