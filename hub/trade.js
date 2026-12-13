@@ -123,7 +123,10 @@ class Poe2TradeClient {
         });
       }
     }
-    this.statsIndex = index;
+    // Never poison the cache with an empty index on transient GGG outage!
+    if (index.size > 0) {
+      this.statsIndex = index;
+    }
     return index;
   }
 
@@ -419,12 +422,37 @@ class Poe2TradeClient {
       const fee = Number(entry?.listing?.fee || 0);
       const method = String(entry?.listing?.method || '').toLowerCase();
       const isInstantBuyout = fee > 0 || method === 'psapi' || Boolean(entry?.listing?.hideout_token);
+      const itemObj = entry?.item || {};
+      const rarityLabel = itemObj.frameType === 3 ? 'Unique' : itemObj.frameType === 1 ? 'Magic' : itemObj.frameType === 0 ? 'Normal' : 'Rare';
+      const propLines = (itemObj.properties || []).map((pr) => {
+        const vals = (pr.values || []).map((v) => v[0]).filter(Boolean).join(', ');
+        return vals ? `${pr.name}: ${vals}` : pr.name;
+      }).filter(Boolean);
+      const reqLines = (itemObj.requirements || []).map((rq) => {
+        const vals = (rq.values || []).map((v) => v[0]).filter(Boolean).join(', ');
+        return vals ? `${rq.name}: ${vals}` : rq.name;
+      }).filter(Boolean);
+      const rawBlocks = [];
+      const head = [`Rarity: ${rarityLabel}`];
+      if (itemObj.name) head.push(itemObj.name);
+      if (itemObj.typeLine) head.push(itemObj.typeLine);
+      rawBlocks.push(head.join('\n'));
+      if (propLines.length) rawBlocks.push(propLines.join('\n'));
+      if (reqLines.length) rawBlocks.push(`Requirements:\n${reqLines.join('\n')}`);
+      if (itemObj.ilvl) rawBlocks.push(`Item Level: ${itemObj.ilvl}`);
+      if (Array.isArray(itemObj.enchantMods) && itemObj.enchantMods.length) rawBlocks.push(itemObj.enchantMods.join('\n'));
+      if (Array.isArray(itemObj.implicitMods) && itemObj.implicitMods.length) rawBlocks.push(itemObj.implicitMods.join('\n'));
+      if (Array.isArray(itemObj.runeMods) && itemObj.runeMods.length) rawBlocks.push(itemObj.runeMods.join('\n'));
+      if (Array.isArray(itemObj.explicitMods) && itemObj.explicitMods.length) rawBlocks.push(itemObj.explicitMods.join('\n'));
+      if (itemObj.corrupted) rawBlocks.push('Corrupted');
+      const rawItemText = rawBlocks.join('\n--------\n');
+
       return {
         id: entry.id,
-        itemName: [entry?.item?.name, entry?.item?.typeLine].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
-        rarity: entry?.item?.frameType === 3 ? 'Unique' : 'Rare',
-        ilvl: entry?.item?.ilvl || null,
-        corrupted: Boolean(entry?.item?.corrupted),
+        itemName: [itemObj.name, itemObj.typeLine].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
+        rarity: rarityLabel,
+        ilvl: itemObj.ilvl || null,
+        corrupted: Boolean(itemObj.corrupted),
         amount: price ? price.amount : null,
         currency: price ? price.currency : 'unpriced',
         priceText: price ? `${price.amount} ${price.currency}` : 'Unpriced',
@@ -433,8 +461,9 @@ class Poe2TradeClient {
         whisper: entry?.listing?.whisper || '',
         seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Seller',
         age: formatAge(entry?.listing?.indexed),
-        explicitMods: (entry?.item?.explicitMods || []).slice(0, 6),
-        implicitMods: (entry?.item?.implicitMods || []).slice(0, 2),
+        explicitMods: (itemObj.explicitMods || []).slice(0, 6),
+        implicitMods: (itemObj.implicitMods || []).slice(0, 2),
+        rawItemText,
         tradeUrl,
       };
     });

@@ -18,6 +18,7 @@ const {
 const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
 const { Pob2Bridge } = require('./pob-bridge');
+const { Pob2HeadlessEngine } = require('./pob-engine');
 const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { ClientLogWatcher } = require('./client-log');
 const {
@@ -25,7 +26,14 @@ const {
   detectPoe2PausedFromOcrText,
 } = require('./pause-guard');
 
+const pobEngine = new Pob2HeadlessEngine();
 let mainWindow = null;
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
 let tray = null;
 let localServer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
@@ -767,6 +775,36 @@ app.whenReady().then(async () => {
     pobBridge.stopGuideSession();
     return { ok: true };
   });
+  ipcMain.handle('pob:load-memory', (_e, charName) => pobBridge.loadCharacterMemory(charName || ''));
+  ipcMain.handle('pob:save-memory', (_e, { characterName, patch }) =>
+    pobBridge.saveCharacterMemory(characterName || '', patch || {})
+  );
+  ipcMain.handle('pob:engine-status', () => pobEngine.getAvailability());
+  ipcMain.handle('pob:engine-load', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'Re-import your character from PoB2 once to unlock live local calculations.' };
+    return pobEngine.loadBuildXml(xml, payload.characterName || '', payload);
+  });
+  ipcMain.handle('pob:engine-lab-report', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'Re-import your character from PoB2 once to unlock the live PoB2 Lab.' };
+    return pobEngine.runLabReport(xml, payload);
+  });
+  ipcMain.handle('pob:engine-simulate-item', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'No PoB2 XML available for local simulation.' };
+    return pobEngine.simulateItem(xml, payload);
+  });
+  ipcMain.handle('pob:engine-simulate-bundle', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'No PoB2 XML available for bundle simulation.' };
+    return pobEngine.simulateBundle(xml, payload);
+  });
+  ipcMain.handle('pob:engine-simulate-whatif', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'No PoB2 XML available for what-if simulation.' };
+    return pobEngine.simulateWhatIf(xml, payload);
+  });
   ipcMain.handle('overlay:read-clipboard', () => clipboard.readText() || '');
 });
 
@@ -774,6 +812,7 @@ app.on('will-quit', () => {
   if (focusPollTimer) clearInterval(focusPollTimer);
   if (logWatcher) logWatcher.stop();
   if (pobBridge) pobBridge.dispose();
+  if (pobEngine) pobEngine.stop();
   winInput.stop();
   globalShortcut.unregisterAll();
   if (localServer) {

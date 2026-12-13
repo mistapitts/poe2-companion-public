@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
+const { StringDecoder } = require('string_decoder');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
   'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
@@ -198,6 +199,8 @@ class ClientLogWatcher extends EventEmitter {
       const stat = fs.statSync(this.filePath);
       if (stat.size < this.offset) {
         this.offset = 0;
+        this._lineRemainder = '';
+        this._utf8Decoder = new StringDecoder('utf8');
       }
       if (stat.size === this.offset) return;
 
@@ -207,7 +210,12 @@ class ClientLogWatcher extends EventEmitter {
       fs.readSync(fd, buf, 0, delta, this.offset);
       fs.closeSync(fd);
       this.offset = stat.size;
-      this._parseChunk(buf.toString('utf8'), false);
+      if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
+      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
+      const lines = combined.split(/\r?\n/);
+      // Keep any incomplete trailing line until the next write finishes it (prevents split whispers!)
+      this._lineRemainder = lines.pop() || '';
+      if (lines.length) this._parseChunk(lines.join('\n'), false);
     } catch {
       // Ignore transient lock
     }

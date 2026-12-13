@@ -9,7 +9,8 @@ const { spawn } = require('child_process');
 class WindowsInputBridge {
   constructor() {
     this.proc = null;
-    this.pending = [];
+    this.pending = new Map();
+    this.reqSeq = 0;
     this.buffer = '';
     this.ready = false;
   }
@@ -66,26 +67,28 @@ function Await-WinRt($op, $resultType) {
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-  $parts = $line.Split('|', 2)
-  $cmd = $parts[0]
-  $arg = if ($parts.Length -gt 1) { $parts[1] } else { '' }
+  $parts = $line.Split('|', 3)
+  $reqId = $parts[0]
+  $cmd = if ($parts.Length -gt 1) { $parts[1] } else { '' }
+  $arg = if ($parts.Length -gt 2) { $parts[2] } else { '' }
+  $reply = { param($st, $val) [Console]::Out.WriteLine($st + "|" + $reqId + "|" + $val) }
   try {
     if ($cmd -eq 'TITLE') {
       $h = [WinUser32]::GetForegroundWindow()
       $sb = New-Object System.Text.StringBuilder 256
       [void][WinUser32]::GetWindowText($h, $sb, 256)
-      [Console]::Out.WriteLine("OK|" + $sb.ToString())
+      & $reply 'OK' $sb.ToString()
     } elseif ($cmd -eq 'POE_PATH') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path } | Select-Object -First 1 -ExpandProperty Path
-      [Console]::Out.WriteLine("OK|" + $(if ($p) { $p } else { '' }))
+      & $reply 'OK' $(if ($p) { $p } else { '' })
     } elseif ($cmd -eq 'FOCUS_POE') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
       if ($p) {
         try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
         try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
-        [Console]::Out.WriteLine('OK|focused')
+        & $reply 'OK' 'focused'
       } else {
-        [Console]::Out.WriteLine('OK|not-found')
+        & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'POB_WINDOW') {
       $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
@@ -98,25 +101,25 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($okRect -and -not $min) {
           $w = [Math]::Max(300, $rect.Right - $rect.Left)
           $h = [Math]::Max(200, $rect.Bottom - $rect.Top)
-          [Console]::Out.WriteLine(("OK|{0},{1},{2},{3},{4}" -f $rect.Left, $rect.Top, $w, $h, $(if ($isFg) { '1' } else { '0' })))
+          & $reply 'OK' ("{0},{1},{2},{3},{4}" -f $rect.Left, $rect.Top, $w, $h, $(if ($isFg) { '1' } else { '0' }))
         } else {
-          [Console]::Out.WriteLine('OK|minimized')
+          & $reply 'OK' 'minimized'
         }
       } else {
-        [Console]::Out.WriteLine('OK|not-found')
+        & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'FOCUS_POB') {
       $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
       if ($p) {
         try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
         try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
-        [Console]::Out.WriteLine('OK|focused')
+        & $reply 'OK' 'focused'
       } else {
-        [Console]::Out.WriteLine('OK|not-found')
+        & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'OCR_FILE') {
       if (-not (Test-Path -LiteralPath $arg) -or -not (Ensure-WinRtOcr)) {
-        [Console]::Out.WriteLine('OK|')
+        & $reply 'OK' ''
       } else {
         $sf = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($arg)) ([Windows.Storage.StorageFile])
         $stream = Await-WinRt ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -126,7 +129,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           try {
             $res = Await-WinRt ($script:ocrEngine.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
             $flat = ($res.Text -replace '[\\r\\n\\|]+', ' ').Trim()
-            [Console]::Out.WriteLine('OK|' + $flat)
+            & $reply 'OK' $flat
           } finally {
             if ($sbmp) { $sbmp.Dispose() }
           }
@@ -138,7 +141,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       Start-Sleep -Milliseconds 40
       [System.Windows.Forms.SendKeys]::SendWait('^c')
       Start-Sleep -Milliseconds 60
-      [Console]::Out.WriteLine('OK|copied')
+      & $reply 'OK' 'copied'
     } elseif ($cmd -eq 'PAUSE') {
       $waited = 0
       while ($waited -lt 360 -and ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None)) {
@@ -149,14 +152,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $sb = New-Object System.Text.StringBuilder 256
       [void][WinUser32]::GetWindowText($h, $sb, 256)
       if ($sb.ToString() -notmatch 'Path of Exile 2') {
-        [Console]::Out.WriteLine('OK|not-focused')
+        & $reply 'OK' 'not-focused'
       } elseif ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None) {
-        [Console]::Out.WriteLine('OK|modifiers-held')
+        & $reply 'OK' 'modifiers-held'
       } else {
         $keySeq = if ($arg -eq 'p') { 'p' } else { '{ESC}' }
         [System.Windows.Forms.SendKeys]::SendWait($keySeq)
         Start-Sleep -Milliseconds 35
-        [Console]::Out.WriteLine('OK|paused')
+        & $reply 'OK' 'paused'
       }
     } elseif ($cmd -eq 'CHAT') {
       $escaped = $arg -replace '([+^%~(){}\\[\\]])', '{$1}'
@@ -165,12 +168,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       [System.Windows.Forms.SendKeys]::SendWait($escaped)
       Start-Sleep -Milliseconds 25
       [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-      [Console]::Out.WriteLine('OK|sent')
+      & $reply 'OK' 'sent'
     } else {
-      [Console]::Out.WriteLine('ERR|unknown')
+      & $reply 'ERR' 'unknown'
     }
   } catch {
-    [Console]::Out.WriteLine('ERR|' + ($_.Exception.Message -replace '[\\r\\n]+', ' '))
+    & $reply 'ERR' ($_.Exception.Message -replace '[\\r\\n]+', ' ')
   }
   [Console]::Out.Flush()
 }
@@ -182,24 +185,31 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
     );
 
+    this.proc.stdin.on('error', () => {});
+    this.proc.on('error', () => { this.proc = null; });
+
     this.proc.stdout.on('data', (chunk) => {
       this.buffer += chunk.toString('utf8');
       let idx;
       while ((idx = this.buffer.indexOf('\n')) !== -1) {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
-        const next = this.pending.shift();
-        if (next) {
-          const [status, ...rest] = line.split('|');
-          next.resolve({ ok: status === 'OK', value: rest.join('|') });
+        const [status, idStr, ...rest] = line.split('|');
+        const entry = this.pending.get(idStr);
+        if (entry) {
+          this.pending.delete(idStr);
+          clearTimeout(entry.timer);
+          entry.resolve({ ok: status === 'OK', value: rest.join('|') });
         }
       }
     });
 
     this.proc.on('exit', () => {
       this.proc = null;
-      while (this.pending.length) {
-        this.pending.shift().resolve({ ok: false, value: 'bridge exited' });
+      for (const [idStr, entry] of this.pending) {
+        this.pending.delete(idStr);
+        clearTimeout(entry.timer);
+        entry.resolve({ ok: false, value: 'bridge exited' });
       }
     });
 
@@ -211,15 +221,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       return Promise.resolve({ ok: false, value: 'non-windows' });
     }
     if (!this.proc) this.start();
+    const idStr = String(++this.reqSeq);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve({ ok: false, value: 'timeout' }), timeoutMs);
-      this.pending.push({
-        resolve: (res) => {
-          clearTimeout(timer);
-          resolve(res);
-        },
-      });
-      this.proc.stdin.write(`${cmd}|${arg}\n`);
+      const timer = setTimeout(() => {
+        this.pending.delete(idStr);
+        resolve({ ok: false, value: 'timeout' });
+      }, timeoutMs);
+      this.pending.set(idStr, { resolve, timer });
+      try {
+        this.proc.stdin.write(`${idStr}|${cmd}|${arg}\n`);
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(idStr);
+        resolve({ ok: false, value: 'write-failed' });
+      }
     });
   }
 

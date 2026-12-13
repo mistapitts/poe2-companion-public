@@ -545,7 +545,11 @@ function createLocalHubServer({
       const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
       const snapshot = summarizeBuildForAi(build, analysis);
 
-      const hasKey = cfg.aiDeliveryMode === 'api_key' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.aiApiKey || '').trim()));
+      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const activeProvider = cfg.aiProvider || 'gemini';
+      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
+      const activeModel = cfg.aiModels?.[activeProvider] || '';
+      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
       if (!hasKey) {
         return res.json({
           ok: true,
@@ -603,12 +607,12 @@ function createLocalHubServer({
         'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
       const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${targetSection ? `\n\n${targetSection}` : ''}`;
       const raw = await callAiProvider({
-        provider: cfg.aiProvider,
-        apiKey: cfg.aiApiKey,
-        model: cfg.aiModel,
-        baseUrl: cfg.aiBaseUrl,
+        provider: activeProvider,
+        apiKey: activeApiKey,
+        model: activeModel,
+        baseUrl: activeBaseUrl,
         systemPrompt,
-        userText: userPrompt,
+        userPrompt,
       });
       const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
       let plan = null;
@@ -650,7 +654,7 @@ function createLocalHubServer({
       res.json({
         ok: true,
         mode: 'byok-build-advisor',
-        modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`,
+        modelLabel: `${activeProvider} · ${activeModel || 'default'}`,
         analysis,
         targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
         plan,
@@ -672,9 +676,13 @@ function createLocalHubServer({
       const snapshot = summarizeBuildForAi(build, analysis);
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
-      const hasKey = cfg.aiDeliveryMode === 'api_key' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.aiApiKey || '').trim()));
+      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const activeProvider = cfg.aiProvider || 'gemini';
+      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
+      const activeModel = cfg.aiModels?.[activeProvider] || '';
+      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
       if (!hasKey) {
-        const queued = agentInbox.submitQuestion({
+        const queued = agentInbox.createQuestion({
           question: fullQ,
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
@@ -689,17 +697,141 @@ function createLocalHubServer({
       }
 
       const raw = await callAiProvider({
-        provider: cfg.aiProvider,
-        apiKey: cfg.aiApiKey,
-        model: cfg.aiModel,
-        baseUrl: cfg.aiBaseUrl,
+        provider: activeProvider,
+        apiKey: activeApiKey,
+        model: activeModel,
+        baseUrl: activeBaseUrl,
         systemPrompt: 'You are a Path of Exile 2 (PoE 2 1.0) Build Advisor. Use the exact Path of Building 2 stats provided (DPS, EHP, Phys/Fire/Cold/Lightning/Chaos Max Hit, Resistances, Skills) to answer the player clearly in plain English.',
-        userText: fullQ,
+        userPrompt: fullQ,
       });
-      res.json({ ok: true, modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
+      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build question failed' });
     }
+  });
+
+  // Build Advisor: Live Liquid/Distilled Emotion prices from poe.ninja for Top 20 Anointments Tier List
+  app.get('/api/build/emotion-prices', async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
+    try {
+      const del = await currency.getCategory(league, 'Delirium');
+      const emotions = {};
+      const shortNames = ['Ire', 'Guilt', 'Greed', 'Paranoia', 'Envy', 'Disgust', 'Despair', 'Fear', 'Suffering', 'Isolation', 'Contempt', 'Ferocity', 'Melancholy'];
+      const rows = Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : []);
+      for (const item of rows) {
+        const name = String(item.name || '');
+        if (/ancient|splinter|simulacrum/i.test(name)) continue;
+        for (const s of shortNames) {
+          const re = new RegExp(`\\b${s}$`, 'i');
+          if (re.test(name) && /(?:liquid|distilled)/i.test(name)) {
+            emotions[s.toLowerCase()] = {
+              shortName: s,
+              fullName: name,
+              exaltedValue: Number(item.exaltedValue || 0),
+              divineValue: item.divineValue != null ? Number(item.divineValue) : null,
+            };
+          }
+        }
+      }
+      res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, emotions });
+    } catch (err) {
+      res.json({ ok: true, league, divineExaltedRate: 100, emotions: {}, error: err.message });
+    }
+  });
+
+  // Build Coach 2.0 (Public Edition: BYOK or Local Agent Inbox + live PoB2 Lab math!)
+  app.post('/api/build/chat', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const {
+        build = null,
+        pobLab = null,
+        playstyle = null,
+        dreamNotes = [],
+        attachments = [],
+        history = [],
+        question = '',
+        simulationResults = [],
+        focusTick = 4,
+        budget = '1-5 div',
+        league = cfg.poe2League || 'Conquerors of Wraeclast',
+      } = req.body || {};
+      if (!build || !String(question || '').trim()) {
+        return res.status(400).json({ error: 'Import your character and type a question first.' });
+      }
+      const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const snapshot = summarizeBuildForAi(build, analysis);
+      const attachText = (attachments || []).map((a, i) => `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}`).join('\n');
+      const labBits = [];
+      if (pobLab?.supportGems?.availableNow?.length) {
+        labBits.push('PoB2 Top Normal Supports: ' + pobLab.supportGems.availableNow.slice(0, 6).map((x) => `${x.name} (+${x.dpsDeltaPct}%)`).join(', '));
+      }
+      if (pobLab?.nextPassives?.length) {
+        labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
+      }
+      if (simulationResults?.length) {
+        labBits.push('PoB2 What-If Sims: ' + simulationResults.map((s) => `${s.label}: ${s.ok ? `${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}% DPS / ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}% EHP` : s.error}`).join(' | '));
+      }
+      const fullPrompt = [
+        `League: ${league} | Budget: ${budget}`,
+        playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
+        dreamNotes?.length ? `Memory Notes: ${dreamNotes.join(' ; ')}` : '',
+        `[Exact PoB2 Stats]\n${snapshot}`,
+        labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
+        attachText ? `[Attached Items]\n${attachText}` : '',
+        history?.length ? `[Recent Chat]\n${history.slice(-8).map((m) => `${m.role}: ${String(m.text || '').slice(0, 400)}`).join('\n')}` : '',
+        `Question: ${question}`,
+      ].filter(Boolean).join('\n\n');
+
+      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const activeProvider = cfg.aiProvider || 'gemini';
+      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
+      const activeModel = cfg.aiModels?.[activeProvider] || '';
+      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
+      if (!hasKey) {
+        const queued = agentInbox.createQuestion({
+          question: fullPrompt,
+          zone: 'Build Coach',
+          buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+        });
+        return res.json({
+          ok: true,
+          modelLabel: 'Local Agent Inbox',
+          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats & local PoB2 Lab math attached!`,
+          clarifyingQuestions: [],
+          simRequests: [],
+          sources: [],
+        });
+      }
+
+      const raw = await callAiProvider({
+        provider: activeProvider,
+        apiKey: activeApiKey,
+        model: activeModel,
+        baseUrl: activeBaseUrl,
+        systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math. Cite exact numbers, warn about PoB-warrior traps (like Elemental Focus disabling Shock/Freeze/Ignite or expensive Lineage Supports), and answer clearly in plain English.',
+        userPrompt: fullPrompt,
+      });
+      res.json({
+        ok: true,
+        modelLabel: `${activeProvider} · ${activeModel || 'default'}`,
+        answer: raw.text,
+        clarifyingQuestions: [],
+        simRequests: [],
+        recommendationSummary: String(raw.text || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
+        sources: raw.sources || [],
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Build Coach failed' });
+    }
+  });
+
+  app.post('/api/build/dream', async (req, res) => {
+    const { existingNotes = [], chatMessages = [] } = req.body || {};
+    const recentUser = (chatMessages || []).filter((m) => m.role === 'user').slice(-4).map((m) => `Asked: ${String(m.text || '').slice(0, 95)}`);
+    res.json({ ok: true, dreamNotes: [...(existingNotes || []), ...recentUser].slice(-12) });
   });
 
   const server = http.createServer(app);

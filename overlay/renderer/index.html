@@ -205,6 +205,7 @@
 
         <div id="build-main-content" class="hidden">
           <div id="build-char-summary" class="build-char-summary"></div>
+          <div id="build-scenarios-strip" class="build-scenarios-strip hidden"></div>
 
           <details class="build-skills-details">
             <summary>💎 Active Skills &amp; Support Gems (Click to view all imported skills)</summary>
@@ -218,16 +219,35 @@
           </div>
           <div id="build-target-linked-pill" class="auto-char-strip hidden"></div>
 
-          <div class="build-controls-bar">
-            <div class="build-slider-wrap">
-              <div class="build-slider-labels">
-                <span>⚔️ More Damage</span>
-                <strong id="build-focus-label" class="gold-text">4/7 · Balanced</strong>
-                <span>🛡 More Defense</span>
-              </div>
-              <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" />
-            </div>
-            <label class="inline-field" style="flex:0 0 auto;">
+          <div class="build-playstyle-bar">
+            <label class="inline-field">
+              <span>Waystones:</span>
+              <select id="build-waystone-select">
+                <option value="auto" selected>Auto (By Level)</option>
+                <option value="campaign">Campaign</option>
+                <option value="t1-5">Tier 1–5</option>
+                <option value="t6-10">Tier 6–10</option>
+                <option value="t11-15">Tier 11–15</option>
+                <option value="t16+">Tier 16+ / Pinnacle</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span>Goal:</span>
+              <select id="build-goal-select">
+                <option value="balanced" selected>Balanced</option>
+                <option value="mapping">Farming Mobs</option>
+                <option value="bossing">Bossing</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span>Buttons:</span>
+              <select id="build-buttons-select">
+                <option value="chill">1–2 Chill</option>
+                <option value="medium" selected>3–4 Active</option>
+                <option value="combo">Full Combo</option>
+              </select>
+            </label>
+            <label class="inline-field">
               <span>Budget:</span>
               <select id="build-budget-select">
                 <option value="<20 ex">Starter (&lt; 20 ex)</option>
@@ -237,26 +257,80 @@
                 <option value="20+ div">High Budget (20+ div)</option>
               </select>
             </label>
-            <input id="build-custom-budget-input" type="text" placeholder="Or exact (e.g. 80 ex / 3 div)" style="width:165px;" />
+            <input id="build-custom-budget-input" type="text" placeholder="Or exact (80 ex / 3 div)" style="width:148px;" />
+          </div>
+
+          <div class="build-controls-bar">
+            <div class="build-slider-wrap">
+              <div class="build-slider-labels">
+                <label class="checkbox-inline small" style="margin:0;">
+                  <input type="checkbox" id="build-slider-auto-chk" checked />
+                  <strong>Auto (Let PoB2 + AI Decide)</strong>
+                </label>
+                <span class="muted small">or slide:</span>
+                <span>⚔️ Damage</span>
+                <strong id="build-focus-label" class="gold-text">Auto</strong>
+                <span>🛡 Defense</span>
+              </div>
+              <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" disabled />
+              <div class="muted" style="font-size:10px;line-height:1.25;">
+                Tip: <strong>More Damage</strong> if you take a few hits before dying · <strong>Balanced</strong> if getting 1-shot AND slow kills · <strong>More Defense</strong> if you 1-shot mobs but get 1-shot yourself.
+              </div>
+            </div>
             <button id="build-generate-btn" class="btn btn-primary">✨ Shop &amp; Generate Plan</button>
+          </div>
+
+          <div class="build-subtabs">
+            <button class="build-subtab-btn active" data-bsub="lab">🧪 PoB2 Lab <span class="pill" style="margin-left:4px;">Instant · $0 AI</span></button>
+            <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper (A/B/C/D)</button>
+            <button class="build-subtab-btn" data-bsub="coach">💬 Build Coach <span id="build-coach-chip-count" class="badge hidden" style="margin-left:4px;">0</span></button>
           </div>
           <div id="build-advisor-status" class="status-line hidden"></div>
 
-          <div id="build-ask-box" class="build-ask-box hidden">
-            <div class="build-ask-head">
-              <strong id="build-ask-tag" class="gold-text small">Ask about this upgrade</strong>
-              <button id="build-ask-close-btn" class="icon-btn small-close" title="Close">✕</button>
+          <div id="build-sub-lab" class="build-sub-pane">
+            <div class="build-lab-toolbar">
+              <span id="build-lab-engine-pill" class="pill">Checking local PoB2 engine...</span>
+              <div class="form-actions">
+                <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Recalculate PoB2 Lab</button>
+                <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Refresh Anoints</button>
+              </div>
             </div>
-            <div class="ask-input-row">
-              <input id="build-ask-input" type="text" placeholder="e.g. How will lightning damage do against me if I swap to this?" />
-              <button id="build-ask-send-btn" class="btn btn-primary btn-sm">Ask Build AI</button>
-            </div>
-            <div id="build-ask-answer" class="hidden"></div>
+            <div id="build-lab-content" class="build-lab-content"></div>
           </div>
 
-          <div class="build-two-col">
-            <div id="build-recs-main" class="build-recs-main"></div>
-            <aside id="build-buffs-side" class="build-buffs-side"></aside>
+          <div id="build-sub-shopper" class="build-sub-pane hidden">
+            <div class="build-two-col">
+              <div id="build-recs-main" class="build-recs-main"></div>
+              <aside id="build-buffs-side" class="build-buffs-side"></aside>
+            </div>
+          </div>
+
+          <div id="build-sub-coach" class="build-sub-pane hidden">
+            <div class="build-coach-topbar">
+              <div class="form-actions">
+                <button id="build-coach-attach-clip-btn" class="btn btn-secondary btn-sm" title="Copy any item in PoE 2 (Ctrl+C) and attach it here with live PoB2 stats">📎 Attach Copied Item</button>
+                <button id="build-coach-history-toggle-btn" class="btn btn-secondary btn-sm">📜 History (<span id="build-history-count">0</span>)</button>
+              </div>
+              <div class="form-actions">
+                <button id="build-coach-dream-btn" class="btn btn-secondary btn-sm" title="Distill this chat into compact player memory notes & start fresh">✨ Save Memory &amp; Fresh Chat</button>
+                <button id="build-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
+              </div>
+            </div>
+            <div id="build-history-panel" class="build-history-panel hidden"></div>
+            <div id="build-coach-thread" class="build-coach-thread"></div>
+            <div id="build-coach-live-trace" class="status-line hidden"></div>
+            <div class="build-coach-starters">
+              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid or utility/CC options?">💎 Best Support Gems</button>
+              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Which next passive skill nodes should I path to first, and are there any weak nodes I should respec?">🌳 Next Passives &amp; Respecs</button>
+              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="What is the best affordable Amulet Anointment I can grab right now vs my endgame Best-in-Slot anoint?">📿 Best Anoints</button>
+              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="I want to stop dying so much — look at my defenses, resistances, and max hits and help diagnose what to fix first.">🛡 Fix Survivability</button>
+              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Compare the attached items/options using my exact PoB2 stats and tell me which one is actually best for my build and why.">⚖️ Compare Attached</button>
+            </div>
+            <div id="build-coach-chips" class="build-coach-chips hidden"></div>
+            <div class="build-coach-composer">
+              <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
+              <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
+            </div>
           </div>
         </div>
       </section>

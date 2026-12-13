@@ -30,28 +30,70 @@
     return Math.round(num).toLocaleString();
   }
 
-  function createBuildAdvisor({ api, state, hubFetch, showCornerAnswer, showToast, renderCleanMarkdown }) {
+  function fmtDelta(val, suffix = '%') {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return `0${suffix}`;
+    return `${n >= 0 ? '+' : ''}${Math.round(n * 10) / 10}${suffix}`;
+  }
+
+  function stripRawXml(build) {
+    if (!build || typeof build !== 'object') return build;
+    const copy = { ...build };
+    delete copy.rawXml;
+    return copy;
+  }
+
+  function formatExCost(ex, divRate = 100) {
+    const n = Number(ex || 0);
+    if (!Number.isFinite(n) || n <= 0) return 'Price n/a';
+    if (divRate > 10 && n >= divRate) {
+      return `${(n / divRate).toFixed(2)} div (~${Math.round(n)} ex)`;
+    }
+    return n >= 10 ? `${Math.round(n)} ex` : `${n.toFixed(1)} ex`;
+  }
+
+  function createBuildAdvisor({ api, state, hubFetch, showToast, renderCleanMarkdown }) {
     const $ = (id) => document.getElementById(id);
 
     const bState = {
       status: null,
+      engineStatus: null,
       build: null,
       analysis: null,
+      memory: null,
+      scenarios: null,
+      pobLab: null,
+      emotionPrices: null,
+      activeSubTab: 'lab', // Default: 1. PoB2 Lab -> 2. Upgrade Shopper -> 3. Build Coach
       targetBuildInput: '',
       targetBuildLabel: '',
       aiPlan: null,
       aiModelLabel: '',
       aiSources: [],
-      focusTick: 4,
+      bundleSimB: null,
+      playstyle: {
+        waystoneTier: 'auto',
+        farmingGoal: 'balanced',
+        buttonComfort: 'medium',
+        sliderMode: 'auto',
+        focusTick: 4,
+        manualBuffsUsed: {},
+        deathPattern: '',
+      },
       budget: '1-5 div',
       customBudget: '',
-      taggedRec: '',
+      attachments: [], // Removable chips for Build Coach
+      loadingLab: false,
       loadingPlan: false,
-      loadingAsk: false,
+      loadingChat: false,
     };
 
     function getActiveCharHint() {
       return state.autoCharacter?.name || state.clientConfig?.playerName || '';
+    }
+
+    function getCurrentLeague() {
+      return state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
     }
 
     function getEffectiveBudget() {
@@ -59,43 +101,139 @@
       return custom || bState.budget || '1-5 div';
     }
 
-    async function refreshStatus() {
-      if (!api.pobGetStatus) return;
+    function switchSubTab(sub) {
+      const next = ['lab', 'shopper', 'coach'].includes(sub) ? sub : 'lab';
+      bState.activeSubTab = next;
+      document.querySelectorAll('.build-subtab-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.bsub === next);
+      });
+      ['lab', 'shopper', 'coach'].forEach((id) => {
+        $(`build-sub-${id}`)?.classList.toggle('hidden', id !== next);
+      });
+      if (next === 'coach') {
+        renderCoachChips();
+        renderCoachThread();
+      }
+    }
+
+    function updateChipBadge() {
+      const badge = $('build-coach-chip-count');
+      if (!badge) return;
+      const n = bState.attachments.length;
+      badge.textContent = String(n);
+      badge.classList.toggle('hidden', n === 0);
+    }
+
+    function attachChipToCoach(chip, { jumpToCoach = true } = {}) {
+      if (!chip || !chip.label) return;
+      const key = `${chip.type || 'item'}:${chip.label}`.toLowerCase();
+      if (!bState.attachments.some((c) => `${c.type || 'item'}:${c.label}`.toLowerCase() === key)) {
+        bState.attachments.push({
+          id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          type: chip.type || 'Item',
+          label: chip.label,
+          detail: chip.detail || '',
+          slot: chip.slot || '',
+          itemText: chip.itemText || '',
+        });
+      }
+      updateChipBadge();
+      renderCoachChips();
+      if (jumpToCoach) {
+        switchSubTab('coach');
+        const input = $('build-ask-input');
+        if (input) {
+          input.focus();
+          input.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    }
+
+    async function persistMemoryPatch(patch = {}) {
+      if (!bState.build?.characterName || !api.pobSaveMemory) return;
       try {
-        bState.status = await api.pobGetStatus(getActiveCharHint());
-        const btn = $('build-smart-pob-btn');
-        if (btn && bState.status) {
-          btn.textContent = bState.status.buttonLabel;
-        }
-        const badge = $('build-pob-status-pill');
-        if (badge && bState.status) {
-          badge.textContent = !bState.status.installed
-            ? 'PoB2 Not Installed'
-            : !bState.status.authenticated
-              ? 'PoB2 Installed · Sign-In Needed'
-              : bState.status.hasCurrentChar
-                ? 'PoB2 Connected · Profile Saved'
-                : 'PoB2 Connected · Ready to Import';
-        }
+        bState.memory = await api.pobSaveMemory(bState.build.characterName, patch);
+        renderHistoryPanel();
       } catch {
         // ignore
       }
     }
 
-    async function loadSavedBuildIfAny() {
-      if (!api.pobLoadBuild) return;
-      try {
-        const res = await api.pobLoadBuild(getActiveCharHint());
-        if (res?.build) {
-          bState.build = res.build;
-          bState.analysis = res.analysis;
-          bState.targetBuildInput = res.build.targetBuildInput || '';
-          bState.targetBuildLabel = res.build.targetBuildLabel || '';
-          syncTargetUi();
-          renderAll();
+    async function addRecommendationHistory(entry) {
+      if (!entry || !entry.summary) return;
+      const list = Array.isArray(bState.memory?.recommendationHistory) ? [...bState.memory.recommendationHistory] : [];
+      list.unshift({
+        id: `rec_${Date.now().toString(36)}`,
+        at: new Date().toISOString(),
+        kind: entry.kind || 'Coach',
+        summary: String(entry.summary).slice(0, 240),
+        detail: String(entry.detail || '').slice(0, 420),
+      });
+      await persistMemoryPatch({ recommendationHistory: list.slice(0, 40) });
+    }
+
+    async function refreshStatus() {
+      if (api.pobGetStatus) {
+        try {
+          bState.status = await api.pobGetStatus(getActiveCharHint());
+          const btn = $('build-smart-pob-btn');
+          if (btn && bState.status) btn.textContent = bState.status.buttonLabel;
+          const badge = $('build-pob-status-pill');
+          if (badge && bState.status) {
+            badge.textContent = !bState.status.installed
+              ? 'PoB2 Not Installed'
+              : !bState.status.authenticated
+                ? 'PoB2 Installed · Sign-In Needed'
+                : bState.status.hasCurrentChar
+                  ? 'PoB2 Connected · Profile Saved'
+                  : 'PoB2 Connected · Ready to Import';
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
+      }
+      if (api.pobEngineStatus) {
+        try {
+          bState.engineStatus = await api.pobEngineStatus();
+          renderLabEnginePill();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    function renderLabEnginePill() {
+      const pill = $('build-lab-engine-pill');
+      if (!pill) return;
+      if (bState.loadingLab) {
+        pill.textContent = '⚙️ Running local Path of Building 2 calculations...';
+        return;
+      }
+      if (!bState.engineStatus?.available) {
+        pill.textContent = 'Install Path of Building 2 to unlock instant $0 local DPS/EHP simulations';
+        return;
+      }
+      if (!bState.build?.rawXml) {
+        pill.textContent = 'Click "Update Character Sheet" once to unlock live local PoB2 Lab math!';
+        return;
+      }
+      const ver = bState.engineStatus.pobVersion ? ` v${bState.engineStatus.pobVersion}` : '';
+      pill.textContent = `✓ Live Local PoB2 Engine${ver} Ready ($0 AI · Read-Only)`;
+    }
+
+    function syncPlaystyleControlsFromState() {
+      const ps = bState.playstyle;
+      if ($('build-waystone-select')) $('build-waystone-select').value = ps.waystoneTier || 'auto';
+      if ($('build-goal-select')) $('build-goal-select').value = ps.farmingGoal || 'balanced';
+      if ($('build-buttons-select')) $('build-buttons-select').value = ps.buttonComfort || 'medium';
+      const isAuto = ps.sliderMode !== 'manual';
+      if ($('build-slider-auto-chk')) $('build-slider-auto-chk').checked = isAuto;
+      if ($('build-focus-slider')) {
+        $('build-focus-slider').value = String(ps.focusTick || 4);
+        $('build-focus-slider').disabled = isAuto;
+      }
+      if ($('build-focus-label')) {
+        $('build-focus-label').textContent = isAuto ? 'Auto' : (FOCUS_LABELS[ps.focusTick] || FOCUS_LABELS[4]);
       }
     }
 
@@ -115,18 +253,141 @@
       }
     }
 
-    function openAskAboutBox(tagLabel) {
-      bState.taggedRec = tagLabel || '';
-      const box = $('build-ask-box');
-      if (!box) return;
-      box.classList.remove('hidden');
-      $('build-ask-tag').textContent = tagLabel ? `Asking about: ${tagLabel}` : 'Ask anything about your build';
-      const input = $('build-ask-input');
-      input.placeholder = tagLabel
-        ? `e.g., How will lightning damage do against me if I swap to ${tagLabel}?`
-        : 'e.g., Should I buy Option A now or save up for Option C?';
-      input.focus();
-      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    async function fetchEmotionPricesIfNeeded() {
+      const league = getCurrentLeague();
+      if (bState.emotionPrices && bState.emotionPrices.league === league) return bState.emotionPrices;
+      try {
+        const res = await hubFetch(`/api/build/emotion-prices?league=${encodeURIComponent(league)}`);
+        if (res?.ok) {
+          bState.emotionPrices = { ...res, league };
+          return bState.emotionPrices;
+        }
+      } catch {
+        // fallback gracefully
+      }
+      return null;
+    }
+
+    function priceAnointments(list = []) {
+      const ep = bState.emotionPrices?.emotions || {};
+      const divRate = bState.emotionPrices?.divineExaltedRate || 100;
+      return (list || []).map((a) => {
+        const emotions = Array.isArray(a.emotions) ? a.emotions : [];
+        let totalEx = 0;
+        let pricedAll = emotions.length > 0;
+        const emotionDetails = emotions.map((shortName) => {
+          const hit = ep[String(shortName || '').toLowerCase()];
+          if (hit && hit.exaltedValue > 0) {
+            totalEx += hit.exaltedValue;
+            return { shortName, fullName: hit.fullName, ex: hit.exaltedValue };
+          }
+          pricedAll = false;
+          return { shortName, fullName: `Liquid ${shortName}`, ex: null };
+        });
+        return {
+          ...a,
+          emotionDetails,
+          totalEx: pricedAll ? Math.round(totalEx * 10) / 10 : null,
+          costLabel: pricedAll ? formatExCost(totalEx, divRate) : (emotions.length ? emotions.join(' + ') : 'See PoB2'),
+        };
+      });
+    }
+
+    async function runLocalPobLab({ forceRefreshAnoints = false } = {}) {
+      if (!bState.build || !api.pobEngineLabReport || !bState.engineStatus?.available) {
+        renderLabView();
+        return;
+      }
+      if (!bState.build.rawXml) {
+        renderLabEnginePill();
+        renderLabView();
+        return;
+      }
+      if (bState.loadingLab) return;
+      const runChar = bState.build.characterName;
+      const runXml = bState.build.rawXml;
+      bState.loadingLab = true;
+      renderLabEnginePill();
+      renderLabView();
+
+      try {
+        const hasCachedAnoints = !forceRefreshAnoints && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
+        const [loadRes, labRes] = await Promise.all([
+          api.pobEngineLoad({
+            characterName: runChar,
+            rawXml: runXml,
+            waystoneTier: bState.playstyle.waystoneTier,
+            farmingGoal: bState.playstyle.farmingGoal,
+          }),
+          api.pobEngineLabReport({
+            characterName: runChar,
+            rawXml: runXml,
+            focusTick: bState.playstyle.sliderMode === 'auto' ? 4 : bState.playstyle.focusTick,
+            waystoneTier: bState.playstyle.waystoneTier,
+            farmingGoal: bState.playstyle.farmingGoal,
+            includeAnoints: !hasCachedAnoints,
+          }),
+        ]);
+
+        // Guard against character switches while calculation was running!
+        if (bState.build?.characterName !== runChar) return;
+
+        if (loadRes?.ok) {
+          bState.scenarios = loadRes;
+        }
+        if (labRes?.ok) {
+          await fetchEmotionPricesIfNeeded();
+          if (bState.build?.characterName !== runChar) return;
+          const rawAnoints = hasCachedAnoints ? bState.memory.cachedAnointments : (labRes.anointments || []);
+          const pricedAnoints = priceAnointments(rawAnoints);
+          bState.pobLab = {
+            ...labRes,
+            scenarios: bState.scenarios,
+            anointments: pricedAnoints,
+          };
+          if (!hasCachedAnoints && pricedAnoints.length) {
+            await persistMemoryPatch({
+              cachedAnointments: pricedAnoints,
+              cachedAnointmentsAt: new Date().toISOString(),
+            });
+          }
+        }
+      } catch {
+        // non-fatal
+      } finally {
+        bState.loadingLab = false;
+        renderLabEnginePill();
+        renderCharacterSummary();
+        renderLabView();
+      }
+    }
+
+    async function loadSavedBuildIfAny() {
+      if (!api.pobLoadBuild) return;
+      try {
+        const res = await api.pobLoadBuild(getActiveCharHint());
+        if (res?.build) {
+          bState.build = res.build;
+          bState.analysis = res.analysis;
+          bState.targetBuildInput = res.build.targetBuildInput || '';
+          bState.targetBuildLabel = res.build.targetBuildLabel || '';
+          if (api.pobLoadMemory) {
+            bState.memory = await api.pobLoadMemory(res.build.characterName);
+            if (bState.memory?.playstyle) {
+              bState.playstyle = { ...bState.playstyle, ...bState.memory.playstyle };
+            }
+          }
+          syncPlaystyleControlsFromState();
+          syncTargetUi();
+          renderAll();
+          await refreshStatus();
+          if (bState.build.rawXml && bState.engineStatus?.available) {
+            runLocalPobLab({ forceRefreshAnoints: false });
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
 
     function renderCharacterSummary() {
@@ -141,7 +402,10 @@
       mainEl?.classList.remove('hidden');
 
       const b = bState.build;
-      const s = b.stats || {};
+      const s = bState.scenarios?.unbuffed || b.stats || {};
+      const actLabel = bState.scenarios?.inferredAct && bState.scenarios.inferredAct <= 6
+        ? `Act ${bState.scenarios.inferredAct} (${bState.scenarios.appliedResPenalty}%)`
+        : 'Endgame (-60%)';
       const resChip = (label, val) => {
         const cls = val < 75 ? 'stat-chip warn' : 'stat-chip ok';
         return `<span class="${cls}">${label}: <strong>${val}%</strong></span>`;
@@ -154,12 +418,13 @@
             <strong class="gold-text" style="font-size:14px;">${esc(b.characterName)}</strong>
             <span class="pill">Lvl ${b.level} ${esc(b.ascendClassName || b.className)}</span>
             <span class="pill">Main: ${esc(b.mainSkillName || 'Unknown')}</span>
-            <span class="pill">${b.passiveNodeCount || 0} Passive Nodes</span>
+            <span class="pill">${b.passiveNodeCount || 0} Passives</span>
+            <span class="pill" title="Raw PoB2 snapshot without temporary combat buffs; Act penalty adjusted to ${esc(actLabel)}">Unbuffed Stats · ${esc(actLabel)}</span>
           </div>
           <span class="muted small">Updated: ${esc(importedAgo)}</span>
         </div>
         <div class="build-stat-grid">
-          <span class="stat-chip">DPS: <strong>${fmtNum(s.combinedDps)}</strong></span>
+          <span class="stat-chip">Unbuffed DPS: <strong>${fmtNum(s.combinedDps)}</strong></span>
           <span class="stat-chip">Effective HP: <strong>${fmtNum(s.totalEhp)}</strong></span>
           <span class="stat-chip">Life / ES: <strong>${fmtNum(s.life)} / ${fmtNum(s.energyShield)}</strong></span>
           <span class="stat-chip">Spirit: <strong>${fmtNum(s.spirit)}</strong></span>
@@ -171,6 +436,34 @@
           <span class="stat-chip">Max Hit (P/F/C/L/Ch): <strong>${fmtNum(s.physMaxHit)} / ${fmtNum(s.fireMaxHit)} / ${fmtNum(s.coldMaxHit)} / ${fmtNum(s.lightningMaxHit)} / ${fmtNum(s.chaosMaxHit)}</strong></span>
         </div>
       `;
+
+      // Render 3-card Scenario Bar (Unbuffed vs Consistent Mapping vs Consistent Bossing) when local PoB2 loaded!
+      const scEl = $('build-scenarios-strip');
+      if (scEl) {
+        if (bState.scenarios?.mapping && bState.scenarios?.bossing) {
+          const u = bState.scenarios.unbuffed;
+          const m = bState.scenarios.mapping;
+          const bo = bState.scenarios.bossing;
+          const goal = bState.playstyle.farmingGoal;
+          scEl.innerHTML = `
+            <div class="build-scenario-card">
+              <div class="small muted"><strong>Unbuffed (Base)</strong></div>
+              <div>DPS: <strong>${fmtNum(u.combinedDps)}</strong> · EHP: <strong>${fmtNum(u.totalEhp)}</strong></div>
+            </div>
+            <div class="build-scenario-card ${goal === 'mapping' ? 'active-scenario' : ''}">
+              <div class="small gold-text"><strong>⚔️ Mapping (vs. Mobs · Consistent Buffs)</strong></div>
+              <div>DPS: <strong>${fmtNum(m.combinedDps)}</strong> · EHP: <strong>${fmtNum(m.totalEhp)}</strong></div>
+            </div>
+            <div class="build-scenario-card ${goal !== 'mapping' ? 'active-scenario' : ''}">
+              <div class="small gold-text"><strong>💀 Bossing (vs. Boss · No On-Kill Padding)</strong></div>
+              <div>DPS: <strong>${fmtNum(bo.combinedDps)}</strong> · EHP: <strong>${fmtNum(bo.totalEhp)}</strong></div>
+            </div>
+          `;
+          scEl.classList.remove('hidden');
+        } else {
+          scEl.classList.add('hidden');
+        }
+      }
 
       const skillsEl = $('build-skills-strip');
       if (skillsEl) {
@@ -197,7 +490,240 @@
       }
     }
 
-    function renderLiveListingRow(l) {
+    function wireAskTriggers(rootEl) {
+      if (!rootEl) return;
+      rootEl.querySelectorAll('.build-ask-trigger').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          attachChipToCoach({
+            type: btn.dataset.chipType || 'Rec',
+            label: btn.dataset.tag || 'Upgrade',
+            detail: btn.dataset.detail || '',
+            slot: btn.dataset.slot || '',
+            itemText: btn.dataset.itemText || '',
+          });
+        });
+      });
+    }
+
+    function renderLabView() {
+      const el = $('build-lab-content');
+      if (!el) return;
+      if (bState.loadingLab) {
+        el.innerHTML = '<div class="build-card small muted" style="text-align:center;padding:18px;">⚙️ Running your local Path of Building 2 1.0 engine (testing compatible Support Gems, Passive Tree paths, Ascendancies, Top 20 Anointments & Stat Weights — $0 AI cost)...</div>';
+        return;
+      }
+
+      const lab = bState.pobLab;
+      const a = bState.analysis;
+      if (!lab) {
+        const fallbackBlocks = [];
+        if (a?.bottlenecks?.length) {
+          fallbackBlocks.push(`
+            <div class="build-card">
+              <div class="build-card-title">⚡ Quick Build Check</div>
+              ${a.bottlenecks.map((bn) => `
+                <div class="build-lab-row">
+                  <div><strong>${esc(bn.title)}</strong><div class="small muted">${esc(bn.detail)}</div></div>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Bottleneck" data-tag="${esc(bn.title)}" data-detail="${esc(bn.detail)}">💬 Ask</button>
+                </div>
+              `).join('')}
+            </div>
+          `);
+        }
+        fallbackBlocks.push(`
+          <div class="build-card" style="padding:14px;text-align:center;">
+            <strong class="gold-text">Unlock Instant Local Path of Building 2 Math ($0 AI Cost)</strong>
+            <div class="small muted" style="margin-top:4px;">
+              ${!bState.engineStatus?.available
+                ? 'Install Path of Building 2 using the gold button above to run local support gem rankings, passive path efficiency, top 20 anointments, and live trade item simulations!'
+                : 'Click <strong>Update Character Sheet (Opens PoB)</strong> once (or paste a fresh PoB2 code) so PoE2 Companion saves your full build tree for instant local calculations!'}
+            </div>
+          </div>
+        `);
+        el.innerHTML = fallbackBlocks.join('');
+        wireAskTriggers(el);
+        return;
+      }
+
+      const sg = lab.supportGems || {};
+      const normalSupps = (sg.availableNow || []).slice(0, 8);
+      const lineageSupps = (sg.lineageSupports || []).slice(0, 5);
+      const utilitySupps = (sg.utilityOptions || []).slice(0, 5);
+      const nextPassives = (lab.nextPassives || []).slice(0, 10);
+      const respecWins = lab.respecWins || [];
+      const ascOrder = lab.ascendancyOrder || [];
+      const anoints = (lab.anointments || []).slice(0, 20);
+      const statWeights = (lab.statWeights || []).slice(0, 8);
+      const jewelPriority = (lab.jewelPriority || []).slice(0, 6);
+
+      // Identify Best Budget Anoint (< 25 ex) vs Best Overall Anoint
+      const budgetAnoint = anoints.find((x) => x.totalEx != null && x.totalEx <= 25);
+      const topAnoint = anoints[0];
+      const anointCachedNote = bState.memory?.cachedAnointmentsAt
+        ? `Saved ${new Date(bState.memory.cachedAnointmentsAt).toLocaleDateString()} — only click "Refresh Anoints" after big changes to your main skill, weapon, or damage type.`
+        : 'Saved with your build — only click "Refresh Anoints" after big changes to your main skill, weapon, or damage type.';
+
+      const renderSuppRow = (g, isLineage = false) => `
+        <div class="build-lab-row">
+          <div style="flex:1;">
+            <div>
+              <strong>${esc(g.name)}</strong>
+              <span class="pob-delta-pill">${fmtDelta(g.dpsDeltaPct)} DPS</span>
+              ${isLineage ? '<span class="pill" style="margin-left:4px;">Chase Lineage</span>' : ''}
+              ${g.manaCostDelta > 0 ? `<span class="muted small" style="margin-left:4px;">+${g.manaCostDelta} mana</span>` : ''}
+            </div>
+            ${g.warnings?.length ? `<div class="build-trap-warn">⚠ ${esc(g.warnings.join(' · '))}</div>` : ''}
+          </div>
+          <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Support Gem" data-tag="${esc(g.name)}" data-detail="${esc(`${fmtDelta(g.dpsDeltaPct)} DPS on ${sg.mainSkill || 'Main Skill'}${g.warnings?.length ? ` | Warning: ${g.warnings[0]}` : ''}`)}">💬 Ask</button>
+        </div>
+      `;
+
+      const bestNextMoves = [];
+      const topSafeSupp = normalSupps.find((g) => !g.warnings?.length) || normalSupps[0];
+      if (topSafeSupp) bestNextMoves.push(`<strong>Support:</strong> ${esc(topSafeSupp.name)} (${fmtDelta(topSafeSupp.dpsDeltaPct)} DPS)`);
+      if (nextPassives[0]) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${nextPassives[0].points} pts · ${fmtDelta(nextPassives[0].dpsDeltaPct)} DPS)`);
+      if (budgetAnoint || topAnoint) {
+        const pick = budgetAnoint || topAnoint;
+        bestNextMoves.push(`<strong>Anoint:</strong> ${esc(pick.name)} (${esc(pick.costLabel || '')})`);
+      }
+
+      el.innerHTML = `
+        ${bestNextMoves.length ? `
+          <div class="build-summary-banner">
+            <strong class="gold-text">⭐ Best Next Moves (Calculated by Your Local PoB2)</strong>
+            <div class="small" style="margin-top:3px;">${bestNextMoves.join(' &nbsp;·&nbsp; ')}</div>
+          </div>
+        ` : ''}
+        <div class="build-lab-grid">
+          <!-- CARD 1: SUPPORT GEMS -->
+          <div class="build-card">
+            <div class="build-card-title">💎 Best Support Gems — ${esc(sg.mainSkill || 'Main Skill')}</div>
+            <div class="small muted">Equipped: ${esc((sg.currentSupports || []).join(', ') || 'None')}</div>
+            <div class="small gold-text" style="margin-top:6px;"><strong>Available Now (Normal Supports)</strong></div>
+            ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : '<div class="small muted">No compatible upgrades found for current weapon/skill setup.</div>'}
+            ${utilitySupps.length ? `
+              <details style="margin-top:6px;">
+                <summary class="small gold-text" style="cursor:pointer;">⚡ Utility / Crowd Control / Clear Feel Options (${utilitySupps.length})</summary>
+                ${utilitySupps.map((g) => renderSuppRow(g, false)).join('')}
+              </details>
+            ` : ''}
+            ${lineageSupps.length ? `
+              <details style="margin-top:6px;">
+                <summary class="small gold-text" style="cursor:pointer;">👑 Endgame Chase Lineage Supports (${lineageSupps.length})</summary>
+                ${lineageSupps.map((g) => renderSuppRow(g, true)).join('')}
+              </details>
+            ` : ''}
+          </div>
+
+          <!-- CARD 2: NEXT PASSIVES, RESPEC WINS & ASCENDANCY -->
+          <div class="build-card">
+            <div class="build-card-title">🌳 Best Next Passive Skills (Value Per Point)</div>
+            ${nextPassives.length ? nextPassives.map((n) => `
+              <div class="build-lab-row">
+                <div style="flex:1;">
+                  <div>
+                    <strong>${esc(n.name)}</strong>
+                    <span class="pill">${n.points} pt${n.points === 1 ? '' : 's'}</span>
+                    ${n.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill">${fmtDelta(n.dpsDeltaPct)} DPS (${n.dpsPerPoint}%/pt)</span>` : ''}
+                    ${n.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(n.ehpDeltaPct)} EHP</span>` : ''}
+                  </div>
+                  ${n.stats?.length ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">${esc(n.stats.slice(0, 2).join(' · '))}</div>` : ''}
+                </div>
+                <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Passive" data-tag="${esc(n.name)}" data-detail="${esc(`${n.points} pts away: ${fmtDelta(n.dpsDeltaPct)} DPS, ${fmtDelta(n.ehpDeltaPct)} EHP`)}">💬 Ask</button>
+              </div>
+            `).join('') : '<div class="small muted">No nearby reachable notables found within 8 points.</div>'}
+            ${respecWins.length ? `
+              <div class="small gold-text" style="margin-top:8px;"><strong>♻️ Respec Candidates (Lowest Value Allocated)</strong></div>
+              ${respecWins.map((r) => `
+                <div class="build-lab-row">
+                  <div class="small"><strong>${esc(r.name)}</strong> — dropping only loses ${r.dpsLossPct}% DPS / ${r.ehpLossPct}% EHP</div>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Respec" data-tag="Respec ${esc(r.name)}" data-detail="${esc(`Loses only ${r.dpsLossPct}% DPS / ${r.ehpLossPct}% EHP`)}">💬 Ask</button>
+                </div>
+              `).join('')}
+            ` : ''}
+            ${ascOrder.length ? `
+              <details style="margin-top:6px;">
+                <summary class="small gold-text" style="cursor:pointer;">🏛️ Next Ascendancy Notables (${ascOrder.length})</summary>
+                ${ascOrder.map((an) => `
+                  <div class="build-lab-row">
+                    <div class="small"><strong>${esc(an.name)}</strong> (${esc(an.ascendancy)}) · ${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP</div>
+                    <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Ascendancy" data-tag="${esc(an.name)}" data-detail="${esc(`${an.ascendancy}: ${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP`)}">💬 Ask</button>
+                  </div>
+                `).join('')}
+              </details>
+            ` : ''}
+          </div>
+        </div>
+
+        <!-- CARD 3: TOP 20 AMULET ANOINTMENTS TIER LIST (COMPACT DROPDOWNS + LIVE EMOTION COSTS!) -->
+        <div class="build-card">
+          <div class="build-upgrade-head">
+            <div class="build-card-title">📿 Top ${anoints.length} Amulet Anointments Tier List (Click Any Row for Stats)</div>
+            <span class="muted" style="font-size:10.5px;">${esc(anointCachedNote)}</span>
+          </div>
+          ${anoints.length ? anoints.map((an, idx) => {
+            const isTop = topAnoint && an.name === topAnoint.name;
+            const isBudget = budgetAnoint && an.name === budgetAnoint.name;
+            return `
+              <details class="anoint-dropdown">
+                <summary>
+                  <div>
+                    <strong>#${idx + 1} ${esc(an.name)}</strong>
+                    ${isTop ? '<span class="badge badge-gold" style="margin-left:4px;">👑 Best Overall</span>' : ''}
+                    ${isBudget ? '<span class="pob-delta-pill" style="margin-left:4px;">💰 Best Budget Now</span>' : ''}
+                    ${an.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill" style="margin-left:4px;">${fmtDelta(an.dpsDeltaPct)} DPS</span>` : ''}
+                    ${an.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral" style="margin-left:4px;">${fmtDelta(an.ehpDeltaPct)} EHP</span>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="gold-text small">${esc(an.costLabel || '')}</span>
+                    <span class="muted small">▾</span>
+                  </div>
+                </summary>
+                <div class="anoint-dropdown-body">
+                  <div><strong>Emotions:</strong> ${esc((an.emotionDetails || []).map((e) => `${e.fullName}${e.ex != null ? ` (${e.ex} ex)` : ''}`).join(' + ') || (an.emotions || []).join(' + '))}</div>
+                  ${an.stats?.length ? `<div class="muted" style="margin-top:3px;">${an.stats.map(esc).join('<br/>')}</div>` : ''}
+                  <div class="form-actions" style="margin-top:5px;">
+                    <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Anoint" data-tag="Anoint: ${esc(an.name)}" data-detail="${esc(`${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP | Cost: ${an.costLabel} | ${(an.stats || []).join('; ')}`)}">💬 Ask About This</button>
+                  </div>
+                </div>
+              </details>
+            `;
+          }).join('') : '<div class="small muted">No anointments calculated yet.</div>'}
+        </div>
+
+        <!-- CARD 4: STAT WEIGHTS & JEWEL PRIORITY -->
+        <div class="build-lab-grid">
+          <div class="build-card">
+            <div class="build-card-title">📊 Your Exact Stat Weights (PoB2 Math)</div>
+            ${statWeights.map((w) => `
+              <div class="build-lab-row">
+                <span class="small"><strong>${esc(w.label)}</strong></span>
+                <div>
+                  ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
+                  ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+                </div>
+              </div>
+            `).join('') || '<div class="small muted">No stat weights calculated.</div>'}
+          </div>
+          <div class="build-card">
+            <div class="build-card-title">💠 Best Jewel Stats For Your Build</div>
+            ${jewelPriority.map((w, idx) => `
+              <div class="build-lab-row">
+                <span class="small"><strong>#${idx + 1} ${esc(w.label)}</strong></span>
+                <div>
+                  ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
+                  ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+                </div>
+              </div>
+            `).join('') || '<div class="small muted">Import build to rank Jewel modifiers.</div>'}
+          </div>
+        </div>
+      `;
+
+      wireAskTriggers(el);
+    }
+
+    function renderLiveListingRow(l, slot = '') {
       const typeBadge = l.isInstantBuyout
         ? `<span class="pill trade-instant">⚡ Instant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
         : `<span class="pill trade-stash">💬 Stash Tab</span>`;
@@ -208,18 +734,38 @@
           : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Listing ↗</button>`;
       const modsLine = (l.explicitMods || []).slice(0, 4).join(' · ');
 
+      let simBadge = '';
+      if (l.pobSim?.ok) {
+        const s = l.pobSim;
+        const dpsCls = s.dpsDeltaPct < 0 ? 'warn' : '';
+        const ehpCls = s.ehpDeltaPct < 0 ? 'warn' : 'neutral';
+        simBadge = `
+          <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+            <span class="pob-delta-pill ${dpsCls}">PoB2: ${fmtDelta(s.dpsDeltaPct)} DPS</span>
+            <span class="pob-delta-pill ${ehpCls}">${fmtDelta(s.ehpDeltaPct)} EHP</span>
+            ${s.warnings?.length
+              ? `<span class="pob-delta-pill warn">⚠ ${esc(s.warnings[0])}</span>`
+              : '<span class="pob-delta-pill">✅ Res &amp; Reqs OK</span>'}
+          </div>
+        `;
+      }
+
       return `
         <div class="build-live-listing">
           <div class="build-live-top">
             <div>
               <strong class="gold-text">${esc(l.priceText)}</strong>
               <span class="small">${esc(l.itemName)}</span>
-              ${l.ilvl ? `<span class="muted small">ilvl ${l.ilvl}</span>` : ''}
+              ${l.ilvl ? `<span class="muted small">ilvl ${esc(l.ilvl)}</span>` : ''}
               ${typeBadge}
               <span class="muted small">${esc(l.age || '')}</span>
             </div>
-            <div class="form-actions">${actionBtn}</div>
+            <div class="form-actions">
+              ${actionBtn}
+              <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? `PoB2 Sim: ${fmtDelta(l.pobSim.dpsDeltaPct)} DPS, ${fmtDelta(l.pobSim.ehpDeltaPct)} EHP${l.pobSim.warnings?.length ? ` | ${l.pobSim.warnings.join('; ')}` : ''}` : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask</button>
+            </div>
           </div>
+          ${simBadge}
           ${modsLine ? `<div class="muted small build-live-mods">${esc(modsLine)}</div>` : ''}
         </div>
       `;
@@ -242,12 +788,12 @@
           ${live.length ? `
             <div class="build-live-list">
               <div class="small gold-text" style="margin-top:5px;"><strong>Live For Sale Right Now (${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} matches` : `${live.length} shown`}):</strong></div>
-              ${live.map(renderLiveListingRow).join('')}
+              ${live.map((l) => renderLiveListingRow(l, g.slot || '')).join('')}
             </div>
           ` : ''}
           <div class="form-actions" style="margin-top:6px;">
             ${g.tradeUrl ? `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">🔍 Browse All on PoE 2 Trade ↗</button>` : ''}
-            <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`${g.slot}: ${g.title}`)}">💬 Ask About This</button>
+            <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Upgrade" data-slot="${esc(g.slot || '')}" data-tag="${esc(`${g.slot}: ${g.title}`)}" data-detail="${esc(`${g.estimatedCost || ''} — ${g.why || ''}`)}">💬 Ask About This</button>
           </div>
         </div>
       `;
@@ -262,7 +808,6 @@
       const p = bState.aiPlan;
       const sections = [];
 
-      // 1. Instant Bottlenecks (0ms local PoB2 math)
       if (a?.bottlenecks?.length) {
         sections.push(`
           <div class="build-card">
@@ -273,20 +818,20 @@
                   <strong>${esc(bn.title)}</strong>
                   <div class="small muted">${esc(bn.detail)}</div>
                 </div>
-                <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(bn.title)}">💬 Ask</button>
+                <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Bottleneck" data-tag="${esc(bn.title)}" data-detail="${esc(bn.detail)}">💬 Ask</button>
               </div>
             `).join('')}
           </div>
         `);
       }
 
-      // 2. Full 4-Option A/B/C/D Shopping Plan + Live Trade Listings!
       if (p) {
         const recKey = String(p.recommendedOption || 'A').toUpperCase();
         const recMeta = OPTION_META[recKey] || OPTION_META.A;
+        const focusLabel = bState.playstyle.sliderMode === 'auto' ? 'Auto' : (FOCUS_LABELS[bState.playstyle.focusTick] || 'Balanced');
         sections.push(`
           <div class="build-summary-banner">
-            <div><strong>★ AI Recommended Pick: ${recMeta.icon} ${esc(recMeta.label)}</strong> <span class="pill">${esc(FOCUS_LABELS[bState.focusTick])} · ${esc(getEffectiveBudget())}</span></div>
+            <div><strong>★ AI Recommended Pick: ${recMeta.icon} ${esc(recMeta.label)}</strong> <span class="pill">${esc(focusLabel)} · ${esc(getEffectiveBudget())}</span></div>
             ${p.recommendedReason ? `<div style="margin-top:3px;">${esc(p.recommendedReason)}</div>` : ''}
             ${p.summary ? `<div class="small muted" style="margin-top:3px;">${esc(p.summary)}</div>` : ''}
             ${bState.aiModelLabel ? `<div class="muted small" style="margin-top:3px;">Powered by ${esc(bState.aiModelLabel)}</div>` : ''}
@@ -300,28 +845,22 @@
           if (!opt) continue;
           const meta = OPTION_META[k] || { icon: '◆', label: `Option ${k}` };
           const isRec = k === recKey;
+          const bundleBadge = k === 'B' && bState.bundleSimB?.ok
+            ? `<div style="margin:4px 0;"><span class="pob-delta-pill">PoB2 Combined Bundle (${bState.bundleSimB.slots?.length || 0} slots verified): ${fmtDelta(bState.bundleSimB.dpsDeltaPct)} DPS · ${fmtDelta(bState.bundleSimB.ehpDeltaPct)} EHP</span></div>`
+            : '';
           sections.push(`
             <div class="build-card ${isRec ? 'build-option-recommended' : ''}">
               <div class="build-upgrade-head">
                 <div class="build-card-title">
                   ${meta.icon} ${esc(meta.label)} — ${esc(opt.title || '')}
-                  ${isRec ? `<span class="badge badge-gold" style="margin-left:6px;">★ Recommended</span>` : ''}
+                  ${isRec ? '<span class="badge badge-gold" style="margin-left:6px;">★ Recommended</span>' : ''}
                 </div>
                 <span class="gold-text small">${esc(opt.totalEstimatedCost || '')}</span>
               </div>
+              ${bundleBadge}
               ${opt.extraNeeded ? `<div class="small" style="color:#fcd34d;"><strong>⏳ Save-Up Target:</strong> ${esc(opt.extraNeeded)}</div>` : ''}
               ${opt.why ? `<div class="small muted">${esc(opt.why)}</div>` : ''}
               ${(opt.items || []).map(renderShoppingItemCard).join('')}
-            </div>
-          `);
-        }
-
-        // Backward-compat fallback if an older plan had flat topGearUpgrades without shoppingOptions
-        if (!Object.keys(opts).length && Array.isArray(p.topGearUpgrades) && p.topGearUpgrades.length) {
-          sections.push(`
-            <div class="build-card">
-              <div class="build-card-title">🛡️ Top Gear Upgrades (${esc(getEffectiveBudget())})</div>
-              ${p.topGearUpgrades.map(renderShoppingItemCard).join('')}
             </div>
           `);
         }
@@ -336,7 +875,7 @@
                     <strong>${esc(c.slot)}:</strong> ${esc(c.action)}
                     <div class="small muted">${esc(c.why || '')}</div>
                   </div>
-                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`Craft on ${c.slot}: ${c.action}`)}">💬 Ask</button>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Craft" data-tag="${esc(`Craft on ${c.slot}: ${c.action}`)}" data-detail="${esc(c.why || '')}">💬 Ask</button>
                 </div>
               `).join('')}
             </div>
@@ -353,24 +892,9 @@
                     <strong>${esc(sk.skill)}:</strong> ${esc(sk.change)}
                     <div class="small muted">${esc(sk.why || '')}</div>
                   </div>
-                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`Gem upgrade: ${sk.skill} - ${sk.change}`)}">💬 Ask</button>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Gem" data-tag="${esc(`${sk.skill}: ${sk.change}`)}" data-detail="${esc(sk.why || '')}">💬 Ask</button>
                 </div>
               `).join('')}
-            </div>
-          `);
-        }
-
-        if (p.passiveAndAnoint) {
-          const nodes = Array.isArray(p.passiveAndAnoint.nextNodes) ? p.passiveAndAnoint.nextNodes : [];
-          sections.push(`
-            <div class="build-card">
-              <div class="build-card-title">🌳 Next Passive Tree Targets &amp; Amulet Anoint</div>
-              ${nodes.length ? `<div class="small"><strong>Next Passives:</strong> ${nodes.map(esc).join(' · ')}</div>` : ''}
-              ${p.passiveAndAnoint.bestAnoint ? `<div class="small" style="margin-top:4px;"><strong>Best Amulet Anoint:</strong> <span class="gold-text">${esc(p.passiveAndAnoint.bestAnoint)}</span></div>` : ''}
-              ${p.passiveAndAnoint.why ? `<div class="small muted" style="margin-top:4px;">${esc(p.passiveAndAnoint.why)}</div>` : ''}
-              <div class="form-actions" style="margin-top:6px;">
-                <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`Passive/Anoint: ${p.passiveAndAnoint.bestAnoint || nodes[0] || 'Passive Tree'}`)}">💬 Ask About This</button>
-              </div>
             </div>
           `);
         }
@@ -382,28 +906,15 @@
               ${a.easyCrafts.map((c) => `
                 <div class="build-item-row">
                   <div><strong>${esc(c.slot)}</strong> (${esc(c.itemName)}): ${esc(c.suggestions.join(' · '))}</div>
-                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`Easy craft on ${c.slot}`)}">💬 Ask</button>
-                </div>
-              `).join('')}
-            </div>
-          `);
-        }
-        if (a?.gemChecks?.length) {
-          sections.push(`
-            <div class="build-card">
-              <div class="build-card-title">💎 Quick Skill &amp; Support Checks</div>
-              ${a.gemChecks.map((g) => `
-                <div class="build-item-row">
-                  <div><strong>${esc(g.skill)}:</strong> ${esc(g.tip)}</div>
-                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`Skill ${g.skill}`)}">💬 Ask</button>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Craft" data-tag="${esc(`Easy craft on ${c.slot}`)}">💬 Ask</button>
                 </div>
               `).join('')}
             </div>
           `);
         }
         sections.push(`
-          <div class="build-card" style="text-align:center;padding:12px;">
-            <div class="small muted">Optionally paste a Build Guide URL or Target PoB2 Code above, set your Damage ↔ Defense focus &amp; Budget, and click <strong>✨ Shop &amp; Generate 4-Option Plan</strong> for live PoE 2 Trade items across <strong>Option A (1 Big Item)</strong>, <strong>Option B (Multi-Item Bundle)</strong>, <strong>Option C (Save Up)</strong>, and <strong>Option D (Smart Off-Guide Pick)</strong>!</div>
+          <div class="build-card" style="text-align:center;padding:14px;">
+            <div class="small muted">Set your Budget above and click <strong>✨ Shop &amp; Generate Plan</strong> to search live PoE 2 Trade listings across <strong>Option A (1 Big Item)</strong>, <strong>Option B (Multi-Item Bundle)</strong>, <strong>Option C (Save Up)</strong>, and <strong>Option D (Off-Guide Value Pick)</strong> — every listing automatically simulated in your local Path of Building 2 engine!</div>
           </div>
         `);
       }
@@ -412,14 +923,14 @@
 
       // SIDE MENU: Permanent Buffs, Tattoos & Swappable Runes/Soul Cores
       const sideParts = [];
-      sideParts.push(`<div class="build-card-title">★ Buffs, Tattoos &amp; Runes</div>`);
+      sideParts.push('<div class="build-card-title">★ Buffs, Tattoos &amp; Runes</div>');
       if (p?.buffsAndTattoos) {
         sideParts.push(`<div class="build-buff-ai-note small">${renderCleanMarkdown(p.buffsAndTattoos)}</div>`);
       }
       if (a?.runeRecs?.length) {
         sideParts.push(`
           <div class="build-side-group">
-            <div class="small gold-text"><strong>Recommended Runes / Soul Cores (Swappable)</strong></div>
+            <div class="small gold-text"><strong>Recommended Runes / Soul Cores</strong></div>
             ${a.runeRecs.map((r) => `<div class="small">• <strong>${esc(r.label)}</strong> — <span class="muted">${esc(r.reason)}</span></div>`).join('')}
           </div>
         `);
@@ -440,18 +951,18 @@
             <summary>${esc(buff.name)} <span class="pill">${buff.swappable ? 'Swappable' : 'Permanent'}</span></summary>
             <div class="small muted" style="margin:3px 0;">${esc(buff.location)}</div>
             ${buff.options.map((o) => `<div class="small">• <strong>${esc(o.label)}</strong> — <span class="muted">${esc(o.note)}</span></div>`).join('')}
-            <button class="btn btn-secondary btn-sm build-ask-trigger" style="margin-top:5px;" data-tag="${esc(buff.name)}">💬 Which should I pick?</button>
+            <button class="btn btn-secondary btn-sm build-ask-trigger" style="margin-top:5px;" data-chip-type="Buff" data-tag="${esc(buff.name)}">💬 Attach to Coach</button>
           </details>
         `);
       }
       sideCol.innerHTML = sideParts.join('');
 
-      document.querySelectorAll('.build-trade-btn').forEach((btn) => {
+      mainCol.querySelectorAll('.build-trade-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           if (btn.dataset.url) api.openExternal(btn.dataset.url);
         });
       });
-      document.querySelectorAll('.build-whisper-btn').forEach((btn) => {
+      mainCol.querySelectorAll('.build-whisper-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const w = btn.dataset.whisper || '';
           if (!w) return;
@@ -465,14 +976,253 @@
           }
         });
       });
-      document.querySelectorAll('.build-ask-trigger').forEach((btn) => {
-        btn.addEventListener('click', () => openAskAboutBox(btn.dataset.tag || ''));
+      wireAskTriggers(mainCol);
+      wireAskTriggers(sideCol);
+    }
+
+    function renderCoachChips() {
+      const tray = $('build-coach-chips');
+      if (!tray) return;
+      updateChipBadge();
+      if (!bState.attachments.length) {
+        tray.classList.add('hidden');
+        tray.innerHTML = '';
+        return;
+      }
+      tray.classList.remove('hidden');
+      tray.innerHTML = bState.attachments
+        .map((c) => `
+          <span class="coach-chip" title="${esc(c.detail || c.label)}">
+            📎 <strong>${esc(c.type)}:</strong> ${esc(c.label)}
+            <button data-remove-chip="${esc(c.id)}" title="Remove">✕</button>
+          </span>
+        `)
+        .join('');
+      tray.querySelectorAll('[data-remove-chip]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          bState.attachments = bState.attachments.filter((c) => c.id !== btn.dataset.removeChip);
+          renderCoachChips();
+        });
+      });
+    }
+
+    function renderHistoryPanel() {
+      const panel = $('build-history-panel');
+      const countEl = $('build-history-count');
+      const history = bState.memory?.recommendationHistory || [];
+      const dreamNotes = bState.memory?.dreamNotes || [];
+      if (countEl) countEl.textContent = String(history.length);
+      if (!panel) return;
+      panel.innerHTML = `
+        <div class="small gold-text" style="margin-bottom:4px;"><strong>📜 Recommendation History (${history.length})</strong></div>
+        ${history.length
+          ? history.slice(0, 15).map((h) => `
+              <div class="build-lab-row">
+                <div class="small">
+                  <span class="pill">${esc(h.kind)}</span>
+                  <strong>${esc(h.summary)}</strong>
+                  <span class="muted"> · ${new Date(h.at).toLocaleString()}</span>
+                  ${h.detail ? `<div class="muted" style="font-size:10.5px;">${esc(h.detail)}</div>` : ''}
+                </div>
+              </div>
+            `).join('')
+          : '<div class="small muted">No saved recommendations yet — generate a Shopping Plan or chat with Build Coach!</div>'}
+        ${dreamNotes.length ? `
+          <div class="small gold-text" style="margin-top:8px;"><strong>🧠 Saved Player Memory Notes (${dreamNotes.length})</strong></div>
+          <div class="small muted">${dreamNotes.map((n) => `• ${esc(n)}`).join('<br/>')}</div>
+        ` : ''}
+      `;
+    }
+
+    function renderCoachThread() {
+      const thread = $('build-coach-thread');
+      if (!thread) return;
+      const msgs = bState.memory?.chatMessages || [];
+      if (!msgs.length) {
+        thread.innerHTML = `
+          <div class="small muted" style="text-align:center;padding:18px;">
+            Ask anything about your build — passive paths, support gem synergies, surviving bosses, crafting, or click <strong>💬 Ask</strong> on any card in <em>PoB2 Lab</em> or <em>Upgrade Shopper</em> to attach it here!<br/>
+            <span style="opacity:0.85;">Backed by your real local Path of Building 2 calculator · Auto-escalates to deep reasoning for complex build questions.</span>
+          </div>
+        `;
+        return;
+      }
+
+      thread.innerHTML = msgs
+        .map((m, idx) => {
+          if (m.role === 'user') {
+            return `
+              <div class="coach-msg user">
+                <div class="coach-msg-meta"><strong>You</strong><span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span></div>
+                ${m.attachedLabels?.length ? `<div class="small gold-text" style="margin-bottom:3px;">📎 ${esc(m.attachedLabels.join(' · '))}</div>` : ''}
+                <div>${esc(m.text)}</div>
+              </div>
+            `;
+          }
+          const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
+            ? m.clarifyingQuestions.map((cq) => `
+                <div class="coach-clarify-box">
+                  <div class="small gold-text"><strong>Quick Question:</strong> ${esc(cq.question)}</div>
+                  <div class="coach-quick-replies">
+                    ${(cq.quickReplies || []).map((qr) => `
+                      <button class="btn btn-secondary btn-sm coach-qr-btn" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}">${esc(qr)}</button>
+                    `).join('')}
+                  </div>
+                </div>
+              `).join('')
+            : '';
+          const codeHtml = m.pobShareCode
+            ? `<div class="form-actions" style="margin-top:6px;"><button class="btn btn-primary btn-sm coach-copy-pob-btn" data-code="${esc(m.pobShareCode)}">📋 Copy Simulated PoB2 Tree Code</button></div>`
+            : '';
+          const rateHtml = m.answerId
+            ? `
+              <div class="form-actions" style="margin-top:6px;">
+                <button class="btn btn-secondary btn-sm coach-rate-btn" data-ans-id="${esc(m.answerId)}" data-rating="up">👍 Helpful</button>
+                <button class="btn btn-secondary btn-sm coach-rate-btn" data-ans-id="${esc(m.answerId)}" data-rating="down" data-msg-idx="${idx}">👎 Not Great</button>
+                ${m.canRetrySmarter ? `<button class="btn btn-secondary btn-sm coach-retry-btn" data-msg-idx="${idx}">🧠 Retry with ${esc(m.smarterRetryLabel || 'Smarter AI')}</button>` : ''}
+              </div>
+            `
+            : '';
+          return `
+            <div class="coach-msg assistant">
+              <div class="coach-msg-meta">
+                <strong class="gold-text">Build Coach · ${esc(m.modelLabel || 'AI')}</strong>
+                <span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span>
+              </div>
+              <div>${renderCleanMarkdown(m.text || '')}</div>
+              ${codeHtml}
+              ${clarifyHtml}
+              ${rateHtml}
+            </div>
+          `;
+        })
+        .join('');
+
+      thread.scrollTop = thread.scrollHeight;
+
+      thread.querySelectorAll('.coach-qr-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const reply = btn.dataset.reply || '';
+          const key = btn.dataset.profileKey || '';
+          if (key === 'deathPattern') {
+            bState.playstyle.deathPattern = reply;
+            await persistMemoryPatch({ playstyle: bState.playstyle });
+          } else if (key === 'farmingGoal') {
+            bState.playstyle.farmingGoal = /boss/i.test(reply) ? 'bossing' : /mob|map/i.test(reply) ? 'mapping' : 'balanced';
+            syncPlaystyleControlsFromState();
+            await persistMemoryPatch({ playstyle: bState.playstyle });
+          } else if (key === 'buttonComfort') {
+            bState.playstyle.buttonComfort = /1|2|chill/i.test(reply) ? 'chill' : /combo|many/i.test(reply) ? 'combo' : 'medium';
+            syncPlaystyleControlsFromState();
+            await persistMemoryPatch({ playstyle: bState.playstyle });
+          }
+          if ($('build-ask-input')) $('build-ask-input').value = reply;
+          handleBuildCoachSend();
+        });
+      });
+
+      thread.querySelectorAll('.coach-copy-pob-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await api.copyClipboard(btn.dataset.code || '');
+          showToast('PoB2 Code Copied!', 'Paste into Path of Building 2 → Import/Export Build to preview.');
+        });
+      });
+
+      thread.querySelectorAll('.coach-rate-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await hubFetch('/api/ask/rate', {
+              method: 'POST',
+              body: JSON.stringify({
+                answerId: btn.dataset.ansId,
+                rating: btn.dataset.rating,
+                askedBy: state.clientConfig?.playerName || 'Exile',
+                clientId: state.clientConfig?.clientId || null,
+              }),
+            });
+            showToast('Rating Saved', btn.dataset.rating === 'up' ? 'Glad that helped!' : 'Thanks — click Retry for a deeper second opinion!');
+          } catch {
+            // ignore
+          }
+        });
+      });
+
+      thread.querySelectorAll('.coach-retry-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.msgIdx || -1);
+          const msgsList = bState.memory?.chatMessages || [];
+          let userMsg = '';
+          for (let i = idx - 1; i >= 0; i--) {
+            if (msgsList[i]?.role === 'user') { userMsg = msgsList[i].text; break; }
+          }
+          if (userMsg) {
+            if ($('build-ask-input')) $('build-ask-input').value = userMsg;
+            handleBuildCoachSend({ forceSmarter: true });
+          }
+        });
       });
     }
 
     function renderAll() {
       renderCharacterSummary();
+      renderLabView();
       renderInstantAnalysisAndPlan();
+      renderCoachChips();
+      renderHistoryPanel();
+      renderCoachThread();
+    }
+
+    async function simulatePlanLiveListingsInLocalPob(plan) {
+      if (!plan?.shoppingOptions || !bState.build?.rawXml || !bState.engineStatus?.available || !api.pobEngineSimulateItem) {
+        return;
+      }
+      bState.bundleSimB = null;
+      const opts = plan.shoppingOptions;
+      const optionBItemsForBundle = [];
+
+      for (const k of ['A', 'B', 'C', 'D']) {
+        const opt = opts[k];
+        if (!opt || !Array.isArray(opt.items)) continue;
+        for (const item of opt.items) {
+          const listings = Array.isArray(item.liveListings) ? item.liveListings : [];
+          for (let i = 0; i < Math.min(listings.length, 2); i++) {
+            const l = listings[i];
+            if (!l.rawItemText) continue;
+            try {
+              const sim = await api.pobEngineSimulateItem({
+                characterName: bState.build.characterName,
+                rawXml: bState.build.rawXml,
+                slot: item.slot || '',
+                itemText: l.rawItemText,
+                waystoneTier: bState.playstyle.waystoneTier,
+                farmingGoal: bState.playstyle.farmingGoal,
+              });
+              if (sim?.ok) {
+                l.pobSim = sim;
+                if (k === 'B' && i === 0) {
+                  optionBItemsForBundle.push({ slot: item.slot || '', itemText: l.rawItemText });
+                }
+              }
+            } catch {
+              // ignore individual sim errors
+            }
+          }
+        }
+      }
+
+      if (optionBItemsForBundle.length >= 2 && api.pobEngineSimulateBundle) {
+        try {
+          bState.bundleSimB = await api.pobEngineSimulateBundle({
+            characterName: bState.build.characterName,
+            rawXml: bState.build.rawXml,
+            items: optionBItemsForBundle,
+            waystoneTier: bState.playstyle.waystoneTier,
+            farmingGoal: bState.playstyle.farmingGoal,
+          });
+        } catch {
+          // ignore
+        }
+      }
     }
 
     async function handleSaveTargetBuild() {
@@ -513,13 +1263,14 @@
     async function handleGeneratePlan() {
       if (!bState.build || bState.loadingPlan) return;
       bState.loadingPlan = true;
+      switchSubTab('shopper');
       const btn = $('build-generate-btn');
       const st = $('build-advisor-status');
       const effBudget = getEffectiveBudget();
       const targetInput = $('build-target-input')?.value.trim() || bState.targetBuildInput || '';
 
       btn.disabled = true;
-      st.textContent = `Analyzing your build & searching live PoE 2 Trade listings for ${effBudget} (Options A, B, C & D)...`;
+      st.textContent = `Analyzing your PoB2 math & searching live PoE 2 Trade listings for ${effBudget} (Options A, B, C & D)...`;
       st.classList.remove('hidden');
       try {
         const res = await hubFetch('/api/build/advise', {
@@ -527,10 +1278,12 @@
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
-            build: bState.build,
-            focusTick: bState.focusTick,
+            build: stripRawXml(bState.build),
+            pobLab: bState.pobLab,
+            playstyle: bState.playstyle,
+            focusTick: bState.playstyle.focusTick,
             budget: effBudget,
-            league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+            league: getCurrentLeague(),
             targetBuildInput: targetInput,
           }),
         });
@@ -546,6 +1299,19 @@
           await api.pobSaveBuild(bState.build);
           syncTargetUi();
         }
+        if (bState.aiPlan && bState.build.rawXml && bState.engineStatus?.available) {
+          st.textContent = '⚙️ Running real local Path of Building 2 simulations on live Trade listings...';
+          await simulatePlanLiveListingsInLocalPob(bState.aiPlan);
+        }
+        if (bState.aiPlan) {
+          const recKey = String(bState.aiPlan.recommendedOption || 'A').toUpperCase();
+          const recTitle = bState.aiPlan.shoppingOptions?.[recKey]?.title || bState.aiPlan.summary || 'Upgrade Plan';
+          await addRecommendationHistory({
+            kind: `Shop (${effBudget})`,
+            summary: `Recommended Option ${recKey}: ${recTitle}`,
+            detail: bState.aiPlan.recommendedReason || bState.aiPlan.summary || '',
+          });
+        }
         renderAll();
         st.classList.add('hidden');
       } catch (err) {
@@ -556,46 +1322,181 @@
       }
     }
 
-    async function handleBuildAsk() {
-      const q = $('build-ask-input').value.trim();
-      if (!bState.build || !q || bState.loadingAsk) return;
-      bState.loadingAsk = true;
-      const btn = $('build-ask-send-btn');
-      const out = $('build-ask-answer');
-      btn.disabled = true;
-      out.innerHTML = '<div class="muted small">Checking against your exact Path of Building stats...</div>';
-      out.classList.remove('hidden');
-
+    async function runDreamConsolidation({ clearAfter = true } = {}) {
+      if (!bState.build) return;
+      const msgs = bState.memory?.chatMessages || [];
+      if (!msgs.length) return;
       try {
-        const res = await hubFetch('/api/build/ask', {
+        const res = await hubFetch('/api/build/dream', {
           method: 'POST',
           body: JSON.stringify({
-            askedBy: state.clientConfig?.playerName || 'Exile',
-            clientId: state.clientConfig?.clientId || null,
-            build: bState.build,
-            taggedRec: bState.taggedRec,
-            question: q,
-            focusTick: bState.focusTick,
-            budget: getEffectiveBudget(),
-            league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+            characterName: bState.build.characterName,
+            existingNotes: bState.memory?.dreamNotes || [],
+            chatMessages: msgs,
+            playstyle: bState.playstyle,
           }),
         });
-        out.innerHTML = `
-          <div class="build-ask-reply">
-            <div class="small gold-text" style="margin-bottom:4px;"><strong>${esc(res.modelLabel || 'Build Advisor AI')}</strong></div>
-            <div>${renderCleanMarkdown(res.answer || '')}</div>
-          </div>
-        `;
-        $('build-ask-input').value = '';
+        if (res?.ok) {
+          await persistMemoryPatch({
+            dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
+            chatMessages: clearAfter ? [] : msgs.slice(-4),
+          });
+          renderCoachThread();
+          showToast('Player Memory Consolidated', 'Saved your preferences & build decisions for future chats!');
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    async function handleBuildCoachSend({ forceSmarter = false } = {}) {
+      const input = $('build-ask-input');
+      const q = input?.value.trim() || '';
+      if (!bState.build || !q || bState.loadingChat) return;
+      bState.loadingChat = true;
+      const sendBtn = $('build-ask-send-btn');
+      const traceEl = $('build-coach-live-trace');
+      sendBtn.disabled = true;
+
+      const attachedNow = [...bState.attachments];
+      const attachedLabels = attachedNow.map((a) => `${a.type}: ${a.label}`);
+      const msgs = [...(bState.memory?.chatMessages || [])];
+      if (!forceSmarter) {
+        msgs.push({ role: 'user', text: q, attachedLabels, at: new Date().toISOString() });
+        bState.attachments = [];
+        input.value = '';
+        await persistMemoryPatch({ chatMessages: msgs });
+        renderCoachChips();
+        renderCoachThread();
+      } else {
+        input.value = '';
+      }
+
+      traceEl.textContent = forceSmarter
+        ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
+        : '⚙️ Checking your local PoB2 Lab calculations & preparing thorough build advice...';
+      traceEl.classList.remove('hidden');
+
+      try {
+        const basePayload = {
+          askedBy: state.clientConfig?.playerName || 'Exile',
+          clientId: state.clientConfig?.clientId || null,
+          build: stripRawXml(bState.build),
+          pobLab: bState.pobLab,
+          playstyle: bState.playstyle,
+          dreamNotes: bState.memory?.dreamNotes || [],
+          attachments: attachedNow,
+          history: msgs.slice(-10),
+          question: q,
+          focusTick: bState.playstyle.focusTick,
+          budget: getEffectiveBudget(),
+          league: getCurrentLeague(),
+          forceSmarter,
+        };
+
+        let res = await hubFetch('/api/build/chat', {
+          method: 'POST',
+          body: JSON.stringify(basePayload),
+        });
+
+        let latestShareCode = '';
+        // If AI requested on-demand local PoB2 simulations, run them locally in milliseconds & feed verified numbers right back!
+        if (Array.isArray(res?.simRequests) && res.simRequests.length && bState.build.rawXml && bState.engineStatus?.available) {
+          traceEl.textContent = `⚙️ Running ${res.simRequests.length} custom Path of Building 2 simulation${res.simRequests.length > 1 ? 's' : ''} locally...`;
+          const simResults = [];
+          for (const sr of res.simRequests.slice(0, 3)) {
+            try {
+              const sim = sr.kind === 'item' && sr.itemText
+                ? await api.pobEngineSimulateItem({
+                    characterName: bState.build.characterName,
+                    rawXml: bState.build.rawXml,
+                    slot: sr.slot || '',
+                    itemText: sr.itemText,
+                    waystoneTier: bState.playstyle.waystoneTier,
+                    farmingGoal: bState.playstyle.farmingGoal,
+                  })
+                : await api.pobEngineSimulateWhatIf({
+                    characterName: bState.build.characterName,
+                    rawXml: bState.build.rawXml,
+                    addNodeNames: sr.addNodeNames || [],
+                    removeNodeNames: sr.removeNodeNames || [],
+                    slot: sr.slot || '',
+                    itemText: sr.itemText || '',
+                    exportCode: Boolean(sr.exportCode),
+                    waystoneTier: bState.playstyle.waystoneTier,
+                    farmingGoal: bState.playstyle.farmingGoal,
+                  });
+              if (sim?.pobShareCode) latestShareCode = sim.pobShareCode;
+              // Never upload reversible full-build share code back to the server — keep it 100% local!
+              const safeSim = { ...sim };
+              delete safeSim.pobShareCode;
+              simResults.push({ label: sr.label || sr.kind, ...safeSim });
+            } catch (simErr) {
+              simResults.push({ label: sr.label || sr.kind, ok: false, error: simErr.message });
+            }
+          }
+          traceEl.textContent = '🧠 Synthesizing final answer with verified local PoB2 simulation numbers...';
+          res = await hubFetch('/api/build/chat', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...basePayload,
+              simulationResults: simResults,
+              isSimFollowup: true,
+              simFollowupToken: res.simFollowupToken || '',
+            }),
+          });
+        }
+
+        if (res?.playstylePatch) {
+          bState.playstyle = { ...bState.playstyle, ...res.playstylePatch };
+          syncPlaystyleControlsFromState();
+        }
+
+        msgs.push({
+          role: 'assistant',
+          text: res.answer || '',
+          modelLabel: res.modelLabel || 'Build Coach',
+          answerId: res.answerId || null,
+          canRetrySmarter: Boolean(res.canRetrySmarter),
+          smarterRetryLabel: res.smarterRetryLabel || 'Smarter AI',
+          clarifyingQuestions: res.clarifyingQuestions || [],
+          pobShareCode: latestShareCode || '',
+          at: new Date().toISOString(),
+        });
+
+        await persistMemoryPatch({
+          playstyle: bState.playstyle,
+          chatMessages: msgs,
+        });
+
+        if (res.recommendationSummary) {
+          await addRecommendationHistory({
+            kind: res.escalated ? 'Coach (Deep)' : 'Coach',
+            summary: res.recommendationSummary,
+            detail: q.slice(0, 140),
+          });
+        }
+
+        renderCoachThread();
+        traceEl.classList.add('hidden');
+
+        // Auto Mini-Dreamer rollover when chat gets long (keeps token costs low & memory sharp!)
+        if (msgs.length >= 16) {
+          runDreamConsolidation({ clearAfter: false });
+        }
       } catch (err) {
-        out.innerHTML = `<div class="small" style="color:#fca5a5;">Error: ${esc(err.message)}</div>`;
+        traceEl.textContent = `Error: ${err.message}`;
       } finally {
-        bState.loadingAsk = false;
-        btn.disabled = false;
+        bState.loadingChat = false;
+        sendBtn.disabled = false;
       }
     }
 
     function wireEvents() {
+      document.querySelectorAll('.build-subtab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchSubTab(btn.dataset.bsub));
+      });
+
       $('build-smart-pob-btn')?.addEventListener('click', async () => {
         const st = $('build-pob-progress');
         st.textContent = 'Opening Path of Building... Open and click on your PoB window if the overlay guide does not appear.';
@@ -620,15 +1521,14 @@
         const res = await api.pobParseCode({
           code: raw,
           characterName: getActiveCharHint(),
-          focusTick: bState.focusTick,
+          focusTick: bState.playstyle.focusTick,
           budget: getEffectiveBudget(),
-          league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+          league: getCurrentLeague(),
         });
         if (!res?.ok) {
           st.textContent = res?.error || 'Could not decode that PoB2 code.';
           return;
         }
-        // Preserve saved target guide/PoB link across character refreshes!
         if (bState.targetBuildInput) {
           res.build.targetBuildInput = bState.targetBuildInput;
           res.build.targetBuildLabel = bState.targetBuildLabel;
@@ -637,11 +1537,14 @@
         bState.build = res.build;
         bState.analysis = res.analysis;
         bState.aiPlan = null;
+        bState.pobLab = null;
+        if (api.pobLoadMemory) bState.memory = await api.pobLoadMemory(res.build.characterName);
         $('build-paste-input').value = '';
         $('build-paste-box').classList.add('hidden');
-        st.textContent = `✅ Loaded ${res.build.characterName}!`;
+        st.textContent = `✅ Loaded ${res.build.characterName}! Running local PoB2 Lab...`;
         renderAll();
-        refreshStatus();
+        await refreshStatus();
+        runLocalPobLab({ forceRefreshAnoints: false });
       });
 
       $('build-target-save-btn')?.addEventListener('click', handleSaveTargetBuild);
@@ -727,9 +1630,34 @@
         renderAll();
       });
 
+      // Playstyle Controls + Optional Slider
+      $('build-waystone-select')?.addEventListener('change', async (e) => {
+        bState.playstyle.waystoneTier = e.target.value || 'auto';
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+        runLocalPobLab({ forceRefreshAnoints: false });
+      });
+      $('build-goal-select')?.addEventListener('change', async (e) => {
+        bState.playstyle.farmingGoal = e.target.value || 'balanced';
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+        runLocalPobLab({ forceRefreshAnoints: false });
+      });
+      $('build-buttons-select')?.addEventListener('change', async (e) => {
+        bState.playstyle.buttonComfort = e.target.value || 'medium';
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+      });
+      $('build-slider-auto-chk')?.addEventListener('change', async (e) => {
+        bState.playstyle.sliderMode = e.target.checked ? 'auto' : 'manual';
+        syncPlaystyleControlsFromState();
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+      });
       $('build-focus-slider')?.addEventListener('input', (e) => {
-        bState.focusTick = Number(e.target.value || 4);
-        $('build-focus-label').textContent = FOCUS_LABELS[bState.focusTick] || FOCUS_LABELS[4];
+        bState.playstyle.focusTick = Number(e.target.value || 4);
+        bState.playstyle.sliderMode = 'manual';
+        syncPlaystyleControlsFromState();
+      });
+      $('build-focus-slider')?.addEventListener('change', async () => {
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+        runLocalPobLab({ forceRefreshAnoints: false });
       });
       $('build-budget-select')?.addEventListener('change', (e) => {
         bState.budget = e.target.value || '1-5 div';
@@ -737,13 +1665,64 @@
       $('build-custom-budget-input')?.addEventListener('input', (e) => {
         bState.customBudget = e.target.value || '';
       });
+
       $('build-generate-btn')?.addEventListener('click', handleGeneratePlan);
-      $('build-ask-send-btn')?.addEventListener('click', handleBuildAsk);
+      $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false }));
+      $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true }));
+
+      // Build Coach Controls
+      $('build-ask-send-btn')?.addEventListener('click', () => handleBuildCoachSend());
       $('build-ask-input')?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') handleBuildAsk();
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          handleBuildCoachSend();
+        }
       });
-      $('build-ask-close-btn')?.addEventListener('click', () => {
-        $('build-ask-box')?.classList.add('hidden');
+
+      document.querySelectorAll('.build-starter-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const inp = $('build-ask-input');
+          if (inp) {
+            inp.value = btn.dataset.prompt || '';
+            inp.focus();
+          }
+        });
+      });
+
+      $('build-coach-attach-clip-btn')?.addEventListener('click', async () => {
+        const text = (await api.readClipboard?.()) || '';
+        if (!text || !/Rarity:/i.test(text)) {
+          showToast('Copy an Item First', 'Hover any item in PoE 2 (or click Copy on Trade) and press Ctrl+C, then click Attach!');
+          return;
+        }
+        const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const label = lines.find((l) => !/^Item Class|^Rarity|^---/.test(l)) || 'Copied Item';
+        let detail = '';
+        if (bState.build?.rawXml && bState.engineStatus?.available && api.pobEngineSimulateItem) {
+          const sim = await api.pobEngineSimulateItem({
+            characterName: bState.build.characterName,
+            rawXml: bState.build.rawXml,
+            itemText: text,
+            waystoneTier: bState.playstyle.waystoneTier,
+            farmingGoal: bState.playstyle.farmingGoal,
+          });
+          if (sim?.ok) {
+            detail = `PoB2 Sim (${sim.slot}): ${fmtDelta(sim.dpsDeltaPct)} DPS, ${fmtDelta(sim.ehpDeltaPct)} EHP${sim.warnings?.length ? ` | ⚠ ${sim.warnings.join('; ')}` : ''}`;
+            showToast('Item Attached with PoB2 Preview!', detail);
+          }
+        }
+        attachChipToCoach({ type: 'Copied Item', label, detail, itemText: text }, { jumpToCoach: true });
+      });
+
+      $('build-coach-history-toggle-btn')?.addEventListener('click', () => {
+        $('build-history-panel')?.classList.toggle('hidden');
+        renderHistoryPanel();
+      });
+
+      $('build-coach-dream-btn')?.addEventListener('click', () => runDreamConsolidation({ clearAfter: true }));
+      $('build-coach-clear-btn')?.addEventListener('click', async () => {
+        await persistMemoryPatch({ chatMessages: [] });
+        renderCoachThread();
       });
 
       api.onPobInstallProgress?.((data) => {
@@ -755,7 +1734,6 @@
 
       api.onPobImported?.(async (data) => {
         if (data?.build) {
-          // Keep saved target guide/PoB across character refreshes!
           if (bState.targetBuildInput) {
             data.build.targetBuildInput = bState.targetBuildInput;
             data.build.targetBuildLabel = bState.targetBuildLabel;
@@ -764,14 +1742,17 @@
           bState.build = data.build;
           bState.analysis = data.analysis || null;
           bState.aiPlan = null;
+          bState.pobLab = null;
+          if (api.pobLoadMemory) bState.memory = await api.pobLoadMemory(data.build.characterName);
           const st = $('build-pob-progress');
           if (st) {
             st.textContent = data.message || `✅ Imported ${data.build.characterName}!`;
             st.classList.remove('hidden');
           }
           renderAll();
-          refreshStatus();
-          showToast('Character Imported from PoB2!', `${data.build.characterName} · Lvl ${data.build.level} ${data.build.ascendClassName || data.build.className}`);
+          await refreshStatus();
+          showToast('Character Imported from PoB2!', `${data.build.characterName} · Running local PoB2 Lab...`);
+          runLocalPobLab({ forceRefreshAnoints: false });
         }
       });
     }
@@ -785,6 +1766,17 @@
       onTabOpened() {
         refreshStatus();
         if (!bState.build) loadSavedBuildIfAny();
+      },
+      onCharacterChanged(ch) {
+        const nextName = String(ch?.name || '').trim();
+        if (!nextName) return;
+        if (bState.build && bState.build.characterName.toLowerCase() !== nextName.toLowerCase()) {
+          bState.aiPlan = null;
+          bState.pobLab = null;
+          bState.scenarios = null;
+          bState.attachments = [];
+          loadSavedBuildIfAny();
+        }
       },
     };
   }

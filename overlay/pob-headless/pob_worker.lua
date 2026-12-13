@@ -1,0 +1,1068 @@
+-- PoE2 Companion Read-Only Headless Path of Building 2 Worker
+-- Runs locally using the user's installed Path of Building Community (PoE2) LuaJIT runtime.
+-- 100% read-only: never writes to PoB2's install folder, Settings.xml, or saved Builds/.
+
+arg = {}
+local pobDir = os.getenv("POE2_POB_DIR") or "."
+local headlessDir = os.getenv("POE2_HEADLESS_DIR") or "."
+
+package.path = pobDir .. "\\lua\\?.lua;" .. pobDir .. "\\lua\\?\\init.lua;" .. pobDir .. "\\?.lua;" .. package.path
+package.cpath = pobDir .. "\\?.dll;" .. package.cpath
+
+dofile(headlessDir .. "\\_SimpleGraphic.def.lua")
+
+function GetVirtualScreenSize()
+  return 1920, 1080
+end
+
+__callbackTable__ = {}
+function runCallback(name, ...)
+  if __callbackTable__[name] then
+    return __callbackTable__[name](...)
+  elseif __mainObject__ and __mainObject__[name] then
+    return __mainObject__[name](__mainObject__, ...)
+  end
+end
+
+local l_require = require
+function require(name)
+  if name == "lcurl.safe" then
+    return
+  end
+  return l_require(name)
+end
+
+-- Silence noisy PoB startup stdout prints so our JSON-RPC protocol stays 100% clean!
+local rawPrint = print
+local function emitJson(obj)
+  local dkjson = require("dkjson")
+  io.stdout:write("POB_JSON:" .. dkjson.encode(obj) .. "\n")
+  io.stdout:flush()
+end
+
+print = function() end
+ConPrintf = function() end
+
+dofile("Launch.lua")
+__mainObject__.continuousIntegrationMode = true
+runCallback("OnInit")
+runCallback("OnFrame")
+
+if __mainObject__.promptMsg then
+  emitJson({ ok = false, event = "boot_error", error = tostring(__mainObject__.promptMsg) })
+  return
+end
+
+local dkjson = require("dkjson")
+local build = __mainObject__.main.modes["BUILD"]
+
+local currentRawXml = nil
+local currentCharName = "Exile"
+
+local function num(v, fallback)
+  local n = tonumber(v)
+  if not n or n ~= n or n == math.huge or n == -math.huge then
+    return fallback or 0
+  end
+  return n
+end
+
+local function round1(v)
+  return math.floor(num(v, 0) * 10 + 0.5) / 10
+end
+
+local function pctDelta(before, after)
+  local b = num(before, 0)
+  local a = num(after, 0)
+  if b <= 0.0001 then
+    if a > 0.0001 then return 100.0 end
+    return 0.0
+  end
+  return round1(((a - b) / b) * 100)
+end
+
+local function extractOutput(out)
+  out = out or {}
+  local dps = num(out.CombinedDPS, 0)
+  if dps <= 0 then dps = num(out.FullDPS, 0) end
+  if dps <= 0 then dps = num(out.TotalDPS, 0) end
+  if dps <= 0 and type(out.Minion) == "table" then
+    dps = num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, num(out.Minion.AverageDamage, 0)))
+  end
+  if dps <= 0 then dps = num(out.AverageDamage, 0) end
+  return {
+    combinedDps = round1(dps),
+    totalDps = round1(num(out.TotalDPS, dps)),
+    fullDps = round1(num(out.FullDPS, 0)),
+    averageDamage = round1(num(out.AverageDamage, 0)),
+    hitChance = round1(num(out.HitChance, 100)),
+    critChance = round1(num(out.CritChance, 0)),
+    manaCost = round1(num(out.ManaCost, 0)),
+    totalEhp = math.floor(num(out.TotalEHP, 0) + 0.5),
+    life = math.floor(num(out.Life, 0) + 0.5),
+    energyShield = math.floor(num(out.EnergyShield, 0) + 0.5),
+    mana = math.floor(num(out.Mana, 0) + 0.5),
+    spirit = math.floor(num(out.Spirit, 0) + 0.5),
+    spiritUnreserved = math.floor(num(out.SpiritUnreserved, 0) + 0.5),
+    armour = math.floor(num(out.Armour, 0) + 0.5),
+    evasion = math.floor(num(out.Evasion, 0) + 0.5),
+    blockChance = round1(num(out.BlockChance, 0)),
+    fireRes = math.floor(num(out.FireResist, 0) + 0.5),
+    coldRes = math.floor(num(out.ColdResist, 0) + 0.5),
+    lightningRes = math.floor(num(out.LightningResist, 0) + 0.5),
+    chaosRes = math.floor(num(out.ChaosResist, 0) + 0.5),
+    physMaxHit = math.floor(num(out.PhysicalMaximumHitTaken, 0) + 0.5),
+    fireMaxHit = math.floor(num(out.FireMaximumHitTaken, 0) + 0.5),
+    coldMaxHit = math.floor(num(out.ColdMaximumHitTaken, 0) + 0.5),
+    lightningMaxHit = math.floor(num(out.LightningMaximumHitTaken, 0) + 0.5),
+    chaosMaxHit = math.floor(num(out.ChaosMaximumHitTaken, 0) + 0.5),
+    str = math.floor(num(out.Str, 0) + 0.5),
+    dex = math.floor(num(out.Dex, 0) + 0.5),
+    int = math.floor(num(out.Int, 0) + 0.5),
+  }
+end
+
+local function inferCampaignActFromLevel(lvl)
+  lvl = num(lvl, 1)
+  if lvl <= 16 then return 1, 0 end
+  if lvl <= 31 then return 2, -10 end
+  if lvl <= 44 then return 3, -20 end
+  if lvl <= 54 then return 4, -30 end
+  if lvl <= 60 then return 5, -40 end
+  if lvl <= 65 then return 6, -50 end
+  return 7, -60
+end
+
+local function inferEnemyLevel(waystoneTier, charLevel)
+  local wt = tostring(waystoneTier or "auto"):lower()
+  if wt == "t1-5" then return 68 end
+  if wt == "t6-10" then return 73 end
+  if wt == "t11-15" then return 78 end
+  if wt == "t16+" or wt == "pinnacle" then return 82 end
+  if wt == "campaign" then return math.max(1, math.min(65, math.floor(num(charLevel, 1)))) end
+  local lvl = num(charLevel, 1)
+  if lvl >= 66 then return math.min(82, math.floor(lvl)) end
+  return math.max(1, math.floor(lvl))
+end
+
+local function rebuildCalcs()
+  if build and build.configTab and build.configTab.BuildModList then
+    pcall(function() build.configTab:BuildModList() end)
+  end
+  if build and build.calcsTab and build.calcsTab.BuildOutput then
+    pcall(function() build.calcsTab:BuildOutput() end)
+  end
+  runCallback("OnFrame")
+end
+
+local function applyScenario(scenario, opts)
+  opts = opts or {}
+  if not build or not build.configTab or not build.configTab.input then return end
+  local cfg = build.configTab.input
+  local charLvl = num(build.characterLevel, 1)
+  local _, autoResPen = inferCampaignActFromLevel(charLvl)
+  local wt = tostring(opts.waystoneTier or "auto"):lower()
+  local resPen = autoResPen
+  if wt == "t1-5" or wt == "t6-10" or wt == "t11-15" or wt == "t16+" or wt == "pinnacle" then
+    resPen = -60
+  elseif opts.resistancePenalty ~= nil then
+    resPen = num(opts.resistancePenalty, autoResPen)
+  end
+
+  if scenario == "unbuffed" then
+    cfg.enemyIsBoss = "None"
+    cfg.enemyLevel = inferEnemyLevel(wt, charLvl)
+    cfg.resistancePenalty = resPen
+    cfg.conditionKilledRecently = false
+    cfg.conditionUsingFlask = false
+    cfg.conditionUsingLifeFlask = false
+    cfg.conditionUsingManaFlask = false
+  elseif scenario == "mapping" then
+    cfg.enemyIsBoss = "None"
+    cfg.enemyLevel = inferEnemyLevel(wt, charLvl)
+    cfg.resistancePenalty = resPen
+    -- Consistent mapping assumptions only (never fake rare-proc PoB-warrior checkboxes!)
+    cfg.conditionKilledRecently = true
+    cfg.conditionUsingFlask = false
+  elseif scenario == "bossing" then
+    local bossType = (charLvl >= 66 or wt == "t11-15" or wt == "t16+" or wt == "pinnacle") and "Pinnacle" or "Boss"
+    cfg.enemyIsBoss = bossType
+    cfg.enemyLevel = math.max(inferEnemyLevel(wt, charLvl), bossType == "Pinnacle" and 82 or math.floor(charLvl))
+    cfg.resistancePenalty = resPen
+    -- Bossing: NEVER assume "killed recently" or rare mapping-only procs!
+    cfg.conditionKilledRecently = false
+    cfg.conditionUsingFlask = false
+  end
+  rebuildCalcs()
+end
+
+local function detectManualBuffs()
+  local buffs = {}
+  local seen = {}
+  if not build or not build.skillsTab or not build.skillsTab.socketGroupList then return buffs end
+  for _, grp in ipairs(build.skillsTab.socketGroupList) do
+    if grp.enabled ~= false and grp.gemList and grp.gemList[1] then
+      local g = grp.gemList[1]
+      local name = (g.gemData and g.gemData.name) or g.nameSpec or ""
+      local lower = name:lower()
+      if name ~= "" and not seen[lower] then
+        local isManual =
+          lower:find("mark") or lower:find("curse") or lower:find("conductivity") or
+          lower:find("flammability") or lower:find("hypothermia") or lower:find("despair") or
+          lower:find("vulnerability") or lower:find("enfeeble") or lower:find("temporal chains") or
+          lower:find("cry") or lower:find("parry") or lower:find("barrage") or
+          lower:find("offering") or lower:find("sigil") or lower:find("exposure") or
+          lower:find("banner") or lower:find("blood") or lower:find("berserk")
+        if isManual then
+          seen[lower] = true
+          table.insert(buffs, name)
+        end
+      end
+    end
+  end
+  return buffs
+end
+
+local function loadBuildXml(xmlText, name, opts)
+  if not xmlText or xmlText == "" then
+    return { ok = false, error = "Empty PoB2 XML" }
+  end
+  if GlobalCache and GlobalCache.cachedData then
+    pcall(wipeGlobalCache)
+  end
+  local nextCharName = name or "Exile"
+  __mainObject__.main:SetMode("BUILD", false, nextCharName, xmlText, true)
+  -- PoB2 needs 2 frames to finish Init -> load xmlSectionList (Skills/Items/Tree) -> BuildOutput!
+  runCallback("OnFrame")
+  runCallback("OnFrame")
+  build = __mainObject__.main.modes["BUILD"]
+  if not build or not build.calcsTab or not build.calcsTab.mainOutput then
+    currentRawXml = nil
+    return { ok = false, error = "PoB2 failed to initialize build state" }
+  end
+  -- Commit active state ONLY after PoB2 validates & computes the build cleanly!
+  currentRawXml = xmlText
+  currentCharName = nextCharName
+
+  local rawUnbuffed = extractOutput(build.calcsTab.mainOutput)
+  local charLvl = num(build.characterLevel, 1)
+  local actGuess, actResPen = inferCampaignActFromLevel(charLvl)
+
+  applyScenario("unbuffed", opts)
+  local unbuffedActAdjusted = extractOutput(build.calcsTab.mainOutput)
+
+  applyScenario("mapping", opts)
+  local mappingStats = extractOutput(build.calcsTab.mainOutput)
+
+  applyScenario("bossing", opts)
+  local bossingStats = extractOutput(build.calcsTab.mainOutput)
+
+  -- Default active state to the requested farming goal (or balanced -> bossing for honest single-target math)
+  local goal = tostring((opts and opts.farmingGoal) or "balanced"):lower()
+  if goal == "mapping" or goal == "mobs" then
+    applyScenario("mapping", opts)
+  else
+    applyScenario("bossing", opts)
+  end
+
+  return {
+    ok = true,
+    characterLevel = charLvl,
+    inferredAct = actGuess,
+    appliedResPenalty = actResPen,
+    rawUnbuffed = rawUnbuffed,
+    unbuffed = unbuffedActAdjusted,
+    mapping = mappingStats,
+    bossing = bossingStats,
+    manualBuffs = detectManualBuffs(),
+  }
+end
+
+-- Anti-PoB-warrior mechanical trap & utility tags for PoE 2 1.0 support gems
+local function analyzeSupportTraps(gemName, descText, baseOut, newOut)
+  local n = tostring(gemName or ""):lower()
+  local d = tostring(descText or ""):lower()
+  local warnings = {}
+  local tags = {}
+
+  if n:find("elemental focus") or d:find("cannot inflict elemental ailments") then
+    table.insert(warnings, "Disables Shock, Freeze & Ignite on this skill — hurts Herald / Shock synergies!")
+    table.insert(tags, "no-ailments")
+  end
+  if n:find("brutality") or d:find("deal no elemental") or d:find("deal no chaos") then
+    table.insert(warnings, "Removes ALL Elemental & Chaos damage — only use on pure Physical builds.")
+    table.insert(tags, "pure-phys-only")
+  end
+  if n:find("concentrated effect") or d:find("less area of effect") then
+    table.insert(warnings, "Shrinks AoE — strong for Bossing, feels worse for fast map clearing.")
+    table.insert(tags, "boss-only-aoe")
+  end
+  if n:find("ambush") or n:find("execute") or d:find("on low life") or d:find("on full life") then
+    table.insert(warnings, "Conditional damage bonus — inflated on paper if target isn't in that HP range.")
+    table.insert(tags, "conditional")
+  end
+  if n:find("controlled destruction") or d:find("less critical") then
+    table.insert(warnings, "Reduces Crit Chance — avoid if your build scales Crit or Cast on Crit.")
+    table.insert(tags, "anti-crit")
+  end
+  if n:find("electrocute") or n:find("freeze") or n:find("glaciation") or n:find("blind") or n:find("pin") or n:find("maim") or n:find("overpower") or n:find("ruthless") or n:find("hinder") then
+    table.insert(tags, "cc-utility")
+  end
+  if n:find("chain") or n:find("fork") or n:find("scattershot") or n:find("pierce") or n:find("magnified") or n:find("martial tempo") or n:find("rapid") then
+    table.insert(tags, "clear-feel")
+  end
+
+  local manaBefore = num(baseOut.ManaCost, 0)
+  local manaAfter = num(newOut.ManaCost, 0)
+  if manaBefore > 0 and (manaAfter - manaBefore) / manaBefore >= 0.35 and manaAfter >= 25 then
+    table.insert(warnings, string.format("High Mana cost jump (+%d%% → %d mana/use).", math.floor(((manaAfter - manaBefore) / manaBefore) * 100 + 0.5), math.floor(manaAfter + 0.5)))
+  end
+
+  return warnings, tags
+end
+
+local function isLineageSupport(gemData)
+  if not gemData then return false end
+  if gemData.lineage or gemData.isLineage then return true end
+  local tags = gemData.tags or {}
+  if tags.lineage then return true end
+  local id = tostring(gemData.id or ""):lower()
+  local name = tostring(gemData.name or ""):lower()
+  if id:find("lineage") or name:find("'s ") or name:find("’s ") then
+    return true
+  end
+  local ge = gemData.grantedEffect
+  if ge and ge.isLineage then return true end
+  return false
+end
+
+local fallbackAnointRecipes = nil
+local function getFallbackAnointRecipes()
+  if fallbackAnointRecipes ~= nil then return fallbackAnointRecipes end
+  fallbackAnointRecipes = {}
+  local fPath = pobDir .. "\\TreeData\\0_5\\tree.lua"
+  local okLoad, tree05 = pcall(dofile, fPath)
+  if okLoad and type(tree05) == "table" and type(tree05.nodes) == "table" then
+    for _, n in pairs(tree05.nodes) do
+      if type(n) == "table" and n.name and type(n.recipe) == "table" and #n.recipe > 0 then
+        local list = {}
+        for _, em in ipairs(n.recipe) do
+          table.insert(list, tostring(em))
+        end
+        fallbackAnointRecipes[tostring(n.name):lower()] = list
+      end
+    end
+  end
+  return fallbackAnointRecipes
+end
+
+local function findMainSocketGroup()
+  if not build or not build.skillsTab or not build.skillsTab.socketGroupList then return nil, 1 end
+  local idx = num(build.mainSocketGroup, 1)
+  local grp = build.skillsTab.socketGroupList[idx]
+  if grp and grp.gemList and grp.gemList[1] then
+    return grp, idx
+  end
+  for i, g in ipairs(build.skillsTab.socketGroupList) do
+    if g.enabled ~= false and g.gemList and g.gemList[1] then
+      return g, i
+    end
+  end
+  return nil, 1
+end
+
+local function runSupportGemScan(calcFunc, calcBase)
+  local grp = findMainSocketGroup()
+  if not grp then
+    return { mainSkill = "", availableNow = {}, lineageSupports = {}, utilityOptions = {}, currentSupports = {} }
+  end
+  pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+  local activeSkills = grp.displaySkillList
+  if (not activeSkills or not activeSkills[1]) and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill then
+    activeSkills = { build.calcsTab.mainEnv.player.mainSkill }
+  end
+  if not activeSkills or not activeSkills[1] then
+    return { mainSkill = "", availableNow = {}, lineageSupports = {}, utilityOptions = {}, currentSupports = {} }
+  end
+
+  local mainSkillName = (grp.gemList[1].gemData and grp.gemList[1].gemData.name) or grp.gemList[1].nameSpec or "Main Skill"
+  local equippedNames = {}
+  local currentSupports = {}
+  for i = 2, #grp.gemList do
+    local g = grp.gemList[i]
+    local gName = (g.gemData and g.gemData.name) or g.nameSpec or ""
+    if gName ~= "" then
+      equippedNames[gName:lower()] = true
+      table.insert(currentSupports, gName)
+    end
+  end
+
+  local baseDps = num(calcBase.CombinedDPS, num(calcBase.TotalDPS, num(calcBase.AverageDamage, 0)))
+  local availableNow = {}
+  local lineageSupports = {}
+  local utilityOptions = {}
+  local slotIdx = #grp.gemList + 1
+
+  for gemId, gemData in pairs(build.data.gems or {}) do
+    if gemData and gemData.grantedEffect and gemData.grantedEffect.support then
+      local gName = gemData.name or ""
+      if gName ~= "" and not equippedNames[gName:lower()] then
+        local okSupport = false
+        for _, activeSkill in ipairs(activeSkills) do
+          local sOk, canSup = pcall(calcLib.canGrantedEffectSupportActiveSkill, gemData.grantedEffect, activeSkill)
+          if sOk and canSup then
+            okSupport = true
+            break
+          end
+        end
+
+        if okSupport then
+          grp.gemList[slotIdx] = {
+            level = build.skillsTab:ProcessGemLevel(gemData) or gemData.naturalMaxLevel or 1,
+            quality = 0,
+            count = 1,
+            enabled = true,
+            enableGlobal1 = true,
+            enableGlobal2 = true,
+            gemId = gemData.id,
+            nameSpec = gemData.name,
+            skillId = gemData.grantedEffectId,
+            gemData = gemData,
+          }
+          local cOk, out = pcall(calcFunc, nil, false, nil, true)
+          grp.gemList[slotIdx] = nil
+
+          if cOk and out then
+            local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+            local dPct = pctDelta(baseDps, newDps)
+            local desc = (gemData.grantedEffect and gemData.grantedEffect.description) or ""
+            local warnings, tags = analyzeSupportTraps(gName, desc, calcBase, out)
+            local entry = {
+              name = gName,
+              dpsDeltaPct = dPct,
+              dpsAbs = round1(newDps - baseDps),
+              manaCostDelta = round1(num(out.ManaCost, 0) - num(calcBase.ManaCost, 0)),
+              lineage = isLineageSupport(gemData),
+              reqLevel = num(gemData.reqLevel, 1),
+              warnings = warnings,
+              tags = tags,
+              description = tostring(desc):sub(1, 180),
+            }
+            if entry.lineage then
+              table.insert(lineageSupports, entry)
+            else
+              table.insert(availableNow, entry)
+              for _, t in ipairs(tags) do
+                if t == "cc-utility" or t == "clear-feel" then
+                  table.insert(utilityOptions, entry)
+                  break
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(availableNow, function(a, b) return a.dpsDeltaPct > b.dpsDeltaPct end)
+  table.sort(lineageSupports, function(a, b) return a.dpsDeltaPct > b.dpsDeltaPct end)
+  table.sort(utilityOptions, function(a, b) return a.dpsDeltaPct > b.dpsDeltaPct end)
+
+  local function takeTop(list, n)
+    local out = {}
+    for i = 1, math.min(#list, n) do out[i] = list[i] end
+    return out
+  end
+
+  return {
+    mainSkill = mainSkillName,
+    currentSupports = currentSupports,
+    availableNow = takeTop(availableNow, 12),
+    lineageSupports = takeTop(lineageSupports, 8),
+    utilityOptions = takeTop(utilityOptions, 8),
+  }
+end
+
+local function scoreMetric(dpsPct, ehpPct, focusTick)
+  -- focusTick 1 = max damage, 4 = balanced, 7 = max defense
+  local t = num(focusTick, 4)
+  local defW = (t - 1) / 6.0 -- 0.0 at tick 1, 0.5 at tick 4, 1.0 at tick 7
+  local offW = 1.0 - defW
+  return dpsPct * offW + ehpPct * defW
+end
+
+local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAnoints)
+  if not build or not build.spec or not build.spec.nodes then
+    return { nextPassives = {}, respecCandidates = {}, ascendancyOrder = {}, anointments = {} }
+  end
+
+  local baseDps = num(calcBase.CombinedDPS, num(calcBase.TotalDPS, num(calcBase.AverageDamage, 0)))
+  local baseEhp = num(calcBase.TotalEHP, 0)
+  local baseLife = num(calcBase.Life, 0)
+  local baseEs = num(calcBase.EnergyShield, 0)
+
+  local nextPassives = {}
+  local respecCandidates = {}
+  local ascendancyOrder = {}
+  local anointments = {}
+
+  local curAsc = tostring(build.spec.curAscendClassName or ""):lower()
+  local curClass = tostring(build.spec.curClassName or ""):lower()
+
+  -- 1. Reachable unallocated Notables & Keystones (real path-cost DPS/pt & EHP/pt!)
+  for id, node in pairs(build.spec.nodes) do
+    if node and node.dn and node.dn ~= "" then
+      local isAlloc = build.spec.allocNodes[id] ~= nil
+      local isNotableOrKeystone = (node.type == "Notable" or node.type == "Keystone")
+
+      if not isAlloc and isNotableOrKeystone and not node.ascendancyName and node.path and node.pathDist and node.pathDist >= 1 and node.pathDist <= 8 then
+        local addSet = {}
+        for _, pNode in ipairs(node.path) do
+          addSet[pNode] = true
+        end
+        addSet[node] = true
+        local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
+        if cOk and out then
+          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+          local newEhp = num(out.TotalEHP, 0)
+          local dPct = pctDelta(baseDps, newDps)
+          local ePct = pctDelta(baseEhp, newEhp)
+          local pts = math.max(1, num(node.pathDist, 1))
+          if dPct > 0.5 or ePct > 0.5 then
+            table.insert(nextPassives, {
+              id = tostring(id),
+              name = node.dn,
+              type = node.type,
+              points = pts,
+              dpsDeltaPct = dPct,
+              ehpDeltaPct = ePct,
+              dpsPerPoint = round1(dPct / pts),
+              ehpPerPoint = round1(ePct / pts),
+              scorePerPoint = round1(scoreMetric(dPct, ePct, focusTick) / pts),
+              lifeDelta = math.floor(num(out.Life, 0) - baseLife + 0.5),
+              esDelta = math.floor(num(out.EnergyShield, 0) - baseEs + 0.5),
+              stats = node.sd or {},
+            })
+          end
+        end
+      end
+
+      -- 2. Allocated notables check for Respec Wins (find weak allocated notables!)
+      if isAlloc and node.type == "Notable" and not node.ascendancyName then
+        local remSet = { [node] = true }
+        local cOk, out = pcall(calcFunc, { removeNodes = remSet }, false, nil, false)
+        if cOk and out then
+          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+          local newEhp = num(out.TotalEHP, 0)
+          local lossDps = round1(-pctDelta(baseDps, newDps))
+          local lossEhp = round1(-pctDelta(baseEhp, newEhp))
+          table.insert(respecCandidates, {
+            id = tostring(id),
+            name = node.dn,
+            dpsLossPct = lossDps,
+            ehpLossPct = lossEhp,
+            combinedValue = round1(scoreMetric(lossDps, lossEhp, focusTick)),
+            stats = node.sd or {},
+          })
+        end
+      end
+
+      -- 3. Unallocated Ascendancy Notables (current Ascendancy, or all class Ascendancies if not yet ascended!)
+      if not isAlloc and node.ascendancyName and node.type == "Notable" then
+        local ascLower = tostring(node.ascendancyName):lower()
+        local matchAsc = (curAsc ~= "" and curAsc ~= "none" and ascLower == curAsc)
+        if not matchAsc and (curAsc == "" or curAsc == "none") and build.spec.tree and build.spec.tree.classes then
+          local cls = build.spec.tree.classes[build.spec.curClassId]
+          if cls and cls.ascendancies then
+            for _, aInfo in pairs(cls.ascendancies) do
+              if aInfo and tostring(aInfo.name or ""):lower() == ascLower then
+                matchAsc = true
+                break
+              end
+            end
+          end
+        end
+        if matchAsc then
+          local addSet = { [node] = true }
+          local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
+          if cOk and out then
+            local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+            local newEhp = num(out.TotalEHP, 0)
+            local dPct = pctDelta(baseDps, newDps)
+            local ePct = pctDelta(baseEhp, newEhp)
+            table.insert(ascendancyOrder, {
+              id = tostring(id),
+              name = node.dn,
+              ascendancy = node.ascendancyName,
+              dpsDeltaPct = dPct,
+              ehpDeltaPct = ePct,
+              score = round1(scoreMetric(dPct, ePct, focusTick)),
+              stats = node.sd or {},
+            })
+          end
+        end
+      end
+
+      -- 4. All Anointable Notables (prefer native 1.0 tree recipe; fall back to 0.5 recipe table by Notable name!)
+      local treeNode = build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[id]
+      local recipe = node.recipe or (treeNode and treeNode.recipe)
+      if (not recipe or #recipe == 0) and includeAnoints and not node.ascendancyName and node.type == "Notable" then
+        local fb = getFallbackAnointRecipes()
+        recipe = fb[tostring(node.dn):lower()]
+      end
+      local canAnoint = (recipe and #recipe > 0)
+      if includeAnoints and not isAlloc and node.type == "Notable" and not node.ascendancyName and canAnoint then
+        local addSet = { [node] = true }
+        local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
+        if cOk and out then
+          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+          local newEhp = num(out.TotalEHP, 0)
+          local dPct = pctDelta(baseDps, newDps)
+          local ePct = pctDelta(baseEhp, newEhp)
+          if dPct > 0.8 or ePct > 0.8 then
+            local emotions = {}
+            if recipe and #recipe > 0 then
+              for _, em in ipairs(recipe) do
+                table.insert(emotions, tostring(em))
+              end
+            end
+            table.insert(anointments, {
+              id = tostring(id),
+              name = node.dn,
+              emotions = emotions,
+              dpsDeltaPct = dPct,
+              ehpDeltaPct = ePct,
+              score = round1(scoreMetric(dPct, ePct, focusTick)),
+              lifeDelta = math.floor(num(out.Life, 0) - baseLife + 0.5),
+              esDelta = math.floor(num(out.EnergyShield, 0) - baseEs + 0.5),
+              stats = node.sd or {},
+            })
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(nextPassives, function(a, b) return a.scorePerPoint > b.scorePerPoint end)
+  table.sort(respecCandidates, function(a, b) return a.combinedValue < b.combinedValue end)
+  table.sort(ascendancyOrder, function(a, b) return a.score > b.score end)
+  table.sort(anointments, function(a, b) return a.score > b.score end)
+
+  local function takeTop(list, n)
+    local out = {}
+    for i = 1, math.min(#list, n) do out[i] = list[i] end
+    return out
+  end
+
+  -- Only flag real respec wins where the weakest allocated notable is clearly weaker than the top unallocated per-point gain!
+  local bestGainPerPt = (nextPassives[1] and nextPassives[1].scorePerPoint) or 0
+  local respecWins = {}
+  for _, rc in ipairs(respecCandidates) do
+    if bestGainPerPt > 1.0 and rc.combinedValue < bestGainPerPt * 0.65 then
+      table.insert(respecWins, rc)
+      if #respecWins >= 5 then break end
+    end
+  end
+
+  return {
+    nextPassives = takeTop(nextPassives, 15),
+    respecWins = respecWins,
+    ascendancyOrder = takeTop(ascendancyOrder, 8),
+    anointments = takeTop(anointments, 20),
+  }
+end
+
+local function runStatWeights(calcFunc, calcBase)
+  local baseDps = num(calcBase.CombinedDPS, num(calcBase.TotalDPS, num(calcBase.AverageDamage, 0)))
+  local baseEhp = num(calcBase.TotalEHP, 0)
+  local probes = {
+    { label = "+1 to Level of all Skill Gems", mod = "+1 to Level of all Skill Gems", jewelMod = false },
+    { label = "+10% Attack Speed", mod = "10% increased Attack Speed", jewelMod = true },
+    { label = "+10% Cast Speed", mod = "10% increased Cast Speed", jewelMod = true },
+    { label = "+20% Increased Damage", mod = "20% increased Damage", jewelMod = true },
+    { label = "+40% Critical Hit Chance", mod = "40% increased Critical Hit Chance", jewelMod = true },
+    { label = "+20% Critical Damage Bonus", mod = "+20% to Critical Damage Bonus", jewelMod = true },
+    { label = "+100 Maximum Life", mod = "+100 to maximum Life", jewelMod = false },
+    { label = "+15% Maximum Energy Shield", mod = "15% increased maximum Energy Shield", jewelMod = true },
+    { label = "+20% Armour / Evasion", mod = "20% increased Armour and Evasion", jewelMod = true },
+    { label = "+15% All Elemental Resistances", mod = "+15% to all Elemental Resistances", jewelMod = true },
+  }
+
+  local weights = {}
+  local jewelPriority = {}
+  local customTextBase = (build.configTab and build.configTab.input and build.configTab.input.customMods) or ""
+
+  for _, p in ipairs(probes) do
+    if build.configTab and build.configTab.input then
+      build.configTab.input.customMods = (customTextBase ~= "" and (customTextBase .. "\n") or "") .. p.mod
+      pcall(function() build.configTab:BuildModList() end)
+      local cOk, out = pcall(function()
+        build.calcsTab:BuildOutput()
+        return build.calcsTab.mainOutput
+      end)
+      build.configTab.input.customMods = customTextBase
+      if cOk and out then
+        local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+        local newEhp = num(out.TotalEHP, 0)
+        local dPct = pctDelta(baseDps, newDps)
+        local ePct = pctDelta(baseEhp, newEhp)
+        if math.abs(dPct) >= 0.2 or math.abs(ePct) >= 0.2 then
+          local row = { label = p.label, dpsDeltaPct = dPct, ehpDeltaPct = ePct }
+          table.insert(weights, row)
+          if p.jewelMod then
+            table.insert(jewelPriority, row)
+          end
+        end
+      end
+    end
+  end
+
+  if build.configTab and build.configTab.input then
+    build.configTab.input.customMods = customTextBase
+    pcall(function() build.configTab:BuildModList() end)
+    pcall(function() build.calcsTab:BuildOutput() end)
+  end
+
+  table.sort(weights, function(a, b) return (a.dpsDeltaPct + a.ehpDeltaPct) > (b.dpsDeltaPct + b.ehpDeltaPct) end)
+  table.sort(jewelPriority, function(a, b) return (a.dpsDeltaPct + a.ehpDeltaPct) > (b.dpsDeltaPct + b.ehpDeltaPct) end)
+  return weights, jewelPriority
+end
+
+local function normalizeSlotName(slotRaw)
+  local raw = tostring(slotRaw or "")
+  local s = raw:lower()
+  if build and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[raw] then
+    return raw
+  end
+  if s:find("weapon 2 swap") then return "Weapon 2 Swap" end
+  if s:find("weapon 1 swap") then return "Weapon 1 Swap" end
+  if s:find("weapon 2") or s:find("offhand") or s:find("shield") or s:find("quiver") or s:find("focus") then return "Weapon 2" end
+  if s:find("weapon") or s:find("bow") or s:find("spear") or s:find("staff") or s:find("wand") or s:find("crossbow") or s:find("mace") or s:find("quarterstaff") or s:find("sword") or s:find("axe") or s:find("sceptre") then return "Weapon 1" end
+  if s:find("helm") then return "Helmet" end
+  if s:find("body") or s:find("chest") then return "Body Armour" end
+  if s:find("glove") then return "Gloves" end
+  if s:find("boot") then return "Boots" end
+  if s:find("amulet") then return "Amulet" end
+  if s:find("ring 3") then return "Ring 3" end
+  if s:find("ring 2") then return "Ring 2" end
+  if s:find("ring") then return "Ring 1" end
+  if s:find("belt") then return "Belt" end
+  return raw
+end
+
+local function simulateSingleItem(slotRaw, itemText)
+  if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
+  if not itemText or itemText == "" then return { ok = false, error = "Empty item text" } end
+  local okItem, itemObj = pcall(function() return new("Item"):Item(itemText) end)
+  if not okItem or not itemObj or not itemObj.base then
+    return { ok = false, error = "PoB2 could not parse item text" }
+  end
+  local slot = normalizeSlotName(slotRaw ~= "" and slotRaw or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
+  local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+  local cOk, out = pcall(calcFunc, { repSlotName = slot, repItem = itemObj }, false, nil, false)
+  if not cOk or not out then
+    return { ok = false, error = "PoB2 simulation failed for slot " .. tostring(slot) }
+  end
+  local b = extractOutput(calcBase)
+  local a = extractOutput(out)
+  local warnings = {}
+  if a.fireRes < 75 and a.fireRes < b.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", b.fireRes, a.fireRes)) end
+  if a.coldRes < 75 and a.coldRes < b.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", b.coldRes, a.coldRes)) end
+  if a.lightningRes < 75 and a.lightningRes < b.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", b.lightningRes, a.lightningRes)) end
+  if itemObj.requirements then
+    if num(itemObj.requirements.str, 0) > a.str then table.insert(warnings, string.format("Short %d Strength", num(itemObj.requirements.str, 0) - a.str)) end
+    if num(itemObj.requirements.dex, 0) > a.dex then table.insert(warnings, string.format("Short %d Dexterity", num(itemObj.requirements.dex, 0) - a.dex)) end
+    if num(itemObj.requirements.int, 0) > a.int then table.insert(warnings, string.format("Short %d Intelligence", num(itemObj.requirements.int, 0) - a.int)) end
+  end
+  return {
+    ok = true,
+    slot = slot,
+    itemName = itemObj.name or itemObj.baseName or "Simulated Item",
+    dpsDeltaPct = pctDelta(b.combinedDps, a.combinedDps),
+    ehpDeltaPct = pctDelta(b.totalEhp, a.totalEhp),
+    lifeDelta = a.life - b.life,
+    esDelta = a.energyShield - b.energyShield,
+    resDeltas = {
+      fire = a.fireRes - b.fireRes,
+      cold = a.coldRes - b.coldRes,
+      lightning = a.lightningRes - b.lightningRes,
+      chaos = a.chaosRes - b.chaosRes,
+    },
+    before = b,
+    after = a,
+    warnings = warnings,
+  }
+end
+
+local function simulateBundle(itemsList)
+  if not build or not build.itemsTab or not build.calcsTab then return { ok = false, error = "No build loaded" } end
+  if type(itemsList) ~= "table" or #itemsList == 0 then return { ok = false, error = "Empty bundle" } end
+  local before = extractOutput(build.calcsTab.mainOutput)
+  local savedSlots = {}
+  local addedIds = {}
+  local simulatedSlots = {}
+
+  local usedSlots = {}
+  local okSim, after = pcall(function()
+    for _, entry in ipairs(itemsList) do
+      local okItem, itemObj = pcall(function() return new("Item"):Item(entry.itemText or "") end)
+      if okItem and itemObj and itemObj.base then
+        local slotName = normalizeSlotName(entry.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "")
+        if slotName == "Ring 1" and usedSlots["Ring 1"] and build.itemsTab.slots["Ring 2"] then
+          slotName = "Ring 2"
+        end
+        local slotObj = build.itemsTab.slots and build.itemsTab.slots[slotName]
+        if slotObj then
+          usedSlots[slotName] = true
+          if savedSlots[slotName] == nil then
+            savedSlots[slotName] = slotObj.selItemId or 0
+          end
+          build.itemsTab:AddItem(itemObj, true)
+          if itemObj.id then
+            table.insert(addedIds, itemObj.id)
+            slotObj:SetSelItemId(itemObj.id)
+            table.insert(simulatedSlots, slotName)
+          end
+        end
+      end
+    end
+    rebuildCalcs()
+    return extractOutput(build.calcsTab.mainOutput)
+  end)
+
+  -- ALWAYS restore exact original equipped state (clean both items map AND itemOrderList even on error)!
+  pcall(function()
+    for slotName, prevId in pairs(savedSlots) do
+      if build.itemsTab.slots[slotName] then
+        build.itemsTab.slots[slotName]:SetSelItemId(prevId)
+      end
+    end
+    local removedSet = {}
+    for _, id in ipairs(addedIds) do
+      removedSet[id] = true
+      if build.itemsTab.items then build.itemsTab.items[id] = nil end
+    end
+    if build.itemsTab.itemOrderList then
+      for i = #build.itemsTab.itemOrderList, 1, -1 do
+        if removedSet[build.itemsTab.itemOrderList[i]] then
+          table.remove(build.itemsTab.itemOrderList, i)
+        end
+      end
+    end
+    rebuildCalcs()
+  end)
+
+  if not okSim or type(after) ~= "table" then
+    return { ok = false, error = "Bundle simulation failed: " .. tostring(after) }
+  end
+
+  local warnings = {}
+  if after.fireRes < 75 and after.fireRes < before.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", before.fireRes, after.fireRes)) end
+  if after.coldRes < 75 and after.coldRes < before.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", before.coldRes, after.coldRes)) end
+  if after.lightningRes < 75 and after.lightningRes < before.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", before.lightningRes, after.lightningRes)) end
+
+  return {
+    ok = true,
+    slots = simulatedSlots,
+    dpsDeltaPct = pctDelta(before.combinedDps, after.combinedDps),
+    ehpDeltaPct = pctDelta(before.totalEhp, after.totalEhp),
+    lifeDelta = after.life - before.life,
+    esDelta = after.energyShield - before.energyShield,
+    before = before,
+    after = after,
+    warnings = warnings,
+  }
+end
+
+local function simulateWhatIf(req)
+  if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
+  local before = extractOutput(build.calcsTab.mainOutput)
+  local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+  local override = {}
+  local notes = {}
+
+  -- Passive node name adds/removes (include travel path nodes in BOTH calculation and export so they always match!)
+  if type(req.addNodeNames) == "table" and #req.addNodeNames > 0 then
+    override.addNodes = {}
+    for _, targetName in ipairs(req.addNodeNames) do
+      local tl = tostring(targetName):lower()
+      for _, node in pairs(build.spec.nodes or {}) do
+        if node.dn and node.dn:lower() == tl then
+          if node.path then
+            for _, pNode in ipairs(node.path) do
+              override.addNodes[pNode] = true
+            end
+          end
+          override.addNodes[node] = true
+          table.insert(notes, "+Node: " .. node.dn .. (node.pathDist and (" (" .. tostring(node.pathDist) .. " pts)") or ""))
+          break
+        end
+      end
+    end
+  end
+  if type(req.removeNodeNames) == "table" and #req.removeNodeNames > 0 then
+    override.removeNodes = {}
+    for _, targetName in ipairs(req.removeNodeNames) do
+      local tl = tostring(targetName):lower()
+      for _, node in pairs(build.spec.nodes or {}) do
+        if node.dn and node.dn:lower() == tl then
+          override.removeNodes[node] = true
+          table.insert(notes, "-Node: " .. node.dn)
+          break
+        end
+      end
+    end
+  end
+
+  if req.itemText and req.itemText ~= "" then
+    local okItem, itemObj = pcall(function() return new("Item"):Item(req.itemText) end)
+    if okItem and itemObj and itemObj.base then
+      local slot = normalizeSlotName((req.slot and req.slot ~= "") and req.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
+      override.repSlotName = slot
+      override.repItem = itemObj
+      table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
+    end
+  end
+
+  local out = nil
+  local cOk, resOut = pcall(calcFunc, override, false, nil, false)
+  if cOk and resOut then
+    out = extractOutput(resOut)
+  else
+    return { ok = false, error = "PoB2 what-if calculation failed" }
+  end
+
+  local exportedXml = nil
+  local exportErr = nil
+  if req.exportXml and currentRawXml and build.SaveDB then
+    local okExp, expRes = pcall(function()
+      if override.addNodes then
+        for node in pairs(override.addNodes) do
+          if node.path then
+            for _, pNode in ipairs(node.path) do
+              build.spec.allocNodes[pNode.id] = pNode
+            end
+          end
+          build.spec.allocNodes[node.id] = node
+        end
+      end
+      if override.removeNodes then
+        for node in pairs(override.removeNodes) do
+          build.spec.allocNodes[node.id] = nil
+        end
+      end
+      if build.spec.BuildAllDependsAndPaths then
+        build.spec:BuildAllDependsAndPaths()
+      end
+      return build:SaveDB("code")
+    end)
+    if okExp and type(expRes) == "string" and expRes:find("<PathOfBuilding") then
+      exportedXml = expRes
+    elseif not okExp then
+      exportErr = tostring(expRes)
+    end
+    -- Always restore original XML cleanly!
+    pcall(loadBuildXml, currentRawXml, currentCharName, req)
+  end
+
+  return {
+    ok = true,
+    notes = notes,
+    dpsDeltaPct = pctDelta(before.combinedDps, out.combinedDps),
+    ehpDeltaPct = pctDelta(before.totalEhp, out.totalEhp),
+    lifeDelta = out.life - before.life,
+    esDelta = out.energyShield - before.energyShield,
+    before = before,
+    after = out,
+    exportedXml = exportedXml,
+    exportErr = exportErr,
+  }
+end
+
+emitJson({ ok = true, event = "ready", version = tostring(launch and launch.versionNumber or "unknown") })
+
+-- Persistent JSON-RPC stdin loop
+while true do
+  local line = io.stdin:read("*l")
+  if not line then break end
+  if line ~= "" then
+    local okDec, req = pcall(dkjson.decode, line)
+    if not okDec or type(req) ~= "table" then
+      emitJson({ ok = false, id = nil, error = "Invalid JSON command" })
+    else
+      local reqId = req.id
+      local cmd = tostring(req.cmd or "")
+      local okRun, resp = pcall(function()
+        if cmd == "PING" then
+          return { ok = true, pong = true, hasBuild = (currentRawXml ~= nil) }
+        elseif cmd == "LOAD_XML" then
+          return loadBuildXml(req.xml, req.characterName, req)
+        elseif cmd == "LAB_REPORT" then
+          if req.xml and req.xml ~= currentRawXml then
+            local loaded = loadBuildXml(req.xml, req.characterName, req)
+            if not loaded.ok then return loaded end
+          end
+          if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local goal = tostring(req.farmingGoal or "balanced"):lower()
+          applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+          local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+          local supports = runSupportGemScan(calcFunc, calcBase)
+          local treeData = runPassiveAndAnointScan(calcFunc, calcBase, req.focusTick or 4, req.includeAnoints ~= false)
+          local weights, jewelPriority = runStatWeights(calcFunc, calcBase)
+          return {
+            ok = true,
+            scenario = (goal == "mapping" or goal == "mobs") and "mapping" or "bossing",
+            stats = extractOutput(calcBase),
+            supportGems = supports,
+            nextPassives = treeData.nextPassives,
+            respecWins = treeData.respecWins,
+            ascendancyOrder = treeData.ascendancyOrder,
+            anointments = treeData.anointments,
+            statWeights = weights,
+            jewelPriority = jewelPriority,
+            manualBuffs = detectManualBuffs(),
+          }
+        elseif cmd == "SIMULATE_ITEM" then
+          if req.xml and req.xml ~= currentRawXml then
+            local loaded = loadBuildXml(req.xml, req.characterName, req)
+            if not loaded.ok then return loaded end
+          end
+          if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local goal = tostring(req.farmingGoal or "balanced"):lower()
+          applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+          return simulateSingleItem(req.slot or "", req.itemText or "")
+        elseif cmd == "SIMULATE_BUNDLE" then
+          if req.xml and req.xml ~= currentRawXml then
+            local loaded = loadBuildXml(req.xml, req.characterName, req)
+            if not loaded.ok then return loaded end
+          end
+          if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local goal = tostring(req.farmingGoal or "balanced"):lower()
+          applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+          return simulateBundle(req.items or {})
+        elseif cmd == "SIMULATE_WHATIF" then
+          if req.xml and req.xml ~= currentRawXml then
+            local loaded = loadBuildXml(req.xml, req.characterName, req)
+            if not loaded.ok then return loaded end
+          end
+          if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local goal = tostring(req.farmingGoal or "balanced"):lower()
+          applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+          return simulateWhatIf(req)
+        elseif cmd == "QUIT" then
+          return { ok = true, quitting = true }
+        else
+          return { ok = false, error = "Unknown cmd: " .. cmd }
+        end
+      end)
+      if not okRun then
+        emitJson({ ok = false, id = reqId, error = tostring(resp) })
+      else
+        resp.id = reqId
+        emitJson(resp)
+        if cmd == "QUIT" then break end
+      end
+    end
+  end
+end

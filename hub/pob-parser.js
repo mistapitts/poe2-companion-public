@@ -121,15 +121,16 @@ async function resolvePobInputToXml(rawInput = '') {
     return trimmed;
   }
 
-  // Decode Base64url + zlib inflate
+  // Decode Base64url + zlib inflate with a strict 4 MB expanded-size cap (zip-bomb protection!)
+  if (trimmed.length > 1024 * 1024) return null;
   const cleanB64 = trimmed.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
   const buf = Buffer.from(cleanB64, 'base64');
   let xml = '';
   try {
-    xml = zlib.inflateSync(buf).toString('utf8');
+    xml = zlib.inflateSync(buf, { maxOutputLength: 4 * 1024 * 1024 }).toString('utf8');
   } catch {
     try {
-      xml = zlib.inflateRawSync(buf).toString('utf8');
+      xml = zlib.inflateRawSync(buf, { maxOutputLength: 4 * 1024 * 1024 }).toString('utf8');
     } catch {
       return null;
     }
@@ -378,6 +379,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   const moveSpeedMod = Number(stats.EffectiveMovementSpeedMod || 1);
   const moveSpeedPct = Math.round((moveSpeedMod - 1) * 100);
 
+  // Reject completely empty <PathOfBuilding2/> roots that carry no Build/Skills/Tree/Items data
+  if (!buildMatch && !skills.length && !passiveNodes.length && !Object.keys(equipped).length) {
+    return null;
+  }
+
   return {
     importedAt: new Date().toISOString(),
     source: 'pob2',
@@ -424,6 +430,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     skills,
     equipped,
     jewels,
+    rawXml: xmlText,
   };
 }
 

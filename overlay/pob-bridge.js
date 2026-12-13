@@ -143,7 +143,7 @@ class Pob2Bridge {
     try {
       return fs
         .readdirSync(this.buildsDir)
-        .filter((f) => f.endsWith('.json'))
+        .filter((f) => f.endsWith('.json') && !f.endsWith('.memory.json'))
         .map((f) => {
           try {
             const parsed = JSON.parse(fs.readFileSync(path.join(this.buildsDir, f), 'utf8'));
@@ -194,6 +194,70 @@ class Pob2Bridge {
     fs.writeFileSync(tmp, JSON.stringify(build, null, 2), 'utf8');
     fs.renameSync(tmp, outPath);
     return outPath;
+  }
+
+  getDefaultMemory(characterName = '') {
+    return {
+      characterName: characterName || 'Exile',
+      updatedAt: new Date().toISOString(),
+      playstyle: {
+        waystoneTier: 'auto',
+        farmingGoal: 'balanced',
+        buttonComfort: 'medium',
+        sliderMode: 'auto',
+        focusTick: 4,
+        manualBuffsUsed: {},
+        deathPattern: '',
+      },
+      dreamNotes: [],
+      cachedAnointments: null,
+      cachedAnointmentsAt: null,
+      chatMessages: [],
+      recommendationHistory: [],
+    };
+  }
+
+  loadCharacterMemory(characterName = '') {
+    const defaults = this.getDefaultMemory(characterName);
+    if (!characterName) return defaults;
+    const slug = safeFileSlug(characterName);
+    const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
+    if (!fs.existsSync(memPath)) return defaults;
+    try {
+      const saved = JSON.parse(fs.readFileSync(memPath, 'utf8').replace(/^\uFEFF/, ''));
+      return {
+        ...defaults,
+        ...saved,
+        playstyle: { ...defaults.playstyle, ...(saved.playstyle || {}) },
+        dreamNotes: Array.isArray(saved.dreamNotes) ? saved.dreamNotes : [],
+        chatMessages: Array.isArray(saved.chatMessages) ? saved.chatMessages : [],
+        recommendationHistory: Array.isArray(saved.recommendationHistory) ? saved.recommendationHistory : [],
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  saveCharacterMemory(characterName = '', patch = {}) {
+    const cur = this.loadCharacterMemory(characterName);
+    const next = {
+      ...cur,
+      ...patch,
+      characterName: characterName || cur.characterName || 'Exile',
+      updatedAt: new Date().toISOString(),
+      playstyle: { ...cur.playstyle, ...(patch.playstyle || {}) },
+      dreamNotes: Array.isArray(patch.dreamNotes) ? patch.dreamNotes.slice(-24) : cur.dreamNotes,
+      chatMessages: Array.isArray(patch.chatMessages) ? patch.chatMessages.slice(-24) : cur.chatMessages,
+      recommendationHistory: Array.isArray(patch.recommendationHistory)
+        ? patch.recommendationHistory.slice(0, 40)
+        : cur.recommendationHistory,
+    };
+    const slug = safeFileSlug(next.characterName);
+    const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
+    const tmp = `${memPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmp, memPath);
+    return next;
   }
 
   getStatus(currentCharName = '') {
