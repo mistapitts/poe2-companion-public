@@ -95,7 +95,7 @@
           <button class="tab-btn" data-tab="price">Price Check</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
-          <button class="tab-btn" data-tab="guides">Trials &amp; Rates</button>
+          <button class="tab-btn" data-tab="ninja">💰 PoE Ninja</button>
           <button class="tab-btn" data-tab="kb">Knowledge Base <span id="kb-count-badge" class="count-pill">0</span></button>
           <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
           <button class="tab-btn" data-tab="settings">Settings</button>
@@ -154,11 +154,14 @@
               <div id="price-item-sub" class="item-sub"></div>
             </div>
             <div class="item-actions">
-              <button id="price-ask-ai-btn" class="btn btn-secondary btn-sm">Ask AI About Item</button>
+              <button id="price-ask-ai-btn" class="btn btn-secondary btn-sm">🤖 Ask AI: Keep, Craft, or Sell?</button>
             </div>
           </div>
 
           <div id="price-stat-strip" class="stat-strip"></div>
+
+          <div id="price-ninja-banner" class="ninja-instant-banner hidden"></div>
+          <div id="price-craft-banner" class="craft-hint-banner hidden"></div>
 
           <div class="price-controls">
             <label>League <select id="price-league-select"></select></label>
@@ -243,6 +246,7 @@
             <button class="btn btn-secondary btn-sm guide-subtab-btn active" data-guide-sub="zones">🗺️ Zones &amp; Quests</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="bosses">☠ Boss Directory</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="buffs">★ Permanent Buffs</button>
+            <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="trials">🏛️ Ascendancy Trials</button>
           </div>
           <span id="guide-sync-meta" class="muted small">Acts 1–6 (1.0 Launch · Auto-Updates Without Reinstall)</span>
         </div>
@@ -253,46 +257,22 @@
         <div id="guide-accordion" class="regex-accordion"></div>
       </section>
 
-      <!-- TAB 4: ASCENDANCY TRIALS CHEAT SHEET & LIVE CURRENCY RATES -->
-      <section id="tab-guides" class="tab-view hidden">
-        <div class="settings-grid">
-          <div class="settings-card">
-            <h3>Trial of the Sekhemas (Honour)</h3>
-            <div class="trial-box good">
-              <strong>✓ Always Grab (Best Boons &amp; Relics):</strong>
-              <div>• Cap <strong>Honour Resistance (75%)</strong> on Relics first!</div>
-              <div>• <strong>Hare Foot</strong> (+40% Move Speed), <strong>Silver Tongue</strong> (50% Merchant discount), <strong>All-Seeing Eye</strong> (reveals rooms)</div>
-              <div>• <strong>Righteous Fury</strong> (+50% Damage), <strong>Sacred Water</strong> fountain rooms early</div>
-            </div>
-            <div class="trial-box bad">
-              <strong>✕ NEVER Pick (Run-Ending Afflictions):</strong>
-              <div>• <strong>No Armour / No Evasion / No Energy Shield</strong> (whichever your build uses)</div>
-              <div>• <strong>-25% Movement Speed</strong> (Lethargy) or <strong>Random Room Destination</strong> (Deceptive Mirror)</div>
-              <div>• <strong>Take 5% Life/Mana/ES damage on Hit</strong> or <strong>Cannot restore Honour</strong></div>
-            </div>
-
-            <h3 style="margin-top:6px;">Trial of Chaos (Ultimatum)</h3>
-            <div class="trial-box bad">
-              <strong>✕ Deadliest Mods to Avoid:</strong>
-              <div>• <strong>Ruin / Stalking Shade</strong> (7 stacks = instant fail!)</div>
-              <div>• <strong>Petrification Statues</strong> (freeze-lock) &amp; <strong>Blood Globules</strong> (huge burst)</div>
-              <div>• <strong>Less Defences / Reduced Recovery</strong> if your build relies on leech/regen</div>
-            </div>
-            <div class="trial-box good">
-              <strong>✓ Generally Safer Picks:</strong>
-              <div>• <strong>Stormcaller Runes</strong> (easy to walk out of), <strong>Pyramid Beams</strong> (dodgeable), <strong>Monster Resistances / Speed</strong> (if high DPS)</div>
-            </div>
-          </div>
-
-          <div class="settings-card">
-            <div class="list-card-head">
-              <h3>Currency Exchange Rates</h3>
-              <button id="currency-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
-            </div>
-            <div id="currency-meta" class="muted small">Exalted Orb equivalents (via poe.ninja)</div>
-            <div id="currency-list" class="currency-list"></div>
-          </div>
+      <!-- TAB 4: AD-FREE POE NINJA PRICES HUB (ALL 13 LIVE POE 2 CATEGORIES!) -->
+      <section id="tab-ninja" class="tab-view hidden">
+        <div class="ninja-toolbar">
+          <select id="ninja-league-select" title="PoE 2 League">
+            <option value="Conquerors of Wraeclast">Conquerors of Wraeclast</option>
+            <option value="HC Conquerors of Wraeclast">HC Conquerors of Wraeclast</option>
+            <option value="Standard">Standard</option>
+            <option value="Hardcore">Hardcore</option>
+          </select>
+          <input id="ninja-search-input" type="text" placeholder="Search items (e.g. Divine, Rakiata, Omen, Audience, Jeweller, Soul Core)..." />
+          <button id="ninja-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh</button>
+          <button id="ninja-open-site-btn" class="btn btn-secondary btn-sm" title="Open current category on poe.ninja">poe.ninja ↗</button>
         </div>
+        <div id="ninja-category-pills" class="ninja-cat-pills"></div>
+        <div id="ninja-meta" class="muted small">Live ad-free PoE 2 exchange prices powered by poe.ninja API</div>
+        <div id="ninja-list" class="ninja-list"></div>
       </section>
 
       <!-- TAB 5: PERSONAL KNOWLEDGE BASE -->

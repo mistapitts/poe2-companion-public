@@ -9,7 +9,12 @@ const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
 const { answerQuestion } = require('./ai');
-const { parsePoe2Item, evaluateWaystoneDanger, DEFAULT_DANGER_MODS } = require('./item-parser');
+const {
+  parsePoe2Item,
+  evaluateWaystoneDanger,
+  evaluateItemCraftAndValue,
+  DEFAULT_DANGER_MODS,
+} = require('./item-parser');
 const { Poe2TradeClient } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
 
@@ -388,9 +393,36 @@ function createLocalHubServer({
     if (!parsed) {
       return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
     }
+    const cfg = loadConfig(settingsPath);
+    const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const enriched = await trade.matchItemMods(parsed);
     const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
-    res.json({ ok: true, item: enriched, waystoneDanger });
+    const craftEval = evaluateItemCraftAndValue(enriched);
+
+    let ninjaMatch = null;
+    try {
+      const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
+      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel);
+      if (hit) {
+        const stackCount = craftEval.stackCount || 1;
+        const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
+        const divRate = hit.divineExaltedRate || null;
+        const stackTotalDivine =
+          divRate && divRate > 0 && stackTotalExalted >= divRate
+            ? Number((stackTotalExalted / divRate).toFixed(2))
+            : null;
+        ninjaMatch = {
+          ...hit,
+          stackCount,
+          stackTotalExalted,
+          stackTotalDivine,
+        };
+      }
+    } catch {
+      // non-fatal
+    }
+
+    res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch });
   });
 
   app.get('/api/trade/leagues', async (_req, res) => {
@@ -403,6 +435,29 @@ function createLocalHubServer({
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const data = await currency.getRates(league);
     res.json({ ok: true, ...data });
+  });
+
+  app.get('/api/ninja/categories', (_req, res) => {
+    res.json({ ok: true, ...currency.getCategories() });
+  });
+
+  app.get('/api/ninja/overview', async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
+    const type = String(req.query.type || 'Currency');
+    const forceRefresh = String(req.query.refresh || '') === '1';
+    const data = await currency.getCategory(league, type, { forceRefresh });
+    res.json({ ok: true, ...data });
+  });
+
+  app.get('/api/ninja/lookup', async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
+    const name = String(req.query.name || '');
+    const itemClass = String(req.query.itemClass || '');
+    const gemLevel = req.query.gemLevel ? Number(req.query.gemLevel) : null;
+    const match = await currency.lookupItem(league, name, itemClass, gemLevel);
+    res.json({ ok: true, match });
   });
 
   app.post('/api/trade/search', async (req, res) => {

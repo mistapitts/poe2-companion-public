@@ -43,6 +43,9 @@ const state = {
   zoneHudManualMinimized: false,
   zoneHudAutoMinimized: false,
   zoneHudPanelOverride: false,
+  ninjaCategories: [],
+  ninjaActiveCategory: 'Currency',
+  ninjaData: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -685,7 +688,7 @@ function switchTab(tab) {
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
   if (tab === 'guide') renderPoE2GuideView();
-  if (tab === 'guides') loadCurrencyRates();
+  if (tab === 'ninja') loadNinjaHub();
   if (tab === 'aiSetup') populateAiSetupTab();
   if (tab === 'settings') populateSettingsForm();
 }
@@ -709,25 +712,110 @@ function formatCurrencyRateDisplay(r, divineRate) {
   return exStr;
 }
 
-async function loadCurrencyRates() {
-  const listEl = $('currency-list');
-  listEl.innerHTML = '<div class="muted small">Fetching live PoE2 currency rates...</div>';
-  try {
-    const league = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-    const data = await localFetch(`/api/currency/rates?league=${encodeURIComponent(league)}`);
-    $('currency-meta').textContent = `${data.league} · Source: ${data.source}`;
-    listEl.innerHTML = '';
-    const divineRate = data.divineExaltedRate
-      || (data.rates || []).find((r) => String(r.name || '').toLowerCase() === 'divine orb')?.exaltedValue
-      || 0;
-    for (const r of data.rates || []) {
-      const row = document.createElement('div');
-      row.className = 'currency-row';
-      row.innerHTML = `<span>${escapeHtml(r.name)}</span><span class="currency-val">${formatCurrencyRateDisplay(r, divineRate)}</span>`;
-      listEl.appendChild(row);
+function formatTrendBadge(changePct) {
+  if (changePct === null || changePct === undefined || Number.isNaN(Number(changePct))) return '';
+  const n = Math.round(Number(changePct));
+  if (n > 0) return `<span class="trend-up" title="7-day price trend">▲ +${n}%</span>`;
+  if (n < 0) return `<span class="trend-down" title="7-day price trend">▼ ${n}%</span>`;
+  return `<span class="muted small">0%</span>`;
+}
+
+async function loadNinjaHub(forceRefresh = false) {
+  const pillsEl = $('ninja-category-pills');
+  if (!state.ninjaCategories.length) {
+    try {
+      const meta = await localFetch('/api/ninja/categories');
+      state.ninjaCategories = meta.categories || [];
+      const lgSel = $('ninja-league-select');
+      const defaultLg = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+      if (lgSel && Array.isArray(meta.leagues) && meta.leagues.length) {
+        lgSel.innerHTML = '';
+        for (const l of meta.leagues) {
+          const opt = document.createElement('option');
+          opt.value = l.name;
+          opt.textContent = l.name;
+          if (l.name.toLowerCase() === defaultLg.toLowerCase()) opt.selected = true;
+          lgSel.appendChild(opt);
+        }
+      }
+    } catch {
+      state.ninjaCategories = [
+        { id: 'Currency', label: 'Currency', icon: '🪙' },
+        { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
+        { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
+      ];
     }
+  }
+
+  if (pillsEl) {
+    pillsEl.innerHTML = '';
+    for (const cat of state.ninjaCategories) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ninja-cat-btn ${cat.id === state.ninjaActiveCategory ? 'active' : ''}`;
+      btn.textContent = `${cat.icon || ''} ${cat.label}`.trim();
+      btn.onclick = () => {
+        state.ninjaActiveCategory = cat.id;
+        loadNinjaHub(false);
+      };
+      pillsEl.appendChild(btn);
+    }
+  }
+
+  const listEl = $('ninja-list');
+  const metaEl = $('ninja-meta');
+  if (!listEl || !metaEl) return;
+  listEl.innerHTML = '<div class="muted small">Loading live poe.ninja PoE 2 prices...</div>';
+
+  try {
+    const league = $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+    const data = await localFetch(
+      `/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(state.ninjaActiveCategory)}${forceRefresh ? '&refresh=1' : ''}`
+    );
+    state.ninjaData = data;
+    const divNote = data.divineExaltedRate ? ` · 1 Divine = ${data.divineExaltedRate} ex` : '';
+    metaEl.textContent = `${data.league} · ${data.categoryLabel || data.category} (${data.totalItems || (data.rates || []).length} items)${divNote}${data.cached ? ' · cached' : ' · live'}`;
+    renderNinjaList();
   } catch (err) {
-    listEl.innerHTML = `<div class="muted small">Could not load rates: ${escapeHtml(err.message)}</div>`;
+    listEl.innerHTML = `<div class="muted small">Could not load poe.ninja prices: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderNinjaList() {
+  const listEl = $('ninja-list');
+  if (!listEl) return;
+  const data = state.ninjaData;
+  if (!data || !Array.isArray(data.rates) || !data.rates.length) {
+    listEl.innerHTML = `<div class="muted small">${escapeHtml(data?.error || 'No items returned for this category yet.')}</div>`;
+    return;
+  }
+  const q = ($('ninja-search-input')?.value || '').trim().toLowerCase();
+  const filtered = q ? data.rates.filter((r) => String(r.name || '').toLowerCase().includes(q)) : data.rates;
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="muted small">No items in ${escapeHtml(data.categoryLabel || data.category)} matched "${escapeHtml(q)}".</div>`;
+    return;
+  }
+  const divRate = data.divineExaltedRate || 0;
+  listEl.innerHTML = '';
+  for (const r of filtered.slice(0, 120)) {
+    const row = document.createElement('div');
+    row.className = 'ninja-row';
+    const iconHtml = r.icon ? `<img class="ninja-icon" src="${escapeHtml(r.icon)}" alt="" loading="lazy" />` : '';
+    row.innerHTML = `
+      <div class="ninja-row-left">
+        ${iconHtml}
+        <span class="ninja-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+      </div>
+      <div class="ninja-row-right">
+        <span class="currency-val">${formatCurrencyRateDisplay(r, divRate)}</span>
+        ${formatTrendBadge(r.changePct)}
+        <button type="button" class="ninja-link-btn" title="Open price graph on poe.ninja">↗</button>
+      </div>
+    `;
+    row.querySelector('.ninja-link-btn').onclick = () => {
+      if (r.ninjaUrl) api.openExternal(r.ninjaUrl);
+    };
+    listEl.appendChild(row);
   }
 }
 
@@ -1122,11 +1210,12 @@ async function loadPriceCheckItem(rawText) {
 
   const activeFilter = getActiveDangerFilter();
   try {
+    const league = $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
     const data = await localFetch('/api/item/parse', {
       method: 'POST',
-      body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [] }),
+      body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [], league }),
     });
-    renderParsedItem(data.item, data.waystoneDanger, activeFilter.name);
+    renderParsedItem(data.item, data.waystoneDanger, activeFilter.name, data.craftEval, data.ninjaMatch);
   } catch {
     $('price-empty').classList.remove('hidden');
     $('price-content').classList.add('hidden');
@@ -1154,7 +1243,7 @@ async function ensureLeaguesDropdown() {
   }
 }
 
-function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter') {
+function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', craftEval = null, ninjaMatch = null) {
   state.parsedItem = item;
   state.waystoneDanger = waystoneDanger || null;
   $('price-empty').classList.add('hidden');
@@ -1174,6 +1263,7 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter') {
     s.textContent = txt;
     strip.appendChild(s);
   };
+  if (item.stackSize) addPill(`Stack ${item.stackSize}`);
   if (item.itemLevel) addPill(`ilvl ${item.itemLevel}`);
   if (item.quality) addPill(`Q +${item.quality}%`);
   if (item.waystoneTier) addPill(`Tier ${item.waystoneTier}`);
@@ -1198,7 +1288,52 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter') {
   $('price-min-dps').value = '';
   $('price-min-ilvl').value = '';
 
+  const ninjaBanner = $('price-ninja-banner');
+  if (ninjaBanner) {
+    if (ninjaMatch) {
+      const unitHtml = formatCurrencyRateDisplay(ninjaMatch, ninjaMatch.divineExaltedRate);
+      const trendHtml = formatTrendBadge(ninjaMatch.changePct);
+      const stackHtml =
+        ninjaMatch.stackCount > 1
+          ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${ninjaMatch.stackCount}x):</strong> ${formatCurrencyRateDisplay(
+              { exaltedValue: ninjaMatch.stackTotalExalted, divineValue: ninjaMatch.stackTotalDivine },
+              ninjaMatch.divineExaltedRate
+            )}</div>`
+          : '';
+      ninjaBanner.innerHTML = `
+        <div>
+          <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(ninjaMatch.categoryLabel || ninjaMatch.category)}):</strong> ${unitHtml} ${trendHtml}</div>
+          ${stackHtml}
+        </div>
+        <div class="form-actions">
+          <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
+        </div>
+      `;
+      ninjaBanner.classList.remove('hidden');
+      const chartBtn = $('price-ninja-chart-btn');
+      if (chartBtn && ninjaMatch.ninjaUrl) chartBtn.onclick = () => api.openExternal(ninjaMatch.ninjaUrl);
+    } else {
+      ninjaBanner.classList.add('hidden');
+      ninjaBanner.innerHTML = '';
+    }
+  }
+
+  const craftBanner = $('price-craft-banner');
+  if (craftBanner) {
+    if (craftEval?.craftHint) {
+      craftBanner.className = `craft-hint-banner ${craftEval.craftHint.tone || ''}`;
+      craftBanner.innerHTML = `<strong>⚒ Craft Check:</strong> ${escapeHtml(craftEval.craftHint.summary)}`;
+    } else {
+      craftBanner.className = 'craft-hint-banner hidden';
+      craftBanner.innerHTML = '';
+    }
+  }
+
   const dangerIndexSet = new Set((waystoneDanger?.matches || []).map((m) => m.modIndex));
+  const highValueMap = new Map((craftEval?.highValueMods || []).map((h) => [h.modIndex, h.tag]));
+  const hasAnyMatchedHighValue = (item.mods || []).some(
+    (m, i) => Boolean(m.tradeStatId) && highValueMap.has(i) && m.type === 'explicit'
+  );
   const modsEl = $('price-mods-list');
   modsEl.innerHTML = '';
   const isUnique = (item.rarity || '').toLowerCase() === 'unique';
@@ -1207,13 +1342,19 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter') {
     const row = document.createElement('div');
     const matched = Boolean(mod.tradeStatId);
     const isDanger = dangerIndexSet.has(idx);
-    row.className = `mod-row ${matched ? '' : 'unmatched'} ${isDanger ? 'danger-mod' : ''}`;
-    const autoCheck = !isUnique && !item.isWaystone && matched && mod.type === 'explicit' && idx < 4;
+    const hvTag = highValueMap.get(idx) || null;
+    row.className = `mod-row ${matched ? '' : 'unmatched'} ${isDanger ? 'danger-mod' : ''} ${hvTag && !isDanger ? 'high-value-mod' : ''}`;
+    const autoCheck =
+      !isUnique &&
+      !item.isWaystone &&
+      matched &&
+      mod.type === 'explicit' &&
+      (hasAnyMatchedHighValue ? Boolean(hvTag) : idx < 3);
     const tagShort = isDanger ? 'RISK' : mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
       <span class="mod-tag ${mod.type}">${tagShort}</span>
-      <span title="${escapeHtml(mod.tradeStatId || 'No exact trade stat match')}">${escapeHtml(mod.text)}</span>
+      <span title="${escapeHtml(mod.tradeStatId || 'No exact trade stat match')}">${escapeHtml(mod.text)}${hvTag && !isDanger ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
       <input type="number" class="mod-min" data-mod-idx="${idx}" placeholder="min" value="${mod.suggestedMin ?? ''}" ${matched ? '' : 'disabled'} />
       <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" ${matched ? '' : 'disabled'} />
     `;
@@ -1986,8 +2127,14 @@ async function init() {
     showToast('Saved Stash Favorite', name);
   });
 
-  // KB & Guides
-  $('currency-refresh-btn').addEventListener('click', loadCurrencyRates);
+  // KB & PoE Ninja
+  $('ninja-refresh-btn').addEventListener('click', () => loadNinjaHub(true));
+  $('ninja-league-select').addEventListener('change', () => loadNinjaHub(false));
+  $('ninja-search-input').addEventListener('input', () => renderNinjaList());
+  $('ninja-open-site-btn').addEventListener('click', () => {
+    const url = state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency';
+    api.openExternal(url);
+  });
   $('kb-search-input').addEventListener('input', (e) => loadKbList(e.target.value));
   $('kb-new-toggle-btn').addEventListener('click', () => $('kb-new-form').classList.toggle('hidden'));
   $('kb-cancel-btn').addEventListener('click', () => $('kb-new-form').classList.add('hidden'));

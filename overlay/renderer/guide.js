@@ -602,6 +602,124 @@
         list.appendChild(row);
       }
       containerEl.appendChild(list);
+      return;
+    }
+
+    // SUB-TAB 4: ASCENDANCY TRIALS (Trial of the Sekhemas, Trial of Chaos & All 4 Point Sets!)
+    if (subTab === 'trials') {
+      const sections = [
+        {
+          icon: '🏆',
+          title: 'Ascendancy Unlock Roadmap (All 8 Points · PoE 2 1.0)',
+          openDefault: true,
+          blocks: [
+            {
+              tone: 'good',
+              heading: 'Where to Get All 4 Ascendancy Point Sets',
+              lines: [
+                '<strong>1st Set (2 pts):</strong> Act 2 <em>Traitor\'s Passage</em> → kill Balbala for green Djinn Barya → clear <strong>1-Floor Trial of the Sekhemas</strong> (Lv 22).',
+                '<strong>2nd Set (4 pts):</strong> Act 3 <em>Chimeral Wetlands</em> → kill Xyclucian for green Inscribed Ultimatum → clear <strong>4-Room Trial of Chaos</strong> (Lv 38) <em>OR</em> a 2-Floor Sekhemas.',
+                '<strong>3rd Set (6 pts):</strong> Drop &amp; clear a <strong>3-Floor Djinn Barya (Area Lv 60+)</strong> <em>OR</em> a <strong>7-Room Inscribed Ultimatum (Area Lv 65+)</strong>.',
+                '<strong>4th Set (8 pts):</strong> Clear a <strong>4-Floor Djinn Barya (Lv 75+, defeat Zarokh)</strong> <em>OR</em> a <strong>10-Room Ultimatum (Lv 75+) + defeat Trialmaster</strong> using 3 Fate fragments.',
+              ],
+            },
+          ],
+        },
+        {
+          icon: '🏜️',
+          title: 'Trial of the Sekhemas (Honour, Relics, Boons & Afflictions)',
+          openDefault: true,
+          blocks: [
+            {
+              tone: 'good',
+              heading: '✓ Always Grab (Best Relics & Boons)',
+              lines: [
+                '<strong>Cap Honour Resistance (75%) on Relics FIRST!</strong> Also stack <em>Maximum Honour</em> &amp; <em>Bosses take increased Damage</em> on your Relic Altar.',
+                '<strong>Hare Foot</strong> (+40% Move Speed — best survival boon for traps &amp; Zarokh hourglasses!).',
+                '<strong>Silver Tongue</strong> (50% Merchant discount) &amp; <strong>All-Seeing Eye</strong> (reveals entire floor map).',
+                '<strong>Righteous Fury</strong> (+50% Damage) &amp; prioritize <strong>Sacred Water</strong> / <strong>Merchant</strong> rooms early on Floor 1–2.',
+              ],
+            },
+            {
+              tone: 'bad',
+              heading: '✕ NEVER Pick (Run-Ending Afflictions)',
+              lines: [
+                '<strong>No Armour / No Evasion / No Energy Shield</strong> (whichever defence your build uses — instant run killer!).',
+                '<strong>-25% Movement Speed (Lethargy)</strong> or <strong>Random Room Destination (Deceptive Mirror)</strong>.',
+                '<strong>Take 5% Life/Mana/ES on Hit</strong>, <strong>Cannot restore Honour</strong>, or <strong>Monsters deal +50% Damage</strong> before Zarokh.',
+              ],
+            },
+            {
+              tone: 'neutral',
+              heading: '☠ Floor Bosses Quick Tips',
+              lines: [
+                '<strong>Floor 1 (Rattlecage):</strong> Watch falling volcanic rocks &amp; ground fissures — stay mobile at medium range.',
+                '<strong>Floor 2 (Terracotta Sentinels):</strong> Split Fire/Ice twins — keep both on screen so off-screen slams don\'t chunk Honour.',
+                '<strong>Floor 3 (Ashar, Sand Mother):</strong> Stay off outer poison rings and dodge her emerging burrow lunge.',
+                '<strong>Floor 4 (Zarokh, the Temporal):</strong> Bring high Move Speed! Collect EVERY spinning hourglass during his Time-Freeze intermission or you get instant-killed.',
+              ],
+            },
+          ],
+        },
+        {
+          icon: '🩸',
+          title: 'Trial of Chaos (Ultimatum Mods & Trialmaster)',
+          openDefault: true,
+          blocks: [
+            {
+              tone: 'bad',
+              heading: '✕ Deadliest Ultimatum Mods to Avoid',
+              lines: [
+                '<strong>Stalking Shade / Impending Doom (Ruin):</strong> Reaching 7 Ruin stacks = <strong>INSTANT FAIL</strong> regardless of HP!',
+                '<strong>Petrification Statues:</strong> Looking at them freezes you solid into boss slams.',
+                '<strong>Blood Globules &amp; Volatile Fiends:</strong> Huge burst explosions in tight rooms.',
+                '<strong>Less Defences / Reduced Recovery / Monster Crit</strong> if your build relies on leech, regen, or ES recharge.',
+              ],
+            },
+            {
+              tone: 'good',
+              heading: '✓ Generally Safer Ultimatum Picks',
+              lines: [
+                '<strong>Stormcaller Runes:</strong> Bright lightning circles — easy to walk out of if you keep moving.',
+                '<strong>Pyramid Beams:</strong> Slow rotating lasers that are easy to dodge around.',
+                '<strong>Monster Resistances / Monster Speed / Enfeeble</strong> if you have strong DPS &amp; curse mitigation.',
+              ],
+            },
+            {
+              tone: 'neutral',
+              heading: '👑 Trialmaster (4th Ascendancy Unlock)',
+              lines: [
+                'Complete Room 10 of a Lv 75+ Ultimatum to drop 1 of the 3 Fate pieces (<em>Cowardly, Deadly, Victorious Fate</em> — tradeable on Currency Exchange / PoE Ninja!).',
+                'Slot all 3 Fates into the locked door behind Room 10 to challenge the <strong>Trialmaster</strong> for your 7th &amp; 8th Ascendancy points.',
+              ],
+            },
+          ],
+        },
+      ];
+
+      let anyShown = false;
+      for (const sec of sections) {
+        const hay = `${sec.title} ${sec.blocks.map((b) => `${b.heading} ${b.lines.join(' ')}`).join(' ')}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        anyShown = true;
+        const det = document.createElement('details');
+        det.className = 'rx-cat';
+        det.open = sec.openDefault || Boolean(q);
+        det.innerHTML = `<summary>${sec.icon} ${esc(sec.title)} ▾</summary>`;
+        const body = document.createElement('div');
+        body.className = 'guide-card-body';
+        body.innerHTML = sec.blocks
+          .map(
+            (b) =>
+              `<div class="trial-box ${b.tone === 'good' ? 'good' : b.tone === 'bad' ? 'bad' : ''}"><strong>${esc(b.heading)}</strong>${b.lines.map((l) => `<div>• ${l}</div>`).join('')}</div>`
+          )
+          .join('');
+        det.appendChild(body);
+        containerEl.appendChild(det);
+      }
+      if (!anyShown) {
+        containerEl.innerHTML = `<div class="muted small">No Ascendancy Trial tips matched "${esc(searchQuery)}".</div>`;
+      }
     }
   }
 

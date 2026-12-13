@@ -326,10 +326,90 @@ function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
   };
 }
 
+function parseStackCount(stackSizeStr) {
+  if (!stackSizeStr) return 1;
+  const first = String(stackSizeStr).split('/')[0].replace(/,/g, '').trim();
+  const n = Number(first);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
+const HIGH_VALUE_MOD_RULES = [
+  { tag: '+Skills', re: /\+\d+\s+to\s+Level\s+of\s+(?:all\s+)?[\w\s]*Skills/i },
+  { tag: 'Move Speed', re: /\d+%\s+increased\s+Movement\s+Speed/i },
+  { tag: 'Spirit', re: /\+\d+\s+to\s+Spirit/i },
+  { tag: 'Rarity', re: /\d+%\s+increased\s+Rarity\s+of\s+Items\s+found/i },
+  { tag: 'Life', re: /\+\d+\s+to\s+maximum\s+Life/i },
+  { tag: 'Energy Shield', re: /(?:\+\d+\s+to\s+maximum\s+Energy\s+Shield|\d+%\s+increased\s+Energy\s+Shield)/i },
+  { tag: 'Resist', re: /\+\d+%\s+to\s+(?:all\s+Elemental|Fire|Cold|Lightning|Chaos)\s+Resistance/i },
+  { tag: 'Crit', re: /(?:Critical\s+Hit\s+Chance|Critical\s+Damage\s+Bonus)/i },
+  { tag: 'Speed', re: /\d+%\s+increased\s+(?:Attack|Cast)\s+Speed/i },
+  { tag: 'Damage', re: /(?:increased\s+Physical\s+Damage|Adds\s+\d+\s+to\s+\d+\s+(?:Physical|Fire|Cold|Lightning|Chaos)\s+Damage|increased\s+(?:Spell|Elemental|Attack)\s+Damage)/i },
+  { tag: 'Attributes', re: /\+\d+\s+to\s+(?:all\s+Attributes|Strength|Dexterity|Intelligence)/i },
+];
+
+/**
+ * Evaluates PoE2 item stack count, high-value mods worth checking on Trade,
+ * and open crafting slots (Exalt/Omen slam potential on Rares).
+ */
+function evaluateItemCraftAndValue(parsedItem) {
+  if (!parsedItem) {
+    return { stackCount: 1, highValueMods: [], craftHint: null };
+  }
+  const stackCount = parseStackCount(parsedItem.stackSize);
+  const highValueMods = [];
+  const mods = parsedItem.mods || [];
+
+  for (let i = 0; i < mods.length; i++) {
+    const m = mods[i];
+    if (m.type === 'rune') continue;
+    const hit = HIGH_VALUE_MOD_RULES.find((r) => r.re.test(m.text || ''));
+    if (hit) {
+      highValueMods.push({ modIndex: i, tag: hit.tag });
+    }
+  }
+
+  let craftHint = null;
+  if (parsedItem.rarity === 'Rare' && !parsedItem.isWaystone && !parsedItem.unidentified) {
+    const explicitCount = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured').length;
+    const isJewel = /jewel/i.test(parsedItem.itemClass || parsedItem.baseType || '');
+    const maxSlots = isJewel ? 4 : 6;
+    const openSlots = Math.max(0, maxSlots - explicitCount);
+    if (parsedItem.corrupted) {
+      craftHint = {
+        explicitCount,
+        maxSlots,
+        openSlots: 0,
+        tone: 'muted',
+        summary: `Corrupted (${explicitCount}/${maxSlots} mods — cannot craft further)`,
+      };
+    } else if (openSlots > 0) {
+      craftHint = {
+        explicitCount,
+        maxSlots,
+        openSlots,
+        tone: 'craftable',
+        summary: `${explicitCount}/${maxSlots} Mods · ${openSlots} Open Craft Slot${openSlots > 1 ? 's' : ''} (Exalt / Omen slam potential!)`,
+      };
+    } else {
+      craftHint = {
+        explicitCount,
+        maxSlots,
+        openSlots: 0,
+        tone: 'full',
+        summary: `${explicitCount}/${maxSlots} Full Mods (Chaos / Annul + Omen craft only)`,
+      };
+    }
+  }
+
+  return { stackCount, highValueMods, craftHint };
+}
+
 module.exports = {
   parsePoe2Item,
   isLikelyPoeItem,
   normalizeModTemplate,
+  parseStackCount,
+  evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
   evaluateWaystoneDanger,
 };
