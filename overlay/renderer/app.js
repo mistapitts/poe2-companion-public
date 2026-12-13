@@ -161,16 +161,26 @@ function applyHudLayout() {
     if (key === 'zoneGuide') {
       const minimized = !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
       el.classList.toggle('zone-minimized', minimized);
+      el.classList.toggle('hud-interactive', minimized);
       const minBtn = $('zone-minimize-btn');
       if (minBtn) {
         minBtn.textContent = minimized ? '+' : '—';
-        minBtn.title = minimized ? 'Expand Zone Guide' : 'Minimize Zone Guide to Slim Bar';
+        minBtn.title = minimized ? 'Expand Zone Guide (Alt+Z)' : 'Minimize to Left Wall (Alt+Z)';
       }
+      const vTab = $('zone-vertical-tab');
+      const vLabel = $('zone-vtab-label');
+      if (vTab) vTab.classList.toggle('hidden', !minimized);
       if (minimized) {
-        el.style.width = 'auto';
-        el.style.minWidth = '210px';
-        el.style.maxWidth = '340px';
-        el.style.maxHeight = '44px';
+        const actText = ($('zone-widget-act')?.textContent || 'GUIDE').trim();
+        if (vLabel) vLabel.textContent = `${actText} · GUIDE`;
+        const dockY = Math.max(135, Math.min(vh - 210, top));
+        el.style.left = '0px';
+        el.style.top = `${dockY}px`;
+        el.style.width = '24px';
+        el.style.minWidth = '24px';
+        el.style.maxWidth = '24px';
+        el.style.height = 'auto';
+        el.style.maxHeight = '210px';
       } else {
         el.style.width = `${box.width}px`;
         el.style.minWidth = '';
@@ -1788,6 +1798,15 @@ async function init() {
 
   $('modal-shell').addEventListener('mousedown', (e) => {
     if (e.target !== $('modal-shell')) return;
+    const vTabEl = $('zone-vertical-tab');
+    if (vTabEl && !vTabEl.classList.contains('hidden')) {
+      const vr = $('widget-zoneGuide')?.getBoundingClientRect();
+      if (vr && vr.width > 0 && e.clientX >= vr.left && e.clientX <= vr.right && e.clientY >= vr.top && e.clientY <= vr.bottom) {
+        e.stopPropagation();
+        toggleZoneHudMinimize();
+        return;
+      }
+    }
     const minEl = $('zone-minimize-btn');
     if (minEl) {
       const mr = minEl.getBoundingClientRect();
@@ -1920,6 +1939,11 @@ async function init() {
     nudgeQuestStep(1);
   });
   $('zone-minimize-btn').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleZoneHudMinimize();
+  });
+  $('zone-vertical-tab')?.addEventListener('mousedown', (e) => {
     e.preventDefault();
     e.stopPropagation();
     toggleZoneHudMinimize();
@@ -2254,6 +2278,7 @@ async function init() {
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
         autoMinimizeInTown: $('set-zone-automin').checked,
+        leftWallMigrated: true,
         showCampaignGuide: $('set-zone-campaign').checked,
         showRewardsAdvisor: $('set-zone-rewards').checked,
         showExitTips: $('set-zone-exits').checked,
@@ -2295,6 +2320,9 @@ async function init() {
     if (state.hudEditMode) setHudEditMode(false);
   });
   api.onToggleConnectedZones(() => { state.showConnectedZones = !state.showConnectedZones; renderZoneGuideWidget(); });
+  if (api.onToggleZoneMinimize) {
+    api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
+  }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone }) => loadZoneGuide(zone));
   if (api.onPanelState) {

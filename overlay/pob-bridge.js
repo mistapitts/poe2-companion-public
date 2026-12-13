@@ -65,7 +65,7 @@ function buildGuideSteps({ needsAuth }) {
       id: 'open-import',
       shortTitle: 'Click Import/Export Build',
       instruction: 'Click <strong>Import/Export Build</strong> in the top-left of Path of Building.',
-      pointer: { x: 155, y: 112, arrow: '⬅', label: 'Click Import/Export Build' },
+      pointer: { x: 152, y: 56, arrow: '⬅', label: 'Click Import/Export Build' },
     },
   ];
   if (needsAuth) {
@@ -73,7 +73,7 @@ function buildGuideSteps({ needsAuth }) {
       id: 'authorize',
       shortTitle: 'Authorize with Path of Exile',
       instruction: 'Click <strong>Authorize with Path of Exile</strong> — your browser will open to sign in/approve. This guide advances automatically once connected!',
-      pointer: { x: 430, y: 145, arrow: '⬅', label: 'Click Authorize with Path of Exile' },
+      pointer: { x: 560, y: 108, arrow: '⬅', label: 'Click Authorize with Path of Exile' },
     });
   }
   steps.push(
@@ -81,13 +81,13 @@ function buildGuideSteps({ needsAuth }) {
       id: 'import-char',
       shortTitle: 'Pick Character & Import Both',
       instruction: 'Choose your character (change League if needed), leave the 3 Delete boxes checked, then click <strong>Passive Tree and Jewels</strong> followed by <strong>Items and Skills</strong>.',
-      pointer: { x: 560, y: 215, arrow: '⬅', label: 'Click Passive Tree, then Items & Skills' },
+      pointer: { x: 910, y: 192, arrow: '⬅', label: 'Click Passive Tree, then Items & Skills' },
     },
     {
       id: 'generate-copy',
       shortTitle: 'Click Generate → Copy',
       instruction: 'In <strong>Build Sharing</strong> right below, click <strong>Generate</strong> and then <strong>Copy</strong> — PoE2 Companion catches it automatically (no need to paste or save!).',
-      pointer: { x: 640, y: 295, arrow: '⬅', label: 'Click Generate, then Copy!' },
+      pointer: { x: 975, y: 295, arrow: '⬅', label: 'Click Generate, then Copy!' },
     }
   );
   return steps;

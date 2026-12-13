@@ -28,10 +28,14 @@
         <span class="zone-step-controls hud-interactive" title="Adjust active campaign quest step or minimize">
           <button id="zone-step-prev-btn" class="zone-step-btn" title="Previous quest step">◀</button>
           <button id="zone-step-next-btn" class="zone-step-btn" title="Mark step done / next quest">✓</button>
-          <button id="zone-minimize-btn" class="zone-step-btn zone-min-btn" title="Minimize / Expand Zone Guide">—</button>
+          <button id="zone-minimize-btn" class="zone-step-btn zone-min-btn" title="Minimize to Left Wall (Alt+Z)">—</button>
         </span>
-        <span class="muted small zone-hotkey-hint">Alt+C · Alt+L</span>
+        <span class="muted small zone-hotkey-hint" title="Alt+Z: Minimize to Left Wall · Alt+C: Exits · Alt+L: Move HUD">Alt+Z · Alt+C</span>
       </div>
+    </div>
+    <div id="zone-vertical-tab" class="zone-vertical-tab hidden" title="Click (or press Alt+Z) to expand Zone Guide">
+      <span class="zone-vtab-arrow">▸</span>
+      <span id="zone-vtab-label">GUIDE</span>
     </div>
     <div id="zone-widget-body" class="hud-widget-body"></div>
     <div class="resize-handle" data-resize="zoneGuide"></div>
@@ -571,7 +575,7 @@
               </select>
             </label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
-            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide while in Town / Hideout (keeps Stash &amp; Vendors clear)</label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide to left wall in Towns &amp; Hideouts (keeps Stash &amp; Vendors clear; press Alt+Z anytime)</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-campaign" /> Campaign Fast-Path &amp; Next Zone</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-rewards" /> Area Kill Rewards &amp; Permanent Buffs</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-exits" /> Exit Direction Tips</label>

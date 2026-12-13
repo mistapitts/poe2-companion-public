@@ -898,18 +898,57 @@ kbd {
 .zone-step-btn:hover { background: rgba(212, 162, 76, 0.25); border-color: var(--gold-bright); }
 .zone-min-btn { font-weight: 700; min-width: 22px; }
 
-/* Slim Single-Row Minimized Zone Bar (auto-triggers on Stash / Map / Panels or 1-click "—") */
+/* Sleek Vertical Left-Wall Minimized Zone Tab (zero overlap with Stash tabs, Character, Social or Skills!) */
+.zone-vertical-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+.zone-vtab-arrow {
+  color: var(--gold-bright);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 800;
+}
+#zone-vtab-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--text);
+  white-space: nowrap;
+  line-height: 1;
+}
 .zone-card.zone-minimized {
-  padding: 4px 9px;
-  border-color: rgba(102, 179, 255, 0.45);
-  background: rgba(14, 13, 15, 0.84);
+  padding: 9px 2px;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  border-color: rgba(212, 162, 76, 0.58);
+  background: rgba(14, 13, 15, 0.90);
+  box-shadow: 3px 4px 16px rgba(0, 0, 0, 0.72);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
-.zone-card.zone-minimized .hud-widget-header {
-  margin-bottom: 0;
+.zone-card.zone-minimized:hover {
+  border-color: var(--gold-bright);
+  background: rgba(28, 22, 16, 0.96);
 }
+.zone-card.zone-minimized .hud-widget-header,
 .zone-card.zone-minimized .hud-widget-body,
-.zone-card.zone-minimized .zone-hotkey-hint {
+.zone-card.zone-minimized .zone-hotkey-hint,
+.zone-card.zone-minimized .resize-handle {
   display: none !important;
+}
+.zone-card.zone-minimized .zone-vertical-tab {
+  display: flex !important;
 }
 
 /* PoE Ninja Prices Hub & Supercharged Ctrl+D Price Check */

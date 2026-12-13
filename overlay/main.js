@@ -66,6 +66,7 @@ function getDefaultClientConfig() {
       priceCheck: 'CommandOrControl+D',
       drawer: 'Alt+H',
       connectedZones: 'Alt+C',
+      toggleZoneMinimize: 'Alt+Z',
       editHud: 'Alt+L',
     },
     quickChatHotkeys: [
@@ -76,7 +77,8 @@ function getDefaultClientConfig() {
     ],
     zoneGuideOptions: {
       enabled: true,
-      autoMinimizeInTown: false,
+      autoMinimizeInTown: true,
+      leftWallMigrated: true,
       showCampaignGuide: true,
       showRewardsAdvisor: true,
       showExitTips: true,
@@ -135,7 +137,14 @@ function loadClientConfig() {
         quickChatHotkeys: Array.isArray(saved.quickChatHotkeys) && saved.quickChatHotkeys.length
           ? saved.quickChatHotkeys
           : defaults.quickChatHotkeys,
-        zoneGuideOptions: { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) },
+        zoneGuideOptions: (() => {
+          const z = { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) };
+          if (!saved.zoneGuideOptions || saved.zoneGuideOptions.leftWallMigrated !== true) {
+            z.autoMinimizeInTown = true;
+            z.leftWallMigrated = true;
+          }
+          return z;
+        })(),
         whisperOptions: {
           ...defaults.whisperOptions,
           ...(saved.whisperOptions || {}),
@@ -443,6 +452,7 @@ function registerPrimaryHotkeys(cfg) {
     mainWindow?.webContents.send('overlay:open-drawer', { tab: 'kb' });
   });
   tryReg(hk.connectedZones, () => mainWindow?.webContents.send('overlay:toggle-connected-zones'));
+  tryReg(hk.toggleZoneMinimize, () => mainWindow?.webContents.send('overlay:toggle-zone-minimize'));
   tryReg(hk.editHud, () => mainWindow?.webContents.send('overlay:toggle-hud-edit'));
 }
 
@@ -470,6 +480,11 @@ async function syncPoe2FocusAndMacros() {
   }
 
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const inPob = /path of building/i.test(title);
+  if (inPob && !modalOrEditInteractive) {
+    if (mainWindow.isVisible()) mainWindow.hide();
+    return;
+  }
   if (cfg.onlyShowInPoe2 === false) {
     if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;
@@ -738,6 +753,14 @@ app.whenReady().then(async () => {
   ipcMain.handle('pob:smart-action', async (_e, currentCharName) => {
     const status = pobBridge.getStatus(currentCharName || '');
     if (status.stateCode === 'not_installed') return pobBridge.installAndLaunch(currentCharName || '');
+    // Immediately close & hide the PoE2 Companion modal + Zone Guide HUD so they NEVER block Path of Building!
+    returnFocusToPoe2OnClose = false;
+    lastPoe2Focused = false;
+    sendToRenderer('overlay:force-close-modal', {});
+    setOverlayInteractive(false);
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      mainWindow.hide();
+    }
     return pobBridge.startGuideSession(currentCharName || '');
   });
   ipcMain.handle('pob:stop-guide', () => {
