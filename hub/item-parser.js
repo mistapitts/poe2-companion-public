@@ -23,8 +23,11 @@ function parseDamageRange(line) {
 
 function normalizeModTemplate(rawLine) {
   // Strip trailing tags like "(implicit)", "(enchant)", "(rune)", "(fractured)", "(desecrated)"
+  // AND strip PoE2 Advanced Mod Description inline roll ranges like "+28(20-30)%" or "+74(60-79)"!
   const clean = rawLine
-    .replace(/\s*\((implicit|enchant|rune|crafted|fractured|desecrated|scourge)\)\s*$/i, '')
+    .replace(/\(\s*[+-]?\d+(?:\.\d+)?\s*-\s*[+-]?\d+(?:\.\d+)?\s*\)/g, '')
+    .replace(/\s*\((implicit|enchant|rune|crafted|fractured|desecrated|scourge|unscalable|augmented)\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 
   const numbers = parseNumberList(clean);
@@ -130,7 +133,7 @@ function parsePoe2Item(rawText) {
   let aps = null;
   let critChance = null;
 
-  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed)/i;
+  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed)/i;
 
   for (let i = 1; i < sections.length; i++) {
     const lines = sections[i];
@@ -241,15 +244,46 @@ function parsePoe2Item(rawText) {
     }
 
     // Otherwise, treat lines in this section as modifiers!
+    // Handle PoE2 Advanced Mod Description headers (e.g. '{ Prefix Modifier "Stout" (Tier: 4) — Life }')
+    let pendingMeta = null;
     for (const line of lines) {
-      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line)) {
+      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line) || /^Requires:/i.test(line)) {
         if (/^Corrupted$/i.test(line)) item.corrupted = true;
         continue;
       }
-      const modType = detectModType(line);
+      const advHeader = line.match(
+        /^\{\s*(Implicit|Prefix|Suffix|Enchant|Rune|Fractured|Desecrated|Crafted|Master Crafted)\s+Modifier\b([^}]*)\}\s*$/i
+      );
+      if (advHeader) {
+        const kind = advHeader[1].toLowerCase();
+        const rest = advHeader[2] || '';
+        const tierMatch = rest.match(/Tier:\s*(\d+)/i);
+        pendingMeta = {
+          affix: kind === 'prefix' || kind === 'suffix' ? kind : null,
+          typeOverride:
+            kind === 'implicit'
+              ? 'implicit'
+              : kind === 'enchant'
+                ? 'enchant'
+                : kind === 'rune'
+                  ? 'rune'
+                  : kind === 'fractured'
+                    ? 'fractured'
+                    : null,
+          tier: tierMatch ? Number(tierMatch[1]) : null,
+        };
+        continue;
+      }
+      // Skip any other brace-wrapped metadata lines (e.g. "{ ... }")
+      if (/^\{.*\}$/.test(line)) continue;
+
+      const modType = pendingMeta?.typeOverride || detectModType(line);
       const parsedMod = normalizeModTemplate(line);
+      if (!parsedMod.text) continue;
       item.mods.push({
         type: modType,
+        affix: pendingMeta?.affix || null,
+        tier: pendingMeta?.tier ?? null,
         text: parsedMod.text,
         template: parsedMod.template,
         numbers: parsedMod.numbers,
@@ -370,17 +404,27 @@ function evaluateItemCraftAndValue(parsedItem) {
 
   let craftHint = null;
   if (parsedItem.rarity === 'Rare' && !parsedItem.isWaystone && !parsedItem.unidentified) {
-    const explicitCount = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured').length;
+    const explicitMods = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured');
+    const explicitCount = explicitMods.length;
     const isJewel = /jewel/i.test(parsedItem.itemClass || parsedItem.baseType || '');
     const maxSlots = isJewel ? 4 : 6;
+    const maxHalf = maxSlots / 2;
     const openSlots = Math.max(0, maxSlots - explicitCount);
+
+    const hasExactAffixes = explicitMods.some((m) => m.affix === 'prefix' || m.affix === 'suffix');
+    const prefixCount = explicitMods.filter((m) => m.affix === 'prefix').length;
+    const suffixCount = explicitMods.filter((m) => m.affix === 'suffix').length;
+    const exactBreakdown = hasExactAffixes
+      ? ` (${prefixCount}/${maxHalf}P · ${suffixCount}/${maxHalf}S)`
+      : '';
+
     if (parsedItem.corrupted) {
       craftHint = {
         explicitCount,
         maxSlots,
         openSlots: 0,
         tone: 'muted',
-        summary: `Corrupted (${explicitCount}/${maxSlots} mods — cannot craft further)`,
+        summary: `Corrupted (${explicitCount}/${maxSlots} mods${exactBreakdown} — cannot craft further)`,
       };
     } else if (openSlots > 0) {
       craftHint = {
@@ -388,7 +432,7 @@ function evaluateItemCraftAndValue(parsedItem) {
         maxSlots,
         openSlots,
         tone: 'craftable',
-        summary: `${explicitCount}/${maxSlots} Mods · ${openSlots} Open Craft Slot${openSlots > 1 ? 's' : ''} (Exalt / Omen slam potential!)`,
+        summary: `${explicitCount}/${maxSlots} Mods${exactBreakdown} · ${openSlots} Open Craft Slot${openSlots > 1 ? 's' : ''} (Exalt / Omen slam potential!)`,
       };
     } else {
       craftHint = {
@@ -396,7 +440,7 @@ function evaluateItemCraftAndValue(parsedItem) {
         maxSlots,
         openSlots: 0,
         tone: 'full',
-        summary: `${explicitCount}/${maxSlots} Full Mods (Chaos / Annul + Omen craft only)`,
+        summary: `${explicitCount}/${maxSlots} Full Mods${exactBreakdown} (Chaos / Annul + Omen craft only)`,
       };
     }
   }
