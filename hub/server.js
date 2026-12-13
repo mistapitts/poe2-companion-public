@@ -664,7 +664,7 @@ function createLocalHubServer({
         if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
       } catch { /* fallback */ }
       const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
-      const snapshot = summarizeBuildForAi(build, analysis);
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const feat = resolveFeatureAi(cfg, 'upgradeShopper');
@@ -752,6 +752,9 @@ function createLocalHubServer({
       if (playstyle?.primarySkills?.length) {
         labLines.push(`Checked Main Damage Skills: ${playstyle.primarySkills.join(', ')}`);
       }
+      if (Number(playstyle?.maxSupportTier || 0) > 0) {
+        labLines.push(`Player Max Support Gem Tier Available: Tier ${Number(playstyle.maxSupportTier)} (prioritize Tier 1–${Number(playstyle.maxSupportTier)} supports for immediate upgrades!)`);
+      }
       const labSection = labLines.length ? `\n\n=== LOCAL PATH OF BUILDING 2 LAB MATH ===\n${labLines.join('\n')}` : '';
 
       const systemPrompt =
@@ -772,8 +775,34 @@ function createLocalHubServer({
         const m = cleaned.match(/\{[\s\S]*\}/);
         if (m) try { plan = JSON.parse(m[0]); } catch { /* ignore */ }
       }
-      if (!plan) {
-        plan = { summary: 'Generated upgrade advice.', recommendedOption: 'A', recommendedReason: '', shoppingOptions: {}, easyCrafts: [], skillAndSupportUpgrades: [], passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) }, buffsAndTattoos: '' };
+      const normalizeShoppingOptions = (rawOpts) => {
+        const clean = {};
+        if (!rawOpts || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) return clean;
+        for (const k of ['A', 'B', 'C', 'D']) {
+          const opt = rawOpts[k];
+          if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue;
+          const items = Array.isArray(opt.items) ? opt.items.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : [];
+          clean[k] = { ...opt, items };
+        }
+        return clean;
+      };
+      if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+        plan = {
+          summary: 'The AI returned a text summary instead of structured A/B/C/D upgrade cards — click Retry Plan to try again.',
+          parseWarning: 'Structured shopping cards could not be parsed from the AI response. Click Retry Plan to try again.',
+          recommendedOption: 'A',
+          recommendedReason: '',
+          shoppingOptions: {},
+          easyCrafts: [],
+          skillAndSupportUpgrades: [],
+          passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) },
+          buffsAndTattoos: '',
+        };
+      } else {
+        plan.shoppingOptions = normalizeShoppingOptions(plan.shoppingOptions);
+        if (!Object.keys(plan.shoppingOptions).some((k) => plan.shoppingOptions[k].items.length > 0)) {
+          plan.parseWarning = 'The AI returned a partial summary without A/B/C/D gear cards. Click Retry Plan to try again.';
+        }
       }
 
       // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
@@ -869,7 +898,7 @@ function createLocalHubServer({
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
-      const snapshot = summarizeBuildForAi(build, analysis);
+      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
@@ -988,8 +1017,16 @@ function createLocalHubServer({
           recs.push({ source: 'Upgrade Shopper · Option B', title: shopOpts.B.title, detail: shopOpts.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
         }
       } else if (g === 'bosses') {
-        const topSup = (pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [])[0];
-        if (topSup) recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
+        const maxTier = Number(req.body?.playstyle?.maxSupportTier || 0);
+        const allSups = pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [];
+        const tierSups = maxTier > 0
+          ? allSups.filter((x) => !x?.lineage && Number(x?.tier) >= 1 && Number(x.tier) <= maxTier)
+          : allSups;
+        const topSup = tierSups[0] || (maxTier > 0 ? null : allSups[0]);
+        if (topSup) {
+          const tLbl = Number(topSup.tier) > 0 ? ` (Tier ${topSup.tier})` : '';
+          recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name}${tLbl} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
+        }
         const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
         if (shopOpts.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopOpts.A.title, detail: shopOpts.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
@@ -1017,7 +1054,7 @@ function createLocalHubServer({
       if (chosenMode !== 'api' || !hasKey) {
         let agentQuestionId = null;
         if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.goalTriage) {
-          const snapshot = summarizeBuildForAi(build, analysis);
+          const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
           const queued = agentInbox.createQuestion({
             feature: 'goalTriage',
             question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
@@ -1039,7 +1076,7 @@ function createLocalHubServer({
       }
 
       const feat = resolveFeatureAi(cfg, 'goalTriage');
-      const snapshot = summarizeBuildForAi(build, analysis);
+      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
       const raw = await callAiProvider({
         provider: feat.provider,
         apiKey: feat.apiKey,
@@ -1099,7 +1136,7 @@ function createLocalHubServer({
       }
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
-      const snapshot = summarizeBuildForAi(build, analysis);
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
       const attachText = (attachments || []).map((a, i) => `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}`).join('\n');
       const labBits = [];
       if (pobLab?.stats) {
@@ -1131,16 +1168,29 @@ function createLocalHubServer({
           labBits.push('Deterministic Diagnostics: ' + mp.diagnostics.map((d) => `[${d.code}] ${d.title}: ${d.detail}`).join(' | '));
         }
       }
+      const maxTier = Number(playstyle?.maxSupportTier || 0);
+      const tierTag = (x) => (x?.lineage ? ' [Lineage]' : (Number(x?.tier) > 0 ? ` [T${x.tier}]` : ''));
+      const withinTier = (list = []) => (maxTier > 0 ? list.filter((x) => !Number(x?.tier) || Number(x.tier) <= maxTier) : list);
+      if (maxTier > 0) {
+        labBits.push(`Player Max Support Gem Tier Available: Tier ${maxTier} (ONLY recommend Tier 1–${maxTier} supports for immediate use!)`);
+      }
       if (pobLab?.supportGems?.availableNow?.length) {
-        labBits.push('PoB2 Top Normal Supports: ' + pobLab.supportGems.availableNow.slice(0, 6).map((x) => `${x.name} (+${x.dpsDeltaPct}%${x.warnings?.length ? `; WARN: ${x.warnings[0]}` : ''})`).join(', '));
+        const availF = withinTier(pobLab.supportGems.availableNow);
+        if (availF.length) {
+          labBits.push('PoB2 Top Normal Supports: ' + availF.slice(0, 8).map((x) => `${x.name}${tierTag(x)} (+${x.dpsDeltaPct}%${x.warnings?.length ? `; WARN: ${x.warnings[0]}` : ''})`).join(', '));
+        }
       }
       if (pobLab?.supportGems?.synergySupports?.length) {
-        labBits.push('PoB2 Charge/Infusion Synergy Supports: ' + pobLab.supportGems.synergySupports.slice(0, 4).map((x) => `${x.name} (${x.synergyReason || 'sustain'})`).join(', '));
+        const synF = withinTier(pobLab.supportGems.synergySupports);
+        if (synF.length) {
+          labBits.push('PoB2 Charge/Infusion Synergy Supports: ' + synF.slice(0, 4).map((x) => `${x.name}${tierTag(x)} (${x.synergyReason || 'sustain'})`).join(', '));
+        }
       }
       if (pobLab?.additionalSkillSupports?.length) {
         for (const sub of pobLab.additionalSkillSupports.slice(0, 3)) {
-          if (sub?.mainSkill && sub.availableNow?.length) {
-            labBits.push(`Secondary Skill (${sub.mainSkill}) Top Supports: ` + sub.availableNow.slice(0, 4).map((x) => `${x.name} (+${x.dpsDeltaPct}%)`).join(', '));
+          const subF = withinTier(sub?.availableNow || []);
+          if (sub?.mainSkill && subF.length) {
+            labBits.push(`Secondary Skill (${sub.mainSkill}) Top Supports: ` + subF.slice(0, 4).map((x) => `${x.name}${tierTag(x)} (+${x.dpsDeltaPct}%)`).join(', '));
           }
         }
       }

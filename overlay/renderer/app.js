@@ -90,13 +90,16 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 function getRendererDiagState() {
+  const buildInfo = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.() || null;
   return {
     activeTab: state.activeTab || 'ask',
     guideSubTab: state.guideSubTab || 'zones',
     currentZone: state.currentZone || null,
     currentZoneGuideName: state.currentZoneGuide?.name || null,
     askCoachMode: Boolean(state.askCoachMode),
-    characterName: state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || null,
+    characterName: state.autoCharacter?.name || buildInfo?.characterName || null,
+    selectedMainSkills: Array.isArray(buildInfo?.selectedMainSkills) ? buildInfo.selectedMainSkills : [],
+    maxSupportTier: Number(buildInfo?.maxSupportTier || 0),
     league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
     aiMode: state.hubSettings?.aiMode || 'agent-inbox',
     aiProvider: state.hubSettings?.aiProvider || 'gemini',
@@ -2925,6 +2928,20 @@ async function init() {
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
   state.clientConfig = await api.getClientConfig();
+  let liveVer = '';
+  if (api.getAppVersion) {
+    try {
+      const ver = await api.getAppVersion();
+      if (ver && /^\d+\.\d+/.test(String(ver).trim())) {
+        liveVer = String(ver).trim();
+        state.appVersion = liveVer;
+      }
+    } catch { /* keep HTML fallback */ }
+  }
+  const footerVerEl = $('overlay-footer-version');
+  if (footerVerEl && liveVer) {
+    footerVerEl.textContent = `PoE2 Companion v${liveVer}`;
+  }
   state.autoCharacter = state.clientConfig.autoCharacter || null;
   applyHudLayout();
   renderAutoCharacterStrip();

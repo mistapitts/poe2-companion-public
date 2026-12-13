@@ -1572,6 +1572,7 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
               dpsAbs = sDelta.absDelta,
               manaCostDelta = round1(num(out.ManaCost, 0) - num(calcBase.ManaCost, 0)),
               lineage = isLineageSupport(gemData),
+              tier = num(gemData.Tier, 0),
               reqLevel = num(gemData.reqLevel, 1),
               warnings = warnings,
               tags = tags,
@@ -1618,13 +1619,35 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
     return out
   end
 
+  -- Guarantee per-tier coverage (top 8 for each Tier 1..5 + top 20 overall) so Tier 1/2 players are never starved!
+  local function takeBalancedByTier(list, globalN, perTierN)
+    local out = {}
+    local seen = {}
+    local tierCounts = {}
+    for _, item in ipairs(list) do
+      local key = tostring(item.name or ""):lower()
+      local t = num(item.tier, 0)
+      local takeGlobal = #out < globalN
+      local takeTier = (t >= 1 and t <= 5) and (num(tierCounts[t], 0) < perTierN)
+      if key ~= "" and not seen[key] and (takeGlobal or takeTier) then
+        seen[key] = true
+        table.insert(out, item)
+        if t >= 1 and t <= 5 then
+          tierCounts[t] = num(tierCounts[t], 0) + 1
+        end
+      end
+    end
+    table.sort(out, function(a, b) return a.dpsDeltaPct > b.dpsDeltaPct end)
+    return out
+  end
+
   return {
     mainSkill = mainSkillName,
     currentSupports = currentSupports,
-    availableNow = takeTop(availableNow, 12),
-    lineageSupports = takeTop(lineageSupports, 8),
-    utilityOptions = takeTop(utilityOptions, 8),
-    synergySupports = takeTop(synergySupports, 6),
+    availableNow = takeBalancedByTier(availableNow, 20, 8),
+    lineageSupports = takeTop(lineageSupports, 10),
+    utilityOptions = takeBalancedByTier(utilityOptions, 10, 4),
+    synergySupports = takeTop(synergySupports, 10),
   }
 end
 

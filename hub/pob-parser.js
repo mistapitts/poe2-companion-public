@@ -368,13 +368,23 @@ function parsePobItemBlock(rawBody = '') {
   let quality = 0;
   let sockets = '';
   let runes = [];
+  let runeSocketNames = [];
+  let implicits = [];
+  let expectedImplicits = 0;
+  let implicitsConsumed = 0;
+  let inImplicits = false;
   let corrupted = false;
+  let mirrored = false;
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
   const mods = [];
 
   for (const line of lines) {
+    // Skip embedded PoB2 XML child elements such as <ModRange id="1" range="0.5"/>
+    if (/^<[^>]+>$/.test(line)) {
+      continue;
+    }
     if (/^Rarity:\s*/i.test(line)) {
       rarity = line.replace(/^Rarity:\s*/i, '').trim();
       continue;
@@ -391,40 +401,85 @@ function parsePobItemBlock(rawBody = '') {
       sockets = line.replace(/^Sockets:\s*/i, '').trim();
       continue;
     }
-    if (/^Rune:\s*/i.test(line) || /^Soul Core:\s*/i.test(line)) {
-      runes.push(line.replace(/^(?:Rune|Soul Core):\s*/i, '').trim());
+    if (/^Implicits:\s*(\d+)/i.test(line)) {
+      expectedImplicits = Number(RegExp.$1) || 0;
+      implicitsConsumed = 0;
+      inImplicits = expectedImplicits > 0;
       continue;
     }
-    if (/^Corrupted$/i.test(line)) {
+    if (/^Rune:\s*/i.test(line) || /^Soul Core:\s*/i.test(line)) {
+      const rName = line.replace(/^(?:Rune|Soul Core):\s*/i, '').trim();
+      if (rName && !/^none$/i.test(rName)) {
+        runeSocketNames.push(rName);
+      }
+      continue;
+    }
+    if (/^(?:Twice\s+)?Corrupted$/i.test(line)) {
       corrupted = true;
       continue;
     }
-    if (/^(?:Unique ID|LevelReq|Implicits|Variant|Selected Variant|Has Alt Variant|Crafted|Armour|Evasion|Energy Shield|Physical Damage|Elemental Damage|Attacks per Second|Critical Hit Chance|Reload Time|Radius|Limited to|League|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|QualityBasePercentile):/i.test(line)) {
+    if (/^Mirrored$/i.test(line)) {
+      mirrored = true;
+      continue;
+    }
+    if (/^(?:Split|Unidentified|Sanctified|Unreleased|Allow Duplicate Variants|Elder Item|Shaper Item|Synthesised Item|Fractured Item|Desecrated)$/i.test(line)) {
+      continue;
+    }
+    if (/^(?:Unique ID|Item Class|Item Version|Version|Selected Version|Base Type Id|Base Variant|Selected Base Variant|Selected Variant Group|LevelReq|Requires Level|Requires Class|Requirements|Variant|Selected Variant|Has Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Selected Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Cluster Jewel [^:]*|Crafted|Prefix|Suffix|Armour|Evasion|Energy Shield|Runic Ward|Ward|Block Chance|Spirit|Physical Damage|Elemental Damage|Chaos Damage|Attacks per Second|Critical Hit Chance|Weapon Range|Reload Time|Charm Slots|Radius|Limited to|League|Catalyst|CatalystQuality|Talisman Tier|Influence|Memory Strands|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|QualityBasePercentile):/i.test(line)) {
       continue;
     }
     if (!name) {
       name = line;
       continue;
     }
-    if (!baseType && !/[+\d%]/.test(line) && !line.startsWith('{') && rarity !== 'Normal' && rarity !== 'Magic') {
+    if (
+      !baseType &&
+      !/[+\d%]/.test(line) &&
+      !line.startsWith('{') &&
+      !/^(?:Grants Skill|Used when|Has \d+ Charm)/i.test(line) &&
+      rarity.toUpperCase() !== 'NORMAL' &&
+      rarity.toUpperCase() !== 'MAGIC'
+    ) {
       baseType = line;
       continue;
     }
-    // Check PoB mod tags like {crafted}, {rune}, {tags:...}, {range:...}
+    // Skip inactive/disabled PoB2 modifier rows completely
+    if (/\{disabled\}/i.test(line)) {
+      if (inImplicits && implicitsConsumed < expectedImplicits) {
+        implicitsConsumed += 1;
+        if (implicitsConsumed >= expectedImplicits) inImplicits = false;
+      }
+      continue;
+    }
+    // Check PoB mod tags like {crafted}, {rune}, {fractured}, {desecrated}, {tags:...}, {range:...}
     const isRuneMod = /\{rune\}/i.test(line);
     const cleaned = line.replace(/\{[^}]+\}/g, '').trim();
     if (!cleaned) continue;
     if (isRuneMod) {
       runes.push(cleaned);
+      // PoB2 counts {rune} rows inside Implicits: N — consume the counter so explicit mods aren't miscounted!
+      if (inImplicits && implicitsConsumed < expectedImplicits) {
+        implicitsConsumed += 1;
+        if (implicitsConsumed >= expectedImplicits) inImplicits = false;
+      }
+    } else if (inImplicits && implicitsConsumed < expectedImplicits) {
+      implicits.push(cleaned);
+      mods.push(cleaned);
+      implicitsConsumed += 1;
+      if (implicitsConsumed >= expectedImplicits) inImplicits = false;
     } else {
       mods.push(cleaned);
     }
   }
 
   if (!baseType) baseType = name;
-  // Rough prefix/suffix estimate for Rares when not tagged
-  const estimatedModCount = mods.length;
-  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted ? Math.max(0, 6 - estimatedModCount) : 0;
+  // Combine rune effect lines (prefer actual effect text; fall back to runeSocketNames if no {rune} lines present)
+  const effectiveRunes = runes.length ? runes : runeSocketNames;
+  const socketCount = sockets ? (sockets.match(/[SRBGWA]/gi) || []).length : 0;
+  const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
+  // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if corrupted or mirrored)!
+  const explicitModCount = Math.max(0, mods.length - implicits.length);
+  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored ? Math.max(0, 6 - explicitModCount) : 0;
 
   return {
     rarity,
@@ -433,8 +488,12 @@ function parsePobItemBlock(rawBody = '') {
     itemLevel,
     quality,
     sockets,
-    runes,
+    socketCount,
+    occupiedRuneSockets,
+    runes: effectiveRunes,
+    implicits,
     corrupted,
+    mirrored,
     mods,
     openSlots,
     hasAdvancedTags,
@@ -781,6 +840,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   }
 
   return {
+    parserVersion: 2,
     importedAt: new Date().toISOString(),
     source: 'pob2',
     characterName: characterNameHint || buildAttrs.characterName || `${buildAttrs.ascendClassName || buildAttrs.className || 'Exile'} (Lvl ${buildAttrs.level || '?'})`,
@@ -1213,18 +1273,22 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const gearSlots = Object.values(build.equipped || {});
   for (const item of gearSlots) {
     if (!item) continue;
+    const locked = Boolean(item.corrupted || item.mirrored);
     const issues = [];
-    if (item.rarity?.toUpperCase() === 'RARE' && !item.corrupted && item.openSlots > 0) {
+    if (item.rarity?.toUpperCase() === 'RARE' && !locked && item.openSlots > 0) {
       issues.push(`${item.openSlots} open mod slot(s) — Exalt / Omen craftable`);
     }
-    if (item.quality < 15 && !item.corrupted && /Weapon|Body Armour|Helmet|Gloves|Boots/i.test(item.slot)) {
+    if (item.quality < 15 && !locked && /Weapon|Body Armour|Helmet|Gloves|Boots/i.test(item.slot)) {
       issues.push(`Quality is ${item.quality}% — boost to 20% with Whetstone/Scrap`);
     }
-    if (item.sockets && (!item.runes || item.runes.length === 0) && !/Ring|Amulet|Belt|Flask/i.test(item.slot)) {
+    const emptyRuneCount = item.socketCount > 0
+      ? Math.max(0, item.socketCount - Number(item.occupiedRuneSockets || 0))
+      : (item.sockets && (!item.runes || item.runes.length === 0) ? 1 : 0);
+    if (emptyRuneCount > 0 && !item.mirrored && !/Ring|Amulet|Belt|Flask/i.test(item.slot)) {
       const suggestedRune = /Weapon/i.test(item.slot)
         ? 'Iron Rune (+20% Phys) or Elemental Damage Rune'
         : (uncappedEle[0]?.rune || 'Body Rune (+25 Life) or Resistance Rune');
-      issues.push(`Empty rune socket — drop in ${suggestedRune}`);
+      issues.push(`${emptyRuneCount > 1 ? `${emptyRuneCount} empty rune sockets` : 'Empty rune socket'} — drop in ${suggestedRune}`);
     }
     if (issues.length) {
       easyCrafts.push({
@@ -1349,12 +1413,33 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   };
 }
 
-function summarizeBuildForAi(build, analysis) {
+function summarizeBuildForAi(build, analysis, playstyle = null) {
   const s = build.stats || {};
+  const toSafeStrings = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
+  const selectedPrimary = toSafeStrings(playstyle?.primarySkills).length
+    ? toSafeStrings(playstyle?.primarySkills)
+    : toSafeStrings(build.selectedMainSkills);
+  const selectedGroupSet = new Set(
+    (Array.isArray(playstyle?.selectedSkillGroups) && playstyle.selectedSkillGroups.length
+      ? playstyle.selectedSkillGroups
+      : (Array.isArray(build.selectedSkillGroups) ? build.selectedSkillGroups : []))
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  );
+  const xmlMainDiffers = Boolean(
+    selectedPrimary.length &&
+    build.mainSkillName &&
+    !selectedPrimary.some((x) => x.toLowerCase() === String(build.mainSkillName).toLowerCase())
+  );
+  const mainSkillLine = selectedPrimary.length
+    ? `Player-Selected Main Damage Skill(s): ${selectedPrimary.join(', ')}${xmlMainDiffers ? ` (ignore PoB XML default "${build.mainSkillName}" — player explicitly chose ${selectedPrimary.join(', ')})` : ''}`
+    : `Main Skill: ${build.mainSkillName}`;
+  const dpsSourceNote = xmlMainDiffers ? ` [for PoB XML default "${build.mainSkillName}" — use Live Local PoB2 Lab per-skill math for selected skills!]` : '';
+
   const lines = [
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
-    `Main Skill: ${build.mainSkillName}`,
-    `PoB2 Calculated Stats: DPS=${s.combinedDps?.toLocaleString()} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}`,
+    mainSkillLine,
+    `PoB2 XML Snapshot Stats: DPS=${s.combinedDps?.toLocaleString()}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}`,
     `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%`,
     `Resistances: Fire ${s.fireRes}% / Cold ${s.coldRes}% / Lightning ${s.lightningRes}% / Chaos ${s.chaosRes}%`,
     `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosMaxHit}`,
@@ -1363,19 +1448,28 @@ function summarizeBuildForAi(build, analysis) {
 
   if (build.skills?.length) {
     lines.push('\nEquipped Skills & Support Gems:');
-    for (const sk of build.skills.slice(0, 10)) {
+    for (const sk of build.skills.slice(0, 12)) {
       if (!sk.enabled) continue;
       const supps = (sk.supports || []).filter((g) => g.enabled).map((g) => `${g.name} (L${g.level}/${g.quality}q)`).join(', ');
-      lines.push(`- ${sk.activeSkill.name} (L${sk.activeSkill.level}/${sk.activeSkill.quality}q)${supps ? ` -> Supports: ${supps}` : ''}`);
+      const skillDisp = sk.displayLabel || sk.activeSkill?.name || 'Skill';
+      const isSelectedMain = selectedGroupSet.size > 0
+        ? selectedGroupSet.has(Number(sk.index))
+        : selectedPrimary.some((p) => p.toLowerCase() === skillDisp.toLowerCase() || p.toLowerCase() === String(sk.activeSkill?.name || '').toLowerCase());
+      lines.push(`- ${isSelectedMain ? '[MAIN] ' : ''}${skillDisp} (L${sk.activeSkill.level}/${sk.activeSkill.quality}q)${supps ? ` -> Supports: ${supps}` : ''}`);
     }
   }
 
   const slots = Object.values(build.equipped || {});
   if (slots.length) {
-    lines.push('\nEquipped Gear:');
+    lines.push('\nEquipped Gear (ALL mods & socketed runes):');
     for (const item of slots) {
-      const modSummary = (item.mods || []).slice(0, 6).join(' ; ');
-      lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${item.openSlots} open craft slots): ${modSummary}`);
+      const cleanMods = (item.mods || []).filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).slice(0, 16);
+      const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
+      const modSummary = cleanMods.join(' ; ');
+      const runeSummary = runeList.length ? ` | Socketed Runes/Cores: ${runeList.join(' ; ')}` : '';
+      const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : ''].filter(Boolean).join(', ');
+      const craftTag = flags ? flags : `${item.openSlots} open craft slots`;
+      lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${craftTag}): ${modSummary}${runeSummary}`);
     }
   }
 

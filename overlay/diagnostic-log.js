@@ -8,6 +8,7 @@ const MAX_BUNDLE_JSON_BYTES = 110_000;
 
 const SECRET_KEY_RE =
   /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret)/i;
+const SAFE_METADATA_KEYS = new Set(['hasrawxml', 'rawxmllength']);
 
 function redactSecretStrings(raw) {
   let s = String(raw == null ? '' : raw);
@@ -41,7 +42,11 @@ function redactSecretStrings(raw) {
 
 function sanitizeValue(val, depth = 0, keyName = '') {
   if (val == null) return val;
-  if (keyName && SECRET_KEY_RE.test(keyName)) {
+  const kLow = keyName ? String(keyName).toLowerCase() : '';
+  const isSafeTypedMeta =
+    (kLow === 'hasrawxml' && typeof val === 'boolean') ||
+    (kLow === 'rawxmllength' && typeof val === 'number' && Number.isFinite(val) && val >= 0);
+  if (keyName && !isSafeTypedMeta && SECRET_KEY_RE.test(keyName)) {
     const hasContent = typeof val === 'string' ? val.trim().length > 0 : Boolean(val);
     return hasContent ? '[REDACTED:SET]' : '[REDACTED:EMPTY]';
   }
@@ -93,34 +98,44 @@ function summarizeCharacterProgress(progressMap = {}) {
 function summarizeSavedBuild(build) {
   if (!build || typeof build !== 'object') return null;
   const skills = Array.isArray(build.skills) ? build.skills : [];
-  const items = Array.isArray(build.items) ? build.items : [];
+  const equippedList = Array.isArray(build.items)
+    ? build.items
+    : (build.equipped && typeof build.equipped === 'object' ? Object.entries(build.equipped).map(([slot, it]) => ({ slot, ...(it || {}) })) : []);
   return {
     characterName: build.characterName || build.name ? redactSecretStrings(String(build.characterName || build.name)).slice(0, 64) : null,
     className: build.className ? redactSecretStrings(String(build.className)).slice(0, 48) : null,
-    ascendancy: build.ascendancy ? redactSecretStrings(String(build.ascendancy)).slice(0, 48) : null,
+    ascendancy: (build.ascendClassName || build.ascendancy) ? redactSecretStrings(String(build.ascendClassName || build.ascendancy)).slice(0, 48) : null,
     level: typeof build.level === 'number' ? build.level : null,
     source: build.source ? redactSecretStrings(String(build.source)).slice(0, 40) : null,
-    updatedAt: build.updatedAt ? String(build.updatedAt).slice(0, 40) : null,
+    updatedAt: (() => {
+      const rawTs = build.importedAt || build.updatedAt;
+      if (!rawTs || typeof rawTs !== 'string') return null;
+      const ms = Date.parse(rawTs);
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+    })(),
     hasRawXml: Boolean(build.rawXml && String(build.rawXml).length > 50),
     rawXmlLength: build.rawXml ? String(build.rawXml).length : 0,
-    mainSkill: build.mainSkill ? redactSecretStrings(String(build.mainSkill)).slice(0, 64) : null,
+    mainSkill: (build.mainSkillName || build.mainSkill) ? redactSecretStrings(String(build.mainSkillName || build.mainSkill)).slice(0, 64) : null,
     selectedMainSkills: Array.isArray(build.selectedMainSkills)
       ? build.selectedMainSkills.slice(0, 8).map((s) => redactSecretStrings(String(s || '')).slice(0, 64))
       : [],
-    passiveCount: Array.isArray(build.passiveNodes) ? build.passiveNodes.length : (Number(build.passiveCount) || 0),
+    passiveCount: Number(build.passiveNodeCount) || (Array.isArray(build.passiveNodes) ? build.passiveNodes.length : (Number(build.passiveCount) || 0)),
     stats: sanitizeValue(build.stats || {}, 1),
     skills: skills.slice(0, 18).map((s) => ({
-      name: redactSecretStrings(String(s?.mainSkill || s?.name || s?.label || '')).slice(0, 64),
+      index: Number(s?.index) || null,
+      name: redactSecretStrings(String(s?.displayLabel || s?.activeSkill?.name || s?.mainSkill || s?.name || s?.label || '')).slice(0, 64),
       enabled: s?.enabled !== false,
-      gemCount: Array.isArray(s?.gems) ? s.gems.length : 0,
+      gemCount: Array.isArray(s?.gems) ? s.gems.length : ((s?.activeSkill ? 1 : 0) + (Array.isArray(s?.supports) ? s.supports.length : 0)),
       supports: Array.isArray(s?.supports)
-        ? s.supports.slice(0, 8).map((sp) => redactSecretStrings(String(sp || '')).slice(0, 48))
+        ? s.supports.slice(0, 8).map((sp) => redactSecretStrings(String(typeof sp === 'object' && sp ? (sp.name || sp.skillId || '') : (sp || ''))).slice(0, 48)).filter(Boolean)
         : [],
     })),
-    equippedSlots: items.slice(0, 20).map((it) => ({
+    equippedSlots: equippedList.slice(0, 20).map((it) => ({
       slot: redactSecretStrings(String(it?.slot || '')).slice(0, 32),
-      name: redactSecretStrings(String(it?.name || it?.baseName || '')).slice(0, 64),
+      name: redactSecretStrings(String(it?.name || it?.baseType || it?.baseName || '')).slice(0, 64),
+      baseType: redactSecretStrings(String(it?.baseType || it?.baseName || '')).slice(0, 48),
       rarity: redactSecretStrings(String(it?.rarity || '')).slice(0, 24),
+      modCount: Array.isArray(it?.mods) ? it.mods.filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).length : 0,
     })),
   };
 }

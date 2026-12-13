@@ -43,6 +43,25 @@
     return copy;
   }
 
+  function buildPayloadForAi(build, playstyle) {
+    const clean = stripRawXml(build);
+    if (!clean || typeof clean !== 'object') return clean;
+    const primary = Array.isArray(playstyle?.primarySkills)
+      ? playstyle.primarySkills.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+      : [];
+    const groups = Array.isArray(playstyle?.selectedSkillGroups)
+      ? playstyle.selectedSkillGroups.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    if (primary.length) {
+      clean.selectedMainSkills = [...primary];
+      // Keep build.mainSkillName intact so deterministic gem checks stay accurate; summarizeBuildForAi prioritizes selectedMainSkills!
+    }
+    if (groups.length) {
+      clean.selectedSkillGroups = [...groups];
+    }
+    return clean;
+  }
+
   function formatExCost(ex, divRate = 100) {
     const n = Number(ex || 0);
     if (!Number.isFinite(n) || n <= 0) return 'Price n/a';
@@ -62,6 +81,7 @@
         buttonComfort: 'medium',
         sliderMode: 'auto',
         focusTick: 4,
+        maxSupportTier: 0,
         manualBuffsUsed: {},
         deathPattern: '',
         primarySkills: [],
@@ -78,6 +98,7 @@
       memory: null,
       scenarios: null,
       pobLab: null,
+      pobLabCalcRev: -1,
       emotionPrices: null,
       activeSubTab: 'lab', // Default: 1. PoB2 Lab -> 2. Upgrade Shopper -> 3. Build Coach
       targetBuildInput: '',
@@ -86,6 +107,9 @@
       aiModelLabel: '',
       aiSources: [],
       bundleSimB: null,
+      shopperSimActive: false,
+      shopperSimProgress: null,
+      planSkillMismatchNotice: '',
       playstyle: createDefaultPlaystyle(),
       budget: '1-5 div',
       customBudgetAmount: '',
@@ -116,10 +140,47 @@
     let statusReqSeq = 0;
     let calcRev = 0;
     let shopperSimRunId = 0;
+    let labFinishWaiters = [];
+
+    function logBuildAction(action, detail = null) {
+      try {
+        api?.logAction?.('build', action, detail);
+      } catch {
+        // ignore
+      }
+    }
+
+    function resolveLabFinishWaiters(result = { status: 'completed' }) {
+      if (!labFinishWaiters.length) return;
+      const waiters = labFinishWaiters;
+      labFinishWaiters = [];
+      for (const fn of waiters) {
+        try { fn(result); } catch { /* ignore */ }
+      }
+    }
+
+    function waitForActiveLabFinish(maxMs = 12000) {
+      if (!bState.loadingLab) return Promise.resolve({ status: 'idle' });
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          const idx = labFinishWaiters.indexOf(finish);
+          if (idx >= 0) labFinishWaiters.splice(idx, 1);
+          resolve(res || { status: 'completed' });
+        };
+        const timer = setTimeout(() => finish({ status: 'timedOut' }), maxMs);
+        labFinishWaiters.push(finish);
+      });
+    }
 
     function bumpCalcRev() {
       calcRev += 1;
       shopperSimRunId += 1;
+      bState.shopperSimActive = false;
+      bState.shopperSimProgress = null;
       return calcRev;
     }
 
@@ -920,6 +981,7 @@
           const pricedAnoints = priceAnointments(rawAnoints);
           const finishedIso = new Date().toISOString();
           bState.labLastRefreshedAt = finishedIso;
+          bState.pobLabCalcRev = runCalcRev;
           bState.pobLab = {
             ...labRes,
             scenarios: bState.scenarios,
@@ -942,6 +1004,7 @@
         // non-fatal
       } finally {
         bState.loadingLab = false;
+        logBuildAction('lab:done', { hasLab: Boolean(bState.pobLab), mainSkill: bState.pobLab?.supportGems?.mainSkill || null });
         renderLabEnginePill();
         renderCharacterSummary();
         renderLabView();
@@ -949,7 +1012,13 @@
         updateMainSkillGate();
         if (bState.pendingLabRescan) {
           bState.pendingLabRescan = false;
-          runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
+          if (bState.build && bState.build.rawXml && bState.engineStatus?.available && getResolvedSelectedSkillGroups().length > 0) {
+            runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
+          } else {
+            resolveLabFinishWaiters({ status: 'cancelled' });
+          }
+        } else {
+          resolveLabFinishWaiters({ status: 'completed' });
         }
       }
     }
@@ -1162,29 +1231,36 @@
                 name: c.dataset.skillName || '',
               })).filter((e) => Number.isInteger(e.index) && e.index > 0);
               bState.activeLabSkillGroup = checkedGroups[0] || null;
+              // Prune support export selections belonging to deselected skills so hidden checks aren't exported/asked
+              const checkedLowerSet = new Set(checkedNames.map((n) => String(n || '').toLowerCase()));
+              for (const [k, v] of Array.from(bState.exportSelections.supports.entries())) {
+                if (v?.targetSkill && !checkedLowerSet.has(String(v.targetSkill).toLowerCase())) {
+                  bState.exportSelections.supports.delete(k);
+                }
+              }
+              updateAllExportButtons();
               const revNow = bumpCalcRev();
+              logBuildAction('skill:toggle', { primarySkills: checkedNames, selectedSkillGroups: checkedGroups });
               renderMainSkillBanner();
-              await persistMemoryPatch({ playstyle: bState.playstyle });
               if (checkedGroups.length > 0) {
                 runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
-                if (bState.aiPlan && bState.build?.rawXml && bState.engineStatus?.available) {
-                  const pinned = {
-                    charName: bState.build.characterName,
-                    importedAt: bState.build.importedAt,
-                    rawXml: bState.build.rawXml,
-                    playstyle: { ...bState.playstyle },
-                    selectedSkillGroups: [...checkedGroups],
-                    calcRev: revNow,
-                  };
-                  simulatePlanLiveListingsInLocalPob(bState.aiPlan, pinned).then(() => {
-                    if (calcRev === revNow && bState.build?.characterName === pinned.charName && bState.build?.importedAt === pinned.importedAt) {
-                      renderInstantAnalysisAndPlan();
-                    }
-                  }).catch(() => {});
-                }
               } else {
+                bState.pobLab = null;
+                bState.pobLabCalcRev = -1;
                 renderLabView();
                 renderInstantAnalysisAndPlan();
+              }
+              await persistMemoryPatch({ playstyle: bState.playstyle });
+              if (checkedGroups.length > 0 && calcRev === revNow && bState.aiPlan && !bState.loadingPlan && bState.build?.rawXml && bState.engineStatus?.available) {
+                const pinned = {
+                  charName: bState.build.characterName,
+                  importedAt: bState.build.importedAt,
+                  rawXml: bState.build.rawXml,
+                  playstyle: { ...bState.playstyle },
+                  selectedSkillGroups: [...checkedGroups],
+                  calcRev: revNow,
+                };
+                simulatePlanLiveListingsInLocalPob(bState.aiPlan, pinned).catch(() => {});
               }
             });
           });
@@ -1263,10 +1339,19 @@
       }
 
       const sg = lab.supportGems || {};
-      const normalSupps = (sg.availableNow || []).slice(0, 8);
-      const synergySupps = (sg.synergySupports || []).slice(0, 5);
+      const maxTier = Number(bState.playstyle?.maxSupportTier || 0);
+      const matchesTier = (g) => {
+        if (!maxTier || maxTier <= 0) return true;
+        if (g?.lineage) return true;
+        const t = Number(g?.tier || 0);
+        return t >= 1 && t <= maxTier;
+      };
+      const allNormalSupps = sg.availableNow || [];
+      const normalSupps = allNormalSupps.filter(matchesTier).slice(0, 10);
+      const hiddenHigherTierCount = maxTier > 0 ? allNormalSupps.filter((g) => !matchesTier(g)).length : 0;
+      const synergySupps = (sg.synergySupports || []).filter(matchesTier).slice(0, 5);
       const lineageSupps = (sg.lineageSupports || []).slice(0, 5);
-      const utilitySupps = (sg.utilityOptions || []).slice(0, 5);
+      const utilitySupps = (sg.utilityOptions || []).filter(matchesTier).slice(0, 6);
       const additionalSkills = Array.isArray(lab.additionalSkillSupports) ? lab.additionalSkillSupports.slice(0, 3) : [];
       const mechProf = lab.mechanicProfile || null;
       const mechDiagnostics = Array.isArray(mechProf?.diagnostics) ? mechProf.diagnostics : [];
@@ -1294,10 +1379,21 @@
         bState.supportGemCatalog.set(scopedKey, g);
         if (!bState.supportGemCatalog.has(gKey)) bState.supportGemCatalog.set(gKey, g);
       };
-      [...normalSupps, ...synergySupps, ...utilitySupps, ...lineageSupps].forEach((g) => registerGemTip(activeSkillName, g));
+      [...allNormalSupps, ...(sg.synergySupports || []), ...(sg.utilityOptions || []), ...lineageSupps].forEach((g) => registerGemTip(activeSkillName, g));
       additionalSkills.forEach((sub) => {
         [...(sub?.availableNow || []), ...(sub?.synergySupports || [])].forEach((g) => registerGemTip(sub.mainSkill, g));
       });
+
+      const renderTierBadge = (g, isLineage = false) => {
+        if (isLineage || g?.lineage) {
+          return '<span class="gem-tier-pill tier-lineage" title="Endgame Chase Lineage Support Gem">Lineage</span>';
+        }
+        const t = Number(g?.tier || 0);
+        if (t >= 1 && t <= 5) {
+          return `<span class="gem-tier-pill tier-${t}" title="Uncut Support Gem Tier ${t}">T${t}</span>`;
+        }
+        return '';
+      };
 
       const renderSuppRow = (g, isLineage = false, skillLabelOverride = '') => {
         const targetSkillLabel = skillLabelOverride || activeSkillName;
@@ -1305,7 +1401,8 @@
         const key = `${targetSkillLabel.toLowerCase()}::${gKey}`;
         const checked = bState.exportSelections.supports.has(key) ? 'checked' : '';
         const suppMetric = g.metricLabel || 'DPS';
-        const note = `${fmtDelta(g.dpsDeltaPct)} ${suppMetric} on ${targetSkillLabel}${g.synergyReason ? ` · ${g.synergyReason}` : ''}${g.warnings?.length ? ` · ${g.warnings[0]}` : ''}`;
+        const tierLabel = isLineage || g?.lineage ? 'Lineage' : (Number(g?.tier) > 0 ? `Tier ${g.tier}` : '');
+        const note = `${tierLabel ? `[${tierLabel}] ` : ''}${fmtDelta(g.dpsDeltaPct)} ${suppMetric} on ${targetSkillLabel}${g.synergyReason ? ` · ${g.synergyReason}` : ''}${g.warnings?.length ? ` · ${g.warnings[0]}` : ''}`;
         const manaNum = Number(g.manaCostDelta || 0);
         const manaStr = manaNum > 0 ? `+${manaNum}` : manaNum < 0 ? `${manaNum}` : '0';
         const manaColor = manaNum > 0 ? 'color:#fbbf24;' : manaNum < 0 ? 'color:#86efac;' : 'color:var(--muted);';
@@ -1317,7 +1414,7 @@
               <div style="display:flex;flex-direction:column;min-width:0;line-height:1.22;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                   <strong class="gem-name-tip" data-gem-key="${esc(key)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
-                  ${isLineage ? '<span class="pill" style="font-size:9.5px;padding:0 5px;">Lineage</span>' : ''}
+                  ${renderTierBadge(g, isLineage)}
                   ${g.synergyReason ? '<span class="pill" style="font-size:9.5px;padding:0 5px;border-color:rgba(247,217,150,0.6);color:#f7d996;">Charge Synergy</span>' : ''}
                 </div>
                 <span class="muted" style="font-size:10px;">For: ${esc(targetSkillLabel)}</span>
@@ -1336,7 +1433,10 @@
 
       const bestNextMoves = [];
       const topSafeSupp = normalSupps.find((g) => !g.warnings?.length) || normalSupps[0];
-      if (topSafeSupp) bestNextMoves.push(`<strong>Support (${esc(activeSkillName)}):</strong> ${esc(topSafeSupp.name)} (${fmtDelta(topSafeSupp.dpsDeltaPct)} DPS)`);
+      if (topSafeSupp) {
+        const tTxt = Number(topSafeSupp.tier) > 0 ? ` [T${topSafeSupp.tier}]` : '';
+        bestNextMoves.push(`<strong>Support (${esc(activeSkillName)}):</strong> ${esc(topSafeSupp.name)}${tTxt} (${fmtDelta(topSafeSupp.dpsDeltaPct)} DPS)`);
+      }
       if (nextPassives[0]) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${nextPassives[0].points} pts · ${fmtDelta(nextPassives[0].dpsDeltaPct)} DPS)`);
       if (budgetAnoint || topAnoint) {
         const pick = budgetAnoint || topAnoint;
@@ -1372,28 +1472,45 @@
           <div class="build-card">
             <div class="build-section-head">
               <div class="build-card-title">💎 Best Support Gems — ${esc(activeSkillName)}</div>
-              <span class="muted" style="font-size:10px;">Hover/click gem name for tooltip</span>
+              <label class="gem-tier-filter-label" title="Filter supports by the highest Uncut Support Gem Tier you can use right now">
+                <span>Max Gem Tier:</span>
+                <select id="build-lab-tier-filter" class="gem-tier-filter-select">
+                  <option value="0" ${maxTier === 0 ? 'selected' : ''}>All Tiers (T1–T5)</option>
+                  <option value="1" ${maxTier === 1 ? 'selected' : ''}>Tier 1 Only</option>
+                  <option value="2" ${maxTier === 2 ? 'selected' : ''}>Up to Tier 2</option>
+                  <option value="3" ${maxTier === 3 ? 'selected' : ''}>Up to Tier 3</option>
+                  <option value="4" ${maxTier === 4 ? 'selected' : ''}>Up to Tier 4</option>
+                  <option value="5" ${maxTier === 5 ? 'selected' : ''}>Up to Tier 5</option>
+                </select>
+              </label>
             </div>
-            <div class="small muted">Equipped: ${esc((sg.currentSupports || []).join(', ') || 'None')}</div>
-            <div class="small gold-text" style="margin-top:5px;"><strong>Available Now (Normal Supports)</strong></div>
+            <div class="small muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span>Equipped: ${esc((sg.currentSupports || []).join(', ') || 'None')}</span>
+              <span style="font-size:10px;">Hover/click gem name for tooltip</span>
+            </div>
+            <div class="small gold-text" style="margin-top:5px;"><strong>Available Now (Normal Supports${maxTier > 0 ? ` · Max Tier ${maxTier}` : ''})</strong>${hiddenHigherTierCount > 0 ? ` <span class="muted" style="font-weight:400;">(${hiddenHigherTierCount} higher-tier hidden)</span>` : ''}</div>
             <div class="build-supp-col-header">
               <span>Support Gem</span>
               <span style="text-align:center;">Mana Cost Change</span>
               <span style="text-align:right;">DPS Change</span>
             </div>
-            ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : '<div class="small muted">No compatible upgrades found for current weapon/skill setup.</div>'}
+            ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} damage upgrades found — try widening Max Gem Tier above.` : 'No compatible upgrades found for current weapon/skill setup.'}</div>`}
             ${synergySupps.length ? `
               <div class="small gold-text" style="margin-top:8px;"><strong>⚡ Charge / Infusion Synergy Supports (Weigh vs. Raw DPS)</strong></div>
               ${synergySupps.map((g) => renderSuppRow(g, false)).join('')}
             ` : ''}
-            ${additionalSkills.length ? additionalSkills.map((sub) => `
+            ${additionalSkills.length ? additionalSkills.map((sub) => {
+              const subAvail = (sub.availableNow || []).filter(matchesTier).slice(0, 6);
+              const subSyn = (sub.synergySupports || []).filter(matchesTier).slice(0, 3);
+              return `
               <details style="margin-top:7px;">
-                <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${(sub.availableNow || []).slice(0, 5).length})</summary>
+                <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${subAvail.length})</summary>
                 <div class="small muted" style="margin:3px 0;">Equipped: ${esc((sub.currentSupports || []).join(', ') || 'None')}</div>
-                ${(sub.availableNow || []).slice(0, 5).map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
-                ${(sub.synergySupports || []).slice(0, 3).map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
+                ${subAvail.length ? subAvail.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} supports found for ${esc(sub.mainSkill)}.` : `No compatible support upgrades found for ${esc(sub.mainSkill)}.`}</div>`}
+                ${subSyn.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
               </details>
-            `).join('') : ''}
+            `;
+            }).join('') : ''}
             ${utilitySupps.length ? `
               <details style="margin-top:5px;">
                 <summary class="small gold-text" style="cursor:pointer;">⚡ Utility / Crowd Control / Clear Feel Options (${utilitySupps.length})</summary>
@@ -1550,6 +1667,24 @@
         bState.activeLabSkillGroup = idx;
         runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
       });
+      el.querySelector('#build-lab-tier-filter')?.addEventListener('change', async (e) => {
+        bState.playstyle.maxSupportTier = Number(e.target.value || 0);
+        bumpCalcRev();
+        // Prune hidden higher-tier support selections so unchecked/hidden gems aren't sent to Coach or Build Planner
+        const mt = bState.playstyle.maxSupportTier;
+        if (mt > 0) {
+          for (const [k] of Array.from(bState.exportSelections.supports.entries())) {
+            const g = bState.supportGemCatalog.get(k);
+            if (g && !g.lineage && (!Number(g.tier) || Number(g.tier) > mt)) {
+              bState.exportSelections.supports.delete(k);
+            }
+          }
+          updateAllExportButtons();
+        }
+        logBuildAction('lab:tier-filter', { maxSupportTier: bState.playstyle.maxSupportTier });
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+        renderLabView();
+      });
     }
 
     function formatSingleSkillDeltaText(sk) {
@@ -1642,7 +1777,32 @@
       return `PoB2 Sim (${s.slot || 'Gear'}): ${dpsPart}, ${fmtDelta(s.ehpDeltaPct)} EHP${s.warnings?.length ? ` | ${s.warnings.join('; ')}` : ''}`;
     }
 
-    function renderLiveListingRow(l, slot = '') {
+    function renderListingSimBadgeHtml(l) {
+      if (l.pobSim?.ok) {
+        return renderPobSimBadges(l.pobSim, { isBundle: false });
+      }
+      if (l.pobSimError) {
+        return `
+          <div class="pob-sim-wrap">
+            <div class="pob-sim-summary-row">
+              <span class="pob-delta-pill muted-pill" title="${esc(l.pobSimError)}">PoB2 check unavailable</span>
+            </div>
+          </div>
+        `;
+      }
+      if (bState.shopperSimActive) {
+        return `
+          <div class="pob-sim-wrap">
+            <div class="pob-sim-summary-row">
+              <span class="pob-delta-pill muted-pill">⚙️ Checking in local PoB2...</span>
+            </div>
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    function renderLiveListingRow(l, slot = '', simDomId = '') {
       const typeBadge = l.isInstantBuyout
         ? `<span class="pill trade-instant">⚡ Merchant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
         : `<span class="pill trade-stash">💬 Stash Tab</span>`;
@@ -1658,19 +1818,7 @@
         ? `<span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span>`
         : '';
       const modsLine = (l.explicitMods || []).slice(0, 4).join(' · ');
-
-      let simBadge = '';
-      if (l.pobSim?.ok) {
-        simBadge = renderPobSimBadges(l.pobSim, { isBundle: false });
-      } else if (l.pobSimError) {
-        simBadge = `
-          <div class="pob-sim-wrap">
-            <div class="pob-sim-summary-row">
-              <span class="pob-delta-pill muted-pill" title="${esc(l.pobSimError)}">PoB2 check unavailable</span>
-            </div>
-          </div>
-        `;
-      }
+      const simBadge = renderListingSimBadgeHtml(l);
 
       return `
         <div class="build-live-listing">
@@ -1687,16 +1835,16 @@
               ${actionBtn}
               ${copyNameBtn}
               ${browserHint}
-              <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? formatSimDetailForCoach(l.pobSim) : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask Build Coach</button>
+              <button class="btn btn-secondary btn-sm build-ask-trigger" data-sim-ask-id="${esc(simDomId)}" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? formatSimDetailForCoach(l.pobSim) : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask Build Coach</button>
             </div>
           </div>
-          ${simBadge}
+          <div class="listing-sim-slot" data-sim-badge-id="${esc(simDomId)}">${simBadge}</div>
           ${modsLine ? `<div class="muted small build-live-mods">${esc(modsLine)}</div>` : ''}
         </div>
       `;
     }
 
-    function renderShoppingItemCard(g) {
+    function renderShoppingItemCard(g, optKey = 'A', itemIdx = 0) {
       const live = Array.isArray(g.liveListings) ? g.liveListings : [];
       const itemKey = `${g.slot || 'Gear'}:${g.title || ''}`.toLowerCase();
       const checked = bState.exportSelections.items.has(itemKey) ? 'checked' : '';
@@ -1723,7 +1871,7 @@
           ${live.length ? `
             <div class="build-live-list">
               <div class="small gold-text" style="margin-top:5px;"><strong>Live For Sale Right Now (${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} matches` : `${live.length} shown`}):</strong></div>
-              ${live.map((l) => renderLiveListingRow(l, g.slot || '')).join('')}
+              ${live.map((l, lIdx) => renderLiveListingRow(l, g.slot || '', `${optKey}_${itemIdx}_${lIdx}`)).join('')}
             </div>
           ` : (g.tradeSearchNote ? `<div class="build-trade-note-row">ℹ️ ${esc(g.tradeSearchNote)}</div>` : '')}
           <div class="form-actions" style="margin-top:6px;align-items:center;">
@@ -1765,19 +1913,23 @@
             </div>
             ${p.recommendedReason ? `<div style="margin-top:3px;">${esc(p.recommendedReason)}</div>` : ''}
             ${p.summary ? `<div class="small muted" style="margin-top:3px;">${esc(p.summary)}</div>` : ''}
+            ${bState.planSkillMismatchNotice ? `<div class="shopper-notice-bar">ℹ ${esc(bState.planSkillMismatchNotice)}</div>` : ''}
+            ${p.parseWarning ? `<div class="shopper-warn-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>⚠ ${esc(p.parseWarning)}</span><button type="button" id="build-shopper-retry-btn" class="btn btn-secondary btn-sm">↻ Retry Plan</button></div>` : ''}
+            <div id="shopper-sim-progress-bar" class="shopper-sim-progress ${bState.shopperSimActive && bState.shopperSimProgress ? '' : 'hidden'}">${bState.shopperSimActive && bState.shopperSimProgress ? `⚙️ Testing live Trade listings in your local Path of Building 2 (${bState.shopperSimProgress.done}/${bState.shopperSimProgress.total}) — DPS &amp; EHP badges appear automatically as each finishes...` : ''}</div>
             ${bState.aiModelLabel ? `<div class="muted small" style="margin-top:3px;">Powered by ${esc(bState.aiModelLabel)}</div>` : ''}
           </div>
         `);
 
-        const opts = p.shoppingOptions || {};
+        const opts = p.shoppingOptions && typeof p.shoppingOptions === 'object' ? p.shoppingOptions : {};
         const orderedKeys = [recKey, ...['A', 'B', 'C', 'D'].filter((k) => k !== recKey)];
         for (const k of orderedKeys) {
           const opt = opts[k];
-          if (!opt) continue;
+          if (!opt || typeof opt !== 'object') continue;
+          const optItems = Array.isArray(opt.items) ? opt.items.filter((it) => it && typeof it === 'object') : [];
           const meta = OPTION_META[k] || { icon: '◆', label: `Option ${k}` };
           const isRec = k === recKey;
-          const bundleBadge = k === 'B' && bState.bundleSimB?.ok
-            ? `<div style="margin:4px 0;">${renderPobSimBadges(bState.bundleSimB, { isBundle: true })}</div>`
+          const bundleBadge = k === 'B'
+            ? `<div id="shopper-bundle-sim-slot" style="margin:4px 0;">${bState.bundleSimB?.ok ? renderPobSimBadges(bState.bundleSimB, { isBundle: true }) : ''}</div>`
             : '';
           shopperSections.push(`
             <div class="build-card ${isRec ? 'build-option-recommended' : ''}">
@@ -1791,7 +1943,7 @@
               ${bundleBadge}
               ${opt.extraNeeded ? `<div class="small" style="color:#fcd34d;"><strong>⏳ Save-Up Target:</strong> ${esc(opt.extraNeeded)}</div>` : ''}
               ${opt.why ? `<div class="small muted">${esc(opt.why)}</div>` : ''}
-              ${(opt.items || []).map(renderShoppingItemCard).join('')}
+              ${optItems.map((it, idx) => renderShoppingItemCard(it, k, idx)).join('')}
             </div>
           `);
         }
@@ -1844,6 +1996,7 @@
       }
       mainCol.innerHTML = shopperSections.join('');
       mainCol.querySelector('#build-shopper-launch-btn')?.addEventListener('click', handleGeneratePlan);
+      mainCol.querySelector('#build-shopper-retry-btn')?.addEventListener('click', handleGeneratePlan);
 
       // ================================================================
       // SUBTAB 3: DEDICATED BUFFS, EXPEDITION RUNES, TATTOOS & CHECKS
@@ -2284,7 +2437,7 @@
             goal,
             mode: goalMode,
             budgetText,
-            build: stripRawXml(bState.build),
+            build: buildPayloadForAi(bState.build, bState.playstyle),
             pobLab: bState.pobLab,
             shopperPlan: bState.aiPlan,
             playstyle: bState.playstyle,
@@ -2294,6 +2447,7 @@
         bState.goalResult = res;
         renderGoalQuickResult(res, goal, budgetText);
       } catch (err) {
+        window.POE2_REPORT_AUTO_ERROR?.({ source: 'build-goal-triage', action: 'goal:error', error: err, context: { goal, budgetText } });
         if (box) {
           box.innerHTML = `<div class="small" style="color:#fca5a5;">Could not run quick triage: ${esc(err.message)}</div>`;
         }
@@ -2360,6 +2514,30 @@
       updateMainSkillGate();
     }
 
+    function updateShopperProgressDom() {
+      const bar = $('shopper-sim-progress-bar');
+      if (!bar) return;
+      if (bState.shopperSimActive && bState.shopperSimProgress) {
+        bar.textContent = `⚙️ Testing live Trade listings in your local Path of Building 2 (${bState.shopperSimProgress.done}/${bState.shopperSimProgress.total}) — DPS & EHP badges appear automatically as each finishes...`;
+        bar.classList.remove('hidden');
+      } else {
+        bar.textContent = '';
+        bar.classList.add('hidden');
+      }
+    }
+
+    function updateSingleListingBadgeDom(simDomId, listing) {
+      if (!simDomId) return;
+      const slotEl = document.querySelector(`.listing-sim-slot[data-sim-badge-id="${simDomId}"]`);
+      if (slotEl) {
+        slotEl.innerHTML = renderListingSimBadgeHtml(listing);
+      }
+      if (listing?.pobSim?.ok) {
+        const askBtn = document.querySelector(`.build-ask-trigger[data-sim-ask-id="${simDomId}"]`);
+        if (askBtn) askBtn.dataset.detail = formatSimDetailForCoach(listing.pobSim);
+      }
+    }
+
     async function simulatePlanLiveListingsInLocalPob(plan, pinned = null) {
       const charName = pinned?.charName || bState.build?.characterName || '';
       const importedAt = pinned?.importedAt || bState.build?.importedAt || '';
@@ -2384,63 +2562,107 @@
         bState.build?.characterName !== charName ||
         bState.build?.importedAt !== importedAt;
 
+      let totalListings = 0;
       for (const k of ['A', 'B', 'C', 'D']) {
         const opt = opts[k];
         if (!opt || !Array.isArray(opt.items)) continue;
         for (const item of opt.items) {
-          const listings = Array.isArray(item.liveListings) ? item.liveListings : [];
-          let addedItemToBundleB = false;
-          for (let i = 0; i < Math.min(listings.length, 3); i++) {
-            if (isStale()) return;
-            const l = listings[i];
-            l.pobSim = null;
-            l.pobSimError = null;
-            if (!l.rawItemText) {
-              l.pobSimError = 'Item mod text unavailable from Trade API';
-              continue;
-            }
-            try {
-              const sim = await api.pobEngineSimulateItem({
-                characterName: charName,
-                rawXml,
-                slot: item.slot || '',
-                itemText: l.rawItemText,
-                waystoneTier: ps.waystoneTier || 'auto',
-                farmingGoal: ps.farmingGoal || 'balanced',
-                selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
-              });
+          const listings = Array.isArray(item?.liveListings) ? item.liveListings : [];
+          totalListings += Math.min(listings.length, 3);
+        }
+      }
+      if (!totalListings) return;
+
+      let doneListings = 0;
+      bState.shopperSimActive = true;
+      bState.shopperSimProgress = { done: 0, total: totalListings };
+      updateShopperProgressDom();
+
+      try {
+        for (const k of ['A', 'B', 'C', 'D']) {
+          const opt = opts[k];
+          if (!opt || !Array.isArray(opt.items)) continue;
+          for (let itemIdx = 0; itemIdx < opt.items.length; itemIdx++) {
+            const item = opt.items[itemIdx];
+            const listings = Array.isArray(item?.liveListings) ? item.liveListings : [];
+            let addedItemToBundleB = false;
+            for (let i = 0; i < Math.min(listings.length, 3); i++) {
               if (isStale()) return;
-              if (sim?.ok) {
-                l.pobSim = sim;
-                if (k === 'B' && !addedItemToBundleB) {
-                  addedItemToBundleB = true;
-                  optionBItemsForBundle.push({ slot: item.slot || '', itemText: l.rawItemText });
-                }
-              } else {
-                l.pobSimError = sim?.error || 'PoB2 could not simulate this item';
+              const simDomId = `${k}_${itemIdx}_${i}`;
+              const l = listings[i];
+              l.pobSim = null;
+              l.pobSimError = null;
+              if (!l.rawItemText) {
+                l.pobSimError = 'Item mod text unavailable from Trade API';
+                doneListings += 1;
+                bState.shopperSimProgress = { done: doneListings, total: totalListings };
+                updateSingleListingBadgeDom(simDomId, l);
+                updateShopperProgressDom();
+                continue;
               }
-            } catch (simErr) {
-              l.pobSimError = simErr?.message || 'Simulation error';
+              try {
+                const sim = await api.pobEngineSimulateItem({
+                  characterName: charName,
+                  rawXml,
+                  slot: item.slot || '',
+                  itemText: l.rawItemText,
+                  waystoneTier: ps.waystoneTier || 'auto',
+                  farmingGoal: ps.farmingGoal || 'balanced',
+                  selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
+                });
+                if (isStale()) return;
+                if (sim?.ok) {
+                  l.pobSim = sim;
+                  if (k === 'B' && !addedItemToBundleB) {
+                    addedItemToBundleB = true;
+                    optionBItemsForBundle.push({ slot: item.slot || '', itemText: l.rawItemText });
+                  }
+                } else {
+                  l.pobSimError = sim?.error || 'PoB2 could not simulate this item';
+                }
+              } catch (simErr) {
+                if (isStale()) return;
+                l.pobSimError = simErr?.message || 'Simulation error';
+              }
+              doneListings += 1;
+              bState.shopperSimProgress = { done: doneListings, total: totalListings };
+              if (!isStale()) {
+                updateSingleListingBadgeDom(simDomId, l);
+                updateShopperProgressDom();
+              }
             }
           }
         }
-      }
 
-      if (!isStale() && optionBItemsForBundle.length >= 2 && api.pobEngineSimulateBundle) {
-        try {
-          const bSim = await api.pobEngineSimulateBundle({
-            characterName: charName,
-            rawXml,
-            items: optionBItemsForBundle,
-            waystoneTier: ps.waystoneTier || 'auto',
-            farmingGoal: ps.farmingGoal || 'balanced',
-            selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
-          });
-          if (!isStale() && bSim?.ok) {
-            bState.bundleSimB = { ...bSim, expectedSlots: optionBExpectedSlots };
+        if (!isStale() && optionBItemsForBundle.length >= 2 && api.pobEngineSimulateBundle) {
+          try {
+            const bSim = await api.pobEngineSimulateBundle({
+              characterName: charName,
+              rawXml,
+              items: optionBItemsForBundle,
+              waystoneTier: ps.waystoneTier || 'auto',
+              farmingGoal: ps.farmingGoal || 'balanced',
+              selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
+            });
+            if (!isStale() && bSim?.ok) {
+              bState.bundleSimB = { ...bSim, expectedSlots: optionBExpectedSlots };
+              const bundleSlot = $('shopper-bundle-sim-slot');
+              if (bundleSlot) bundleSlot.innerHTML = renderPobSimBadges(bState.bundleSimB, { isBundle: true });
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
+        }
+      } finally {
+        if (myRunId === shopperSimRunId) {
+          bState.shopperSimActive = false;
+          bState.shopperSimProgress = null;
+          logBuildAction('shop:sim-done', { doneListings, totalListings, hasBundleSim: Boolean(bState.bundleSimB?.ok) });
+          updateShopperProgressDom();
+          // Clear any remaining "Checking..." pills if finished early
+          document.querySelectorAll('.listing-sim-slot').forEach((slotEl) => {
+            if (slotEl.textContent.includes('Checking in local PoB2')) slotEl.innerHTML = '';
+          });
         }
       }
     }
@@ -2483,12 +2705,15 @@
     async function handleGeneratePlan() {
       if (!requireMainSkillSelected('shop & generate an Upgrade Plan')) return;
       if (bState.loadingPlan) return;
+      // Abort any lingering listing simulations from a previous plan immediately!
+      shopperSimRunId += 1;
+      bState.shopperSimActive = false;
+      bState.shopperSimProgress = null;
+      bState.planSkillMismatchNotice = '';
+
       const turnBuild = bState.build;
       const turnChar = turnBuild.characterName;
       const turnImportedAt = turnBuild.importedAt;
-      const turnRev = calcRev;
-      const turnPlaystyle = { ...bState.playstyle };
-      const turnSkillGroups = getResolvedSelectedSkillGroups();
       bState.loadingPlan = true;
       switchSubTab('shopper');
       const btn = $('build-generate-btn');
@@ -2497,16 +2722,44 @@
       const targetInput = $('build-target-input')?.value.trim() || bState.targetBuildInput || '';
 
       btn.disabled = true;
-      st.textContent = `Analyzing your PoB2 math & searching live PoE 2 Trade listings for ${effBudget} (Options A, B, C & D)...`;
       st.classList.remove('hidden');
+
       try {
+        // If user just toggled a skill or focus slider and local PoB2 Lab is still recalculating, wait briefly so AI gets fresh math!
+        if (bState.loadingLab) {
+          st.textContent = '⏳ Finishing local PoB2 math for your updated skills before shopping...';
+          await waitForActiveLabFinish(12000);
+          if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+            st.classList.add('hidden');
+            return;
+          }
+          if (!hasSelectedMainSkills()) {
+            st.classList.add('hidden');
+            requireMainSkillSelected('shop & generate an Upgrade Plan');
+            return;
+          }
+        }
+
+        const turnRev = calcRev;
+        const turnPlaystyle = { ...bState.playstyle };
+        const freshPobLab = bState.pobLab && bState.pobLabCalcRev === turnRev ? bState.pobLab : null;
+        logBuildAction('shop:start', {
+          character: turnChar,
+          budget: effBudget,
+          primarySkills: turnPlaystyle.primarySkills || [],
+          focusTick: turnPlaystyle.focusTick,
+          sliderMode: turnPlaystyle.sliderMode,
+          hasFreshLab: Boolean(freshPobLab),
+        });
+        st.textContent = `Analyzing your PoB2 math & searching live PoE 2 Trade listings for ${effBudget} (Options A, B, C & D)...`;
+
         const res = await hubFetch('/api/build/advise', {
           method: 'POST',
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
-            build: stripRawXml(turnBuild),
-            pobLab: bState.pobLab,
+            build: buildPayloadForAi(turnBuild, turnPlaystyle),
+            pobLab: freshPobLab,
             playstyle: turnPlaystyle,
             focusTick: turnPlaystyle.focusTick,
             budget: effBudget,
@@ -2514,46 +2767,28 @@
             targetBuildInput: targetInput,
           }),
         });
-        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt || calcRev !== turnRev) {
+        // Only discard if the user switched characters or imported a brand-new build mid-flight!
+        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
           st.classList.add('hidden');
           return;
         }
+
+        const changedDuringGen = calcRev !== turnRev;
+        bState.planSkillMismatchNotice = changedDuringGen
+          ? 'You changed a skill or filter while this plan was generating — PoB2 numbers below reflect your current selection. Click Shop & Generate Plan again if you want fresh AI picks.'
+          : '';
         bState.analysis = res.analysis || bState.analysis;
         bState.aiPlan = res.plan || null;
         bState.aiModelLabel = res.modelLabel || '';
         bState.aiSources = res.sources || [];
-        if (res.targetBuildInfo?.label) {
-          bState.targetBuildInput = targetInput;
-          bState.targetBuildLabel = res.targetBuildInfo.label;
-          bState.build.targetBuildInput = targetInput;
-          bState.build.targetBuildLabel = res.targetBuildInfo.label;
-          await api.pobSaveBuild(bState.build);
-          syncTargetUi();
-        }
-        if (bState.aiPlan && turnBuild.rawXml && bState.engineStatus?.available) {
-          st.textContent = '⚙️ Running real local Path of Building 2 simulations on live Trade listings...';
-          await simulatePlanLiveListingsInLocalPob(bState.aiPlan, {
-            charName: turnChar,
-            importedAt: turnImportedAt,
-            rawXml: turnBuild.rawXml,
-            playstyle: turnPlaystyle,
-            selectedSkillGroups: turnSkillGroups,
-            calcRev: turnRev,
-          });
-        }
-        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt || calcRev !== turnRev) {
-          st.classList.add('hidden');
-          return;
-        }
-        if (bState.aiPlan) {
-          const recKey = String(bState.aiPlan.recommendedOption || 'A').toUpperCase();
-          const recTitle = bState.aiPlan.shoppingOptions?.[recKey]?.title || bState.aiPlan.summary || 'Upgrade Plan';
-          await addRecommendationHistory({
-            kind: `Shop (${effBudget})`,
-            summary: `Recommended Option ${recKey}: ${recTitle}`,
-            detail: bState.aiPlan.recommendedReason || bState.aiPlan.summary || '',
-          });
-        }
+        logBuildAction('shop:received', {
+          options: Object.keys(bState.aiPlan?.shoppingOptions || {}),
+          recommendedOption: bState.aiPlan?.recommendedOption || null,
+          changedDuringGen,
+          parseWarning: Boolean(bState.aiPlan?.parseWarning),
+        });
+
+        // Render the finished AI plan & live Trade listings IMMEDIATELY — BEFORE persistence awaits or background PoB2 sims!
         renderAll();
         st.classList.add('hidden');
         if (bState.aiPlan) {
@@ -2567,7 +2802,43 @@
             targetSubTab: 'shopper',
           });
         }
+
+        // Persist target label & history non-blockingly against the pinned build (never hiding a rendered plan if disk save fails!)
+        if (res.targetBuildInfo?.label && bState.build?.characterName === turnChar && bState.build?.importedAt === turnImportedAt) {
+          bState.targetBuildInput = targetInput;
+          bState.targetBuildLabel = res.targetBuildInfo.label;
+          bState.build.targetBuildInput = targetInput;
+          bState.build.targetBuildLabel = res.targetBuildInfo.label;
+          api.pobSaveBuild(bState.build).catch(() => {});
+          syncTargetUi();
+        }
+        if (bState.aiPlan && bState.build?.characterName === turnChar && bState.build?.importedAt === turnImportedAt) {
+          const recKey = String(bState.aiPlan.recommendedOption || 'A').toUpperCase();
+          const recTitle = bState.aiPlan.shoppingOptions?.[recKey]?.title || bState.aiPlan.summary || 'Upgrade Plan';
+          addRecommendationHistory({
+            kind: `Shop (${effBudget})`,
+            summary: `Recommended Option ${recKey}: ${recTitle}`,
+            detail: bState.aiPlan.recommendedReason || bState.aiPlan.summary || '',
+          }).catch(() => {});
+        }
+
+        // Now progressively hydrate each live listing's PoB2 DPS/EHP badge in the background using CURRENT selected skills!
+        if (bState.aiPlan && turnBuild.rawXml && bState.engineStatus?.available && bState.build?.characterName === turnChar && bState.build?.importedAt === turnImportedAt) {
+          const simSkillGroups = getResolvedSelectedSkillGroups();
+          if (simSkillGroups.length) {
+            simulatePlanLiveListingsInLocalPob(bState.aiPlan, {
+              charName: turnChar,
+              importedAt: turnImportedAt,
+              rawXml: turnBuild.rawXml,
+              playstyle: { ...bState.playstyle },
+              selectedSkillGroups: simSkillGroups,
+              calcRev,
+            }).catch(() => {});
+          }
+        }
       } catch (err) {
+        logBuildAction('shop:error', err?.message || 'Unknown error');
+        window.POE2_REPORT_AUTO_ERROR?.({ source: 'build-shopper', action: 'shop:error', error: err, context: { character: turnChar, budget: effBudget } });
         st.textContent = `Could not generate plan: ${err.message}`;
       } finally {
         bState.loadingPlan = false;
@@ -2652,7 +2923,7 @@
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
-          build: stripRawXml(turnBuild),
+          build: buildPayloadForAi(turnBuild, turnPlaystyle),
           pobLab: bState.pobLab,
           playstyle: turnPlaystyle,
           dreamNotes: bState.memory?.dreamNotes || [],
@@ -3085,9 +3356,10 @@
           }
           const colCls = g.color === 'Strength' ? 'gem-str' : g.color === 'Dexterity' ? 'gem-dex' : g.color === 'Intelligence' ? 'gem-int' : '';
           const metaBits = [];
+          if (g.lineage) metaBits.push('Lineage Support (Endgame Chase)');
+          else if (Number(g.tier) > 0) metaBits.push(`Support Gem Tier ${g.tier}`);
           if (g.reqLevel) metaBits.push(`Requires Level ${g.reqLevel}`);
           if (g.costMultiplier) metaBits.push(`Cost Multiplier: ${g.costMultiplier}%`);
-          if (g.lineage) metaBits.push('Lineage Support');
           const statsHtml = Array.isArray(g.statLines) && g.statLines.length
             ? `<div class="gem-tip-stats">${g.statLines.flatMap((l) => String(l || '').split('\n')).filter(Boolean).map((l) => `<div>• ${esc(l)}</div>`).join('')}</div>`
             : '';
@@ -3395,6 +3667,8 @@
           level: b.level || '?',
           className: b.ascendClassName || b.className || 'Exile',
           mainSkillName: b.mainSkillName || '',
+          selectedMainSkills: getResolvedSelectedSkillLabels(),
+          maxSupportTier: Number(bState.playstyle?.maxSupportTier || 0),
           updatedAt: b.importedAt || null,
           passiveCount: b.passiveNodeCount || 0,
           gearList,
@@ -3470,7 +3744,7 @@
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
-            build: stripRawXml(bState.build),
+            build: buildPayloadForAi(bState.build, bState.playstyle),
             pobLab: bState.pobLab,
             playstyle: bState.playstyle,
             budget: getEffectiveBudget(),

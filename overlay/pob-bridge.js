@@ -413,12 +413,36 @@ class Pob2Bridge {
     }
   }
 
+  _upgradeSavedBuildIfStale(saved) {
+    if (!saved || typeof saved !== 'object') return saved;
+    if (saved.rawXml && Number(saved.parserVersion || 0) < 2) {
+      try {
+        const reparsed = parsePobXml(saved.rawXml, { characterNameHint: saved.characterName || '' });
+        if (reparsed) {
+          const upgraded = {
+            ...reparsed,
+            importedAt: saved.importedAt || reparsed.importedAt,
+            source: saved.source || reparsed.source,
+            targetBuildInput: saved.targetBuildInput || '',
+            targetBuildLabel: saved.targetBuildLabel || '',
+            rawXml: saved.rawXml,
+          };
+          this.saveBuild(upgraded);
+          return upgraded;
+        }
+      } catch {
+        // non-fatal; return original saved build
+      }
+    }
+    return saved;
+  }
+
   loadSavedBuild(characterName = '') {
     if (characterName) {
       const target = path.join(this.buildsDir, `${safeFileSlug(characterName)}.json`);
       if (fs.existsSync(target)) {
         try {
-          return JSON.parse(fs.readFileSync(target, 'utf8'));
+          return this._upgradeSavedBuildIfStale(JSON.parse(fs.readFileSync(target, 'utf8')));
         } catch {
           // fall through
         }
@@ -427,7 +451,7 @@ class Pob2Bridge {
     const list = this.listSavedBuilds();
     if (!list.length) return null;
     try {
-      return JSON.parse(fs.readFileSync(path.join(this.buildsDir, list[0].file), 'utf8'));
+      return this._upgradeSavedBuildIfStale(JSON.parse(fs.readFileSync(path.join(this.buildsDir, list[0].file), 'utf8')));
     } catch {
       return null;
     }
