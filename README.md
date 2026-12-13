@@ -1,5 +1,7 @@
 # PoE2 Companion (Open-Source BYOK Edition)
 
+> *This product isn't affiliated with or endorsed by Grinding Gear Games in any way.*
+
 A sleek, **100% GGG-safe read-only desktop overlay** for **Path of Exile 2** — use your own local AI agent via a **Local Agent Inbox Folder (no API key needed!)** OR bring your own API key from any major AI platform.
 
 ## Two Ways to Power AI (API Key Is 100% Optional!)
@@ -93,4 +95,4 @@ PoE2 Companion is written from scratch in Electron & Node.js, standing on the sh
 - **Open-Source Runtime & Tooling:** Electron, Express, and electron-builder.
 
 ## License
-MIT License — see [LICENSE](LICENSE). Not affiliated with Grinding Gear Games.
+MIT License — see [LICENSE](LICENSE). This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
