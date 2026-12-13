@@ -11,7 +11,7 @@
       "questName": "Mercy for the Miller",
       "requiredObjective": "Kill the Bloated Miller at the end of the beach to enter Clearfell Encampment.",
       "nextZone": "Clearfell Encampment",
-      "exitTip": "Follow the shoreline straight northeast — linear tutorial zone.",
+      "exitTip": "Fixed linear tutorial zone — follow the shoreline straight northeast to the Bloated Miller.",
       "bossTips": {
         "boss": "The Bloated Miller",
         "damageType": "Physical",
@@ -32,7 +32,7 @@
       "questName": "Act 1 Town Hub",
       "requiredObjective": "Grab quests, check vendor for Movement Speed boots, and exit north into Clearfell.",
       "nextZone": "Clearfell",
-      "exitTip": "Main exit gate is north/northeast.",
+      "exitTip": "Fixed town layout — main exit gate into Clearfell is north/northeast.",
       "questStages": [
         {
           "ifVisited": ["The Red Vale"],
@@ -60,7 +60,7 @@
       "questName": "Reaching the Grelwood / Treacherous Ground",
       "requiredObjective": "Fast path: skip Mud Burrow (optional), kill Beira (+10% Cold Res), and head straight to The Grelwood.",
       "nextZone": "The Grelwood",
-      "exitTip": "Hug the outer wall — The Grelwood exit is typically in the upper-right / northeast corner.",
+      "exitTip": "Layout rotates (direction not guaranteed) — hug the outer perimeter wall away from your town entrance; The Grelwood exit spawns along an outer edge (often NE, NW, or E/SE depending on seed).",
       "bossTips": {
         "boss": "Beira of the Rotten Pack",
         "damageType": "Cold",
@@ -150,7 +150,7 @@
       "questName": "The Mysterious Shade",
       "requiredObjective": "Pure speedrun: run straight through to Cemetery of the Eternals (Rotten Druid is optional).",
       "nextZone": "Cemetery of the Eternals",
-      "exitTip": "Push generally upward/north through the roots toward the Cemetery exit.",
+      "exitTip": "Layout rotates (can run N, S, E, or W depending on where The Grelwood entrance spawns!) — push directly away from your entrance and hug one outer cave wall to reach the Cemetery exit on the opposite side.",
       "bossTips": {
         "boss": "The Rotten Druid",
         "damageType": "Chaos / Physical",
@@ -279,7 +279,7 @@
       "questName": "The Lost Lute / The Mad Wolf of Ogham",
       "requiredObjective": "Grab Una's Lute from the burnt hut (turn in to Una for +2 Skill Points), then exit to Ogham Village.",
       "nextZone": "Ogham Village",
-      "exitTip": "Check small fenced farmsteads along the middle path for Una's Lute; Village exit is typically upper-right/north.",
+      "exitTip": "Layout rotates (exit direction varies — check outer edges opposite your Hunting Grounds entrance, often NE, NW, or E). Check small fenced farmsteads near the center for Una's Lute.",
       "rewards": [
         { "id": "a1_unas_lute", "target": "Una's Lute (Quest Object)", "reward": "+2 Weapon Set Passive Skill Points (return to Una)", "permanent": true, "priority": "must-grab" }
       ],
@@ -293,7 +293,7 @@
       "questName": "Finding the Forge / The Mad Wolf of Ogham",
       "requiredObjective": "Grab Renly's Smithing Tools (unlocks Salvage Bench), kill The Executioner, exit to Manor Ramparts.",
       "nextZone": "The Manor Ramparts",
-      "exitTip": "Smithing Tools are in a side workshop; push uphill/north to The Executioner arena.",
+      "exitTip": "Layout rotates (direction varies — push away from your Farmlands entrance toward the opposite edge, often N/NE or NW/W). Smithing Tools are in a side workshop; follow the main road to The Executioner arena.",
       "bossTips": {
         "boss": "The Executioner",
         "damageType": "Physical / Fire",
@@ -432,7 +432,7 @@
       "questName": "Tradition's Toll / A Crown of Stone",
       "requiredObjective": "Find the Final Letter on the Fallen Dekhara corpse (+2 Skill Points at Shambrin), then exit to Path of Mourning.",
       "nextZone": "Path of Mourning",
-      "exitTip": "Check ruined alleyways near the middle/east of the city for the Fallen Dekhara icon.",
+      "exitTip": "Layout rotates (positions vary by seed) — sweep central ruined plazas for the Fallen Dekhara icon, then push to the far outer edge opposite your entrance for Path of Mourning / Spires of Deshar.",
       "rewards": [
         { "id": "a2_final_letter", "target": "Final Letter (Fallen Dekhara)", "reward": "+2 Weapon Set Passive Skill Points (turn in to Shambrin)", "permanent": true, "priority": "must-grab" }
       ],
@@ -671,7 +671,7 @@
       "questName": "Legacy of the Vaal / Treasures of Utzaal",
       "requiredObjective": "Push through to The Apex of Filth (optional: dip into The Molten Vault to unlock the Reforging Bench).",
       "nextZone": "The Apex of Filth",
-      "exitTip": "Grab the waypoint near the entrance; The Apex of Filth exit is toward the upper/outer ruins, and The Molten Vault is along a side plaza.",
+      "exitTip": "Layout rotates (exit positions vary by seed) — grab the waypoint near the entrance, hug the outer ruined walls opposite your entry for The Apex of Filth, and check side plazas for The Molten Vault.",
       "rewards": [
         { "id": "a3_molten_reforge", "target": "The Molten Vault (Side Zone · Mektul)", "reward": "Unlocks Reforging Bench (Optional — skippable if already unlocked)", "permanent": false, "priority": "optional" }
       ],
@@ -741,7 +741,7 @@
       "questName": "The Sacrificial Heart / Legacy of the Vaal",
       "requiredObjective": "Find the Sacrificial Heart drop, stab it on the Sacrificial Altar (+2 Skill Points), then push to The Black Chambers.",
       "nextZone": "The Black Chambers",
-      "exitTip": "Heart drops from Vaal enemies in Utzaal/Aggorat; Altar sits in the upper temple plaza.",
+      "exitTip": "Layout rotates (direction varies — follow the main temple steps away from your Utzaal entrance). Heart drops from Vaal enemies in Utzaal/Aggorat; Altar sits in the raised temple plaza before The Black Chambers.",
       "rewards": [
         { "id": "a3_sacrificial_sp", "target": "Sacrificial Heart Altar", "reward": "+2 Weapon Set Passive Skill Points", "permanent": true, "priority": "must-grab" }
       ],
