@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   app,
@@ -17,6 +18,7 @@ const {
 const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
 const { ClientLogWatcher } = require('./client-log');
+const { isSafeTownOrHideout, detectPoe2PausedFromOcrText } = require('./pause-guard');
 
 let mainWindow = null;
 let tray = null;
@@ -26,6 +28,7 @@ let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
+let overlayPausedGame = false;
 
 const winInput = new WindowsInputBridge();
 let logWatcher = null;
@@ -44,6 +47,7 @@ function getDefaultClientConfig() {
     voiceTldrEnabled: false,
     onlyShowInPoe2: true,
     autoPauseOnOpen: true,
+    skipPauseInTown: true,
     pauseKey: 'esc',
     hasSeenTutorial: false,
     hotkeys: {
@@ -230,6 +234,7 @@ function setOverlayInteractive(interactive) {
     mainWindow.show();
     mainWindow.focus();
   } else {
+    overlayPausedGame = false;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
     mainWindow.blur();
     if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
@@ -245,11 +250,62 @@ function setHoverPassthrough(allowClick) {
   else mainWindow.setIgnoreMouseEvents(true, { forward: true });
 }
 
+async function isPoe2ScreenAlreadyPaused() {
+  if (process.platform !== 'win32') return false;
+  let tmpPath = null;
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1280, height: 720 },
+    });
+    if (!sources.length) return false;
+    const thumb = sources[0].thumbnail;
+    const size = thumb.getSize();
+    if (!size.width || !size.height) return false;
+
+    const cropRect = {
+      x: Math.floor(size.width * 0.22),
+      y: 0,
+      width: Math.max(120, Math.floor(size.width * 0.56)),
+      height: Math.max(120, Math.floor(size.height * 0.82)),
+    };
+    const croppedPng = thumb.crop(cropRect).toPNG();
+    tmpPath = path.join(os.tmpdir(), `poe2-pause-check-${process.pid}-${Date.now()}.png`);
+    fs.writeFileSync(tmpPath, croppedPng);
+
+    const ocrText = await winInput.ocrImageFile(tmpPath, 1200);
+    return detectPoe2PausedFromOcrText(ocrText).paused;
+  } catch {
+    return false;
+  } finally {
+    if (tmpPath) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 async function maybePausePoe2BeforeOpening() {
   const cfg = loadClientConfig();
   if (cfg.autoPauseOnOpen === false) return;
-  if (modalOrEditInteractive) return;
-  await winInput.sendPauseKey(cfg.pauseKey || 'esc');
+  if (modalOrEditInteractive || overlayPausedGame) return;
+  if (cfg.skipPauseInTown !== false && isSafeTownOrHideout(logWatcher ? logWatcher.currentZone : '')) {
+    return;
+  }
+  const focused = await winInput.isPoe2Focused();
+  if (!focused) return;
+
+  if (await isPoe2ScreenAlreadyPaused()) {
+    return;
+  }
+
+  const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc');
+  if (res && res.ok && res.value === 'paused') {
+    overlayPausedGame = true;
+  }
 }
 
 async function triggerAskMode({ includeItem = false, includeScreenshot = false }) {

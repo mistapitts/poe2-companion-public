@@ -1,8 +1,9 @@
 const { spawn } = require('child_process');
 
 /**
- * Lightweight persistent PowerShell worker for Windows-native window inspection
- * and GGG-legal single-action macros (Ctrl+C copy, /hideout, /remaining).
+ * Lightweight persistent PowerShell worker for Windows-native window inspection,
+ * offline WinRT OCR pause-screen detection, and GGG-legal single-action macros
+ * (Ctrl+C copy, /hideout, /remaining).
  * Avoids spawning a fresh PowerShell process on every hotkey press.
  */
 class WindowsInputBridge {
@@ -27,6 +28,37 @@ public static class WinUser32 {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
 }
 "@
+$script:ocrReady = $false
+$script:ocrEngine = $null
+$script:asTaskGeneric = $null
+
+function Ensure-WinRtOcr {
+  if ($script:ocrReady) { return ($null -ne $script:ocrEngine) }
+  $script:ocrReady = $true
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.FileAccessMode, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Foundation, ContentType=WindowsRuntime]
+    $script:asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'
+    })[0]
+    $script:ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  } catch {
+    $script:ocrEngine = $null
+  }
+  return ($null -ne $script:ocrEngine)
+}
+
+function Await-WinRt($op, $resultType) {
+  $task = $script:asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+  $task.Wait() | Out-Null
+  return $task.Result
+}
+
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $parts = $line.Split('|', 2)
@@ -41,6 +73,26 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($cmd -eq 'POE_PATH') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path } | Select-Object -First 1 -ExpandProperty Path
       [Console]::Out.WriteLine("OK|" + $(if ($p) { $p } else { '' }))
+    } elseif ($cmd -eq 'OCR_FILE') {
+      if (-not (Test-Path -LiteralPath $arg) -or -not (Ensure-WinRtOcr)) {
+        [Console]::Out.WriteLine('OK|')
+      } else {
+        $sf = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($arg)) ([Windows.Storage.StorageFile])
+        $stream = Await-WinRt ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        try {
+          $dec = Await-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+          $sbmp = Await-WinRt ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+          try {
+            $res = Await-WinRt ($script:ocrEngine.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
+            $flat = ($res.Text -replace '[\\r\\n\\|]+', ' ').Trim()
+            [Console]::Out.WriteLine('OK|' + $flat)
+          } finally {
+            if ($sbmp) { $sbmp.Dispose() }
+          }
+        } finally {
+          if ($stream) { $stream.Dispose() }
+        }
+      }
     } elseif ($cmd -eq 'COPY') {
       Start-Sleep -Milliseconds 40
       [System.Windows.Forms.SendKeys]::SendWait('^c')
@@ -77,7 +129,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       [Console]::Out.WriteLine('ERR|unknown')
     }
   } catch {
-    [Console]::Out.WriteLine('ERR|' + $_.Exception.Message)
+    [Console]::Out.WriteLine('ERR|' + ($_.Exception.Message -replace '[\\r\\n]+', ' '))
   }
   [Console]::Out.Flush()
 }
@@ -113,13 +165,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     this.ready = true;
   }
 
-  _send(cmd, arg = '') {
+  _send(cmd, arg = '', timeoutMs = 1500) {
     if (process.platform !== 'win32') {
       return Promise.resolve({ ok: false, value: 'non-windows' });
     }
     if (!this.proc) this.start();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve({ ok: false, value: 'timeout' }), 1500);
+      const timer = setTimeout(() => resolve({ ok: false, value: 'timeout' }), timeoutMs);
       this.pending.push({
         resolve: (res) => {
           clearTimeout(timer);
@@ -143,6 +195,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async getPoe2ExecutablePath() {
     const res = await this._send('POE_PATH');
     return res.ok ? res.value.trim() : '';
+  }
+
+  async ocrImageFile(filePath, timeoutMs = 700) {
+    if (!filePath) return '';
+    const res = await this._send('OCR_FILE', filePath, timeoutMs);
+    return res.ok ? res.value : '';
   }
 
   async sendCopy() {

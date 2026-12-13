@@ -86,6 +86,9 @@ class CurrencyRatesClient {
         });
       }
 
+      const divineInEx = byName.get('divine orb')?.exaltedValue
+        || (json?.core?.rates?.divine > 0 ? Number((1 / json.core.rates.divine).toFixed(1)) : null);
+
       const prioritized = [];
       for (const target of KEY_CURRENCIES) {
         const hit = byName.get(target.toLowerCase());
@@ -98,13 +101,23 @@ class CurrencyRatesClient {
         if (prioritized.length >= 16) break;
       }
 
+      const enriched = prioritized.map((item) => {
+        if (divineInEx && divineInEx > 0 && item.exaltedValue >= divineInEx) {
+          const rawDiv = item.exaltedValue / divineInEx;
+          const divineValue = rawDiv >= 10 ? Number(rawDiv.toFixed(1)) : Number(rawDiv.toFixed(2));
+          return { ...item, divineValue };
+        }
+        return item;
+      });
+
       const payload = {
         league,
         source: 'poe.ninja (PoE2)',
         updatedAt: new Date().toISOString(),
-        rates: prioritized,
+        divineExaltedRate: divineInEx,
+        rates: enriched,
       };
-      if (prioritized.length) {
+      if (enriched.length) {
         atomicWriteJson(p, { savedAt: Date.now(), data: payload });
       }
       return { ...payload, cached: false };

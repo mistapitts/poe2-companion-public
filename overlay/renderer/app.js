@@ -639,6 +639,22 @@ function switchTab(tab) {
 // ==========================================
 // CURRENCY RATES
 // ==========================================
+function formatCurrencyRateDisplay(r, divineRate) {
+  const ex = Number(r?.exaltedValue || 0);
+  if (!ex || ex <= 0) return `${r?.exaltedValue ?? '?'} ex`;
+  const exStr = `${ex >= 10 ? Number(ex.toFixed(1)) : Number(ex.toFixed(2))} ex`;
+  const effectiveDivRate = Number(divineRate || 0);
+  let divVal = Number(r?.divineValue || 0);
+  if (!divVal && effectiveDivRate > 0 && ex >= effectiveDivRate) {
+    const rawDiv = ex / effectiveDivRate;
+    divVal = rawDiv >= 10 ? Number(rawDiv.toFixed(1)) : Number(rawDiv.toFixed(2));
+  }
+  if (divVal >= 1) {
+    return `<span style="color:#f5d08a;font-weight:700;">${divVal} div</span> <span class="muted">(${exStr})</span>`;
+  }
+  return exStr;
+}
+
 async function loadCurrencyRates() {
   const listEl = $('currency-list');
   listEl.innerHTML = '<div class="muted small">Fetching live PoE2 currency rates...</div>';
@@ -647,10 +663,13 @@ async function loadCurrencyRates() {
     const data = await localFetch(`/api/currency/rates?league=${encodeURIComponent(league)}`);
     $('currency-meta').textContent = `${data.league} · Source: ${data.source}`;
     listEl.innerHTML = '';
+    const divineRate = data.divineExaltedRate
+      || (data.rates || []).find((r) => String(r.name || '').toLowerCase() === 'divine orb')?.exaltedValue
+      || 0;
     for (const r of data.rates || []) {
       const row = document.createElement('div');
       row.className = 'currency-row';
-      row.innerHTML = `<span>${escapeHtml(r.name)}</span><span class="currency-val">${r.exaltedValue ?? '?'} ex</span>`;
+      row.innerHTML = `<span>${escapeHtml(r.name)}</span><span class="currency-val">${formatCurrencyRateDisplay(r, divineRate)}</span>`;
       listEl.appendChild(row);
     }
   } catch (err) {
@@ -1456,6 +1475,7 @@ async function populateSettingsForm() {
   $('set-poe2-league').value = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
   $('set-only-in-poe2').checked = c.onlyShowInPoe2 !== false;
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
+  $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
   $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
   $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
@@ -1939,6 +1959,7 @@ async function init() {
       voiceTldrEnabled: $('set-voice-tldr').checked,
       onlyShowInPoe2: $('set-only-in-poe2').checked,
       autoPauseOnOpen: $('set-auto-pause').checked,
+      skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
       quickChatHotkeys,
       zoneGuideOptions: {
