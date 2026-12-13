@@ -519,6 +519,14 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
     const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
     state.currentZoneGuide = data.campaignGuide || null;
     state.currentZoneKbEntries = data.entries || [];
+    const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
+    if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
+      state.zoneHudAutoMinimized = inTownOrHideout;
+      state.zoneHudPanelOverride = false;
+    } else if (state.zoneHudAutoMinimized) {
+      state.zoneHudAutoMinimized = false;
+    }
+    applyHudLayout();
     if (data.campaignGuide?.act !== undefined) {
       const actStr = typeof data.campaignGuide.act === 'number' ? `Act ${data.campaignGuide.act}` : String(data.campaignGuide.act);
       const rank = (a) => {
@@ -1524,7 +1532,7 @@ async function populateSettingsForm() {
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
   $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
-  $('set-zone-automin').checked = c.zoneGuideOptions?.autoMinimizeOnPanel !== false;
+  $('set-zone-automin').checked = Boolean(c.zoneGuideOptions?.autoMinimizeInTown);
   $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
   $('set-zone-rewards').checked = c.zoneGuideOptions?.showRewardsAdvisor !== false;
   $('set-zone-exits').checked = c.zoneGuideOptions?.showExitTips !== false;
@@ -2037,7 +2045,7 @@ async function init() {
       quickChatHotkeys,
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
-        autoMinimizeOnPanel: $('set-zone-automin').checked,
+        autoMinimizeInTown: $('set-zone-automin').checked,
         showCampaignGuide: $('set-zone-campaign').checked,
         showRewardsAdvisor: $('set-zone-rewards').checked,
         showExitTips: $('set-zone-exits').checked,
