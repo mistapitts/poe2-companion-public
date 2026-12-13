@@ -260,9 +260,32 @@ namespace Poe2WinHelper
 
                 var recMethod = _ocrEngine.GetType().GetMethod("RecognizeAsync", new[] { _softwareBitmapType });
                 var res = AwaitWinRt(recMethod.Invoke(_ocrEngine, new[] { sbmp }), _ocrResultType);
-                var textProp = _ocrResultType.GetProperty("Text");
-                var raw = (textProp.GetValue(res, null) as string) ?? "";
-                return Regex.Replace(raw, @"[\r\n\|]+", " ").Trim();
+                var linesProp = _ocrResultType.GetProperty("Lines");
+                var linesObj = linesProp != null ? linesProp.GetValue(res, null) as System.Collections.IEnumerable : null;
+                var lineList = new List<string>();
+                if (linesObj != null)
+                {
+                    foreach (var ln in linesObj)
+                    {
+                        if (ln == null) continue;
+                        var ltProp = ln.GetType().GetProperty("Text");
+                        var lt = (ltProp != null ? ltProp.GetValue(ln, null) as string : null) ?? "";
+                        lt = Regex.Replace(lt, @"[\r\n]+", " ").Trim();
+                        if (!string.IsNullOrEmpty(lt)) lineList.Add(lt);
+                    }
+                }
+                string fullText;
+                if (lineList.Count > 0)
+                {
+                    fullText = string.Join("\n", lineList);
+                }
+                else
+                {
+                    var textProp = _ocrResultType.GetProperty("Text");
+                    fullText = ((textProp != null ? textProp.GetValue(res, null) as string : null) ?? "").Trim();
+                }
+                if (string.IsNullOrEmpty(fullText)) return "";
+                return "B64:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(fullText));
             }
             catch
             {

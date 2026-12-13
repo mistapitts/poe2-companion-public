@@ -40,6 +40,7 @@ function createLocalHubServer({
   currencyClient = null,
   fetchImpl = fetch,
   watchAnswers = true,
+  localAuthToken = null,
 } = {}) {
   const settingsPath = path.join(dataDir, 'settings.json');
   const personalNotesPath = path.join(dataDir, 'personal_notes.md');
@@ -94,36 +95,67 @@ function createLocalHubServer({
   }
 
   function loadCampaignData() {
-    for (const candidate of [liveCampaignZonesPath, bundledCampaignZonesPath]) {
-      if (!fs.existsSync(candidate)) continue;
+    const readJson = (filePath) => {
+      if (!fs.existsSync(filePath)) return null;
       try {
-        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-        if (Array.isArray(parsed.zones) && parsed.zones.length) {
-          return {
-            zones: parsed.zones,
-            extraBosses: Array.isArray(parsed.extraBosses) ? parsed.extraBosses : [],
-            updatedAt: parsed.updatedAt || null,
-            patchTag: parsed.patch_tag || 'poe2-1.0',
-            source: candidate === liveCampaignZonesPath ? 'live-github' : 'bundled',
-          };
-        }
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const validZones = Array.isArray(parsed?.zones)
+          ? parsed.zones.filter((z) => z && typeof z.name === 'string' && z.name.trim())
+          : [];
+        if (!validZones.length) return null;
+        return {
+          zones: validZones,
+          extraBosses: Array.isArray(parsed.extraBosses) ? parsed.extraBosses : [],
+          updatedAt: parsed.updatedAt || null,
+          patchTag: parsed.patch_tag || 'poe2-1.0',
+        };
       } catch {
-        // fall through to bundled
+        return null;
       }
+    };
+    const live = readJson(liveCampaignZonesPath);
+    const bundled = readJson(bundledCampaignZonesPath);
+    if (live && bundled) {
+      const liveTs = live.updatedAt ? Date.parse(live.updatedAt) || 0 : 0;
+      const bundledTs = bundled.updatedAt ? Date.parse(bundled.updatedAt) || 0 : 0;
+      // Never let an older/smaller cached live file hide a newer expanded bundled release catalog!
+      if (live.zones.length >= bundled.zones.length && liveTs >= bundledTs) {
+        return { ...live, source: 'live-github' };
+      }
+      return { ...bundled, source: 'bundled' };
     }
+    if (live) return { ...live, source: 'live-github' };
+    if (bundled) return { ...bundled, source: 'bundled' };
     return { zones: [], extraBosses: [], updatedAt: null, patchTag: 'poe2-1.0', source: 'bundled' };
+  }
+
+  function normZoneKey(raw) {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .replace(/^the\s+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function findCampaignZone(zoneName) {
     const { zones } = loadCampaignData();
     const target = String(zoneName || '').trim().toLowerCase();
-    if (!target) return null;
-    const isEndgameRec = (z) => /endgame/i.test(String(z.act || ''));
-    const exact = zones.find((z) => z.name.toLowerCase() === target);
-    const campaignOnly = zones.filter((z) => !isEndgameRec(z));
-    const hit =
-      exact ||
-      campaignOnly.find((z) => z.name.toLowerCase().includes(target) || target.includes(z.name.toLowerCase()));
+    const normTarget = normZoneKey(zoneName);
+    if (!target || !normTarget) return null;
+    const exact = zones.find((z) => {
+      if (z.name.toLowerCase() === target) return true;
+      return Array.isArray(z.aliases) && z.aliases.some((a) => String(a || '').toLowerCase() === target);
+    });
+    const normExact = !exact
+      ? zones.find((z) => {
+          if (normZoneKey(z.name) === normTarget) return true;
+          return Array.isArray(z.aliases) && z.aliases.some((a) => normZoneKey(a) === normTarget);
+        })
+      : null;
+    // Canonical exact or explicit alias match only — prevents false collisions like "Pit" -> "The Bone Pits"!
+    const hit = exact || normExact;
     if (!hit) return null;
 
     const connectedDetails = (hit.connectedZones || []).map((czName) => {
@@ -349,9 +381,13 @@ function createLocalHubServer({
       const r = await fetchImpl(LIVE_GUIDE_URL, { headers: { Accept: 'application/json' } });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const parsed = await r.json();
-      if (!Array.isArray(parsed.zones) || parsed.zones.length < 10) {
+      const validZones = Array.isArray(parsed?.zones)
+        ? parsed.zones.filter((z) => z && typeof z.name === 'string' && z.name.trim())
+        : [];
+      if (validZones.length < 10) {
         throw new Error('Remote guide payload invalid');
       }
+      parsed.zones = validZones;
       atomicWriteJson(liveCampaignZonesPath, parsed);
       res.json({ ok: true, ...loadCampaignData() });
     } catch (err) {
@@ -379,14 +415,24 @@ function createLocalHubServer({
       buildCard = '',
       itemText = '',
       screenshotBase64 = null,
+      screenshots = [],
       audioBase64 = null,
       audioMimeType = 'audio/webm',
     } = req.body || {};
 
     try {
       const effectiveQuery = String(question || '').trim();
+      const rawShotList = Array.isArray(screenshots) ? screenshots : [];
+      if (rawShotList.length > 4) {
+        return res.status(400).json({ error: 'You can attach up to 4 screenshots per question.' });
+      }
+      const shotList = rawShotList.filter((s) => typeof s === 'string' && s.trim());
+      if (shotList.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
+        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
+      }
+      const primaryShot = screenshotBase64 || shotList[0] || null;
       // 1. Instant $0 Personal KB check for text-only questions
-      if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !screenshotBase64 && !audioBase64) {
+      if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
         const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
         if (hits.length && hits[0].score >= 6) {
           const top = hits[0];
@@ -413,7 +459,8 @@ function createLocalHubServer({
           zone,
           buildCard,
           itemText,
-          screenshotBase64,
+          screenshotBase64: primaryShot,
+          screenshots: shotList,
           audioBase64,
           audioMimeType,
         });
@@ -438,7 +485,8 @@ function createLocalHubServer({
         zone,
         buildCard,
         itemText,
-        screenshotBase64,
+        screenshotBase64: primaryShot,
+        screenshots: shotList,
         audioBase64,
         audioMimeType,
         kb,
@@ -470,7 +518,7 @@ function createLocalHubServer({
     let ninjaMatch = null;
     try {
       const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
-      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel);
+      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity);
       if (hit) {
         const stackCount = craftEval.stackCount || 1;
         const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
@@ -524,8 +572,22 @@ function createLocalHubServer({
     const name = String(req.query.name || '');
     const itemClass = String(req.query.itemClass || '');
     const gemLevel = req.query.gemLevel ? Number(req.query.gemLevel) : null;
-    const match = await currency.lookupItem(league, name, itemClass, gemLevel);
+    const rarity = String(req.query.rarity || '');
+    const match = await currency.lookupItem(league, name, itemClass, gemLevel, rarity);
     res.json({ ok: true, match });
+  });
+
+  app.get('/api/ninja/search', async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    if (!q) return res.json({ ok: true, league, query: '', totalMatches: 0, matchedCategories: 0, rates: [] });
+    try {
+      const data = await currency.searchAll(league, q, { limit: 120 });
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err.message || 'poe.ninja search failed', rates: [] });
+    }
   });
 
   app.post('/api/trade/search', async (req, res) => {
@@ -1024,6 +1086,7 @@ function createLocalHubServer({
         playstyle = null,
         dreamNotes = [],
         attachments = [],
+        screenshots = [],
         history = [],
         question = '',
         simulationResults = [],
@@ -1104,18 +1167,27 @@ function createLocalHubServer({
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
+      const rawCoachShots = Array.isArray(screenshots) ? screenshots : [];
+      if (rawCoachShots.length > 4) {
+        return res.status(400).json({ error: 'You can attach up to 4 screenshots per Build Coach turn.' });
+      }
+      const safeCoachShots = rawCoachShots.filter((s) => typeof s === 'string' && s.trim());
+      if (safeCoachShots.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
+        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
+      }
       if (!hasKey) {
         const queued = agentInbox.createQuestion({
           feature: 'buildCoach',
           question: fullPrompt,
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          screenshots: safeCoachShots,
         });
         emitEvent('agent:question', queued);
         return res.json({
           ok: true,
           modelLabel: 'Local Agent Inbox',
-          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats & local PoB2 Lab math attached!`,
+          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached!`,
           clarifyingQuestions: [],
           simRequests: [],
           sources: [],
@@ -1130,6 +1202,7 @@ function createLocalHubServer({
         reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math and deterministic mechanics diagnostics. Cite exact numbers, weigh Charge/Infusion generation & retention (Combat Frenzy, Perpetual Charge, Profusion, Sniper\'s Mark, Resonance) against pure paper-DPS supports whenever the main skill consumes charges, flag PoB-warrior traps (Ambrosia/Concoct flask drain, Hit and Run/Volt/Close Combat conditional inflation, Elemental Focus killing Shock/Freeze/Ignite, Inhibitor blocking charges, Rakiata\'s Flow inverting enemy res vs Curses/Penetration, Penetration flooring at 0%, Chaos 2x damage to ES, low Stun/Ailment Threshold on ES builds, Ranged Accuracy drop, Mana sustain deficits), respect Button Comfort, and answer clearly in plain English.',
         userPrompt: fullPrompt,
+        screenshots: safeCoachShots,
       });
       res.json({
         ok: true,
@@ -1142,6 +1215,103 @@ function createLocalHubServer({
       });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build Coach failed' });
+    }
+  });
+
+  function requireLocalTokenIfSet(req, res, next) {
+    if (!localAuthToken) return next();
+    const provided = String(req.header('x-poe2-local-token') || '');
+    if (provided !== localAuthToken) {
+      return res.status(403).json({ error: 'Local app session token required.' });
+    }
+    return next();
+  }
+
+  // BYOK GPT Live Streaming Dictation (uses the user's own OpenAI API key saved locally, 60s ephemeral TTL!)
+  app.post('/api/transcribe/realtime-token', requireLocalTokenIfSet, async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const apiKey = String(cfg.apiKeys?.openai || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({ error: 'Add an OpenAI API key in AI Setup to enable GPT Live streaming dictation.' });
+    }
+    try {
+      const r = await fetchImpl('https://api.openai.com/v1/realtime/client_secrets', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          expires_after: { anchor: 'created_at', seconds: 60 },
+          session: {
+            type: 'transcription',
+            audio: {
+              input: {
+                transcription: {
+                  model: 'gpt-4o-mini-transcribe',
+                  language: 'en',
+                  prompt: 'Path of Exile 2 (PoE 2) gaming terminology: Waystones, Verisium, Runestones, Runeshape Tome, Exalted, Divine, Chaos, Vaal, Sekhemas, Ascendancy, Spark, Comet, Stormweaver, Path of Building, DPS, EHP, Vorana, Olroth, Arbiter.',
+                },
+                turn_detection: {
+                  type: 'server_vad',
+                  threshold: 0.45,
+                  prefix_padding_ms: 250,
+                  silence_duration_ms: 480,
+                },
+              },
+            },
+          },
+        }),
+      });
+      if (!r.ok) {
+        const errTxt = await r.text().catch(() => '');
+        return res.status(502).json({ error: `GPT Live token error (HTTP ${r.status}): ${errTxt.slice(0, 160)}` });
+      }
+      const data = await r.json();
+      if (!data?.value) return res.status(502).json({ error: 'OpenAI returned no ephemeral dictation token.' });
+      res.json({
+        ok: true,
+        clientSecret: data.value,
+        expiresAt: data.expires_at || null,
+        model: 'gpt-4o-mini-transcribe',
+        callUrl: 'https://api.openai.com/v1/realtime/calls',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Could not start GPT Live dictation.' });
+    }
+  });
+
+  app.post('/api/transcribe', requireLocalTokenIfSet, async (req, res) => {
+    const cfg = loadConfig(settingsPath);
+    const apiKey = String(cfg.apiKeys?.openai || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({ error: 'Add an OpenAI API key in AI Setup to transcribe dictation.' });
+    }
+    const { audioBase64 = '', audioMimeType = 'audio/webm' } = req.body || {};
+    if (!audioBase64 || String(audioBase64).length > 5_200_000) {
+      return res.status(400).json({ error: 'Invalid or oversized audio clip.' });
+    }
+    try {
+      const rawB64 = String(audioBase64).replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(rawB64, 'base64');
+      const ext = /ogg/i.test(audioMimeType) ? 'ogg' : /wav/i.test(audioMimeType) ? 'wav' : /mp4|m4a/i.test(audioMimeType) ? 'm4a' : 'webm';
+      const form = new FormData();
+      form.append('file', new Blob([buf], { type: audioMimeType || 'audio/webm' }), `dictation.${ext}`);
+      form.append('model', 'gpt-4o-mini-transcribe');
+      form.append('language', 'en');
+      const r = await fetchImpl('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+      });
+      if (!r.ok) {
+        const errTxt = await r.text().catch(() => '');
+        return res.status(502).json({ error: `Transcribe HTTP ${r.status}: ${errTxt.slice(0, 160)}` });
+      }
+      const data = await r.json();
+      res.json({ ok: true, text: String(data?.text || '').trim(), model: 'gpt-4o-mini-transcribe' });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Audio transcription failed.' });
     }
   });
 

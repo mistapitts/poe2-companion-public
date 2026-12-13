@@ -273,7 +273,7 @@ async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'aud
   const ext = audioMimeType.includes('mp4') ? 'mp4' : audioMimeType.includes('ogg') ? 'ogg' : 'webm';
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: audioMimeType }), `question.${ext}`);
-  form.append('model', 'whisper-1');
+  form.append('model', 'gpt-4o-mini-transcribe');
 
   const res = await fetchImpl('https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
@@ -288,6 +288,30 @@ async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'aud
   return String(data.text || '').trim();
 }
 
+function normalizeProviderScreenshots(screenshotBase64 = null, screenshots = []) {
+  const raw = [];
+  if (Array.isArray(screenshots)) {
+    for (const s of screenshots) {
+      if (typeof s === 'string' && s.trim()) raw.push(s.trim());
+    }
+  }
+  if (typeof screenshotBase64 === 'string' && screenshotBase64.trim() && !raw.includes(screenshotBase64.trim())) {
+    raw.unshift(screenshotBase64.trim());
+  }
+  const out = [];
+  for (const item of raw.slice(0, 4)) {
+    const m = item.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
+    if (m) {
+      const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+      out.push({ mimeType: mime, data: m[2].trim() });
+    } else {
+      const data = stripDataUrlPrefix(item);
+      if (data) out.push({ mimeType: 'image/png', data });
+    }
+  }
+  return out;
+}
+
 /**
  * Executes a PoE2 question against whichever AI provider + model the user chose.
  */
@@ -299,6 +323,7 @@ async function callAiProvider({
   systemPrompt,
   userPrompt,
   screenshotBase64 = null,
+  screenshots = [],
   audioBase64 = null,
   audioMimeType = 'audio/webm',
   enableGeminiSearch = true,
@@ -312,15 +337,16 @@ async function callAiProvider({
   if (meta.requiresKey && !key) {
     throw new Error(`No API key saved for ${meta.name}. Open the "AI Setup" tab to add your key.`);
   }
+  const imgs = normalizeProviderScreenshots(screenshotBase64, screenshots);
 
   // 1. GOOGLE GEMINI
   if (provider === 'gemini') {
     const parts = [{ text: userPrompt }];
-    if (screenshotBase64) {
+    for (const img of imgs) {
       parts.push({
         inline_data: {
-          mime_type: 'image/png',
-          data: stripDataUrlPrefix(screenshotBase64),
+          mime_type: img.mimeType,
+          data: img.data,
         },
       });
     }
@@ -375,13 +401,13 @@ async function callAiProvider({
   // 2. ANTHROPIC CLAUDE
   if (provider === 'anthropic') {
     const content = [];
-    if (screenshotBase64) {
+    for (const img of imgs) {
       content.push({
         type: 'image',
         source: {
           type: 'base64',
-          media_type: 'image/png',
-          data: stripDataUrlPrefix(screenshotBase64),
+          media_type: img.mimeType,
+          data: img.data,
         },
       });
     }
@@ -439,10 +465,10 @@ async function callAiProvider({
     headers['X-Title'] = 'PoE2 Companion';
   }
 
-  const userContent = screenshotBase64
+  const userContent = imgs.length
     ? [
         { type: 'text', text: effectiveUserPrompt },
-        { type: 'image_url', image_url: { url: ensureDataUrl(screenshotBase64, 'image/png') } },
+        ...imgs.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.data}` } })),
       ]
     : effectiveUserPrompt;
 

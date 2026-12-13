@@ -160,23 +160,42 @@
         </div>
 
         <div class="chips-row" id="ask-chips"></div>
+        <div id="ask-snips-strip" class="idea-snips-strip hidden"></div>
         <div id="screenshot-preview-wrap" class="screenshot-preview hidden">
           <img id="screenshot-preview-img" alt="Captured screenshot" />
         </div>
 
         <div id="ask-chat-thread" class="ask-chat-thread hidden"></div>
 
+        <!-- Live GPT Live Voice Dictation Status & Audio Level Meter -->
+        <div id="ask-live-dictation-bar" class="ask-live-dictation-bar hidden">
+          <div class="ask-live-left">
+            <span class="mic-live-dot"></span>
+            <strong id="ask-live-label">GPT Live Listening...</strong>
+            <div id="ask-mic-level-meter" class="mic-level-meter" aria-hidden="true">
+              <span class="mic-level-bar"></span><span class="mic-level-bar"></span><span class="mic-level-bar"></span><span class="mic-level-bar"></span><span class="mic-level-bar"></span>
+            </div>
+            <span id="ask-live-hint" class="small">Speak your question — words appear live in the box below!</span>
+          </div>
+          <div class="form-actions">
+            <button id="ask-live-stop-btn" type="button" class="btn btn-primary btn-sm">⏹ Done Speaking</button>
+            <button id="ask-live-cancel-btn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </div>
+
         <div class="ask-input-row">
-          <button id="mic-btn" class="btn btn-mic" title="Record voice question (Gemini & OpenAI)">🎤 Record</button>
+          <button id="mic-btn" class="btn btn-mic" title="Live voice dictation (streams words directly into the chat box when OpenAI key is saved, or records voice for Gemini)">🎤 Dictate</button>
+          <button id="ask-snip-btn" class="btn btn-secondary" title="Snip a region of your screen to attach (or press Win+Shift+S then Ctrl+V right here — up to 4 screenshots!)">✂️ Snip</button>
           <input
             id="ask-input"
             type="text"
-            placeholder="Ask any Path of Exile 2 question — general info OR character/build help (Enter to send)..."
+            placeholder="Ask any Path of Exile 2 question — press Ctrl+V to paste screenshots, or click Dictate to speak live..."
             autocomplete="off"
           />
           <button id="ask-send-btn" class="btn btn-primary">Send</button>
         </div>
         <div class="hotkey-hints">
+          <span><kbd>Ctrl+V</kbd> Paste Screenshots (max 4)</span>
           <span><kbd>Alt+Q</kbd> Item</span>
           <span><kbd>Alt+S</kbd> Screen</span>
           <span><kbd>Alt+A</kbd> Both</span>
@@ -608,7 +627,7 @@
             <option value="Standard">Standard</option>
             <option value="Hardcore">Hardcore</option>
           </select>
-          <input id="ninja-search-input" type="text" placeholder="Search items (e.g. Divine, Rakiata, Omen, Audience, Jeweller, Soul Core)..." />
+          <input id="ninja-search-input" type="text" placeholder="Search ALL 24 poe.ninja categories (e.g. Headhunter, Verisium, Catalyst, Omen, Tablet, Divine)..." />
           <button id="ninja-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh</button>
           <button id="ninja-open-site-btn" class="btn btn-secondary btn-sm" title="Open current category on poe.ninja">poe.ninja ↗</button>
           <button id="ninja-patreon-btn" class="btn btn-patreon btn-sm" title="Support poe.ninja on Patreon (ad-free creator)">♥ Support poe.ninja</button>
@@ -897,6 +916,19 @@
             <div id="whisper-replies-editor" class="mini-editor-list"></div>
 
             <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
+
+            <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
+            <p class="muted small">Export a privacy-safe diagnostic log (saved settings, build summary &amp; recent actions — all API keys, passwords &amp; tokens stripped) to attach to a GitHub bug report.</p>
+            <div class="diag-log-box">
+              <div class="diag-log-top">
+                <div class="form-actions">
+                  <button id="settings-diag-copy-btn" type="button" class="btn btn-secondary btn-sm">📋 Copy Sanitized Log</button>
+                  <button id="settings-diag-preview-btn" type="button" class="btn btn-secondary btn-sm">👁 Preview Log</button>
+                  <button id="settings-report-bug-btn" type="button" class="btn btn-secondary btn-sm">🐛 Open GitHub Issues ↗</button>
+                </div>
+              </div>
+              <pre id="settings-diag-preview" class="diag-log-preview hidden"></pre>
+            </div>
           </div>
         </div>
         <div class="ggg-disclaimer-footer muted small">

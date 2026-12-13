@@ -2,6 +2,7 @@ const api = window.poe2Overlay;
 
 const state = {
   apiBase: 'http://127.0.0.1:4829',
+  localApiToken: '',
   clientConfig: null,
   hubSettings: null,
   providers: [],
@@ -24,10 +25,36 @@ const state = {
   askAttachments: {
     itemText: '',
     screenshotBase64: null,
+    screenshots: [],
     audioBase64: null,
     audioMimeType: 'audio/webm',
     audioDurationSec: 0,
   },
+  liveDictation: {
+    active: false,
+    seq: 0,
+    mode: null,
+    pc: null,
+    dc: null,
+    stream: null,
+    audioCtx: null,
+    rafId: null,
+    abortCtrl: null,
+    connectTimer: null,
+    maxDurationTimer: null,
+    finalizeResolve: null,
+    discardOnStop: false,
+    baseText: '',
+    lastRenderedText: '',
+    items: new Map(),
+    itemOrder: [],
+  },
+  askInFlight: false,
+  askDraftId: 1,
+  zoneReqSeq: 0,
+  ninjaSearchResults: null,
+  ninjaSearchTimer: null,
+  ninjaSearchSeq: 0,
   lastAskQA: null,
   parsedItem: null,
   waystoneDanger: null,
@@ -50,6 +77,139 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function logAction(source, action, detail = null) {
+  try { api?.logAction?.(source, action, detail); } catch { /* ignore */ }
+}
+
+window.addEventListener('error', (e) => {
+  logAction('error', 'window:error', `${e.message || 'Unknown error'} @ ${e.filename || ''}:${e.lineno || 0}`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const msg = e?.reason?.message || String(e?.reason || 'Unhandled rejection');
+  logAction('error', 'window:unhandledrejection', msg.slice(0, 240));
+});
+
+function getRendererDiagState() {
+  return {
+    activeTab: state.activeTab || 'ask',
+    guideSubTab: state.guideSubTab || 'zones',
+    currentZone: state.currentZone || null,
+    currentZoneGuideName: state.currentZoneGuide?.name || null,
+    askCoachMode: Boolean(state.askCoachMode),
+    characterName: state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || null,
+    league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+    aiMode: state.hubSettings?.aiMode || 'agent-inbox',
+    aiProvider: state.hubSettings?.aiProvider || 'gemini',
+  };
+}
+
+function getActiveVerisiumScopeKey() {
+  const lg = String(state.hubSettings?.poe2League || 'Conquerors of Wraeclast').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'default';
+  const chName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || 'all';
+  const ch = String(chName).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'all';
+  return `${lg}|${ch}`;
+}
+
+function getVerisiumProgress() {
+  const scopeKey = getActiveVerisiumScopeKey();
+  const scoped = state.clientConfig?.verisiumProgressByScope?.[scopeKey];
+  if (scoped && typeof scoped === 'object') return { ...scoped };
+  const legacy = state.clientConfig?.verisiumProgress;
+  return legacy && typeof legacy === 'object' ? { ...legacy } : {};
+}
+
+async function mergeVerisiumProgressAtomic(incoming) {
+  const scopeKey = getActiveVerisiumScopeKey();
+  if (api.mergeVerisiumProgress) {
+    const res = await api.mergeVerisiumProgress({ scopeKey, incoming });
+    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    return res?.progress || getVerisiumProgress();
+  }
+  const merged = mergeVerisiumRecords(getVerisiumProgress(), incoming);
+  const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: merged };
+  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  return merged;
+}
+
+async function toggleVerisiumEntryAtomic(entryId, checked) {
+  const scopeKey = getActiveVerisiumScopeKey();
+  if (api.toggleVerisiumEntry) {
+    const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked });
+    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    return res?.progress || getVerisiumProgress();
+  }
+  const cur = getVerisiumProgress();
+  cur[entryId] = checked
+    ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
+    : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
+  const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: cur };
+  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  return cur;
+}
+
+const VERISIUM_ZONE_TO_ID = {
+  'the grim tangle': 'v_a1_grim_tangle',
+  'grim tangle': 'v_a1_grim_tangle',
+  'hunting grounds': 'v_a1_hunting_grounds',
+  'the hunting grounds': 'v_a1_hunting_grounds',
+  'ogham farmlands': 'v_a1_ogham_farmlands',
+  'lost catacombs': 'v_a1_vault',
+  'the lost catacombs': 'v_a1_vault',
+  'the bone pits': 'v_a2_bone_pits',
+  'bone pits': 'v_a2_bone_pits',
+  'keth': 'v_a2_keth',
+  'deshar': 'v_a2_deshar',
+  'skull of the titan': 'v_a2_vault',
+  'cave mouth': 'v_a2_vault',
+  'jungle ruins': 'v_a3_jungle_ruins',
+  'the venom crypts': 'v_a3_venom_crypts',
+  'venom crypts': 'v_a3_venom_crypts',
+  'the azak bog': 'v_a3_azak_bog',
+  'azak bog': 'v_a3_azak_bog',
+  'mystic refuge': 'v_a3_vault',
+  'isle of kin': 'v_a4_isle_of_kin',
+  'whakapanu island': 'v_a4_whakapanu',
+  'kedge bay': 'v_a4_kedge_bay',
+  'shrike island': 'v_a4_shrike_island',
+  "plunder's point": 'v_a4_vault',
+  'deserted post': 'v_a4_vault',
+};
+const VERISIUM_STATUS_RANK = { missing: 0, visited: 1, nearby: 2, auto: 3, verified: 4, manual: 5, manual_off: 6 };
+
+function mergeVerisiumRecords(baseMap, incomingMap) {
+  const next = { ...(baseMap || {}) };
+  for (const [id, rec] of Object.entries(incomingMap || {})) {
+    if (!rec || !rec.status) continue;
+    const prev = next[id];
+    const prevRank = VERISIUM_STATUS_RANK[prev?.status || 'missing'] ?? 0;
+    const nextRank = VERISIUM_STATUS_RANK[rec.status] ?? 0;
+    if (!prev || nextRank >= prevRank) {
+      next[id] = { ...(prev || {}), ...rec, updatedAt: rec.updatedAt || new Date().toISOString() };
+    }
+  }
+  return next;
+}
+
+function downscaleImageDataUrl(rawUrl, maxW = 1400) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.84));
+      } catch {
+        resolve(rawUrl);
+      }
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
+  });
+}
+
 function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -69,6 +229,7 @@ async function localFetch(endpoint, opts = {}) {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
+      ...(state.localApiToken ? { 'x-poe2-local-token': state.localApiToken } : {}),
       ...(opts.headers || {}),
     },
   });
@@ -412,6 +573,7 @@ function renderPoE2GuideView() {
     subTab: state.guideSubTab,
     searchQuery: $('guide-search-input')?.value || '',
     charProgress: getActiveCharProgress(),
+    verisiumProgress: getVerisiumProgress(),
     onToggleReward: async (rewardId, checked) => {
       const cur = getActiveCharProgress();
       const set = new Set(cur.checkedRewards || []);
@@ -419,6 +581,72 @@ function renderPoE2GuideView() {
       else set.delete(rewardId);
       await saveActiveCharProgress({ checkedRewards: Array.from(set) });
       renderPoE2GuideView();
+    },
+    onToggleVerisium: async (entryId, checked) => {
+      await toggleVerisiumEntryAtomic(entryId, checked);
+      logAction('renderer', 'verisium:toggle', { entryId, checked });
+      renderPoE2GuideView();
+      renderZoneGuideWidget();
+    },
+    onScanVerisiumLog: async (btnEl) => {
+      if (!api.scanVerisiumLog) return;
+      const origTxt = btnEl?.textContent || '';
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '🔍 Scanning PoE2 Log...'; }
+      try {
+        const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
+        const res = await api.scanVerisiumLog({ characterName: charName, onlyMatchingCharacter: Boolean(charName) });
+        if (!res?.ok) {
+          showToast('Verisium Log Scan', res?.error || 'Could not read Client.txt');
+          return;
+        }
+        await mergeVerisiumProgressAtomic(res.detected || {});
+        renderPoE2GuideView();
+        renderZoneGuideWidget();
+        const scopeLabel = res.filteredByCharacter && charName ? ` for ${charName}` : '';
+        showToast(
+          '🔮 Verisium Auto-Detect Complete!',
+          `Confirmed ${res.summary?.autoCount || 0} Runestones/Vaults${scopeLabel} from Farrow's dialogue (${(res.scannedLines || 0).toLocaleString()} lines scanned).`
+        );
+      } catch (err) {
+        showToast('Verisium Scan Error', err.message);
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || '🔍 Auto-Detect from PoE2 Log'; }
+      }
+    },
+    onScanVerisiumTome: async (btnEl) => {
+      if (!api.scanVerisiumTomeOcr) return;
+      const origTxt = btnEl?.textContent || '';
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '📷 Snip your Tome (B)...'; }
+      try {
+        const res = await api.scanVerisiumTomeOcr();
+        if (!res?.ok) {
+          if (res?.error) showToast('Tome Scan', res.error);
+          return;
+        }
+        const incoming = {};
+        for (const m of res.matched || []) {
+          incoming[m.id] = { status: 'verified', source: 'tome-ocr', evidence: m.evidence, updatedAt: new Date().toISOString() };
+        }
+        if (Object.keys(incoming).length) {
+          await mergeVerisiumProgressAtomic(incoming);
+          renderPoE2GuideView();
+          renderZoneGuideWidget();
+          const namesPreview = (res.matched || []).slice(0, 4).map((m) => m.name).join(', ');
+          showToast(
+            '★ Runeshape Tome Scanned!',
+            `Verified ${res.matched.length} unlocked recipe(s): ${namesPreview}${(res.matched || []).length > 4 ? '…' : ''}. Uncheck any false match below if needed!`
+          );
+        } else {
+          showToast(
+            'No Known Recipes Matched',
+            `OCR read ${res.lineCount || 0} lines (${res.undiscoveredCount || 0} Undiscovered). Try snipping tightly around the recipe names inside your Runeshape Tome (B)!`
+          );
+        }
+      } catch (err) {
+        showToast('Tome OCR Error', err.message);
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || '📷 Scan Runeshape Tome (B)'; }
+      }
     },
     onPreviewZone: (zoneName) => {
       loadZoneGuide(zoneName, { recordVisit: false });
@@ -472,7 +700,15 @@ function renderZoneGuideWidget() {
     parts.push(`<div class="chase-drop-banner"><strong>🔥 SPECIAL BOSS DROP MAP — ${escapeHtml(g.bossName || g.name)}</strong>${drops}</div>`);
   }
   if (g?.verisiumNote) {
-    parts.push(`<div class="verisium-banner">${escapeHtml(g.verisiumNote)}</div>`);
+    const vId = VERISIUM_ZONE_TO_ID[String(g.name || '').toLowerCase()];
+    const vRec = vId ? getVerisiumProgress()[vId] : null;
+    const vDone = vRec && (vRec.status === 'auto' || vRec.status === 'verified' || vRec.status === 'manual');
+    const vPrefix = vDone
+      ? '✅ Verisium Unlocked Here: '
+      : vRec?.status === 'nearby'
+        ? '📡 Farrow Sensed Runestone Nearby — Click It! · '
+        : '🔮 NOT FOUND YET — ';
+    parts.push(`<div class="verisium-banner">${escapeHtml(vPrefix)}${escapeHtml(g.verisiumNote)}</div>`);
   }
 
   if (g && opts.showCampaignGuide !== false) {
@@ -550,7 +786,7 @@ function renderZoneGuideWidget() {
 
   if (g && opts.showBossTips !== false && g.bossTips) {
     const bt = g.bossTips;
-    parts.push(`<div class="boss-tip-box"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss Tips · ${escapeHtml(bt.boss || 'Area Boss')}</div><div><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut || '')}</div>${bt.special ? `<div class="muted" style="margin-top:2px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}</div>`);
+    parts.push(`<div class="boss-tip-box"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss Tips · ${escapeHtml(bt.boss || 'Area Boss')}${bt.damageType ? ` (${escapeHtml(bt.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut || '')}</div>${bt.special ? `<div class="muted" style="margin-top:2px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}${bt.knownBug ? `<div class="boss-bug-warn">${escapeHtml(bt.knownBug)}</div>` : ''}</div>`);
   }
 
   if (g && g.endgameForeshadow) {
@@ -580,10 +816,13 @@ function renderZoneGuideWidget() {
 
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
+  const reqSeq = ++state.zoneReqSeq;
   state.currentZone = zoneName;
   if (recordVisit) await recordVisitedZone(zoneName);
+  if (reqSeq !== state.zoneReqSeq) return;
   try {
     const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
+    if (reqSeq !== state.zoneReqSeq) return;
     state.currentZoneGuide = data.campaignGuide || null;
     state.currentZoneKbEntries = data.entries || [];
     const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
@@ -842,7 +1081,7 @@ function closeModal(keepInteractive = false) {
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
   $('modal-shell').classList.add('hidden');
-  stopRecordingIfActive();
+  cancelLiveDictation();
   if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) api.setInteractive(false);
 }
 
@@ -850,7 +1089,9 @@ let buildAdvisor = null;
 
 function switchTab(tab) {
   if (tab !== 'build') buildAdvisor?.onHidden?.();
+  if (tab !== 'ask') cancelLiveDictation();
   state.activeTab = tab;
+  logAction('renderer', 'tab:switch', { tab });
   if (state.modalOpen && aiReadyPopupTarget?.tab === tab && !aiReadyPopupTarget?.subTab) {
     hideAiResponsePopup();
   }
@@ -922,18 +1163,44 @@ async function loadNinjaHub(forceRefresh = false) {
 
   if (pillsEl) {
     pillsEl.innerHTML = '';
+    const groups = ['General', 'Equipment', 'Atlas'];
+    const byGroup = new Map(groups.map((g) => [g, []]));
     for (const cat of state.ninjaCategories) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `ninja-cat-btn ${cat.id === state.ninjaActiveCategory ? 'active' : ''}`;
-      btn.textContent = `${cat.icon || ''} ${cat.label}`.trim();
-      btn.onclick = () => {
-        state.ninjaActiveCategory = cat.id;
-        loadNinjaHub(false);
-      };
-      pillsEl.appendChild(btn);
+      const g = cat.group && byGroup.has(cat.group) ? cat.group : 'General';
+      byGroup.get(g).push(cat);
+    }
+    for (const gName of groups) {
+      const cats = byGroup.get(gName) || [];
+      if (!cats.length) continue;
+      const row = document.createElement('div');
+      row.className = 'ninja-group-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'ninja-group-label';
+      lbl.textContent = gName;
+      row.appendChild(lbl);
+      for (const cat of cats) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `ninja-cat-btn ${!state.ninjaSearchResults && cat.id === state.ninjaActiveCategory ? 'active' : ''}`;
+        btn.textContent = `${cat.icon || ''} ${cat.label}`.trim();
+        btn.onclick = () => {
+          state.ninjaActiveCategory = cat.id;
+          state.ninjaSearchResults = null;
+          if ($('ninja-search-input')) $('ninja-search-input').value = '';
+          loadNinjaHub(false);
+        };
+        row.appendChild(btn);
+      }
+      pillsEl.appendChild(row);
     }
   }
+
+  const activeSearchQ = ($('ninja-search-input')?.value || '').trim();
+  if (activeSearchQ.length >= 2 && !forceRefresh) {
+    runNinjaGlobalSearch(activeSearchQ);
+    return;
+  }
+  state.ninjaSearchResults = null;
 
   const listEl = $('ninja-list');
   const metaEl = $('ninja-meta');
@@ -954,30 +1221,76 @@ async function loadNinjaHub(forceRefresh = false) {
   }
 }
 
+async function runNinjaGlobalSearch(rawQ) {
+  const q = String(rawQ || '').trim();
+  const listEl = $('ninja-list');
+  const metaEl = $('ninja-meta');
+  if (!listEl || !metaEl) return;
+  if (q.length < 2) {
+    state.ninjaSearchResults = null;
+    if (state.ninjaData) {
+      const d = state.ninjaData;
+      const divNote = d.divineExaltedRate ? ` · 1 Divine = ${d.divineExaltedRate} ex` : '';
+      metaEl.textContent = `${d.league} · ${d.categoryLabel || d.category} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+    }
+    renderNinjaList();
+    return;
+  }
+
+  const seq = ++state.ninjaSearchSeq;
+  metaEl.textContent = `Searching all 24 poe.ninja categories for "${q}"...`;
+  listEl.innerHTML = '<div class="muted small">Searching across all poe.ninja PoE 2 categories...</div>';
+  try {
+    const league = $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+    const data = await localFetch(`/api/ninja/search?league=${encodeURIComponent(league)}&q=${encodeURIComponent(q)}`);
+    if (seq !== state.ninjaSearchSeq) return;
+    state.ninjaSearchResults = data;
+    const divNote = data.divineExaltedRate ? ` · 1 Divine = ${data.divineExaltedRate} ex` : '';
+    metaEl.textContent = `Global Search "${data.query}" · ${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
+    renderNinjaList();
+  } catch {
+    if (seq !== state.ninjaSearchSeq) return;
+    state.ninjaSearchResults = null;
+    renderNinjaList();
+  }
+}
+
 function renderNinjaList() {
   const listEl = $('ninja-list');
   if (!listEl) return;
-  const data = state.ninjaData;
-  if (!data || !Array.isArray(data.rates) || !data.rates.length) {
-    listEl.innerHTML = `<div class="muted small">${escapeHtml(data?.error || 'No items returned for this category yet.')}</div>`;
-    return;
-  }
   const q = ($('ninja-search-input')?.value || '').trim().toLowerCase();
-  const filtered = q ? data.rates.filter((r) => String(r.name || '').toLowerCase().includes(q)) : data.rates;
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="muted small">No items in ${escapeHtml(data.categoryLabel || data.category)} matched "${escapeHtml(q)}".</div>`;
+  const isGlobal = Boolean(q.length >= 2 && state.ninjaSearchResults);
+  const data = isGlobal ? state.ninjaSearchResults : state.ninjaData;
+  if (!data || !Array.isArray(data.rates) || !data.rates.length) {
+    listEl.innerHTML = `<div class="muted small">${escapeHtml(
+      isGlobal
+        ? `No items across any poe.ninja category matched "${q}".`
+        : (data?.error || 'No items returned for this category yet.')
+    )}</div>`;
     return;
   }
-  const divRate = data.divineExaltedRate || 0;
+  const filtered = isGlobal
+    ? data.rates
+    : (q ? data.rates.filter((r) => `${r.name || ''} ${r.baseType || ''} ${r.variant || ''}`.toLowerCase().includes(q)) : data.rates);
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="muted small">No items matched "${escapeHtml(q)}". Type 2+ characters to search across ALL 24 poe.ninja categories!</div>`;
+    return;
+  }
+  const divRate = data.divineExaltedRate || state.ninjaData?.divineExaltedRate || 0;
   listEl.innerHTML = '';
-  for (const r of filtered.slice(0, 120)) {
+  for (const r of filtered.slice(0, 150)) {
     const row = document.createElement('div');
     row.className = 'ninja-row';
     const iconHtml = r.icon ? `<img class="ninja-icon" src="${escapeHtml(r.icon)}" alt="" loading="lazy" />` : '';
+    const subHtml = r.subLabel ? `<span class="ninja-sublabel">${escapeHtml(r.subLabel)}</span>` : '';
+    const catBadgeHtml = isGlobal && r.categoryLabel
+      ? `<span class="ninja-cat-badge">${escapeHtml(`${r.categoryIcon || ''} ${r.categoryLabel}`.trim())}</span>`
+      : '';
     row.innerHTML = `
       <div class="ninja-row-left">
         ${iconHtml}
-        <span class="ninja-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+        <span class="ninja-name" title="${escapeHtml(r.name)}${r.subLabel ? ` (${escapeHtml(r.subLabel)})` : ''}">${escapeHtml(r.name)}${subHtml}</span>
+        ${catBadgeHtml}
       </div>
       <div class="ninja-row-right">
         <span class="currency-val">${formatCurrencyRateDisplay(r, divRate)}</span>
@@ -993,8 +1306,31 @@ function renderNinjaList() {
 }
 
 // ==========================================
-// ASK AI + VOICE RECORDING + SAVE TO KB
+// ASK AI + MULTI-SCREENSHOT PASTE + GPT LIVE DICTATION + SAVE TO KB
 // ==========================================
+function getAskScreenshotsList() {
+  const list = Array.isArray(state.askAttachments.screenshots) ? [...state.askAttachments.screenshots] : [];
+  if (state.askAttachments.screenshotBase64 && !list.includes(state.askAttachments.screenshotBase64)) {
+    list.unshift(state.askAttachments.screenshotBase64);
+  }
+  return list.slice(0, 4);
+}
+
+function addAskScreenshotDataUrl(dataUrl) {
+  if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return false;
+  const list = getAskScreenshotsList();
+  if (list.length >= 4) {
+    showToast('Max 4 Screenshots', 'Remove an attached screenshot before adding another.');
+    return false;
+  }
+  list.push(dataUrl);
+  state.askAttachments.screenshots = list;
+  state.askAttachments.screenshotBase64 = list[0] || null;
+  state.askDraftId += 1;
+  renderAskChips();
+  return true;
+}
+
 function renderAskChips() {
   const chips = $('ask-chips');
   chips.innerHTML = '';
@@ -1006,17 +1342,40 @@ function renderAskChips() {
     c.querySelector('button').onclick = () => { state.askAttachments.itemText = ''; renderAskChips(); };
     chips.appendChild(c);
   }
-  if (state.askAttachments.screenshotBase64) {
+
+  const shots = getAskScreenshotsList();
+  const strip = $('ask-snips-strip');
+  $('screenshot-preview-wrap')?.classList.add('hidden');
+  if (shots.length) {
     const c = document.createElement('span');
     c.className = 'chip';
-    c.innerHTML = '📷 Screenshot attached <button type="button">×</button>';
-    c.querySelector('button').onclick = () => { state.askAttachments.screenshotBase64 = null; renderAskChips(); };
+    c.innerHTML = `📷 ${shots.length} Screenshot${shots.length === 1 ? '' : 's'} attached <button type="button">×</button>`;
+    c.querySelector('button').onclick = () => {
+      state.askAttachments.screenshots = [];
+      state.askAttachments.screenshotBase64 = null;
+      renderAskChips();
+    };
     chips.appendChild(c);
-    $('screenshot-preview-img').src = state.askAttachments.screenshotBase64;
-    $('screenshot-preview-wrap').classList.remove('hidden');
-  } else {
-    $('screenshot-preview-wrap').classList.add('hidden');
+    if (strip) {
+      strip.classList.remove('hidden');
+      strip.innerHTML = shots
+        .map((url, idx) => `<div class="idea-snip-thumb"><img src="${url}" alt="Attached screenshot ${idx + 1}" /><button type="button" class="idea-snip-remove" data-ask-snip-idx="${idx}" title="Remove screenshot">✕</button></div>`)
+        .join('');
+      strip.querySelectorAll('.idea-snip-remove').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = getAskScreenshotsList();
+          next.splice(Number(btn.dataset.askSnipIdx), 1);
+          state.askAttachments.screenshots = next;
+          state.askAttachments.screenshotBase64 = next[0] || null;
+          renderAskChips();
+        });
+      });
+    }
+  } else if (strip) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
   }
+
   if (state.askAttachments.audioBase64) {
     const c = document.createElement('span');
     c.className = 'chip';
@@ -1026,53 +1385,395 @@ function renderAskChips() {
   }
 }
 
-async function toggleRecording() {
+function updateLiveDictationInputText() {
+  const input = $('ask-input');
+  if (!input) return;
+  const ld = state.liveDictation;
+  const currentVal = input.value;
+  if (ld.lastRenderedText && currentVal !== ld.lastRenderedText) {
+    const trimmedDict = ld.itemOrder.map((id) => (ld.items.get(id) || '').trim()).filter(Boolean).join(' ');
+    if (trimmedDict && currentVal.endsWith(trimmedDict)) {
+      ld.baseText = currentVal.slice(0, currentVal.length - trimmedDict.length).trim();
+    } else {
+      ld.baseText = currentVal.trim();
+      ld.items.clear();
+      ld.itemOrder = [];
+    }
+  }
+  const dictatedSegs = ld.itemOrder.map((id) => (ld.items.get(id) || '').trim()).filter(Boolean);
+  const parts = [ld.baseText, ...dictatedSegs].map((s) => String(s || '').trim()).filter(Boolean);
+  const nextVal = parts.join(' ').replace(/\s+/g, ' ');
+  input.value = nextVal;
+  ld.lastRenderedText = nextVal;
+  input.scrollLeft = input.scrollWidth;
+}
+
+function startMicLevelVisualizer(stream) {
+  stopMicLevelVisualizer();
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 128;
+    src.connect(analyser);
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const bars = Array.from(document.querySelectorAll('#ask-mic-level-meter .mic-level-bar'));
+    state.liveDictation.audioCtx = ctx;
+    const tick = () => {
+      if (!state.liveDictation.active && (!state.mediaRecorder || state.mediaRecorder.state !== 'recording')) return;
+      analyser.getByteTimeDomainData(data);
+      let peak = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const v = Math.abs(data[i] - 128);
+        if (v > peak) peak = v;
+      }
+      const norm = Math.min(1, peak / 48);
+      bars.forEach((b, idx) => {
+        const wobble = 0.65 + 0.35 * Math.sin(Date.now() / 90 + idx * 1.3);
+        const h = Math.max(3, Math.round(3 + norm * 11 * wobble));
+        b.style.height = `${h}px`;
+      });
+      state.liveDictation.rafId = requestAnimationFrame(tick);
+    };
+    state.liveDictation.rafId = requestAnimationFrame(tick);
+  } catch { /* ignore */ }
+}
+
+function stopMicLevelVisualizer() {
+  if (state.liveDictation.rafId) {
+    cancelAnimationFrame(state.liveDictation.rafId);
+    state.liveDictation.rafId = null;
+  }
+  if (state.liveDictation.audioCtx) {
+    try { state.liveDictation.audioCtx.close(); } catch { /* ignore */ }
+    state.liveDictation.audioCtx = null;
+  }
+}
+
+function cleanupLiveDictation({ preserveInput = true, invalidateSeq = true } = {}) {
+  const ld = state.liveDictation;
+  if (invalidateSeq) ld.seq += 1;
+  ld.active = false;
+  ld.mode = null;
+  if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
+  if (ld.maxDurationTimer) { clearTimeout(ld.maxDurationTimer); ld.maxDurationTimer = null; }
+  if (ld.abortCtrl) { try { ld.abortCtrl.abort(); } catch { /* ignore */ } ld.abortCtrl = null; }
+  if (ld.finalizeResolve) {
+    const fn = ld.finalizeResolve;
+    ld.finalizeResolve = null;
+    try { fn(); } catch { /* ignore */ }
+  }
+  stopMicLevelVisualizer();
+  if (ld.dc) { try { ld.dc.close(); } catch { /* ignore */ } ld.dc = null; }
+  if (ld.pc) { try { ld.pc.close(); } catch { /* ignore */ } ld.pc = null; }
+  if (ld.stream) {
+    try { ld.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    ld.stream = null;
+  }
   const btn = $('mic-btn');
-  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-    state.mediaRecorder.stop();
+  if (btn) {
     btn.classList.remove('recording');
-    btn.textContent = '🎤 Record';
+    btn.textContent = '🎤 Dictate';
+  }
+  $('ask-live-dictation-bar')?.classList.add('hidden');
+  if (!preserveInput) {
+    ld.baseText = '';
+    ld.lastRenderedText = '';
+    ld.items.clear();
+    ld.itemOrder = [];
+  }
+}
+
+function cancelLiveDictation() {
+  const ld = state.liveDictation;
+  ld.discardOnStop = true;
+  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+    try {
+      state.mediaRecorder.onstop = null;
+      state.mediaRecorder.stop();
+    } catch { /* ignore */ }
+  }
+  state.mediaRecorder = null;
+  state.audioChunks = [];
+  cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+}
+
+async function finishLiveDictation({ waitForFinalMs = 1200 } = {}) {
+  const ld = state.liveDictation;
+  if (!ld.active && (!state.mediaRecorder || state.mediaRecorder.state !== 'recording')) return;
+
+  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+    ld.discardOnStop = false;
+    await new Promise((resolve) => {
+      const t = setTimeout(() => {
+        if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+        resolve();
+      }, Math.max(4000, waitForFinalMs));
+      const done = () => {
+        clearTimeout(t);
+        if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+        resolve();
+      };
+      ld.finalizeResolve = done;
+      try { state.mediaRecorder.stop(); } catch { clearTimeout(t); resolve(); }
+    });
     return;
   }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    state.audioChunks = [];
-    state.recordStartedAt = Date.now();
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-    const recorder = new MediaRecorder(stream, { mimeType });
-    state.mediaRecorder = recorder;
-    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data); };
-    recorder.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(state.audioChunks, { type: mimeType });
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        state.askAttachments.audioBase64 = reader.result;
+
+  if (ld.mode === 'webrtc' && ld.active) {
+    try {
+      if (ld.stream) ld.stream.getAudioTracks().forEach((t) => { t.enabled = false; });
+      if (ld.dc && ld.dc.readyState === 'open') {
+        ld.dc.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+            resolve();
+          }, waitForFinalMs);
+          const done = () => {
+            clearTimeout(timer);
+            if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+            resolve();
+          };
+          ld.finalizeResolve = done;
+        });
+      }
+    } catch { /* ignore */ }
+    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+  }
+}
+
+async function startFallbackDictationRecorder(stream, sid) {
+  const ld = state.liveDictation;
+  if (sid !== ld.seq || !ld.active) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    return;
+  }
+  const btn = $('mic-btn');
+  state.audioChunks = [];
+  state.recordStartedAt = Date.now();
+  const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  const recorder = new MediaRecorder(stream, { mimeType });
+  state.mediaRecorder = recorder;
+  ld.mode = 'http-fallback';
+  ld.stream = stream;
+  ld.discardOnStop = false;
+  $('ask-live-label').textContent = 'Listening (Voice Dictation)...';
+  $('ask-live-hint').textContent = 'Speak now, then click Done Speaking — words will fill the chat box (or attach for Gemini)!';
+  $('ask-live-dictation-bar')?.classList.remove('hidden');
+  startMicLevelVisualizer(stream);
+
+  const recDraftId = state.askDraftId;
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data); };
+  recorder.onstop = () => {
+    const shouldDiscard = ld.discardOnStop || sid !== ld.seq;
+    const chunks = state.audioChunks.slice();
+    const resolveFin = ld.finalizeResolve;
+    ld.finalizeResolve = null;
+    state.mediaRecorder = null;
+    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+    if (shouldDiscard || !chunks.length) {
+      if (resolveFin) resolveFin();
+      return;
+    }
+    const blob = new Blob(chunks, { type: mimeType });
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const audioDataUrl = reader.result;
+      try {
+        const res = await localFetch('/api/transcribe', {
+          method: 'POST',
+          body: JSON.stringify({ audioBase64: audioDataUrl, audioMimeType: mimeType.split(';')[0] }),
+        });
+        if (res?.ok && res.text && state.askDraftId === recDraftId) {
+          const inp = $('ask-input');
+          const prefix = inp.value.trim();
+          inp.value = prefix ? `${prefix} ${res.text}` : res.text;
+          inp.focus();
+          $('ask-status').textContent = 'Dictation ready — review or press Enter to send!';
+          $('ask-status').classList.remove('hidden');
+          if (resolveFin) resolveFin();
+          return;
+        }
+      } catch { /* fallback to attached audio clip */ }
+      if (state.askDraftId === recDraftId) {
+        state.askAttachments.audioBase64 = audioDataUrl;
         state.askAttachments.audioMimeType = mimeType.split(';')[0];
         state.askAttachments.audioDurationSec = Math.max(1, Math.round((Date.now() - state.recordStartedAt) / 1000));
         renderAskChips();
         $('ask-status').textContent = 'Voice clip ready — press Enter or click Send.';
         $('ask-status').classList.remove('hidden');
-      };
-      reader.readAsDataURL(blob);
+      }
+      if (resolveFin) resolveFin();
     };
-    recorder.start();
-    btn.classList.add('recording');
-    btn.textContent = '⏹ Stop';
-    $('ask-status').textContent = 'Recording voice... click Stop when finished.';
+    reader.readAsDataURL(blob);
+  };
+  recorder.start();
+  btn.classList.add('recording');
+  btn.textContent = '⏹ Stop';
+}
+
+async function toggleRecording() {
+  const btn = $('mic-btn');
+  const ld = state.liveDictation;
+  if (ld.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
+    await finishLiveDictation({ waitForFinalMs: 1200 });
+    $('ask-input')?.focus();
+    $('ask-status').textContent = 'Dictation finished — press Enter or click Send!';
     $('ask-status').classList.remove('hidden');
+    return;
+  }
+
+  const sid = ++ld.seq;
+  ld.active = true;
+  ld.mode = 'webrtc';
+  ld.discardOnStop = false;
+  ld.abortCtrl = new AbortController();
+  ld.baseText = $('ask-input')?.value?.trim() || '';
+  ld.lastRenderedText = ld.baseText;
+  ld.items.clear();
+  ld.itemOrder = [];
+
+  btn.classList.add('recording');
+  btn.textContent = '⏹ Stop';
+  $('ask-live-label').textContent = 'Requesting microphone...';
+  $('ask-live-hint').textContent = 'Words appear live in the chat box as you speak!';
+  $('ask-live-dictation-bar')?.classList.remove('hidden');
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
   } catch (err) {
-    $('ask-status').textContent = `Mic error: ${err.message}`;
-    $('ask-status').classList.remove('hidden');
+    if (sid === ld.seq) {
+      cleanupLiveDictation({ preserveInput: true, invalidateSeq: false });
+      $('ask-status').textContent = `Mic error: ${err.message}`;
+      $('ask-status').classList.remove('hidden');
+    }
+    return;
+  }
+
+  if (sid !== ld.seq || !ld.active) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    return;
+  }
+
+  ld.stream = stream;
+  $('ask-live-label').textContent = 'Connecting GPT Live...';
+  startMicLevelVisualizer(stream);
+
+  ld.maxDurationTimer = setTimeout(() => {
+    if (sid === ld.seq && ld.active) {
+      finishLiveDictation({ waitForFinalMs: 800 });
+      showToast('Voice Dictation Stopped', 'Auto-stopped after 3 minutes.');
+    }
+  }, 180 * 1000);
+
+  let fellBack = false;
+  const triggerFallback = async () => {
+    if (fellBack || sid !== ld.seq || !ld.active) return;
+    fellBack = true;
+    if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
+    if (ld.dc) { try { ld.dc.close(); } catch { /* ignore */ } ld.dc = null; }
+    if (ld.pc) { try { ld.pc.close(); } catch { /* ignore */ } ld.pc = null; }
+    await startFallbackDictationRecorder(stream, sid);
+  };
+
+  try {
+    const tokenRes = await localFetch('/api/transcribe/realtime-token', { method: 'POST', body: JSON.stringify({}) });
+    if (sid !== ld.seq || !ld.active) return;
+    if (!tokenRes?.ok || !tokenRes.clientSecret) throw new Error(tokenRes?.error || 'OpenAI key not configured');
+
+    const pc = new RTCPeerConnection();
+    ld.pc = pc;
+    stream.getTracks().forEach((track) => {
+      pc.addTrack(track, stream);
+      track.onended = () => {
+        if (sid === ld.seq && ld.active && ld.mode === 'webrtc') {
+          cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+        }
+      };
+    });
+
+    pc.oniceconnectionstatechange = () => {
+      if (sid !== ld.seq || !ld.active) return;
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') triggerFallback();
+    };
+    pc.onconnectionstatechange = () => {
+      if (sid !== ld.seq || !ld.active) return;
+      if (pc.connectionState === 'failed') triggerFallback();
+    };
+
+    const dc = pc.createDataChannel('oai-events');
+    ld.dc = dc;
+    dc.onerror = () => triggerFallback();
+    dc.onopen = () => {
+      if (sid !== ld.seq || !ld.active) return;
+      if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
+      $('ask-live-label').textContent = 'GPT Live Listening...';
+      $('ask-live-hint').textContent = 'Speak naturally — words stream live into the chat box below!';
+    };
+    dc.onmessage = (event) => {
+      if (sid !== ld.seq || !ld.active) return;
+      try {
+        const msg = JSON.parse(event.data);
+        const itemId = String(msg.item_id || 'default');
+        if (msg.type === 'conversation.item.input_audio_transcription.delta' && typeof msg.delta === 'string') {
+          if (!ld.items.has(itemId)) {
+            ld.itemOrder.push(itemId);
+            ld.items.set(itemId, '');
+          }
+          ld.items.set(itemId, (ld.items.get(itemId) || '') + msg.delta);
+          updateLiveDictationInputText();
+        } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && typeof msg.transcript === 'string') {
+          if (!ld.items.has(itemId)) ld.itemOrder.push(itemId);
+          ld.items.set(itemId, msg.transcript.trim());
+          updateLiveDictationInputText();
+          if (ld.finalizeResolve) {
+            const fn = ld.finalizeResolve;
+            ld.finalizeResolve = null;
+            fn();
+          }
+        }
+      } catch { /* ignore */ }
+    };
+
+    ld.connectTimer = setTimeout(() => {
+      if (sid === ld.seq && ld.active && ld.mode === 'webrtc' && (!ld.dc || ld.dc.readyState !== 'open')) {
+        triggerFallback();
+      }
+    }, 10_000);
+
+    const offer = await pc.createOffer();
+    if (sid !== ld.seq || !ld.active) return;
+    await pc.setLocalDescription(offer);
+    if (sid !== ld.seq || !ld.active) return;
+    const sdpRes = await fetch(tokenRes.callUrl || 'https://api.openai.com/v1/realtime/calls', {
+      method: 'POST',
+      signal: ld.abortCtrl?.signal,
+      headers: {
+        Authorization: `Bearer ${tokenRes.clientSecret}`,
+        'Content-Type': 'application/sdp',
+      },
+      body: offer.sdp,
+    });
+    if (!sdpRes.ok) throw new Error(`GPT Live SDP HTTP ${sdpRes.status}`);
+    const answerSdp = await sdpRes.text();
+    if (sid !== ld.seq || !ld.active) return;
+    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    if (sid !== ld.seq || !ld.active) return;
+    $('ask-input')?.focus();
+  } catch {
+    if (sid !== ld.seq || !ld.active) return;
+    await triggerFallback();
   }
 }
 
 function stopRecordingIfActive() {
-  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-    state.mediaRecorder.stop();
-    $('mic-btn').classList.remove('recording');
-    $('mic-btn').textContent = '🎤 Record';
-  }
+  cancelLiveDictation();
 }
 
 const ASK_CHAT_STORAGE_KEY = 'poe2_public_ask_chat_v1';
@@ -1294,28 +1995,36 @@ async function lookupRitualItemByName(rawInput = '') {
 }
 
 async function submitAsk() {
+  if (state.askInFlight) return;
+  if (state.liveDictation.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
+    await finishLiveDictation({ waitForFinalMs: 1200 });
+  }
   const question = $('ask-input').value.trim();
-  if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !state.askAttachments.screenshotBase64) {
-    $('ask-status').textContent = 'Type a question, record voice, or attach an item/screenshot first.';
+  const shots = getAskScreenshotsList();
+  if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !shots.length) {
+    $('ask-status').textContent = 'Type a question, dictate voice, or paste/attach a screenshot or item first.';
     $('ask-status').classList.remove('hidden');
     return;
   }
+  state.askInFlight = true;
+  const submittedDraftId = state.askDraftId;
+  logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode) });
 
-  const shouldUseCoach = !state.askAttachments.audioBase64 && !state.askAttachments.screenshotBase64 && (state.askCoachMode || isCharacterBuildQuestion(question));
+  const shouldUseCoach = !state.askAttachments.audioBase64 && (state.askCoachMode || isCharacterBuildQuestion(question));
   if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
     const enteringNow = !state.askCoachMode;
     enterAskCoachMode();
     if (enteringNow) {
       appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
     }
-    appendAskChatMessage({ role: 'user', text: question || 'Analyze my build' });
+    appendAskChatMessage({ role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
     $('ask-input').value = '';
     $('ask-send-btn').disabled = true;
     $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
     $('ask-status').classList.remove('hidden');
     touchAskCoachIdleTimer();
     try {
-      const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({ message: question, extraChips: state.askCoachChips });
+      const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({ message: question, extraChips: state.askCoachChips, screenshots: shots });
       appendAskChatMessage({ role: 'assistant', badge: '⚔️ Build Coach', meta: res.modelLabel || 'Build Coach', text: res.reply || '' });
       notifyAiResponseReady({
         badge: '⚔️ Build Coach Replied',
@@ -1323,12 +2032,18 @@ async function submitAsk() {
         preview: res.reply || '',
         targetTab: 'ask',
       });
-      state.askCoachChips = [];
+      if (state.askDraftId === submittedDraftId) {
+        state.askCoachChips = [];
+        state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
+        renderAskChips();
+      }
       $('ask-status').classList.add('hidden');
       touchAskCoachIdleTimer();
     } catch (err) {
+      logAction('error', 'ask:coach-error', err.message);
       $('ask-status').textContent = `Build Coach error: ${err.message}`;
     } finally {
+      state.askInFlight = false;
       $('ask-send-btn').disabled = false;
     }
     return;
@@ -1346,7 +2061,7 @@ async function submitAsk() {
         zone: state.currentZone,
         buildCard: getEffectiveBuildContext(),
         itemText: state.askAttachments.itemText,
-        screenshotBase64: state.askAttachments.screenshotBase64,
+        screenshots: shots,
         audioBase64: state.askAttachments.audioBase64,
         audioMimeType: state.askAttachments.audioMimeType,
       }),
@@ -1372,7 +2087,8 @@ async function submitAsk() {
     $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
     $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer);
     $('ask-last-answer-box').classList.remove('hidden');
-    appendAskChatMessage({ role: 'user', text: res.transcript || question || 'PoE 2 Question' });
+    const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
+    appendAskChatMessage({ role: 'user', text: `${res.transcript || question || 'PoE 2 Question'}${userShotNote}` });
     appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '' });
     notifyAiResponseReady({
       badge: `✨ ${badge}`,
@@ -1397,13 +2113,16 @@ async function submitAsk() {
       } catch { /* ignore */ }
     }
 
-    $('ask-input').value = '';
-    state.askAttachments = { itemText: '', screenshotBase64: null, audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
-    renderAskChips();
+    if (state.askDraftId === submittedDraftId) {
+      $('ask-input').value = '';
+      state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
+      renderAskChips();
+    }
     $('ask-status').classList.add('hidden');
   } catch (err) {
     $('ask-status').textContent = `Error: ${err.message}`;
   } finally {
+    state.askInFlight = false;
     $('ask-send-btn').disabled = false;
   }
 }
@@ -2204,6 +2923,7 @@ async function populateSettingsForm() {
 // ==========================================
 async function init() {
   state.apiBase = await api.getLocalApiUrl();
+  if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
   state.clientConfig = await api.getClientConfig();
   state.autoCharacter = state.clientConfig.autoCharacter || null;
   applyHudLayout();
@@ -2475,6 +3195,46 @@ async function init() {
   // Ask AI events
   wireAiReadyPopup();
   $('mic-btn').addEventListener('click', toggleRecording);
+  $('ask-live-stop-btn')?.addEventListener('click', toggleRecording);
+  $('ask-live-cancel-btn')?.addEventListener('click', () => {
+    cancelLiveDictation();
+    $('ask-status').textContent = 'Voice dictation cancelled.';
+    $('ask-status').classList.remove('hidden');
+  });
+  $('ask-snip-btn')?.addEventListener('click', async () => {
+    if (!api.captureScreenSnip) {
+      showToast('Paste Screenshot', 'Press Win+Shift+S to snip, then press Ctrl+V right inside Ask AI!');
+      return;
+    }
+    const res = await api.captureScreenSnip();
+    if (res?.ok && res.dataUrl) {
+      if (addAskScreenshotDataUrl(res.dataUrl)) {
+        showToast('Screenshot Attached!', `${getAskScreenshotsList().length}/4 screenshots ready for Ask AI.`);
+      }
+    } else if (res?.error) {
+      showToast('Screen Snip', res.error);
+    }
+  });
+  $('tab-ask')?.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items || [];
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (!blob) continue;
+        e.preventDefault();
+        const reader = new FileReader();
+        reader.onload = async () => {
+          if (typeof reader.result === 'string') {
+            const compactUrl = await downscaleImageDataUrl(reader.result, 1400);
+            if (addAskScreenshotDataUrl(compactUrl)) {
+              showToast('Screenshot Pasted!', `${getAskScreenshotsList().length}/4 screenshots attached to Ask AI.`);
+            }
+          }
+        };
+        reader.readAsDataURL(blob);
+      }
+    }
+  });
   $('ask-send-btn').addEventListener('click', submitAsk);
   $('ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitAsk(); } });
   $('ask-save-kb-btn').addEventListener('click', async () => {
@@ -2748,7 +3508,21 @@ async function init() {
   // KB & PoE Ninja
   $('ninja-refresh-btn').addEventListener('click', () => loadNinjaHub(true));
   $('ninja-league-select').addEventListener('change', () => loadNinjaHub(false));
-  $('ninja-search-input').addEventListener('input', () => renderNinjaList());
+  $('ninja-search-input').addEventListener('input', () => {
+    const q = ($('ninja-search-input')?.value || '').trim();
+    if (state.ninjaSearchTimer) clearTimeout(state.ninjaSearchTimer);
+    if (q.length < 2) {
+      state.ninjaSearchResults = null;
+      if (state.ninjaData && $('ninja-meta')) {
+        const d = state.ninjaData;
+        const divNote = d.divineExaltedRate ? ` · 1 Divine = ${d.divineExaltedRate} ex` : '';
+        $('ninja-meta').textContent = `${d.league} · ${d.categoryLabel || d.category} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+      }
+      renderNinjaList();
+      return;
+    }
+    state.ninjaSearchTimer = setTimeout(() => runNinjaGlobalSearch(q), 180);
+  });
   $('ninja-open-site-btn').addEventListener('click', () => {
     const url = state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency';
     api.openExternal(url);
@@ -2847,10 +3621,43 @@ async function init() {
     showToast('Settings Saved!');
   });
 
+  // Diagnostic Log Export in Settings (GitHub Bug Reports)
+  $('settings-diag-copy-btn')?.addEventListener('click', async () => {
+    try {
+      const diag = await api.getDiagnosticLog?.(getRendererDiagState());
+      if (diag?.text) {
+        await api.copyClipboard(diag.text);
+        showToast('Diagnostic Log Copied!', `${diag.eventCount || 0} recent actions & sanitized settings copied (safe to paste in a GitHub Issue!).`);
+      }
+    } catch (err) {
+      showToast('Copy Error', err.message);
+    }
+  });
+  $('settings-diag-preview-btn')?.addEventListener('click', async () => {
+    const pre = $('settings-diag-preview');
+    if (!pre) return;
+    if (!pre.classList.contains('hidden')) {
+      pre.classList.add('hidden');
+      return;
+    }
+    pre.textContent = 'Building sanitized diagnostic log...';
+    pre.classList.remove('hidden');
+    try {
+      const diag = await api.getDiagnosticLog?.(getRendererDiagState());
+      pre.textContent = diag?.text || 'No diagnostic data available.';
+    } catch (err) {
+      pre.textContent = `Could not build log: ${err.message}`;
+    }
+  });
+  $('settings-report-bug-btn')?.addEventListener('click', () => {
+    api.openExternal('https://github.com/mistapitts/poe2-companion-public/issues/new');
+  });
+
   // Main-process IPC listeners
   api.onOpenAsk(({ itemText, screenshotBase64, zone }) => {
     if (zone) loadZoneGuide(zone);
     state.askAttachments.itemText = itemText || '';
+    state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
     state.askAttachments.screenshotBase64 = screenshotBase64 || null;
     renderAskChips();
     openModal('ask');
@@ -2867,8 +3674,8 @@ async function init() {
       openModal('price');
       lookupRitualItemByName(ocrRitualText);
     } else {
-      if (fbWrap) fbWrap.open = false;
-      loadPriceCheckItem('');
+      // No hovered item under cursor -> reopen overlay right back to whichever tab you were last on!
+      openModal(state.activeTab || 'ask');
     }
   });
   $('ask-exit-coach-btn')?.addEventListener('click', () => exitAskCoachMode({ silent: true }));
@@ -2935,6 +3742,33 @@ async function init() {
   }
   api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
+  api.onVerisiumEvent?.(async (ev) => {
+    if (!ev || !ev.id) return;
+    const incoming = {
+      [ev.id]: {
+        status: ev.status || 'auto',
+        source: 'clientlog',
+        evidence: ev.evidence || 'Detected live from Farrow dialogue',
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    if (ev.regionComplete && typeof ev.act === 'number') {
+      const actIds = {
+        1: ['v_a1_grim_tangle', 'v_a1_hunting_grounds', 'v_a1_ogham_farmlands'],
+        2: ['v_a2_bone_pits', 'v_a2_keth', 'v_a2_deshar'],
+        3: ['v_a3_jungle_ruins', 'v_a3_venom_crypts', 'v_a3_azak_bog'],
+      }[ev.act] || [];
+      for (const rid of actIds) {
+        incoming[rid] = { status: 'auto', source: 'clientlog', evidence: `Act ${ev.act} complete (${ev.evidence})`, updatedAt: new Date().toISOString() };
+      }
+    }
+    await mergeVerisiumProgressAtomic(incoming);
+    if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
+    renderZoneGuideWidget();
+    if (ev.status === 'auto') {
+      showToast('🔮 Verisium Unlocked!', `${ev.zone || 'Runestone / Vault'} auto-checked from Farrow's dialogue!`);
+    }
+  });
   api.onHotkeyErrors?.((list) => {
     if (Array.isArray(list) && list.length) {
       showToast('⚠ Hotkey Already In Use', list.join(' '));

@@ -17,6 +17,7 @@ async function answerQuestion({
   buildCard = '',
   itemText = '',
   screenshotBase64 = null,
+  screenshots = [],
   audioBase64 = null,
   audioMimeType = 'audio/webm',
   kb,
@@ -24,9 +25,10 @@ async function answerQuestion({
   fetchImpl = fetch,
 }) {
   const effectiveQuery = String(question || '').trim();
+  const hasShots = Boolean(screenshotBase64 || (Array.isArray(screenshots) && screenshots.length));
 
   // Optional instant $0 local KB hit for pure text questions (when no screenshot/item/audio attached)
-  if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !screenshotBase64 && !audioBase64) {
+  if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !hasShots && !audioBase64) {
     const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
     if (hits.length && hits[0].score >= 6) {
       const top = hits[0];
@@ -97,6 +99,7 @@ async function answerQuestion({
     systemPrompt: POE2_SYSTEM_PROMPT,
     userPrompt: blocks.join('\n\n'),
     screenshotBase64,
+    screenshots,
     audioBase64,
     audioMimeType,
     enableGeminiSearch: cfg.geminiSearchGrounding !== false,

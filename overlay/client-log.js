@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
+const { parseVerisiumLine } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
   'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
@@ -203,48 +204,65 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   async _poll() {
-    if (!this.filePath || !fs.existsSync(this.filePath)) {
-      const discovered = await this._resolveFilePath();
-      if (discovered) {
-        this.filePath = discovered;
-        this._readTailAndParse(discovered);
-      }
-      return;
-    }
-
+    if (this._polling) return;
+    this._polling = true;
     try {
-      const stat = fs.statSync(this.filePath);
+      if (!this.filePath || !fs.existsSync(this.filePath)) {
+        const discovered = await this._resolveFilePath();
+        if (discovered) {
+          this.filePath = discovered;
+          this._readTailAndParse(discovered);
+        }
+        return;
+      }
+
+      const stat = await fs.promises.stat(this.filePath);
       if (stat.size < this.offset) {
-        this.offset = 0;
+        // Log rotated/truncated: start from tail if already large, or 0 if small
+        this.offset = Math.max(0, stat.size - 256 * 1024);
         this._lineRemainder = '';
         this._utf8Decoder = new StringDecoder('utf8');
       }
       if (stat.size === this.offset) return;
 
-      const delta = stat.size - this.offset;
-      const fd = fs.openSync(this.filePath, 'r');
-      const buf = Buffer.alloc(delta);
-      fs.readSync(fd, buf, 0, delta, this.offset);
-      fs.closeSync(fd);
-      this.offset = stat.size;
+      // Bounded async chunk read (max 1 MB per tick) so large appends never block Electron's event loop!
+      const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
+      const toRead = Math.min(MAX_POLL_CHUNK_BYTES, stat.size - this.offset);
+      const buf = Buffer.allocUnsafe(toRead);
+      const fh = await fs.promises.open(this.filePath, 'r');
+      let bytesRead = 0;
+      try {
+        const res = await fh.read(buf, 0, toRead, this.offset);
+        bytesRead = res.bytesRead || 0;
+      } finally {
+        await fh.close();
+      }
+      if (bytesRead <= 0) return;
+      this.offset += bytesRead;
       if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
-      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
+      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf.subarray(0, bytesRead));
       const lines = combined.split(/\r?\n/);
       // Keep any incomplete trailing line until the next write finishes it (prevents split whispers!)
       this._lineRemainder = lines.pop() || '';
       if (lines.length) this._parseChunk(lines.join('\n'), false);
     } catch {
       // Ignore transient lock
+    } finally {
+      this._polling = false;
     }
   }
 
   _parseChunk(text, initial) {
     let lastZone = null;
     let lastChar = null;
+    let runningZone = this.currentZone || '';
 
     for (const line of text.split(/\r?\n/)) {
       const zone = parseZoneFromLine(line);
-      if (zone) lastZone = zone;
+      if (zone) {
+        lastZone = zone;
+        runningZone = zone;
+      }
 
       const ch = parseCharacterLevelLine(line);
       if (ch) lastChar = ch;
@@ -257,6 +275,12 @@ class ClientLogWatcher extends EventEmitter {
         const outAction = parseOutgoingTradeActionLine(line);
         if (outAction) {
           this.emit('trade-action', outAction);
+        }
+        if (line.includes('Farrow:')) {
+          const verisiumEv = parseVerisiumLine(line, runningZone);
+          if (verisiumEv) {
+            this.emit('verisium', verisiumEv);
+          }
         }
       }
     }

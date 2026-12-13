@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-13T08:17:49Z",
+  "updatedAt": "2026-12-13T21:57:22Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -668,7 +668,13 @@
       "connectedZones": [
         "Traitor's Passage",
         "The Ardura Caravan"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Rattlecage / Terracotta Sentinels / Ashar / Zarokh",
+        "damageType": "Fire / Physical / Cold / Honour",
+        "watchOut": "Floor 1 (Rattlecage): watch falling lava boulders & fissure slams; Floor 2 (Sentinels): keep both Fire/Ice twins on screen; Floor 3 (Ashar): stay off outer poison rings; Floor 4 (Zarokh): grab EVERY glowing hourglass during his Time-Freeze or you die instantly!",
+        "special": "Cap 75% Honour Resistance on your Relic Altar first. Hare Foot (+40% Move Speed) is the strongest survival boon."
+      }
     },
     {
       "name": "The Halani Gates",
@@ -1211,7 +1217,13 @@
       ],
       "connectedZones": [
         "Chimeral Wetlands"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Uxmal / Bahlak / Chetza / The Trialmaster",
+        "damageType": "Physical / Fire / Chaos",
+        "watchOut": "Avoid Ruin (7 stacks = instant fail!) and Petrification Statues. Against Trialmaster (Room 10 + 3 Fates), dodge sideways out of his time-stop tether & crimson ground slams.",
+        "special": "Room 4 grants 2nd Ascendancy; Room 10 + 3 Fate fragments unlocks The Trialmaster for 4th Ascendancy."
+      }
     },
     {
       "name": "Jiquani's Machinarium",
@@ -1610,7 +1622,13 @@
         "Eye of Hinekora",
         "Trial of the Ancestors",
         "Kingsmarch"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Yama The White",
+        "damageType": "Cold / Physical",
+        "watchOut": "Fast sweeping spirit slashes & cold burst slams — dodge behind him during windups and clear adds between phases.",
+        "special": "Drops his Silver Coin for Navali in Trial of the Ancestors (+2 Passive Skill Points!)."
+      }
     },
     {
       "name": "Trial of the Ancestors",
@@ -1686,7 +1704,13 @@
       "connectedZones": [
         "Kingsmarch",
         "Abandoned Prison"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Scourge of the Skies",
+        "damageType": "Physical / Lightning",
+        "watchOut": "High-speed aerial swoops & feather projectile barrages — roll perpendicular right as it dives down.",
+        "special": "Guards the cliffside path toward Abandoned Prison."
+      }
     },
     {
       "name": "Abandoned Prison",
@@ -1710,7 +1734,13 @@
         "Shrike Island",
         "Kingsmarch",
         "Solitary Confinement"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Forael, the Soulkeeper",
+        "damageType": "Cold / Chaos / Physical",
+        "watchOut": "Spectral cage waves & sweeping soul scythes — stay out of glowing blue ground seals.",
+        "special": "Defeating Forael unlocks the Goddess of Justice shrine (+30% Life or Mana Flask Recovery — swappable anytime on the Passive Tree!)."
+      }
     },
     {
       "name": "Solitary Confinement",
@@ -1810,7 +1840,13 @@
       "connectedZones": [
         "Arastas",
         "Kingsmarch"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Benedictus, First Herald of Utopia",
+        "damageType": "Lightning / Fire / Physical",
+        "watchOut": "Radiant beam sweeps & heavy consecrated hammer slams — roll laterally behind him on overhead windups and avoid glowing floor glyphs.",
+        "special": "Mandatory late-Act 4 boss before sailing to Ngakanu."
+      }
     },
     {
       "name": "Ngakanu",
@@ -1863,7 +1899,13 @@
       "connectedZones": [
         "Kingsmarch",
         "The Hideaway"
-      ]
+      ],
+      "bossTips": {
+        "boss": "Odyg, the Watch Sergeant",
+        "damageType": "Physical / Fire",
+        "watchOut": "Shield bash charges & sweeping halberd cleaves — roll behind his shield side to punish.",
+        "special": "Defeating Odyg frees Cedrus and opens The Hideaway (Act 5 town hub)."
+      }
     },
     {
       "name": "The Hideaway",
@@ -2907,6 +2949,1996 @@
       "exitTip": "Linear canyon path — very straight boss rush.",
       "rewards": [],
       "connectedZones": []
+    },
+    {
+      "name": "Lost Catacombs",
+      "aliases": [
+        "The Lost Catacombs"
+      ],
+      "act": 1,
+      "areaLevel": 12,
+      "questName": "The Runeseeker — Act 1 Runic Vault",
+      "requiredObjective": "Clear the Act 1 Runic Vault with Farrow (requires all 3 Act 1 Runestones: The Grim Tangle, Hunting Grounds, Ogham Farmlands) to unlock the Verisium Anvil & Armor Runic Ward.",
+      "nextZone": "The Grelwood",
+      "exitTip": "If the vault door will not open, double-check you clicked all 3 Act 1 Runestones (The Grim Tangle, Hunting Grounds, Ogham Farmlands)!",
+      "verisiumNote": "🔮 Act 1 Runic Vault — Completing this vault unlocks the Verisium Anvil & basic Runeforging recipes!",
+      "rewards": [
+        {
+          "id": "v_a1_vault_rew",
+          "target": "Lost Catacombs Vault",
+          "reward": "Unlocks Verisium Anvil & Armor Runic Ward recipes",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [
+        "The Grelwood"
+      ]
+    },
+    {
+      "name": "Skull of the Titan",
+      "aliases": [
+        "Cave Mouth",
+        "The Skull of the Titan"
+      ],
+      "act": 2,
+      "areaLevel": 28,
+      "questName": "The Runeseeker — Act 2 Runic Vault",
+      "requiredObjective": "Clear the Act 2 Runic Vault with Farrow (requires Act 1 Vault + all 3 Act 2 Runestones: The Bone Pits, Keth, Deshar) to unlock Alloy Currency recipes & Runic Inscriptions.",
+      "nextZone": "The Ardura Caravan",
+      "exitTip": "Finish Act 1 Lost Catacombs BEFORE Act 2 so earlier recipes stay unlocked in your Runeshape Tome (B).",
+      "verisiumNote": "🔮 Act 2 Runic Vault — Unlocks Alloy Currency recipes & Runic Inscriptions!",
+      "rewards": [
+        {
+          "id": "v_a2_vault_rew",
+          "target": "Skull of the Titan Vault",
+          "reward": "Unlocks Alloy Currency recipes & Runic Inscriptions",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [
+        "Valley of the Titans"
+      ]
+    },
+    {
+      "name": "Mystic Refuge",
+      "aliases": [
+        "The Mystic Refuge"
+      ],
+      "act": 3,
+      "areaLevel": 40,
+      "questName": "The Runeseeker — Act 3 Runic Vault",
+      "requiredObjective": "Clear the Act 3 Runic Vault with Farrow (requires all 3 Act 3 Runestones: Jungle Ruins, The Venom Crypts, The Azak Bog) to unlock Unique & Kalguuran gear Runic Ward upgrades.",
+      "nextZone": "Infested Barrens",
+      "exitTip": "Entered via Infested Barrens once all 3 Act 3 Runestones are clicked.",
+      "verisiumNote": "🔮 Act 3 Runic Vault — Unlocks Unique & Kalguuran gear upgrades at the Verisium Anvil!",
+      "rewards": [
+        {
+          "id": "v_a3_vault_rew",
+          "target": "Mystic Refuge Vault",
+          "reward": "Unlocks Unique & Kalguuran Verisium Anvil upgrades",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [
+        "Infested Barrens"
+      ]
+    },
+    {
+      "name": "Mournful Cliffside",
+      "aliases": [
+        "The Mournful Cliffside"
+      ],
+      "act": "Endgame Expedition",
+      "isEndgameBossMap": true,
+      "bossName": "Vorana, Last to Fall",
+      "questName": "Expedition Boss — Vorana's Saga / Logbook",
+      "requiredObjective": "Defeat Vorana, Last to Fall on the cliffside plateau (Expedition Logbook / Vorana's Saga).",
+      "nextZone": "Ruins of Kingsmarch",
+      "exitTip": "Keep moving out of void ground zones and dodge-roll through her projectile crossfire spreads.",
+      "bossTips": {
+        "boss": "Vorana, Last to Fall",
+        "damageType": "Physical / Chaos / Elemental",
+        "watchOut": "Persistent projectile volleys, sweeping crossfire waves, and lingering void-decay pools — use dodge-roll i-frames through tight spreads, constantly shift away from floor decay, and AoE down her Kalguuran soldier adds.",
+        "special": "During her swirling black fog (\"The Black Reaping\"), stay inside the safe inner area — standing in the outer mist stacks heavy degen.",
+        "knownBug": "⚠ KNOWN BUG (Invulnerability / Mist Softlock): Pushing too much burst DPS right around ~75% HP (or during her Black Reaping mist transition) can cause Vorana to freeze invulnerable or glitch into the outer black mist! WORKAROUNDS: (1) Pace your opening DPS around 75% HP so her phase transition fires cleanly; (2) If she goes invulnerable, STOP attacking and wait 2–3 minutes — her AI script often recovers; (3) Step away to reset her leash/tether; (4) If she is permanently stuck outside the arena mist, portal out / reset instance."
+      },
+      "chaseDrops": [
+        "Vorana Expedition Uniques",
+        "Expedition Boss Loot & Runic Artifacts"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sprawling Jungle",
+      "aliases": [
+        "The Sprawling Jungle"
+      ],
+      "act": "Endgame Expedition",
+      "isEndgameBossMap": true,
+      "bossName": "Medved, the Fallen Seer",
+      "questName": "Expedition Boss — Medved's Saga / Logbook",
+      "requiredObjective": "Defeat Medved, the Fallen Seer (Expedition Logbook / Medved's Saga).",
+      "nextZone": "Ruins of Kingsmarch",
+      "exitTip": "Clear his Kalguuran buff totems immediately so he cannot overpower you in close quarters.",
+      "bossTips": {
+        "boss": "Medved, the Fallen Seer",
+        "damageType": "Physical (Heavy Melee Slams)",
+        "watchOut": "Deliberate, heavy-hitting charged ground slams and wide frontal cleaves — watch his weapon raise and dodge-roll BEHIND him or sideways out of his frontal cone. Destroy or kite away from his Kalguuran buff totems!",
+        "special": "His attack speed ramps up as his HP drops — stay out of arena corners and punish during his post-slam recovery frames."
+      },
+      "chaseDrops": [
+        "Medved Expedition Uniques",
+        "Expedition Boss Loot"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Secluded Temple",
+      "aliases": [
+        "The Secluded Temple"
+      ],
+      "act": "Endgame Expedition",
+      "isEndgameBossMap": true,
+      "bossName": "Uhtred, the Stardrinker",
+      "questName": "Expedition Boss — Uhtred's Saga / Logbook",
+      "requiredObjective": "Defeat Uhtred, the Stardrinker (Expedition Logbook / Uhtred's Saga).",
+      "nextZone": "Ruins of Kingsmarch",
+      "exitTip": "Keep mana/flasks ready — Uhtred drains resources and teleports frequently around the temple.",
+      "bossTips": {
+        "boss": "Uhtred, the Stardrinker",
+        "damageType": "Cold / Cosmic / Physical (Mana Drain)",
+        "watchOut": "Channeled stellar beams & tracking celestial degen zones — NEVER walk across active beams (roll through or kite in wide loops). Wait for him to finish blinking before committing to slow animations.",
+        "special": "Watch his mana/resource drain mechanics so you always have mana/recovery left for defense."
+      },
+      "chaseDrops": [
+        "Uhtred Expedition Uniques",
+        "Expedition Boss Loot"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Obscure Island",
+      "aliases": [
+        "The Obscure Island"
+      ],
+      "act": "Endgame Expedition",
+      "isEndgameBossMap": true,
+      "bossName": "Olroth, Origin of the Fall",
+      "questName": "Expedition Pinnacle — Olroth's Saga / Logbook",
+      "requiredObjective": "Defeat Olroth, Origin of the Fall (2 phases!) to drop the Shattered Triskelion (unlocks Verisium Crater) and Expedition Atlas Points.",
+      "nextZone": "Verisium Crater",
+      "exitTip": "Bring strong Cold Res & steady DPS so his Ward does not constantly recharge.",
+      "bossTips": {
+        "boss": "Olroth, Origin of the Fall",
+        "damageType": "Cold / Physical",
+        "watchOut": "Phase 1: shield blocks (stop unloading into his raised shield) + sweeping ground shockwaves. Phase 2 (Resurrected): falling sword rain from the sky & expanding circular shockwaves — stay constantly mobile and roll through expanding pulses.",
+        "special": "Drops the Shattered Triskelion (reforge at Verisium Anvil → talk to Makoru at Ruins of Kingsmarch to unlock Verisium Crater!). Also drops Olroth's Resolve & Svalinn."
+      },
+      "chaseDrops": [
+        "Shattered Triskelion (Verisium Crater Key)",
+        "Olroth's Resolve",
+        "Svalinn",
+        "Expedition Atlas Points"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Verisium Crater",
+      "aliases": [
+        "The Verisium Crater"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "The Aberration",
+      "questName": "Expedition Ultimate Pinnacle — The Aberration",
+      "requiredObjective": "Place The Triskelion Reforged in the Verisium Crater and defeat The Aberration (multi-phase Expedition Pinnacle Boss!).",
+      "nextZone": "Ruins of Kingsmarch",
+      "exitTip": "Pinnacle-tier damage — do NOT get greedy; take safe 1-2 hit punish windows between mechanics.",
+      "bossTips": {
+        "boss": "The Aberration",
+        "damageType": "Elemental / Physical / Chaos (Pinnacle)",
+        "watchOut": "Multi-phase cyclops-spider pinnacle with dense bullet-hell projectile waves, arena floor sections becoming disabled/hazardous, and lethal telegraphed slams — weave calmly through projectile gaps and never overcommit during recovery.",
+        "special": "Unlocked by reforging Olroth's Shattered Triskelion into The Triskelion Reforged and sailing via Captain Makoru in Ruins of Kingsmarch."
+      },
+      "chaseDrops": [
+        "Expedition Pinnacle Uniques",
+        "High-Tier Verisium Crafting Rewards"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Ruins of Kingsmarch",
+      "act": "Endgame Hub",
+      "isTown": true,
+      "questName": "Endgame Expedition Hub",
+      "requiredObjective": "Expedition hub for Dannig, Tujen, Rog, Gwennen, Farrow (Verisium Anvil) & Captain Makoru (sail to Expedition Bosses & Verisium Crater).",
+      "nextZone": "Atlas Map",
+      "exitTip": "Reforge the Shattered Triskelion at the Verisium Anvil here, then talk to Makoru to sail to Verisium Crater.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Burning Monolith",
+      "aliases": [
+        "Burning Monolith"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "The Arbiter of Ash",
+      "questName": "Endgame Atlas Pinnacle Boss",
+      "requiredObjective": "Defeat The Arbiter of Ash (unlocked with Weathered + Faded + Ancient Crisis Fragments from the 3 Citadels).",
+      "nextZone": "Atlas Map",
+      "exitTip": "Wear 30%+ Movement Speed boots — surviving his falling meteor safe-circle chain depends on fast movement!",
+      "bossTips": {
+        "boss": "The Arbiter of Ash",
+        "damageType": "Fire / Physical (75%+ Fire Res Mandatory)",
+        "watchOut": "Instant-kill Flame Corridor & rapid Falling Meteor safe-circle chains! Look ahead for the NEXT safe circle as soon as it spawns and sprint/roll into it immediately.",
+        "special": "Grants Atlas Boss Skill Points and drops Morior Invictus, Sine Aequo, Solus Ipse, and Arbiter's Ignition."
+      },
+      "chaseDrops": [
+        "Morior Invictus",
+        "Sine Aequo",
+        "Solus Ipse",
+        "Arbiter's Ignition (Lineage Support)"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Origin Tower",
+      "aliases": [
+        "Origin Tower",
+        "Origin Tower Apex"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "The Arbiter of Divinity",
+      "questName": "Endgame 1.0 Ultimate Pinnacle Boss",
+      "requiredObjective": "Defeat The Arbiter of Divinity at the apex of The Origin Tower (requires Origin Core = Origin Spark + Origin Cradle).",
+      "nextZone": "Atlas Map",
+      "exitTip": "Cap ALL resistances and bring strong single-target burst + recovery for multi-phase divinity mechanics.",
+      "bossTips": {
+        "boss": "The Arbiter of Divinity",
+        "damageType": "Elemental / Physical (Endgame Pinnacle)",
+        "watchOut": "Multi-phase pinnacle encounter with sweeping divine laser arrays, arena-wide consecrated detonations, and rapid dash combos — watch ground patterns carefully and save dodge rolls for overlapping beams.",
+        "special": "Drops The Ordained (Grand Spear), Decree Uniques, Her Declaration / Seraph's Heart Lineage Supports, and major Atlas Passive Points!"
+      },
+      "chaseDrops": [
+        "The Ordained",
+        "Decree of Loyalty / Acuity / Flight",
+        "Her Declaration / Seraph's Heart"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Matriarch Halls",
+      "aliases": [
+        "Matriarch Halls"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Phya, Sentinel of the Cradle",
+      "questName": "Precursor Fortress — Origin Cradle Key Boss",
+      "requiredObjective": "Defeat Phya, Sentinel of the Cradle to earn the Origin Cradle (1 of 2 keys for The Arbiter of Divinity in Origin Tower).",
+      "nextZone": "The Origin Tower",
+      "exitTip": "Part of the Precursor Fortress key chain — combine Origin Cradle + Origin Spark into an Origin Core.",
+      "bossTips": {
+        "boss": "Phya, Sentinel of the Cradle",
+        "damageType": "Elemental / Physical",
+        "watchOut": "Sentinel energy waves, sweeping ground lances & arena pulse rings — stay mobile on her flanks and dodge-roll perpendicularly out of beam telegraphs.",
+        "special": "Drops the Origin Cradle needed to forge the Origin Core for The Arbiter of Divinity."
+      },
+      "chaseDrops": [
+        "Origin Cradle (Arbiter of Divinity Key)"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Patriarch Halls",
+      "aliases": [
+        "Patriarch Halls"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Phyx, Sentinel of the Spark",
+      "questName": "Precursor Fortress — Origin Spark Key Boss",
+      "requiredObjective": "Defeat Phyx, Sentinel of the Spark to earn the Origin Spark (1 of 2 keys for The Arbiter of Divinity in Origin Tower).",
+      "nextZone": "The Origin Tower",
+      "exitTip": "Cap Lightning Resistance before engaging Phyx!",
+      "bossTips": {
+        "boss": "Phyx, Sentinel of the Spark",
+        "damageType": "Lightning / Physical",
+        "watchOut": "High-speed lightning arcs, shock beams, and electrified floor zones — cap 75% Lightning Res and keep moving laterally during his charge-ups.",
+        "special": "Drops the Origin Spark needed to forge the Origin Core for The Arbiter of Divinity."
+      },
+      "chaseDrops": [
+        "Origin Spark (Arbiter of Divinity Key)"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Twisted Domain",
+      "aliases": [
+        "The Twisted Domain",
+        "Hive Colony"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Xesht, We That Are One",
+      "questName": "Breach Pinnacle Boss",
+      "requiredObjective": "Race through the Breach timer and defeat Xesht, We That Are One for Breach Atlas Passive Points & chase Uniques.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Keep killing packs along the bridge to keep the Breach timer topped up until you reach Xesht's arena!",
+      "bossTips": {
+        "boss": "Xesht, We That Are One",
+        "damageType": "Chaos / Physical / Cold / Fire / Lightning",
+        "watchOut": "Giant slamming Breach hands from above & sweeping finger-laser cones — circle in wide arcs and roll immediately when hand shadows appear overhead.",
+        "special": "Drops Hand of Wisdom and Action (HOWA), Beyond Reach, and Breach Atlas Passive Points."
+      },
+      "chaseDrops": [
+        "Hand of Wisdom and Action (HOWA)",
+        "Beyond Reach",
+        "Breach Atlas Points"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Monastery of the Keepers",
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Keepers of the Flame / Breachlord Encounter",
+      "questName": "Keepers of the Flame (Breach Questline)",
+      "requiredObjective": "Clear the Monastery of the Keepers encounter to progress the Breachlord / Twisted Domain storyline.",
+      "nextZone": "Twisted Domain",
+      "exitTip": "Watch high-density Breach/fire bursts and cap Chaos + Elemental resistances.",
+      "bossTips": {
+        "boss": "Keepers of the Flame Guardians",
+        "damageType": "Fire / Chaos / Physical",
+        "watchOut": "Dense Breach swarms and fiery guardian slams — clear adds fast so you never get surrounded during slam telegraphs.",
+        "special": "Ties directly into the Breach Pinnacle progression toward Tul, Esh, and Xesht."
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Crux of Nothingness",
+      "aliases": [
+        "The Crux of Nothingness"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "The King in the Mists (Pinnacle)",
+      "questName": "Ritual Pinnacle Boss (Audience with the King)",
+      "requiredObjective": "Defeat the Endgame King in the Mists to earn Ritual Atlas Passive Points & chase Uniques (Ingenuity!).",
+      "nextZone": "Atlas Map",
+      "exitTip": "Follow the glowing wisps through the dark maze intermission to find his Phase 2 arena!",
+      "bossTips": {
+        "boss": "The King in the Mists (Pinnacle)",
+        "damageType": "Chaos / Physical",
+        "watchOut": "Ritual Hex rings: RED/PURPLE (\"Keep Moving\") = NEVER stop moving; STOP-DEBUFF (\"Stand Still\") = stop moving until it expires! In the dark maze intermission, follow the glowing wisps fast before darkness kills you.",
+        "special": "Drops Ingenuity (Chase Unique Belt), Pragmatism, and Ritual Atlas Passive Points."
+      },
+      "chaseDrops": [
+        "Ingenuity (Chase Belt)",
+        "Pragmatism",
+        "Ritual Atlas Points"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Simulacrum of Delusion",
+      "aliases": [
+        "Simulacrum"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Kosis, The Revelation & Omniphobia",
+      "questName": "Delirium Pinnacle Gauntlet (15 Waves)",
+      "requiredObjective": "Survive all 15 escalating Delirium waves and defeat Kosis & Omniphobia for Delirium Atlas Points & chase jewels.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Stack Chaos Res, stun/freeze immunity, and strong recovery — waves 12–15 spike sharply in damage!",
+      "bossTips": {
+        "boss": "Kosis & Omniphobia",
+        "damageType": "Chaos / Physical / Elemental",
+        "watchOut": "Kosis channels lethal dark-orb beams & ground mines (keep moving laterally, NEVER stand on dark floating orbs!); Omniphobia uses high-speed lunging slashes and ground waves.",
+        "special": "Drops Megalomaniac, Melting Maelstrom, Distilled Emotions, and Delirium Atlas Points."
+      },
+      "chaseDrops": [
+        "Megalomaniac",
+        "Melting Maelstrom",
+        "Delirium Atlas Points"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Withered Willow",
+      "aliases": [
+        "Withered Willow"
+      ],
+      "act": "Endgame Pinnacle",
+      "isEndgameBossMap": true,
+      "bossName": "Tangmazu, The Raven Trickster",
+      "questName": "Delirium Atlas Boss — Strange Reflection",
+      "requiredObjective": "Defeat Tangmazu, The Raven Trickster in The Withered Willow.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Watch for mirror illusions and rapid Delirium clone strikes — identify the real boss animation before committing.",
+      "bossTips": {
+        "boss": "Tangmazu, The Raven Trickster",
+        "damageType": "Chaos / Physical / Cold",
+        "watchOut": "Trickster shadow clones, raven dive-bombs, and expanding Delirium fog rings — keep circling so clones cannot surround you and dodge out of dark mirror pools.",
+        "special": "Tied to the Strange Reflection Delirium endgame questline."
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Sanguar Sanctuary",
+      "aliases": [
+        "Sanguar Sanctuary"
+      ],
+      "act": "Endgame Conqueror",
+      "isEndgameBossMap": true,
+      "bossName": "Sevira, Sovereign of Silas",
+      "questName": "Conquerors of Wraeclast 1.0 Climax Boss",
+      "requiredObjective": "Hand the 3 Warlord Signets to the Bloodbound Guardians and defeat Sevira, Sovereign of Silas!",
+      "nextZone": "Atlas Map",
+      "exitTip": "Bring Bleed/Corrupted Blood mitigation (Staunching Charm) and capped resistances.",
+      "bossTips": {
+        "boss": "Sevira, Sovereign of Silas",
+        "damageType": "Physical / Blood / Elemental",
+        "watchOut": "Multi-phase blood-magic waves, crimson arena beams & heavy guard reinforcements — clear guards promptly and watch phase transition bursts.",
+        "special": "Unlocked via Warlord Vault Keys & Signets from Laukoto, Rithva, and Eldra. Drops Bloodvial of Sevira & Conqueror League Uniques."
+      },
+      "chaseDrops": [
+        "Bloodvial of Sevira",
+        "Conqueror League Uniques"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Morukoa Castle",
+      "act": "Endgame Conqueror",
+      "isEndgameBossMap": true,
+      "bossName": "Warlord Laukoto of Morukoa",
+      "questName": "Conquerors of Wraeclast — Warlord Castle",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Laukoto to earn the Morukoa Vault Key & Sevira's Signet.",
+      "nextZone": "The Sanguar Sanctuary",
+      "exitTip": "Bring Cold Resistance for Frozen Lake / Morukoa Castle.",
+      "bossTips": {
+        "boss": "Warlord Laukoto",
+        "damageType": "Cold / Physical / Blood",
+        "watchOut": "Faction guard swarms + heavy sweeping cleaves and icy shockwaves — thin out guards quickly and dodge behind his slam arcs.",
+        "special": "Drops Morukoa Vault Key & one of Sevira's Signets."
+      },
+      "chaseDrops": [
+        "Morukoa Vault Key",
+        "Sevira's Signet"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Lazarin Castle",
+      "act": "Endgame Conqueror",
+      "isEndgameBossMap": true,
+      "bossName": "Warlord Rithva of Lazarin",
+      "questName": "Conquerors of Wraeclast — Warlord Castle",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Rithva to earn the Lazarin Vault Key & Sevira's Signet.",
+      "nextZone": "The Sanguar Sanctuary",
+      "exitTip": "Watch for high-burst guard ambushes inside castle courtyards.",
+      "bossTips": {
+        "boss": "Warlord Rithva",
+        "damageType": "Fire / Physical / Blood",
+        "watchOut": "Aggressive warlord combos, fiery siege strikes & faction reinforcements — keep moving laterally and watch crimson floor telegraphs.",
+        "special": "Drops Lazarin Vault Key, Bloodvial of Rithva, and one of Sevira's Signets."
+      },
+      "chaseDrops": [
+        "Lazarin Vault Key",
+        "Bloodvial of Rithva",
+        "Sevira's Signet"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Rathmire Castle",
+      "act": "Endgame Conqueror",
+      "isEndgameBossMap": true,
+      "bossName": "Warlord Eldra of Rathmire",
+      "questName": "Conquerors of Wraeclast — Warlord Castle",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Eldra to earn the Rathmire Vault Key & Sevira's Signet.",
+      "nextZone": "The Sanguar Sanctuary",
+      "exitTip": "Bring Chaos & Elemental resistances for Rathmire's arena bursts.",
+      "bossTips": {
+        "boss": "Warlord Eldra",
+        "damageType": "Chaos / Elemental / Blood",
+        "watchOut": "High-damage blood/chaos waves and summoned guards — save dodge roll for wide crimson cleaves.",
+        "special": "Drops Rathmire Vault Key, Bloodvial of Eldra, and one of Sevira's Signets."
+      },
+      "chaseDrops": [
+        "Rathmire Vault Key",
+        "Bloodvial of Eldra",
+        "Sevira's Signet"
+      ],
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Ezomyte Megaliths",
+      "aliases": [
+        "The Phaaryl Megalith",
+        "Megalith"
+      ],
+      "act": "Endgame Map",
+      "isEndgameBossMap": true,
+      "bossName": "Multi-Wave Boss Gauntlet",
+      "questName": "Unique Atlas Map — Boss Rush",
+      "requiredObjective": "Defeat consecutive waves of empowered Endgame Map Bosses around the central Megalith stones!",
+      "nextZone": "Atlas Map",
+      "exitTip": "Pure boss-rush arena — bring single-target DPS, capped resistances, and full flasks before triggering each wave.",
+      "bossTips": {
+        "boss": "Megalith Boss Gauntlet (Multiple Waves)",
+        "damageType": "Mixed Physical & Elemental",
+        "watchOut": "Back-to-back random endgame map bosses spawn inside a tight stone ring — kill each pair cleanly before triggering the next wave so attacks do not overlap.",
+        "special": "High boss-drop density (Waystones, Uniques, and Atlas boss loot)."
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Castaway",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Torrek of the Drowned Fleet",
+      "questName": "Unique Atlas Map — High Gold Multiplier",
+      "requiredObjective": "Clear the island for massive Gold drops (zero regular item drops!) and defeat Torrek of the Drowned Fleet.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Stack Item Rarity & Gold modifiers — Castaway converts drops into huge Gold piles!",
+      "bossTips": {
+        "boss": "Torrek of the Drowned Fleet",
+        "damageType": "Cold / Physical",
+        "watchOut": "Tidal wave sweeps & heavy anchor slams — stay out of glowing surf lanes and dodge behind him on melee windups.",
+        "special": "Massive Gold farming map — great for fueling Gambling & Currency Exchange fees!"
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Fractured Lake",
+      "aliases": [
+        "Fractured Lake"
+      ],
+      "act": "Endgame Map",
+      "isEndgameBossMap": true,
+      "bossName": "Mirrored Island Encounters",
+      "questName": "Unique Atlas Map — Mirrored Rings/Amulets",
+      "requiredObjective": "Clear the mirrored islands and open the central Reflecting Mist for mirrored rare Jewelry!",
+      "nextZone": "Atlas Map",
+      "exitTip": "Check the Reflecting Mist jewelry closely — high positive rolls can be worth Divines!",
+      "bossTips": {
+        "boss": "Fractured Lake Guardians",
+        "damageType": "Cold / Lightning / Physical",
+        "watchOut": "Mirrored enemies deal elevated burst on narrow bridges — pull packs carefully rather than charging the center.",
+        "special": "Rewards a Reflecting Mist choice between mirrored rare rings/amulets."
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Reliquary Vault",
+      "aliases": [
+        "Reliquary Vault"
+      ],
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Vault Guardians",
+      "questName": "Unique Atlas Map — Unique Chests",
+      "requiredObjective": "Open the gilded vault chests for guaranteed Unique items!",
+      "nextZone": "Atlas Map",
+      "exitTip": "Easy loot map — check every side alcove for extra chests.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Moment of Zen",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "No Boss (Nameless Seer)",
+      "questName": "Unique Atlas Map — Free Unique Pick",
+      "requiredObjective": "Speak to The Nameless Seer and choose 1 FREE Unique item from his curated inventory!",
+      "nextZone": "Atlas Map",
+      "exitTip": "Zero combat — price-check every Unique he offers with Ctrl+D before picking!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Abyssal Depths",
+      "aliases": [
+        "Lightless Void"
+      ],
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Abyssal Lich / Subterranean Boss",
+      "questName": "Abyssal Sub-Zone Encounter",
+      "requiredObjective": "Clear the Abyssal Depths cavern and defeat the subterranean Abyss boss for Desecrated / Abyssal loot.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Watch for sudden green Abyssal fissure eruptions and burrowing ambushes in tight tunnels.",
+      "bossTips": {
+        "boss": "Abyssal Depths Boss",
+        "damageType": "Chaos / Physical",
+        "watchOut": "Tracking green Abyssal ground fissures & explosive spore pools — keep moving laterally and cap Chaos Resistance.",
+        "special": "Drops Desecrated crafting items & Abyssal Jewels."
+      },
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Alpine Ridge",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gelida, the Frost-Tongue & Ignatia, the Flame-Sworn",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gelida, the Frost-Tongue & Ignatia, the Flame-Sworn",
+        "damageType": "Cold / Fire (Dual Boss)",
+        "watchOut": "Dual Fire & Cold boss arena — separate them if possible and focus one down first so Frost Novas do not overlap Fire beams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gelida, the Frost-Tongue & Ignatia, the Flame-Sworn.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Mountain ridge layout — watch narrow cliff passes.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Arid Plains",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Akthi, the Final Sting & Anundr, the Sandworm",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Akthi, the Final Sting & Anundr, the Sandworm",
+        "damageType": "Physical / Poison / Chaos (Dual Boss)",
+        "watchOut": "Scorpion poison barrages + burrowing Sandworm pop-ups — keep moving whenever the worm dives underground and bring Poison mitigation.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Akthi, the Final Sting & Anundr, the Sandworm.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open desert — easy clear for Breach & Expedition.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Augury",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gressor-Kul, the Apex",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gressor-Kul, the Apex",
+        "damageType": "Physical / Fire",
+        "watchOut": "Heavy leaps and sweeping slams inside a circular stone pit — pull the 3 switches around the map first, then stay behind him on windups.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gressor-Kul, the Apex.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Circular loop map — flip the 3 levers to open the central boss arena.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Azmerian Ranges",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Morwyn, the Kinslayer",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Morwyn, the Kinslayer",
+        "damageType": "Physical / Bleed / Cold",
+        "watchOut": "Fast leaping slashes & wolf-pack charges — roll perpendicular to dashes and watch Bleed stacks.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Morwyn, the Kinslayer.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Highland trails — follow dirt paths to the summit arena.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Backwash",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Yaota, the Loathsome",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Yaota, the Loathsome",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Toxic bog pools & explosive bloat bursts — stay out of glowing swamp puddles and kite cleanly.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Yaota, the Loathsome.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Swamp islets — stick to raised walkways.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Bastille",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Veynar, the Frostbane",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Veynar, the Frostbane",
+        "damageType": "Cold / Physical",
+        "watchOut": "Freezing prison slams, ice walls & chilling ground — bring 75% Cold Res and a Thawing Charm.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Veynar, the Frostbane.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Indoor prison blocks — clear rooms before engaging Veynar.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Bazaar",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Viper Napuatzi",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Viper Napuatzi",
+        "damageType": "Chaos / Poison / Lightning",
+        "watchOut": "Closing phalanx shield wall + poison spear volleys & purple chaos meteors — bring Chaos Res and dodge INTO the gaps between spear thrusts!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Viper Napuatzi.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Deadly map boss — cap Chaos Res on high Waystone tiers!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Bloodwood",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gorian, the Moving Earth",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gorian, the Moving Earth",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Massive boulder slams & seismic shockwaves — roll sideways right before the ground wave hits.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gorian, the Moving Earth.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Forest clearings — clear packs around the boss ring.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Bluff",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gressor-Kul, the Apex",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gressor-Kul, the Apex",
+        "damageType": "Physical / Fire",
+        "watchOut": "Heavy leaping slams & sweeping cleaves — dodge behind his back during overhead windups.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gressor-Kul, the Apex.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Linear ridge layout — very fast map clear.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Burial Bog",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Grudgelash, Vile Ent",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Grudgelash, Vile Ent",
+        "damageType": "Chaos / Physical / Poison",
+        "watchOut": "Root snares & toxic bursts — do not get rooted inside ground degens; stay mobile.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Grudgelash, Vile Ent.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Marsh layout — hug one perimeter wall.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Caldera",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Ravenous Fang",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Ravenous Fang",
+        "damageType": "Fire / Physical",
+        "watchOut": "Fast molten lunges & fiery cone breaths — stack Fire Res and dodge perpendicularly.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat The Ravenous Fang.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Volcanic crater — watch floor magma pools.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Canyon",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Morvak, the Infernal",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Morvak, the Infernal",
+        "damageType": "Fire / Physical",
+        "watchOut": "Molten ground slams & flaming charge lines — roll sideways out of fire lanes.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Morvak, the Infernal.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Linear canyon — great straight boss-rush layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Cenotes",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Bahlak, the Sky Seer",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Bahlak, the Sky Seer",
+        "damageType": "Lightning / Cold / Physical",
+        "watchOut": "Tornadoes, lightning storms & aerial dives — keep circling the outer arena so tornadoes do not trap you.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Bahlak, the Sky Seer.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Watery limestone sinkholes — open boss arena.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Channel",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Hask, The Fallen Son",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Hask, The Fallen Son",
+        "damageType": "Fire / Physical",
+        "watchOut": "Azarian-style spinning fire slashes & expanding flame rings — stay on outer ring and dodge burning waves.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Hask, The Fallen Son.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Straight canal lanes — fast linear clear.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Cliffside",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Brakkus, the Juggernaut",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Brakkus, the Juggernaut",
+        "damageType": "Physical (Heavy Slams)",
+        "watchOut": "Colossal juggernaut charges & earth-shattering overhead slams — NEVER tank his red-flash slam; roll laterally!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Brakkus, the Juggernaut.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Coastal cliffs — open visibility for dodging.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Confluence",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Manassa, the Serpent Queen",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Manassa, the Serpent Queen",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Kabala-style bone wall prisons + underground burrow lunges — roll OUT of the bone circle before it finishes closing!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Manassa, the Serpent Queen.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Bring Chaos/Poison mitigation on high-tier Waystones.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Creek",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Tierney, the Hateful",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Tierney, the Hateful",
+        "damageType": "Physical / Chaos",
+        "watchOut": "Bloated Miller-style heavy club sweeps & summoned adds — dodge behind his back and clear adds.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Tierney, the Hateful.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Winding forest creek — follow the water to the boss.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Crimson Shores",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Volkhar, the Emberborn",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Volkhar, the Emberborn",
+        "damageType": "Fire / Physical",
+        "watchOut": "Flaming wave slams & ember barrages — stack Fire Res and dodge across waves with i-frames.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Volkhar, the Emberborn.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Coastal beach layout — wide open shoreline.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Deforestation",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Morwyn, the Kinslayer",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Morwyn, the Kinslayer",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Fast predator dashes & heavy slash combos — dodge perpendicular to lunges.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Morwyn, the Kinslayer.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Cleared woodland — good sightlines for mechanics.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Deserted",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Lord of the Pit",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Lord of the Pit",
+        "damageType": "Physical / Chaos / Fire",
+        "watchOut": "Heavy pit-fiend slams & fiery chaos pools — kite around the open sands and avoid lingering ground hazards.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Lord of the Pit.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open desert dunes.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Digsite",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Aurelian, the Grand Adjudicator",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Aurelian, the Grand Adjudicator",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Radiant beams & heavy hammer slams — dodge behind his swing arc and avoid electrified floor glyphs.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Aurelian, the Grand Adjudicator.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Excavation trenches — linear path to boss.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Epitaph",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Saphira, the Dread Consort",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Saphira, the Dread Consort",
+        "damageType": "Physical / Bone / Cold",
+        "watchOut": "Asinia-style bone prisons & falling bone meteors — roll OUT before the bone cage closes around you!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Saphira, the Dread Consort.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Graveyard crypt layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Flotsam",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Malgor, the Nautilord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Malgor, the Nautilord",
+        "damageType": "Cold / Physical",
+        "watchOut": "Crashing tidal slams & anchor swings — roll behind him on overhead windups and watch water waves.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Malgor, the Nautilord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Shipwreck beach — follow the coastline.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Forge",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Vastweld, the Colossal Guardian",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Vastweld, the Colossal Guardian",
+        "damageType": "Fire / Physical",
+        "watchOut": "Zalmarath-style sweeping stone blade & sweeping chest fire laser — hide behind cover or roll straight through the beam timing!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Vastweld, the Colossal Guardian.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Industrial magma foundry — cap 75% Fire Res.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Fortress",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Pirasha, the Forgotten Prisoner",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Pirasha, the Forgotten Prisoner",
+        "damageType": "Chaos / Poison",
+        "watchOut": "Balbala-style poison gas vanish phase — run to the glowing gold coins/runes on the floor to reveal her and cancel the gas!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Pirasha, the Forgotten Prisoner.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Indoor stone fortress — clear corridors carefully.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Frozen Falls",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Thraeven, Wing of Winter",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Thraeven, Wing of Winter",
+        "damageType": "Cold / Physical",
+        "watchOut": "Diving frost swoops & freezing wave cones — bring 75% Cold Res + Thawing Charm.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Thraeven, Wing of Winter.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Icy cliffs & waterfalls.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Greenhouse",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Rootgrasp, the Hateful Forest",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Rootgrasp, the Hateful Forest",
+        "damageType": "Chaos / Physical / Poison",
+        "watchOut": "Snaring vines & toxic spore bursts — break away from roots immediately and avoid poison clouds.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Rootgrasp, the Hateful Forest.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Overgrown conservatory corridors.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Grimhaven",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Saphira, the Dread Consort",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Saphira, the Dread Consort",
+        "damageType": "Physical / Bone",
+        "watchOut": "Bone wall cage + falling bone meteors — dodge out the instant the bone circle starts forming!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Saphira, the Dread Consort.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Town streets — watch narrow doorways.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Headland",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Hask, The Fallen Son",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Hask, The Fallen Son",
+        "damageType": "Fire / Physical",
+        "watchOut": "Spinning fire slashes & expanding flame rings — keep moving around the arena edges.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Hask, The Fallen Son.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Coastal bluff layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Hive",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Fungus Behemoth",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Fungus Behemoth",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Spore ground clouds & leaping fungal slam — stay out of toxic patches and roll laterally.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat The Fungus Behemoth.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Tight cavern tunnels — watch corner explosions.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Ice Cave",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Frostborn Fiend",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Frostborn Fiend",
+        "damageType": "Cold / Physical",
+        "watchOut": "Chilling fissures, frost novas & heavy icy slams — cap Cold Res and keep moving.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat The Frostborn Fiend.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Winding frozen cavern.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Lofty Summit",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Oloton, the Remorseless",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Oloton, the Remorseless",
+        "damageType": "Fire / Physical",
+        "watchOut": "Blackjaw-style triple-slam cleave & molten fire cone — hug his side/back tightly! Mid-range baits his deadliest tracking slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Oloton, the Remorseless.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Mountain peak — cap Fire Res!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Mineshaft",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Veynar, the Frostbane",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Veynar, the Frostbane",
+        "damageType": "Cold / Physical",
+        "watchOut": "Freezing slams & cold projectiles in tight mine corridors — pull him to the widest part of the room.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Veynar, the Frostbane.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Underground rail tunnels.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Mire",
+      "aliases": [
+        "Loathsome Mire"
+      ],
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Riona, Winter's Cackle",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Riona, Winter's Cackle",
+        "damageType": "Cold / Chaos / Physical",
+        "watchOut": "Bog-witch icy blasts & ground hazards — keep moving out of freezing floor patches.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Riona, Winter's Cackle.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Swamp layout — watch tight boardwalk bridges.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Necropolis",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Tycho, The Black Praetor",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Tycho, The Black Praetor",
+        "damageType": "Physical / Cold",
+        "watchOut": "Draven-style spectral knights & wide sword sweeps — roll through his swings instead of backing into dead ends.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Tycho, The Black Praetor.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Crypt passages — clear adds before focusing boss.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Ornate Chambers",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Serath, the Scaled One",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Serath, the Scaled One",
+        "damageType": "Fire / Physical",
+        "watchOut": "Sweeping tail/flame attacks & heavy melee strikes — circle tightly behind his flank.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Serath, the Scaled One.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Palace halls — fast room-to-room clear.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Penitentiary",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Incarnation of Death",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Incarnation of Death",
+        "damageType": "Chaos / Physical",
+        "watchOut": "Heavy sweeping scythe slams & lethal shadow waves — dodge through wide arcs and cap Chaos Res.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Incarnation of Death.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Prison cells — tight corridors.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Port",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Malgor, the Nautilord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Malgor, the Nautilord",
+        "damageType": "Cold / Physical",
+        "watchOut": "Heavy anchor slams & crashing water waves — sidestep wave lanes and punish recovery.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Malgor, the Nautilord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Docks & warehouses.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Rockpools",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Brughor, the Insatiable",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Brughor, the Insatiable",
+        "damageType": "Physical / Cold",
+        "watchOut": "Devouring leaps & heavy ground slams — stay moving when he coils to pounce.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Brughor, the Insatiable.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Tidal coastal pools — great open clear.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Rupture",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Zekoa, the Headcrusher",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Zekoa, the Headcrusher",
+        "damageType": "Physical (One-Shot Slam!)",
+        "watchOut": "Silverfist-style HUGE rolling pillar slam! ALWAYS dodge-roll SIDEWAYS (perpendicular) — rolling backwards gets flattened!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Zekoa, the Headcrusher.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Deadly physical one-shot boss — never roll straight back!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sanctuary",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Pirasha, the Forgotten Prisoner",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Pirasha, the Forgotten Prisoner",
+        "damageType": "Chaos / Poison",
+        "watchOut": "Balbala-style poison gas vanish — run straight toward the glowing coins/runes on the floor to cancel the gas!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Pirasha, the Forgotten Prisoner.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Temple courtyard layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Seepage",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Fungus Behemoth",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Fungus Behemoth",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Spore clouds & leaping slam — avoid toxic pools and bring Chaos Res.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat The Fungus Behemoth.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Tight underground drains.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sinking Spire",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Stormgore, the Guardian",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Stormgore, the Guardian",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Massive storm slams & electrified ground arcs — cap 75% Lightning Res and roll sideways on charge-ups.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Stormgore, the Guardian.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Sunken tower corridors.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Slick",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Vorrik, The Infernal Engineer",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Vorrik, The Infernal Engineer",
+        "damageType": "Fire / Physical",
+        "watchOut": "Rudja-style volatile fire bombs & igniting oil slicks — keep moving out of glowing blast circles!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Vorrik, The Infernal Engineer.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Oil-slicked trenches — watch floor detonations.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Spider Woods",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Rootgrasp, the Hateful Forest",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Rootgrasp, the Hateful Forest",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Web/vine snares & toxic bursts — keep moving so snares do not pin you under slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Rootgrasp, the Hateful Forest.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Dense woods — watch ground visuals.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Spring",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Manassa, the Serpent Queen",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Manassa, the Serpent Queen",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Bone-wall trap + underground burrow lunge — roll out of the bone ring before it closes!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Manassa, the Serpent Queen.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open springs clearing.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Steaming Springs",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Manassa, the Serpent Queen",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Manassa, the Serpent Queen",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Bone-wall prison + burrow lunge — dodge out of the forming bone circle immediately and watch poison spits.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Manassa, the Serpent Queen.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open hot springs — great map layout!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Stronghold",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Shackled Horror",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Shackled Horror",
+        "damageType": "Physical / Cold",
+        "watchOut": "Chained anchor sweeps & heavy prison slams — stay behind its back during sweeping chains.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat The Shackled Horror.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Fortified castle keep.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sun Temple",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Tonqui, Seer of the Sun",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Tonqui, Seer of the Sun",
+        "damageType": "Fire (High Burst)",
+        "watchOut": "Ketzuli-style giant solar orb laser & fire dashes — stack 75% Fire Res and circle tightly around him during the beam!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Tonqui, Seer of the Sun.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Temple halls — watch sunlit burning beams.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Trenches",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gorian, the Moving Earth",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gorian, the Moving Earth",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Earth-shattering slams & boulder waves — dodge laterally out of trench slam lanes.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gorian, the Moving Earth.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Narrow trench lanes — kite back to open crossings.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Vaal City",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Viper Napuatzi",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Viper Napuatzi",
+        "damageType": "Chaos / Poison / Lightning",
+        "watchOut": "Closing phalanx shield wall + poison spear volleys & chaos meteors — bring Chaos Res and dodge INTO spear gaps!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Viper Napuatzi.",
+      "nextZone": "Atlas Map",
+      "exitTip": "One of the deadliest map bosses in PoE 2 — respect her shield wall!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Vaal Factory",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Tetzcatl, the Blazing Guardian",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Tetzcatl, the Blazing Guardian",
+        "damageType": "Fire / Lightning",
+        "watchOut": "Zicoatl-style expanding triangular cages & sweeping shockwave beams — roll out of the triangle before it detonates!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Tetzcatl, the Blazing Guardian.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Vaal industrial halls — watch doorways.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Vaal Foundry",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gulzal, the Living Furnace",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gulzal, the Living Furnace",
+        "damageType": "Fire / Physical",
+        "watchOut": "Mektul-style advancing molten gold lava & fiery wave slams — pull him out of lava and bring 75% Fire Res!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Gulzal, the Living Furnace.",
+      "nextZone": "Atlas Map",
+      "exitTip": "DPS-check corridor — keep moving ahead of molten metal.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Vaal Ruins",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Xipocado, Royal Architect",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Xipocado, Royal Architect",
+        "damageType": "Fire / Lightning / Physical",
+        "watchOut": "Vaal temple beams, blood/elemental circles & guardian slams — keep circling and dodge out of floor sigils.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Xipocado, Royal Architect.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Ruined Vaal stonework.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Wayward Isle",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Lord of the Pit",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Lord of the Pit",
+        "damageType": "Physical / Chaos / Fire",
+        "watchOut": "Heavy pit slams & ground hazards — kite around open sandy clearings.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Lord of the Pit.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Coastal island map.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Wetlands",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Caedron, the Hyena Lord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Caedron, the Hyena Lord",
+        "damageType": "Physical / Fire",
+        "watchOut": "Hyena pack summons & leaping spear thrusts — clear adds fast so they do not body-block your dodge roll.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Caedron, the Hyena Lord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open marshland.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Woodland",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Murtagh, the Engorged & Colm, the Rancorous",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Murtagh, the Engorged & Colm, the Rancorous",
+        "damageType": "Physical / Chaos (Dual Boss)",
+        "watchOut": "Dual forest boss arena — burst one down first to stop overlapping charges and slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Murtagh, the Engorged & Colm, the Rancorous.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open woodland trails.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Barren Atoll",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Coastal Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Coastal Map Boss",
+        "damageType": "Physical / Cold",
+        "watchOut": "Watch wide coastal wave slams & leaping charges across the sandy ring — keep moving along the shoreline.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Coastal Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Circular island loop — fast clear layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Bleached Shoals",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Coastal Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Coastal Map Boss",
+        "damageType": "Cold / Physical",
+        "watchOut": "Watch freezing tidal surges and wide melee sweeps — bring Cold Res.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Coastal Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open bleached sandbars.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Craggy Peninsula",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Cliffside Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Cliffside Map Boss",
+        "damageType": "Physical / Lightning",
+        "watchOut": "Watch narrow cliff choke points during heavy boss slams — pull the boss into an open clearing.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Cliffside Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Peninsula loop layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Exhumed Ruins",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Crypt Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Crypt Map Boss",
+        "damageType": "Physical / Bone / Chaos",
+        "watchOut": "Watch bone cages and delayed ground slams in cramped ruins.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Crypt Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Ruined stone courtyards.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Forest Outpost",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Ezomyte Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Ezomyte Map Boss",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Watch leaping cleaves and pack ambushes near wooden barricades.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Ezomyte Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Woodland camp layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Frigid Bluffs",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Winter Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Winter Map Boss",
+        "damageType": "Cold / Physical",
+        "watchOut": "Stack 75% Cold Res & Thawing Charm — watch freezing ground cones and dive slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Winter Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Snowy mountain cliffs.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Grazed Prairie",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Plains Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Plains Map Boss",
+        "damageType": "Physical / Fire",
+        "watchOut": "Wide open field — watch fast leaping charges and pack swarms.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Plains Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Wide open prairie — top-tier layout for Breach & Delirium!",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Lush Isle",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Karui Island Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Karui Island Boss",
+        "damageType": "Physical / Elemental",
+        "watchOut": "Watch water ripples, sweeping cleaves & coastal slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Karui Island Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Tropical island shoreline.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Razed Fields",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Ogham Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Ogham Map Boss",
+        "damageType": "Physical / Fire",
+        "watchOut": "Watch Executioner/Crowbell-style red-flash slams & fire waves — roll sideways immediately!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Ogham Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open burnt farmlands.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Riverhold",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Fortress Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Fortress Map Boss",
+        "damageType": "Physical / Lightning",
+        "watchOut": "Watch narrow bridge ambushes and heavy sweeping guard slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Fortress Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Fortified river crossings.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Rugosa",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Overgrown Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Overgrown Map Boss",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Watch spore clouds & snaring vines in tight brush — keep moving!",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Overgrown Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Dense overgrown cliffs.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Scorched Cay",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Volcanic Island Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Volcanic Island Boss",
+        "damageType": "Fire / Physical",
+        "watchOut": "Cap 75% Fire Res — dodge molten boulders and burning ground waves.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Volcanic Island Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Volcanic coast layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sinkhole",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Yama The White",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Yama The White",
+        "damageType": "Cold / Physical",
+        "watchOut": "Fast sweeping spirit slashes & cold burst slams — dodge behind him during windups.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Yama The White.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Deep crater — follow spiral downward to boss.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sinter Rift",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Volcanic Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Volcanic Map Boss",
+        "damageType": "Fire / Physical",
+        "watchOut": "Watch magma fissures and heavy guardian slams across narrow bridges.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Volcanic Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Geothermal rift layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Slash",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Forest Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Forest Map Boss",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Watch fast slashing dashes and Bleed stacks — keep a Staunching Charm ready.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Forest Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Logged forest trails.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sloughed Gully",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Cavern Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Cavern Map Boss",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Watch toxic puddles and burrowing lunges in tight gully bends.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Cavern Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Winding canyon gully.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Stagnant Basin",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Swamp Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Swamp Map Boss",
+        "damageType": "Chaos / Poison / Physical",
+        "watchOut": "Watch explosive bog bubbles & lingering poison pools — bring Chaos Res.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Swamp Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Marshy basin layout.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "The Assembly",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Oriath Map Boss",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Oriath Map Boss",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Watch radiant beams, consecrated floor rings & heavy Templar slams.",
+        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
+      },
+      "requiredObjective": "Defeat Oriath Map Boss.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Grand Oriath hall layout.",
+      "rewards": [],
+      "connectedZones": []
     }
   ],
   "extraBosses": [
@@ -3020,11 +5052,61 @@
         "Expedition Atlas Points"
       ],
       "notes": "Apply Olroth's Logbook directly on the Atlas to reveal Obscure Island and challenge Olroth, Origin of the Fall."
+    },
+    {
+      "boss": "Vorana, Last to Fall",
+      "category": "Expedition Logbook / Saga Bosses",
+      "location": "Mournful Cliffside (Vorana's Saga / Logbook)",
+      "damageType": "Physical / Chaos / Elemental",
+      "watchOut": "Persistent projectile volleys, crossfire spreads, and lingering void-decay floor pools — dodge-roll through spreads, stay out of decay, and clear Kalguuran adds.",
+      "special": "Stay inside the safe inner area during her swirling Black Reaping mist.",
+      "knownBug": "⚠ KNOWN BUG (~75% HP Invulnerability / Black Mist Softlock): High opening burst DPS right around ~75% HP can freeze Vorana invulnerable or glitch her into the outer mist! Pace your DPS around 75% HP; if she bugs out, stop attacking and wait 2–3 minutes (her AI often recovers), try stepping back to reset her leash, or portal out/reset if she is permanently stuck outside the arena.",
+      "drops": [
+        "Vorana Expedition Uniques",
+        "Expedition Artifacts"
+      ]
+    },
+    {
+      "boss": "Medved, the Fallen Seer",
+      "category": "Expedition Logbook / Saga Bosses",
+      "location": "Sprawling Jungle (Medved's Saga / Logbook)",
+      "damageType": "Physical (Heavy Slams)",
+      "watchOut": "Heavy telegraphed ground slams and frontal cleaves — dodge-roll behind him and destroy/kite away from his Kalguuran buff totems immediately.",
+      "special": "Attack speed scales up as his HP drops — stay out of corners.",
+      "drops": [
+        "Medved Expedition Uniques",
+        "Expedition Artifacts"
+      ]
+    },
+    {
+      "boss": "Uhtred, the Stardrinker",
+      "category": "Expedition Logbook / Saga Bosses",
+      "location": "Secluded Temple (Uhtred's Saga / Logbook)",
+      "damageType": "Cold / Cosmic / Mana Drain",
+      "watchOut": "Channeled stellar beams & tracking celestial degen zones — roll through beams instead of walking across them, and wait for his blinks to finish before slow casts.",
+      "special": "Can drain mana/resources — keep recovery ready.",
+      "drops": [
+        "Uhtred Expedition Uniques",
+        "Expedition Artifacts"
+      ]
+    },
+    {
+      "boss": "The Aberration",
+      "category": "Endgame Pinnacle Bosses",
+      "location": "Verisium Crater (The Triskelion Reforged via Makoru)",
+      "damageType": "Elemental / Physical / Chaos (Pinnacle)",
+      "watchOut": "Multi-phase cyclops-spider bullet-hell waves, shrinking arena floor safe zones & one-shot slams — take safe short punish windows and never get greedy.",
+      "special": "Reforge Olroth's Shattered Triskelion at a Verisium Anvil, then sail from Ruins of Kingsmarch via Captain Makoru.",
+      "drops": [
+        "Expedition Pinnacle Uniques",
+        "Top-Tier Verisium Rewards"
+      ]
     }
   ],
   "verisiumGuide": {
-    "title": "Verisium Runes, Runestones & Runic Vaults (The Runeseeker — Farrow)",
-    "warning": "Do NOT skip Runic Vaults out of order! Complete Act 1 (Lost Catacombs) → Act 2 (Cave Mouth) → Act 3 (Mystic Refuge) sequentially so recipe unlocks never get gated.",
+    "title": "Verisium Runes, Runestones & Runic Vaults (Farrow — The Runeseeker)",
+    "summary": "Find the 3 glowing Runestones in Acts 1, 2, and 3 to open each Act's Runic Vault (Lost Catacombs → Skull of the Titan → Mystic Refuge) IN ORDER so every crafting recipe unlocks in your Runeshape Tome (B). In Act 4, collect all 4 Torn Map Pieces to unlock Plunder's Point (Weapon Runeforging & Ancient Runes). In Endgame maps, use Expedition explosives on underground caves to unlock the remaining hidden recipes.",
+    "warning": "Do Acts 1 → 2 → 3 Runic Vaults in order! Skipping an earlier Act's vault leaves its recipes locked in your Runeshape Tome (B) even after you reach Endgame.",
     "acts": [
       {
         "act": "Act 1",
@@ -3034,7 +5116,7 @@
           "Ogham Farmlands"
         ],
         "vault": "Lost Catacombs",
-        "reward": "Unlocks the Verisium Anvil & basic Runeforging recipes."
+        "reward": "Unlocks the Verisium Anvil & basic Armor Runic Ward crafting."
       },
       {
         "act": "Act 2",
@@ -3043,8 +5125,8 @@
           "Keth (Emerging Arm)",
           "Deshar (Warding Hand)"
         ],
-        "vault": "Cave Mouth",
-        "reward": "Unlocks Runic Inscriptions & advanced crafting recipes."
+        "vault": "Skull of the Titan (Cave Mouth)",
+        "reward": "Unlocks Alloy Currency recipes & Runic Inscriptions."
       },
       {
         "act": "Act 3",
@@ -3054,15 +5136,16 @@
           "The Azak Bog"
         ],
         "vault": "Mystic Refuge",
-        "reward": "Unlocks Runic Ward application on Unique gear & higher Verisium Anvil upgrades."
+        "reward": "Unlocks Unique & Kalguuran gear upgrades at the Verisium Anvil."
       },
       {
-        "act": "Acts 4–6 & Endgame",
+        "act": "Act 4 & Endgame",
         "runestones": [
-          "Dynamic Verisium Remnants & Rune-Scribing encounters across Acts 4, 5 & 6"
+          "4 Torn Map Pieces (Isle of Kin, Whakapanu Island, Kedge Bay, Shrike Island)",
+          "Endgame Expedition Underground Caves (use explosives!)"
         ],
-        "vault": "Ruins of Kingsmarch (Endgame Expedition / Logbooks)",
-        "reward": "High-tier Verisium currency, advanced combination recipes, and Expedition Noble Runes (Countess Seske, Thane Grannell, Courtesan Mannan, Fenumus)."
+        "vault": "Plunder's Point (Deserted Post) & Endgame Expeditions",
+        "reward": "Unlocks Weapon Runeforging, the 13 Ancient Runes, and Noble Expedition Runes."
       }
     ]
   }

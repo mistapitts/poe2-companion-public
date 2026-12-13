@@ -448,6 +448,7 @@ class AgentInboxManager extends EventEmitter {
     buildCard = '',
     itemText = '',
     screenshotBase64 = null,
+    screenshots = [],
     audioBase64 = null,
     audioMimeType = 'audio/webm',
   } = {}) {
@@ -473,16 +474,32 @@ class AgentInboxManager extends EventEmitter {
     const qDir = path.join(target.questionsDir, id);
     ensureDir(qDir);
 
-    const files = { item: null, screenshot: null, voice: null };
+    const files = { item: null, screenshot: null, screenshots: [], voice: null };
     if (itemText && String(itemText).trim()) {
       const itemPath = path.join(qDir, 'item.txt');
       fs.writeFileSync(itemPath, String(itemText), 'utf8');
       files.item = itemPath;
     }
-    if (screenshotBase64) {
-      const imgPath = path.join(qDir, 'screenshot.png');
-      fs.writeFileSync(imgPath, Buffer.from(stripDataUrlPrefix(screenshotBase64), 'base64'));
-      files.screenshot = imgPath;
+    const rawShots = [];
+    if (Array.isArray(screenshots)) {
+      for (const s of screenshots) {
+        if (typeof s === 'string' && s.trim() && !rawShots.includes(s)) rawShots.push(s);
+      }
+    }
+    if (screenshotBase64 && typeof screenshotBase64 === 'string' && !rawShots.includes(screenshotBase64)) {
+      rawShots.unshift(screenshotBase64);
+    }
+    for (const rawShot of rawShots.slice(0, 4)) {
+      const extMatch = rawShot.match(/^data:image\/(png|jpeg|jpg|webp);base64,/i);
+      const ext = extMatch ? (extMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : extMatch[1].toLowerCase()) : 'png';
+      const buf = Buffer.from(stripDataUrlPrefix(rawShot), 'base64');
+      if (!buf.length || buf.length > 5 * 1024 * 1024) continue;
+      const idx = files.screenshots.length + 1;
+      const fname = idx === 1 && rawShots.length === 1 ? `screenshot.${ext}` : `screenshot_${idx}.${ext}`;
+      const imgPath = path.join(qDir, fname);
+      fs.writeFileSync(imgPath, buf);
+      files.screenshots.push(imgPath);
+      if (!files.screenshot) files.screenshot = imgPath;
     }
     if (audioBase64) {
       const ext = String(audioMimeType || '').includes('mp4')
@@ -511,7 +528,8 @@ class AgentInboxManager extends EventEmitter {
       zone: zone || null,
       buildCard: String(buildCard || '').trim(),
       hasItem: Boolean(files.item),
-      hasScreenshot: Boolean(files.screenshot),
+      hasScreenshot: files.screenshots.length > 0,
+      screenshotCount: files.screenshots.length,
       hasVoice: Boolean(files.voice),
       files,
       answerTargetJson,
@@ -535,9 +553,9 @@ class AgentInboxManager extends EventEmitter {
       '',
       '## Attached Files',
       files.item ? `- **Hovered Item:** \`${files.item}\`` : null,
-      files.screenshot ? `- **Screenshot:** \`${files.screenshot}\`` : null,
+      ...files.screenshots.map((sp, i) => `- **Screenshot ${files.screenshots.length > 1 ? i + 1 : ''}:** \`${sp}\``),
       files.voice ? `- **Voice Recording:** \`${files.voice}\`` : null,
-      !files.item && !files.screenshot && !files.voice ? '- None' : null,
+      !files.item && !files.screenshots.length && !files.voice ? '- None' : null,
       '',
       '## Where to Put Your Answer',
       `- Write JSON to: \`${answerTargetJson}\``,

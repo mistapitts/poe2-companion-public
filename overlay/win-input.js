@@ -224,8 +224,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           $sbmp = Await-WinRt ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
           try {
             $res = Await-WinRt ($script:ocrEngine.RecognizeAsync($sbmp)) ([Windows.Media.Ocr.OcrResult])
-            $flat = ($res.Text -replace '[\\r\\n\\|]+', ' ').Trim()
-            & $reply 'OK' $flat
+            $lineTexts = @()
+            if ($res.Lines) {
+              foreach ($ln in $res.Lines) {
+                $t = ($ln.Text -replace '[\r\n]+', ' ').Trim()
+                if ($t) { $lineTexts += $t }
+              }
+            }
+            $joined = if ($lineTexts.Count -gt 0) { $lineTexts -join ([string][char]10) } else { ([string]$res.Text).Trim() }
+            $outVal = if ($joined) { 'B64:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($joined)) } else { '' }
+            & $reply 'OK' $outVal
           } finally {
             if ($sbmp) { $sbmp.Dispose() }
           }
@@ -410,7 +418,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async ocrImageFile(filePath, timeoutMs = 700) {
     if (!filePath) return '';
     const res = await this._send('OCR_FILE', filePath, timeoutMs);
-    return res.ok ? res.value : '';
+    if (!res.ok) return '';
+    const val = String(res.value || '');
+    if (val.startsWith('B64:')) {
+      try {
+        return Buffer.from(val.slice(4), 'base64').toString('utf8');
+      } catch {
+        return '';
+      }
+    }
+    return val;
   }
 
   async getClipboardSequenceNumber() {

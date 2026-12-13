@@ -1,6 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const {
   app,
   BrowserWindow,
@@ -28,6 +29,8 @@ const {
 } = require('./build-planner-export');
 const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { ClientLogWatcher } = require('./client-log');
+const { DiagnosticLogRecorder } = require('./diagnostic-log');
+const { scanClientLogForVerisium, matchRuneshapeTomeOcr, mergeVerisiumMaps, getVerisiumScopeKey } = require('./verisium-tracker');
 const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
@@ -56,6 +59,7 @@ function sendToRenderer(channel, payload) {
 let tray = null;
 let localServer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
+const localApiToken = crypto.randomBytes(24).toString('hex');
 let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
 let modalOrEditInteractive = false;
@@ -74,6 +78,7 @@ const winInput = new WindowsInputBridge();
 const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell });
 let pobBridge = null;
 let logWatcher = null;
+let diagLog = null;
 
 function getClientConfigPath() {
   return path.join(app.getPath('userData'), 'overlay-config.json');
@@ -85,6 +90,8 @@ function getDefaultClientConfig() {
     buildCard: '',
     autoCharacter: null,
     characterProgress: {},
+    verisiumProgress: {},
+    verisiumProgressByScope: {},
     clientLogPath: '',
     voiceTldrEnabled: false,
     onlyShowInPoe2: true,
@@ -197,6 +204,7 @@ function loadClientConfig() {
           ? saved.dangerFilters
           : defaults.dangerFilters,
         characterProgress: { ...(saved.characterProgress || {}) },
+        verisiumProgress: { ...(saved.verisiumProgress || {}) },
         hudLayout: {
           zoneGuide: (() => {
             const zg = { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) };
@@ -262,7 +270,7 @@ function saveClientConfig(patch) {
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   const kbDir = path.join(__dirname, '..', 'kb');
-  const { server, agentInbox } = createLocalHubServer({ dataDir, kbDir });
+  const { server, agentInbox } = createLocalHubServer({ dataDir, kbDir, localAuthToken: localApiToken });
   localServer = server;
   await new Promise((resolve) => {
     const finish = () => {
@@ -602,7 +610,12 @@ async function triggerPriceCheck() {
   const itemText = focused ? await captureItemFromCursor('price') : '';
   let ocrRitualText = '';
   if (!itemText && focused) {
-    ocrRitualText = await captureCursorRegionOcr();
+    const rawOcr = await captureCursorRegionOcr();
+    // ONLY treat cursor OCR as a Ritual Reward when Ritual/Tribute/Omen tooltip keywords are actually present!
+    // Otherwise leave empty so pressing Ctrl+D without hovering an item opens the last overlay tab you were on.
+    if (rawOcr && /\b(?:tribute|defer(?:red)?|favour|favor|ritual\s+(?:altar|reward|favour)|omen\s+of)\b/i.test(rawOcr)) {
+      ocrRitualText = rawOcr;
+    }
   }
   await maybePausePoe2BeforeOpening();
   setOverlayInteractive(true);
@@ -941,6 +954,10 @@ function createTray() {
 }
 
 app.whenReady().then(async () => {
+  diagLog = new DiagnosticLogRecorder({
+    persistPath: path.join(app.getPath('userData'), 'diagnostic-events.json'),
+  });
+  diagLog.record('main', 'app:ready', { version: app.getVersion(), packaged: app.isPackaged, autostart: launchedInAutostart });
   await startEmbeddedLocalApi();
   winInput.start();
   const cfg = loadClientConfig();
@@ -953,18 +970,26 @@ app.whenReady().then(async () => {
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath());
   logWatcher.on('zone', ({ zone, initial }) => {
+    diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     mainWindow?.webContents.send('overlay:zone-changed', { zone, initial });
   });
   logWatcher.on('character', (ch) => {
+    diagLog?.record('log', 'char:updated', { name: ch?.name, className: ch?.className, level: ch?.level });
     const cur = loadClientConfig();
     const merged = { ...(cur.autoCharacter || {}), ...ch };
     saveClientConfig({ autoCharacter: merged });
     mainWindow?.webContents.send('overlay:character-updated', merged);
   });
   logWatcher.on('whisper', (whisper) => {
+    diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
     mainWindow?.webContents.send('overlay:whisper', whisper);
   });
+  logWatcher.on('verisium', (ev) => {
+    diagLog?.record('log', 'verisium:detected', { id: ev?.id, status: ev?.status, zone: ev?.zone });
+    mainWindow?.webContents.send('overlay:verisium-event', ev);
+  });
   logWatcher.on('trade-action', () => {
+    diagLog?.record('log', 'trade:action-detected');
     const cur = loadClientConfig();
     if (cur.autoCloseTradePopup !== false) {
       tradeBrowser.handleTradeActionDetected({ autoClose: true }).catch(() => {});
@@ -976,6 +1001,97 @@ app.whenReady().then(async () => {
 
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
+  ipcMain.on('overlay:log-action', (_e, payload) => {
+    if (!payload || !diagLog) return;
+    diagLog.record(payload.source || 'renderer', payload.action || 'action', payload.detail ?? null);
+  });
+  ipcMain.handle('overlay:get-diagnostic-log', (_e, rendererState = {}) => {
+    const curCfg = loadClientConfig();
+    const activeChar = curCfg.autoCharacter?.name || rendererState?.characterName || '';
+    let savedBuild = null;
+    try {
+      savedBuild = pobBridge ? pobBridge.loadSavedBuild(activeChar) : null;
+    } catch {
+      savedBuild = null;
+    }
+    const runtime = {
+      currentZone: logWatcher?.currentZone || null,
+      clientLogFound: Boolean(logWatcher?.filePath),
+      clientLogPath: logWatcher?.filePath || curCfg.clientLogPath || null,
+      poe2Running: lastPoe2Running,
+      poe2Focused: lastPoe2Focused,
+      usingNativeHelper: winInput.isUsingNativeHelper(),
+      pobStatus: pobBridge ? pobBridge.getStatus(activeChar) : null,
+      pobEngineStatus: pobEngine.getAvailability(),
+    };
+    const result = diagLog.buildBundle({
+      appVersion: app.getVersion(),
+      edition: 'public',
+      packaged: app.isPackaged,
+      clientConfig: curCfg,
+      runtime,
+      savedBuild,
+      rendererState,
+    });
+    return { ok: true, ...result };
+  });
+  ipcMain.handle('verisium:scan-log', async (_e, opts = {}) => {
+    try {
+      const logPath = logWatcher?.filePath || (logWatcher ? await logWatcher._resolveFilePath() : null);
+      if (!logPath) {
+        return { ok: false, error: 'PoE 2 Client.txt not found yet. Launch Path of Exile 2 or check your Client.txt path in Settings.' };
+      }
+      const charName = String(opts?.characterName || '').trim();
+      const res = await scanClientLogForVerisium(logPath, {
+        characterName: charName,
+        onlyMatchingCharacter: opts?.onlyMatchingCharacter !== undefined ? Boolean(opts.onlyMatchingCharacter) : Boolean(charName),
+      });
+      diagLog?.record('main', 'verisium:scan-log', res.ok ? res.summary : res.error);
+      return res;
+    } catch (err) {
+      return { ok: false, error: err.message || 'Could not scan Client.txt for Verisium Runestones.' };
+    }
+  });
+  ipcMain.handle('verisium:merge', (_e, { scopeKey = 'default|all', incoming = {} } = {}) => {
+    const curCfg = loadClientConfig();
+    const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
+    const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
+    const existing = byScope[safeKey] && typeof byScope[safeKey] === 'object' ? byScope[safeKey] : {};
+    const merged = mergeVerisiumMaps(existing, incoming);
+    byScope[safeKey] = merged;
+    const saved = saveClientConfig({ verisiumProgressByScope: byScope });
+    return { ok: true, scopeKey: safeKey, progress: merged, clientConfig: saved };
+  });
+  ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false } = {}) => {
+    if (!entryId) return { ok: false, error: 'Missing entryId' };
+    const curCfg = loadClientConfig();
+    const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
+    const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
+    const cur = { ...(byScope[safeKey] && typeof byScope[safeKey] === 'object' ? byScope[safeKey] : {}) };
+    cur[entryId] = checked
+      ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
+      : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
+    byScope[safeKey] = cur;
+    const saved = saveClientConfig({ verisiumProgressByScope: byScope });
+    diagLog?.record('main', 'verisium:toggle', { entryId, checked });
+    return { ok: true, scopeKey: safeKey, progress: cur, clientConfig: saved };
+  });
+  ipcMain.handle('overlay:get-local-api-token', () => localApiToken);
+  ipcMain.handle('verisium:scan-tome-ocr', async () => {
+    const snip = await captureScreenSnipFromUser();
+    if (!snip.ok || !snip.dataUrl) return snip;
+    const b64 = snip.dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    const tmpPath = path.join(os.tmpdir(), `poe2_tome_snip_${Date.now()}.jpg`);
+    fs.writeFileSync(tmpPath, Buffer.from(b64, 'base64'));
+    try {
+      const text = (await winInput.ocrImageFile(tmpPath, 3000)) || '';
+      const matched = matchRuneshapeTomeOcr(text);
+      diagLog?.record('main', 'verisium:scan-tome-ocr', { matchedCount: matched.matched.length, undiscoveredCount: matched.undiscoveredCount, lineCount: matched.lineCount });
+      return { ...matched, rawTextPreview: text.slice(0, 400) };
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  });
   ipcMain.handle('overlay:get-app-version', () => app.getVersion());
   ipcMain.handle('overlay:get-local-api-url', () => localApiUrl);
   ipcMain.handle('overlay:open-external', (_e, url) => {
@@ -1206,6 +1322,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  if (diagLog) diagLog.flush();
   if (focusPollTimer) clearInterval(focusPollTimer);
   if (logWatcher) logWatcher.stop();
   if (tradeBrowser) tradeBrowser.dispose();

@@ -3434,7 +3434,7 @@
         }
         return { type: 'Copied Item', label, detail, itemText: text };
       },
-      askDirect: async ({ message, extraChips = [] }) => {
+      askDirect: async ({ message, extraChips = [], screenshots = [] }) => {
         if (!bState.build) {
           return {
             ok: false,
@@ -3477,6 +3477,7 @@
             league: getCurrentLeague(),
             question: String(message || '').trim() || 'Analyze my build and attached items.',
             attachments: attached,
+            screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
             chatHistory: safeHistory,
             dreamNotes: safeDreamNotes,
           }),

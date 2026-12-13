@@ -301,11 +301,38 @@
     const groups = [
       { id: 'campaign-1-4', icon: '⚔️', title: 'Campaign Bosses (Acts 1–4)', items: [] },
       { id: 'campaign-5-6', icon: '🆕', title: 'Campaign Bosses (Acts 5–6 · 1.0 Launch)', items: [] },
+      { id: 'expedition', icon: '🧭', title: 'Expedition Logbook / Saga Bosses (Vorana, Medved, Uhtred, Olroth)', items: [] },
+      { id: 'conqueror', icon: '⚔️', title: 'Conquerors of Wraeclast 1.0 Castle & Sanctuary Bosses', items: [] },
       { id: 'anomaly', icon: '🔥', title: 'Endgame Chase-Drop Anomaly Bosses', items: [] },
       { id: 'citadel', icon: '🏰', title: 'Endgame Citadel Bosses (Crisis Fragments)', items: [] },
       { id: 'pinnacle', icon: '👑', title: 'Ascendancy Trial & Pinnacle Bosses', items: [] },
+      { id: 'atlas-maps', icon: '🗺️', title: 'Endgame Atlas Waystone Map Bosses', items: [] },
     ];
     const byId = Object.fromEntries(groups.map((g) => [g.id, g]));
+    const bossByKey = new Map();
+
+    const mergeIntoExisting = (existing, incoming) => {
+      if (incoming.damageType && (!existing.damageType || incoming.damageType.length > existing.damageType.length)) {
+        existing.damageType = incoming.damageType;
+      }
+      if (incoming.watchOut && (!existing.watchOut || incoming.watchOut.length > existing.watchOut.length)) {
+        existing.watchOut = incoming.watchOut;
+      }
+      if (incoming.special && (!existing.special || incoming.special.length > existing.special.length)) {
+        existing.special = incoming.special;
+      }
+      if (incoming.knownBug && (!existing.knownBug || incoming.knownBug.length > existing.knownBug.length)) {
+        existing.knownBug = incoming.knownBug;
+      }
+      if (incoming.location && !existing.location.includes(incoming.zoneName || incoming.location)) {
+        existing.location = `${existing.location} / ${incoming.location}`;
+      }
+      const dropSet = new Set([...(existing.drops || []), ...(incoming.drops || [])]);
+      existing.drops = Array.from(dropSet);
+      const aliasSet = new Set([...(existing.aliases || []), ...(incoming.aliases || [])]);
+      existing.aliases = Array.from(aliasSet);
+      existing.infoPending = Boolean(existing.infoPending && incoming.infoPending);
+    };
 
     for (const z of allZones || []) {
       if (!z.bossTips && !z.isEndgameBossMap) continue;
@@ -313,47 +340,54 @@
         boss: z.bossTips?.boss || z.bossName || z.name,
         location: `${formatActLabel(z.act)} · ${z.name}${z.areaLevel ? ` (Lv ${z.areaLevel})` : ''}`,
         zoneName: z.name,
+        aliases: Array.isArray(z.aliases) ? z.aliases.slice() : [],
         damageType: z.bossTips?.damageType || '',
         watchOut: z.bossTips?.watchOut || '',
         special: z.bossTips?.special || '',
+        knownBug: z.bossTips?.knownBug || '',
         drops: [
           ...(z.chaseDrops || []),
           ...(z.rewards || []).filter((r) => r.permanent).map((r) => `★ ${r.reward}`),
         ],
         infoPending: Boolean(z.infoPending),
       };
+      const key = norm(entry.boss);
+      if (bossByKey.has(key)) {
+        mergeIntoExisting(bossByKey.get(key), entry);
+        continue;
+      }
+      bossByKey.set(key, entry);
 
       if (z.act === 'Endgame Anomaly') byId.anomaly.items.push(entry);
       else if (z.act === 'Endgame Citadel') byId.citadel.items.push(entry);
+      else if (z.act === 'Endgame Expedition') byId.expedition.items.push(entry);
+      else if (z.act === 'Endgame Conqueror') byId.conqueror.items.push(entry);
+      else if (z.act === 'Endgame Pinnacle') byId.pinnacle.items.push(entry);
+      else if (z.act === 'Endgame Map') byId['atlas-maps'].items.push(entry);
       else if (typeof z.act === 'number' && z.act >= 5) byId['campaign-5-6'].items.push(entry);
       else byId['campaign-1-4'].items.push(entry);
     }
 
-    // Add Act 5 & 6 launch placeholder entry if no bosses confirmed yet so users know why
-    if (byId['campaign-5-6'].items.length === 0) {
-      byId['campaign-5-6'].items.push({
-        boss: 'Act 5 (Oriath) & Act 6 (Nexus of Nightmare) Bosses',
-        location: 'Acts 5–6 · 1.0 Conquerors of Wraeclast Launch',
-        zoneName: 'Square of the Saviour / Nexus of Nightmare',
-        damageType: 'Cap Elemental & Chaos Resistances',
-        watchOut: '1.0 Launch Boss Tips are being verified and added right now — they will appear here automatically with NO reinstall required!',
-        special: 'Check Square of the Saviour (Act 5 finale) and Nexus of Nightmare (Act 6 finale).',
-        drops: [],
-        infoPending: true,
-      });
-    }
-
     for (const b of extraBosses || []) {
-      byId.pinnacle.items.push({
+      const key = norm(b.boss);
+      const extraEntry = {
         boss: b.boss,
         location: b.location || b.category || 'Endgame',
         zoneName: b.location || '',
+        aliases: Array.isArray(b.aliases) ? b.aliases.slice() : [],
         damageType: b.damageType || '',
         watchOut: b.watchOut || '',
         special: b.special || '',
+        knownBug: b.knownBug || '',
         drops: b.drops || [],
         infoPending: false,
-      });
+      };
+      if (bossByKey.has(key)) {
+        mergeIntoExisting(bossByKey.get(key), extraEntry);
+        continue;
+      }
+      bossByKey.set(key, extraEntry);
+      byId.pinnacle.items.push(extraEntry);
     }
 
     return groups.filter((g) => g.items.length > 0);
@@ -366,7 +400,11 @@
     subTab = 'zones',
     searchQuery = '',
     charProgress = null,
+    verisiumProgress = null,
     onToggleReward = null,
+    onToggleVerisium = null,
+    onScanVerisiumLog = null,
+    onScanVerisiumTome = null,
     onPreviewZone = null,
   }) {
     if (!containerEl) return;
@@ -384,10 +422,23 @@
         { key: '4', icon: '⛵', label: 'Act 4 — Karui Archipelago' },
         { key: '5', icon: '🏛️', label: 'Act 5 — Oriath (1.0 Launch · Live Updating)' },
         { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus (1.0 Launch · Live Updating)' },
+        { key: 'Endgame Hub', icon: '⚓', label: 'Endgame Hubs & Towns' },
+        { key: 'Endgame Expedition', icon: '🧭', label: 'Endgame Expedition Bosses (Vorana, Medved, Uhtred, Olroth)' },
+        { key: 'Endgame Pinnacle', icon: '👑', label: 'Endgame Pinnacle Boss Arenas' },
+        { key: 'Endgame Conqueror', icon: '⚔️', label: 'Conquerors of Wraeclast 1.0 Castles & Sanctuary' },
         { key: 'Endgame Anomaly', icon: '🔥', label: 'Endgame Chase-Drop Anomaly Maps' },
         { key: 'Endgame Citadel', icon: '🏰', label: 'Endgame Citadels (Pinnacle Keys)' },
         { key: 'Endgame Map', icon: '🗺️', label: 'Endgame Atlas Maps (Boss Tips)' },
       ];
+      // Include any extra act categories dynamically so no zone is ever hidden
+      const knownBucketKeys = new Set(actBuckets.map((b) => b.key));
+      for (const z of allZones || []) {
+        const ak = String(z.act ?? '');
+        if (ak && !knownBucketKeys.has(ak)) {
+          knownBucketKeys.add(ak);
+          actBuckets.push({ key: ak, icon: '🗺️', label: ak });
+        }
+      }
 
       let anyShown = false;
       for (const bucket of actBuckets) {
@@ -396,6 +447,7 @@
           if (!q) return true;
           const hay = [
             z.name,
+            ...(z.aliases || []),
             z.questName,
             z.requiredObjective,
             z.nextZone,
@@ -456,7 +508,7 @@
           }
           if (z.bossTips) {
             parts.push(
-              `<div class="boss-tip-box" style="margin-top:4px;"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss · ${esc(z.bossTips.boss)}${z.bossTips.damageType ? ` (${esc(z.bossTips.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${esc(z.bossTips.watchOut)}</div>${z.bossTips.special ? `<div class="muted small"><strong>Special:</strong> ${esc(z.bossTips.special)}</div>` : ''}</div>`
+              `<div class="boss-tip-box" style="margin-top:4px;"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss · ${esc(z.bossTips.boss)}${z.bossTips.damageType ? ` (${esc(z.bossTips.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${esc(z.bossTips.watchOut)}</div>${z.bossTips.special ? `<div class="muted small"><strong>Special:</strong> ${esc(z.bossTips.special)}</div>` : ''}${z.bossTips.knownBug ? `<div class="boss-bug-warn">${esc(z.bossTips.knownBug)}</div>` : ''}</div>`
             );
           }
           body.innerHTML = parts.join('');
@@ -516,7 +568,7 @@
       for (const grp of groups) {
         const matching = grp.items.filter((b) => {
           if (!q) return true;
-          const hay = [b.boss, b.location, b.zoneName, b.damageType, b.watchOut, b.special, ...(b.drops || [])]
+          const hay = [b.boss, b.location, b.zoneName, ...(b.aliases || []), b.damageType, b.watchOut, b.special, b.knownBug, ...(b.drops || [])]
             .join(' ')
             .toLowerCase();
           return hay.includes(q);
@@ -551,6 +603,9 @@
           }
           if (b.special) {
             parts.push(`<div class="muted small"><strong>Special Mechanics:</strong> ${esc(b.special)}</div>`);
+          }
+          if (b.knownBug) {
+            parts.push(`<div class="boss-bug-warn">${esc(b.knownBug)}</div>`);
           }
           if (b.drops && b.drops.length) {
             parts.push(
@@ -730,78 +785,195 @@
       return;
     }
 
-    // SUB-TAB 5: VERISIUM RUNES, RUNESTONES & RUNIC VAULTS (THE RUNESEEKER)
+    // SUB-TAB 5: VERISIUM RUNES, RUNESTONES & RUNIC VAULTS (AUTO-DETECT + TOME OCR + INTERACTIVE CHECKLIST!)
     if (subTab === 'verisium') {
       const stages = [
         {
           icon: '🌲',
-          title: 'Act 1 — Runestones & Lost Catacombs Runic Vault',
-          runestones: [
-            { zone: 'The Grim Tangle', detail: 'Runestone 1/3 — Inspect & clear for Farrow (The Runeseeker).' },
-            { zone: 'Hunting Grounds', detail: 'Runestone 2/3 — Progresses Act 1 Runic Vault unlock.' },
-            { zone: 'Ogham Farmlands', detail: 'Runestone 3/3 — Final Act 1 Runestone before entering the Vault.' },
+          title: 'Act 1 — 3 Runestones & Lost Catacombs Vault',
+          reward: 'Unlocks the Verisium Anvil & basic Armor Runic Ward recipes.',
+          items: [
+            { id: 'v_a1_grim_tangle', kind: 'runestone', zone: 'The Grim Tangle', label: 'The Grim Tangle (Runestone 1/3)', detail: 'Find & click the glowing Runestone here — Farrow calls it out when you get close.' },
+            { id: 'v_a1_hunting_grounds', kind: 'runestone', zone: 'Hunting Grounds', label: 'Hunting Grounds (Runestone 2/3)', detail: 'Find & click the Runestone in Hunting Grounds.' },
+            { id: 'v_a1_ogham_farmlands', kind: 'runestone', zone: 'Ogham Farmlands', label: 'Ogham Farmlands (Runestone 3/3)', detail: 'Final Act 1 Runestone — opens the Lost Catacombs vault door.' },
+            { id: 'v_a1_vault', kind: 'vault', zone: 'Lost Catacombs', label: '🏛️ Vault: Lost Catacombs (via The Grelwood)', detail: 'Enter & clear with Farrow once all 3 Act 1 Runestones are clicked. Unlocks the Verisium Anvil & Armor Runic Ward.' },
           ],
-          vault: 'Lost Catacombs (Runic Vault)',
-          reward: 'Unlocks the Verisium Anvil & basic Runeforging recipes.',
         },
         {
           icon: '🏜️',
-          title: 'Act 2 — Runestones & Cave Mouth Runic Vault',
-          runestones: [
-            { zone: 'The Bone Pits', detail: 'Runestone 1/3 (Preserved Witness) — Complete Act 1 Lost Catacombs Vault first!' },
-            { zone: 'Keth', detail: 'Runestone 2/3 (Emerging Arm) — Clear Runestone in Keth.' },
-            { zone: 'Deshar', detail: 'Runestone 3/3 (Warding Hand) — Final Act 2 Runestone before Cave Mouth.' },
+          title: 'Act 2 — 3 Runestones & Skull of the Titan Vault',
+          reward: 'Unlocks Alloy Currency recipes & Runic Inscriptions.',
+          items: [
+            { id: 'v_a2_bone_pits', kind: 'runestone', zone: 'The Bone Pits', label: 'The Bone Pits (Runestone 1/3 · Preserved Witness)', detail: 'Clear Act 1 Lost Catacombs first so recipes stay unlocked!' },
+            { id: 'v_a2_keth', kind: 'runestone', zone: 'Keth', label: 'Keth (Runestone 2/3 · Emerging Arm)', detail: 'Find & click the Runestone in Keth.' },
+            { id: 'v_a2_deshar', kind: 'runestone', zone: 'Deshar', label: 'Deshar (Runestone 3/3 · Warding Hand)', detail: 'Final Act 2 Runestone — opens the Act 2 Runic Vault.' },
+            { id: 'v_a2_vault', kind: 'vault', zone: 'Skull of the Titan', label: '🏛️ Vault: Skull of the Titan / Cave Mouth', detail: 'Clear with Farrow to unlock Alloy Currency recipes & Runic Inscriptions.' },
           ],
-          vault: 'Cave Mouth (Runic Vault)',
-          reward: 'Unlocks Runic Inscriptions & advanced Verisium recipes.',
         },
         {
           icon: '🌿',
-          title: 'Act 3 — Runestones & Mystic Refuge Runic Vault',
-          runestones: [
-            { zone: 'Jungle Ruins', detail: 'Runestone 1/3 — Clear Runestone in Jungle Ruins.' },
-            { zone: 'The Venom Crypts', detail: 'Runestone 2/3 — Clear Runestone inside The Venom Crypts.' },
-            { zone: 'The Azak Bog', detail: 'Runestone 3/3 — Final Act 3 Runestone before Mystic Refuge.' },
+          title: 'Act 3 — 3 Runestones & Mystic Refuge Vault',
+          reward: 'Unlocks Unique & Kalguuran gear upgrades at the Verisium Anvil.',
+          items: [
+            { id: 'v_a3_jungle_ruins', kind: 'runestone', zone: 'Jungle Ruins', label: 'Jungle Ruins (Runestone 1/3)', detail: 'Find & click the Runestone in Jungle Ruins.' },
+            { id: 'v_a3_venom_crypts', kind: 'runestone', zone: 'The Venom Crypts', label: 'The Venom Crypts (Runestone 2/3)', detail: 'Find & click the Runestone inside The Venom Crypts.' },
+            { id: 'v_a3_azak_bog', kind: 'runestone', zone: 'The Azak Bog', label: 'The Azak Bog (Runestone 3/3)', detail: 'Final Act 3 Runestone — opens the Mystic Refuge vault door.' },
+            { id: 'v_a3_vault', kind: 'vault', zone: 'Mystic Refuge', label: '🏛️ Vault: Mystic Refuge (via Infested Barrens)', detail: 'Clear with Farrow to unlock Unique & Kalguuran Verisium Anvil upgrades.' },
           ],
-          vault: 'Mystic Refuge (Runic Vault)',
-          reward: 'Unlocks Runic Ward application on Unique gear & higher Verisium Anvil upgrades.',
         },
         {
           icon: '⛵',
-          title: 'Acts 4–6 & Endgame — Dynamic Verisium Remnants & Kingsmarch',
-          runestones: [
-            { zone: 'Acts 4, 5 & 6 Zones', detail: 'Verisium Remnants & rune-scribing encounters spawn dynamically across late-campaign zones.' },
-            { zone: 'Ruins of Kingsmarch (Endgame)', detail: 'Grand Expeditions & Logbooks drop high-tier Verisium currency, combination recipes, and Expedition Noble Runes (Countess Seske, Thane Grannell, Courtesan Mannan, Fenumus).' },
+          title: "Act 4 — 4 Torn Map Pieces & Plunder's Point Vault",
+          reward: 'Unlocks Weapon Runeforging & the 13 Ancient Runes in your Runeshape Tome (B).',
+          items: [
+            { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Map Piece 1/4)', detail: 'Loot the Torn Map Piece from the Flayed Sailor.' },
+            { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Map Piece 2/4)', detail: 'Loot the Torn Map Piece from the Petrified Pirate.' },
+            { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Map Piece 3/4)', detail: "Loot the Torn Map Piece from Dead Man's Chest." },
+            { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Map Piece 4/4)', detail: 'Loot the Torn Map Piece from the Corpse Nest.' },
+            { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Vault: Plunder's Point / Deserted Post", detail: 'Turn in all 4 Map Pieces in Kingsmarch & sail here with Farrow to unlock Weapon Runeforging & Ancient Runes!' },
           ],
-          vault: 'Expedition Logbooks & Runic Remnants',
-          reward: 'High-tier Verisium crafting, Bonded Noble Runes, and endgame Expedition rewards.',
+        },
+        {
+          icon: '🔮',
+          title: 'Endgame — The 13 Ancient Runes (Check in Runeshape Tome · Press B)',
+          reward: 'Open underground caves in Endgame Expedition maps using explosives to uncover any recipes still marked "Undiscovered" in your Tome (B).',
+          collapsedByDefault: true,
+          items: [
+            { id: 'v_ar_splinters', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Splinters', detail: 'Weapon Runeforging recipe — click Scan Runeshape Tome (B) or check off manually.' },
+            { id: 'v_ar_horde', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of the Horde', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_animosity', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Animosity', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_detonation', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Detonation', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_retaliation', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Retaliation', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_dueling', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Dueling', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_titan', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of the Titan', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_shattering', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Shattering', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_prowess', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Prowess', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_control', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Control', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_discovery', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Discovery', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_decay', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Decay', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_witchcraft', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Witchcraft', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+          ],
         },
       ];
 
+      const vMap = (verisiumProgress && typeof verisiumProgress === 'object') ? verisiumProgress : {};
+      const getItemState = (it) => {
+        const rec = vMap[it.id];
+        if (rec && rec.status) return rec;
+        if (it.kind !== 'ancient_rune' && visited.has(norm(it.zone))) {
+          return { status: 'visited', evidence: 'You visited this zone — double-check if you clicked the Runestone!' };
+        }
+        return { status: 'missing', evidence: '' };
+      };
+      const isDoneStatus = (st) => st === 'manual' || st === 'verified' || st === 'auto';
+
+      const campaignItems = stages.slice(0, 4).flatMap((s) => s.items);
+      const campaignDone = campaignItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
+      const ancientItems = stages[4].items;
+      const ancientDone = ancientItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
+      const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status)) || null;
+      const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
+
+      // Plain-English explanation banner (zero confusing dev/league jargon!)
       const warn = document.createElement('div');
       warn.className = 'verisium-banner';
-      warn.innerHTML = '<strong>🔮 PoE 2 1.0 Verisium Anvil Unlock:</strong> In core PoE 2 1.0, the <strong>Verisium Anvil</strong> unlocks via <strong>Farrow (The Runeseeker)</strong> in <strong>Act 4</strong>, with dynamic Verisium Remnants &amp; Expeditions continuing into Endgame. If your league/character also runs the Acts 1–3 Runestones &amp; Runic Vaults (<strong>Lost Catacombs → Cave Mouth → Mystic Refuge</strong>), complete them in Act order so earlier recipes never get gated. Your Zone Guide HUD highlights Runestone zones automatically!';
+      warn.innerHTML = '<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act\'s <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome (press B)</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder\'s Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.';
       containerEl.appendChild(warn);
 
+      // Progress + Auto-Detect + Runeshape Tome (B) OCR Scanner Toolbar
+      const toolbar = document.createElement('div');
+      toolbar.className = 'verisium-toolbar';
+      toolbar.innerHTML = `
+        <div style="flex:1;min-width:220px;">
+          <div><strong>Campaign Unlocks:</strong> ${campaignDone} / ${campaignItems.length} (${pct}%) <span class="muted small">· Ancient Runes: ${ancientDone}/${ancientItems.length}</span></div>
+          <div class="verisium-progress-track"><div class="verisium-progress-fill" style="width:${pct}%;"></div></div>
+        </div>
+        <div class="form-actions">
+          <button id="verisium-scan-log-btn" type="button" class="btn btn-primary btn-sm" title="Reads your PoE 2 Client.txt for Farrow's Runestone &amp; Vault dialogue lines (100% read-only &amp; GGG-safe!)">🔍 Auto-Detect from PoE2 Log</button>
+          <button id="verisium-scan-tome-btn" type="button" class="btn btn-secondary btn-sm" title="Press B in PoE 2 to open your Runeshape Tome, click this button, and snip your Tome screen to auto-check unlocked recipes!">📷 Scan Runeshape Tome (B)</button>
+        </div>
+      `;
+      if (onScanVerisiumLog) {
+        toolbar.querySelector('#verisium-scan-log-btn')?.addEventListener('click', (e) => onScanVerisiumLog(e.currentTarget));
+      }
+      if (onScanVerisiumTome) {
+        toolbar.querySelector('#verisium-scan-tome-btn')?.addEventListener('click', (e) => onScanVerisiumTome(e.currentTarget));
+      }
+      containerEl.appendChild(toolbar);
+
+      // Next Recommended Stop Card
+      if (nextMissing) {
+        const nextCard = document.createElement('div');
+        nextCard.className = 'verisium-next-card';
+        nextCard.innerHTML = `
+          <div><strong>📍 Next Step to Unlock:</strong> <span style="color:#f5d48e;">${esc(nextMissing.label)}</span> — <span class="muted small">${esc(nextMissing.detail)}</span></div>
+          ${onPreviewZone ? `<button type="button" class="btn btn-secondary btn-sm" id="verisium-next-hud-btn">Show on Zone HUD</button>` : ''}
+        `;
+        if (onPreviewZone) {
+          nextCard.querySelector('#verisium-next-hud-btn')?.addEventListener('click', () => onPreviewZone(nextMissing.zone));
+        }
+        containerEl.appendChild(nextCard);
+      }
+
+      const statusBadgeHtml = (rec) => {
+        const tip = rec.evidence ? ` title="${esc(rec.evidence)}"` : '';
+        if (rec.status === 'verified') return `<span class="verisium-status-chip st-verified"${tip}>★ Verified (Tome)</span>`;
+        if (rec.status === 'auto') return `<span class="verisium-status-chip st-auto"${tip}>✓ Auto-Detected</span>`;
+        if (rec.status === 'manual') return `<span class="verisium-status-chip st-manual"${tip}>✓ Checked</span>`;
+        if (rec.status === 'manual_off') return `<span class="verisium-status-chip st-missing"${tip}>○ Unchecked</span>`;
+        if (rec.status === 'nearby') return `<span class="verisium-status-chip st-nearby"${tip}>📡 Heard Nearby</span>`;
+        if (rec.status === 'visited') return `<span class="verisium-status-chip st-visited"${tip}>◐ Zone Visited</span>`;
+        return `<span class="verisium-status-chip st-missing">○ Missing</span>`;
+      };
+
       for (const st of stages) {
-        const hay = `${st.title} ${st.vault} ${st.reward} ${st.runestones.map((r) => `${r.zone} ${r.detail}`).join(' ')}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
+        const matchingItems = st.items.filter((it) => {
+          if (!q) return true;
+          return `${st.title} ${st.reward} ${it.label} ${it.zone} ${it.detail}`.toLowerCase().includes(q);
+        });
+        if (!matchingItems.length) continue;
+
+        const stDone = st.items.filter((it) => isDoneStatus(getItemState(it).status)).length;
         const det = document.createElement('details');
         det.className = 'rx-cat';
-        det.open = true;
-        det.innerHTML = `<summary>${st.icon} ${esc(st.title)} ▾</summary>`;
+        det.open = Boolean(q) || !st.collapsedByDefault;
+        det.innerHTML = `<summary>${st.icon} ${esc(st.title)} <span class="muted small">(${stDone}/${st.items.length})</span> ▾</summary>`;
+
         const body = document.createElement('div');
         body.className = 'guide-card-body';
-        body.innerHTML = `
-          ${st.runestones.map((r) => {
-            const isVis = visited.has(norm(r.zone));
-            return `<div class="reward-item permanent"><strong>🔮 ${esc(r.zone)}</strong>${isVis ? ' <span class="pill" style="font-size:9.5px;">Visited</span>' : ''}: ${esc(r.detail)}</div>`;
-          }).join('')}
-          <div class="trial-box good" style="margin-top:6px;">
-            <strong>🏛️ Runic Vault: ${esc(st.vault)}</strong>
-            <div>★ ${esc(st.reward)}</div>
-          </div>
-        `;
+
+        for (const it of matchingItems) {
+          const rec = getItemState(it);
+          const done = isDoneStatus(rec.status);
+          const row = document.createElement('div');
+          row.className = `verisium-check-row${done ? ' done' : ''}`;
+          row.innerHTML = `
+            <label class="verisium-check-left">
+              <input type="checkbox" ${done ? 'checked' : ''} style="margin-top:3px;" />
+              <div style="${done ? 'opacity:0.78;' : ''}">
+                <strong>${esc(it.label)}</strong>
+                <div class="muted small">${esc(it.detail)}</div>
+                ${rec.evidence ? `<div class="small" style="color:#9ec5ff;margin-top:1px;">${esc(rec.evidence)}</div>` : ''}
+              </div>
+            </label>
+            <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+              ${statusBadgeHtml(rec)}
+              ${it.kind !== 'ancient_rune' && onPreviewZone ? `<button type="button" class="btn btn-secondary btn-sm verisium-hud-btn" title="Preview this zone on your Zone Guide HUD">HUD</button>` : ''}
+            </div>
+          `;
+          row.querySelector('input').onchange = (e) => {
+            if (onToggleVerisium) onToggleVerisium(it.id, e.target.checked);
+          };
+          row.querySelector('.verisium-hud-btn')?.addEventListener('click', () => onPreviewZone(it.zone));
+          body.appendChild(row);
+        }
+
+        const rewardNote = document.createElement('div');
+        rewardNote.className = 'trial-box good';
+        rewardNote.style.marginTop = '4px';
+        rewardNote.innerHTML = `<div><strong>★ Unlocks:</strong> ${esc(st.reward)}</div>`;
+        body.appendChild(rewardNote);
+
         det.appendChild(body);
         containerEl.appendChild(det);
       }
