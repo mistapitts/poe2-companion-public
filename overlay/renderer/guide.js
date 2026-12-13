@@ -57,26 +57,47 @@
       };
     }
 
-    // 1. Check explicit multi-stage revisit rules on this zone (e.g. Town or Grelwood after Red Vale!)
+    // 1. Check explicit multi-stage revisit rules on this zone (e.g. Town or Grelwood right after Red Vale)
+    // NEVER let an older questStage overwrite a manual step override or a character who has already progressed past it!
+    const hasManualOverride =
+      typeof charProgress?.manualStepOrder === 'number' && charProgress.manualStepOrder > 0;
+    const zoneOrderByName = new Map();
+    for (const z of allZones || []) {
+      if (typeof z.stepOrder === 'number') zoneOrderByName.set(norm(z.name), z.stepOrder);
+    }
+
     let stageOverride = null;
-    if (Array.isArray(guide.questStages)) {
+    if (!hasManualOverride && Array.isArray(guide.questStages)) {
       for (const st of guide.questStages) {
-        const reqMet = (st.ifVisited || []).every((zName) => visited.has(norm(zName)));
-        const blockersClear = (st.unlessVisited || []).every((zName) => !visited.has(norm(zName)));
-        if (reqMet && blockersClear) {
+        const reqList = st.ifVisited || (st.whenCompleted ? [st.whenCompleted] : []);
+        const blockerList = st.unlessVisited || [];
+        const reqMet = reqList.length > 0 && reqList.every((zName) => visited.has(norm(zName)));
+        const blockersClear = blockerList.every((zName) => {
+          const k = norm(zName);
+          if (visited.has(k)) return false;
+          const bOrder = zoneOrderByName.get(k);
+          if (typeof bOrder === 'number' && effectiveOrder >= bOrder) return false;
+          return true;
+        });
+        // Also ensure the character hasn't already progressed beyond the stage's own trigger/target
+        const maxReqOrder = reqList.reduce((mx, zName) => Math.max(mx, zoneOrderByName.get(norm(zName)) || 0), 0);
+        const notPastStage = maxReqOrder === 0 || effectiveOrder <= maxReqOrder;
+        if (reqMet && blockersClear && notPastStage) {
           stageOverride = st;
           break;
         }
       }
     }
 
-    // 2. Detect revisiting Town or an earlier zone after progressing further
+    // 2. Keep Current Quest sticky whenever visiting Town or ANY earlier zone (or while manual step differs)
+    // Only advances when the user enters a newer/further zone (zoneOrder > effectiveOrder) or clicks ◀ / ✓!
     const zoneOrder = typeof guide.stepOrder === 'number' ? guide.stepOrder : 0;
     const isRevisitingEarlier =
       !stageOverride &&
+      !guide.isEndgameBossMap &&
       effectiveOrder > 0 &&
       zoneOrder > 0 &&
-      (Boolean(guide.isTown) ? effectiveOrder > zoneOrder : effectiveOrder >= zoneOrder + 2);
+      (hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
 
     const infoPendingBanner = guide.infoPending
       ? '🆕 1.0 Launch Zone — Detailed quest steps, permanent buffs & boss tips are being updated ASAP and will appear here automatically with NO reinstall required!'

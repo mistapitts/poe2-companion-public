@@ -387,8 +387,8 @@ function renderZoneGuideWidget() {
   if (g && opts.showCampaignGuide !== false) {
     if (smart.stageOverride) {
       parts.push(`<div class="guide-active-quest-banner">
-        <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label)}</div>
-        <div>${escapeHtml(smart.stageOverride.objective)}</div>
+        <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label || smart.stageOverride.questName || '')}</div>
+        <div>${escapeHtml(smart.stageOverride.objective || smart.stageOverride.requiredObjective || '')}</div>
         ${smart.stageOverride.nextZone ? `<div class="zone-next-line">→ Next: ${escapeHtml(smart.stageOverride.nextZone)}</div>` : ''}
       </div>`);
     } else if (smart.isRevisitingEarlier && smart.activeCampaignStep) {
