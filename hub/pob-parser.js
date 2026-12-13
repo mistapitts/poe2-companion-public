@@ -20,24 +20,37 @@ const BUDGET_TIERS = [
 
 const PERMANENT_SWAPPABLE_BUFFS = [
   {
+    id: 'act1-permanent',
+    name: 'Act 1 — Permanent Campaign Buffs (+Cold Res, +Life, +Spirit)',
+    swappable: false,
+    location: 'Clearfell (Beira) · Freythorn (King in the Mists) · Ogham Manor (Candlemass)',
+    options: [
+      { label: '+10% Cold Resistance (Head of the Winter Wolf)', bestFor: 'cold', note: 'Defeat Beira of the Rotten Pack in Clearfell.' },
+      { label: '+30 Maximum Spirit (Gembloom Skull)', bestFor: 'spirit', note: 'Defeat The King in the Mists in Freythorn.' },
+      { label: '+20 Maximum Life (Essence of Life)', bestFor: 'life', note: 'Defeat Candlemass, the Living Rite in Ogham Manor.' },
+    ],
+  },
+  {
     id: 'act2-medallion',
     name: 'Act 2 — Ancient Vows (Valley of the Titans)',
     swappable: true,
-    location: 'Requires Kabala + Sun Clan Relics · Respec anytime from your Passive Skill screen in 1.0!',
+    location: 'Kabala + Sun Clan Relics · Respec anytime from your Passive Skill screen in 1.0!',
     options: [
       { label: '+1 Charm Slot + 30% Increased Charm Charges Gained', bestFor: 'defense', note: 'Best for fast Freeze/Stun/Resist Charm uptime during mapping & bosses.' },
       { label: '+1 Charm Slot + 30% Increased Charm Effect Duration', bestFor: 'duration', note: 'Pick for longer immunity windows against tough boss ailments.' },
+      { label: 'Also in Act 2: +10% Lightning Resistance (Sisters of Garukhan)', bestFor: 'lightning', note: 'Interact with the Sisters of Garukhan Shrine in The Spires of Deshar.' },
     ],
   },
   {
     id: 'act3-venom-draught',
-    name: "Act 3 — Servi's Venom Draught (The Venom Crypts)",
+    name: "Act 3 — Servi's Venom Draught + Spirit & Fire Res",
     swappable: true,
-    location: 'Respec anytime from your Passive Skill screen in 1.0!',
+    location: 'The Venom Crypts (Swappable in 1.0!) · Azak Bog (Ignagduk) · Jiquani\'s Machinarium (Blackjaw)',
     options: [
       { label: '+25% Increased Stun Threshold', bestFor: 'stun', note: 'Great for melee / low-Life ES builds that get interrupted.' },
       { label: '+30% Increased Elemental Ailment Threshold', bestFor: 'defense', note: 'Strongest all-around defensive pick against Freeze, Shock & Ignite.' },
       { label: '+25% Increased Mana Regeneration Rate', bestFor: 'mana', note: 'Best for casters & heavy Mana spenders.' },
+      { label: 'Also in Act 3: +30 Spirit (Ignagduk, Azak Bog) & +10% Fire Res (Blackjaw)', bestFor: 'spirit', note: 'Both are permanent missable side-boss drops — never skip them!' },
     ],
   },
   {
@@ -63,15 +76,81 @@ const PERMANENT_SWAPPABLE_BUFFS = [
   },
   {
     id: 'act4-goddess',
-    name: 'Act 4 — Goddess of Justice (Abandoned Prison)',
+    name: 'Act 4 — Goddess of Justice + Eye of Hinekora',
     swappable: true,
-    location: 'Abandoned Prison (Chapel Key + Forael) · Swappable on Passive Skill screen!',
+    location: 'Abandoned Prison (Chapel Key + Forael, Swappable!) · Eye of Hinekora (Silent Hall)',
     options: [
       { label: '+30% Increased Life Recovery from Flasks', bestFor: 'life', note: 'Best default for Life & Hybrid builds.' },
       { label: '+30% Increased Mana Recovery from Flasks', bestFor: 'mana', note: 'Best for Mind over Matter / Archmage / heavy Mana spenders.' },
+      { label: 'Also in Act 4: +5% Maximum Mana (Eye of Hinekora — Silent Hall)', bestFor: 'mana', note: 'Permanent missable bonus in Silent Hall.' },
+    ],
+  },
+  {
+    id: 'act5-act6-permanent',
+    name: 'Acts 5 & 6 — Oriath Permanent Buffs (+5% Life, +40 Spirit, +8 Skill Pts)',
+    swappable: false,
+    location: 'Act 5: The Cisterns, Blighted Crypt, Grand Arena, Den of Pleasure · Act 6: Oriana\'s Dream & Ziggurat Refuge',
+    options: [
+      { label: '+5% Increased Maximum Life (Mysterious Vial)', bestFor: 'life', note: 'Act 5 — The Cisterns ("Restoring the Supply", turn in to Elwynian).' },
+      { label: '+40 Maximum Spirit (Gemcrust Skull)', bestFor: 'spirit', note: 'Act 5 — Blighted Crypt ("The Blighted", defeat Blighted Revulsion).' },
+      { label: '+8 Weapon Set Passive Points (4 Books of Specialisation)', bestFor: 'damage', note: 'Act 5 Grand Arena (Thrax), Den of Pleasure (Armando), Act 6 Oriana\'s Dream & The Beast (Doryani).' },
     ],
   },
 ];
+
+const EXPEDITION_SPECIAL_RUNES = [
+  {
+    name: "Countess Seske's Rune of Archery",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Bows',
+    effect: 'Bow Attacks fire 1 additional Arrow (Bonded: +20% Projectile Speed)',
+    bestFor: 'Bow / Projectile builds',
+  },
+  {
+    name: "Thane Grannell's Rune of Mastery",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Gloves',
+    effect: '+30% Magnitude of Non-Damaging Ailments like Shock/Freeze (Bonded: +15% Ele Ailment Duration)',
+    bestFor: 'Lightning / Cold / Shock & Freeze builds',
+  },
+  {
+    name: "Courtesan Mannan's Rune of Cruelty",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Gloves',
+    effect: '+20% Magnitude of Damaging Ailments like Ignite/Bleed/Poison (Bonded: +15% Duration)',
+    bestFor: 'Ignite / Bleed / Poison DoT builds',
+  },
+  {
+    name: "Thane Girt's Rune of Wildness",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Wand / Staff',
+    effect: '25% chance for Spells to fire 2 additional Projectiles (Bonded: Rage grants Spell Damage)',
+    bestFor: 'Projectile Spellcasters',
+  },
+  {
+    name: "Thane Myrk's Rune of Summer",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Martial Weapon',
+    effect: 'Adds 23–34 Fire Damage to Attacks vs Ignited Enemies (Bonded: +2% Max Fire Res)',
+    bestFor: 'Fire Attack / Ignite Melee & Spear builds',
+  },
+  {
+    name: "Fenumus' Rune of Agony / Spinning / Draining",
+    source: 'Expedition / Endgame Socketables (Lvl 50+)',
+    slot: 'Weapon / Gloves',
+    effect: 'Agony: Gain 13% Damage as Extra Chaos · Spinning: +8% Cast Speed · Draining: +20% Withered Magnitude (+7% Chaos Res)',
+    bestFor: 'Chaos / Spell / Hybrid Endgame builds',
+  },
+  {
+    name: 'Trials of Chaos Soul Cores & Azmerian Idols',
+    source: 'Trials of Chaos (Ultimatum) & Azmerian Wisps',
+    slot: 'Armour / Weapons',
+    effect: 'Soul Cores grant Max Res, Spirit, Crit Bonus, or Ele Penetration; Idols grant specialized endgame weapon/armour modifiers.',
+    bestFor: 'Endgame min-maxing once resistances are capped',
+  },
+];
+
+const REMOVED_EA_BUFF_NOTE = 'Looking for the Seven Pillars of Qimah (the swappable columns from Early Access)? Those were part of the temporary Interludes and were removed in PoE 2 1.0 when Acts 5 & 6 replaced the Interludes — their Spirit & passive power moved into Acts 5–6 above.';
 
 function decodeXmlEntities(str = '') {
   return String(str)
@@ -222,6 +301,76 @@ function parsePobItemBlock(rawBody = '') {
     hasAdvancedTags,
     prefixes,
     suffixes,
+  };
+}
+
+function extractPobConfigResistancePenalty(xmlText = '') {
+  if (!xmlText || typeof xmlText !== 'string' || !xmlText.includes('<Config')) return null;
+  const cfgMatch = xmlText.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
+  if (!cfgMatch) return null;
+  const cfgAttrs = parseAttrs(cfgMatch[1]);
+  const activeId = cfgAttrs.activeConfigSet || '1';
+  let setInner = cfgMatch[2];
+  const setRe = /<ConfigSet\b([^>]*)>([\s\S]*?)<\/ConfigSet>/gi;
+  let sm;
+  let foundActive = false;
+  while ((sm = setRe.exec(cfgMatch[2]))) {
+    const sa = parseAttrs(sm[1]);
+    if (!foundActive || sa.id === activeId) {
+      setInner = sm[2];
+      if (sa.id === activeId) {
+        foundActive = true;
+        break;
+      }
+    }
+  }
+  const inputRe = /<Input\b([^>]*)\/>/gi;
+  let im;
+  while ((im = inputRe.exec(setInner))) {
+    const ia = parseAttrs(im[1]);
+    if (ia.name === 'resistancePenalty' && ia.number !== undefined) {
+      const n = Number(ia.number);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  // PoB2 omits resistancePenalty when left on defaultIndex=7 (Endgame -60%)
+  return -60;
+}
+
+function getEffectiveActResistances(build, overrideStats = null) {
+  const s = overrideStats || build?.stats || {};
+  const level = Number(build?.level || 1);
+  const actPenalty = level <= 16 ? 0 : level <= 32 ? -10 : level <= 45 ? -20 : level <= 55 ? -30 : level <= 62 ? -40 : level <= 67 ? -50 : -60;
+  const target = level <= 16 ? 25 : level <= 32 ? 40 : level <= 45 ? 55 : 75;
+
+  // Live PoB2 engine stats (pobLab.unbuffed/bossing) already apply exact Act penalty
+  if (overrideStats && overrideStats !== build?.stats) {
+    return {
+      fireRes: Number(s.fireRes),
+      coldRes: Number(s.coldRes),
+      lightningRes: Number(s.lightningRes),
+      target,
+      actPenalty,
+      adjustedFromEndgameDefault: false,
+    };
+  }
+
+  const cfgPenalty = Number.isFinite(build?.configResistancePenalty)
+    ? Number(build.configResistancePenalty)
+    : extractPobConfigResistancePenalty(build?.rawXml || '');
+
+  // Only adjust when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<68)
+  const shouldAdjust = level < 68 && !build?.liveResAdjusted && cfgPenalty === -60;
+  const offset = shouldAdjust ? (60 + actPenalty) : 0;
+  const adj = (v) => (Number.isFinite(Number(v)) ? (shouldAdjust ? Math.min(75, Number(v) + offset) : Number(v)) : Number(v));
+
+  return {
+    fireRes: adj(s.fireRes),
+    coldRes: adj(s.coldRes),
+    lightningRes: adj(s.lightningRes),
+    target,
+    actPenalty,
+    adjustedFromEndgameDefault: shouldAdjust,
   };
 }
 
@@ -394,6 +543,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     mainSkillName,
     mainSocketGroup: mainGroupIdx,
     treeVersion,
+    configResistancePenalty: extractPobConfigResistancePenalty(xmlText),
     passiveNodeCount: passiveNodes.length,
     passiveNodes: passiveNodes.slice(0, 260),
     stats: {
@@ -434,25 +584,280 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   };
 }
 
-function buildTradeSearchUrl({ league = 'Conquerors of Wraeclast', category = null, itemName = null, minLife = null, minRes = null, minMoveSpeed = null } = {}) {
-  const query = {
-    query: {
-      status: { option: 'online' },
-      stats: [{ type: 'and', filters: [] }],
-    },
-    sort: { price: 'asc' },
+function normalizeTradeStatKey(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\((local|global)\)/g, '')
+    .replace(/[+-]?#/g, '#')
+    .replace(/[^a-z0-9#% ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Live-verified official Path of Exile 2 Trade stat IDs (fallback when /api/trade2/data/stats is unavailable)
+const POE2_FALLBACK_STAT_IDS = {
+  '# to maximum life': 'explicit.stat_3299347043',
+  '# to maximum mana': 'explicit.stat_1050105434',
+  '# to maximum energy shield': 'explicit.stat_3489782002',
+  '#% increased energy shield': 'explicit.stat_4015621042',
+  '#% increased maximum energy shield': 'explicit.stat_2482852589',
+  '#% increased armour': 'explicit.stat_2866361420',
+  '#% increased evasion rating': 'explicit.stat_2106365538',
+  '# to spirit': 'explicit.stat_3981240776',
+  '#% to fire resistance': 'explicit.stat_3372524247',
+  '#% to cold resistance': 'explicit.stat_4220027924',
+  '#% to lightning resistance': 'explicit.stat_1671376347',
+  '#% to chaos resistance': 'explicit.stat_2923486259',
+  '#% to all elemental resistances': 'explicit.stat_2901986750',
+  '#% total to fire resistance': 'pseudo.pseudo_total_fire_resistance',
+  '#% total to cold resistance': 'pseudo.pseudo_total_cold_resistance',
+  '#% total to lightning resistance': 'pseudo.pseudo_total_lightning_resistance',
+  '#% total to chaos resistance': 'pseudo.pseudo_total_chaos_resistance',
+  '#% total to all elemental resistances': 'pseudo.pseudo_total_all_elemental_resistances',
+  '# total maximum life': 'pseudo.pseudo_total_life',
+  '# total maximum energy shield': 'pseudo.pseudo_total_energy_shield',
+  '#% increased movement speed': 'explicit.stat_2250533757',
+  '#% increased attack speed': 'explicit.stat_681332047',
+  '#% increased cast speed': 'explicit.stat_2891184298',
+  '# to level of all skill gems': 'explicit.stat_4283407333',
+  '# to level of all skills': 'explicit.stat_4283407333',
+  '# to level of all spell skills': 'explicit.stat_124131830',
+  '# to level of all projectile skills': 'explicit.stat_1202301673',
+  '# to level of all melee skills': 'explicit.stat_9187492',
+  '# to level of all minion skills': 'explicit.stat_2162097452',
+  '# to level of all attack skills': 'explicit.stat_3035140377',
+  '# to level of all lightning spell skills': 'explicit.stat_1545858329',
+  '# to level of all fire spell skills': 'explicit.stat_591105508',
+  '# to level of all cold spell skills': 'explicit.stat_2254480358',
+  '# to level of all chaos spell skills': 'explicit.stat_4226189338',
+  '# to level of all physical spell skills': 'explicit.stat_1600707273',
+  '# to level of all lightning skills': 'explicit.stat_1147690586',
+  '# to level of all fire skills': 'explicit.stat_599749213',
+  '# to level of all cold skills': 'explicit.stat_1078455967',
+  '# to level of all elemental skills': 'explicit.stat_2901213448',
+  '# to strength': 'explicit.stat_4080418644',
+  '# to dexterity': 'explicit.stat_3261801346',
+  '# to intelligence': 'explicit.stat_328541901',
+  '# to all attributes': 'explicit.stat_1379411836',
+  '#% increased critical hit chance': 'explicit.stat_587431675',
+  '#% to critical damage bonus': 'explicit.stat_2694482655',
+  '#% increased critical damage bonus': 'explicit.stat_3556824919',
+  '#% increased spell damage': 'explicit.stat_2974417149',
+  '#% increased physical damage': 'explicit.stat_1509134228',
+  '#% increased rarity of items found': 'explicit.stat_3917489142',
+};
+
+function parseTargetModEntry(entry) {
+  if (!entry) return null;
+  if (typeof entry === 'object') {
+    const template = String(entry.template || entry.text || '').trim();
+    if (!template) return null;
+    const min = entry.min !== undefined && entry.min !== null && entry.min !== '' && Number.isFinite(Number(entry.min))
+      ? Number(entry.min)
+      : null;
+    const max = entry.max !== undefined && entry.max !== null && entry.max !== '' && Number.isFinite(Number(entry.max))
+      ? Number(entry.max)
+      : null;
+    return { template, min, max };
+  }
+  const raw = String(entry || '').trim();
+  if (!raw) return null;
+  let min = null;
+  let text = raw;
+  const minParen = raw.match(/\(\s*min\s+(\d+(?:\.\d+)?)\s*\)/i);
+  if (minParen) {
+    min = Number(minParen[1]);
+    text = raw.replace(minParen[0], '').trim();
+  } else {
+    const inlineNum = raw.match(/[+-]?(\d+(?:\.\d+)?)\+?\s*%?/);
+    if (inlineNum) min = Number(inlineNum[1]);
+  }
+  const template = text.replace(/[+-]?\d+(?:\.\d+)?\+?/g, '#').replace(/\s+/g, ' ').trim();
+  return { template, min: Number.isFinite(min) && min > 0 ? min : null, max: null };
+}
+
+function resolveTradeStatFilter(entry, statsIndex = null) {
+  const parsed = parseTargetModEntry(entry);
+  if (!parsed) return null;
+  const key = normalizeTradeStatKey(parsed.template.replace(/\d+(?:\.\d+)?/g, '#'));
+  if (!key) return null;
+
+  let statId = null;
+  if (statsIndex && typeof statsIndex.get === 'function') {
+    const candidates = statsIndex.get(key) || [];
+    const chosen = candidates.find((c) => c.type === 'explicit') || candidates.find((c) => c.type === 'pseudo') || candidates[0];
+    if (chosen?.id) statId = chosen.id;
+  }
+  if (!statId) {
+    statId = POE2_FALLBACK_STAT_IDS[key] || null;
+  }
+  if (!statId) {
+    // Handle shorthand phrases like "+60 Maximum Life", "25% Movement Speed", "+30% Elemental Res"
+    if (/movement speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
+    else if (/maximum life|\blife\b/i.test(key) && !/minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
+    else if (/spirit/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
+    else if (/fire res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
+    else if (/cold res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
+    else if (/lightning res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to lightning resistance'];
+    else if (/chaos res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to chaos resistance'];
+    else if (/elemental res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to all elemental resistances'];
+    else if (/cast speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased cast speed'];
+    else if (/attack speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased attack speed'];
+  }
+  if (!statId) return null;
+  const value = {};
+  if (Number.isFinite(parsed.min) && parsed.min > 0) value.min = parsed.min;
+  if (Number.isFinite(parsed.max) && parsed.max > 0) value.max = parsed.max;
+  return {
+    id: statId,
+    ...(Object.keys(value).length ? { value } : {}),
+    disabled: false,
   };
-  if (itemName) {
-    query.query.name = itemName;
+}
+
+function inferEquipmentFilters({ title = '', category = '', minDps = null, equipmentFilters = null } = {}) {
+  const eq = { ...(equipmentFilters && typeof equipmentFilters === 'object' ? equipmentFilters : {}) };
+  if (minDps && Number(minDps) > 0 && !eq.dps) eq.dps = { min: Number(minDps) };
+  const t = String(title || '');
+  const cat = String(category || '').toLowerCase();
+  const isArmour = cat.startsWith('armour.') || /robe|armour|chest|helm|boot|glove|shield|focus|buckler/i.test(t);
+  const isWeapon = cat.startsWith('weapon') || /bow|spear|staff|wand|crossbow|mace|quarterstaff|sword|axe|sceptre/i.test(t);
+  if (isArmour) {
+    const esM = t.match(/\b(\d{2,4})\s*\+?\s*(?:total\s*)?(?:es|energy shield)\b/i);
+    if (esM && !eq.es && Number(esM[1]) >= 80) eq.es = { min: Number(esM[1]) };
+    const arM = t.match(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?armour\b/i);
+    if (arM && !eq.ar && Number(arM[1]) >= 150) eq.ar = { min: Number(arM[1]) };
+    const evM = t.match(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?(?:ev|evasion)\b/i);
+    if (evM && !eq.ev && Number(evM[1]) >= 150) eq.ev = { min: Number(evM[1]) };
   }
-  if (category) {
-    query.query.filters = {
-      type_filters: { filters: { category: { option: category } } },
-    };
+  if (isWeapon) {
+    const pdpsM = t.match(/\b(\d{2,4})\s*\+?\s*p(?:hys(?:ical)?)?\s*dps\b/i);
+    if (pdpsM && !eq.pdps && Number(pdpsM[1]) >= 50) eq.pdps = { min: Number(pdpsM[1]) };
+    const edpsM = t.match(/\b(\d{2,4})\s*\+?\s*e(?:le(?:mental)?)?\s*dps\b/i);
+    if (edpsM && !eq.edps && Number(edpsM[1]) >= 50) eq.edps = { min: Number(edpsM[1]) };
+    const dpsM = t.match(/\b(\d{2,4})\s*\+?\s*dps\b/i);
+    if (dpsM && !eq.dps && !eq.pdps && !eq.edps && Number(dpsM[1]) >= 50) eq.dps = { min: Number(dpsM[1]) };
   }
-  const encoded = encodeURIComponent(JSON.stringify(query));
+  return eq;
+}
+
+function buildUpgradeTradeQuery({
+  itemName = null,
+  uniqueName = null,
+  baseType = null,
+  category = null,
+  title = '',
+  targetMods = [],
+  targetStats = [],
+  maxPrice = null,
+  minPrice = null,
+  priceCurrency = 'exalted',
+  minDps = null,
+  equipmentFilters = null,
+  statsIndex = null,
+  statGroupType = 'and',
+  statCountMin = null,
+} = {}) {
+  const uName = String(uniqueName || itemName || '').trim();
+  const query = {
+    status: { option: 'available' },
+    stats: [{ type: statGroupType === 'count' ? 'count' : 'and', filters: [] }],
+    filters: {},
+  };
+  if (statGroupType === 'count' && Number.isFinite(Number(statCountMin)) && Number(statCountMin) > 0) {
+    query.stats[0].value = { min: Number(statCountMin) };
+  }
+  if (uName) {
+    query.name = uName;
+  } else {
+    if (baseType) query.type = String(baseType).trim();
+    if (category) {
+      query.filters.type_filters = { filters: { category: { option: String(category).trim() } } };
+    }
+  }
+
+  const eq = inferEquipmentFilters({ title, category, minDps, equipmentFilters });
+  if (Object.keys(eq).length) {
+    query.filters.equipment_filters = { filters: eq };
+  }
+
+  const priceFilter = {};
+  if (minPrice !== null && minPrice !== undefined && Number(minPrice) > 0) {
+    priceFilter.min = Number(minPrice);
+  }
+  if (maxPrice !== null && maxPrice !== undefined && Number(maxPrice) > 0) {
+    priceFilter.max = Number(maxPrice);
+  }
+  if (Object.keys(priceFilter).length) {
+    priceFilter.option = priceCurrency === 'divine' ? 'divine' : 'exalted';
+    query.filters.trade_filters = { filters: { price: priceFilter } };
+  }
+
+  if (!uName) {
+    const rawMods = Array.isArray(targetMods) && targetMods.length
+      ? targetMods
+      : (Array.isArray(targetStats) ? targetStats : []);
+    const seenIds = new Set();
+    for (const m of rawMods.slice(0, 6)) {
+      const resolved = resolveTradeStatFilter(m, statsIndex);
+      if (!resolved || seenIds.has(resolved.id)) continue;
+      // When total ES equipment filter is already set from e.g. "450+ ES Robe", avoid redundant local flat/% ES mods
+      // that would hide valid 450+ ES robes with a different flat/% roll split!
+      if (eq.es && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')) {
+        continue;
+      }
+      seenIds.add(resolved.id);
+      query.stats[0].filters.push(resolved);
+      if (query.stats[0].filters.length >= 5) break;
+    }
+  }
+
+  return { query, sort: { price: 'asc' } };
+}
+
+function encodeTradeStateToken(queryObj) {
+  return zlib
+    .gzipSync(Buffer.from(JSON.stringify(queryObj || {}), 'utf8'))
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function buildTradeSearchUrl({
+  league = 'Conquerors of Wraeclast',
+  category = null,
+  itemName = null,
+  uniqueName = null,
+  baseType = null,
+  title = '',
+  targetMods = [],
+  targetStats = [],
+  maxPrice = null,
+  minPrice = null,
+  priceCurrency = 'exalted',
+  minDps = null,
+  equipmentFilters = null,
+  statsIndex = null,
+} = {}) {
+  const payload = buildUpgradeTradeQuery({
+    itemName,
+    uniqueName,
+    baseType,
+    category,
+    title,
+    targetMods,
+    targetStats,
+    maxPrice,
+    minPrice,
+    priceCurrency,
+    minDps,
+    equipmentFilters,
+    statsIndex,
+  });
+  const token = encodeTradeStateToken(payload.query);
   const leagueSlug = encodeURIComponent(league || 'Conquerors of Wraeclast');
-  return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}?q=${encoded}`;
+  return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}/${token}`;
 }
 
 function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) {
@@ -464,20 +869,26 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const gemChecks = [];
   const quickGearUpgrades = [];
 
-  // 1. Resistance gaps (cap = 75% in PoE 2)
+  // 1. Resistance gaps — use PoB2's actual <Config> resistancePenalty (never guess from sign alone!)
+  const eff = getEffectiveActResistances(build);
+  const resCap = eff.target;
   const resChecks = [
-    { name: 'Fire', val: s.fireRes, cap: 75, rune: 'Desert Rune (+12% Fire Res)' },
-    { name: 'Cold', val: s.coldRes, cap: 75, rune: 'Glacial Rune (+12% Cold Res)' },
-    { name: 'Lightning', val: s.lightningRes, cap: 75, rune: 'Storm Rune (+12% Lightning Res)' },
+    { name: 'Fire', val: eff.fireRes, cap: resCap, rune: 'Desert Rune (+12% Fire Res)' },
+    { name: 'Cold', val: eff.coldRes, cap: resCap, rune: 'Glacial Rune (+12% Cold Res)' },
+    { name: 'Lightning', val: eff.lightningRes, cap: resCap, rune: 'Storm Rune (+12% Lightning Res)' },
   ];
   const uncappedEle = resChecks.filter((r) => Number.isFinite(r.val) && r.val < r.cap);
   for (const r of uncappedEle) {
     const gap = r.cap - r.val;
+    const capLabel = r.cap === 75 ? '75%' : `${r.cap}% target for Lvl ${level}`;
+    const extraDmg = Math.max(0, Math.round(((100 - r.val) / (100 - r.cap) - 1) * 100));
     bottlenecks.push({
       severity: gap >= 25 ? 'high' : 'medium',
       category: 'defense',
-      title: `${r.name} Resistance Uncapped (${r.val}% / 75%)`,
-      detail: `You are taking ${Math.round(((100 - r.val) / 25 - 1) * 100)}% more ${r.name} damage than capped! Fix quickly with a ${r.rune} or Ring/Belt upgrade.`,
+      title: r.cap === 75
+        ? `${r.name} Resistance Uncapped (${r.val}% / 75%)`
+        : `${r.name} Resistance Low (${r.val}% / ${capLabel})`,
+      detail: `${extraDmg > 0 ? `Taking ~${extraDmg}% more ${r.name} damage than target. ` : ''}Fix quickly with a ${r.rune} or Ring/Belt upgrade.`,
     });
   }
   if (level >= 60 && Number.isFinite(s.chaosRes) && s.chaosRes < 35) {
@@ -594,21 +1005,21 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   for (const r of uncappedEle) {
     runeRecs.push({
       label: r.rune,
-      reason: `Fixes ${r.name} Res (${r.val}% → capped 75%)`,
+      reason: `Fixes ${r.name} Res (${r.val}% → ${r.cap === 75 ? 'capped 75%' : `${r.cap}% target`})`,
     });
   }
   if (!runeRecs.length) {
     runeRecs.push(
       focusTick <= 3
-        ? { label: 'Iron Rune / Elemental Soul Core in Weapon', reason: 'All elemental resists capped — stack raw weapon damage or Soul Cores!' }
-        : { label: 'Soul Core of Azcapa / Body Rune / Max-Res Soul Core', reason: 'All elemental resists capped — push max Life, Spirit, or defenses.' }
+        ? { label: 'Iron Rune / Expedition Noble Rune / Ele Soul Core in Weapon', reason: 'All elemental resists on target — stack raw damage, Expedition Runes, or Soul Cores!' }
+        : { label: 'Soul Core of Azcapa / Body Rune / Max-Res Soul Core', reason: 'All elemental resists on target — push max Life, Spirit, or defenses.' }
     );
   }
 
   const tattooAdvice = {
-    fire: s.fireRes < 75 ? 'Ngamahu: +5% Fire Res (uncapped!)' : 'Ngamahu: +5 Strength (or +5% Fire Res)',
-    cold: s.coldRes < 75 ? 'Tasalio: +5% Cold Res (uncapped!)' : 'Tasalio: +5 Intelligence (or +5% Cold Res)',
-    lightning: s.lightningRes < 75 ? 'Tawhoa: +5% Lightning Res (uncapped!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
+    fire: eff.fireRes < resCap ? 'Ngamahu: +5% Fire Res (below target!)' : 'Ngamahu: +5 Strength (or +5% Fire Res)',
+    cold: eff.coldRes < resCap ? 'Tasalio: +5% Cold Res (below target!)' : 'Tasalio: +5 Intelligence (or +5% Cold Res)',
+    lightning: eff.lightningRes < resCap ? 'Tawhoa: +5% Lightning Res (below target!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
   };
 
   return {
@@ -621,6 +1032,8 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     gemChecks: gemChecks.slice(0, 6),
     quickGearUpgrades,
     permanentBuffs: PERMANENT_SWAPPABLE_BUFFS,
+    expeditionRunes: EXPEDITION_SPECIAL_RUNES,
+    removedEaBuffNote: REMOVED_EA_BUFF_NOTE,
     tattooAdvice,
     runeRecs,
   };
@@ -851,11 +1264,19 @@ module.exports = {
   FOCUS_LABELS,
   BUDGET_TIERS,
   PERMANENT_SWAPPABLE_BUFFS,
+  EXPEDITION_SPECIAL_RUNES,
+  REMOVED_EA_BUFF_NOTE,
   looksLikePobCode,
   resolvePobInputToXml,
   parsePobXml,
+  extractPobConfigResistancePenalty,
+  getEffectiveActResistances,
   analyzeBuild,
   summarizeBuildForAi,
+  POE2_FALLBACK_STAT_IDS,
+  resolveTradeStatFilter,
+  buildUpgradeTradeQuery,
+  encodeTradeStateToken,
   buildTradeSearchUrl,
   parseBudgetToTradeCap,
   parseTargetBuildInput,

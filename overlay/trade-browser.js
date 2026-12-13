@@ -67,15 +67,15 @@ function detectInstalledBrowsers() {
   return { browsers, defaultPopupBrowser };
 }
 
-function resolveTradeBrowserInfo(preference = 'auto-popup', detected = null) {
+function resolveTradeBrowserInfo(preference = 'system', detected = null) {
   const det = detected || detectInstalledBrowsers();
-  const pref = String(preference || 'auto-popup').toLowerCase();
+  const pref = String(preference || 'system').toLowerCase();
 
   if (pref === 'in-overlay') {
-    return { mode: 'in-overlay', id: 'in-overlay', label: 'In-Overlay Window', browser: null };
+    return { mode: 'in-overlay', id: 'in-overlay', label: 'Inside PoE2 Companion', browser: null };
   }
   if (pref === 'system') {
-    return { mode: 'system', id: 'system', label: 'System Default Browser', browser: null };
+    return { mode: 'system', id: 'system', label: 'Default Browser', browser: null };
   }
   if (pref === 'auto-popup') {
     if (det.defaultPopupBrowser) {
@@ -101,10 +101,12 @@ function resolveTradeBrowserInfo(preference = 'auto-popup', detected = null) {
   return { mode: 'system', id: 'system', label: 'Default Browser', browser: null };
 }
 
-const ALLOWED_TRADE_URL_RE = /^https:\/\/(?:www\.)?pathofexile\.com\/trade2\//i;
+const ALLOWED_TRADE_URL_RE = /^https:\/\/(?:www\.)?(?:pathofexile\.com\/trade2\/|pathofexile2\.com\/trade)/i;
 const ALLOWED_IN_OVERLAY_HOSTS = new Set([
   'pathofexile.com',
   'www.pathofexile.com',
+  'pathofexile2.com',
+  'www.pathofexile2.com',
   'steamcommunity.com',
   'store.steampowered.com',
   'login.steampowered.com',
@@ -121,7 +123,7 @@ function isAllowedInOverlayNav(rawUrl) {
     const u = new URL(rawUrl);
     if (u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
-    return ALLOWED_IN_OVERLAY_HOSTS.has(host) || host.endsWith('.pathofexile.com');
+    return ALLOWED_IN_OVERLAY_HOSTS.has(host) || host.endsWith('.pathofexile.com') || host.endsWith('.pathofexile2.com');
   } catch {
     return false;
   }
@@ -141,11 +143,21 @@ class TradeBrowserManager {
     return this.detected;
   }
 
-  getResolvedLabel(preference = 'auto-popup') {
+  getResolvedLabel(preference = 'system') {
     return resolveTradeBrowserInfo(preference, this.detected).label;
   }
 
-  async openTradeUrl(url, { preference = 'auto-popup', bounds = null } = {}) {
+  isTradeWindowFocused() {
+    return Boolean(
+      this.activePopup &&
+      this.activePopup.mode === 'in-overlay' &&
+      this.activePopup.win &&
+      !this.activePopup.win.isDestroyed() &&
+      this.activePopup.win.isFocused()
+    );
+  }
+
+  async openTradeUrl(url, { preference = 'system', bounds = null } = {}) {
     if (typeof url !== 'string' || !ALLOWED_TRADE_URL_RE.test(url)) {
       return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
     }
@@ -191,7 +203,7 @@ class TradeBrowserManager {
           nodeIntegration: false,
         },
       });
-      win.setAlwaysOnTop(true, 'floating');
+      win.setAlwaysOnTop(true, 'screen-saver');
       try {
         win.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
       } catch { /* ignore */ }
@@ -202,6 +214,11 @@ class TradeBrowserManager {
         return { action: 'deny' };
       });
       win.webContents.on('will-navigate', (ev, nextUrl) => {
+        if (!isAllowedInOverlayNav(nextUrl)) {
+          ev.preventDefault();
+        }
+      });
+      win.webContents.on('will-redirect', (ev, nextUrl) => {
         if (!isAllowedInOverlayNav(nextUrl)) {
           ev.preventDefault();
         }

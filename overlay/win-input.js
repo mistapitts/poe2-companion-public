@@ -335,6 +335,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Boolean(res.ok && (res.value === 'closed' || res.value === 'already-closed'));
   }
 
+  async closePobByPid(pid) {
+    const n = Number(pid || 0);
+    if (!Number.isInteger(n) || n <= 0) return { ok: false, status: 'invalid' };
+    const res = await this._send('CLOSE_POB_PID', String(n), 3500);
+    return { ok: Boolean(res.ok && res.value === 'closed'), status: res.value || 'error' };
+  }
+
   async getPoe2ExecutablePath() {
     const res = await this._send('POE_PATH');
     return res.ok ? res.value.trim() : '';

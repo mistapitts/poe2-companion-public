@@ -336,14 +336,18 @@ test('Local Agent Inbox (No API Key Mode): creates per-question folder with medi
 });
 
 test('Public repository hygiene check: zero private squad URLs, passphrases, or personal paths leaked', () => {
-  const forbidden = [
-    'poe2-companion-hub.onrender.com',
-    'poe2-squad',
-    'WAITING_ON_YOU',
-    'Katana Research Studio',
-    'OWNER_TOKEN',
-    'Randy Only',
+  const crypto = require('crypto');
+  // SHA-256 digests of forbidden private tokens/URLs/names (zero private strings in public source)
+  const forbiddenDigests = [
+    { label: 'private-hub-host', len: 31, sha256: '9aaf6a5ba5dc1d02b8572090d85b4600e0c49628283f9cea730881a5697dbb4c' },
+    { label: 'private-squad-slug', len: 10, sha256: '6eb7dddd2fd662e68660366702c342993547ebefebac6c84eb11c4a298b7d37d' },
+    { label: 'private-internal-file', len: 14, sha256: '26d62682d81c3673e9fd2164eaa8e8ef2ffbb42b07ae0784bde310e60b87c795' },
+    { label: 'private-org-name', len: 22, sha256: '0a684608e2fbdf249d8bdf28eae202c63ac0529b4256d6e725c5407d7ddc99f5' },
+    { label: 'private-owner-env', len: 11, sha256: '60cb5b44c4eaedbb0adee15ac4055c53e83eb87590ee3330a3fffa308c271c2c' },
+    { label: 'private-author-tag', len: 10, sha256: '4c46b74ab5a81f2a64419b0dbffd86e0b4c3f8885ff2ec76775f4732583ab47a' },
   ];
+  const uniqueLens = [...new Set(forbiddenDigests.map((d) => d.len))];
+  const digestSet = new Map(forbiddenDigests.map((d) => [d.sha256, d.label]));
 
   const filesToScan = [];
   function walk(dir) {
@@ -359,12 +363,25 @@ test('Public repository hygiene check: zero private squad URLs, passphrases, or 
   walk(ROOT);
 
   for (const f of filesToScan) {
-    const content = fs.readFileSync(f, 'utf8');
-    for (const bad of forbidden) {
-      assert.ok(
-        !content.includes(bad),
-        `Public repo hygiene violation: "${bad}" found in ${path.relative(ROOT, f)}`
-      );
+    const lower = fs.readFileSync(f, 'utf8').toLowerCase();
+    // Quick token/phrase window check over word/identifier boundaries
+    const starts = [0];
+    for (let i = 1; i < lower.length; i++) {
+      const prev = lower.charCodeAt(i - 1);
+      const cur = lower.charCodeAt(i);
+      const isAlphaNum = (c) => (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+      if (!isAlphaNum(prev) && isAlphaNum(cur)) starts.push(i);
+    }
+    for (const pos of starts) {
+      for (const len of uniqueLens) {
+        if (pos + len > lower.length) continue;
+        const slice = lower.slice(pos, pos + len);
+        const h = crypto.createHash('sha256').update(slice).digest('hex');
+        assert.ok(
+          !digestSet.has(h),
+          `Public repo hygiene violation (${digestSet.get(h)}) found in ${path.relative(ROOT, f)}`
+        );
+      }
     }
   }
 });

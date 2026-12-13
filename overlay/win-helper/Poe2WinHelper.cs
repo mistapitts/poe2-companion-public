@@ -286,6 +286,36 @@ namespace Poe2WinHelper
             return string.Join(",", handles);
         }
 
+        private static string ClosePobByPid(string arg)
+        {
+            int pid;
+            if (!int.TryParse((arg ?? "").Trim(), out pid) || pid <= 0) return "invalid";
+            try
+            {
+                var p = Process.GetProcessById(pid);
+                if (p.HasExited) return "already-closed";
+                var name = p.ProcessName ?? "";
+                var title = p.MainWindowTitle ?? "";
+                if (!Regex.IsMatch(name, @"Path of Building", RegexOptions.IgnoreCase) &&
+                    !Regex.IsMatch(title, @"Path of Building \(PoE2\)", RegexOptions.IgnoreCase))
+                {
+                    return "not-pob";
+                }
+                p.CloseMainWindow();
+                // Wait up to 2.5s for graceful exit (never force-Kill so Settings.xml and any save prompt stay 100% safe!)
+                if (p.WaitForExit(2500)) return "closed";
+                return "prompt-open";
+            }
+            catch (ArgumentException)
+            {
+                return "already-closed";
+            }
+            catch
+            {
+                return "error";
+            }
+        }
+
         private static string CloseBrowserWindowHandle(string arg)
         {
             long raw;
@@ -417,6 +447,10 @@ namespace Poe2WinHelper
 
                         case "CLOSE_BROWSER_HWND":
                             val = CloseBrowserWindowHandle(arg);
+                            break;
+
+                        case "CLOSE_POB_PID":
+                            val = ClosePobByPid(arg);
                             break;
 
                         case "OCR_FILE":

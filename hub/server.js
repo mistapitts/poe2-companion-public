@@ -54,6 +54,8 @@ function createLocalHubServer({
   const agentInbox = new AgentInboxManager({
     inboxDir: initialCfg.agentInboxDir,
     answersDir: initialCfg.agentAnswersDir,
+    singleInbox: initialCfg.agentSingleInbox,
+    featureInboxes: initialCfg.agentFeatureInboxes,
     apiBaseUrl: `http://127.0.0.1:${initialCfg.port || 4829}`,
   });
 
@@ -115,8 +117,12 @@ function createLocalHubServer({
     const { zones } = loadCampaignData();
     const target = String(zoneName || '').trim().toLowerCase();
     if (!target) return null;
+    const isEndgameRec = (z) => /endgame/i.test(String(z.act || ''));
     const exact = zones.find((z) => z.name.toLowerCase() === target);
-    const hit = exact || zones.find((z) => z.name.toLowerCase().includes(target) || target.includes(z.name.toLowerCase()));
+    const campaignOnly = zones.filter((z) => !isEndgameRec(z));
+    const hit =
+      exact ||
+      campaignOnly.find((z) => z.name.toLowerCase().includes(target) || target.includes(z.name.toLowerCase()));
     if (!hit) return null;
 
     const connectedDetails = (hit.connectedZones || []).map((czName) => {
@@ -168,8 +174,9 @@ function createLocalHubServer({
   // ==========================================================
   // LOCAL AI AGENT SELF-SETUP API & INBOX ENDPOINTS
   // ==========================================================
-  app.get('/api/agent/instructions', (_req, res) => {
-    res.json({ ok: true, ...agentInbox.getInstructions() });
+  app.get('/api/agent/instructions', (req, res) => {
+    const feature = req.query.feature ? String(req.query.feature) : null;
+    res.json({ ok: true, ...agentInbox.getInstructions(feature) });
   });
 
   app.get('/api/agent/config', (_req, res) => {
@@ -180,6 +187,8 @@ function createLocalHubServer({
       agentInboxDir: agentInbox.inboxDir,
       questionsDir: agentInbox.questionsDir,
       agentAnswersDir: agentInbox.answersDir,
+      agentSingleInbox: agentInbox.singleInbox,
+      agentFeatureInboxes: agentInbox.featureInboxes,
       apiBaseUrl: agentInbox.apiBaseUrl,
     });
   });
@@ -188,18 +197,46 @@ function createLocalHubServer({
     const patch = {};
     if (req.body?.agentInboxDir !== undefined) patch.agentInboxDir = req.body.agentInboxDir;
     if (req.body?.agentAnswersDir !== undefined) patch.agentAnswersDir = req.body.agentAnswersDir;
+    if (req.body?.agentSingleInbox !== undefined) patch.agentSingleInbox = Boolean(req.body.agentSingleInbox);
+    if (req.body?.agentFeatureInboxes && typeof req.body.agentFeatureInboxes === 'object') {
+      patch.agentFeatureInboxes = req.body.agentFeatureInboxes;
+    }
     if (req.body?.aiMode === 'agent-inbox' || req.body?.aiMode === 'api') patch.aiMode = req.body.aiMode;
+
+    // Validate candidate paths BEFORE persisting so an unavailable/invalid folder can never break startup!
+    const dirsToCheck = [];
+    if (patch.agentInboxDir && String(patch.agentInboxDir).trim()) dirsToCheck.push(String(patch.agentInboxDir).trim());
+    if (patch.agentAnswersDir && String(patch.agentAnswersDir).trim()) dirsToCheck.push(String(patch.agentAnswersDir).trim());
+    if (patch.agentFeatureInboxes && typeof patch.agentFeatureInboxes === 'object') {
+      for (const v of Object.values(patch.agentFeatureInboxes)) {
+        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
+      }
+    }
+    for (const d of dirsToCheck) {
+      if (/^\\\\/.test(d)) {
+        return res.status(400).json({ ok: false, error: `Network (UNC) paths are not supported for local inbox polling: ${d}` });
+      }
+      try {
+        fs.mkdirSync(path.resolve(d), { recursive: true });
+      } catch (err) {
+        return res.status(400).json({ ok: false, error: `Cannot access or create folder "${d}": ${err.message}` });
+      }
+    }
+
     const next = saveConfig(patch, settingsPath);
     const instructions = agentInbox.configure({
       inboxDir: next.agentInboxDir,
       answersDir: next.agentAnswersDir,
+      singleInbox: next.agentSingleInbox,
+      featureInboxes: next.agentFeatureInboxes,
     });
     res.json({ ok: true, settings: toPublicConfig(next), instructions });
   });
 
   app.get('/api/agent/questions', (req, res) => {
     const status = req.query.status ? String(req.query.status) : null;
-    res.json({ ok: true, questions: agentInbox.listQuestions({ status }) });
+    const feature = req.query.feature ? String(req.query.feature) : null;
+    res.json({ ok: true, questions: agentInbox.listQuestions({ status, feature }) });
   });
 
   app.post('/api/agent/questions/:id/answer', (req, res) => {
@@ -264,8 +301,18 @@ function createLocalHubServer({
 
   app.post('/api/settings', (req, res) => {
     const next = saveConfig(req.body || {}, settingsPath);
-    if (req.body?.agentInboxDir !== undefined || req.body?.agentAnswersDir !== undefined) {
-      agentInbox.configure({ inboxDir: next.agentInboxDir, answersDir: next.agentAnswersDir });
+    if (
+      req.body?.agentInboxDir !== undefined ||
+      req.body?.agentAnswersDir !== undefined ||
+      req.body?.agentSingleInbox !== undefined ||
+      req.body?.agentFeatureInboxes !== undefined
+    ) {
+      agentInbox.configure({
+        inboxDir: next.agentInboxDir,
+        answersDir: next.agentAnswersDir,
+        singleInbox: next.agentSingleInbox,
+        featureInboxes: next.agentFeatureInboxes,
+      });
     }
     res.json({ ok: true, settings: toPublicConfig(next) });
   });
@@ -360,6 +407,7 @@ function createLocalHubServer({
       // 2. Default Local Agent Inbox mode (no API key needed!)
       if (cfg.aiMode !== 'api') {
         const qMeta = agentInbox.createQuestion({
+          feature: 'askAi',
           question,
           zone,
           buildCard,
@@ -375,9 +423,9 @@ function createLocalHubServer({
           model: 'Local AI Agent',
           queuedToInbox: true,
           questionId: qMeta.id,
-          questionDir: path.dirname(qMeta.files.item || qMeta.files.screenshot || qMeta.files.voice || path.join(agentInbox.questionsDir, qMeta.id, 'question.json')),
+          questionDir: qMeta.questionDir || path.join(agentInbox.questionsDir, qMeta.id),
           answerTargetJson: qMeta.answerTargetJson,
-          answer: `Sent to your Local Agent Inbox (\`${qMeta.id}\`)!\n\n- Saved question + any attached screenshot/item/voice inside \`questions/${qMeta.id}/\`.\n- Waiting for your AI agent to drop the answer in \`answers/${qMeta.id}.json\` (it will pop up right here automatically!).`,
+          answer: `Sent to your Local Agent Inbox (\`${qMeta.id}\`)!\n\n- Saved question + any attached screenshot/item/voice inside \`${qMeta.questionDir}\`.\n- Waiting for your AI agent to drop the answer in \`${qMeta.answerTargetJson}\` (it will pop up right here automatically!).`,
           tldr: 'Question saved to your Local Agent Inbox — waiting for your AI agent to reply.',
           sources: [],
         });
@@ -560,10 +608,24 @@ function createLocalHubServer({
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
+        let agentQuestionId = null;
+        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.upgradeShopper) {
+          const queued = agentInbox.createQuestion({
+            feature: 'upgradeShopper',
+            question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName} in ${league} (Budget: ${budgetCap.label}, Focus: ${safeFocus}/7 ${FOCUS_LABELS[safeFocus]}).\n\n${snapshot}`,
+            zone: 'Upgrade Shopper',
+            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          });
+          agentQuestionId = queued.id;
+          emitEvent('agent:question', queued);
+        }
         return res.json({
           ok: true,
           mode: 'local-math',
-          modelLabel: 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
+          agentQuestionId,
+          modelLabel: agentQuestionId
+            ? `Instant Math + Sent to Upgrade Shopper Inbox (${agentQuestionId})`
+            : 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
           analysis,
           targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
           plan: {
@@ -575,26 +637,26 @@ function createLocalHubServer({
                 title: `High-DPS ${build.mainSkillName} Weapon`,
                 why: 'Weapon DPS multiplies every skill damage scaling bucket.',
                 totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon' }), liveListings: [] }],
+                items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon', title: `Higher DPS ${build.mainSkillName} Weapon`, maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
               },
               B: {
                 title: 'Multi-Slot Resist & Speed Bundle',
                 why: 'Fixes multiple bottlenecks together inside your budget.',
                 totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: '30% Movement Speed + Life + Res Boots', targetStats: ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots' }), liveListings: [] }],
+                items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: '30% Movement Speed + Life + Res Boots', targetStats: ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
               },
               C: {
                 title: 'Save Up for an Endgame Core Breakpoint',
                 extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
                 why: 'Skipping an intermediate piece saves currency long-term.',
                 totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-                items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest' }), liveListings: [] }],
+                items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['+100 Life', '+Spirit'], maxPrice: budgetCap.saveUpMax, minPrice: budgetCap.saveUpMin, priceCurrency: budgetCap.saveUpCurrency }), liveListings: [] }],
               },
               D: {
                 title: 'Smart Off-Guide / Value Pick',
                 why: 'High power-per-exalted without paying streamer-Unique markup.',
                 totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet' }), liveListings: [] }],
+                items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+1 to Level of all Skill Gems', '+Spirit'], maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
               },
             },
             easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
@@ -640,24 +702,44 @@ function createLocalHubServer({
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items = opt.items.slice(0, key === 'B' ? 3 : 2);
         for (const item of opt.items) {
-          item.tradeUrl = buildTradeSearchUrl({ league, itemName: item.kind === 'Unique' && item.uniqueName ? item.uniqueName : null, category: item.kind !== 'Unique' ? (item.tradeCategory || null) : null });
+          const isSaveUp = key === 'C';
+          const maxPrice = isSaveUp ? (item.maxPrice || budgetCap.saveUpMax) : (item.maxPrice || budgetCap.maxAmount);
+          const minPrice = isSaveUp ? budgetCap.saveUpMin : null;
+          const priceCurrency = item.priceCurrency === 'divine' || item.priceCurrency === 'exalted'
+            ? item.priceCurrency
+            : (isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency);
+          const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
+          const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
+
+          item.tradeUrl = buildTradeSearchUrl({
+            league,
+            itemName: item.kind === 'Unique' && item.uniqueName ? item.uniqueName : null,
+            category: item.kind !== 'Unique' ? (item.tradeCategory || null) : null,
+            title: item.title || '',
+            targetMods,
+            targetStats,
+            maxPrice,
+            minPrice,
+            priceCurrency,
+          });
           item.liveListings = [];
           try {
-            const isSaveUp = key === 'C';
             const res = await trade.searchUpgradeListing({
               league,
               uniqueName: item.kind === 'Unique' ? (item.uniqueName || '') : '',
               category: item.kind !== 'Unique' ? (item.tradeCategory || '') : '',
-              targetMods: Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [],
-              maxPrice: isSaveUp ? (item.maxPrice || budgetCap.saveUpMax) : (item.maxPrice || budgetCap.maxAmount),
-              minPrice: isSaveUp ? budgetCap.saveUpMin : null,
-              priceCurrency: item.priceCurrency === 'divine' || item.priceCurrency === 'exalted' ? item.priceCurrency : (isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency),
+              title: item.title || '',
+              targetMods,
+              targetStats,
+              maxPrice,
+              minPrice,
+              priceCurrency,
               limit: 3,
             });
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;
-          } catch { /* fallback url */ }
+          } catch { /* fallback url keeps all stat/equipment/price filters! */ }
         }
       }
 
@@ -694,10 +776,12 @@ function createLocalHubServer({
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         const queued = agentInbox.createQuestion({
+          feature: 'buildCoach',
           question: fullQ,
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
         });
+        emitEvent('agent:question', queued);
         return res.json({
           ok: true,
           modelLabel: 'Local Agent Inbox',
@@ -780,31 +864,34 @@ function createLocalHubServer({
         league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
       });
 
+      const shopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
       const stats = pobLab?.bossing || pobLab?.unbuffed || build?.stats || {};
       const recs = [];
       if (g === 'dying') {
+        const { getEffectiveActResistances } = require('./pob-parser');
+        const effRes = getEffectiveActResistances(build, pobLab?.bossing || pobLab?.unbuffed || null);
         const resGaps = [];
-        if (Number(stats.fireRes) < 75) resGaps.push(`Fire (${stats.fireRes}%)`);
-        if (Number(stats.coldRes) < 75) resGaps.push(`Cold (${stats.coldRes}%)`);
-        if (Number(stats.lightningRes) < 75) resGaps.push(`Lightning (${stats.lightningRes}%)`);
+        if (Number.isFinite(effRes.fireRes) && effRes.fireRes < effRes.target) resGaps.push(`Fire (${effRes.fireRes}%)`);
+        if (Number.isFinite(effRes.coldRes) && effRes.coldRes < effRes.target) resGaps.push(`Cold (${effRes.coldRes}%)`);
+        if (Number.isFinite(effRes.lightningRes) && effRes.lightningRes < effRes.target) resGaps.push(`Lightning (${effRes.lightningRes}%)`);
         if (resGaps.length) {
-          recs.push({ source: 'PoB2 Lab · Defenses', title: `Cap ${resGaps.join(', ')} resistance first`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
+          recs.push({ source: 'PoB2 Lab · Defenses', title: `Raise ${resGaps.join(', ')} resistance (${effRes.target === 75 ? 'cap 75%' : `target ${effRes.target}%`})`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
         }
         for (const p of (pobLab?.nextPassives || []).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
           recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (+${p.ehpDeltaPct}% EHP)`, detail: `${p.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
         }
-        if (shopperPlan?.options?.B?.title) {
-          recs.push({ source: 'Upgrade Shopper · Option B', title: shopperPlan.options.B.title, detail: shopperPlan.options.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
+        if (shopOpts.B?.title) {
+          recs.push({ source: 'Upgrade Shopper · Option B', title: shopOpts.B.title, detail: shopOpts.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
         }
       } else if (g === 'bosses') {
         const topSup = (pobLab?.supportGems?.normal || [])[0];
         if (topSup) recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
         const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
-        if (shopperPlan?.options?.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopperPlan.options.A.title, detail: shopperPlan.options.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
+        if (shopOpts.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopOpts.A.title, detail: shopOpts.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
       } else {
         const cleanBudget = String(budgetText || 'your budget').trim();
-        const opt = shopperPlan?.options?.[shopperPlan.recommendedOption || 'A'];
+        const opt = shopOpts[shopperPlan?.recommendedOption || 'A'];
         if (opt?.title) recs.push({ source: 'Upgrade Shopper', title: `${opt.title} (${opt.totalEstimatedCost || cleanBudget})`, detail: opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
         const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
         if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (+${anoint.dpsDeltaPct}% DPS / +${anoint.ehpDeltaPct}% EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
@@ -824,7 +911,27 @@ function createLocalHubServer({
       const chosenMode = mode === 'math' ? 'math' : savedMode;
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       if (chosenMode !== 'api' || !hasKey) {
-        return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback });
+        let agentQuestionId = null;
+        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.goalTriage) {
+          const snapshot = summarizeBuildForAi(build, analysis);
+          const queued = agentInbox.createQuestion({
+            feature: 'goalTriage',
+            question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+            zone: 'Quick Goal Help',
+            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          });
+          agentQuestionId = queued.id;
+          emitEvent('agent:question', queued);
+        }
+        return res.json({
+          ok: true,
+          mode: 'local-math',
+          agentQuestionId,
+          modelLabel: agentQuestionId
+            ? `Instant PoB2 Math ($0) + Sent to Quick Goal Inbox (${agentQuestionId})`
+            : 'Instant PoB2 Math ($0)',
+          ...fallback,
+        });
       }
 
       const feat = resolveFeatureAi(cfg, 'goalTriage');
@@ -918,10 +1025,12 @@ function createLocalHubServer({
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         const queued = agentInbox.createQuestion({
+          feature: 'buildCoach',
           question: fullPrompt,
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
         });
+        emitEvent('agent:question', queued);
         return res.json({
           ok: true,
           modelLabel: 'Local Agent Inbox',

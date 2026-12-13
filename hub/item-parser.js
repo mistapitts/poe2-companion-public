@@ -133,7 +133,7 @@ function parsePoe2Item(rawText) {
   let aps = null;
   let critChance = null;
 
-  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed)/i;
+  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
 
   for (let i = 1; i < sections.length; i++) {
     const lines = sections[i];
@@ -247,7 +247,7 @@ function parsePoe2Item(rawText) {
     // Handle PoE2 Advanced Mod Description headers (e.g. '{ Prefix Modifier "Stout" (Tier: 4) — Life }')
     let pendingMeta = null;
     for (const line of lines) {
-      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line) || /^Requires:/i.test(line)) {
+      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line) || /^Requires:/i.test(line) || /^(Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i.test(line) || /\b\d[\d,]*\s*Tribute\b/i.test(line)) {
         if (/^Corrupted$/i.test(line)) item.corrupted = true;
         continue;
       }

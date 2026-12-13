@@ -33,6 +33,13 @@ function getDefaultConfig() {
     aiMode: hasAnyEnvKey ? 'api' : 'agent-inbox',
     agentInboxDir: process.env.POE2_AGENT_INBOX_DIR || getDefaultInboxDir(),
     agentAnswersDir: process.env.POE2_AGENT_ANSWERS_DIR || '',
+    agentSingleInbox: true,
+    agentFeatureInboxes: {
+      askAi: '',
+      goalTriage: '',
+      upgradeShopper: '',
+      buildCoach: '',
+    },
     aiProvider: 'gemini',
     aiModels: {
       gemini: PROVIDERS.gemini.defaultModel,
@@ -77,6 +84,11 @@ function loadConfig(settingsPath) {
         ...saved,
         aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) },
         apiKeys: { ...defaults.apiKeys, ...(saved.apiKeys || {}) },
+        agentSingleInbox: saved.agentSingleInbox !== false,
+        agentFeatureInboxes: {
+          ...defaults.agentFeatureInboxes,
+          ...(saved.agentFeatureInboxes || {}),
+        },
         aiFeatureOverrides: {
           askAi: { ...defaults.aiFeatureOverrides.askAi, ...(saved.aiFeatureOverrides?.askAi || {}) },
           goalTriage: { ...defaults.aiFeatureOverrides.goalTriage, ...(saved.aiFeatureOverrides?.goalTriage || {}) },
@@ -109,6 +121,17 @@ function saveConfig(patch, settingsPath) {
   }
   if (patch.agentAnswersDir !== undefined) {
     next.agentAnswersDir = String(patch.agentAnswersDir || '').trim();
+  }
+  if (patch.agentSingleInbox !== undefined) {
+    next.agentSingleInbox = Boolean(patch.agentSingleInbox);
+  }
+  if (patch.agentFeatureInboxes && typeof patch.agentFeatureInboxes === 'object') {
+    next.agentFeatureInboxes = { ...(current.agentFeatureInboxes || { askAi: '', goalTriage: '', upgradeShopper: '', buildCoach: '' }) };
+    for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach']) {
+      if (patch.agentFeatureInboxes[fk] !== undefined) {
+        next.agentFeatureInboxes[fk] = String(patch.agentFeatureInboxes[fk] || '').trim();
+      }
+    }
   }
   if (patch.aiProvider && PROVIDERS[patch.aiProvider]) {
     next.aiProvider = patch.aiProvider;
@@ -211,6 +234,14 @@ function toPublicConfig(cfg) {
     aiMode: cfg.aiMode || 'agent-inbox',
     agentInboxDir: cfg.agentInboxDir || getDefaultInboxDir(),
     agentAnswersDir: cfg.agentAnswersDir || '',
+    agentSingleInbox: cfg.agentSingleInbox !== false,
+    agentFeatureInboxes: {
+      askAi: '',
+      goalTriage: '',
+      upgradeShopper: '',
+      buildCoach: '',
+      ...(cfg.agentFeatureInboxes || {}),
+    },
     aiProvider: cfg.aiProvider,
     aiModel: cfg.aiModels?.[cfg.aiProvider] || PROVIDERS[cfg.aiProvider]?.defaultModel || '',
     aiReady: cfg.aiMode === 'agent-inbox' ? true : isProviderReady(cfg),

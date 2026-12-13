@@ -4,6 +4,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const { looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
+const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 
 const POB_LATEST_INSTALLER_URL =
   'https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest/download/PathOfBuildingCommunity-PoE2-Setup.exe';
@@ -11,12 +12,21 @@ const POB_LATEST_INSTALLER_URL =
 function getPobExeCandidates() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  return [
-    path.join(appData, 'Path of Building Community (PoE2)', 'Path of Building-PoE2.exe'),
-    path.join(localAppData, 'Programs', 'Path of Building Community (PoE2)', 'Path of Building-PoE2.exe'),
-    path.join('C:', 'Program Files', 'Path of Building Community (PoE2)', 'Path of Building-PoE2.exe'),
-    path.join('C:', 'Program Files (x86)', 'Path of Building Community (PoE2)', 'Path of Building-PoE2.exe'),
+  const dirs = [
+    path.join(appData, 'Path of Building Community (PoE2)'),
+    path.join(localAppData, 'Programs', 'Path of Building Community (PoE2)'),
+    path.join(localAppData, 'Path of Building Community (PoE2)'),
+    path.join('C:', 'Program Files', 'Path of Building Community (PoE2)'),
+    path.join('C:', 'Program Files (x86)', 'Path of Building Community (PoE2)'),
   ];
+  const out = [];
+  for (const d of dirs) {
+    if (isValidPob2Dir(d)) {
+      out.push(path.join(d, 'Path of Building-PoE2.exe'));
+      out.push(path.join(d, 'Path of Building.exe'));
+    }
+  }
+  return out;
 }
 
 function getPobDocsDir() {
@@ -25,8 +35,15 @@ function getPobDocsDir() {
 
 function findPobExecutable(customDir = '') {
   const candidates = [];
-  if (customDir) {
-    candidates.push(path.join(String(customDir).trim(), 'Path of Building-PoE2.exe'));
+  if (customDir && isValidPob2Dir(String(customDir).trim())) {
+    const clean = String(customDir).trim();
+    candidates.push(path.join(clean, 'Path of Building-PoE2.exe'));
+    candidates.push(path.join(clean, 'Path of Building.exe'));
+  }
+  const detectedDir = findPobInstallDir(customDir);
+  if (detectedDir && isValidPob2Dir(detectedDir)) {
+    candidates.push(path.join(detectedDir, 'Path of Building-PoE2.exe'));
+    candidates.push(path.join(detectedDir, 'Path of Building.exe'));
   }
   candidates.push(...getPobExeCandidates());
   for (const p of candidates) {
@@ -99,15 +116,17 @@ function buildGuideSteps({ needsAuth }) {
 }
 
 class Pob2Bridge {
-  constructor({ userDataDir, winInput, onBuildImported, onInstallProgress }) {
+  constructor({ userDataDir, winInput, onBuildImported, onInstallProgress, shouldAutoClosePob }) {
     this.buildsDir = path.join(userDataDir, 'builds');
     fs.mkdirSync(this.buildsDir, { recursive: true });
     this.winInput = winInput;
     this.onBuildImported = onBuildImported;
     this.onInstallProgress = onInstallProgress;
+    this.shouldAutoClosePob = typeof shouldAutoClosePob === 'function' ? shouldAutoClosePob : (() => false);
 
     this.guideWindow = null;
     this.sessionActive = false;
+    this.launchedPobPid = null;
     this.steps = [];
     this.stepIndex = 0;
     this.completed = false;
@@ -381,6 +400,7 @@ class Pob2Bridge {
 
     const bounds = await this.winInput.getPobWindowBounds();
     if (bounds.found) {
+      this.launchedPobPid = null; // Never auto-close a PoB2 window the user already had open!
       await this.winInput.focusPob();
       return { ok: true, alreadyRunning: true };
     }
@@ -391,9 +411,24 @@ class Pob2Bridge {
         detached: true,
         stdio: 'ignore',
       });
+      const spawnOk = await new Promise((resolve) => {
+        let settled = false;
+        child.once('error', () => {
+          if (!settled) { settled = true; resolve(false); }
+        });
+        child.once('spawn', () => {
+          if (!settled) { settled = true; resolve(true); }
+        });
+        setTimeout(() => {
+          if (!settled) { settled = true; resolve(true); }
+        }, 300);
+      });
+      if (!spawnOk) return { ok: false, error: 'Failed to launch Path of Building (PoE2).' };
+      this.launchedPobPid = child.pid || null;
       child.unref();
-      return { ok: true, alreadyRunning: false };
+      return { ok: true, alreadyRunning: false, pid: this.launchedPobPid };
     } catch (err) {
+      this.launchedPobPid = null;
       return { ok: false, error: err.message };
     }
   }
@@ -467,20 +502,37 @@ class Pob2Bridge {
     this.saveBuild(build);
     this.completed = true;
     this.importedName = build.characterName;
-    this.completedMessage =
-      `✅ Imported ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${build.skills.length} skill groups)! ` +
-      'You can save this profile in PoB if you want, or just close PoB without saving. Future updates take 4 quick clicks (~10s)!';
+    let autoClosedPob = false;
+    const pidToClose = this.launchedPobPid;
+    if (this.shouldAutoClosePob() && pidToClose && this.winInput?.closePobByPid) {
+      this.launchedPobPid = null;
+      try {
+        const closeRes = await this.winInput.closePobByPid(pidToClose);
+        autoClosedPob = Boolean(closeRes?.ok);
+      } catch {
+        autoClosedPob = false;
+      }
+    }
+
+    this.completedMessage = autoClosedPob
+      ? `✅ Imported ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${build.skills.length} skill groups) and closed Path of Building 2!`
+      : `✅ Imported ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${build.skills.length} skill groups)! ` +
+        'You can save this profile in PoB if you want, or just close PoB without saving. Future updates take 4 quick clicks (~10s)!';
     this._pushGuideState();
 
     const analysis = analyzeBuild(build);
     if (this.onBuildImported) {
-      this.onBuildImported({ build, analysis, source: sourceLabel, message: this.completedMessage });
+      this.onBuildImported({ build, analysis, source: sourceLabel, message: this.completedMessage, autoClosedPob });
     }
 
-    // Auto-close the PoB guide banner cleanly after 9s so it doesn't linger
-    setTimeout(() => {
-      if (this.completed) this.stopGuideSession();
-    }, 9000);
+    if (autoClosedPob) {
+      this.stopGuideSession();
+    } else {
+      // Auto-close the PoB guide banner cleanly after 9s so it doesn't linger
+      setTimeout(() => {
+        if (this.completed) this.stopGuideSession();
+      }, 9000);
+    }
     return true;
   }
 

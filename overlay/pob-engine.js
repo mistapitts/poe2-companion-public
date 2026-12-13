@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -25,19 +25,124 @@ function encodeXmlToPobCode(xmlText = '') {
   return deflated.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+function isValidPob2Dir(dir) {
+  if (!dir) return false;
+  try {
+    if (!fs.existsSync(path.join(dir, 'lua51.dll')) || !fs.existsSync(path.join(dir, 'Launch.lua'))) {
+      return false;
+    }
+    // Strictly distinguish Path of Building (PoE2) from Path of Building (PoE1)!
+    if (fs.existsSync(path.join(dir, 'Path of Building-PoE2.exe'))) return true;
+    const manifestPath = path.join(dir, 'manifest.xml');
+    if (fs.existsSync(manifestPath)) {
+      const head = fs.readFileSync(manifestPath, 'utf8').slice(0, 2048);
+      if (/PathOfBuilding-PoE2|PoE2/i.test(head)) return true;
+      if (/PathOfBuildingCommunity\/PathOfBuilding["'/\s>]/i.test(head)) return false;
+    }
+    if (fs.existsSync(path.join(dir, 'Modules', 'BuildExportPoE2.lua'))) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+let cachedPob2DirResult = { initialized: false, dir: null, customDir: '' };
+let cachedRegistryPob2Dirs = [];
+let registryScanInFlight = false;
+
+function invalidatePobDiscoveryCache() {
+  cachedPob2DirResult = { initialized: false, dir: null, customDir: '' };
+  cachedRegistryPob2Dirs = [];
+}
+
+function warmPobDiscoveryCache() {
+  if (process.platform !== 'win32' || registryScanInFlight) return;
+  registryScanInFlight = true;
+  const regRoots = [
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const found = new Set();
+  let remaining = regRoots.length;
+  for (const root of regRoots) {
+    execFile(
+      'reg.exe',
+      ['query', root, '/s', '/f', 'Path of Building'],
+      { encoding: 'utf8', timeout: 2200, windowsHide: true },
+      (_err, stdout) => {
+        try {
+          if (stdout) {
+            const blocks = stdout.split(/\r?\n\r?\n+/);
+            for (const blk of blocks) {
+              if (!/poe2/i.test(blk)) continue;
+              for (const ln of blk.split(/\r?\n/)) {
+                const m = ln.match(/^\s*(?:InstallLocation|DisplayIcon|UninstallString)\s+REG_\w+\s+(.+)$/i);
+                if (!m) continue;
+                let raw = m[1].trim().replace(/^"+|"+$/g, '');
+                raw = raw.replace(/,\d+$/, '').replace(/\s+\/.*$/, '').trim().replace(/^"+|"+$/g, '');
+                const dir = /\.(?:exe|ico)$/i.test(raw) ? path.dirname(raw) : raw;
+                if (dir && isValidPob2Dir(dir)) found.add(path.resolve(dir));
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+        remaining -= 1;
+        if (remaining <= 0) {
+          registryScanInFlight = false;
+          if (found.size > 0) {
+            cachedRegistryPob2Dirs = Array.from(found);
+            cachedPob2DirResult.initialized = false;
+          }
+        }
+      }
+    );
+  }
+}
+
 function findPobInstallDir(customDir = '') {
-  const candidates = [
-    customDir ? String(customDir).trim() : '',
-    path.join(process.env.APPDATA || '', 'Path of Building Community (PoE2)'),
-    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Path of Building Community (PoE2)'),
-    path.join(process.env.LOCALAPPDATA || '', 'Path of Building Community (PoE2)'),
-    'C:\\Program Files\\Path of Building Community (PoE2)',
+  const cleanCustom = String(customDir || '').trim();
+  if (cleanCustom && isValidPob2Dir(cleanCustom)) return cleanCustom;
+  if (cachedPob2DirResult.initialized && cachedPob2DirResult.customDir === cleanCustom) {
+    if (!cachedPob2DirResult.dir || isValidPob2Dir(cachedPob2DirResult.dir)) {
+      return cachedPob2DirResult.dir;
+    }
+  }
+  const folderNames = [
+    'Path of Building Community (PoE2)',
+    'Path of Building (PoE2)',
+    'PathOfBuilding-PoE2',
+    'PathOfBuildingCommunity-PoE2',
+  ];
+  const roots = [
+    process.env.APPDATA || '',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : '',
+    process.env.LOCALAPPDATA || '',
+    process.env.ProgramFiles || 'C:\\Program Files',
+    process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+    process.env.ProgramData || 'C:\\ProgramData',
+    'C:\\Games',
   ].filter(Boolean);
-  for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'lua51.dll')) && fs.existsSync(path.join(dir, 'Launch.lua'))) {
+
+  for (const r of roots) {
+    for (const fn of folderNames) {
+      const dir = path.join(r, fn);
+      if (isValidPob2Dir(dir)) {
+        cachedPob2DirResult = { initialized: true, dir, customDir: cleanCustom };
+        return dir;
+      }
+    }
+  }
+  for (const dir of cachedRegistryPob2Dirs) {
+    if (isValidPob2Dir(dir)) {
+      cachedPob2DirResult = { initialized: true, dir, customDir: cleanCustom };
       return dir;
     }
   }
+  warmPobDiscoveryCache();
+  cachedPob2DirResult = { initialized: true, dir: null, customDir: cleanCustom };
   return null;
 }
 
@@ -77,6 +182,7 @@ class Pob2HeadlessEngine {
 
   setCustomDir(dir = '') {
     const next = String(dir || '').trim();
+    invalidatePobDiscoveryCache();
     if (next !== this.customDir) {
       this.customDir = next;
       this.stop();
@@ -350,6 +456,7 @@ if ($rc -ne 0) {
       waystoneTier: opts.waystoneTier || 'auto',
       farmingGoal: opts.farmingGoal || 'balanced',
       includeAnoints: opts.includeAnoints !== false,
+      socketGroupIndex: opts.socketGroupIndex ? Number(opts.socketGroupIndex) : undefined,
     }, 45000);
   }
 
@@ -396,6 +503,19 @@ if ($rc -ne 0) {
     return res;
   }
 
+  async exportPoe2Build(xml, req = {}) {
+    return this.sendCommand({
+      cmd: 'EXPORT_POE2_BUILD',
+      xml,
+      characterName: req.characterName || '',
+      buildName: req.buildName || req.characterName || 'PoE2 Companion Build',
+      selectedPassives: Array.isArray(req.selectedPassives) ? req.selectedPassives : [],
+      selectedAscendancy: Array.isArray(req.selectedAscendancy) ? req.selectedAscendancy : [],
+      selectedSupports: Array.isArray(req.selectedSupports) ? req.selectedSupports : [],
+      selectedItems: Array.isArray(req.selectedItems) ? req.selectedItems : [],
+    }, 25000);
+  }
+
   stop() {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -421,6 +541,9 @@ if ($rc -ne 0) {
 
 module.exports = {
   Pob2HeadlessEngine,
+  isValidPob2Dir,
   encodeXmlToPobCode,
   findPobInstallDir,
+  warmPobDiscoveryCache,
+  invalidatePobDiscoveryCache,
 };

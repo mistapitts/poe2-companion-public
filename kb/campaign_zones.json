@@ -238,7 +238,8 @@
       "connectedZones": [
         "The Grelwood",
         "Cemetery of the Eternals"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 1 Verisium Runestone (1/3) — Inspect & clear the Runestone here for Farrow (The Runeseeker) to unlock Act 1's Lost Catacombs Runic Vault."
     },
     {
       "name": "Cemetery of the Eternals",
@@ -368,7 +369,8 @@
         "Cemetery of the Eternals",
         "Freythorn",
         "Ogham Farmlands"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 1 Verisium Runestone (2/3) — Find & clear the Runestone here to progress Farrow's Verisium Anvil unlock."
     },
     {
       "name": "Freythorn",
@@ -419,7 +421,8 @@
       "connectedZones": [
         "Hunting Grounds",
         "Ogham Village"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 1 Verisium Runestone (3/3) — Final Act 1 Runestone before entering the Lost Catacombs Runic Vault (unlocks Verisium Anvil & basic Runeforging!)."
     },
     {
       "name": "Ogham Village",
@@ -760,7 +763,8 @@
       "connectedZones": [
         "Mastodon Badlands",
         "The Ardura Caravan"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 2 Verisium Runestone (1/3 · Preserved Witness) — Clear this Runestone for Farrow (complete Act 1 Lost Catacombs Vault first so recipes do not lock!)."
     },
     {
       "name": "Keth",
@@ -796,7 +800,8 @@
       "connectedZones": [
         "The Ardura Caravan",
         "The Lost City"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 2 Verisium Runestone (2/3 · Emerging Arm) — Clear this Runestone in Keth for Farrow's Act 2 Runic Vault."
     },
     {
       "name": "The Lost City",
@@ -900,7 +905,8 @@
         "The Ardura Caravan",
         "Path of Mourning",
         "The Spires of Deshar"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 2 Verisium Runestone (3/3 · Warding Hand) — Final Act 2 Runestone before the Cave Mouth Runic Vault (unlocks Runic Inscriptions & advanced recipes!)."
     },
     {
       "name": "Path of Mourning",
@@ -1070,7 +1076,8 @@
         "The Venom Crypts",
         "Infested Barrens",
         "The Matlan Waterways"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 3 Verisium Runestone (1/3) — Clear this Runestone for Farrow's Act 3 Mystic Refuge Vault."
     },
     {
       "name": "The Venom Crypts",
@@ -1093,7 +1100,8 @@
       "connectedZones": [
         "Jungle Ruins",
         "Ziggurat Encampment"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 3 Verisium Runestone (2/3) — Clear the Runestone inside The Venom Crypts for Farrow."
     },
     {
       "name": "Infested Barrens",
@@ -1150,7 +1158,8 @@
       "connectedZones": [
         "The Matlan Waterways",
         "Ziggurat Encampment"
-      ]
+      ],
+      "verisiumNote": "🔮 Act 3 Verisium Runestone (3/3) — Final Act 3 Runestone before the Mystic Refuge Runic Vault (unlocks Runic Ward on Uniques & Verisium Anvil upgrades!)."
     },
     {
       "name": "Chimeral Wetlands",
@@ -2664,6 +2673,240 @@
         }
       ],
       "connectedZones": []
+    },
+    {
+      "name": "Hidden Grotto",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Zar Wali, the Bone Tyrant",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Zar Wali, the Bone Tyrant",
+        "damageType": "Fire / Physical (High Fire Res)",
+        "watchOut": "Tor Gul-style bone wall & sweeping fire breath — roll behind him when he rears up for the wide bone slam or burning corridor cone.",
+        "special": "High Fire Resistance — bring Fire Exposure/Penetration if playing Fire. Watch for ground fire pools in narrow cave corridors."
+      },
+      "requiredObjective": "Defeat Zar Wali, the Bone Tyrant.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Narrow winding cavern tunnels — hug one wall to avoid backtracking to the boss arena.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Decay",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Fungus Behemoth",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Fungus Behemoth",
+        "damageType": "Chaos / Physical / Poison",
+        "watchOut": "Spore ground clouds & leaping slam — avoid standing in glowing fungal patches and roll perpendicular to his charged slam.",
+        "special": "Similar kit to Act 1 Rotten Druid; Chaos Resistance & Poison immunity charm help hugely."
+      },
+      "requiredObjective": "Defeat The Fungus Behemoth.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Tight fungal corridors — watch for explosive spore pods when dashing around corners.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Blooming Field",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Black Crow",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Black Crow",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Crowbell-style multi-hit bell slam & charging rush — roll THROUGH his windup rather than straight backward.",
+        "special": "High physical burst; save dodge roll for the final heavy overhead strike."
+      },
+      "requiredObjective": "Defeat The Black Crow.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open field with hedgerows — great layout for Breach & Delirium.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Savannah",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Caedron, the Hyena Lord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Caedron, the Hyena Lord",
+        "damageType": "Physical / Fire",
+        "watchOut": "Fast hyena pack summons & leaping spear thrusts — clear adds quickly so you do not get body-blocked during his leap slam.",
+        "special": "Wide open map — one of the best layouts for Breach, Expedition, and Delirium."
+      },
+      "requiredObjective": "Defeat Caedron, the Hyena Lord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open circular plains — loop the perimeter first then sweep the center.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Rustbowl",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gozen, Rebellious Rustlord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gozen, Rebellious Rustlord",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Wide sweeping cleaves & delayed ground spikes — stay close to circle behind his frontal cone.",
+        "special": "Watch for heavy Bleed stacks if hit by his spinning sweep."
+      },
+      "requiredObjective": "Defeat Gozen, Rebellious Rustlord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open desert basin — boss arena sits in a fenced compound near the edge.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Steppe",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Gozen, Rebellious Rustlord",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Gozen, Rebellious Rustlord",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Wide sweeping cleaves & delayed ground spikes — roll behind him during frontal windups.",
+        "special": "Large open grassy plain — fast clear layout for mechanics."
+      },
+      "requiredObjective": "Defeat Gozen, Rebellious Rustlord.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Open layout — sweep clockwise around the outer ridge.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sandspit",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "The Sandstrider",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "The Sandstrider",
+        "damageType": "Physical / Lightning",
+        "watchOut": "Burrowing emerge slam & rolling charge — keep moving whenever it dives underground so you never eat the pop-up hit.",
+        "special": "Linear beach layout — super fast boss rush map."
+      },
+      "requiredObjective": "Defeat The Sandstrider.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Straight coastline — run straight along the shoreline to the boss arena.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Crypt",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Meltwax, Mockery of Faith",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Meltwax, Mockery of Faith",
+        "damageType": "Fire / Physical",
+        "watchOut": "Molten wax pools & delayed fire slams — keep kiting out of burning wax patches in the small boss room.",
+        "special": "Tight indoor corridors — watch doorways for on-death explosions."
+      },
+      "requiredObjective": "Defeat Meltwax, Mockery of Faith.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Compact underground rooms — fast clear with minimal backtracking.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sulphuric Caverns",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Lord of the Pit & The Bone Colossus",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Lord of the Pit & The Bone Colossus",
+        "damageType": "Physical / Chaos / Fire",
+        "watchOut": "Dual boss arena — focus one down first so you are not overlapping heavy slams with ground Degens.",
+        "special": "Do not get cornered between both bosses; keep both on screen."
+      },
+      "requiredObjective": "Defeat both cavern bosses.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Dual-boss map — clear surrounding packs before pulling both bosses.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Willow",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Connal, the Tormented",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Connal, the Tormented",
+        "damageType": "Cold / Chaos / Physical",
+        "watchOut": "Tree-root snares & sweeping slam arcs — break line of sight only briefly and watch out for dense forest trees hiding ground effects.",
+        "special": "Dense canopy can obscure ground degens — watch boss animations closely."
+      },
+      "requiredObjective": "Defeat Connal, the Tormented.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Dense woods — follow the faint dirt paths toward the arena clearing.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Oasis",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Ishtaroth, the Perennial",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Ishtaroth, the Perennial",
+        "damageType": "Cold / Water / Physical",
+        "watchOut": "Expanding water waves & freezing surges — watch for wide arena waves and keep a Thawing Charm handy.",
+        "special": "Open palm-ringed oasis — easy visibility for dodging ground waves."
+      },
+      "requiredObjective": "Defeat Ishtaroth, the Perennial.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Circular oasis around central water — loop the outer ring.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Sump",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Brakka, the Withered Crone",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Brakka, the Withered Crone",
+        "damageType": "Chaos / Poison / Fire",
+        "watchOut": "Volatile swamp orbs & toxic cauldrons — dodge out of purple/green ground pools immediately.",
+        "special": "Similar to Ignagduk/bog witch mechanics — Chaos Res & movement speed help hugely."
+      },
+      "requiredObjective": "Defeat Brakka, the Withered Crone.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Swamp boardwalks & islets — boss arena is usually on a wide mud platform.",
+      "rewards": [],
+      "connectedZones": []
+    },
+    {
+      "name": "Ravine",
+      "act": "Endgame Map",
+      "isEndgameBossMap": false,
+      "bossName": "Tetzcatl, the Blazing Guardian",
+      "questName": "Atlas Waystone Map",
+      "bossTips": {
+        "boss": "Tetzcatl, the Blazing Guardian",
+        "damageType": "Fire / Physical",
+        "watchOut": "Heavy molten slams & sweeping fire beams — roll behind him before the beam sweeps across the canyon.",
+        "special": "Cap Fire Resistance (75%) before pushing high-tier Ravine maps."
+      },
+      "requiredObjective": "Defeat Tetzcatl, the Blazing Guardian.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Linear canyon path — very straight boss rush.",
+      "rewards": [],
+      "connectedZones": []
     }
   ],
   "extraBosses": [
@@ -2778,5 +3021,49 @@
       ],
       "notes": "Apply Olroth's Logbook directly on the Atlas to reveal Obscure Island and challenge Olroth, Origin of the Fall."
     }
-  ]
+  ],
+  "verisiumGuide": {
+    "title": "Verisium Runes, Runestones & Runic Vaults (The Runeseeker — Farrow)",
+    "warning": "Do NOT skip Runic Vaults out of order! Complete Act 1 (Lost Catacombs) → Act 2 (Cave Mouth) → Act 3 (Mystic Refuge) sequentially so recipe unlocks never get gated.",
+    "acts": [
+      {
+        "act": "Act 1",
+        "runestones": [
+          "The Grim Tangle",
+          "Hunting Grounds",
+          "Ogham Farmlands"
+        ],
+        "vault": "Lost Catacombs",
+        "reward": "Unlocks the Verisium Anvil & basic Runeforging recipes."
+      },
+      {
+        "act": "Act 2",
+        "runestones": [
+          "The Bone Pits (Preserved Witness)",
+          "Keth (Emerging Arm)",
+          "Deshar (Warding Hand)"
+        ],
+        "vault": "Cave Mouth",
+        "reward": "Unlocks Runic Inscriptions & advanced crafting recipes."
+      },
+      {
+        "act": "Act 3",
+        "runestones": [
+          "Jungle Ruins",
+          "The Venom Crypts",
+          "The Azak Bog"
+        ],
+        "vault": "Mystic Refuge",
+        "reward": "Unlocks Runic Ward application on Unique gear & higher Verisium Anvil upgrades."
+      },
+      {
+        "act": "Acts 4–6 & Endgame",
+        "runestones": [
+          "Dynamic Verisium Remnants & Rune-Scribing encounters across Acts 4, 5 & 6"
+        ],
+        "vault": "Ruins of Kingsmarch (Endgame Expedition / Logbooks)",
+        "reward": "High-tier Verisium currency, advanced combination recipes, and Expedition Noble Runes (Countess Seske, Thane Grannell, Courtesan Mannan, Fenumus)."
+      }
+    ]
+  }
 }

@@ -20,7 +20,12 @@ const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
 const { TradeBrowserManager } = require('./trade-browser');
 const { Pob2Bridge } = require('./pob-bridge');
-const { Pob2HeadlessEngine } = require('./pob-engine');
+const { Pob2HeadlessEngine, isValidPob2Dir, warmPobDiscoveryCache } = require('./pob-engine');
+const {
+  getBuildPlannerDir,
+  listExistingBuildFiles,
+  writeOrMergeBuildFile,
+} = require('./build-planner-export');
 const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { ClientLogWatcher } = require('./client-log');
 const {
@@ -61,6 +66,8 @@ let returnFocusToPoe2OnClose = false;
 let overlayPausedGame = false;
 let isFlushingFrame = false;
 let lastHoverAllowClick = false;
+let suppressBlurCloseUntil = 0;
+let externalTradeHandoff = false;
 const launchedInAutostart = process.argv.includes('--autostart');
 
 const winInput = new WindowsInputBridge();
@@ -82,11 +89,13 @@ function getDefaultClientConfig() {
     voiceTldrEnabled: false,
     onlyShowInPoe2: true,
     autoStartWithPoe2: false,
-    tradeBrowser: 'auto-popup',
+    tradeBrowser: 'system',
+    tradeBrowserDefaultMigrated: true,
     autoCloseTradePopup: true,
     pobLabAutoMode: 'town',
     pobCustomDir: '',
     pobLastRunMs: 7000,
+    autoClosePobAfterImport: false,
     autoPauseOnOpen: true,
     skipPauseInTown: true,
     pauseKey: 'esc',
@@ -162,7 +171,7 @@ function loadClientConfig() {
   if (fs.existsSync(p)) {
     try {
       const saved = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
-      return {
+      const merged = {
         ...defaults,
         ...saved,
         hotkeys: { ...defaults.hotkeys, ...(saved.hotkeys || {}) },
@@ -199,6 +208,18 @@ function loadClientConfig() {
           toastStack: { ...defaults.hudLayout.toastStack, ...(saved.hudLayout?.toastStack || {}) },
         },
       };
+      if (saved.tradeBrowserDefaultMigrated !== true) {
+        merged.tradeBrowserDefaultMigrated = true;
+        if (!saved.tradeBrowser || saved.tradeBrowser === 'auto-popup') {
+          merged.tradeBrowser = 'system';
+        }
+        try {
+          fs.writeFileSync(p, JSON.stringify(merged, null, 2), 'utf8');
+        } catch {
+          // ignore
+        }
+      }
+      return merged;
     } catch {
       return defaults;
     }
@@ -258,12 +279,21 @@ async function startEmbeddedLocalApi() {
   });
 }
 
+function isLikelyPoeItemText(txt) {
+  const s = String(txt || '').trim();
+  return s.length > 10 && /^(Item Class:|Rarity:)/im.test(s);
+}
+
 async function captureItemFromCursor() {
   const before = clipboard.readText();
   const focused = await winInput.isPoe2Focused();
-  if (focused) await winInput.sendCopy();
+  if (!focused) return '';
+  await winInput.sendCopy();
   const after = clipboard.readText();
-  return after || before || '';
+  if (after && after !== before && isLikelyPoeItemText(after)) {
+    return after;
+  }
+  return '';
 }
 
 async function captureScreenBase64() {
@@ -306,11 +336,14 @@ function setOverlayInteractive(interactive) {
   const cfg = loadClientConfig();
   if (interactive) {
     if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
+    externalTradeHandoff = false;
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setFocusable(true);
     mainWindow.setIgnoreMouseEvents(false);
     mainWindow.show();
     mainWindow.focus();
   } else {
+    externalTradeHandoff = false;
     const shouldRefocusPoe2 = returnFocusToPoe2OnClose;
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
@@ -444,13 +477,114 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
   });
 }
 
+let snipInProgress = false;
+
+async function captureCursorRegionOcr() {
+  try {
+    const pt = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(pt) || screen.getPrimaryDisplay();
+    const { width, height } = display.size;
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: Math.min(width, 1920), height: Math.min(height, 1080) },
+    });
+    const matched = sources.find((s) => String(s.display_id || '') === String(display.id)) || sources[0];
+    const img = matched?.thumbnail;
+    if (!img || img.isEmpty()) return '';
+    const sz = img.getSize();
+    const scaleX = sz.width / Math.max(1, width);
+    const scaleY = sz.height / Math.max(1, height);
+    const cx = Math.round((pt.x - display.bounds.x) * scaleX);
+    const cy = Math.round((pt.y - display.bounds.y) * scaleY);
+    const cropW = Math.min(sz.width, Math.round(760 * scaleX));
+    const cropH = Math.min(sz.height, Math.round(620 * scaleY));
+    const x = Math.max(0, Math.min(sz.width - cropW, cx - Math.round(cropW / 2)));
+    const y = Math.max(0, Math.min(sz.height - cropH, cy - Math.round(cropH / 2)));
+    const cropped = img.crop({ x, y, width: cropW, height: cropH });
+    const tmpPath = path.join(os.tmpdir(), `poe2_ritual_ocr_${Date.now()}.png`);
+    fs.writeFileSync(tmpPath, cropped.toPNG());
+    try {
+      return (await winInput.ocrImageFile(tmpPath, 1800)) || '';
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  } catch {
+    return '';
+  }
+}
+
+async function captureScreenSnipFromUser() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Overlay window unavailable.' };
+  if (snipInProgress) return { ok: false, error: 'A screen snip is already in progress.' };
+  snipInProgress = true;
+  suppressBlurCloseUntil = Date.now() + 48000;
+  const prevImg = clipboard.readImage();
+  const prevSig = prevImg && !prevImg.isEmpty() ? prevImg.toDataURL().slice(0, 200) + ':' + prevImg.toPNG().length : '';
+
+  const wasVisible = mainWindow.isVisible();
+  const wasInteractive = modalOrEditInteractive;
+  let capturedDataUrl = '';
+  try {
+    try {
+      mainWindow.setAlwaysOnTop(false);
+      if (wasVisible) mainWindow.hide();
+    } catch { /* ignore */ }
+
+    await new Promise((r) => setTimeout(r, 180));
+    try {
+      shell.openExternal('ms-screenclip:');
+    } catch {
+      // fallback: user can still press Win+Shift+S
+    }
+
+    const deadline = Date.now() + 45000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 300));
+      const curImg = clipboard.readImage();
+      if (curImg && !curImg.isEmpty()) {
+        const curPng = curImg.toPNG();
+        const curSig = curImg.toDataURL().slice(0, 200) + ':' + curPng.length;
+        if (curSig !== prevSig) {
+          const sz = curImg.getSize();
+          const resized = sz.width > 1400 ? curImg.resize({ width: 1400 }) : curImg;
+          capturedDataUrl = `data:image/jpeg;base64,${resized.toJPEG(82).toString('base64')}`;
+          break;
+        }
+      }
+    }
+  } finally {
+    snipInProgress = false;
+    suppressBlurCloseUntil = Date.now() + 1500;
+    try {
+      if (wasVisible && !mainWindow.isDestroyed()) {
+        if (wasInteractive) {
+          setOverlayInteractive(true);
+        } else {
+          mainWindow.showInactive();
+          mainWindow.setAlwaysOnTop(true, 'screen-saver');
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  if (!capturedDataUrl) {
+    return { ok: false, cancelled: true, error: 'Snip cancelled or timed out. You can also press Win+Shift+S anytime and Ctrl+V right into the report!' };
+  }
+  return { ok: true, dataUrl: capturedDataUrl };
+}
+
 async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const itemText = await captureItemFromCursor();
+  let ocrRitualText = '';
+  if (!itemText) {
+    ocrRitualText = await captureCursorRegionOcr();
+  }
   await maybePausePoe2BeforeOpening();
   setOverlayInteractive(true);
   mainWindow.webContents.send('overlay:open-price-check', {
     itemText,
+    ocrRitualText,
     zone: logWatcher ? logWatcher.currentZone : null,
   });
 }
@@ -533,12 +667,24 @@ async function syncPoe2FocusAndMacros() {
     if (mainWindow.isVisible()) mainWindow.hide();
     return;
   }
+  if (snipInProgress) {
+    return;
+  }
   if (cfg.onlyShowInPoe2 === false) {
     if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;
   }
 
   if (modalOrEditInteractive || inOverlay) {
+    if (externalTradeHandoff) {
+      if (inPoe2 || inOverlay) {
+        externalTradeHandoff = false;
+        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+        mainWindow.setIgnoreMouseEvents(false);
+        if (!mainWindow.isVisible()) mainWindow.show();
+      }
+      return;
+    }
     if (!mainWindow.isVisible()) mainWindow.show();
     return;
   }
@@ -608,10 +754,14 @@ function createWindow() {
 
     setTimeout(async () => {
       if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
+      if (snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil || tradeBrowser.isTradeWindowFocused()) {
+        return;
+      }
       const fgTitle = await winInput.getActiveWindowTitle().catch(() => '');
       const inOverlay = /poe2 companion/i.test(fgTitle);
       const inPoe2 = /path of exile 2/i.test(fgTitle);
-      if (!inOverlay && !inPoe2 && fgTitle) {
+      const inTradeWindow = /poe2 trade/i.test(fgTitle);
+      if (!inOverlay && !inPoe2 && !inTradeWindow && fgTitle) {
         returnFocusToPoe2OnClose = false;
         lastPoe2Focused = false;
         sendToRenderer('overlay:force-close-modal', {});
@@ -753,6 +903,7 @@ app.whenReady().then(async () => {
   winInput.start();
   const cfg = loadClientConfig();
   if (cfg.pobCustomDir) pobEngine.setCustomDir(cfg.pobCustomDir);
+  warmPobDiscoveryCache();
   if (cfg.autoStartWithPoe2) applyAutoStartSetting(true);
   createWindow();
   createTray();
@@ -792,16 +943,24 @@ app.whenReady().then(async () => {
   ipcMain.handle('overlay:open-trade-url', async (_e, url) => {
     const cur = loadClientConfig();
     const bounds = screen.getPrimaryDisplay().bounds;
-    return tradeBrowser.openTradeUrl(url, { preference: cur.tradeBrowser || 'auto-popup', bounds });
+    const pref = cur.tradeBrowser || 'system';
+    suppressBlurCloseUntil = Date.now() + 2500;
+    const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds });
+    if (res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
+      externalTradeHandoff = true;
+      mainWindow.setAlwaysOnTop(false);
+      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    }
+    return res;
   });
   ipcMain.handle('overlay:get-trade-browsers', () => {
     const cur = loadClientConfig();
     const detected = tradeBrowser.getDetectedBrowsers();
     return {
       ...detected,
-      preference: cur.tradeBrowser || 'auto-popup',
+      preference: cur.tradeBrowser || 'system',
       autoCloseTradePopup: cur.autoCloseTradePopup !== false,
-      resolvedLabel: tradeBrowser.getResolvedLabel(cur.tradeBrowser || 'auto-popup'),
+      resolvedLabel: tradeBrowser.getResolvedLabel(cur.tradeBrowser || 'system'),
     };
   });
   ipcMain.handle('overlay:open-folder', (_e, dirPath) => {
@@ -810,6 +969,16 @@ app.whenReady().then(async () => {
       return shell.openPath(dirPath);
     }
     return false;
+  });
+  ipcMain.handle('overlay:pick-folder', async (_e, title) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: String(title || 'Select Folder'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths.length) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, dir: res.filePaths[0] };
   });
   ipcMain.handle('overlay:copy-clipboard', (_e, text) => {
     clipboard.writeText(String(text || ''));
@@ -850,7 +1019,14 @@ app.whenReady().then(async () => {
   pobBridge = new Pob2Bridge({
     userDataDir: app.getPath('userData'),
     winInput,
-    onBuildImported: (payload) => sendToRenderer('overlay:pob-imported', payload),
+    shouldAutoClosePob: () => Boolean(loadClientConfig().autoClosePobAfterImport),
+    onBuildImported: (payload) => {
+      sendToRenderer('overlay:pob-imported', payload);
+      if (payload?.autoClosedPob && mainWindow && !mainWindow.isDestroyed()) {
+        setOverlayInteractive(true);
+        sendToRenderer('overlay:open-drawer', { tab: 'build' });
+      }
+    },
     onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
   });
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
@@ -864,9 +1040,8 @@ app.whenReady().then(async () => {
       return { ok: false, canceled: true };
     }
     const chosen = res.filePaths[0];
-    const hasEngine = fs.existsSync(path.join(chosen, 'lua51.dll')) && fs.existsSync(path.join(chosen, 'Launch.lua'));
-    if (!hasEngine) {
-      return { ok: false, error: 'That folder does not contain Path of Building (PoE2) engine files (lua51.dll and Launch.lua).' };
+    if (!isValidPob2Dir(chosen)) {
+      return { ok: false, error: 'That folder does not look like a Path of Building Community (PoE2) install (must be the PoE2 edition, not PoE1).' };
     }
     saveClientConfig({ pobCustomDir: chosen });
     pobEngine.setCustomDir(chosen);
@@ -946,7 +1121,46 @@ app.whenReady().then(async () => {
     if (!xml) return { ok: false, error: 'No PoB2 XML available for what-if simulation.' };
     return pobEngine.simulateWhatIf(xml, payload);
   });
+  ipcMain.handle('pob:list-build-planner-files', () => listExistingBuildFiles());
+  ipcMain.handle('pob:open-build-planner-dir', () => {
+    const dir = getBuildPlannerDir();
+    fs.mkdirSync(dir, { recursive: true });
+    return shell.openPath(dir);
+  });
+  ipcMain.handle('pob:export-build-planner', async (_e, payload = {}) => {
+    try {
+      const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+      if (!xml) return { ok: false, error: 'Re-import your character from Path of Building 2 once before exporting to the in-game Build Planner.' };
+      const exp = await pobEngine.exportPoe2Build(xml, payload);
+      if (!exp?.ok) return { ok: false, error: exp?.error || 'Could not generate PoE 2 Build Planner export.' };
+      return writeOrMergeBuildFile({
+        mode: payload.mode === 'merge' ? 'merge' : 'new',
+        targetFileName: payload.targetFileName || '',
+        buildName: payload.buildName || payload.characterName || 'PoE2 Companion Build',
+        treeVersion: exp.treeVersion || '1.0',
+        fullBuildObj: exp.fullBuildObj,
+        addedEntries: exp.addedEntries || {},
+        mainSkillId: exp.mainSkillId || '',
+      });
+    } catch (err) {
+      return { ok: false, error: err.message || 'Build Planner export failed.' };
+    }
+  });
   ipcMain.handle('overlay:read-clipboard', () => clipboard.readText() || '');
+  ipcMain.handle('overlay:capture-screen-snip', () => captureScreenSnipFromUser());
+  ipcMain.handle('overlay:scan-ritual-ocr', async () => {
+    const snip = await captureScreenSnipFromUser();
+    if (!snip.ok || !snip.dataUrl) return snip;
+    const b64 = snip.dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    const tmpPath = path.join(os.tmpdir(), `poe2_ritual_snip_${Date.now()}.jpg`);
+    fs.writeFileSync(tmpPath, Buffer.from(b64, 'base64'));
+    try {
+      const text = (await winInput.ocrImageFile(tmpPath, 2400)) || '';
+      return { ok: true, text, lines: text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  });
 });
 
 app.on('will-quit', () => {

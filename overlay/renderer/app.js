@@ -432,14 +432,17 @@ function renderZoneGuideWidget() {
   const widget = $('widget-zoneGuide');
   const g = state.currentZoneGuide;
 
-  if (opts.enabled === false || (!g && !state.currentZoneKbEntries.length)) {
+  if (opts.enabled === false || (!g && !state.currentZoneKbEntries.length && !state.currentZone)) {
     if (!state.hudEditMode) widget.classList.add('hidden');
     return;
   }
 
   widget.classList.remove('hidden');
   widget.classList.toggle('chase-boss', Boolean(g?.isEndgameBossMap));
-  const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : 'PoE2';
+  const isHideoutZone = !g && /\bhideout\b/i.test(state.currentZone || '');
+  const charLvl = Number(state.autoCharacter?.level || 0);
+  const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
+  const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || state.currentZone || 'Unknown Zone';
 
@@ -452,12 +455,24 @@ function renderZoneGuideWidget() {
     : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
 
   const parts = [];
+  if (!g && state.currentZone) {
+    if (isHideoutZone) {
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>Ctrl+D</strong> to check danger mods against your saved Regex before running it.</div></div>`);
+    } else if (isLikelyEndgameFallback) {
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Atlas Waystone Map</div><div>Complete the Map objective (defeat the Map Boss or marked encounters) to finish this Atlas node.</div><div class="muted" style="margin-top:3px;">Special Chase Boss / Citadel maps highlight automatically in gold · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+    } else {
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Info</div><div class="muted">No specific campaign checklist for this zone · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+    }
+  }
   if (smart.infoPendingBanner) {
     parts.push(`<div class="guide-pending-banner">${escapeHtml(smart.infoPendingBanner)}</div>`);
   }
   if (g?.isEndgameBossMap && Array.isArray(g.chaseDrops) && g.chaseDrops.length) {
     const drops = g.chaseDrops.map((d) => `<div>★ ${escapeHtml(d)}</div>`).join('');
     parts.push(`<div class="chase-drop-banner"><strong>🔥 SPECIAL BOSS DROP MAP — ${escapeHtml(g.bossName || g.name)}</strong>${drops}</div>`);
+  }
+  if (g?.verisiumNote) {
+    parts.push(`<div class="verisium-banner">${escapeHtml(g.verisiumNote)}</div>`);
   }
 
   if (g && opts.showCampaignGuide !== false) {
@@ -672,6 +687,107 @@ function showWhisperBar(whisper) {
 }
 
 // ==========================================
+// TOP-RIGHT AI / BUILD COACH RESPONSE POPUP
+// ==========================================
+let aiReadyPopupTimer = null;
+let aiReadyPopupHovering = false;
+let aiReadyPopupTarget = { tab: 'ask', subTab: null };
+
+function stripMarkdownPreview(raw = '', maxLen = 190) {
+  const plain = String(raw || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^#+\s*/gm, '')
+    .replace(/^\s*[-•*]\s+/gm, '• ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain.length <= maxLen) return plain;
+  return `${plain.slice(0, maxLen - 1).trim()}…`;
+}
+
+function hideAiResponsePopup() {
+  const el = $('ai-ready-popup');
+  if (aiReadyPopupTimer) {
+    clearTimeout(aiReadyPopupTimer);
+    aiReadyPopupTimer = null;
+  }
+  const wasHovering = aiReadyPopupHovering;
+  aiReadyPopupHovering = false;
+  if (el) el.classList.add('hidden');
+  if (wasHovering && !state.modalOpen && !state.hudEditMode && !state.tutorialOpen) {
+    api.setHoverPassthrough?.(false);
+  }
+}
+
+function scheduleAiReadyPopupAutoHide(delayMs = 20000) {
+  if (aiReadyPopupTimer) clearTimeout(aiReadyPopupTimer);
+  aiReadyPopupTimer = setTimeout(() => {
+    if (!aiReadyPopupHovering) hideAiResponsePopup();
+  }, delayMs);
+}
+
+function notifyAiResponseReady({ badge = '✨ AI Replied', meta = '', preview = '', targetTab = 'ask', targetSubTab = null, force = false } = {}) {
+  const el = $('ai-ready-popup');
+  if (!el) return;
+  if (!force && state.modalOpen && state.activeTab === targetTab) {
+    if (targetTab !== 'build' || !targetSubTab) return;
+    const activeSub = document.querySelector('.build-subtab-btn.active')?.dataset?.bsub || '';
+    if (activeSub === targetSubTab) return;
+  }
+  aiReadyPopupTarget = { tab: targetTab || 'ask', subTab: targetSubTab || null };
+  const badgeEl = $('ai-ready-badge');
+  if (badgeEl) {
+    badgeEl.textContent = badge;
+    badgeEl.className = `badge ${targetTab === 'build' || /coach/i.test(badge) ? 'badge-gold' : 'badge-blue'}`;
+  }
+  if ($('ai-ready-meta')) $('ai-ready-meta').textContent = meta || '';
+  if ($('ai-ready-preview')) {
+    $('ai-ready-preview').textContent = stripMarkdownPreview(preview) || 'Your answer is ready — click to view.';
+  }
+  el.classList.remove('hidden');
+  scheduleAiReadyPopupAutoHide(20000);
+}
+window.POE2_NOTIFY_AI_READY = notifyAiResponseReady;
+
+function wireAiReadyPopup() {
+  const el = $('ai-ready-popup');
+  if (!el || el.dataset.wired === '1') return;
+  el.dataset.wired = '1';
+  const jumpToTarget = () => {
+    const t = aiReadyPopupTarget || { tab: 'ask', subTab: null };
+    hideAiResponsePopup();
+    openModal(t.tab || 'ask');
+    if (t.tab === 'build' && t.subTab) {
+      setTimeout(() => {
+        document.querySelector(`.build-subtab-btn[data-bsub="${t.subTab}"]`)?.click();
+      }, 30);
+    }
+  };
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('#ai-ready-close-btn')) return;
+    jumpToTarget();
+  });
+  $('ai-ready-open-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    jumpToTarget();
+  });
+  $('ai-ready-close-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    hideAiResponsePopup();
+  });
+  el.addEventListener('mouseenter', () => {
+    aiReadyPopupHovering = true;
+    if (aiReadyPopupTimer) clearTimeout(aiReadyPopupTimer);
+  });
+  el.addEventListener('mouseleave', () => {
+    aiReadyPopupHovering = false;
+    scheduleAiReadyPopupAutoHide(8000);
+  });
+}
+
+// ==========================================
 // ANSWER CARD
 // ==========================================
 function showAnswerCard({ badge, meta, body, sources = [], tldr = '' }) {
@@ -723,6 +839,7 @@ function openModal(tab = 'ask') {
 }
 
 function closeModal(keepInteractive = false) {
+  buildAdvisor?.onHidden?.();
   state.modalOpen = false;
   $('modal-shell').classList.add('hidden');
   stopRecordingIfActive();
@@ -732,7 +849,11 @@ function closeModal(keepInteractive = false) {
 let buildAdvisor = null;
 
 function switchTab(tab) {
+  if (tab !== 'build') buildAdvisor?.onHidden?.();
   state.activeTab = tab;
+  if (state.modalOpen && aiReadyPopupTarget?.tab === tab && !aiReadyPopupTarget?.subTab) {
+    hideAiResponsePopup();
+  }
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
   if (tab === 'ask') setTimeout(() => $('ask-input')?.focus(), 30);
@@ -954,11 +1075,262 @@ function stopRecordingIfActive() {
   }
 }
 
+const ASK_CHAT_STORAGE_KEY = 'poe2_public_ask_chat_v1';
+const ASK_ARCHIVE_MAX_ACTIVE = 20;
+const ASK_ARCHIVE_AGE_MS = 24 * 60 * 60 * 1000;
+const ASK_COACH_IDLE_MS = 5 * 60 * 1000;
+
+state.askCoachMode = false;
+state.askCoachIdleTimer = null;
+state.askCoachChips = [];
+
+function loadAskChatStore() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ASK_CHAT_STORAGE_KEY) || '{}');
+    const active = Array.isArray(parsed.active) ? parsed.active : [];
+    const archived = Array.isArray(parsed.archived) ? parsed.archived : [];
+    const now = Date.now();
+    const keep = [];
+    for (const m of active) {
+      const ts = m.ts ? new Date(m.ts).getTime() : now;
+      if (now - ts > ASK_ARCHIVE_AGE_MS) archived.unshift(m);
+      else keep.push(m);
+    }
+    while (keep.length > ASK_ARCHIVE_MAX_ACTIVE) {
+      const old = keep.shift();
+      if (old) archived.unshift(old);
+    }
+    const store = { active: keep, archived: archived.slice(0, 120) };
+    localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store));
+    return store;
+  } catch {
+    return { active: [], archived: [] };
+  }
+}
+
+function appendAskChatMessage(msg) {
+  const store = loadAskChatStore();
+  store.active.push({ ...msg, ts: msg.ts || new Date().toISOString() });
+  while (store.active.length > ASK_ARCHIVE_MAX_ACTIVE) {
+    const old = store.active.shift();
+    if (old) store.archived.unshift(old);
+  }
+  store.archived = store.archived.slice(0, 120);
+  try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+  renderAskChatThread();
+}
+
+function renderAskChatThread() {
+  const el = $('ask-chat-thread');
+  if (!el) return;
+  const store = loadAskChatStore();
+  if (!store.active.length && !state.askCoachMode) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden');
+  const blocks = [];
+  if (store.archived.length > 0) {
+    blocks.push(`<div class="ask-archive-divider" id="ask-archive-jump-btn">📦 Earlier Messages Have Been Archived — Check "Knowledge Base" Tab for Archived Messages</div>`);
+  }
+  for (const m of store.active) {
+    if (m.role === 'transfer') {
+      blocks.push(`<div class="ask-transfer-card"><strong>⚔️ Transferring you to your Build Coach</strong><div class="small" style="margin-top:3px;">${escapeHtml(m.text)}</div></div>`);
+    } else if (m.role === 'user') {
+      blocks.push(`<div class="coach-msg user"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
+    } else {
+      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div></div>`);
+    }
+  }
+  el.innerHTML = blocks.join('');
+  el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
+  el.scrollTop = el.scrollHeight;
+}
+
+function isCharacterBuildQuestion(q = '') {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return false;
+  if (/^(where is|where do i find|how do i unlock|how to reroll|what does .* do\??|who drops|verisium|trial of sekhemas|trial of chaos|campaign quest)/i.test(s) && !/\b(my |i keep|should i|upgrade|for my)\b/i.test(s)) {
+    return false;
+  }
+  const directBuildSignal = /\b(why do i keep dying|keep dying|dying so (much|fast|often)|am i dying|getting one[- ]?shot|1[- ]?shot|my build|my dps|my damage|my character|my gear|my weapon|my ring|my amulet|my boots|my chest|my gloves|my helmet|my resists|my resistance|my passive|my tree|my skill|my supports?|upgrade next|what should i upgrade|what should i buy|bosses take too long|survive bosses|fix my|improve my|for my build|cap my resists|more dps|more ehp|respec)\b/i.test(s);
+  if (directBuildSignal) return true;
+  const personalIntent = /\b(should i|what .* should i|which .* should i|for me|this early|right now|on my|best .* (for|to use|to run|to grab|to get|to socket|to anoint))\b/i.test(s);
+  const buildTopic = /\b(supports?|support gems?|gems?|passives?|passive tree|nodes?|keystones?|anoints?|anointments?|runes?|soul cores?|tattoos?|gear|items?|weapons?|rings?|amulets?|boots|gloves|helmets?|body armour|chest|belts?|flasks?|charms?|skills?|spirit|resists?|resistances?|defenses?|armour|evasion|energy shield|dps|damage|ascendancy|upgrades?)\b/i.test(s);
+  return personalIntent && buildTopic;
+}
+
+function touchAskCoachIdleTimer() {
+  if (!state.askCoachMode) return;
+  if (state.askCoachIdleTimer) clearTimeout(state.askCoachIdleTimer);
+  state.askCoachIdleTimer = setTimeout(() => { exitAskCoachMode({ silent: false }); }, ASK_COACH_IDLE_MS);
+}
+
+function renderAskCoachFreshness() {
+  const wrap = $('ask-coach-freshness-wrap');
+  if (!wrap) return;
+  const info = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.();
+  if (!info) {
+    wrap.classList.remove('hidden');
+    wrap.innerHTML = '<div class="small"><strong>No character sheet imported yet.</strong> Click <strong>↻ Update Character (PoB2)</strong> above so Build Coach can analyze your exact gear, skills, and passive tree!</div>';
+    return;
+  }
+  const when = info.updatedAt ? new Date(info.updatedAt).toLocaleString() : 'Unknown';
+  wrap.classList.remove('hidden');
+  wrap.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+    <div class="small"><strong>Build Check:</strong> <strong>${escapeHtml(info.characterName)}</strong> (Lvl ${escapeHtml(info.level)} ${escapeHtml(info.className)}) · Last updated <strong>${escapeHtml(when)}</strong>. Still up to date?</div>
+    <div class="form-actions">
+      <button id="ask-fresh-yes-btn" class="btn btn-secondary btn-sm">✅ Yes, Up to Date</button>
+      <button id="ask-fresh-update-btn" class="btn btn-primary btn-sm">↻ Update Character</button>
+    </div>
+  </div>`;
+  wrap.querySelector('#ask-fresh-yes-btn')?.addEventListener('click', () => {
+    window.POE2_BUILD_COACH_BRIDGE?.confirmFreshNow?.();
+    wrap.classList.add('hidden');
+    touchAskCoachIdleTimer();
+  });
+  wrap.querySelector('#ask-fresh-update-btn')?.addEventListener('click', () => {
+    window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.();
+    touchAskCoachIdleTimer();
+  });
+}
+
+function enterAskCoachMode() {
+  state.askCoachMode = true;
+  $('ask-coach-mode-bar')?.classList.remove('hidden');
+  $('ask-coach-controls')?.classList.remove('hidden');
+  renderAskCoachFreshness();
+  renderAskChatThread();
+  touchAskCoachIdleTimer();
+}
+
+function exitAskCoachMode({ silent = true } = {}) {
+  state.askCoachMode = false;
+  if (state.askCoachIdleTimer) { clearTimeout(state.askCoachIdleTimer); state.askCoachIdleTimer = null; }
+  $('ask-coach-mode-bar')?.classList.add('hidden');
+  $('ask-coach-controls')?.classList.add('hidden');
+  if (!silent) showToast('Ask AI Restored', 'Reverted to General Ask AI after 5 min idle (chat history preserved!).');
+}
+
+async function lookupRitualItemByName(rawInput = '') {
+  const box = $('price-ritual-result');
+  if (!box) return;
+  const cleaned = String(rawInput || '')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 3 && !/^(tribute|favour|favor|defer|deferred|ritual|cost|click|right click|\d[\d,]*\s*tribute)/i.test(l));
+  const bestQuery = cleaned[0] || String(rawInput || '').trim();
+  if (!bestQuery) {
+    box.innerHTML = '<span>No item name detected. Type a Ritual item name above or click <strong>🔮 Snip Ritual Item (OCR)</strong>!</span>';
+    box.classList.remove('hidden');
+    return;
+  }
+  if ($('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
+  $('price-content')?.classList.add('hidden');
+  box.innerHTML = `<span>🔮 Looking up live prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
+  box.classList.remove('hidden');
+
+  const league = $('price-league-select')?.value || state.localConfig?.poe2League || 'Conquerors of Wraeclast';
+  const cats = ['Ritual', 'Currency', 'Fragments', 'Runes', 'SoulCores', 'Delirium', 'Essences', 'LineageSupportGems', 'Idols'];
+  const matches = [];
+  let divRate = 0;
+  const scoreMatch = (itemName, q, lineIdx) => {
+    const nm = String(itemName || '').toLowerCase();
+    const ql = String(q || '').toLowerCase();
+    if (!nm || !ql || ql.length < 3) return null;
+    if (nm === ql) return lineIdx * 10 + 0;
+    if (nm.startsWith(ql)) return lineIdx * 10 + 1;
+    const escRe = ql.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escRe}\\b`, 'i').test(nm)) return lineIdx * 10 + 2;
+    if (nm.includes(ql) && ql.length >= 4) return lineIdx * 10 + 3;
+    return null;
+  };
+  try {
+    const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
+    const results = await Promise.all(
+      cats.map((cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat)}`).catch(() => null))
+    );
+    for (const r of results) {
+      if (!r) continue;
+      if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
+      const list = Array.isArray(r.rates) ? r.rates : Array.isArray(r.items) ? r.items : [];
+      for (const it of list) {
+        let bestScore = null;
+        for (let idx = 0; idx < candidateLines.length; idx += 1) {
+          const sc = scoreMatch(it.name, candidateLines[idx], idx);
+          if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
+        }
+        if (bestScore !== null) {
+          matches.push({ ...it, categoryLabel: r.categoryLabel || r.category || '', _score: bestScore });
+        }
+      }
+    }
+  } catch { /* non-fatal */ }
+
+  const seen = new Set();
+  const uniqueMatches = matches
+    .filter((m) => { const k = String(m.name || '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => a._score - b._score || Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length))
+    .slice(0, 5);
+
+  if (uniqueMatches.length) {
+    const rows = uniqueMatches.map((m) => {
+      const ex = Number(m.exaltedValue || 0);
+      const divVal = Number(m.divineValue) > 0
+        ? Number(m.divineValue)
+        : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
+      const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong> <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
+    }).join('');
+    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${rows}</div>`;
+  } else {
+    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>No exact poe.ninja match for <strong>${escapeHtml(bestQuery)}</strong>:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
+    box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
+      const url = `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`;
+      api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url);
+    });
+  }
+}
+
 async function submitAsk() {
   const question = $('ask-input').value.trim();
   if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !state.askAttachments.screenshotBase64) {
     $('ask-status').textContent = 'Type a question, record voice, or attach an item/screenshot first.';
     $('ask-status').classList.remove('hidden');
+    return;
+  }
+
+  const shouldUseCoach = !state.askAttachments.audioBase64 && !state.askAttachments.screenshotBase64 && (state.askCoachMode || isCharacterBuildQuestion(question));
+  if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
+    const enteringNow = !state.askCoachMode;
+    enterAskCoachMode();
+    if (enteringNow) {
+      appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
+    }
+    appendAskChatMessage({ role: 'user', text: question || 'Analyze my build' });
+    $('ask-input').value = '';
+    $('ask-send-btn').disabled = true;
+    $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
+    $('ask-status').classList.remove('hidden');
+    touchAskCoachIdleTimer();
+    try {
+      const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({ message: question, extraChips: state.askCoachChips });
+      appendAskChatMessage({ role: 'assistant', badge: '⚔️ Build Coach', meta: res.modelLabel || 'Build Coach', text: res.reply || '' });
+      notifyAiResponseReady({
+        badge: '⚔️ Build Coach Replied',
+        meta: res.modelLabel || 'Build Coach',
+        preview: res.reply || '',
+        targetTab: 'ask',
+      });
+      state.askCoachChips = [];
+      $('ask-status').classList.add('hidden');
+      touchAskCoachIdleTimer();
+    } catch (err) {
+      $('ask-status').textContent = `Build Coach error: ${err.message}`;
+    } finally {
+      $('ask-send-btn').disabled = false;
+    }
     return;
   }
 
@@ -1000,6 +1372,14 @@ async function submitAsk() {
     $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
     $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer);
     $('ask-last-answer-box').classList.remove('hidden');
+    appendAskChatMessage({ role: 'user', text: res.transcript || question || 'PoE 2 Question' });
+    appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '' });
+    notifyAiResponseReady({
+      badge: `✨ ${badge}`,
+      meta: res.model || '',
+      preview: res.tldr || res.answer || '',
+      targetTab: 'ask',
+    });
     $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
     $('ask-save-kb-btn').textContent = res.answeredFromKb
       ? '✓ Already in Knowledge Base'
@@ -1167,6 +1547,13 @@ async function populateAiSetupTab() {
 
     $('agent-inbox-dir').value = state.hubSettings.agentInboxDir || instRes.inboxDir || '';
     $('agent-answers-dir').value = state.hubSettings.agentAnswersDir || '';
+    const singleInbox = state.hubSettings.agentSingleInbox !== false;
+    if ($('agent-single-inbox-chk')) $('agent-single-inbox-chk').checked = singleInbox;
+    if ($('agent-feature-inboxes-wrap')) $('agent-feature-inboxes-wrap').classList.toggle('hidden', singleInbox);
+    const featMap = state.hubSettings.agentFeatureInboxes || {};
+    for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach']) {
+      if ($(`agent-feat-${fk}`)) $(`agent-feat-${fk}`).value = featMap[fk] || '';
+    }
     updateAgentTypeTip();
     const qs = qRes.questions || [];
     const openCount = qs.filter((q) => q.status === 'open').length;
@@ -1249,13 +1636,13 @@ function connectLocalEventStream() {
       $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
       $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
 
-      showAnswerCard({
-        badge,
+      appendAskChatMessage({ role: 'assistant', badge, meta: rec.zone || rec.questionId || '', text: rec.answer || '' });
+      notifyAiResponseReady({
+        badge: `${badge} Replied`,
         meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${rec.questionId}`,
-        body: rec.answer,
-        tldr: rec.tldr || '',
+        preview: rec.tldr || rec.answer || rec.title || '',
+        targetTab: 'ask',
       });
-      showToast('Agent Answered Your Question!', rec.title);
       loadKbList();
     } catch { /* ignore */ }
   });
@@ -1691,11 +2078,15 @@ async function loadKbList(query = '') {
   try {
     const data = query ? await localFetch(`/api/kb/search?q=${encodeURIComponent(query)}`) : await localFetch('/api/kb');
     const entries = data.results || data.entries || [];
-    if (!query) $('kb-count-badge').textContent = entries.length;
+    const archivedChat = (loadAskChatStore().archived || []).filter((m) => m.role === 'assistant');
+    const filteredArchived = query
+      ? archivedChat.filter((m) => String(m.text || '').toLowerCase().includes(query.toLowerCase()))
+      : archivedChat;
+    if (!query) $('kb-count-badge').textContent = entries.length + archivedChat.length;
     const list = $('kb-list');
     list.innerHTML = '';
-    if (!entries.length) {
-      list.innerHTML = '<div class="muted">No matching Knowledge Base entries found.</div>';
+    if (!entries.length && !filteredArchived.length) {
+      list.innerHTML = '<div class="muted">No matching Knowledge Base entries or archived chats found.</div>';
       return;
     }
     for (const e of entries) {
@@ -1707,6 +2098,18 @@ async function loadKbList(query = '') {
           <span class="pill">${escapeHtml(e.zone || e.sourceFile)}</span>
         </div>
         <div class="list-card-body">${renderCleanMarkdown(e.body)}</div>
+      `;
+      list.appendChild(card);
+    }
+    for (const m of filteredArchived) {
+      const card = document.createElement('div');
+      card.className = 'list-card';
+      card.innerHTML = `
+        <div class="list-card-head">
+          <span class="list-card-title">📦 Archived Chat · ${escapeHtml(m.badge || 'PoE 2 AI')}</span>
+          <span class="pill">${escapeHtml(m.ts ? new Date(m.ts).toLocaleDateString() : 'Archived')}</span>
+        </div>
+        <div class="list-card-body">${renderCleanMarkdown(m.text || '')}</div>
       `;
       list.appendChild(card);
     }
@@ -1756,30 +2159,31 @@ async function populateSettingsForm() {
   if ($('set-autostart-poe2')) $('set-autostart-poe2').checked = Boolean(c.autoStartWithPoe2);
   if ($('set-trade-autoclose')) $('set-trade-autoclose').checked = c.autoCloseTradePopup !== false;
   if ($('set-pob-lab-mode')) $('set-pob-lab-mode').value = c.pobLabAutoMode || 'town';
+  if ($('set-autoclose-pob')) $('set-autoclose-pob').checked = Boolean(c.autoClosePobAfterImport);
   if ($('set-trade-browser')) {
     const sel = $('set-trade-browser');
-    const savedPref = c.tradeBrowser || 'auto-popup';
+    const savedPref = c.tradeBrowser || 'system';
     sel.innerHTML = '';
     const opts = [
-      { value: 'auto-popup', label: 'Auto-Detect Logged-In Browser Popup (Recommended)' },
+      { value: 'system', label: 'Normal Default Browser (Recommended)' },
+      { value: 'in-overlay', label: 'Inside PoE2 Companion Window (Sign in once, stays on top)' },
+      { value: 'auto-popup', label: 'Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)' },
     ];
     if (api.getTradeBrowsers) {
       try {
         const info = await api.getTradeBrowsers();
         for (const b of info?.browsers || []) {
-          opts.push({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Clean Popup)` : `${b.name} (Window)` });
+          opts.push({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Floating Popup)` : `${b.name} (Window)` });
         }
       } catch { /* ignore */ }
     }
-    opts.push({ value: 'in-overlay', label: 'In-Overlay Trade Window (Sign in once, no Alt-Tab)' });
-    opts.push({ value: 'system', label: 'System Default Browser' });
     for (const o of opts) {
       const optEl = document.createElement('option');
       optEl.value = o.value;
       optEl.textContent = o.label;
       sel.appendChild(optEl);
     }
-    sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'auto-popup';
+    sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'system';
   }
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
@@ -2069,6 +2473,7 @@ async function init() {
   });
 
   // Ask AI events
+  wireAiReadyPopup();
   $('mic-btn').addEventListener('click', toggleRecording);
   $('ask-send-btn').addEventListener('click', submitAsk);
   $('ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitAsk(); } });
@@ -2109,22 +2514,75 @@ async function init() {
     } catch { /* ignore */ }
   });
   $('agent-type-select').addEventListener('change', updateAgentTypeTip);
+  $('agent-single-inbox-chk')?.addEventListener('change', () => {
+    const isSingle = $('agent-single-inbox-chk').checked;
+    $('agent-feature-inboxes-wrap')?.classList.toggle('hidden', isSingle);
+  });
+  document.querySelectorAll('.agent-feat-pick-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fk = btn.dataset.feat;
+      const res = await api.pickFolder?.(`Select Local Agent Inbox Folder for ${fk}`);
+      if (res?.ok && res.dir && $(`agent-feat-${fk}`)) {
+        $(`agent-feat-${fk}`).value = res.dir;
+      }
+    });
+  });
+  const buildAgentCopyPrompt = (inst, agentKey, focusFeature = null) => {
+    const guide = inst.agentGuides?.[agentKey];
+    const route = focusFeature ? inst.featureRoutes?.[focusFeature] : null;
+    const targetLabel = route ? `${route.label} (${route.key})` : 'all PoE2 Companion';
+    const qDir = route ? route.questionsDir : inst.questionsDir;
+    const aDir = route ? route.answersDir : inst.answersDir;
+    const iDir = route ? route.inboxDir : inst.inboxDir;
+    const openUrl = route ? route.openQuestionsUrl : `${inst.apiBaseUrl}/api/agent/questions?status=open`;
+    const instUrl = route ? `${inst.apiBaseUrl}/api/agent/instructions?feature=${route.key}` : `${inst.apiBaseUrl}/api/agent/instructions`;
+    return [
+      `Please connect yourself to my local PoE2 Companion overlay and set up a watcher for ${targetLabel} Path of Exile 2 questions.`,
+      `1. Read the full setup instructions & schema from: ${instUrl} (or read ${iDir}\\AGENT_INSTRUCTIONS.md).`,
+      `2. Incoming questions (with optional screenshot.png, item.txt, and voice.webm) appear in: ${qDir} (or poll GET ${openUrl}).`,
+      `3. Deliver concise, Path of Exile 2 ONLY answers either by writing JSON to ${aDir}\\<question_id>.json OR POSTing to ${inst.apiBaseUrl}/api/agent/questions/<question_id>/answer.`,
+      guide?.howToWatch ? `Agent-specific tip (${guide.name}): ${guide.howToWatch}` : '',
+      guide?.searchTip ? `PoE2 Search tip: ${guide.searchTip}` : '',
+      `4. Follow the PoE2 Web Search Playbook in /api/agent/instructions (target poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2 — NEVER PoE1!). If your built-in web search is limited, ask me if I want to install Tavily MCP or Exa MCP.`,
+    ].filter(Boolean).join('\n');
+  };
+  document.querySelectorAll('.agent-feat-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fk = btn.dataset.feat;
+      const agentKey = $('agent-type-select').value;
+      const inst = await localFetch(`/api/agent/instructions?feature=${encodeURIComponent(fk)}`);
+      const prompt = buildAgentCopyPrompt(inst, agentKey, fk);
+      await api.copyClipboard(prompt);
+      showToast('Feature Setup Prompt Copied!', `Tailored watcher prompt for ${inst.featureRoutes?.[fk]?.label || fk} copied.`);
+    });
+  });
   $('agent-save-paths-btn').addEventListener('click', async () => {
     try {
+      const agentSingleInbox = $('agent-single-inbox-chk') ? $('agent-single-inbox-chk').checked : true;
+      const agentFeatureInboxes = {
+        askAi: $('agent-feat-askAi')?.value.trim() || '',
+        goalTriage: $('agent-feat-goalTriage')?.value.trim() || '',
+        upgradeShopper: $('agent-feat-upgradeShopper')?.value.trim() || '',
+        buildCoach: $('agent-feat-buildCoach')?.value.trim() || '',
+      };
       const res = await localFetch('/api/agent/config', {
         method: 'POST',
         body: JSON.stringify({
           aiMode: 'agent-inbox',
           agentInboxDir: $('agent-inbox-dir').value.trim(),
           agentAnswersDir: $('agent-answers-dir').value.trim(),
+          agentSingleInbox,
+          agentFeatureInboxes,
         }),
       });
       state.hubSettings = res.settings;
       state.agentInstructions = res.instructions;
       updateActiveProviderPill();
-      $('agent-status-line').textContent = `✓ Saved! Watching ${res.instructions.answersDir}`;
+      $('agent-status-line').textContent = agentSingleInbox
+        ? `✓ Saved! Watching ${res.instructions.answersDir}`
+        : '✓ Saved! Watching default + per-feature Agent Inbox folders.';
       $('agent-status-line').classList.remove('hidden');
-      showToast('Agent Inbox Updated', res.instructions.inboxDir);
+      showToast('Agent Inbox Updated', agentSingleInbox ? res.instructions.inboxDir : 'Per-feature routing active');
     } catch (err) {
       $('agent-status-line').textContent = `Error: ${err.message}`;
       $('agent-status-line').classList.remove('hidden');
@@ -2142,16 +2600,7 @@ async function init() {
   $('agent-copy-prompt-btn').addEventListener('click', async () => {
     const agentKey = $('agent-type-select').value;
     const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
-    const guide = inst.agentGuides?.[agentKey];
-    const prompt = [
-      `Please connect yourself to my local PoE2 Companion overlay and set up a watcher for my in-game Path of Exile 2 questions.`,
-      `1. Read the full setup instructions & schema from: ${inst.apiBaseUrl}/api/agent/instructions (or read ${inst.inboxDir}\\AGENT_INSTRUCTIONS.md).`,
-      `2. Incoming questions (with optional screenshot.png, item.txt, and voice.webm) appear in: ${inst.questionsDir}`,
-      `3. Deliver concise, Path of Exile 2 ONLY answers either by writing JSON to ${inst.answersDir}\\<question_id>.json OR POSTing to ${inst.apiBaseUrl}/api/agent/questions/<question_id>/answer.`,
-      guide?.howToWatch ? `Agent-specific tip (${guide.name}): ${guide.howToWatch}` : '',
-      guide?.searchTip ? `PoE2 Search tip: ${guide.searchTip}` : '',
-      `4. Follow the PoE2 Web Search Playbook in /api/agent/instructions (target poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2 — NEVER PoE1!). If your built-in web search is limited, ask me if I want to install Tavily MCP or Exa MCP.`,
-    ].filter(Boolean).join('\n');
+    const prompt = buildAgentCopyPrompt(inst, agentKey, null);
     await api.copyClipboard(prompt);
     showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
   });
@@ -2366,6 +2815,7 @@ async function init() {
       tradeBrowser: $('set-trade-browser') ? $('set-trade-browser').value : (state.clientConfig?.tradeBrowser || 'auto-popup'),
       autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
       pobLabAutoMode: $('set-pob-lab-mode') ? $('set-pob-lab-mode').value : (state.clientConfig?.pobLabAutoMode || 'town'),
+      autoClosePobAfterImport: $('set-autoclose-pob') ? $('set-autoclose-pob').checked : Boolean(state.clientConfig?.autoClosePobAfterImport),
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
@@ -2405,10 +2855,44 @@ async function init() {
     renderAskChips();
     openModal('ask');
   });
-  api.onOpenPriceCheck(({ itemText, zone }) => {
+  api.onOpenPriceCheck(({ itemText, ocrRitualText, zone }) => {
     if (zone) loadZoneGuide(zone);
-    loadPriceCheckItem(itemText);
+    if (itemText) {
+      $('price-ritual-result')?.classList.add('hidden');
+      loadPriceCheckItem(itemText);
+    } else if (ocrRitualText) {
+      openModal('price');
+      lookupRitualItemByName(ocrRitualText);
+    } else {
+      loadPriceCheckItem('');
+    }
   });
+  $('ask-exit-coach-btn')?.addEventListener('click', () => exitAskCoachMode({ silent: true }));
+  $('ask-coach-update-pob-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(); touchAskCoachIdleTimer(); });
+  $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
+  $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
+  $('ask-coach-clear-btn')?.addEventListener('click', () => {
+    const store = loadAskChatStore();
+    store.archived = [...store.active.reverse(), ...store.archived].slice(0, 120);
+    store.active = [];
+    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+    renderAskChatThread();
+  });
+  document.querySelectorAll('.ask-coach-starter-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if ($('ask-input')) { $('ask-input').value = btn.dataset.prompt || ''; $('ask-input').focus(); }
+      touchAskCoachIdleTimer();
+    });
+  });
+  $('price-ritual-lookup-btn')?.addEventListener('click', () => lookupRitualItemByName($('price-ritual-name-input')?.value || ''));
+  $('price-ritual-name-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookupRitualItemByName(e.target.value || ''); } });
+  $('price-ritual-ocr-btn')?.addEventListener('click', async () => {
+    if (!api.scanRitualOcr) { showToast('Type Item Name', 'Enter the Ritual Reward name to check live prices!'); return; }
+    const res = await api.scanRitualOcr();
+    if (res?.ok && res.text) lookupRitualItemByName(res.text);
+    else if (res?.error) showToast('Ritual OCR Scan', res.error);
+  });
+  renderAskChatThread();
   api.onOpenDrawer(({ tab }) => openModal(tab || 'kb'));
   api.onForceCloseModal?.(() => {
     if (state.modalOpen) closeModal();

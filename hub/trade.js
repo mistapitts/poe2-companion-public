@@ -337,83 +337,101 @@ class Poe2TradeClient {
     uniqueName = '',
     category = '',
     baseType = '',
+    title = '',
     targetMods = [],
+    targetStats = [],
     maxPrice = null,
     minPrice = null,
     priceCurrency = 'exalted',
     minDps = null,
+    equipmentFilters = null,
     limit = 3,
   } = {}) {
+    const { buildUpgradeTradeQuery, buildTradeSearchUrl } = require('./pob-parser');
     const index = await this._ensureStatsIndex();
 
-    const buildPayload = (useMods) => {
-      const query = {
-        status: { option: 'available' },
-        stats: [{ type: 'and', filters: [] }],
-        filters: {},
-      };
-      if (uniqueName) {
-        query.name = uniqueName;
-      } else {
-        if (baseType) query.type = baseType;
-        if (category) {
-          query.filters.type_filters = { filters: { category: { option: category } } };
-        }
-      }
-      if (minDps && Number(minDps) > 0) {
-        query.filters.equipment_filters = { filters: { dps: { min: Number(minDps) } } };
-      }
-      const priceFilter = {};
-      if (minPrice !== null && minPrice !== undefined && Number(minPrice) > 0) {
-        priceFilter.min = Number(minPrice);
-      }
-      if (maxPrice !== null && maxPrice !== undefined && Number(maxPrice) > 0) {
-        priceFilter.max = Number(maxPrice);
-      }
-      if (Object.keys(priceFilter).length) {
-        priceFilter.option = priceCurrency === 'divine' ? 'divine' : 'exalted';
-        query.filters.trade_filters = { filters: { price: priceFilter } };
-      }
-      if (useMods && Array.isArray(targetMods) && !uniqueName) {
-        for (const m of targetMods.slice(0, 3)) {
-          const text = typeof m === 'string' ? m : m?.template || m?.text || '';
-          const minVal = typeof m === 'object' && m?.min !== undefined && m?.min !== null ? Number(m.min) : null;
-          const key = normalizeKey(text.replace(/\d+(?:\.\d+)?/g, '#'));
-          const candidates = index.get(key) || [];
-          const chosen = candidates.find((c) => c.type === 'explicit') || candidates[0];
-          if (chosen) {
-            query.stats[0].filters.push({
-              id: chosen.id,
-              ...(Number.isFinite(minVal) && minVal > 0 ? { value: { min: minVal } } : {}),
-              disabled: false,
-            });
-          }
-        }
-      }
-      return { query, sort: { price: 'asc' } };
+    const baseOpts = {
+      uniqueName,
+      category,
+      baseType,
+      title,
+      targetMods,
+      targetStats,
+      maxPrice,
+      minPrice,
+      priceCurrency,
+      minDps,
+      equipmentFilters,
+      statsIndex: index,
     };
+    const primaryPayload = buildUpgradeTradeQuery(baseOpts);
+    const fullFilterUrl = buildTradeSearchUrl({ league, ...baseOpts });
 
     const runSearch = async (payload) => {
       const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
       return this._fetchJson(url, { method: 'POST', body: JSON.stringify(payload) });
     };
 
-    let searchRes = await runSearch(buildPayload(true));
-    // If overly specific stat combo had 0 results, gracefully broaden to category/budget only
-    if ((!searchRes?.result || searchRes.result.length === 0) && !uniqueName && targetMods?.length) {
-      searchRes = await runSearch(buildPayload(false));
+    let searchRes = await runSearch(primaryPayload);
+    const statFiltersCount = primaryPayload?.query?.stats?.[0]?.filters?.length || 0;
+    let usedStatlessFallback = false;
+    let usedRelaxedSearch = false;
+    // If overly strict AND combo had 0 results, keep ALL stat filters visible using a Count group (>=2 mods),
+    // or if there was only 1 stat filter, broaden once on live listings while keeping fullFilterUrl (with the stat!) on the blueprint button!
+    if ((!searchRes?.result || searchRes.result.length === 0) && !uniqueName && statFiltersCount >= 1) {
+      const relaxedPayload = statFiltersCount >= 2
+        ? buildUpgradeTradeQuery({
+            ...baseOpts,
+            statGroupType: 'count',
+            statCountMin: Math.min(2, statFiltersCount - 1),
+          })
+        : buildUpgradeTradeQuery({
+            ...baseOpts,
+            targetMods: [],
+            targetStats: [],
+          });
+      const relaxedRes = await runSearch(relaxedPayload);
+      if (relaxedRes?.result?.length) {
+        searchRes = relaxedRes;
+        usedRelaxedSearch = true;
+        if (statFiltersCount === 1) usedStatlessFallback = true;
+      }
     }
 
     const queryId = searchRes?.id || '';
     const total = searchRes?.total || 0;
     const ids = (searchRes?.result || []).slice(0, Math.max(1, Math.min(5, limit)));
-    const tradeUrl = queryId
+    const actualSearchUrl = queryId
       ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
-      : `${POE2_TRADE_WEB}/${encodeURIComponent(league)}`;
+      : fullFilterUrl;
+    const tradeUrl = queryId && !usedStatlessFallback ? actualSearchUrl : fullFilterUrl;
 
     if (!ids.length) {
-      return { league, queryId, total: 0, tradeUrl, listings: [] };
+      return { league, queryId, total: 0, tradeUrl: fullFilterUrl, relaxed: false, listings: [] };
     }
+
+    const cleanPoe2Markup = (s) =>
+      String(s || '')
+        .replace(/\[[^|\]]+\|([^\]]+)\]/g, '$1')
+        .replace(/\[([^\]]+)\]/g, '$1')
+        .trim();
+    const formatPropLine = (pr) => {
+      if (!pr || typeof pr !== 'object') return '';
+      const rawName = cleanPoe2Markup(pr.name);
+      const vals = (Array.isArray(pr.values) ? pr.values : []).map((v) => cleanPoe2Markup(Array.isArray(v) ? v[0] : v));
+      if (rawName.includes('{0}') || pr.displayMode === 3) {
+        return rawName.replace(/\{(\d+)\}/g, (_, idx) => vals[Number(idx)] ?? '').trim();
+      }
+      const joined = vals.filter(Boolean).join(', ');
+      return joined ? `${rawName}: ${joined}` : rawName;
+    };
+    const extractModLines = (arr) =>
+      (Array.isArray(arr) ? arr : [])
+        .filter((m) => !(m && typeof m === 'object' && m.disabled === true))
+        .map((m) => cleanPoe2Markup(typeof m === 'string' ? m : (m?.description || m?.text || '')))
+        .filter(Boolean);
+    const tagPobMods = (lines, tag) =>
+      lines.map((line) => (tag && !line.endsWith(`(${tag})`) ? `${line} (${tag})` : line));
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
@@ -424,32 +442,30 @@ class Poe2TradeClient {
       const isInstantBuyout = fee > 0 || method === 'psapi' || Boolean(entry?.listing?.hideout_token);
       const itemObj = entry?.item || {};
       const rarityLabel = itemObj.frameType === 3 ? 'Unique' : itemObj.frameType === 1 ? 'Magic' : itemObj.frameType === 0 ? 'Normal' : 'Rare';
-      const propLines = (itemObj.properties || []).map((pr) => {
-        const vals = (pr.values || []).map((v) => v[0]).filter(Boolean).join(', ');
-        return vals ? `${pr.name}: ${vals}` : pr.name;
-      }).filter(Boolean);
-      const reqLines = (itemObj.requirements || []).map((rq) => {
-        const vals = (rq.values || []).map((v) => v[0]).filter(Boolean).join(', ');
-        return vals ? `${rq.name}: ${vals}` : rq.name;
-      }).filter(Boolean);
+      const propLines = (itemObj.properties || []).map(formatPropLine).filter(Boolean);
+      const reqLines = (itemObj.requirements || []).map(formatPropLine).filter(Boolean);
+      const enchantLines = extractModLines(itemObj.enchantMods);
+      const implicitLines = extractModLines(itemObj.implicitMods);
+      const runeLines = extractModLines(itemObj.runeMods);
+      const explicitLines = extractModLines(itemObj.explicitMods);
       const rawBlocks = [];
       const head = [`Rarity: ${rarityLabel}`];
-      if (itemObj.name) head.push(itemObj.name);
-      if (itemObj.typeLine) head.push(itemObj.typeLine);
+      if (itemObj.name) head.push(cleanPoe2Markup(itemObj.name));
+      if (itemObj.typeLine) head.push(cleanPoe2Markup(itemObj.typeLine));
       rawBlocks.push(head.join('\n'));
       if (propLines.length) rawBlocks.push(propLines.join('\n'));
       if (reqLines.length) rawBlocks.push(`Requirements:\n${reqLines.join('\n')}`);
       if (itemObj.ilvl) rawBlocks.push(`Item Level: ${itemObj.ilvl}`);
-      if (Array.isArray(itemObj.enchantMods) && itemObj.enchantMods.length) rawBlocks.push(itemObj.enchantMods.join('\n'));
-      if (Array.isArray(itemObj.implicitMods) && itemObj.implicitMods.length) rawBlocks.push(itemObj.implicitMods.join('\n'));
-      if (Array.isArray(itemObj.runeMods) && itemObj.runeMods.length) rawBlocks.push(itemObj.runeMods.join('\n'));
-      if (Array.isArray(itemObj.explicitMods) && itemObj.explicitMods.length) rawBlocks.push(itemObj.explicitMods.join('\n'));
+      if (enchantLines.length) rawBlocks.push(tagPobMods(enchantLines, 'enchant').join('\n'));
+      if (implicitLines.length) rawBlocks.push(tagPobMods(implicitLines, 'implicit').join('\n'));
+      if (runeLines.length) rawBlocks.push(tagPobMods(runeLines, 'rune').join('\n'));
+      if (explicitLines.length) rawBlocks.push(explicitLines.join('\n'));
       if (itemObj.corrupted) rawBlocks.push('Corrupted');
       const rawItemText = rawBlocks.join('\n--------\n');
 
       return {
         id: entry.id,
-        itemName: [itemObj.name, itemObj.typeLine].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
+        itemName: [cleanPoe2Markup(itemObj.name), cleanPoe2Markup(itemObj.typeLine)].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
         rarity: rarityLabel,
         ilvl: itemObj.ilvl || null,
         corrupted: Boolean(itemObj.corrupted),
@@ -461,14 +477,15 @@ class Poe2TradeClient {
         whisper: entry?.listing?.whisper || '',
         seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Seller',
         age: formatAge(entry?.listing?.indexed),
-        explicitMods: (itemObj.explicitMods || []).slice(0, 6),
-        implicitMods: (itemObj.implicitMods || []).slice(0, 2),
+        explicitMods: explicitLines.slice(0, 6),
+        implicitMods: implicitLines.slice(0, 2),
         rawItemText,
-        tradeUrl,
+        tradeUrl: actualSearchUrl,
+        relaxed: usedRelaxedSearch,
       };
     });
 
-    return { league, queryId, total, tradeUrl, listings };
+    return { league, queryId, total, tradeUrl, relaxed: usedRelaxedSearch, listings };
   }
 }
 

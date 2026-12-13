@@ -55,6 +55,22 @@
     <div class="resize-handle" data-resize="answerCard"></div>
   </div>
 
+  <!-- TOP-RIGHT AI / BUILD COACH RESPONSE POPUP (Lets you go back to PoE 2 while AI thinks!) -->
+  <div id="ai-ready-popup" class="ai-ready-popup hud-interactive hidden" role="status" aria-live="polite">
+    <div class="ai-ready-popup-head">
+      <div class="header-left">
+        <span id="ai-ready-badge" class="badge badge-gold">✨ AI Replied</span>
+        <span id="ai-ready-meta" class="muted small"></span>
+      </div>
+      <button id="ai-ready-close-btn" class="icon-btn small-close" title="Dismiss">✕</button>
+    </div>
+    <div id="ai-ready-preview" class="ai-ready-popup-preview"></div>
+    <div class="ai-ready-popup-foot">
+      <span class="muted small">Click to open reply (or Ctrl+D)</span>
+      <button id="ai-ready-open-btn" class="btn btn-primary btn-sm">View Reply ↗</button>
+    </div>
+  </div>
+
   <!-- FLOATING WIDGET 3: Trade Whisper Quick-Reply Bar -->
   <div id="widget-whisperBar" class="hud-widget hud-card whisper-card hud-interactive hidden" data-widget="whisperBar">
     <div class="hud-widget-header drag-handle">
@@ -85,17 +101,10 @@
   <div id="modal-shell" class="modal-shell hidden">
     <div class="panel">
       <div class="panel-topbar">
-        <div class="topbar-row-1">
-          <div class="brand">
-            <span class="diamond">◆</span>
-            <span>PoE2 Companion</span>
-            <button id="active-provider-pill" class="pill" style="cursor:pointer;" title="Click to configure AI provider & API key">AI: Setup Needed</button>
-          </div>
-          <div class="topbar-right">
-            <button id="open-feedback-btn" class="btn btn-secondary btn-sm" title="Suggest a feature idea or report a bug on GitHub">💡 Idea / Bug</button>
-            <button id="open-tutorial-btn" class="btn btn-secondary btn-sm" title="Starter Guide & Interactive Tutorial">? Guide</button>
-            <button id="close-btn" class="icon-btn" title="Close (Esc)">✕</button>
-          </div>
+        <div class="brand">
+          <span class="diamond">◆</span>
+          <span>PoE2 Companion</span>
+          <button id="active-provider-pill" class="pill" style="cursor:pointer;" title="Click to configure AI provider & API key">AI: Setup Needed</button>
         </div>
         <div class="tabs">
           <button class="tab-btn active" data-tab="ask">Ask AI</button>
@@ -108,21 +117,61 @@
           <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
           <button class="tab-btn" data-tab="settings">Settings</button>
         </div>
+        <div class="topbar-right">
+          <button id="open-feedback-btn" class="btn btn-secondary btn-sm" title="Suggest a feature idea or report a bug on GitHub">💡 Idea / Bug</button>
+          <button id="open-tutorial-btn" class="btn btn-secondary btn-sm" title="Starter Guide & Interactive Tutorial">? Guide</button>
+          <button id="close-btn" class="icon-btn" title="Close (Esc)">✕</button>
+        </div>
       </div>
 
-      <!-- TAB 1: ASK AI -->
+      <!-- TAB 1: ASK AI (AUTO-TRANSFERS TO BUILD COACH MODE FOR CHARACTER-SPECIFIC QUESTIONS!) -->
       <section id="tab-ask" class="tab-view active">
+        <div id="ask-coach-mode-bar" class="ask-coach-mode-bar hidden">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge badge-gold">⚔️ Build Coach Mode</span>
+            <span class="small muted">Answering with your imported character &amp; Path of Building 2 math · <span id="ask-coach-idle-label">Auto-reverts to General Ask AI after 5 min idle</span></span>
+          </div>
+          <button id="ask-exit-coach-btn" class="btn btn-secondary btn-sm">↩ Switch to General Ask AI</button>
+        </div>
+
         <div id="ask-char-banner" class="auto-char-strip hidden"></div>
+
+        <div id="ask-coach-controls" class="ask-coach-controls hidden">
+          <div class="build-coach-topbar">
+            <div class="form-actions">
+              <button id="ask-coach-attach-clip-btn" class="btn btn-secondary btn-sm" title="Copy any item in PoE 2 (Ctrl+C) and attach it here with live PoB2 stats">📎 Attach Copied Item</button>
+              <button id="ask-coach-update-pob-btn" class="btn btn-primary btn-sm">↻ Update Character (PoB2)</button>
+              <button id="ask-coach-open-lab-btn" class="btn btn-secondary btn-sm">🧪 Open PoB2 Lab</button>
+            </div>
+            <div class="form-actions">
+              <button id="ask-coach-dream-btn" class="btn btn-secondary btn-sm">✨ Save Memory</button>
+              <button id="ask-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
+            </div>
+          </div>
+          <div id="ask-coach-freshness-wrap" class="build-freshness-box hidden"></div>
+          <div class="build-coach-starters">
+            <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid?">💎 Best Support Gems</button>
+            <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="Which next passive skill nodes should I path to first, and are there any weak nodes I should respec?">🌳 Next Passives &amp; Respecs</button>
+            <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="What is the best affordable Amulet Anointment I can grab right now vs my endgame Best-in-Slot anoint?">📿 Best Anoints</button>
+            <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="I want to stop dying so much — look at my defenses, resistances, and max hits and tell me what to fix first.">🛡 Fix Survivability</button>
+            <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="Compare my attached items/options using my exact PoB2 stats and tell me which is actually best.">⚖️ Compare Attached</button>
+          </div>
+          <div id="ask-coach-chips" class="build-coach-chips hidden"></div>
+        </div>
+
         <div class="chips-row" id="ask-chips"></div>
         <div id="screenshot-preview-wrap" class="screenshot-preview hidden">
           <img id="screenshot-preview-img" alt="Captured screenshot" />
         </div>
+
+        <div id="ask-chat-thread" class="ask-chat-thread hidden"></div>
+
         <div class="ask-input-row">
           <button id="mic-btn" class="btn btn-mic" title="Record voice question (Gemini & OpenAI)">🎤 Record</button>
           <input
             id="ask-input"
             type="text"
-            placeholder="Ask a Path of Exile 2 question (Enter to send, or click Record on Gemini/OpenAI)..."
+            placeholder="Ask any Path of Exile 2 question — general info OR character/build help (Enter to send)..."
             autocomplete="off"
           />
           <button id="ask-send-btn" class="btn btn-primary">Send</button>
@@ -131,7 +180,7 @@
           <span><kbd>Alt+Q</kbd> Item</span>
           <span><kbd>Alt+S</kbd> Screen</span>
           <span><kbd>Alt+A</kbd> Both</span>
-          <span><kbd>Ctrl+D</kbd> Open / Price Check</span>
+          <span><kbd>Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
           <span><kbd>Alt+C</kbd> Connected Zones</span>
           <span><kbd>Alt+L</kbd> Move HUD</span>
           <span><kbd>Esc</kbd> or Click Outside to Close</span>
@@ -146,20 +195,32 @@
         </div>
       </section>
 
-      <!-- TAB 1B: BUILD ADVISOR (PATH OF BUILDING 2 GUIDED IMPORT + UPGRADE PLANNER!) -->
-      <section id="tab-build" class="tab-view hidden">
-        <div class="build-disclaimer">
-          <span>ℹ️ <strong>Until GGG approves PoE2 Companion's OAuth, we use Path of Building to assist with character imports.</strong></span>
-          <span id="build-pob-status-pill" class="pill">Checking PoB2...</span>
+      <!-- TAB 1B: BUILD ADVISOR (CLEAN 2-COLUMN WORKSPACE: LEFT CHARACTER & SETUP RAIL + RIGHT TOOL STAGE!) -->
+      <section id="tab-build" class="tab-view tab-build-view hidden">
+        <div class="build-top-header">
+          <div class="build-top-actions">
+            <button id="build-smart-pob-btn" class="btn btn-primary btn-sm">↻ Import / Update (PoB2)</button>
+            <span id="build-pob-locate-top-wrap" class="build-locate-prompt hidden">
+              <span class="muted small">Path of Building installed but not detected?</span>
+              <button id="build-pob-locate-top-btn" class="btn btn-secondary btn-sm">📂 Locate PoB2</button>
+            </span>
+            <button id="build-paste-toggle-btn" class="btn btn-secondary btn-sm">📋 Paste Code</button>
+            <span class="help-btn-pair">
+              <button id="build-quick-slot-toggle-btn" class="btn btn-secondary btn-sm">⚡ Quick Update 1 Item / Skill</button>
+              <button type="button" class="help-circle" data-help="Changed just 1 piece of gear or swapped a gem since your last Path of Building import? Use this to quickly update that single gear slot or skill setup here without reopening Path of Building.">?</button>
+            </span>
+            <label class="checkbox-inline small build-autoclose-label" title="Automatically closes Path of Building 2 right after catching your copied build (only if PoE2 Companion opened it)">
+              <input type="checkbox" id="build-autoclose-pob-chk" />
+              <span>Auto-close PoB2</span>
+            </label>
+          </div>
+          <div class="build-top-meta">
+            <span class="muted" style="font-size:10.5px;" title="Open and click on your PoB window if the overlay guide does not appear. Generate → Copy updates automatically with no need to overwrite saved PoB profiles.">Until GGG approves OAuth, we use PoB2 for imports</span>
+            <span id="build-pob-status-pill" class="pill">Checking PoB2...</span>
+          </div>
         </div>
-
-        <div class="build-import-bar">
-          <button id="build-smart-pob-btn" class="btn btn-primary">Import Character from PoB (Opens PoB)</button>
-          <button id="build-paste-toggle-btn" class="btn btn-secondary btn-sm">📋 Paste PoB / pobb.in</button>
-          <button id="build-quick-slot-toggle-btn" class="btn btn-secondary btn-sm">⚡ Quick-Update 1 Item or Skill</button>
-        </div>
-        <div class="muted small">Tip: <strong>Open and click on your PoB window if the overlay guide does not appear.</strong> Clicking Generate → Copy inside PoB updates your character here automatically — no need to save over your PoB profiles!</div>
         <div id="build-pob-progress" class="status-line hidden"></div>
+        <div id="build-main-skill-banner" class="build-main-skill-banner hidden"></div>
 
         <div id="build-paste-box" class="card-form hidden">
           <textarea id="build-paste-input" rows="2" placeholder="Paste a Path of Building 2 code or https://pobb.in/... link here"></textarea>
@@ -169,9 +230,13 @@
         </div>
 
         <div id="build-quick-swap-box" class="card-form hidden">
+          <div class="build-quick-intro">
+            <strong class="gold-text small">What is Quick Update for?</strong>
+            <span class="small muted">If you just upgraded 1 piece of gear or swapped a support gem in PoE 2, update it right here in 2 seconds instead of doing a full Path of Building re-import. Hover the item in-game, press <strong>Ctrl+C</strong>, pick the slot below, and click <strong>Update Slot</strong>.</span>
+          </div>
           <div class="build-quick-grid">
             <div>
-              <strong class="small gold-text">Quick-Swap 1 Gear Slot (Ctrl+C item in PoE 2)</strong>
+              <strong class="small gold-text">1. Update a Single Gear Slot (Ctrl+C item in PoE 2)</strong>
               <div class="form-row" style="margin-top:4px;">
                 <select id="build-quick-slot-select">
                   <option value="Weapon 1">Weapon 1</option>
@@ -187,180 +252,233 @@
                 </select>
                 <button id="build-quick-slot-apply-btn" class="btn btn-primary btn-sm">Update Slot</button>
               </div>
-              <textarea id="build-quick-slot-text" rows="2" placeholder="Paste item text here (or leave blank to grab what's currently copied in your clipboard!)"></textarea>
+              <textarea id="build-quick-slot-text" rows="2" placeholder="Paste item text here — or leave blank to automatically grab whatever item you just pressed Ctrl+C on in-game!"></textarea>
             </div>
             <div>
-              <strong class="small gold-text">Update a Recent Skill / Support Gem</strong>
-              <input id="build-quick-skill-name" type="text" placeholder="Active skill name (e.g. Lightning Spear)" style="margin-top:4px;" />
-              <input id="build-quick-skill-supports" type="text" placeholder="Support gems comma-separated (e.g. Primal Armament, Volt, Martial Tempo)" style="margin-top:4px;" />
-              <button id="build-quick-skill-apply-btn" class="btn btn-primary btn-sm" style="margin-top:4px;">Save Skill Setup</button>
+              <strong class="small gold-text">2. Update a Skill &amp; Its Support Gems</strong>
+              <div class="muted" style="font-size:11px;margin-top:2px;">Keep your recent active skill or support gem swaps synced so Build Coach &amp; Shopper know what you're running now.</div>
+              <input id="build-quick-skill-name" type="text" placeholder="Active skill name (e.g. Lightning Spear)" style="margin-top:5px;" />
+              <input id="build-quick-skill-supports" type="text" placeholder="Support gems comma-separated (e.g. Primal Armament, Volt, Martial Tempo)" style="margin-top:5px;" />
+              <button id="build-quick-skill-apply-btn" class="btn btn-primary btn-sm" style="margin-top:5px;">Save Skill Setup</button>
             </div>
           </div>
         </div>
 
         <div id="build-empty-state" class="empty-state">
           <p><strong>No character imported yet.</strong></p>
-          <p class="muted small">Click the gold button above to open Path of Building 2 with our step-by-step guided overlay — it pulls your exact DPS, Effective HP, Max Hit Taken, Resistances, Passive Tree, Equipped Gear, and All Active &amp; Support Skills in seconds!</p>
+          <p class="muted small">Click <strong>Import / Update (PoB2)</strong> above to open Path of Building 2 with our step-by-step guided overlay — or click <strong>Paste Code</strong> to load a PoB2 code / pobb.in link. Tip: open and click on your PoB window if the overlay guide does not appear.</p>
         </div>
 
-        <div id="build-main-content" class="hidden">
-          <div id="build-char-summary" class="build-char-summary"></div>
-          <div id="build-scenarios-strip" class="build-scenarios-strip hidden"></div>
+        <div id="build-main-content" class="build-workspace hidden">
+          <aside class="build-rail">
+            <div class="build-rail-card">
+              <div class="build-rail-title" style="display:flex;justify-content:space-between;align-items:center;">
+                <span>Quick Help</span>
+                <select id="build-goal-mode-select" title="Choose Instant PoB2 Math ($0) or your API key for Quick Goal Help" style="font-size:10px;padding:1px 4px;width:auto;">
+                  <option value="math">Instant ($0)</option>
+                  <option value="api">My API Key</option>
+                </select>
+              </div>
+              <div class="build-quick-help-stack">
+                <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="dying">🛡 I keep dying</button>
+                <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="bosses">⚔ Bosses take too long</button>
+                <div class="build-goal-budget-group">
+                  <input id="build-goal-budget-input" type="number" min="1" step="1" value="80" placeholder="80" style="width:56px;flex:0 0 56px;" />
+                  <select id="build-goal-budget-currency" style="width:76px;flex:0 0 76px;padding:4px 5px;font-size:11px;">
+                    <option value="ex" selected>Exalted</option>
+                    <option value="div">Divine</option>
+                    <option value="chaos">Chaos</option>
+                    <option value="regal">Regal</option>
+                    <option value="alch">Alchemy</option>
+                    <option value="vaal">Vaal</option>
+                    <option value="mirror">Mirror</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="budget" style="flex:1;white-space:nowrap;">💰 Spend</button>
+                </div>
+              </div>
+            </div>
 
-          <details class="build-skills-details">
-            <summary>💎 Active Skills &amp; Support Gems (Click to view all imported skills)</summary>
-            <div id="build-skills-strip" class="build-skills-strip"></div>
-          </details>
+            <div class="build-rail-card">
+              <div class="build-rail-title">Build Setup &amp; Priority</div>
+              <div class="build-target-bar">
+                <input id="build-target-input" type="text" placeholder="Guide URL or Target PoB2 code..." />
+                <button id="build-target-save-btn" class="btn btn-secondary btn-sm">Link</button>
+                <button id="build-target-clear-btn" class="btn btn-secondary btn-sm" title="Clear target build">✕</button>
+              </div>
+              <div id="build-target-linked-pill" class="auto-char-strip hidden"></div>
 
-          <div class="build-target-bar">
-            <input id="build-target-input" type="text" placeholder="Optional: Paste a Build Guide URL (Maxroll, Mobalytics...) OR a Target PoB2 Code / pobb.in link you're following..." />
-            <button id="build-target-save-btn" class="btn btn-secondary btn-sm">Link Guide / PoB</button>
-            <button id="build-target-clear-btn" class="btn btn-secondary btn-sm" title="Clear target build">✕</button>
-          </div>
-          <div id="build-target-linked-pill" class="auto-char-strip hidden"></div>
-
-          <div class="build-playstyle-bar">
-            <label class="inline-field">
-              <span>Waystones:</span>
-              <select id="build-waystone-select">
-                <option value="auto" selected>Auto (By Level)</option>
-                <option value="campaign">Campaign</option>
-                <option value="t1-5">Tier 1–5</option>
-                <option value="t6-10">Tier 6–10</option>
-                <option value="t11-15">Tier 11–15</option>
-                <option value="t16+">Tier 16+ / Pinnacle</option>
-              </select>
-            </label>
-            <label class="inline-field">
-              <span>Goal:</span>
-              <select id="build-goal-select">
-                <option value="balanced" selected>Balanced</option>
-                <option value="mapping">Farming Mobs</option>
-                <option value="bossing">Bossing</option>
-              </select>
-            </label>
-            <label class="inline-field">
-              <span>Buttons:</span>
-              <select id="build-buttons-select">
-                <option value="chill">1–2 Chill</option>
-                <option value="medium" selected>3–4 Active</option>
-                <option value="combo">Full Combo</option>
-              </select>
-            </label>
-            <label class="inline-field">
-              <span>Budget:</span>
-              <select id="build-budget-select">
-                <option value="<20 ex">Starter (&lt; 20 ex)</option>
-                <option value="20-100 ex">Budget (20–100 ex)</option>
-                <option value="1-5 div" selected>Mid-Tier (1–5 div)</option>
-                <option value="5-20 div">Endgame (5–20 div)</option>
-                <option value="20+ div">High Budget (20+ div)</option>
-              </select>
-            </label>
-            <input id="build-custom-budget-input" type="text" placeholder="Or exact (80 ex / 3 div)" style="width:148px;" />
-          </div>
-
-          <div class="build-controls-bar">
-            <div class="build-slider-wrap">
-              <div class="build-slider-labels">
-                <label class="checkbox-inline small" style="margin:0;">
-                  <input type="checkbox" id="build-slider-auto-chk" checked />
-                  <strong>Auto (Let PoB2 + AI Decide)</strong>
+              <div class="build-setup-grid">
+                <label class="build-mini-field build-mini-field-wide">
+                  <span>Current Tier of Waystones</span>
+                  <select id="build-waystone-select">
+                    <option value="auto" selected>Auto (By Level)</option>
+                    <option value="campaign">Campaign</option>
+                    <option value="t1-5">Tier 1–5</option>
+                    <option value="t6-10">Tier 6–10</option>
+                    <option value="t11-15">Tier 11–15</option>
+                    <option value="t16+">Tier 16+ / Pinnacle</option>
+                  </select>
                 </label>
-                <span class="muted small">or slide:</span>
-                <span>⚔️ Damage</span>
-                <strong id="build-focus-label" class="gold-text">Auto</strong>
-                <span>🛡 Defense</span>
+                <label class="build-mini-field build-mini-field-wide">
+                  <span>Amount of Buttons I Use Often</span>
+                  <select id="build-buttons-select">
+                    <option value="chill">1–2 Chill</option>
+                    <option value="medium" selected>3–4 Active</option>
+                    <option value="combo">Full Combo</option>
+                  </select>
+                </label>
+                <label class="build-mini-field">
+                  <span>Goal</span>
+                  <select id="build-goal-select">
+                    <option value="balanced" selected>Balanced</option>
+                    <option value="mapping">Farming Mobs</option>
+                    <option value="bossing">Bossing</option>
+                  </select>
+                </label>
+                <label class="build-mini-field">
+                  <span>Budget</span>
+                  <select id="build-budget-select">
+                    <option value="<20 ex">Starter (&lt;20 ex)</option>
+                    <option value="20-100 ex">Budget (20–100 ex)</option>
+                    <option value="1-5 div" selected>Mid (1–5 div)</option>
+                    <option value="5-20 div">Endgame (5–20 div)</option>
+                    <option value="20+ div">High (20+ div)</option>
+                    <option value="custom">Custom Amount...</option>
+                  </select>
+                </label>
               </div>
-              <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" disabled />
-              <div class="muted" style="font-size:10px;line-height:1.25;">
-                Tip: <strong>More Damage</strong> if you take a few hits before dying · <strong>Balanced</strong> if getting 1-shot AND slow kills · <strong>More Defense</strong> if you 1-shot mobs but get 1-shot yourself.
-              </div>
-            </div>
-            <button id="build-generate-btn" class="btn btn-primary">✨ Shop &amp; Generate Plan</button>
-          </div>
-
-          <!-- Goal-First Quick Actions (Choice of Instant Math $0 or API Key on Public Edition!) -->
-          <div class="build-goal-bar">
-            <span class="small gold-text" style="font-weight:700;">Quick Help:</span>
-            <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="dying">🛡 I keep dying</button>
-            <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="bosses">⚔ Bosses take too long</button>
-            <div class="build-goal-budget-group">
-              <input id="build-goal-budget-input" type="text" value="80 ex" placeholder="80 ex / 2 div" />
-              <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="budget">💰 Spend This</button>
-            </div>
-            <select id="build-goal-mode-select" title="Choose Instant PoB2 Math ($0) or your API key for Quick Goal Help" style="margin-left:auto;font-size:11px;padding:3px 6px;">
-              <option value="math">Instant Math ($0)</option>
-              <option value="api">Use My API Key</option>
-            </select>
-          </div>
-          <div id="build-goal-result" class="build-goal-card hidden"></div>
-
-          <div class="build-subtabs">
-            <button class="build-subtab-btn active" data-bsub="lab">🧪 PoB2 Lab <span class="pill" style="margin-left:4px;">Instant · $0 AI</span></button>
-            <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper (A/B/C/D)</button>
-            <button class="build-subtab-btn" data-bsub="coach">💬 Build Coach <span id="build-coach-chip-count" class="badge hidden" style="margin-left:4px;">0</span></button>
-          </div>
-          <div id="build-advisor-status" class="status-line hidden"></div>
-
-          <div id="build-sub-lab" class="build-sub-pane">
-            <div class="build-lab-toolbar">
-              <div style="display:flex;flex-direction:column;gap:2px;">
-                <span id="build-lab-engine-pill" class="pill">Checking local PoB2 engine...</span>
-                <span id="build-lab-meta" class="muted" style="font-size:10.5px;"></span>
-              </div>
-              <div class="form-actions">
-                <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Refresh Calculated Recommendations</button>
-                <button id="build-lab-cancel-btn" class="btn btn-secondary btn-sm hidden">⏹ Cancel</button>
-                <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Refresh Anoints</button>
-                <button id="build-pob-locate-btn" class="btn btn-secondary btn-sm" title="Pick your Path of Building 2 install folder if installed in a custom location">📂 Locate PoB2 Folder</button>
+              <div id="build-custom-budget-row" class="build-custom-budget-row hidden">
+                <input id="build-custom-budget-amount" type="number" min="1" step="1" placeholder="e.g. 80" class="build-rail-input" style="width:92px;flex:0 0 92px;" />
+                <select id="build-custom-budget-currency" class="build-rail-input" style="flex:1;">
+                  <option value="ex" selected>Exalted Orbs</option>
+                  <option value="div">Divine Orbs</option>
+                  <option value="chaos">Chaos Orbs</option>
+                  <option value="regal">Regal Orbs</option>
+                  <option value="alch">Alchemy Orbs</option>
+                  <option value="vaal">Vaal Orbs</option>
+                  <option value="mirror">Mirrors of Kalandra</option>
+                </select>
               </div>
             </div>
-            <div id="build-lab-content" class="build-lab-content"></div>
-          </div>
 
-          <div id="build-sub-shopper" class="build-sub-pane hidden">
-            <div class="build-two-col">
+            <div class="build-rail-card">
+              <div class="build-rail-title">Character Snapshot</div>
+              <div id="build-char-summary" class="build-char-summary-clean"></div>
+              <div id="build-scenarios-strip" class="build-scenarios-compact hidden"></div>
+              <details class="build-skills-details" open>
+                <summary>💎 Main Damage Skill(s)</summary>
+                <div id="build-skills-strip" class="build-skills-strip"></div>
+              </details>
+            </div>
+          </aside>
+
+          <div class="build-stage">
+            <div class="build-stage-header">
+              <div class="build-subtabs">
+                <button class="build-subtab-btn active" data-bsub="lab">🧪 PoB2 Lab <span class="pill" style="margin-left:5px;">Quick Suggestions</span></button>
+                <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper <span class="muted" style="font-size:10.5px;margin-left:4px;">(A/B/C/D)</span></button>
+                <button class="build-subtab-btn" data-bsub="buffs">★ Buffs, Runes &amp; Checks</button>
+                <button class="build-subtab-btn" data-bsub="coach">💬 Build Coach <span id="build-coach-chip-count" class="badge hidden" style="margin-left:5px;">0</span></button>
+              </div>
+              <button id="build-generate-btn" class="btn btn-primary btn-sm">✨ Shop &amp; Generate Plan</button>
+            </div>
+
+            <div class="build-focus-bar-horiz">
+              <div class="build-focus-heading">
+                <span class="small" style="font-weight:600;color:var(--text);">Upgrade Focus (Damage vs. Defense)</span>
+                <button type="button" class="help-circle" data-help="Controls whether your Shop & Generate Plan and upgrade recommendations prioritize more Damage, more Defense, or a Balance. Leave 'Auto Focus' checked to let PoB2 + AI decide based on your resistances & DPS, or uncheck it to slide manually: Damage if you survive hits easily · Balanced if fights feel slow & risky · Defense if you melt mobs but get 1-shot.">?</button>
+              </div>
+              <div class="build-focus-horiz-controls">
+                <label class="checkbox-inline small" style="margin:0;white-space:nowrap;">
+                  <input type="checkbox" id="build-slider-auto-chk" checked />
+                  <span>Auto Focus</span>
+                </label>
+                <div class="build-focus-slider-line" style="width:195px;flex:0 1 195px;">
+                  <span class="muted" style="font-size:10px;">⚔ Dmg</span>
+                  <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" disabled />
+                  <span class="muted" style="font-size:10px;">Def 🛡</span>
+                </div>
+                <strong id="build-focus-label" class="gold-text small" style="white-space:nowrap;">Auto</strong>
+              </div>
+            </div>
+
+            <div id="build-advisor-status" class="status-line hidden"></div>
+            <div id="build-export-drawer" class="build-export-drawer hidden"></div>
+            <div id="build-goal-result" class="build-goal-card hidden"></div>
+
+            <div id="build-sub-lab" class="build-sub-pane">
+              <div class="build-lab-toolbar">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span id="build-lab-engine-pill" class="pill">Checking local PoB2 engine...</span>
+                  <span id="build-lab-meta" class="muted" style="font-size:10.5px;"></span>
+                </div>
+                <div class="form-actions">
+                  <button class="btn btn-secondary btn-sm build-coach-selected-btn">💬 Ask Build Coach</button>
+                  <button class="btn btn-secondary btn-sm build-export-open-btn">📌 Export to Build</button>
+                  <button type="button" class="help-circle" data-help="Check the boxes next to any support gems, passives, respecs, anoints, or upgrades below. Then click 'Ask Build Coach' to send all checked items to the AI at once, or click 'Export to Build' to save them into PoE 2's In-Game Build Planner (you'll pick which skill each support gem applies to inside the Export menu).">?</button>
+                  <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Refresh Lab</button>
+                  <button id="build-lab-cancel-btn" class="btn btn-secondary btn-sm hidden">⏹ Cancel</button>
+                  <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Anoints</button>
+                  <button id="build-pob-locate-btn" class="btn btn-secondary btn-sm hidden" title="Path of Building installed but not detected? Pick its install folder here">📂 Locate PoB2</button>
+                </div>
+              </div>
+              <div id="build-lab-content" class="build-lab-content"></div>
+            </div>
+
+            <div id="build-sub-shopper" class="build-sub-pane hidden">
               <div id="build-recs-main" class="build-recs-main"></div>
-              <aside id="build-buffs-side" class="build-buffs-side"></aside>
             </div>
-          </div>
 
-          <div id="build-sub-coach" class="build-sub-pane hidden">
-            <div class="build-coach-topbar">
-              <div class="form-actions">
-                <button id="build-coach-attach-clip-btn" class="btn btn-secondary btn-sm" title="Copy any item in PoE 2 (Ctrl+C) and attach it here with live PoB2 stats">📎 Attach Copied Item</button>
-                <button id="build-coach-history-toggle-btn" class="btn btn-secondary btn-sm">📜 History (<span id="build-history-count">0</span>)</button>
-              </div>
-              <div class="form-actions">
-                <button id="build-coach-dream-btn" class="btn btn-secondary btn-sm" title="Distill this chat into compact player memory notes & start fresh">✨ Save Memory &amp; Fresh Chat</button>
-                <button id="build-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
+            <div id="build-sub-buffs" class="build-sub-pane hidden">
+              <div class="build-buffs-two-col">
+                <div id="build-checks-col" class="build-recs-main"></div>
+                <div id="build-buffs-side" class="build-buffs-side"></div>
               </div>
             </div>
-            <div id="build-history-panel" class="build-history-panel hidden"></div>
-            <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
-            <div id="build-coach-thread" class="build-coach-thread"></div>
-            <div id="build-coach-live-trace" class="status-line hidden"></div>
-            <div class="build-coach-starters">
-              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid or utility/CC options?">💎 Best Support Gems</button>
-              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Which next passive skill nodes should I path to first, and are there any weak nodes I should respec?">🌳 Next Passives &amp; Respecs</button>
-              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="What is the best affordable Amulet Anointment I can grab right now vs my endgame Best-in-Slot anoint?">📿 Best Anoints</button>
-              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="I want to stop dying so much — look at my defenses, resistances, and max hits and help diagnose what to fix first.">🛡 Fix Survivability</button>
-              <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Compare the attached items/options using my exact PoB2 stats and tell me which one is actually best for my build and why.">⚖️ Compare Attached</button>
-            </div>
-            <div id="build-coach-chips" class="build-coach-chips hidden"></div>
-            <div class="build-coach-composer">
-              <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
-              <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
+
+            <div id="build-sub-coach" class="build-sub-pane build-coach-pane hidden">
+              <div class="build-coach-topbar">
+                <div class="form-actions">
+                  <button id="build-coach-attach-clip-btn" class="btn btn-secondary btn-sm" title="Copy any item in PoE 2 (Ctrl+C) and attach it here with live PoB2 stats">📎 Attach Copied Item</button>
+                  <button id="build-coach-history-toggle-btn" class="btn btn-secondary btn-sm">📜 History (<span id="build-history-count">0</span>)</button>
+                </div>
+                <div class="form-actions">
+                  <button id="build-coach-dream-btn" class="btn btn-secondary btn-sm" title="Distill this chat into compact player memory notes & start fresh">✨ Save Memory &amp; Fresh Chat</button>
+                  <button id="build-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
+                </div>
+              </div>
+              <div id="build-history-panel" class="build-history-panel hidden"></div>
+              <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
+              <div id="build-coach-thread" class="build-coach-thread"></div>
+              <div id="build-coach-live-trace" class="status-line hidden"></div>
+              <div class="build-coach-starters">
+                <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid or utility/CC options?">💎 Best Support Gems</button>
+                <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Which next passive skill nodes should I path to first, and are there any weak nodes I should respec?">🌳 Next Passives &amp; Respecs</button>
+                <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="What is the best affordable Amulet Anointment I can grab right now vs my endgame Best-in-Slot anoint?">📿 Best Anoints</button>
+                <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="I want to stop dying so much — look at my defenses, resistances, and max hits and help diagnose what to fix first.">🛡 Fix Survivability</button>
+                <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Compare the attached items/options using my exact PoB2 stats and tell me which one is actually best for my build and why.">⚖️ Compare Attached</button>
+              </div>
+              <div id="build-coach-chips" class="build-coach-chips hidden"></div>
+              <div class="build-coach-composer">
+                <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
+                <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (+ WAYSTONE DANGER UNDERNEATH) -->
+      <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (WORKS ON RITUAL REWARDS + WAYSTONE DANGER) -->
       <section id="tab-price" class="tab-view hidden">
+        <div id="price-ritual-bar" class="price-ritual-bar">
+          <button id="price-ritual-ocr-btn" class="btn btn-secondary btn-sm" title="Lowers overlay & lets you snip any Ritual Reward tooltip to read its name & check live prices!">🔮 Snip Ritual Item (OCR)</button>
+          <input id="price-ritual-name-input" type="text" placeholder="Or type any Ritual Reward / Omen / Unique name (e.g. Omen of Whittling, Audience with the King)..." style="flex:1;" />
+          <button id="price-ritual-lookup-btn" class="btn btn-primary btn-sm">Check Price</button>
+        </div>
+        <div id="price-ritual-result" class="ninja-instant-banner hidden"></div>
+
         <div id="price-empty" class="empty-state">
-          <p>Hover any item, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it (you can also press <kbd>Ctrl+D</kbd> anytime without an item just to open the overlay!).</p>
+          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it (when GGG blocks Ctrl+C in Ritual windows, PoE2 Companion automatically scans the hovered tooltip via OCR!).</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
           <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
           <button id="price-parse-paste-btn" class="btn btn-secondary">Check Pasted Item</button>
@@ -466,6 +584,7 @@
             <button class="btn btn-secondary btn-sm guide-subtab-btn active" data-guide-sub="zones">🗺️ Zones &amp; Quests</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="bosses">☠ Boss Directory</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="buffs">★ Permanent Buffs</button>
+            <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="verisium">🔮 Verisium Runes</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="trials">🏛️ Ascendancy Trials</button>
           </div>
           <span id="guide-sync-meta" class="muted small">Acts 1–6 (1.0 Launch · Auto-Updates Without Reinstall)</span>
@@ -554,7 +673,38 @@
             <label>Custom Answers Folder Path (optional — blank = &lt;Inbox&gt;\answers)
               <input id="agent-answers-dir" type="text" placeholder="Auto: <Inbox>\answers" />
             </label>
-            <div class="form-actions">
+            <label class="checkbox-inline" style="margin-top:6px;">
+              <input type="checkbox" id="agent-single-inbox-chk" checked />
+              <strong>Use a single AI Agent Inbox for everything</strong> <span class="muted small">(uncheck to assign separate folders/agents per feature)</span>
+            </label>
+            <div id="agent-feature-inboxes-wrap" class="feature-inbox-wrap hidden">
+              <div class="muted" style="font-size:10.5px;margin-bottom:5px;">Leave any feature blank to fall back to the default Inbox Folder above. Each custom folder gets its own <code>questions/</code>, <code>answers/</code>, and <code>AGENT_INSTRUCTIONS.md</code>.</div>
+              <div class="feature-inbox-row">
+                <strong class="small">Ask AI</strong>
+                <input id="agent-feat-askAi" type="text" placeholder="Default Inbox Folder" />
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-pick-btn" data-feat="askAi">📁</button>
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-copy-btn" data-feat="askAi" title="Copy tailored setup prompt for Ask AI watcher">📋 Prompt</button>
+              </div>
+              <div class="feature-inbox-row">
+                <strong class="small">Quick Goal Help</strong>
+                <input id="agent-feat-goalTriage" type="text" placeholder="Default Inbox Folder" />
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-pick-btn" data-feat="goalTriage">📁</button>
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-copy-btn" data-feat="goalTriage" title="Copy tailored setup prompt for Quick Goal Help watcher">📋 Prompt</button>
+              </div>
+              <div class="feature-inbox-row">
+                <strong class="small">Upgrade Shopper</strong>
+                <input id="agent-feat-upgradeShopper" type="text" placeholder="Default Inbox Folder" />
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-pick-btn" data-feat="upgradeShopper">📁</button>
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-copy-btn" data-feat="upgradeShopper" title="Copy tailored setup prompt for Upgrade Shopper watcher">📋 Prompt</button>
+              </div>
+              <div class="feature-inbox-row">
+                <strong class="small">Build Coach</strong>
+                <input id="agent-feat-buildCoach" type="text" placeholder="Default Inbox Folder" />
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-pick-btn" data-feat="buildCoach">📁</button>
+                <button type="button" class="btn btn-secondary btn-sm agent-feat-copy-btn" data-feat="buildCoach" title="Copy tailored setup prompt for Build Coach watcher">📋 Prompt</button>
+              </div>
+            </div>
+            <div class="form-actions" style="margin-top:6px;">
               <button id="agent-save-paths-btn" class="btn btn-primary btn-sm">Save Inbox Folders</button>
               <button id="agent-open-folder-btn" class="btn btn-secondary btn-sm">📂 Open Inbox Folder</button>
             </div>
@@ -702,9 +852,9 @@
             <label class="checkbox-inline"><input type="checkbox" id="set-autostart-poe2" /> Auto-start PoE2 Companion when I launch Path of Exile 2 (stays idle in system tray until PoE 2 opens)</label>
             <label style="margin-top:4px;">Trade Listing Browser
               <select id="set-trade-browser">
-                <option value="auto-popup">Auto-Detect Logged-In Browser Popup (Recommended)</option>
-                <option value="in-overlay">In-Overlay Trade Window (Sign in once, no Alt-Tab)</option>
-                <option value="system">System Default Browser</option>
+                <option value="system">Normal Default Browser (Recommended)</option>
+                <option value="in-overlay">Inside PoE2 Companion Window (Sign in once, stays on top)</option>
+                <option value="auto-popup">Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)</option>
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-trade-autoclose" checked /> Auto-close Trade popup right after teleporting to Hideout or sending whisper</label>
@@ -715,6 +865,7 @@
                 <option value="manual">Manual only (only when I click Refresh)</option>
               </select>
             </label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-autoclose-pob" /> Automatically close Path of Building 2 after importing my character (only closes PoB2 if PoE2 Companion opened it)</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (auto-skips if already paused!)</label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-skip-pause-town" /> Skip Auto-Pause while safely in Town or Hideout</label>
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2

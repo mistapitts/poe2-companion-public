@@ -7,19 +7,80 @@ function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
+function safeEnsureDir(dir) {
+  try {
+    ensureDir(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const VALID_QUESTION_ID_RE = /^q_\d{14}_[a-z0-9]{4,8}$/i;
+
 function stripDataUrlPrefix(b64) {
   if (!b64) return '';
   return String(b64).replace(/^data:[^;]+;base64,/, '').trim();
+}
+
+const AGENT_FEATURES = {
+  askAi: { key: 'askAi', label: 'Ask AI', desc: 'General questions, hovered items, screenshots, and voice clips' },
+  goalTriage: { key: 'goalTriage', label: 'Quick Goal Help', desc: '"I keep dying", "Bosses take too long", and budget triage' },
+  upgradeShopper: { key: 'upgradeShopper', label: 'Upgrade Shopper', desc: '4-option A/B/C/D gear shopping plan' },
+  buildCoach: { key: 'buildCoach', label: 'Build Coach', desc: 'Interactive build chat, supports, passives, and what-if questions' },
+};
+const AGENT_FEATURE_KEYS = Object.keys(AGENT_FEATURES);
+
+function normalizeFeatureKey(feature) {
+  const k = String(feature || '').trim();
+  return AGENT_FEATURE_KEYS.includes(k) ? k : 'askAi';
+}
+
+function normalizeFeatureInboxes(raw) {
+  const out = {};
+  for (const k of AGENT_FEATURE_KEYS) {
+    const val = raw && typeof raw === 'object' ? String(raw[k] || '').trim() : '';
+    out[k] = val ? path.resolve(val) : '';
+  }
+  return out;
 }
 
 function getDefaultInboxDir() {
   return path.join(os.homedir(), 'Documents', 'PoE2-Companion-Inbox');
 }
 
-function buildAgentInstructionsData({ inboxDir, answersDir, apiBaseUrl }) {
+function buildAgentInstructionsData({
+  inboxDir,
+  answersDir,
+  apiBaseUrl,
+  singleInbox = true,
+  featureInboxes = {},
+  focusFeature = null,
+}) {
   const questionsDir = path.join(inboxDir, 'questions');
   const resolvedAnswersDir = answersDir || path.join(inboxDir, 'answers');
   const base = apiBaseUrl || 'http://127.0.0.1:4829';
+  const normalizedFeatures = normalizeFeatureInboxes(featureInboxes);
+  const featureRoutes = {};
+  for (const key of AGENT_FEATURE_KEYS) {
+    const customRoot = !singleInbox && normalizedFeatures[key] ? normalizedFeatures[key] : '';
+    const fRoot = customRoot || inboxDir;
+    const fQuestions = path.join(fRoot, 'questions');
+    const fAnswers = customRoot ? path.join(fRoot, 'answers') : resolvedAnswersDir;
+    featureRoutes[key] = {
+      ...AGENT_FEATURES[key],
+      usesCustomFolder: Boolean(customRoot),
+      inboxDir: fRoot,
+      questionsDir: fQuestions,
+      answersDir: fAnswers,
+      openQuestionsUrl: `${base}/api/agent/questions?status=open&feature=${key}`,
+    };
+  }
+  const activeRoute = focusFeature && featureRoutes[focusFeature] ? featureRoutes[focusFeature] : null;
+  const displayInboxDir = activeRoute ? activeRoute.inboxDir : inboxDir;
+  const displayQuestionsDir = activeRoute ? activeRoute.questionsDir : questionsDir;
+  const displayAnswersDir = activeRoute ? activeRoute.answersDir : resolvedAnswersDir;
+  const displayOpenUrl = activeRoute ? activeRoute.openQuestionsUrl : `${base}/api/agent/questions?status=open`;
 
   const agentGuides = {
     antigravity: {
@@ -88,21 +149,33 @@ function buildAgentInstructionsData({ inboxDir, answersDir, apiBaseUrl }) {
     },
   };
 
-  const markdown = `# PoE2 Companion — Local AI Agent Setup Instructions
+  const featureRoutingMd = singleInbox
+    ? `- **Routing Mode:** Single shared inbox for all features (\`${displayInboxDir}\`). You can still filter via \`?feature=askAi|goalTriage|upgradeShopper|buildCoach\` on the HTTP API.`
+    : [
+        '- **Routing Mode:** Per-Feature Agent Inboxes (each feature can have its own dedicated watcher/agent):',
+        ...AGENT_FEATURE_KEYS.map((k) => {
+          const r = featureRoutes[k];
+          return `  - **${r.label} (\`${k}\`):** Questions \`${r.questionsDir}\` → Answers \`${r.answersDir}\` · Poll \`${r.openQuestionsUrl}\``;
+        }),
+      ].join('\n');
+
+  const markdown = `# PoE2 Companion — Local AI Agent Setup Instructions${activeRoute ? ` (${activeRoute.label})` : ''}
 
 PoE2 Companion is running locally on this PC and waiting for your AI agent to answer in-game Path of Exile 2 questions!
 
 ## Active Paths & Local API
 - **Local API Base URL:** \`${base}\`
-- **Inbox Root Folder:** \`${inboxDir}\`
-- **Incoming Questions Folder:** \`${questionsDir}\`
-- **Watched Answers Folder:** \`${resolvedAnswersDir}\`
+- **Inbox Root Folder:** \`${displayInboxDir}\`
+- **Incoming Questions Folder:** \`${displayQuestionsDir}\`
+- **Watched Answers Folder:** \`${displayAnswersDir}\`
+- **Open Questions Endpoint:** \`${displayOpenUrl}\`
+${featureRoutingMd}
 
 ## How Each Question Is Packaged
 Whenever the player asks a question in the overlay, PoE2 Companion creates a new subfolder inside \`questions/\`:
 \`\`\`
-${questionsDir}/<question_id>/
-  ├── question.json    # Structured metadata (id, question, zone, buildCard, files)
+${displayQuestionsDir}/<question_id>/
+  ├── question.json    # Structured metadata (id, feature, question, zone, buildCard, files)
   ├── question.md      # Easy-to-read summary
   ├── item.txt         # Hovered PoE2 item text (if captured with Alt+Q / Alt+A)
   ├── screenshot.png   # Full game screenshot (if captured with Alt+S / Alt+A)
@@ -112,7 +185,7 @@ ${questionsDir}/<question_id>/
 ## How to Deliver an Answer (2 Easy Ways — Pick Either!)
 
 ### Option 1: Drop a File in the Watched Answers Folder (Zero HTTP needed)
-Write \`${resolvedAnswersDir}/<question_id>.json\`:
+Write \`${displayAnswersDir}/<question_id>.json\`:
 \`\`\`json
 {
   "questionId": "<question_id>",
@@ -124,12 +197,12 @@ Write \`${resolvedAnswersDir}/<question_id>.json\`:
   "saveToKb": true
 }
 \`\`\`
-*(You can also drop a plain Markdown file \`${resolvedAnswersDir}/<question_id>.md\` — PoE2 Companion will automatically match the filename to \`<question_id>\`!)*
+*(You can also drop a plain Markdown file \`${displayAnswersDir}/<question_id>.md\` — PoE2 Companion will automatically match the filename to \`<question_id>\`!)*
 
 ### Option 2: POST Directly to the Local HTTP API
-- **Fetch open questions:** \`GET ${base}/api/agent/questions?status=open\`
+- **Fetch open questions:** \`GET ${displayOpenUrl}\`
 - **Submit answer:** \`POST ${base}/api/agent/questions/<question_id>/answer\` with the JSON body above
-- **Configure custom folders:** \`POST ${base}/api/agent/config\` with \`{ "agentInboxDir": "...", "agentAnswersDir": "..." }\`
+- **Configure custom folders:** \`POST ${base}/api/agent/config\` with \`{ "agentInboxDir": "...", "agentAnswersDir": "...", "agentSingleInbox": true, "agentFeatureInboxes": { ... } }\`
 - **Read machine-readable instructions:** \`GET ${base}/api/agent/instructions\`
 
 ## Important Rules for Answering
@@ -187,13 +260,15 @@ ${Object.values(agentGuides)
 
   return {
     apiBaseUrl: base,
-    inboxDir,
-    questionsDir,
-    answersDir: resolvedAnswersDir,
+    inboxDir: displayInboxDir,
+    questionsDir: displayQuestionsDir,
+    answersDir: displayAnswersDir,
+    singleInbox: Boolean(singleInbox),
+    featureRoutes,
     endpoints: {
       instructions: `${base}/api/agent/instructions`,
       config: `${base}/api/agent/config`,
-      openQuestions: `${base}/api/agent/questions?status=open`,
+      openQuestions: displayOpenUrl,
       submitAnswer: `${base}/api/agent/questions/:id/answer`,
     },
     answerSchema: {
@@ -212,25 +287,109 @@ ${Object.values(agentGuides)
 }
 
 class AgentInboxManager extends EventEmitter {
-  constructor({ inboxDir = getDefaultInboxDir(), answersDir = '', apiBaseUrl = 'http://127.0.0.1:4829' } = {}) {
+  constructor({
+    inboxDir = getDefaultInboxDir(),
+    answersDir = '',
+    singleInbox = true,
+    featureInboxes = {},
+    apiBaseUrl = 'http://127.0.0.1:4829',
+  } = {}) {
     super();
     this.inboxDir = path.resolve(inboxDir || getDefaultInboxDir());
     this.answersDir = answersDir ? path.resolve(answersDir) : path.join(this.inboxDir, 'answers');
     this.questionsDir = path.join(this.inboxDir, 'questions');
+    this.singleInbox = singleInbox !== false;
+    this.featureInboxes = normalizeFeatureInboxes(featureInboxes);
     this.apiBaseUrl = apiBaseUrl;
     this.pollTimer = null;
     this.processedFiles = new Set();
+    this.retainedTargets = new Map();
     this._ensureWorkspace();
   }
 
+  _rememberTarget(t) {
+    if (!t || !t.questionsDir || !t.answersDir) return;
+    const key = `${t.questionsDir.toLowerCase()}||${t.answersDir.toLowerCase()}`;
+    if (!this.retainedTargets.has(key)) {
+      this.retainedTargets.set(key, {
+        inboxDir: t.inboxDir,
+        questionsDir: t.questionsDir,
+        answersDir: t.answersDir,
+        isCustom: Boolean(t.isCustom),
+        featureKeys: [],
+      });
+    }
+  }
+
+  _resolveFeatureTarget(feature = 'askAi') {
+    const featureKey = normalizeFeatureKey(feature);
+    if (!this.singleInbox && this.featureInboxes[featureKey]) {
+      const root = path.resolve(this.featureInboxes[featureKey]);
+      return {
+        featureKey,
+        isCustom: true,
+        inboxDir: root,
+        questionsDir: path.join(root, 'questions'),
+        answersDir: path.join(root, 'answers'),
+      };
+    }
+    return {
+      featureKey,
+      isCustom: false,
+      inboxDir: this.inboxDir,
+      questionsDir: this.questionsDir,
+      answersDir: this.answersDir,
+    };
+  }
+
+  _getAllActiveTargets() {
+    const map = new Map();
+    const addTarget = (t) => {
+      const key = `${t.questionsDir.toLowerCase()}||${t.answersDir.toLowerCase()}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          inboxDir: t.inboxDir,
+          questionsDir: t.questionsDir,
+          answersDir: t.answersDir,
+          isCustom: t.isCustom,
+          featureKeys: [],
+        });
+      }
+      if (t.featureKey) map.get(key).featureKeys.push(t.featureKey);
+    };
+    addTarget({
+      inboxDir: this.inboxDir,
+      questionsDir: this.questionsDir,
+      answersDir: this.answersDir,
+      isCustom: false,
+      featureKey: null,
+    });
+    if (!this.singleInbox) {
+      for (const fk of AGENT_FEATURE_KEYS) {
+        if (this.featureInboxes[fk]) {
+          addTarget(this._resolveFeatureTarget(fk));
+        }
+      }
+    }
+    for (const prev of this.retainedTargets.values()) {
+      addTarget(prev);
+    }
+    return Array.from(map.values());
+  }
+
   _ensureWorkspace() {
-    ensureDir(this.inboxDir);
-    ensureDir(this.questionsDir);
-    ensureDir(this.answersDir);
+    safeEnsureDir(this.inboxDir);
+    safeEnsureDir(this.questionsDir);
+    safeEnsureDir(this.answersDir);
+    for (const target of this._getAllActiveTargets()) {
+      safeEnsureDir(target.inboxDir);
+      safeEnsureDir(target.questionsDir);
+      safeEnsureDir(target.answersDir);
+    }
     this.writeInstructionsFile();
   }
 
-  configure({ inboxDir, answersDir, apiBaseUrl } = {}) {
+  configure({ inboxDir, answersDir, singleInbox, featureInboxes, apiBaseUrl } = {}) {
     if (apiBaseUrl) this.apiBaseUrl = apiBaseUrl;
     if (inboxDir && String(inboxDir).trim()) {
       this.inboxDir = path.resolve(String(inboxDir).trim());
@@ -243,29 +402,47 @@ class AgentInboxManager extends EventEmitter {
       const clean = String(answersDir || '').trim();
       this.answersDir = clean ? path.resolve(clean) : path.join(this.inboxDir, 'answers');
     }
+    if (singleInbox !== undefined) {
+      this.singleInbox = Boolean(singleInbox);
+    }
+    if (featureInboxes && typeof featureInboxes === 'object') {
+      this.featureInboxes = normalizeFeatureInboxes({ ...this.featureInboxes, ...featureInboxes });
+    }
     this._ensureWorkspace();
     return this.getInstructions();
   }
 
-  getInstructions() {
+  getInstructions(focusFeature = null) {
     return buildAgentInstructionsData({
       inboxDir: this.inboxDir,
       answersDir: this.answersDir,
       apiBaseUrl: this.apiBaseUrl,
+      singleInbox: this.singleInbox,
+      featureInboxes: this.featureInboxes,
+      focusFeature: focusFeature && AGENT_FEATURE_KEYS.includes(focusFeature) ? focusFeature : null,
     });
   }
 
   writeInstructionsFile() {
     try {
       const data = this.getInstructions();
-      const target = path.join(this.inboxDir, 'AGENT_INSTRUCTIONS.md');
-      fs.writeFileSync(target, data.markdown, 'utf8');
+      fs.writeFileSync(path.join(this.inboxDir, 'AGENT_INSTRUCTIONS.md'), data.markdown, 'utf8');
+      if (!this.singleInbox) {
+        for (const fk of AGENT_FEATURE_KEYS) {
+          const customDir = this.featureInboxes[fk];
+          if (customDir && customDir.toLowerCase() !== this.inboxDir.toLowerCase()) {
+            const fData = this.getInstructions(fk);
+            fs.writeFileSync(path.join(customDir, 'AGENT_INSTRUCTIONS.md'), fData.markdown, 'utf8');
+          }
+        }
+      }
     } catch {
       // Ignore if folder temporarily unavailable
     }
   }
 
   createQuestion({
+    feature = 'askAi',
     question = '',
     zone = null,
     buildCard = '',
@@ -275,10 +452,25 @@ class AgentInboxManager extends EventEmitter {
     audioMimeType = 'audio/webm',
   } = {}) {
     this._ensureWorkspace();
+    let target = this._resolveFeatureTarget(feature);
+    if (!safeEnsureDir(target.questionsDir) || !safeEnsureDir(target.answersDir)) {
+      // Custom folder/drive unavailable -> fall back safely to default inbox instead of throwing 500!
+      target = {
+        featureKey: target.featureKey,
+        isCustom: false,
+        inboxDir: this.inboxDir,
+        questionsDir: this.questionsDir,
+        answersDir: this.answersDir,
+      };
+      ensureDir(target.questionsDir);
+      ensureDir(target.answersDir);
+    }
+    this._rememberTarget(target);
+
     const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const rand = Math.random().toString(36).slice(2, 6);
     const id = `q_${ts}_${rand}`;
-    const qDir = path.join(this.questionsDir, id);
+    const qDir = path.join(target.questionsDir, id);
     ensureDir(qDir);
 
     const files = { item: null, screenshot: null, voice: null };
@@ -303,12 +495,16 @@ class AgentInboxManager extends EventEmitter {
       files.voice = voicePath;
     }
 
-    const answerTargetJson = path.join(this.answersDir, `${id}.json`);
-    const answerTargetMd = path.join(this.answersDir, `${id}.md`);
+    const answerTargetJson = path.join(target.answersDir, `${id}.json`);
+    const answerTargetMd = path.join(target.answersDir, `${id}.md`);
     const apiAnswerUrl = `${this.apiBaseUrl}/api/agent/questions/${id}/answer`;
 
     const meta = {
       id,
+      feature: target.featureKey,
+      featureLabel: AGENT_FEATURES[target.featureKey]?.label || target.featureKey,
+      inboxDir: target.inboxDir,
+      questionDir: qDir,
       createdAt: new Date().toISOString(),
       status: 'open',
       question: String(question || '').trim(),
@@ -327,8 +523,9 @@ class AgentInboxManager extends EventEmitter {
     fs.writeFileSync(path.join(qDir, 'question.json'), JSON.stringify(meta, null, 2), 'utf8');
 
     const mdLines = [
-      `# PoE2 Question: ${id}`,
+      `# PoE2 Question (${meta.featureLabel}): ${id}`,
       '',
+      `- **Feature:** ${meta.featureLabel} (\`${meta.feature}\`)`,
       `- **Created:** ${meta.createdAt}`,
       `- **Current PoE2 Zone:** ${meta.zone || 'Unknown'}`,
       meta.buildCard ? `- **Character / Build:** ${meta.buildCard}` : null,
@@ -354,61 +551,83 @@ class AgentInboxManager extends EventEmitter {
     return meta;
   }
 
-  listQuestions({ status = null } = {}) {
-    if (!fs.existsSync(this.questionsDir)) return [];
+  listQuestions({ status = null, feature = null } = {}) {
+    const cleanFeature = feature && AGENT_FEATURE_KEYS.includes(String(feature)) ? String(feature) : null;
+    const seen = new Set();
     const results = [];
-    for (const entry of fs.readdirSync(this.questionsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const jsonPath = path.join(this.questionsDir, entry.name, 'question.json');
-      if (!fs.existsSync(jsonPath)) continue;
+    for (const target of this._getAllActiveTargets()) {
       try {
-        const meta = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-        if (status && meta.status !== status) continue;
-        results.push(meta);
+        if (!fs.existsSync(target.questionsDir)) continue;
+        for (const entry of fs.readdirSync(target.questionsDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const jsonPath = path.join(target.questionsDir, entry.name, 'question.json');
+          if (!fs.existsSync(jsonPath)) continue;
+          try {
+            const meta = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+            if (seen.has(meta.id)) continue;
+            seen.add(meta.id);
+            if (status && meta.status !== status) continue;
+            if (cleanFeature && (meta.feature || 'askAi') !== cleanFeature) continue;
+            results.push(meta);
+          } catch {
+            // skip corrupted entry
+          }
+        }
       } catch {
-        // skip corrupted entry
+        // isolate unreadable/unplugged directories
       }
     }
     return results.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
-  getQuestion(id) {
+  _findQuestionRecord(id) {
     const cleanId = path.basename(String(id || ''));
-    const jsonPath = path.join(this.questionsDir, cleanId, 'question.json');
-    if (!fs.existsSync(jsonPath)) return null;
-    try {
-      return JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-    } catch {
-      return null;
+    if (!cleanId) return null;
+    for (const target of this._getAllActiveTargets()) {
+      const jsonPath = path.join(target.questionsDir, cleanId, 'question.json');
+      if (!fs.existsSync(jsonPath)) continue;
+      try {
+        return { meta: JSON.parse(fs.readFileSync(jsonPath, 'utf8')), jsonPath };
+      } catch {
+        // try next
+      }
     }
+    return null;
+  }
+
+  getQuestion(id) {
+    const found = this._findQuestionRecord(id);
+    return found ? found.meta : null;
   }
 
   recordAnswer(questionId, payload = {}) {
     const cleanId = path.basename(String(questionId || payload.questionId || ''));
     if (!cleanId) throw new Error('questionId is required');
 
-    const q = this.getQuestion(cleanId);
+    const found = this._findQuestionRecord(cleanId);
+    const q = found ? found.meta : null;
     const answerText = String(payload.answer || payload.body || '').trim();
     if (!answerText) throw new Error('answer text is required');
 
     const firstLine = answerText.split('\n').find((l) => l.trim()) || '';
     const record = {
       questionId: cleanId,
+      feature: q?.feature || normalizeFeatureKey(payload.feature),
       title: String(payload.title || q?.question || `PoE2 Answer (${cleanId})`).trim().slice(0, 80),
       answer: answerText,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
       zone: payload.zone !== undefined ? payload.zone : (q?.zone || ''),
       agentName: String(payload.agentName || 'Local AI Agent').trim(),
-      saveToKb: payload.saveToKb !== false,
+      // Only auto-publish to KB when answering a genuine tracked question
+      saveToKb: Boolean(q) && payload.saveToKb !== false,
       answeredAt: new Date().toISOString(),
     };
 
-    if (q) {
+    if (q && found?.jsonPath) {
       q.status = 'answered';
       q.answeredAt = record.answeredAt;
       q.answer = record;
-      const jsonPath = path.join(this.questionsDir, cleanId, 'question.json');
-      fs.writeFileSync(jsonPath, JSON.stringify(q, null, 2), 'utf8');
+      fs.writeFileSync(found.jsonPath, JSON.stringify(q, null, 2), 'utf8');
     }
 
     this.emit('answer', record);
@@ -416,48 +635,72 @@ class AgentInboxManager extends EventEmitter {
   }
 
   scanAnswersFolder() {
-    if (!fs.existsSync(this.answersDir)) return [];
     const delivered = [];
-    for (const name of fs.readdirSync(this.answersDir)) {
-      if (name.endsWith('.tmp') || name.startsWith('.')) continue;
-      const ext = path.extname(name).toLowerCase();
-      if (ext !== '.json' && ext !== '.md' && ext !== '.txt') continue;
+    const scannedDirs = new Set();
+    for (const target of this._getAllActiveTargets()) {
+      const dirKey = target.answersDir.toLowerCase();
+      if (scannedDirs.has(dirKey)) continue;
+      scannedDirs.add(dirKey);
 
-      const fullPath = path.join(this.answersDir, name);
-      if (!fs.statSync(fullPath).isFile()) continue;
-
-      const mtimeKey = `${fullPath}::${fs.statSync(fullPath).mtimeMs}`;
-      if (this.processedFiles.has(mtimeKey)) continue;
-
-      const baseId = path.basename(name, ext);
-      const q = this.getQuestion(baseId);
-      if (q && q.status === 'answered') {
-        this.processedFiles.add(mtimeKey);
+      let entries;
+      try {
+        if (!fs.existsSync(target.answersDir)) continue;
+        entries = fs.readdirSync(target.answersDir);
+      } catch {
         continue;
       }
 
-      try {
-        const raw = fs.readFileSync(fullPath, 'utf8').trim();
-        if (!raw) continue;
-        let payload;
-        if (ext === '.json') {
-          payload = JSON.parse(raw);
-          payload.questionId = payload.questionId || baseId;
-        } else {
-          const titleMatch = raw.match(/^#\s+(.+)$/m);
-          payload = {
-            questionId: baseId,
-            title: titleMatch ? titleMatch[1].trim() : (q?.question || baseId),
-            answer: raw.replace(/^#\s+.+\r?\n+/, '').trim() || raw,
-            agentName: 'Local AI Agent',
-            saveToKb: true,
-          };
+      for (const name of entries) {
+        if (name.endsWith('.tmp') || name.startsWith('.')) continue;
+        const ext = path.extname(name).toLowerCase();
+        if (ext !== '.json' && ext !== '.md' && ext !== '.txt') continue;
+
+        const fullPath = path.join(target.answersDir, name);
+        let st;
+        try {
+          st = fs.lstatSync(fullPath);
+        } catch {
+          continue;
         }
-        const rec = this.recordAnswer(payload.questionId, payload);
-        this.processedFiles.add(mtimeKey);
-        delivered.push(rec);
-      } catch {
-        // File might still be mid-write; will retry on next poll tick
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+
+        const mtimeKey = `${fullPath}::${st.mtimeMs}`;
+        if (this.processedFiles.has(mtimeKey)) continue;
+
+        const baseId = path.basename(name, ext);
+        if (!VALID_QUESTION_ID_RE.test(baseId)) {
+          this.processedFiles.add(mtimeKey);
+          continue;
+        }
+        const q = this.getQuestion(baseId);
+        if (!q || q.status === 'answered') {
+          this.processedFiles.add(mtimeKey);
+          continue;
+        }
+
+        try {
+          const raw = fs.readFileSync(fullPath, 'utf8').trim();
+          if (!raw) continue;
+          let payload;
+          if (ext === '.json') {
+            payload = JSON.parse(raw);
+            payload.questionId = payload.questionId || baseId;
+          } else {
+            const titleMatch = raw.match(/^#\s+(.+)$/m);
+            payload = {
+              questionId: baseId,
+              title: titleMatch ? titleMatch[1].trim() : (q?.question || baseId),
+              answer: raw.replace(/^#\s+.+\r?\n+/, '').trim() || raw,
+              agentName: 'Local AI Agent',
+              saveToKb: true,
+            };
+          }
+          const rec = this.recordAnswer(payload.questionId, payload);
+          this.processedFiles.add(mtimeKey);
+          delivered.push(rec);
+        } catch {
+          // File might still be mid-write; will retry on next poll tick
+        }
       }
     }
     return delivered;
@@ -478,6 +721,8 @@ class AgentInboxManager extends EventEmitter {
 
 module.exports = {
   AgentInboxManager,
+  AGENT_FEATURES,
+  AGENT_FEATURE_KEYS,
   getDefaultInboxDir,
   buildAgentInstructionsData,
 };

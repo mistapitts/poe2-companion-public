@@ -386,6 +386,7 @@
         { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus (1.0 Launch · Live Updating)' },
         { key: 'Endgame Anomaly', icon: '🔥', label: 'Endgame Chase-Drop Anomaly Maps' },
         { key: 'Endgame Citadel', icon: '🏰', label: 'Endgame Citadels (Pinnacle Keys)' },
+        { key: 'Endgame Map', icon: '🗺️', label: 'Endgame Atlas Maps (Boss Tips)' },
       ];
 
       let anyShown = false;
@@ -725,6 +726,84 @@
       }
       if (!anyShown) {
         containerEl.innerHTML = `<div class="muted small">No Ascendancy Trial tips matched "${esc(searchQuery)}".</div>`;
+      }
+      return;
+    }
+
+    // SUB-TAB 5: VERISIUM RUNES, RUNESTONES & RUNIC VAULTS (THE RUNESEEKER)
+    if (subTab === 'verisium') {
+      const stages = [
+        {
+          icon: '🌲',
+          title: 'Act 1 — Runestones & Lost Catacombs Runic Vault',
+          runestones: [
+            { zone: 'The Grim Tangle', detail: 'Runestone 1/3 — Inspect & clear for Farrow (The Runeseeker).' },
+            { zone: 'Hunting Grounds', detail: 'Runestone 2/3 — Progresses Act 1 Runic Vault unlock.' },
+            { zone: 'Ogham Farmlands', detail: 'Runestone 3/3 — Final Act 1 Runestone before entering the Vault.' },
+          ],
+          vault: 'Lost Catacombs (Runic Vault)',
+          reward: 'Unlocks the Verisium Anvil & basic Runeforging recipes.',
+        },
+        {
+          icon: '🏜️',
+          title: 'Act 2 — Runestones & Cave Mouth Runic Vault',
+          runestones: [
+            { zone: 'The Bone Pits', detail: 'Runestone 1/3 (Preserved Witness) — Complete Act 1 Lost Catacombs Vault first!' },
+            { zone: 'Keth', detail: 'Runestone 2/3 (Emerging Arm) — Clear Runestone in Keth.' },
+            { zone: 'Deshar', detail: 'Runestone 3/3 (Warding Hand) — Final Act 2 Runestone before Cave Mouth.' },
+          ],
+          vault: 'Cave Mouth (Runic Vault)',
+          reward: 'Unlocks Runic Inscriptions & advanced Verisium recipes.',
+        },
+        {
+          icon: '🌿',
+          title: 'Act 3 — Runestones & Mystic Refuge Runic Vault',
+          runestones: [
+            { zone: 'Jungle Ruins', detail: 'Runestone 1/3 — Clear Runestone in Jungle Ruins.' },
+            { zone: 'The Venom Crypts', detail: 'Runestone 2/3 — Clear Runestone inside The Venom Crypts.' },
+            { zone: 'The Azak Bog', detail: 'Runestone 3/3 — Final Act 3 Runestone before Mystic Refuge.' },
+          ],
+          vault: 'Mystic Refuge (Runic Vault)',
+          reward: 'Unlocks Runic Ward application on Unique gear & higher Verisium Anvil upgrades.',
+        },
+        {
+          icon: '⛵',
+          title: 'Acts 4–6 & Endgame — Dynamic Verisium Remnants & Kingsmarch',
+          runestones: [
+            { zone: 'Acts 4, 5 & 6 Zones', detail: 'Verisium Remnants & rune-scribing encounters spawn dynamically across late-campaign zones.' },
+            { zone: 'Ruins of Kingsmarch (Endgame)', detail: 'Grand Expeditions & Logbooks drop high-tier Verisium currency, combination recipes, and Expedition Noble Runes (Countess Seske, Thane Grannell, Courtesan Mannan, Fenumus).' },
+          ],
+          vault: 'Expedition Logbooks & Runic Remnants',
+          reward: 'High-tier Verisium crafting, Bonded Noble Runes, and endgame Expedition rewards.',
+        },
+      ];
+
+      const warn = document.createElement('div');
+      warn.className = 'verisium-banner';
+      warn.innerHTML = '<strong>🔮 PoE 2 1.0 Verisium Anvil Unlock:</strong> In core PoE 2 1.0, the <strong>Verisium Anvil</strong> unlocks via <strong>Farrow (The Runeseeker)</strong> in <strong>Act 4</strong>, with dynamic Verisium Remnants &amp; Expeditions continuing into Endgame. If your league/character also runs the Acts 1–3 Runestones &amp; Runic Vaults (<strong>Lost Catacombs → Cave Mouth → Mystic Refuge</strong>), complete them in Act order so earlier recipes never get gated. Your Zone Guide HUD highlights Runestone zones automatically!';
+      containerEl.appendChild(warn);
+
+      for (const st of stages) {
+        const hay = `${st.title} ${st.vault} ${st.reward} ${st.runestones.map((r) => `${r.zone} ${r.detail}`).join(' ')}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        const det = document.createElement('details');
+        det.className = 'rx-cat';
+        det.open = true;
+        det.innerHTML = `<summary>${st.icon} ${esc(st.title)} ▾</summary>`;
+        const body = document.createElement('div');
+        body.className = 'guide-card-body';
+        body.innerHTML = `
+          ${st.runestones.map((r) => {
+            const isVis = visited.has(norm(r.zone));
+            return `<div class="reward-item permanent"><strong>🔮 ${esc(r.zone)}</strong>${isVis ? ' <span class="pill" style="font-size:9.5px;">Visited</span>' : ''}: ${esc(r.detail)}</div>`;
+          }).join('')}
+          <div class="trial-box good" style="margin-top:6px;">
+            <strong>🏛️ Runic Vault: ${esc(st.vault)}</strong>
+            <div>★ ${esc(st.reward)}</div>
+          </div>
+        `;
+        det.appendChild(body);
+        containerEl.appendChild(det);
       }
     }
   }
