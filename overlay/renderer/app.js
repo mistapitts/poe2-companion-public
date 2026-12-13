@@ -2135,6 +2135,13 @@ async function init() {
     const url = state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency';
     api.openExternal(url);
   });
+  $('ninja-patreon-btn').addEventListener('click', () => {
+    api.openExternal('https://www.patreon.com/join/rasmuskl');
+  });
+  $('answer-close-btn')?.addEventListener('click', () => {
+    if (state.answerFadeTimer) clearTimeout(state.answerFadeTimer);
+    $('widget-answerCard').classList.add('hidden');
+  });
   $('kb-search-input').addEventListener('input', (e) => loadKbList(e.target.value));
   $('kb-new-toggle-btn').addEventListener('click', () => $('kb-new-form').classList.toggle('hidden'));
   $('kb-cancel-btn').addEventListener('click', () => $('kb-new-form').classList.add('hidden'));

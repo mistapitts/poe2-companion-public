@@ -38,10 +38,13 @@
   </div>
 
   <!-- FLOATING WIDGET 2: AI Answer Card -->
-  <div id="widget-answerCard" class="hud-widget hud-card answer-card hidden" data-widget="answerCard">
+  <div id="widget-answerCard" class="hud-widget hud-card answer-card hud-interactive hidden" data-widget="answerCard">
     <div class="hud-widget-header drag-handle">
-      <span class="badge" id="answer-badge">AI Answer</span>
-      <span class="muted small" id="answer-meta"></span>
+      <div class="header-left">
+        <span class="badge" id="answer-badge">AI Answer</span>
+        <span class="muted small" id="answer-meta"></span>
+      </div>
+      <button id="answer-close-btn" class="icon-btn small-close" title="Close">✕</button>
     </div>
     <div id="answer-body" class="hud-widget-body"></div>
     <div id="answer-sources" class="answer-sources hidden"></div>
@@ -269,6 +272,7 @@
           <input id="ninja-search-input" type="text" placeholder="Search items (e.g. Divine, Rakiata, Omen, Audience, Jeweller, Soul Core)..." />
           <button id="ninja-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh</button>
           <button id="ninja-open-site-btn" class="btn btn-secondary btn-sm" title="Open current category on poe.ninja">poe.ninja ↗</button>
+          <button id="ninja-patreon-btn" class="btn btn-patreon btn-sm" title="Support poe.ninja on Patreon (ad-free creator)">♥ Support poe.ninja</button>
         </div>
         <div id="ninja-category-pills" class="ninja-cat-pills"></div>
         <div id="ninja-meta" class="muted small">Live ad-free PoE 2 prices from poe.ninja</div>
