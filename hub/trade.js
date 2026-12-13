@@ -324,6 +324,123 @@ class Poe2TradeClient {
       listings,
     };
   }
+
+  /**
+   * Live shopping search for Build Advisor upgrades (supports Uniques, Rare blueprints with target stats,
+   * budget min/max caps, and Instant Buyout / Merchant Tab vs Stash Whisper classification).
+   */
+  async searchUpgradeListing({
+    league = 'Conquerors of Wraeclast',
+    uniqueName = '',
+    category = '',
+    baseType = '',
+    targetMods = [],
+    maxPrice = null,
+    minPrice = null,
+    priceCurrency = 'exalted',
+    minDps = null,
+    limit = 3,
+  } = {}) {
+    const index = await this._ensureStatsIndex();
+
+    const buildPayload = (useMods) => {
+      const query = {
+        status: { option: 'available' },
+        stats: [{ type: 'and', filters: [] }],
+        filters: {},
+      };
+      if (uniqueName) {
+        query.name = uniqueName;
+      } else {
+        if (baseType) query.type = baseType;
+        if (category) {
+          query.filters.type_filters = { filters: { category: { option: category } } };
+        }
+      }
+      if (minDps && Number(minDps) > 0) {
+        query.filters.equipment_filters = { filters: { dps: { min: Number(minDps) } } };
+      }
+      const priceFilter = {};
+      if (minPrice !== null && minPrice !== undefined && Number(minPrice) > 0) {
+        priceFilter.min = Number(minPrice);
+      }
+      if (maxPrice !== null && maxPrice !== undefined && Number(maxPrice) > 0) {
+        priceFilter.max = Number(maxPrice);
+      }
+      if (Object.keys(priceFilter).length) {
+        priceFilter.option = priceCurrency === 'divine' ? 'divine' : 'exalted';
+        query.filters.trade_filters = { filters: { price: priceFilter } };
+      }
+      if (useMods && Array.isArray(targetMods) && !uniqueName) {
+        for (const m of targetMods.slice(0, 3)) {
+          const text = typeof m === 'string' ? m : m?.template || m?.text || '';
+          const minVal = typeof m === 'object' && m?.min !== undefined && m?.min !== null ? Number(m.min) : null;
+          const key = normalizeKey(text.replace(/\d+(?:\.\d+)?/g, '#'));
+          const candidates = index.get(key) || [];
+          const chosen = candidates.find((c) => c.type === 'explicit') || candidates[0];
+          if (chosen) {
+            query.stats[0].filters.push({
+              id: chosen.id,
+              ...(Number.isFinite(minVal) && minVal > 0 ? { value: { min: minVal } } : {}),
+              disabled: false,
+            });
+          }
+        }
+      }
+      return { query, sort: { price: 'asc' } };
+    };
+
+    const runSearch = async (payload) => {
+      const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
+      return this._fetchJson(url, { method: 'POST', body: JSON.stringify(payload) });
+    };
+
+    let searchRes = await runSearch(buildPayload(true));
+    // If overly specific stat combo had 0 results, gracefully broaden to category/budget only
+    if ((!searchRes?.result || searchRes.result.length === 0) && !uniqueName && targetMods?.length) {
+      searchRes = await runSearch(buildPayload(false));
+    }
+
+    const queryId = searchRes?.id || '';
+    const total = searchRes?.total || 0;
+    const ids = (searchRes?.result || []).slice(0, Math.max(1, Math.min(5, limit)));
+    const tradeUrl = queryId
+      ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
+      : `${POE2_TRADE_WEB}/${encodeURIComponent(league)}`;
+
+    if (!ids.length) {
+      return { league, queryId, total: 0, tradeUrl, listings: [] };
+    }
+
+    const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
+    const fetchRes = await this._fetchJson(fetchUrl);
+    const listings = (fetchRes?.result || []).map((entry) => {
+      const price = entry?.listing?.price || null;
+      const fee = Number(entry?.listing?.fee || 0);
+      const method = String(entry?.listing?.method || '').toLowerCase();
+      const isInstantBuyout = fee > 0 || method === 'psapi' || Boolean(entry?.listing?.hideout_token);
+      return {
+        id: entry.id,
+        itemName: [entry?.item?.name, entry?.item?.typeLine].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
+        rarity: entry?.item?.frameType === 3 ? 'Unique' : 'Rare',
+        ilvl: entry?.item?.ilvl || null,
+        corrupted: Boolean(entry?.item?.corrupted),
+        amount: price ? price.amount : null,
+        currency: price ? price.currency : 'unpriced',
+        priceText: price ? `${price.amount} ${price.currency}` : 'Unpriced',
+        isInstantBuyout,
+        goldFee: fee > 0 ? fee : null,
+        whisper: entry?.listing?.whisper || '',
+        seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Seller',
+        age: formatAge(entry?.listing?.indexed),
+        explicitMods: (entry?.item?.explicitMods || []).slice(0, 6),
+        implicitMods: (entry?.item?.implicitMods || []).slice(0, 2),
+        tradeUrl,
+      };
+    });
+
+    return { league, queryId, total, tradeUrl, listings };
+  }
 }
 
 module.exports = { Poe2TradeClient, normalizeKey };

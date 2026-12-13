@@ -21,44 +21,54 @@ const BUDGET_TIERS = [
 const PERMANENT_SWAPPABLE_BUFFS = [
   {
     id: 'act2-medallion',
-    name: 'Act 2 — Valley of the Titans (Medallion Altar)',
+    name: 'Act 2 — Ancient Vows (Valley of the Titans)',
     swappable: true,
-    location: 'Act 2 · Valley of the Titans (revisit anytime to swap)',
+    location: 'Requires Kabala + Sun Clan Relics · Respec anytime from your Passive Skill screen in 1.0!',
     options: [
-      { label: '+30% Increased Charm Charges Gained', bestFor: 'defense', note: 'Best for most builds & boss survivability (more Freeze/Stun/Resist Charm uptime).' },
-      { label: '+15% Increased Mana Recovery from Flasks', bestFor: 'mana', note: 'Pick if your main skill burns Mana fast and you rely on Mana Flasks.' },
-    ],
-  },
-  {
-    id: 'act4-goddess',
-    name: 'Act 4 — Abandoned Prison (Goddess of Justice Shrine)',
-    swappable: true,
-    location: 'Act 4 · Abandoned Prison (revisit anytime to swap)',
-    options: [
-      { label: '+30% Increased Life Recovery from Flasks', bestFor: 'life', note: 'Best default for Life & Hybrid builds.' },
-      { label: '+30% Increased Mana Recovery from Flasks', bestFor: 'mana', note: 'Best for Mind over Matter / Archmage / heavy Mana spenders.' },
-    ],
-  },
-  {
-    id: 'act4-halls-tattoos',
-    name: 'Act 4 — Halls of the Dead (3 Ancestral Shrines / Tattoos)',
-    swappable: false,
-    location: 'Act 4 · Halls of the Dead (3 shrines — permanent once chosen)',
-    options: [
-      { label: 'Shrine 1: +5 Strength OR +5% Fire Resistance', bestFor: 'fire', note: 'Take +5% Fire Res unless you are short on Strength for gear/gems.' },
-      { label: 'Shrine 2: +5 Dexterity OR +5% Cold Resistance', bestFor: 'cold', note: 'Take +5% Cold Res unless you need Dexterity for bow/spear/evasion gear.' },
-      { label: 'Shrine 3: +5 Intelligence OR +5% Lightning Resistance', bestFor: 'lightning', note: 'Take +5% Lightning Res unless you need Intelligence for ES/wand/gems.' },
+      { label: '+1 Charm Slot + 30% Increased Charm Charges Gained', bestFor: 'defense', note: 'Best for fast Freeze/Stun/Resist Charm uptime during mapping & bosses.' },
+      { label: '+1 Charm Slot + 30% Increased Charm Effect Duration', bestFor: 'duration', note: 'Pick for longer immunity windows against tough boss ailments.' },
     ],
   },
   {
     id: 'act3-venom-draught',
-    name: "Act 3 — The Venom Crypts (Servi's Venom Draught)",
-    swappable: false,
-    location: 'Act 3 · The Venom Crypts (permanent — choose carefully!)',
+    name: "Act 3 — Servi's Venom Draught (The Venom Crypts)",
+    swappable: true,
+    location: 'Respec anytime from your Passive Skill screen in 1.0!',
     options: [
       { label: '+25% Increased Stun Threshold', bestFor: 'stun', note: 'Great for melee / low-Life ES builds that get interrupted.' },
       { label: '+30% Increased Elemental Ailment Threshold', bestFor: 'defense', note: 'Strongest all-around defensive pick against Freeze, Shock & Ignite.' },
-      { label: '+25% Increased Mana Regeneration Rate', bestFor: 'mana', note: 'Best for casters & Archmage builds.' },
+      { label: '+25% Increased Mana Regeneration Rate', bestFor: 'mana', note: 'Best for casters & heavy Mana spenders.' },
+    ],
+  },
+  {
+    id: 'act4-halls-tattoos',
+    name: 'Act 4 — Halls of the Dead (3 Ancestral Tattoos)',
+    swappable: true,
+    location: 'Halls of the Dead · All 3 tattoos are respeccable on your Passive Skill screen in 1.0!',
+    options: [
+      { label: 'Ngamahu: +5 Strength OR +5% Fire Resistance', bestFor: 'fire', note: 'Take +5% Fire Res unless you need Strength for gear/gems.' },
+      { label: 'Tasalio: +5 Intelligence OR +5% Cold Resistance', bestFor: 'cold', note: 'Take +5% Cold Res unless you need Intelligence for ES/gems.' },
+      { label: 'Tawhoa: +5 Dexterity OR +5% Lightning Resistance', bestFor: 'lightning', note: 'Take +5% Lightning Res unless you need Dexterity for gear/gems.' },
+    ],
+  },
+  {
+    id: 'act4-karui-lesson',
+    name: 'Act 4 — Tribal Medicine / Shark Fin (Kaimana)',
+    swappable: true,
+    location: 'Whakapanu Shark Fin → Kaimana (Ngakanu / Kingsmarch) · Swappable on Passive Skill screen!',
+    options: [
+      { label: "Kaom's Lesson: +30% Increased Armour, Evasion & Energy Shield", bestFor: 'defense', note: 'Huge flat defense multiplier for almost every build.' },
+      { label: "Rakiata's Lesson: 15% Armour to Ele, 12% Eva Deflection, 12% Faster ES Recharge", bestFor: 'hybrid', note: 'Strong mitigation pick for Armour/Evasion/ES endgame setups.' },
+    ],
+  },
+  {
+    id: 'act4-goddess',
+    name: 'Act 4 — Goddess of Justice (Abandoned Prison)',
+    swappable: true,
+    location: 'Abandoned Prison (Chapel Key + Forael) · Swappable on Passive Skill screen!',
+    options: [
+      { label: '+30% Increased Life Recovery from Flasks', bestFor: 'life', note: 'Best default for Life & Hybrid builds.' },
+      { label: '+30% Increased Mana Recovery from Flasks', bestFor: 'mana', note: 'Best for Mind over Matter / Archmage / heavy Mana spenders.' },
     ],
   },
 ];
@@ -589,9 +599,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   const tattooAdvice = {
-    fire: s.fireRes < 75 ? 'Pick +5% Fire Res (uncapped!)' : 'Pick +5 Strength (or +5% Fire Res for overcap)',
-    cold: s.coldRes < 75 ? 'Pick +5% Cold Res (uncapped!)' : 'Pick +5 Dexterity (or +5% Cold Res for overcap)',
-    lightning: s.lightningRes < 75 ? 'Pick +5% Lightning Res (uncapped!)' : 'Pick +5 Intelligence (or +5% Lightning Res for overcap)',
+    fire: s.fireRes < 75 ? 'Ngamahu: +5% Fire Res (uncapped!)' : 'Ngamahu: +5 Strength (or +5% Fire Res)',
+    cold: s.coldRes < 75 ? 'Tasalio: +5% Cold Res (uncapped!)' : 'Tasalio: +5 Intelligence (or +5% Cold Res)',
+    lightning: s.lightningRes < 75 ? 'Tawhoa: +5% Lightning Res (uncapped!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
   };
 
   return {
@@ -649,6 +659,187 @@ function summarizeBuildForAi(build, analysis) {
   return lines.join('\n');
 }
 
+function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120) {
+  const rate = Math.max(20, Number(divineExaltedRate || 120));
+  const s = String(budgetStr || '1-5 div').trim().toLowerCase();
+
+  // Preset tiers
+  if (s === '<20 ex') {
+    return { label: '< 20 ex', currency: 'exalted', maxAmount: 20, maxExalted: 20, saveUpCurrency: 'exalted', saveUpMin: 21, saveUpMax: 60 };
+  }
+  if (s === '20-100 ex') {
+    return { label: '20–100 ex', currency: 'exalted', maxAmount: 100, maxExalted: 100, saveUpCurrency: 'divine', saveUpMin: 1, saveUpMax: 2 };
+  }
+  if (s === '1-5 div') {
+    return { label: '1–5 div', currency: 'divine', maxAmount: 5, maxExalted: 5 * rate, saveUpCurrency: 'divine', saveUpMin: 6, saveUpMax: 12 };
+  }
+  if (s === '5-20 div') {
+    return { label: '5–20 div', currency: 'divine', maxAmount: 20, maxExalted: 20 * rate, saveUpCurrency: 'divine', saveUpMin: 21, saveUpMax: 45 };
+  }
+  if (s === '20+ div') {
+    return { label: '20+ div', currency: 'divine', maxAmount: 50, maxExalted: 50 * rate, saveUpCurrency: 'divine', saveUpMin: 51, saveUpMax: 120 };
+  }
+
+  // Custom user budgets like "150 ex", "3 div", "1.5 divines"
+  const numMatch = s.match(/(\d+(?:\.\d+)?)\s*(div|divine|divines|d|ex|exalt|exalted|e)?/i);
+  if (numMatch) {
+    const val = Math.max(1, Number(numMatch[1]));
+    const isDiv = /^d/i.test(numMatch[2] || '');
+    if (isDiv) {
+      return {
+        label: `${val} div`,
+        currency: 'divine',
+        maxAmount: val,
+        maxExalted: Math.round(val * rate),
+        saveUpCurrency: 'divine',
+        saveUpMin: Number((val * 1.15).toFixed(1)),
+        saveUpMax: Number((val * 2.25).toFixed(1)),
+      };
+    }
+    return {
+      label: `${val} ex`,
+      currency: 'exalted',
+      maxAmount: val,
+      maxExalted: Math.round(val),
+      saveUpCurrency: val * 2 >= rate ? 'divine' : 'exalted',
+      saveUpMin: val * 2 >= rate ? 1 : Math.round(val * 1.25),
+      saveUpMax: val * 2 >= rate ? Math.max(2, Math.ceil((val * 2.5) / rate)) : Math.round(val * 2.4),
+    };
+  }
+
+  return { label: budgetStr, currency: 'divine', maxAmount: 3, maxExalted: 3 * rate, saveUpCurrency: 'divine', saveUpMin: 4, saveUpMax: 8 };
+}
+
+/**
+ * Accepts EITHER a Target Path of Building 2 code / pobb.in link OR a web Build Guide URL
+ * (Maxroll, Mobalytics, poe.ninja, YouTube, PoE forums, etc.).
+ */
+async function parseTargetBuildInput(rawInput = '') {
+  const input = String(rawInput || '').trim();
+  if (!input) return null;
+
+  // 1. Target PoB2 Code or pobb.in link -> full decoded build object for exact slot-by-slot diff!
+  if (looksLikePobCode(input)) {
+    try {
+      const xml = await resolvePobInputToXml(input);
+      if (xml) {
+        const targetBuild = parsePobXml(xml, { characterNameHint: 'Target Guide Build' });
+        if (targetBuild) {
+          return {
+            kind: 'pob2',
+            sourceInput: input.slice(0, 120),
+            label: `Target PoB2: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} (${targetBuild.mainSkillName})`,
+            targetBuild,
+            guideUrl: /^https?:\/\//i.test(input) ? input : null,
+            guideExcerpt: '',
+          };
+        }
+      }
+    } catch {
+      // Fall through if pobb.in failed; treat as URL below
+    }
+  }
+
+  // 2. Build Guide Web URL -> try fetching lightweight readable text + keep URL for Google Search Grounding
+  if (/^https?:\/\//i.test(input)) {
+    let title = '';
+    let excerpt = '';
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      const res = await fetch(input, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; PoE2Companion/0.5)' },
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const html = await res.text();
+        const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        title = tMatch ? decodeXmlEntities(tMatch[1]).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+        excerpt = html
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 3500);
+      }
+    } catch {
+      // JS-rendered or blocked sites are totally fine — Gemini Google Search Grounding can still look up the URL!
+    }
+    return {
+      kind: 'url',
+      sourceInput: input,
+      label: title || input.replace(/^https?:\/\/(?:www\.)?/i, '').slice(0, 72),
+      targetBuild: null,
+      guideUrl: input,
+      guideExcerpt: excerpt,
+    };
+  }
+
+  // 3. Plain-text guide name or notes (e.g. "Fubgun Lightning Spear Amazon")
+  return {
+    kind: 'note',
+    sourceInput: input,
+    label: input.slice(0, 80),
+    targetBuild: null,
+    guideUrl: null,
+    guideExcerpt: input.slice(0, 2000),
+  };
+}
+
+function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
+  if (!currentBuild || !targetBuild) return '';
+  const lines = [
+    `=== EXACT DIFF: CURRENT CHARACTER vs TARGET PoB2 BUILD ===`,
+    `Target Build: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} | Main Skill: ${targetBuild.mainSkillName}`,
+    `Stats Comparison: DPS ${currentBuild.stats?.combinedDps || 0} -> Target ${targetBuild.stats?.combinedDps || 0} | EHP ${currentBuild.stats?.totalEhp || 0} -> Target ${targetBuild.stats?.totalEhp || 0} | Life+ES ${(currentBuild.stats?.life || 0) + (currentBuild.stats?.energyShield || 0)} -> Target ${(targetBuild.stats?.life || 0) + (targetBuild.stats?.energyShield || 0)} | Spirit ${currentBuild.stats?.spirit || 0} -> Target ${targetBuild.stats?.spirit || 0}`,
+  ];
+
+  // Missing Uniques & Slot-by-Slot Comparison
+  const missingUniques = [];
+  const slotDiffs = [];
+  for (const [slot, tItem] of Object.entries(targetBuild.equipped || {})) {
+    const cItem = currentBuild.equipped?.[slot];
+    const isTargetUnique = String(tItem.rarity || '').toUpperCase() === 'UNIQUE';
+    const hasSameUnique = cItem && String(cItem.name || '').toLowerCase() === String(tItem.name || '').toLowerCase();
+    if (isTargetUnique && !hasSameUnique) {
+      missingUniques.push(`[${slot}] ${tItem.name} (${tItem.baseType})`);
+    }
+    const targetMods = (tItem.mods || []).slice(0, 4).join(' ; ');
+    slotDiffs.push(
+      `- [${slot}] Current: ${cItem ? `${cItem.rarity} ${cItem.name}` : 'EMPTY'}  ==>  Target: ${tItem.rarity} ${tItem.name}${targetMods ? ` (${targetMods})` : ''}`
+    );
+  }
+  if (missingUniques.length) {
+    lines.push('\nMissing Target Uniques:\n- ' + missingUniques.join('\n- '));
+  }
+  if (slotDiffs.length) {
+    lines.push('\nSlot-by-Slot Target Gear:\n' + slotDiffs.slice(0, 12).join('\n'));
+  }
+
+  // Missing Active & Support Gems
+  const curGemSet = new Set();
+  for (const sk of currentBuild.skills || []) {
+    if (sk.activeSkill?.name) curGemSet.add(sk.activeSkill.name.toLowerCase());
+    for (const sup of sk.supports || []) curGemSet.add(String(sup.name || '').toLowerCase());
+  }
+  const missingGems = [];
+  for (const sk of targetBuild.skills || []) {
+    if (!sk.enabled) continue;
+    const missingSupps = (sk.supports || []).filter((g) => g.enabled && !curGemSet.has(String(g.name || '').toLowerCase())).map((g) => g.name);
+    const activeMissing = sk.activeSkill?.name && !curGemSet.has(sk.activeSkill.name.toLowerCase());
+    if (activeMissing || missingSupps.length) {
+      missingGems.push(`${sk.activeSkill?.name || sk.label}${activeMissing ? ' (MISSING ACTIVE)' : ''}${missingSupps.length ? ` — missing supports: ${missingSupps.join(', ')}` : ''}`);
+    }
+  }
+  if (missingGems.length) {
+    lines.push('\nMissing Target Skills / Supports:\n- ' + missingGems.slice(0, 8).join('\n- '));
+  }
+
+  return lines.join('\n');
+}
+
 module.exports = {
   FOCUS_LABELS,
   BUDGET_TIERS,
@@ -659,4 +850,7 @@ module.exports = {
   analyzeBuild,
   summarizeBuildForAi,
   buildTradeSearchUrl,
+  parseBudgetToTradeCap,
+  parseTargetBuildInput,
+  diffCurrentVsTargetBuild,
 };

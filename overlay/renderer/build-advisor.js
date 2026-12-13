@@ -9,6 +9,13 @@
     7: '7/7 · Max Tankiness',
   };
 
+  const OPTION_META = {
+    A: { icon: '🏆', label: 'Option A · Single Big Upgrade' },
+    B: { icon: '📦', label: 'Option B · Multi-Item Bundle' },
+    C: { icon: '⏳', label: 'Option C · Save Up a Little More' },
+    D: { icon: '💡', label: 'Option D · Smart Off-Guide / Value Pick' },
+  };
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -30,11 +37,14 @@
       status: null,
       build: null,
       analysis: null,
+      targetBuildInput: '',
+      targetBuildLabel: '',
       aiPlan: null,
       aiModelLabel: '',
       aiSources: [],
       focusTick: 4,
       budget: '1-5 div',
+      customBudget: '',
       taggedRec: '',
       loadingPlan: false,
       loadingAsk: false,
@@ -42,6 +52,11 @@
 
     function getActiveCharHint() {
       return state.autoCharacter?.name || state.clientConfig?.playerName || '';
+    }
+
+    function getEffectiveBudget() {
+      const custom = String(bState.customBudget || '').trim();
+      return custom || bState.budget || '1-5 div';
     }
 
     async function refreshStatus() {
@@ -74,10 +89,29 @@
         if (res?.build) {
           bState.build = res.build;
           bState.analysis = res.analysis;
+          bState.targetBuildInput = res.build.targetBuildInput || '';
+          bState.targetBuildLabel = res.build.targetBuildLabel || '';
+          syncTargetUi();
           renderAll();
         }
       } catch {
         // ignore
+      }
+    }
+
+    function syncTargetUi() {
+      const inp = $('build-target-input');
+      const pill = $('build-target-linked-pill');
+      if (inp && !inp.value && bState.targetBuildInput) {
+        inp.value = bState.targetBuildInput;
+      }
+      if (pill) {
+        if (bState.targetBuildLabel) {
+          pill.textContent = `✓ Following: ${bState.targetBuildLabel}`;
+          pill.classList.remove('hidden');
+        } else {
+          pill.classList.add('hidden');
+        }
       }
     }
 
@@ -90,7 +124,7 @@
       const input = $('build-ask-input');
       input.placeholder = tagLabel
         ? `e.g., How will lightning damage do against me if I swap to ${tagLabel}?`
-        : 'e.g., Why am I dying to chaos damage in T12 maps?';
+        : 'e.g., Should I buy Option A now or save up for Option C?';
       input.focus();
       box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
@@ -138,7 +172,6 @@
         </div>
       `;
 
-      // Skills & Support Gems strip (shows all active & recent skills!)
       const skillsEl = $('build-skills-strip');
       if (skillsEl) {
         const activeGroups = (b.skills || []).filter((sk) => sk.enabled && sk.activeSkill);
@@ -164,6 +197,62 @@
       }
     }
 
+    function renderLiveListingRow(l) {
+      const typeBadge = l.isInstantBuyout
+        ? `<span class="pill trade-instant">⚡ Instant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
+        : `<span class="pill trade-stash">💬 Stash Tab</span>`;
+      const actionBtn = l.isInstantBuyout
+        ? `<button class="btn btn-primary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">🏠 Travel to Hideout ↗</button>`
+        : l.whisper
+          ? `<button class="btn btn-primary btn-sm build-whisper-btn" data-whisper="${esc(l.whisper)}">💬 Whisper Seller</button>`
+          : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Listing ↗</button>`;
+      const modsLine = (l.explicitMods || []).slice(0, 4).join(' · ');
+
+      return `
+        <div class="build-live-listing">
+          <div class="build-live-top">
+            <div>
+              <strong class="gold-text">${esc(l.priceText)}</strong>
+              <span class="small">${esc(l.itemName)}</span>
+              ${l.ilvl ? `<span class="muted small">ilvl ${l.ilvl}</span>` : ''}
+              ${typeBadge}
+              <span class="muted small">${esc(l.age || '')}</span>
+            </div>
+            <div class="form-actions">${actionBtn}</div>
+          </div>
+          ${modsLine ? `<div class="muted small build-live-mods">${esc(modsLine)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderShoppingItemCard(g) {
+      const live = Array.isArray(g.liveListings) ? g.liveListings : [];
+      return `
+        <div class="build-upgrade-card">
+          <div class="build-upgrade-head">
+            <div>
+              <span class="pill">${esc(g.slot || 'Gear')}</span>
+              <span class="pill">${esc(g.kind || 'Upgrade')}</span>
+              <strong>${esc(g.title)}</strong>
+            </div>
+            <span class="gold-text small">${esc(g.estimatedCost || '')}</span>
+          </div>
+          ${Array.isArray(g.targetStats) && g.targetStats.length ? `<div class="small" style="margin:4px 0;"><strong>Target Mods:</strong> ${g.targetStats.map(esc).join(' · ')}</div>` : ''}
+          <div class="small muted">${esc(g.why || '')}</div>
+          ${live.length ? `
+            <div class="build-live-list">
+              <div class="small gold-text" style="margin-top:5px;"><strong>Live For Sale Right Now (${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} matches` : `${live.length} shown`}):</strong></div>
+              ${live.map(renderLiveListingRow).join('')}
+            </div>
+          ` : ''}
+          <div class="form-actions" style="margin-top:6px;">
+            ${g.tradeUrl ? `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">🔍 Browse All on PoE 2 Trade ↗</button>` : ''}
+            <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`${g.slot}: ${g.title}`)}">💬 Ask About This</button>
+          </div>
+        </div>
+      `;
+    }
+
     function renderInstantAnalysisAndPlan() {
       const mainCol = $('build-recs-main');
       const sideCol = $('build-buffs-side');
@@ -173,7 +262,7 @@
       const p = bState.aiPlan;
       const sections = [];
 
-      // 1. Instant Bottlenecks (Always visible in 0ms right after import!)
+      // 1. Instant Bottlenecks (0ms local PoB2 math)
       if (a?.bottlenecks?.length) {
         sections.push(`
           <div class="build-card">
@@ -184,47 +273,55 @@
                   <strong>${esc(bn.title)}</strong>
                   <div class="small muted">${esc(bn.detail)}</div>
                 </div>
-                <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(bn.title)}">💬 Ask About This</button>
+                <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(bn.title)}">💬 Ask</button>
               </div>
             `).join('')}
           </div>
         `);
       }
 
-      // 2. Full AI Upgrade Plan (when generated!)
+      // 2. Full 4-Option A/B/C/D Shopping Plan + Live Trade Listings!
       if (p) {
-        if (p.summary) {
+        const recKey = String(p.recommendedOption || 'A').toUpperCase();
+        const recMeta = OPTION_META[recKey] || OPTION_META.A;
+        sections.push(`
+          <div class="build-summary-banner">
+            <div><strong>★ AI Recommended Pick: ${recMeta.icon} ${esc(recMeta.label)}</strong> <span class="pill">${esc(FOCUS_LABELS[bState.focusTick])} · ${esc(getEffectiveBudget())}</span></div>
+            ${p.recommendedReason ? `<div style="margin-top:3px;">${esc(p.recommendedReason)}</div>` : ''}
+            ${p.summary ? `<div class="small muted" style="margin-top:3px;">${esc(p.summary)}</div>` : ''}
+            ${bState.aiModelLabel ? `<div class="muted small" style="margin-top:3px;">Powered by ${esc(bState.aiModelLabel)}</div>` : ''}
+          </div>
+        `);
+
+        const opts = p.shoppingOptions || {};
+        const orderedKeys = [recKey, ...['A', 'B', 'C', 'D'].filter((k) => k !== recKey)];
+        for (const k of orderedKeys) {
+          const opt = opts[k];
+          if (!opt) continue;
+          const meta = OPTION_META[k] || { icon: '◆', label: `Option ${k}` };
+          const isRec = k === recKey;
           sections.push(`
-            <div class="build-summary-banner">
-              <strong>✨ Top Priority (${esc(FOCUS_LABELS[bState.focusTick])} · ${esc(bState.budget)}):</strong>
-              <div>${esc(p.summary)}</div>
-              ${bState.aiModelLabel ? `<div class="muted small" style="margin-top:3px;">Powered by ${esc(bState.aiModelLabel)}</div>` : ''}
+            <div class="build-card ${isRec ? 'build-option-recommended' : ''}">
+              <div class="build-upgrade-head">
+                <div class="build-card-title">
+                  ${meta.icon} ${esc(meta.label)} — ${esc(opt.title || '')}
+                  ${isRec ? `<span class="badge badge-gold" style="margin-left:6px;">★ Recommended</span>` : ''}
+                </div>
+                <span class="gold-text small">${esc(opt.totalEstimatedCost || '')}</span>
+              </div>
+              ${opt.extraNeeded ? `<div class="small" style="color:#fcd34d;"><strong>⏳ Save-Up Target:</strong> ${esc(opt.extraNeeded)}</div>` : ''}
+              ${opt.why ? `<div class="small muted">${esc(opt.why)}</div>` : ''}
+              ${(opt.items || []).map(renderShoppingItemCard).join('')}
             </div>
           `);
         }
 
-        if (Array.isArray(p.topGearUpgrades) && p.topGearUpgrades.length) {
+        // Backward-compat fallback if an older plan had flat topGearUpgrades without shoppingOptions
+        if (!Object.keys(opts).length && Array.isArray(p.topGearUpgrades) && p.topGearUpgrades.length) {
           sections.push(`
             <div class="build-card">
-              <div class="build-card-title">🛡️ Top Gear Upgrades (Uniques &amp; Rare Blueprints for ${esc(bState.budget)})</div>
-              ${p.topGearUpgrades.map((g) => `
-                <div class="build-upgrade-card">
-                  <div class="build-upgrade-head">
-                    <div>
-                      <span class="pill">${esc(g.slot || 'Gear')}</span>
-                      <span class="pill">${esc(g.kind || 'Upgrade')}</span>
-                      <strong>${esc(g.title)}</strong>
-                    </div>
-                    <span class="gold-text small">${esc(g.estimatedCost || '')}</span>
-                  </div>
-                  ${Array.isArray(g.targetStats) && g.targetStats.length ? `<div class="small" style="margin:4px 0;"><strong>Look for:</strong> ${g.targetStats.map(esc).join(' · ')}</div>` : ''}
-                  <div class="small muted">${esc(g.why || '')}</div>
-                  <div class="form-actions" style="margin-top:6px;">
-                    ${g.tradeUrl ? `<button class="btn btn-primary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">🔍 Search PoE 2 Trade ↗</button>` : ''}
-                    <button class="btn btn-secondary btn-sm build-ask-trigger" data-tag="${esc(`${g.slot}: ${g.title}`)}">💬 Ask About This</button>
-                  </div>
-                </div>
-              `).join('')}
+              <div class="build-card-title">🛡️ Top Gear Upgrades (${esc(getEffectiveBudget())})</div>
+              ${p.topGearUpgrades.map(renderShoppingItemCard).join('')}
             </div>
           `);
         }
@@ -278,7 +375,6 @@
           `);
         }
       } else {
-        // Before AI plan is generated, show local Easy Crafts & Gem Checks immediately!
         if (a?.easyCrafts?.length) {
           sections.push(`
             <div class="build-card">
@@ -307,7 +403,7 @@
         }
         sections.push(`
           <div class="build-card" style="text-align:center;padding:12px;">
-            <div class="small muted">Slide your Damage ↔ Defense focus and pick your Budget above, then click <strong>✨ Generate Full Upgrade Plan</strong> for Top 3 Gear Upgrades (Uniques + Rare Blueprints with 1-click Trade links), Lineage Supports, Passives &amp; Amulet Anoints!</div>
+            <div class="small muted">Optionally paste a Build Guide URL or Target PoB2 Code above, set your Damage ↔ Defense focus &amp; Budget, and click <strong>✨ Shop &amp; Generate 4-Option Plan</strong> for live PoE 2 Trade items across <strong>Option A (1 Big Item)</strong>, <strong>Option B (Multi-Item Bundle)</strong>, <strong>Option C (Save Up)</strong>, and <strong>Option D (Smart Off-Guide Pick)</strong>!</div>
           </div>
         `);
       }
@@ -350,10 +446,23 @@
       }
       sideCol.innerHTML = sideParts.join('');
 
-      // Wire buttons inside main & side columns
       document.querySelectorAll('.build-trade-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           if (btn.dataset.url) api.openExternal(btn.dataset.url);
+        });
+      });
+      document.querySelectorAll('.build-whisper-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const w = btn.dataset.whisper || '';
+          if (!w) return;
+          const sendFn = api.runChatCommand || api.sendChatCommand;
+          if (sendFn) {
+            const res = await sendFn(w);
+            showToast(res?.ok ? 'Trade Whisper Sent!' : 'Whisper Copied (Paste in PoE 2 Chat)', w.slice(0, 72));
+          } else {
+            await api.copyClipboard(w);
+            showToast('Trade Whisper Copied', 'Paste into PoE 2 chat to whisper seller');
+          }
         });
       });
       document.querySelectorAll('.build-ask-trigger').forEach((btn) => {
@@ -366,13 +475,51 @@
       renderInstantAnalysisAndPlan();
     }
 
+    async function handleSaveTargetBuild() {
+      const raw = $('build-target-input')?.value.trim() || '';
+      const st = $('build-advisor-status');
+      if (!raw) {
+        bState.targetBuildInput = '';
+        bState.targetBuildLabel = '';
+        if (bState.build) {
+          bState.build.targetBuildInput = '';
+          bState.build.targetBuildLabel = '';
+          await api.pobSaveBuild(bState.build);
+        }
+        syncTargetUi();
+        return;
+      }
+      st.textContent = 'Reading your Build Guide link / Target PoB2 code...';
+      st.classList.remove('hidden');
+      try {
+        const res = await hubFetch('/api/build/target', {
+          method: 'POST',
+          body: JSON.stringify({ input: raw }),
+        });
+        bState.targetBuildInput = raw;
+        bState.targetBuildLabel = res?.target?.label || raw.slice(0, 60);
+        if (bState.build) {
+          bState.build.targetBuildInput = bState.targetBuildInput;
+          bState.build.targetBuildLabel = bState.targetBuildLabel;
+          await api.pobSaveBuild(bState.build);
+        }
+        syncTargetUi();
+        st.textContent = `✓ Linked Target Build: ${bState.targetBuildLabel}`;
+      } catch (err) {
+        st.textContent = `Could not read target guide/PoB: ${err.message}`;
+      }
+    }
+
     async function handleGeneratePlan() {
       if (!bState.build || bState.loadingPlan) return;
       bState.loadingPlan = true;
       const btn = $('build-generate-btn');
       const st = $('build-advisor-status');
+      const effBudget = getEffectiveBudget();
+      const targetInput = $('build-target-input')?.value.trim() || bState.targetBuildInput || '';
+
       btn.disabled = true;
-      st.textContent = `Analyzing your Path of Building stats, gear & skills for ${bState.budget}...`;
+      st.textContent = `Analyzing your build & searching live PoE 2 Trade listings for ${effBudget} (Options A, B, C & D)...`;
       st.classList.remove('hidden');
       try {
         const res = await hubFetch('/api/build/advise', {
@@ -382,14 +529,23 @@
             clientId: state.clientConfig?.clientId || null,
             build: bState.build,
             focusTick: bState.focusTick,
-            budget: bState.budget,
+            budget: effBudget,
             league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
+            targetBuildInput: targetInput,
           }),
         });
         bState.analysis = res.analysis || bState.analysis;
         bState.aiPlan = res.plan || null;
         bState.aiModelLabel = res.modelLabel || '';
         bState.aiSources = res.sources || [];
+        if (res.targetBuildInfo?.label) {
+          bState.targetBuildInput = targetInput;
+          bState.targetBuildLabel = res.targetBuildInfo.label;
+          bState.build.targetBuildInput = targetInput;
+          bState.build.targetBuildLabel = res.targetBuildInfo.label;
+          await api.pobSaveBuild(bState.build);
+          syncTargetUi();
+        }
         renderAll();
         st.classList.add('hidden');
       } catch (err) {
@@ -420,7 +576,7 @@
             taggedRec: bState.taggedRec,
             question: q,
             focusTick: bState.focusTick,
-            budget: bState.budget,
+            budget: getEffectiveBudget(),
             league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
           }),
         });
@@ -431,20 +587,6 @@
           </div>
         `;
         $('build-ask-input').value = '';
-        if (showCornerAnswer && res.answer) {
-          showCornerAnswer({
-            answerId: res.answerId || null,
-            question: bState.taggedRec ? `[${bState.taggedRec}] ${q}` : q,
-            badgeText: 'Build Advisor',
-            badgeClass: 'badge-blue',
-            meta: res.modelLabel || '',
-            body: res.answer,
-            tldr: res.tldr || '',
-            sources: res.sources || [],
-            canRetrySmarter: Boolean(res.canRetrySmarter),
-            smarterRetryLabel: res.smarterRetryLabel || '',
-          });
-        }
       } catch (err) {
         out.innerHTML = `<div class="small" style="color:#fca5a5;">Error: ${esc(err.message)}</div>`;
       } finally {
@@ -479,12 +621,18 @@
           code: raw,
           characterName: getActiveCharHint(),
           focusTick: bState.focusTick,
-          budget: bState.budget,
+          budget: getEffectiveBudget(),
           league: state.hubSettings?.poe2League || 'Conquerors of Wraeclast',
         });
         if (!res?.ok) {
           st.textContent = res?.error || 'Could not decode that PoB2 code.';
           return;
+        }
+        // Preserve saved target guide/PoB link across character refreshes!
+        if (bState.targetBuildInput) {
+          res.build.targetBuildInput = bState.targetBuildInput;
+          res.build.targetBuildLabel = bState.targetBuildLabel;
+          await api.pobSaveBuild(res.build);
         }
         bState.build = res.build;
         bState.analysis = res.analysis;
@@ -496,7 +644,12 @@
         refreshStatus();
       });
 
-      // Quick 1-slot Gear Swap (Ctrl+C from in-game without opening PoB2!)
+      $('build-target-save-btn')?.addEventListener('click', handleSaveTargetBuild);
+      $('build-target-clear-btn')?.addEventListener('click', async () => {
+        if ($('build-target-input')) $('build-target-input').value = '';
+        await handleSaveTargetBuild();
+      });
+
       $('build-quick-slot-toggle-btn')?.addEventListener('click', () => {
         $('build-quick-swap-box')?.classList.toggle('hidden');
       });
@@ -535,7 +688,6 @@
         renderAll();
       });
 
-      // Quick Recent Skill / Support Gem update (without opening PoB2!)
       $('build-quick-skill-apply-btn')?.addEventListener('click', async () => {
         if (!bState.build) {
           showToast('Build Advisor', 'Import your character first before adding a skill.');
@@ -582,6 +734,9 @@
       $('build-budget-select')?.addEventListener('change', (e) => {
         bState.budget = e.target.value || '1-5 div';
       });
+      $('build-custom-budget-input')?.addEventListener('input', (e) => {
+        bState.customBudget = e.target.value || '';
+      });
       $('build-generate-btn')?.addEventListener('click', handleGeneratePlan);
       $('build-ask-send-btn')?.addEventListener('click', handleBuildAsk);
       $('build-ask-input')?.addEventListener('keydown', (e) => {
@@ -591,7 +746,6 @@
         $('build-ask-box')?.classList.add('hidden');
       });
 
-      // Live updates from PoB2 Bridge (auto-caught Generate -> Copy or installer progress!)
       api.onPobInstallProgress?.((data) => {
         const st = $('build-pob-progress');
         if (!st) return;
@@ -599,8 +753,14 @@
         st.classList.remove('hidden');
       });
 
-      api.onPobImported?.((data) => {
+      api.onPobImported?.(async (data) => {
         if (data?.build) {
+          // Keep saved target guide/PoB across character refreshes!
+          if (bState.targetBuildInput) {
+            data.build.targetBuildInput = bState.targetBuildInput;
+            data.build.targetBuildLabel = bState.targetBuildLabel;
+            await api.pobSaveBuild(data.build);
+          }
           bState.build = data.build;
           bState.analysis = data.analysis || null;
           bState.aiPlan = null;

@@ -207,6 +207,13 @@
             <div id="build-skills-strip" class="build-skills-strip"></div>
           </details>
 
+          <div class="build-target-bar">
+            <input id="build-target-input" type="text" placeholder="Optional: Paste a Build Guide URL (Maxroll, Mobalytics...) OR a Target PoB2 Code / pobb.in link you're following..." />
+            <button id="build-target-save-btn" class="btn btn-secondary btn-sm">Link Guide / PoB</button>
+            <button id="build-target-clear-btn" class="btn btn-secondary btn-sm" title="Clear target build">✕</button>
+          </div>
+          <div id="build-target-linked-pill" class="auto-char-strip hidden"></div>
+
           <div class="build-controls-bar">
             <div class="build-slider-wrap">
               <div class="build-slider-labels">
@@ -226,7 +233,8 @@
                 <option value="20+ div">High Budget (20+ div)</option>
               </select>
             </label>
-            <button id="build-generate-btn" class="btn btn-primary">✨ Generate Full Upgrade Plan</button>
+            <input id="build-custom-budget-input" type="text" placeholder="Or exact (e.g. 80 ex / 3 div)" style="width:165px;" />
+            <button id="build-generate-btn" class="btn btn-primary">✨ Shop &amp; Generate Plan</button>
           </div>
           <div id="build-advisor-status" class="status-line hidden"></div>
 

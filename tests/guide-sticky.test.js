@@ -16,10 +16,10 @@ const byName = (name) => allZones.find((z) => z.name.toLowerCase() === name.toLo
 test('Current Quest sticks when returning to Town or earlier zones after manually advancing (or visiting further)', () => {
   const town = byName('Clearfell Encampment');
   const redVale = byName('The Red Vale');
-  const huntingGrounds = byName('The Hunting Grounds');
+  const huntingGrounds = byName('Hunting Grounds');
   assert.ok(town && redVale && huntingGrounds);
 
-  // User visited Red Vale & manually advanced Current Quest to The Hunting Grounds
+  // User visited Red Vale & manually advanced Current Quest to Hunting Grounds
   const charProgress = {
     visitedZones: ['Clearfell Encampment', 'The Grelwood', 'The Red Vale'],
     manualStepOrder: huntingGrounds.stepOrder,
@@ -29,13 +29,13 @@ test('Current Quest sticks when returning to Town or earlier zones after manuall
   const inRedVale = resolveSmartZoneView({ guide: redVale, allZones, charProgress });
   assert.equal(inRedVale.stageOverride, null);
   assert.equal(inRedVale.isRevisitingEarlier, true);
-  assert.equal(inRedVale.activeCampaignStep.name, 'The Hunting Grounds');
+  assert.equal(inRedVale.activeCampaignStep.name, 'Hunting Grounds');
 
-  // Portal back to Clearfell Encampment -> MUST STILL stick on The Hunting Grounds (NOT jump back to Tree of Souls!)
+  // Portal back to Clearfell Encampment -> MUST STILL stick on Hunting Grounds (NOT jump back to Tree of Souls!)
   const inTown = resolveSmartZoneView({ guide: town, allZones, charProgress });
   assert.equal(inTown.stageOverride, null);
   assert.equal(inTown.isRevisitingEarlier, true);
-  assert.equal(inTown.activeCampaignStep.name, 'The Hunting Grounds');
+  assert.equal(inTown.activeCampaignStep.name, 'Hunting Grounds');
 });
 
 test('Current Quest sticks even when stepping just 1 zone backward without manual override', () => {
@@ -62,7 +62,7 @@ test('Current Quest sticks even when stepping just 1 zone backward without manua
 
 test('GPS Zone Router computes step-by-step path & travel tips from The Red Vale to Cemetery / Hunting Grounds', () => {
   const redVale = byName('The Red Vale');
-  const huntingGrounds = byName('The Hunting Grounds');
+  const huntingGrounds = byName('Hunting Grounds');
   const cemetery = byName('Cemetery of the Eternals');
   assert.ok(redVale && huntingGrounds && cemetery);
 
@@ -78,7 +78,7 @@ test('GPS Zone Router computes step-by-step path & travel tips from The Red Vale
     'The Grelwood',
     'The Grim Tangle',
     'Cemetery of the Eternals',
-    'The Hunting Grounds',
+    'Hunting Grounds',
   ]);
   assert.equal(view.routeToQuest.hops, 4);
   assert.equal(view.routeToQuest.nextHop, 'The Grelwood');
@@ -106,7 +106,7 @@ test('GPS Zone Router computes step-by-step path & travel tips from The Red Vale
 test('GPS Zone Router suggests Waypoint shortcuts for visited intermediate zones (and skips no-waypoint zones)', () => {
   const routeFromTown = findZoneRoute({
     fromZone: 'Clearfell Encampment',
-    toZone: 'The Hunting Grounds',
+    toZone: 'Hunting Grounds',
     allZones,
     visitedZones: ['Clearfell Encampment', 'Clearfell', 'The Grelwood', 'The Grim Tangle'],
   });
@@ -115,21 +115,20 @@ test('GPS Zone Router suggests Waypoint shortcuts for visited intermediate zones
   assert.match(routeFromTown.fromHereTip, /Waypoint to The Grim Tangle/i);
   assert.match(routeFromTown.fromHereTip, /Cemetery of the Eternals/);
 
-  // Act 5: The Cisterns has NO WAYPOINT — must never suggest warping to The Cisterns!
+  // Act 5: The Hideaway -> Slums of Theopolis -> Plaza of Patrons -> The Grand Arena
   const act5Route = findZoneRoute({
     fromZone: 'The Hideaway',
     toZone: 'The Grand Arena',
     allZones,
-    visitedZones: ['The Hideaway', 'Slums of Theopolis', 'The Cisterns'],
+    visitedZones: ['The Hideaway', 'Slums of Theopolis'],
   });
   assert.ok(act5Route);
-  assert.notEqual(act5Route.waypointShortcut, 'The Cisterns');
   assert.equal(act5Route.waypointShortcut, 'Slums of Theopolis');
 });
 
 test('All campaign zones from Act 1 through Act 6 are connected for GPS routing', () => {
   const a3Route = findZoneRoute({
-    fromZone: 'The Infested Barrens',
+    fromZone: 'Infested Barrens',
     toZone: 'Aggorat',
     allZones,
     visitedZones: [],
@@ -143,4 +142,16 @@ test('All campaign zones from Act 1 through Act 6 are connected for GPS routing'
     visitedZones: [],
   });
   assert.ok(fullRoute && fullRoute.path[0] === 'The Riverbank' && fullRoute.path[fullRoute.path.length - 1] === 'Nexus of Nightmare');
+});
+
+test('Waypoint-Dip Protection: stepping into Freythorn for <30s keeps Current Quest locked on Hunting Grounds', () => {
+  const hunting = byName('Hunting Grounds');
+  const charProgress = {
+    visitedZones: ['Clearfell Encampment', 'Hunting Grounds', 'Freythorn'],
+    questProgressOrder: hunting.stepOrder,
+    manualStepOrder: null,
+  };
+  const view = resolveSmartZoneView({ guide: hunting, allZones, charProgress });
+  assert.equal(view.activeCampaignStep.name, 'Hunting Grounds');
+  assert.equal(view.isRevisitingEarlier, false);
 });

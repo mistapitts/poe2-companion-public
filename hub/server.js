@@ -23,6 +23,9 @@ const {
   analyzeBuild,
   summarizeBuildForAi,
   buildTradeSearchUrl,
+  parseBudgetToTradeCap,
+  parseTargetBuildInput,
+  diffCurrentVsTargetBuild,
   FOCUS_LABELS,
 } = require('./pob-parser');
 
@@ -506,15 +509,40 @@ function createLocalHubServer({
     }
   });
 
-  // Build Advisor: Upgrade Plan (uses configured BYOK AI provider, or instant PoB2 math + Local Agent Inbox)
+  // Build Advisor: Parse & validate Target Build Guide URL or Target PoB2 Code / pobb.in link
+  app.post('/api/build/target', async (req, res) => {
+    try {
+      const rawInput = String(req.body?.input || '').trim();
+      if (!rawInput) return res.json({ ok: true, target: null });
+      const target = await parseTargetBuildInput(rawInput);
+      res.json({ ok: true, target });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Could not read that guide link or PoB2 code.' });
+    }
+  });
+
+  // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
   app.post('/api/build/advise', async (req, res) => {
     try {
       const cfg = loadConfig(settingsPath);
-      const { build = null, focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
+      const {
+        build = null,
+        focusTick = 4,
+        budget = '1-5 div',
+        league = cfg.poe2League || 'Conquerors of Wraeclast',
+        targetBuildInput = '',
+      } = req.body || {};
       if (!build || typeof build !== 'object') return res.status(400).json({ error: 'Import your character first.' });
 
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
+      let divineExaltedRate = 120;
+      try {
+        const rates = await currency.getRates(league);
+        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
+      } catch { /* fallback */ }
+      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
       const snapshot = summarizeBuildForAi(build, analysis);
 
       const hasKey = cfg.aiDeliveryMode === 'api_key' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.aiApiKey || '').trim()));
@@ -522,47 +550,58 @@ function createLocalHubServer({
         return res.json({
           ok: true,
           mode: 'local-math',
-          modelLabel: 'Path of Building Math (Add API Key in Settings for full AI plan)',
+          modelLabel: 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
           analysis,
+          targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
           plan: {
-            summary: analysis.bottlenecks[0]?.title || `Balanced upgrade plan for ${build.characterName} (${budget}).`,
-            topGearUpgrades: (analysis.quickGearUpgrades || []).length
-              ? analysis.quickGearUpgrades.map((g) => ({
-                  slot: g.slot,
-                  kind: g.kind,
-                  title: g.title,
-                  targetStats: ['30%+ Movement Speed', 'Maximum Life / ES', 'Elemental Resistance'],
-                  estimatedCost: budget,
-                  why: g.reason,
-                  tradeUrl: g.tradeUrl,
-                }))
-              : [
-                  {
-                    slot: 'Weapon 1',
-                    kind: 'Rare Blueprint',
-                    title: `Higher DPS ${build.mainSkillName} Weapon`,
-                    targetStats: ['High Local Damage / +Skill Levels', 'Attack or Cast Speed', 'Crit or Elemental Damage'],
-                    estimatedCost: budget,
-                    why: 'Weapon upgrades scale your main skill DPS more than any other slot.',
-                    tradeUrl: buildTradeSearchUrl({ league, category: 'weapon' }),
-                  },
-                ],
+            summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
+            recommendedOption: analysis.bottlenecks.length >= 2 ? 'B' : 'A',
+            recommendedReason: 'Connect your AI key in Settings for live 4-option PoE 2 Trade shopping & exact target-guide diffing.',
+            shoppingOptions: {
+              A: {
+                title: `High-DPS ${build.mainSkillName} Weapon`,
+                why: 'Weapon DPS multiplies every skill damage scaling bucket.',
+                totalEstimatedCost: budgetCap.label,
+                items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon' }), liveListings: [] }],
+              },
+              B: {
+                title: 'Multi-Slot Resist & Speed Bundle',
+                why: 'Fixes multiple bottlenecks together inside your budget.',
+                totalEstimatedCost: budgetCap.label,
+                items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: '30% Movement Speed + Life + Res Boots', targetStats: ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots' }), liveListings: [] }],
+              },
+              C: {
+                title: 'Save Up for an Endgame Core Breakpoint',
+                extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
+                why: 'Skipping an intermediate piece saves currency long-term.',
+                totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
+                items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest' }), liveListings: [] }],
+              },
+              D: {
+                title: 'Smart Off-Guide / Value Pick',
+                why: 'High power-per-exalted without paying streamer-Unique markup.',
+                totalEstimatedCost: budgetCap.label,
+                items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet' }), liveListings: [] }],
+              },
+            },
             easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
             skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
-            passiveAndAnoint: {
-              nextNodes: ['Path toward nearest Life/ES + Main Damage Cluster'],
-              bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 Distilled Emotion anoint lookup',
-              why: 'Instant PoB math summary — connect any AI key in Settings for live PoE 2 unique/anoint research.',
-            },
+            passiveAndAnoint: { nextNodes: ['Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
             buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
           },
           sources: [],
         });
       }
 
+      const targetSection = targetBuildInfo
+        ? (targetBuildInfo.kind === 'pob2' && targetBuildInfo.targetBuild
+            ? diffCurrentVsTargetBuild(build, targetBuildInfo.targetBuild)
+            : `=== TARGET BUILD GUIDE ===\nURL: ${targetBuildInfo.guideUrl || 'N/A'}\nTitle: ${targetBuildInfo.label}\n${targetBuildInfo.guideExcerpt || ''}`)
+        : '';
+
       const systemPrompt =
-        'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor. Return ONLY valid JSON (no markdown fences) with keys: summary, topGearUpgrades ([{slot,kind,title,uniqueName,tradeCategory,targetStats,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
-      const userPrompt = `League: ${league}\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budget}\n\n${snapshot}`;
+        'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
+      const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${targetSection ? `\n\n${targetSection}` : ''}`;
       const raw = await callAiProvider({
         provider: cfg.aiProvider,
         apiKey: cfg.aiApiKey,
@@ -578,15 +617,45 @@ function createLocalHubServer({
         if (m) try { plan = JSON.parse(m[0]); } catch { /* ignore */ }
       }
       if (!plan) {
-        plan = { summary: 'Generated upgrade advice.', topGearUpgrades: [], easyCrafts: [], skillAndSupportUpgrades: [], passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) }, buffsAndTattoos: '' };
+        plan = { summary: 'Generated upgrade advice.', recommendedOption: 'A', recommendedReason: '', shoppingOptions: {}, easyCrafts: [], skillAndSupportUpgrades: [], passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) }, buffsAndTattoos: '' };
       }
-      if (Array.isArray(plan.topGearUpgrades)) {
-        plan.topGearUpgrades = plan.topGearUpgrades.slice(0, 4).map((g) => ({
-          ...g,
-          tradeUrl: buildTradeSearchUrl({ league, itemName: g.kind === 'Unique' && g.uniqueName ? g.uniqueName : null, category: g.kind !== 'Unique' ? (g.tradeCategory || null) : null }),
-        }));
+
+      // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings!
+      for (const key of ['A', 'B', 'C', 'D']) {
+        const opt = plan.shoppingOptions?.[key];
+        if (!opt || !Array.isArray(opt.items)) continue;
+        opt.items = opt.items.slice(0, key === 'B' ? 3 : 2);
+        for (const item of opt.items) {
+          item.tradeUrl = buildTradeSearchUrl({ league, itemName: item.kind === 'Unique' && item.uniqueName ? item.uniqueName : null, category: item.kind !== 'Unique' ? (item.tradeCategory || null) : null });
+          item.liveListings = [];
+          try {
+            const isSaveUp = key === 'C';
+            const res = await trade.searchUpgradeListing({
+              league,
+              uniqueName: item.kind === 'Unique' ? (item.uniqueName || '') : '',
+              category: item.kind !== 'Unique' ? (item.tradeCategory || '') : '',
+              targetMods: Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [],
+              maxPrice: isSaveUp ? (item.maxPrice || budgetCap.saveUpMax) : (item.maxPrice || budgetCap.maxAmount),
+              minPrice: isSaveUp ? budgetCap.saveUpMin : null,
+              priceCurrency: item.priceCurrency === 'divine' || item.priceCurrency === 'exalted' ? item.priceCurrency : (isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency),
+              limit: 3,
+            });
+            if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
+            item.liveListings = res?.listings || [];
+            item.liveTotalMatches = res?.total || 0;
+          } catch { /* fallback url */ }
+        }
       }
-      res.json({ ok: true, mode: 'byok-build-advisor', modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`, analysis, plan, sources: raw.sources || [] });
+
+      res.json({
+        ok: true,
+        mode: 'byok-build-advisor',
+        modelLabel: `${cfg.aiProvider} · ${cfg.aiModel}`,
+        analysis,
+        targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
+        plan,
+        sources: raw.sources || [],
+      });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build Advisor failed' });
     }
