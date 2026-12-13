@@ -1,6 +1,6 @@
 {
   "name": "poe2-companion-public",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "author": "PoE2 Companion Contributors",
   "private": false,
   "license": "MIT",
@@ -13,7 +13,8 @@
   "scripts": {
     "start": "electron overlay/main.js",
     "start:api": "node hub/server.js",
-    "dist:win": "electron-builder --win nsis portable zip",
+    "build:helper": "node scripts/build-win-helper.js",
+    "dist:win": "node scripts/build-win-helper.js && electron-builder --win nsis portable zip",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
@@ -37,7 +38,8 @@
       "package.json"
     ],
     "asarUnpack": [
-      "overlay/pob-headless/**/*"
+      "overlay/pob-headless/**/*",
+      "overlay/win-helper/**/*"
     ],
     "win": {
       "icon": "assets/icon.ico",

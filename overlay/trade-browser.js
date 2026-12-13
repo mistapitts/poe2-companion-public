@@ -1,0 +1,340 @@
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+function getWindowsBrowserCandidates() {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localAppData = process.env.LOCALAPPDATA || '';
+  return [
+    {
+      id: 'chrome',
+      name: 'Chrome',
+      supportsAppPopup: true,
+      paths: [
+        path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        localAppData ? path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+      ],
+    },
+    {
+      id: 'edge',
+      name: 'Edge',
+      supportsAppPopup: true,
+      paths: [
+        path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      ],
+    },
+    {
+      id: 'brave',
+      name: 'Brave',
+      supportsAppPopup: true,
+      paths: [
+        path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        localAppData ? path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe') : '',
+      ],
+    },
+    {
+      id: 'firefox',
+      name: 'Firefox',
+      supportsAppPopup: false,
+      paths: [
+        path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+        path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+      ],
+    },
+  ];
+}
+
+function detectInstalledBrowsers() {
+  if (process.platform !== 'win32') {
+    return { browsers: [], defaultPopupBrowser: null };
+  }
+  const browsers = [];
+  for (const entry of getWindowsBrowserCandidates()) {
+    const found = entry.paths.find((p) => p && fs.existsSync(p));
+    if (found) {
+      browsers.push({
+        id: entry.id,
+        name: entry.name,
+        exePath: found,
+        supportsAppPopup: entry.supportsAppPopup,
+      });
+    }
+  }
+  const defaultPopupBrowser = browsers.find((b) => b.supportsAppPopup) || browsers[0] || null;
+  return { browsers, defaultPopupBrowser };
+}
+
+function resolveTradeBrowserInfo(preference = 'auto-popup', detected = null) {
+  const det = detected || detectInstalledBrowsers();
+  const pref = String(preference || 'auto-popup').toLowerCase();
+
+  if (pref === 'in-overlay') {
+    return { mode: 'in-overlay', id: 'in-overlay', label: 'In-Overlay Window', browser: null };
+  }
+  if (pref === 'system') {
+    return { mode: 'system', id: 'system', label: 'System Default Browser', browser: null };
+  }
+  if (pref === 'auto-popup') {
+    if (det.defaultPopupBrowser) {
+      return {
+        mode: det.defaultPopupBrowser.supportsAppPopup ? 'app-popup' : 'external-window',
+        id: det.defaultPopupBrowser.id,
+        label: `${det.defaultPopupBrowser.name} Popup`,
+        browser: det.defaultPopupBrowser,
+      };
+    }
+    return { mode: 'system', id: 'system', label: 'Default Browser', browser: null };
+  }
+
+  const chosen = det.browsers.find((b) => b.id === pref);
+  if (chosen) {
+    return {
+      mode: chosen.supportsAppPopup ? 'app-popup' : 'external-window',
+      id: chosen.id,
+      label: chosen.supportsAppPopup ? `${chosen.name} Popup` : chosen.name,
+      browser: chosen,
+    };
+  }
+  return { mode: 'system', id: 'system', label: 'Default Browser', browser: null };
+}
+
+const ALLOWED_TRADE_URL_RE = /^https:\/\/(?:www\.)?pathofexile\.com\/trade2\//i;
+const ALLOWED_IN_OVERLAY_HOSTS = new Set([
+  'pathofexile.com',
+  'www.pathofexile.com',
+  'steamcommunity.com',
+  'store.steampowered.com',
+  'login.steampowered.com',
+  'www.epicgames.com',
+  'epicgames.com',
+  'login.live.com',
+  'login.microsoftonline.com',
+  'accounts.sony.com',
+  'id.sonyentertainmentnetwork.com',
+]);
+
+function isAllowedInOverlayNav(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return ALLOWED_IN_OVERLAY_HOSTS.has(host) || host.endsWith('.pathofexile.com');
+  } catch {
+    return false;
+  }
+}
+
+class TradeBrowserManager {
+  constructor({ winInput, BrowserWindow, shell }) {
+    this.winInput = winInput;
+    this.BrowserWindow = BrowserWindow;
+    this.shell = shell;
+    this.activePopup = null; // { mode: 'in-overlay'|'external', win?, hwnd?, openedAt }
+    this.detected = detectInstalledBrowsers();
+  }
+
+  getDetectedBrowsers() {
+    this.detected = detectInstalledBrowsers();
+    return this.detected;
+  }
+
+  getResolvedLabel(preference = 'auto-popup') {
+    return resolveTradeBrowserInfo(preference, this.detected).label;
+  }
+
+  async openTradeUrl(url, { preference = 'auto-popup', bounds = null } = {}) {
+    if (typeof url !== 'string' || !ALLOWED_TRADE_URL_RE.test(url)) {
+      return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
+    }
+
+    const info = resolveTradeBrowserInfo(preference, this.getDetectedBrowsers());
+
+    // If switching away from an existing in-overlay window, close it instead of reusing it!
+    if (info.mode !== 'in-overlay' && this.activePopup && this.activePopup.mode === 'in-overlay' && this.activePopup.win && !this.activePopup.win.isDestroyed()) {
+      try { this.activePopup.win.close(); } catch { /* ignore */ }
+      this.activePopup = null;
+    }
+
+    // Reuse active in-overlay trade window when in-overlay mode is selected
+    if (info.mode === 'in-overlay' && this.activePopup && this.activePopup.mode === 'in-overlay' && this.activePopup.win && !this.activePopup.win.isDestroyed()) {
+      try {
+        this.activePopup.win.loadURL(url);
+        this.activePopup.win.show();
+        this.activePopup.win.focus();
+        this.activePopup.openedAt = Date.now();
+        return { ok: true, mode: 'in-overlay', label: info.label };
+      } catch {
+        // Recreate below
+      }
+    }
+
+    if (info.mode === 'in-overlay' && this.BrowserWindow) {
+      const width = 1040;
+      const height = 760;
+      const x = bounds ? Math.round(bounds.x + Math.max(40, (bounds.width - width) / 2)) : undefined;
+      const y = bounds ? Math.round(bounds.y + Math.max(40, (bounds.height - height) / 2)) : undefined;
+      const win = new this.BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        title: 'PoE2 Trade — Sign in once if prompted (auto-closes on teleport)',
+        alwaysOnTop: true,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: 'persist:poe2trade',
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      win.setAlwaysOnTop(true, 'floating');
+      try {
+        win.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+      } catch { /* ignore */ }
+      win.webContents.setWindowOpenHandler(({ url: nextUrl }) => {
+        if (this.shell && /^https:\/\//i.test(nextUrl)) {
+          this.shell.openExternal(nextUrl).catch(() => {});
+        }
+        return { action: 'deny' };
+      });
+      win.webContents.on('will-navigate', (ev, nextUrl) => {
+        if (!isAllowedInOverlayNav(nextUrl)) {
+          ev.preventDefault();
+        }
+      });
+      win.on('closed', () => {
+        if (this.activePopup && this.activePopup.win === win) {
+          this.activePopup = null;
+        }
+      });
+      win.loadURL(url);
+      this.activePopup = { mode: 'in-overlay', win, openedAt: Date.now() };
+      return { ok: true, mode: 'in-overlay', label: info.label };
+    }
+
+    if ((info.mode === 'app-popup' || info.mode === 'external-window') && info.browser && info.browser.exePath) {
+      let beforeHandles = null;
+      if (this.winInput) {
+        try {
+          const list = await this.winInput.listBrowserWindowHandles();
+          beforeHandles = new Set(list);
+        } catch {
+          beforeHandles = null;
+        }
+      }
+      const args = info.mode === 'app-popup'
+        ? [`--app=${url}`, '--window-size=1040,760', '--new-window']
+        : ['-new-window', url];
+
+      try {
+        const child = spawn(info.browser.exePath, args, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        const spawnOk = await new Promise((resolve) => {
+          let settled = false;
+          child.once('error', () => {
+            if (!settled) { settled = true; resolve(false); }
+          });
+          child.once('spawn', () => {
+            if (!settled) { settled = true; resolve(true); }
+          });
+          setTimeout(() => {
+            if (!settled) { settled = true; resolve(true); }
+          }, 300);
+        });
+        if (!spawnOk) throw new Error('Browser spawn failed');
+        child.unref();
+
+        const popupRecord = {
+          mode: 'external',
+          hwnd: null,
+          browserId: info.browser.id,
+          openedAt: Date.now(),
+        };
+        this.activePopup = popupRecord;
+
+        // Track ONLY the newly created popup hWnd (and helper also verifies title contains Path of Exile / Trade!)
+        if (this.winInput && beforeHandles) {
+          this._captureNewBrowserHwnd(beforeHandles, popupRecord).catch(() => {});
+        }
+        return { ok: true, mode: info.mode, label: info.label };
+      } catch {
+        // Fall through to system default browser
+      }
+    }
+
+    if (this.shell) {
+      await this.shell.openExternal(url);
+      this.activePopup = null;
+      return { ok: true, mode: 'system', label: info.label };
+    }
+    return { ok: false, error: 'Unable to open browser.' };
+  }
+
+  async _captureNewBrowserHwnd(beforeHandles, popupRecord) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (this.activePopup !== popupRecord) return;
+      const nowHandles = await this.winInput.listBrowserWindowHandles().catch(() => []);
+      const created = nowHandles.find((h) => !beforeHandles.has(h));
+      if (created) {
+        popupRecord.hwnd = created;
+        return;
+      }
+    }
+  }
+
+  async handleTradeActionDetected({ autoClose = true } = {}) {
+    if (!autoClose || !this.activePopup) return false;
+    // Only auto-close popups opened within the last 5 minutes
+    if (Date.now() - (this.activePopup.openedAt || 0) > 5 * 60 * 1000) {
+      this.activePopup = null;
+      return false;
+    }
+
+    const popup = this.activePopup;
+    this.activePopup = null;
+    let closed = false;
+
+    if (popup.mode === 'in-overlay' && popup.win && !popup.win.isDestroyed()) {
+      try {
+        popup.win.close();
+        closed = true;
+      } catch {
+        // ignore
+      }
+    } else if (popup.mode === 'external' && popup.hwnd && this.winInput) {
+      closed = await this.winInput.closeBrowserWindowHandle(popup.hwnd).catch(() => false);
+    }
+
+    if (closed && this.winInput) {
+      setTimeout(() => {
+        this.winInput.focusPoe2().catch(() => {});
+      }, 120);
+    }
+    return closed;
+  }
+
+  dispose() {
+    if (this.activePopup && this.activePopup.mode === 'in-overlay' && this.activePopup.win && !this.activePopup.win.isDestroyed()) {
+      try {
+        this.activePopup.win.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.activePopup = null;
+  }
+}
+
+module.exports = {
+  detectInstalledBrowsers,
+  resolveTradeBrowserInfo,
+  TradeBrowserManager,
+};

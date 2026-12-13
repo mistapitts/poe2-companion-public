@@ -280,6 +280,22 @@
             <button id="build-generate-btn" class="btn btn-primary">✨ Shop &amp; Generate Plan</button>
           </div>
 
+          <!-- Goal-First Quick Actions (Choice of Instant Math $0 or API Key on Public Edition!) -->
+          <div class="build-goal-bar">
+            <span class="small gold-text" style="font-weight:700;">Quick Help:</span>
+            <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="dying">🛡 I keep dying</button>
+            <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="bosses">⚔ Bosses take too long</button>
+            <div class="build-goal-budget-group">
+              <input id="build-goal-budget-input" type="text" value="80 ex" placeholder="80 ex / 2 div" />
+              <button class="btn btn-secondary btn-sm build-goal-quick-btn" data-goal="budget">💰 Spend This</button>
+            </div>
+            <select id="build-goal-mode-select" title="Choose Instant PoB2 Math ($0) or your API key for Quick Goal Help" style="margin-left:auto;font-size:11px;padding:3px 6px;">
+              <option value="math">Instant Math ($0)</option>
+              <option value="api">Use My API Key</option>
+            </select>
+          </div>
+          <div id="build-goal-result" class="build-goal-card hidden"></div>
+
           <div class="build-subtabs">
             <button class="build-subtab-btn active" data-bsub="lab">🧪 PoB2 Lab <span class="pill" style="margin-left:4px;">Instant · $0 AI</span></button>
             <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper (A/B/C/D)</button>
@@ -289,10 +305,15 @@
 
           <div id="build-sub-lab" class="build-sub-pane">
             <div class="build-lab-toolbar">
-              <span id="build-lab-engine-pill" class="pill">Checking local PoB2 engine...</span>
+              <div style="display:flex;flex-direction:column;gap:2px;">
+                <span id="build-lab-engine-pill" class="pill">Checking local PoB2 engine...</span>
+                <span id="build-lab-meta" class="muted" style="font-size:10.5px;"></span>
+              </div>
               <div class="form-actions">
-                <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Recalculate PoB2 Lab</button>
+                <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Refresh Calculated Recommendations</button>
+                <button id="build-lab-cancel-btn" class="btn btn-secondary btn-sm hidden">⏹ Cancel</button>
                 <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Refresh Anoints</button>
+                <button id="build-pob-locate-btn" class="btn btn-secondary btn-sm" title="Pick your Path of Building 2 install folder if installed in a custom location">📂 Locate PoB2 Folder</button>
               </div>
             </div>
             <div id="build-lab-content" class="build-lab-content"></div>
@@ -317,6 +338,7 @@
               </div>
             </div>
             <div id="build-history-panel" class="build-history-panel hidden"></div>
+            <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
             <div id="build-coach-thread" class="build-coach-thread"></div>
             <div id="build-coach-live-trace" class="status-line hidden"></div>
             <div class="build-coach-starters">
@@ -373,7 +395,8 @@
 
           <div class="price-footer-actions">
             <button id="price-search-btn" class="btn btn-primary">Search PoE2 Trade</button>
-            <button id="price-open-web-btn" class="btn btn-secondary hidden">Open on Trade Site ↗</button>
+            <button id="price-open-web-btn" class="btn btn-secondary hidden">Open Trade Listing ↗</button>
+            <span id="price-trade-browser-hint" class="trade-browser-hint hidden"></span>
             <span id="price-search-status" class="muted small"></span>
           </div>
 
@@ -600,9 +623,45 @@
               <input id="ai-model-filter" type="text" placeholder="Filter by name (e.g. flash, sonnet, gpt-4o, grok)..." />
             </label>
 
-            <label>Selected Model
+            <label>Selected Default Model
               <select id="ai-model-select"></select>
             </label>
+
+            <div class="form-row" style="gap:8px;">
+              <label style="flex:1;">Default Reasoning Effort
+                <select id="ai-default-effort">
+                  <option value="default">Provider Default</option>
+                  <option value="low">Low (Fastest / Cheapest)</option>
+                  <option value="medium" selected>Medium (Balanced)</option>
+                  <option value="high">High (Deepest)</option>
+                </select>
+              </label>
+              <label style="flex:1;">Quick Goal Help Mode
+                <select id="ai-goal-triage-mode">
+                  <option value="math">Instant PoB2 Math ($0)</option>
+                  <option value="api">Use My API Key</option>
+                </select>
+              </label>
+            </div>
+
+            <details style="margin-top:6px;">
+              <summary class="small gold-text" style="cursor:pointer;">Per-Feature Model &amp; Effort Overrides (Optional) ▾</summary>
+              <div class="muted" style="font-size:10.5px;margin-top:3px;">Leave model blank to use your Default Model above, or assign a cheaper/stronger model &amp; effort to each feature individually.</div>
+              <div class="feature-model-grid small">
+                <strong>Ask AI</strong>
+                <input id="ai-ov-askAi-model" type="text" placeholder="Default model" />
+                <select id="ai-ov-askAi-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <strong>Quick Goal Help</strong>
+                <input id="ai-ov-goalTriage-model" type="text" placeholder="Default model" />
+                <select id="ai-ov-goalTriage-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <strong>Upgrade Shopper</strong>
+                <input id="ai-ov-upgradeShopper-model" type="text" placeholder="Default model" />
+                <select id="ai-ov-upgradeShopper-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <strong>Build Coach</strong>
+                <input id="ai-ov-buildCoach-model" type="text" placeholder="Default model" />
+                <select id="ai-ov-buildCoach-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+              </div>
+            </details>
 
             <label class="checkbox-inline" id="ai-gemini-search-wrap">
               <input type="checkbox" id="ai-gemini-search" checked />
@@ -640,6 +699,22 @@
               <button id="test-whisper-btn" class="btn btn-secondary btn-sm">Test Whisper Bar</button>
             </div>
             <label class="checkbox-inline"><input type="checkbox" id="set-only-in-poe2" /> Only show floating HUD while Path of Exile 2 is active</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-autostart-poe2" /> Auto-start PoE2 Companion when I launch Path of Exile 2 (stays idle in system tray until PoE 2 opens)</label>
+            <label style="margin-top:4px;">Trade Listing Browser
+              <select id="set-trade-browser">
+                <option value="auto-popup">Auto-Detect Logged-In Browser Popup (Recommended)</option>
+                <option value="in-overlay">In-Overlay Trade Window (Sign in once, no Alt-Tab)</option>
+                <option value="system">System Default Browser</option>
+              </select>
+            </label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-trade-autoclose" checked /> Auto-close Trade popup right after teleporting to Hideout or sending whisper</label>
+            <label style="margin-top:4px;">Build Lab Auto-Recalculation
+              <select id="set-pob-lab-mode">
+                <option value="town">Only in Town / Hideout (Recommended — never runs mid-fight)</option>
+                <option value="periodic">Periodically for detectable changes like level-ups &amp; new imports</option>
+                <option value="manual">Manual only (only when I click Refresh)</option>
+              </select>
+            </label>
             <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (auto-skips if already paused!)</label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-skip-pause-town" /> Skip Auto-Pause while safely in Town or Hideout</label>
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
@@ -670,6 +745,9 @@
             <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
           </div>
         </div>
+        <div class="ggg-disclaimer-footer muted small">
+          This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
+        </div>
       </section>
     </div>
   </div>
@@ -688,6 +766,22 @@
         <div class="tutorial-head">
           <h2 id="tut-title"></h2>
           <p id="tut-subtitle" class="muted"></p>
+        </div>
+        <div id="tut-page1-prefs-wrap" class="card-form hidden">
+          <div class="form-row" style="align-items:center;gap:10px;flex-wrap:wrap;">
+            <label class="checkbox-inline small" style="margin:0;flex:1;min-width:250px;">
+              <input type="checkbox" id="tut-autostart-poe2" />
+              <span>Automatically load PoE2 Companion whenever I open Path of Exile 2 <span class="muted">(sits idle in system tray until PoE 2 runs)</span></span>
+            </label>
+            <label class="inline-field small" style="margin:0;">
+              <span>Build Lab Refresh:</span>
+              <select id="tut-pob-lab-mode">
+                <option value="town">Only in Town / Hideout (Recommended)</option>
+                <option value="periodic">Periodically for detectable changes (level-ups &amp; imports)</option>
+                <option value="manual">Manual only</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div id="tut-visual" class="tutorial-visual"></div>
         <ul id="tut-bullets" class="tutorial-bullets"></ul>

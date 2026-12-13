@@ -13,10 +13,12 @@ const {
   Tray,
   Menu,
   nativeImage,
+  dialog,
 } = require('electron');
 
 const { createLocalHubServer } = require('../hub/server');
 const { WindowsInputBridge } = require('./win-input');
+const { TradeBrowserManager } = require('./trade-browser');
 const { Pob2Bridge } = require('./pob-bridge');
 const { Pob2HeadlessEngine } = require('./pob-engine');
 const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
@@ -28,6 +30,18 @@ const {
 
 const pobEngine = new Pob2HeadlessEngine();
 let mainWindow = null;
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      setOverlayInteractive(true);
+      mainWindow.webContents.send('overlay:open-drawer', { tab: 'ask' });
+    }
+  });
+}
 
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
@@ -41,12 +55,16 @@ let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
+let lastPoe2Running = null;
+let lastRunningCheckAt = 0;
 let returnFocusToPoe2OnClose = false;
 let overlayPausedGame = false;
 let isFlushingFrame = false;
 let lastHoverAllowClick = false;
+const launchedInAutostart = process.argv.includes('--autostart');
 
 const winInput = new WindowsInputBridge();
+const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell });
 let pobBridge = null;
 let logWatcher = null;
 
@@ -63,6 +81,12 @@ function getDefaultClientConfig() {
     clientLogPath: '',
     voiceTldrEnabled: false,
     onlyShowInPoe2: true,
+    autoStartWithPoe2: false,
+    tradeBrowser: 'auto-popup',
+    autoCloseTradePopup: true,
+    pobLabAutoMode: 'town',
+    pobCustomDir: '',
+    pobLastRunMs: 7000,
     autoPauseOnOpen: true,
     skipPauseInTown: true,
     pauseKey: 'esc',
@@ -487,6 +511,22 @@ async function syncPoe2FocusAndMacros() {
     unregisterPoe2Macros();
   }
 
+  const nowMs = Date.now();
+  if (inPoe2) {
+    if (lastPoe2Running !== true) {
+      lastPoe2Running = true;
+      updateTrayStatusMenu();
+    }
+    lastRunningCheckAt = nowMs;
+  } else if (lastPoe2Running === null || nowMs - lastRunningCheckAt >= 2500) {
+    lastRunningCheckAt = nowMs;
+    const runningNow = await winInput.isPoe2Running().catch(() => false);
+    if (runningNow !== lastPoe2Running) {
+      lastPoe2Running = runningNow;
+      updateTrayStatusMenu();
+    }
+  }
+
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const inPob = /path of building/i.test(title);
   if (inPob && !modalOrEditInteractive) {
@@ -583,10 +623,10 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {
     const cfg = loadClientConfig();
-    if (!cfg.hasSeenTutorial) {
+    if (!cfg.hasSeenTutorial && !launchedInAutostart) {
       setOverlayInteractive(true);
       mainWindow?.webContents.send('overlay:open-tutorial');
-    } else if (cfg.onlyShowInPoe2 !== false) {
+    } else if (launchedInAutostart || cfg.onlyShowInPoe2 !== false) {
       mainWindow?.hide();
     } else {
       mainWindow?.showInactive();
@@ -600,16 +640,50 @@ function createWindow() {
   });
 }
 
-function createTray() {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect width="32" height="32" rx="6" fill="#181410"/>
-    <polygon points="16,4 28,16 16,28 4,16" fill="#d4a24c" stroke="#f5d796" stroke-width="2"/>
-  </svg>`;
-  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
-  tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip(`PoE2 Companion v${app.getVersion()}`);
+function applyAutoStartSetting(enabled) {
+  if ((process.platform !== 'win32' && process.platform !== 'darwin') || !app.isPackaged) return;
+  try {
+    const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path: exePath,
+      args: ['--autostart'],
+    });
+  } catch {
+    // ignore
+  }
+}
+
+function updateTrayStatusMenu() {
+  if (!tray) return;
+  const cfg = loadClientConfig();
+  const isRunning = Boolean(lastPoe2Running);
+  const statusLabel = isRunning
+    ? '● Active — Path of Exile 2 Detected'
+    : '○ Not Running — No Path of Exile 2 Window Detected';
+  tray.setToolTip(
+    isRunning
+      ? `PoE2 Companion v${app.getVersion()} — Active (Path of Exile 2 Running)`
+      : `PoE2 Companion v${app.getVersion()} — Not Running (No Path of Exile 2 Window Detected)`
+  );
 
   const menu = Menu.buildFromTemplate([
+    { label: statusLabel, enabled: false },
+    { type: 'separator' },
+    {
+      label: 'Open PoE2 Companion Window',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'ask' });
+      },
+    },
+    {
+      label: 'Build Advisor & PoB2 Lab',
+      click: () => {
+        setOverlayInteractive(true);
+        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'build' });
+      },
+    },
     {
       label: 'Ask AI (Alt+Q / Alt+S / Alt+A)',
       click: () => triggerAskMode({ includeItem: false, includeScreenshot: false }),
@@ -617,13 +691,6 @@ function createTray() {
     {
       label: 'Price Check & Waystone Danger (Ctrl+D)',
       click: () => triggerPriceCheck(),
-    },
-    {
-      label: 'Custom Regex Filter Creator',
-      click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'regex' });
-      },
     },
     {
       label: 'AI Provider & API Key Setup',
@@ -651,13 +718,33 @@ function createTray() {
       },
     },
     { type: 'separator' },
+    {
+      label: 'Auto-Start With Windows (Idle Until PoE 2 Opens)',
+      type: 'checkbox',
+      checked: Boolean(cfg.autoStartWithPoe2),
+      click: (item) => {
+        const next = saveClientConfig({ autoStartWithPoe2: Boolean(item.checked) });
+        applyAutoStartSetting(next.autoStartWithPoe2);
+        updateTrayStatusMenu();
+      },
+    },
     { label: 'Quit PoE2 Companion', click: () => app.quit() },
   ]);
 
   tray.setContextMenu(menu);
+}
+
+function createTray() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+    <rect width="32" height="32" rx="6" fill="#181410"/>
+    <polygon points="16,4 28,16 16,28 4,16" fill="#d4a24c" stroke="#f5d796" stroke-width="2"/>
+  </svg>`;
+  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  updateTrayStatusMenu();
   tray.on('click', () => {
-    setOverlayInteractive(true);
-    mainWindow?.webContents.send('overlay:open-drawer', { tab: 'ask' });
+    updateTrayStatusMenu();
+    tray.popUpContextMenu();
   });
 }
 
@@ -665,6 +752,8 @@ app.whenReady().then(async () => {
   await startEmbeddedLocalApi();
   winInput.start();
   const cfg = loadClientConfig();
+  if (cfg.pobCustomDir) pobEngine.setCustomDir(cfg.pobCustomDir);
+  if (cfg.autoStartWithPoe2) applyAutoStartSetting(true);
   createWindow();
   createTray();
   registerPrimaryHotkeys(cfg);
@@ -682,6 +771,12 @@ app.whenReady().then(async () => {
   logWatcher.on('whisper', (whisper) => {
     mainWindow?.webContents.send('overlay:whisper', whisper);
   });
+  logWatcher.on('trade-action', () => {
+    const cur = loadClientConfig();
+    if (cur.autoCloseTradePopup !== false) {
+      tradeBrowser.handleTradeActionDetected({ autoClose: true }).catch(() => {});
+    }
+  });
   logWatcher.start();
 
   focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
@@ -693,6 +788,21 @@ app.whenReady().then(async () => {
   ipcMain.handle('overlay:open-external', (_e, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
     return false;
+  });
+  ipcMain.handle('overlay:open-trade-url', async (_e, url) => {
+    const cur = loadClientConfig();
+    const bounds = screen.getPrimaryDisplay().bounds;
+    return tradeBrowser.openTradeUrl(url, { preference: cur.tradeBrowser || 'auto-popup', bounds });
+  });
+  ipcMain.handle('overlay:get-trade-browsers', () => {
+    const cur = loadClientConfig();
+    const detected = tradeBrowser.getDetectedBrowsers();
+    return {
+      ...detected,
+      preference: cur.tradeBrowser || 'auto-popup',
+      autoCloseTradePopup: cur.autoCloseTradePopup !== false,
+      resolvedLabel: tradeBrowser.getResolvedLabel(cur.tradeBrowser || 'auto-popup'),
+    };
   });
   ipcMain.handle('overlay:open-folder', (_e, dirPath) => {
     if (typeof dirPath === 'string' && dirPath.trim()) {
@@ -707,11 +817,21 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('overlay:get-client-config', () => loadClientConfig());
   ipcMain.handle('overlay:save-client-config', (_e, patch) => {
-    const next = saveClientConfig(patch);
-    registerPrimaryHotkeys(next);
-    unregisterPoe2Macros();
-    if (patch.clientLogPath !== undefined && logWatcher) {
+    const safePatch = { ...(patch || {}) };
+    delete safePatch.pobCustomDir;
+    const next = saveClientConfig(safePatch);
+    if (safePatch.hotkeys !== undefined) {
+      registerPrimaryHotkeys(next);
+    }
+    if (safePatch.quickChatHotkeys !== undefined) {
+      unregisterPoe2Macros();
+    }
+    if (safePatch.clientLogPath !== undefined && logWatcher) {
       logWatcher.setPath(next.clientLogPath);
+    }
+    if (safePatch.autoStartWithPoe2 !== undefined) {
+      applyAutoStartSetting(next.autoStartWithPoe2);
+      updateTrayStatusMenu();
     }
     return next;
   });
@@ -733,6 +853,27 @@ app.whenReady().then(async () => {
     onBuildImported: (payload) => sendToRenderer('overlay:pob-imported', payload),
     onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
   });
+  if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
+
+  ipcMain.handle('pob:pick-custom-dir', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Path of Building Community (PoE2) Install Folder',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths.length) {
+      return { ok: false, canceled: true };
+    }
+    const chosen = res.filePaths[0];
+    const hasEngine = fs.existsSync(path.join(chosen, 'lua51.dll')) && fs.existsSync(path.join(chosen, 'Launch.lua'));
+    if (!hasEngine) {
+      return { ok: false, error: 'That folder does not contain Path of Building (PoE2) engine files (lua51.dll and Launch.lua).' };
+    }
+    saveClientConfig({ pobCustomDir: chosen });
+    pobEngine.setCustomDir(chosen);
+    pobBridge.setCustomDir(chosen);
+    return { ok: true, dir: chosen, availability: pobEngine.getAvailability() };
+  });
+  ipcMain.handle('pob:engine-cancel', () => pobEngine.cancelActive());
 
   ipcMain.handle('pob:status', (_e, currentCharName) => pobBridge.getStatus(currentCharName || ''));
   ipcMain.handle('pob:load-build', (_e, charName) => {
@@ -811,6 +952,7 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   if (focusPollTimer) clearInterval(focusPollTimer);
   if (logWatcher) logWatcher.stop();
+  if (tradeBrowser) tradeBrowser.dispose();
   if (pobBridge) pobBridge.dispose();
   if (pobEngine) pobEngine.stop();
   winInput.stop();

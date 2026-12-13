@@ -302,6 +302,7 @@ async function callAiProvider({
   audioBase64 = null,
   audioMimeType = 'audio/webm',
   enableGeminiSearch = true,
+  reasoningEffort = '',
   fetchImpl = fetch,
 }) {
   const meta = PROVIDERS[provider];
@@ -332,10 +333,20 @@ async function callAiProvider({
       });
     }
 
+    const genCfg = { temperature: 0.25 };
+    const effort = String(reasoningEffort || '').toLowerCase();
+    if (['low', 'medium', 'high'].includes(effort)) {
+      if (/gemini-2\.5/i.test(chosenModel)) {
+        const budgetMap = { low: 1024, medium: 4096, high: 12288 };
+        genCfg.thinkingConfig = { thinkingBudget: budgetMap[effort] };
+      } else if (/gemini-(?:[3-9]|\d{2})/i.test(chosenModel)) {
+        genCfg.thinkingConfig = { thinkingLevel: effort.toUpperCase() };
+      }
+    }
     const body = {
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: { temperature: 0.25 },
+      generationConfig: genCfg,
     };
     if (enableGeminiSearch) {
       body.tools = [{ google_search: {} }];
@@ -435,14 +446,17 @@ async function callAiProvider({
       ]
     : effectiveUserPrompt;
 
-  const isReasoningModel = /^(o1|o3|o4|gpt-5)/i.test(chosenModel);
+  const isReasoningModel = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(chosenModel);
+  const effort = String(reasoningEffort || '').toLowerCase();
   const body = {
     model: chosenModel,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
     ],
-    ...(isReasoningModel ? {} : { temperature: 0.25 }),
+    ...(isReasoningModel
+      ? (['low', 'medium', 'high'].includes(effort) ? { reasoning_effort: effort } : {})
+      : { temperature: 0.25 }),
   };
 
   const res = await fetchImpl(url, {

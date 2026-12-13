@@ -1,10 +1,38 @@
+const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
+const { StringDecoder } = require('string_decoder');
+
+function isVirtualAsarPath(targetPath) {
+  return /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(String(targetPath || ''));
+}
+
+function resolveNativeHelperPath() {
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'overlay', 'win-helper', 'poe2-win-helper.exe'));
+  }
+  const unpackedSibling = __dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1');
+  candidates.push(path.join(unpackedSibling, 'win-helper', 'poe2-win-helper.exe'));
+  candidates.push(path.join(__dirname, 'win-helper', 'poe2-win-helper.exe'));
+
+  for (const c of candidates) {
+    if (!c || isVirtualAsarPath(c)) continue;
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
 
 /**
- * Lightweight persistent PowerShell worker for Windows-native window inspection,
- * offline WinRT OCR pause-screen detection, and GGG-legal single-action macros
- * (Ctrl+C copy, /hideout, /remaining).
- * Avoids spawning a fresh PowerShell process on every hotkey press.
+ * Lightweight persistent Windows helper bridge for native window inspection,
+ * offline WinRT OCR pause-screen detection, trade popup management, and
+ * GGG-legal single-action macros (Ctrl+C copy, /hideout, /remaining).
+ * Uses the signed native C# helper (poe2-win-helper.exe) when present, with
+ * an automatic PowerShell fallback for unbuilt dev checkouts.
  */
 class WindowsInputBridge {
   constructor() {
@@ -12,11 +40,75 @@ class WindowsInputBridge {
     this.pending = new Map();
     this.reqSeq = 0;
     this.buffer = '';
+    this.decoder = new StringDecoder('utf8');
     this.ready = false;
+    this.usingNativeHelper = false;
+    this.nativeFailed = false;
+  }
+
+  isUsingNativeHelper() {
+    return this.usingNativeHelper;
   }
 
   start() {
     if (process.platform !== 'win32' || this.proc) return;
+    this.buffer = '';
+    this.decoder = new StringDecoder('utf8');
+
+    const nativeExe = this.nativeFailed ? null : resolveNativeHelperPath();
+    if (nativeExe) {
+      this.usingNativeHelper = true;
+      this.proc = spawn(nativeExe, [], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } else {
+      this.usingNativeHelper = false;
+      this._startPowerShellFallback();
+    }
+
+    if (!this.proc) return;
+
+    const spawnedProc = this.proc;
+    const wasNative = this.usingNativeHelper;
+    spawnedProc.stdin.on('error', () => {});
+    spawnedProc.on('error', () => {
+      if (this.proc === spawnedProc) this.proc = null;
+      if (wasNative) {
+        this.nativeFailed = true;
+        this.usingNativeHelper = false;
+      }
+    });
+
+    this.proc.stdout.on('data', (chunk) => {
+      this.buffer += this.decoder.write(chunk);
+      let idx;
+      while ((idx = this.buffer.indexOf('\n')) !== -1) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        const [status, idStr, ...rest] = line.split('|');
+        const entry = this.pending.get(idStr);
+        if (entry) {
+          this.pending.delete(idStr);
+          clearTimeout(entry.timer);
+          entry.resolve({ ok: status === 'OK', value: rest.join('|') });
+        }
+      }
+    });
+
+    this.proc.on('exit', () => {
+      this.proc = null;
+      for (const [idStr, entry] of this.pending) {
+        this.pending.delete(idStr);
+        clearTimeout(entry.timer);
+        entry.resolve({ ok: false, value: 'bridge exited' });
+      }
+    });
+
+    this.ready = true;
+  }
+
+  _startPowerShellFallback() {
 
     const psScript = `
 Add-Type -AssemblyName System.Windows.Forms
@@ -78,6 +170,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $sb = New-Object System.Text.StringBuilder 256
       [void][WinUser32]::GetWindowText($h, $sb, 256)
       & $reply 'OK' $sb.ToString()
+    } elseif ($cmd -eq 'POE_RUNNING') {
+      $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      & $reply 'OK' $(if ($p) { '1' } else { '0' })
     } elseif ($cmd -eq 'POE_PATH') {
       $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path } | Select-Object -First 1 -ExpandProperty Path
       & $reply 'OK' $(if ($p) { $p } else { '' })
@@ -184,36 +279,6 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       ['-NoProfile', '-NonInteractive', '-Command', psScript],
       { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
     );
-
-    this.proc.stdin.on('error', () => {});
-    this.proc.on('error', () => { this.proc = null; });
-
-    this.proc.stdout.on('data', (chunk) => {
-      this.buffer += chunk.toString('utf8');
-      let idx;
-      while ((idx = this.buffer.indexOf('\n')) !== -1) {
-        const line = this.buffer.slice(0, idx).trim();
-        this.buffer = this.buffer.slice(idx + 1);
-        const [status, idStr, ...rest] = line.split('|');
-        const entry = this.pending.get(idStr);
-        if (entry) {
-          this.pending.delete(idStr);
-          clearTimeout(entry.timer);
-          entry.resolve({ ok: status === 'OK', value: rest.join('|') });
-        }
-      }
-    });
-
-    this.proc.on('exit', () => {
-      this.proc = null;
-      for (const [idStr, entry] of this.pending) {
-        this.pending.delete(idStr);
-        clearTimeout(entry.timer);
-        entry.resolve({ ok: false, value: 'bridge exited' });
-      }
-    });
-
-    this.ready = true;
   }
 
   _send(cmd, arg = '', timeoutMs = 1500) {
@@ -229,7 +294,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }, timeoutMs);
       this.pending.set(idStr, { resolve, timer });
       try {
-        this.proc.stdin.write(`${idStr}|${cmd}|${arg}\n`);
+        const cleanCmd = String(cmd || '').replace(/[\r\n|]+/g, '').trim();
+        const cleanArg = String(arg || '').replace(/[\r\n]+/g, ' ');
+        this.proc.stdin.write(`${idStr}|${cleanCmd}|${cleanArg}\n`);
       } catch {
         clearTimeout(timer);
         this.pending.delete(idStr);
@@ -246,6 +313,26 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async isPoe2Focused() {
     const title = await this.getActiveWindowTitle();
     return /path of exile 2/i.test(title);
+  }
+
+  async isPoe2Running() {
+    const res = await this._send('POE_RUNNING', '', 1000);
+    return Boolean(res.ok && res.value.trim() === '1');
+  }
+
+  async listBrowserWindowHandles() {
+    const res = await this._send('LIST_BROWSER_HWNDS', '', 1000);
+    if (!res.ok || !res.value) return [];
+    return res.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s));
+  }
+
+  async closeBrowserWindowHandle(hWnd) {
+    if (!hWnd) return false;
+    const res = await this._send('CLOSE_BROWSER_HWND', String(hWnd), 1000);
+    return Boolean(res.ok && (res.value === 'closed' || res.value === 'already-closed'));
   }
 
   async getPoe2ExecutablePath() {

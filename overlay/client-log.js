@@ -63,6 +63,8 @@ const AREA_CODE_MAP = {
 const GEN_AREA_RE = /Generating level\s+(\d+)\s+area\s+"([^"]+)"/i;
 
 const WHISPER_FROM_RE = /@From\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
+const WHISPER_TO_RE = /@To\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
+const TRADE_TELEPORT_RE = /You have entered [^\r\n]*Hideout\b/i;
 const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
 
 function findClientLogPath(customPath = '', runningExePath = '') {
@@ -129,6 +131,21 @@ function parseWhisperLine(line) {
     stashPos: tradeMatch && tradeMatch[5] ? { left: Number(tradeMatch[5]), top: Number(tradeMatch[6]) } : null,
     timestamp: new Date().toISOString(),
   };
+}
+
+function parseOutgoingTradeActionLine(line) {
+  const s = String(line || '');
+  const toMatch = s.match(WHISPER_TO_RE);
+  if (toMatch) {
+    const msg = toMatch[2].trim();
+    if (TRADE_WHISPER_RE.test(msg) || /would like to buy/i.test(msg)) {
+      return { type: 'whisper-sent', target: toMatch[1].trim(), message: msg };
+    }
+  }
+  if (TRADE_TELEPORT_RE.test(s)) {
+    return { type: 'hideout-teleport', line: s.trim() };
+  }
+  return null;
 }
 
 class ClientLogWatcher extends EventEmitter {
@@ -237,6 +254,10 @@ class ClientLogWatcher extends EventEmitter {
         if (whisper) {
           this.emit('whisper', whisper);
         }
+        const outAction = parseOutgoingTradeActionLine(line);
+        if (outAction) {
+          this.emit('trade-action', outAction);
+        }
       }
     }
 
@@ -272,4 +293,5 @@ module.exports = {
   parseZoneFromLine,
   parseCharacterLevelLine,
   parseWhisperLine,
+  parseOutgoingTradeActionLine,
 };

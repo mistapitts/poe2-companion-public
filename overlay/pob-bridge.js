@@ -23,8 +23,13 @@ function getPobDocsDir() {
   return path.join(os.homedir(), 'Documents', 'Path of Building (PoE2)');
 }
 
-function findPobExecutable() {
-  for (const p of getPobExeCandidates()) {
+function findPobExecutable(customDir = '') {
+  const candidates = [];
+  if (customDir) {
+    candidates.push(path.join(String(customDir).trim(), 'Path of Building-PoE2.exe'));
+  }
+  candidates.push(...getPobExeCandidates());
+  for (const p of candidates) {
     try {
       if (fs.existsSync(p)) return p;
     } catch {
@@ -115,8 +120,13 @@ class Pob2Bridge {
     this.installTimer = null;
     this.lastBoundsKey = '';
     this.currentCharacterHint = '';
+    this.customDir = '';
 
     this._registerGuideIpc();
+  }
+
+  setCustomDir(dir = '') {
+    this.customDir = String(dir || '').trim();
   }
 
   _registerGuideIpc() {
@@ -261,7 +271,7 @@ class Pob2Bridge {
   }
 
   getStatus(currentCharName = '') {
-    const exePath = findPobExecutable();
+    const exePath = findPobExecutable(this.customDir);
     const installed = Boolean(exePath);
     const authenticated = installed && isPobAuthenticated();
     const savedBuilds = this.listSavedBuilds();
@@ -347,7 +357,7 @@ class Pob2Bridge {
           this.installTimer = null;
           return;
         }
-        const exe = findPobExecutable();
+        const exe = findPobExecutable(this.customDir);
         if (exe) {
           clearInterval(this.installTimer);
           this.installTimer = null;
@@ -366,7 +376,7 @@ class Pob2Bridge {
   }
 
   async launchPobIfNeeded() {
-    const exePath = findPobExecutable();
+    const exePath = findPobExecutable(this.customDir);
     if (!exePath) return { ok: false, error: 'Path of Building (PoE2) is not installed yet.' };
 
     const bounds = await this.winInput.getPobWindowBounds();

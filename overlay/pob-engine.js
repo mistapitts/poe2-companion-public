@@ -25,8 +25,9 @@ function encodeXmlToPobCode(xmlText = '') {
   return deflated.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-function findPobInstallDir() {
+function findPobInstallDir(customDir = '') {
   const candidates = [
+    customDir ? String(customDir).trim() : '',
     path.join(process.env.APPDATA || '', 'Path of Building Community (PoE2)'),
     path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Path of Building Community (PoE2)'),
     path.join(process.env.LOCALAPPDATA || '', 'Path of Building Community (PoE2)'),
@@ -71,21 +72,54 @@ class Pob2HeadlessEngine {
     this.idleTimer = null;
     this.pobVersion = null;
     this.lastError = null;
+    this.customDir = '';
+  }
+
+  setCustomDir(dir = '') {
+    const next = String(dir || '').trim();
+    if (next !== this.customDir) {
+      this.customDir = next;
+      this.stop();
+    }
+  }
+
+  cancelActive() {
+    let hadPending = false;
+    for (const [id, entry] of this.pending) {
+      hadPending = true;
+      this.pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.resolve({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
+    }
+    if (typeof this._cancelBoot === 'function') {
+      hadPending = true;
+      const cancelBoot = this._cancelBoot;
+      this._cancelBoot = null;
+      cancelBoot();
+    }
+    if (this.proc) {
+      const oldProc = this.proc;
+      this.proc = null;
+      try { oldProc.kill(); } catch { /* ignore */ }
+    }
+    this.ready = false;
+    this.readyPromise = null;
+    return { ok: true, cancelled: hadPending };
   }
 
   getAvailability() {
     if (process.platform !== 'win32') {
       return { available: false, reason: 'Windows only' };
     }
-    const pobDir = findPobInstallDir();
+    const pobDir = findPobInstallDir(this.customDir);
     if (!pobDir) {
-      return { available: false, reason: 'Path of Building 2 not installed' };
+      return { available: false, reason: 'Path of Building 2 not installed', customDir: this.customDir };
     }
     const headlessDir = resolveHeadlessAssetsDir();
     if (!headlessDir) {
-      return { available: false, reason: 'Headless worker scripts missing' };
+      return { available: false, reason: 'Headless worker scripts missing', pobDir };
     }
-    return { available: true, pobDir, headlessDir, running: Boolean(this.proc && this.ready), pobVersion: this.pobVersion };
+    return { available: true, pobDir, headlessDir, running: Boolean(this.proc && this.ready), pobVersion: this.pobVersion, customDir: this.customDir };
   }
 
   _resetIdleTimer() {
@@ -107,7 +141,7 @@ class Pob2HeadlessEngine {
       return { ok: false, available: false, error: avail.reason };
     }
 
-    this.readyPromise = new Promise((resolve) => {
+    const bootPromise = new Promise((resolve) => {
       const { pobDir, headlessDir } = avail;
       const workerLua = path.join(headlessDir, 'pob_worker.lua');
 
@@ -157,21 +191,28 @@ if ($rc -ne 0) {
       this.lastError = null;
 
       let settled = false;
+      let child = null;
       const finishBoot = (res) => {
         if (settled) return;
         settled = true;
         clearTimeout(bootTimer);
-        this.readyPromise = null;
+        if (this._cancelBoot === cancelThisBoot) this._cancelBoot = null;
+        if (this.readyPromise === bootPromise) this.readyPromise = null;
         resolve(res);
       };
+      const cancelThisBoot = () => {
+        finishBoot({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
+      };
+      this._cancelBoot = cancelThisBoot;
 
       const bootTimer = setTimeout(() => {
+        if (this.proc && child && this.proc !== child) return;
         this.lastError = 'Path of Building 2 headless engine timed out starting';
-        this.stop();
+        if (this.proc === child) this.stop();
         finishBoot({ ok: false, error: this.lastError });
       }, 25000);
 
-      const child = spawn(
+      child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', psHost],
         {
@@ -258,8 +299,8 @@ if ($rc -ne 0) {
         finishBoot({ ok: false, error: this.lastError || 'PoB2 worker exited during boot' });
       });
     });
-
-    return this.readyPromise;
+    this.readyPromise = bootPromise;
+    return bootPromise;
   }
 
   async sendCommand(payload, timeoutMs = 25000) {

@@ -1105,6 +1105,14 @@ function syncProviderUiFields() {
   $('ai-ollama-wrap').classList.toggle('hidden', providerId !== 'ollama');
   $('ai-key-wrap').classList.toggle('hidden', providerId === 'ollama');
   $('ai-gemini-search-wrap').classList.toggle('hidden', !meta.supportsSearchGrounding);
+  if ($('ai-default-effort')) $('ai-default-effort').value = state.hubSettings?.aiDefaultEffort || 'medium';
+  if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = state.hubSettings?.goalTriageMode || 'math';
+  if ($('build-goal-mode-select')) $('build-goal-mode-select').value = state.hubSettings?.goalTriageMode || 'math';
+  const ov = state.hubSettings?.aiFeatureOverrides || {};
+  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
+    if ($(`ai-ov-${fk}-model`)) $(`ai-ov-${fk}-model`).value = ov[fk]?.model || '';
+    if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = ov[fk]?.effort || '';
+  }
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
@@ -1188,6 +1196,16 @@ async function saveAiSettings() {
   const rawKey = $('ai-api-key-input').value.trim();
   const model = $('ai-model-select').value;
 
+  const aiFeatureOverrides = {};
+  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
+    aiFeatureOverrides[fk] = {
+      model: $(`ai-ov-${fk}-model`) ? $(`ai-ov-${fk}-model`).value.trim() : '',
+      effort: $(`ai-ov-${fk}-effort`) ? $(`ai-ov-${fk}-effort`).value : '',
+    };
+  }
+  const goalTriageMode = $('ai-goal-triage-mode') ? $('ai-goal-triage-mode').value : 'math';
+  if ($('build-goal-mode-select')) $('build-goal-mode-select').value = goalTriageMode;
+
   const res = await localFetch('/api/settings', {
     method: 'POST',
     body: JSON.stringify({
@@ -1198,6 +1216,9 @@ async function saveAiSettings() {
       ollamaBaseUrl: $('ai-ollama-url').value.trim() || 'http://127.0.0.1:11434/v1',
       geminiSearchGrounding: $('ai-gemini-search').checked,
       checkLocalKbFirst: $('ai-check-kb-first').checked,
+      aiDefaultEffort: $('ai-default-effort') ? $('ai-default-effort').value : 'medium',
+      goalTriageMode,
+      aiFeatureOverrides,
     }),
   });
   state.hubSettings = res.settings;
@@ -1253,6 +1274,7 @@ async function loadPriceCheckItem(rawText) {
   openModal('price');
   $('price-results-wrap').classList.add('hidden');
   $('price-open-web-btn').classList.add('hidden');
+  $('price-trade-browser-hint')?.classList.add('hidden');
   $('price-search-status').textContent = '';
 
   if (!rawText || !rawText.trim()) {
@@ -1467,6 +1489,15 @@ async function runTradeSearch() {
 
     state.lastTradeUrl = res.tradeUrl;
     $('price-open-web-btn').classList.remove('hidden');
+    if ($('price-trade-browser-hint') && api.getTradeBrowsers) {
+      api.getTradeBrowsers().then((info) => {
+        const el = $('price-trade-browser-hint');
+        if (el && info?.resolvedLabel) {
+          el.textContent = `Browser: ${info.resolvedLabel} (Change in Settings)`;
+          el.classList.remove('hidden');
+        }
+      }).catch(() => {});
+    }
     $('price-results-wrap').classList.remove('hidden');
     $('price-search-status').textContent = `${res.total} total matches`;
 
@@ -1722,6 +1753,34 @@ async function populateSettingsForm() {
   $('set-client-log').value = c.clientLogPath || '';
   $('set-poe2-league').value = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
   $('set-only-in-poe2').checked = c.onlyShowInPoe2 !== false;
+  if ($('set-autostart-poe2')) $('set-autostart-poe2').checked = Boolean(c.autoStartWithPoe2);
+  if ($('set-trade-autoclose')) $('set-trade-autoclose').checked = c.autoCloseTradePopup !== false;
+  if ($('set-pob-lab-mode')) $('set-pob-lab-mode').value = c.pobLabAutoMode || 'town';
+  if ($('set-trade-browser')) {
+    const sel = $('set-trade-browser');
+    const savedPref = c.tradeBrowser || 'auto-popup';
+    sel.innerHTML = '';
+    const opts = [
+      { value: 'auto-popup', label: 'Auto-Detect Logged-In Browser Popup (Recommended)' },
+    ];
+    if (api.getTradeBrowsers) {
+      try {
+        const info = await api.getTradeBrowsers();
+        for (const b of info?.browsers || []) {
+          opts.push({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Clean Popup)` : `${b.name} (Window)` });
+        }
+      } catch { /* ignore */ }
+    }
+    opts.push({ value: 'in-overlay', label: 'In-Overlay Trade Window (Sign in once, no Alt-Tab)' });
+    opts.push({ value: 'system', label: 'System Default Browser' });
+    for (const o of opts) {
+      const optEl = document.createElement('option');
+      optEl.value = o.value;
+      optEl.textContent = o.label;
+      sel.appendChild(optEl);
+    }
+    sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'auto-popup';
+  }
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
@@ -1837,6 +1896,15 @@ async function init() {
     if (!slide) return;
     $('tut-title').textContent = slide.title;
     $('tut-subtitle').textContent = slide.subtitle;
+    const p1Prefs = $('tut-page1-prefs-wrap');
+    if (p1Prefs) {
+      const isP1 = state.tutorialSlideIdx === 0;
+      p1Prefs.classList.toggle('hidden', !isP1);
+      if (isP1) {
+        if ($('tut-autostart-poe2')) $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
+        if ($('tut-pob-lab-mode')) $('tut-pob-lab-mode').value = state.clientConfig?.pobLabAutoMode || 'town';
+      }
+    }
     const vis = $('tut-visual');
     vis.innerHTML = slide.svg || '';
     vis.classList.toggle('hidden', !slide.svg);
@@ -1878,7 +1946,17 @@ async function init() {
     renderTutorialSlide();
   }
 
+  async function savePage1PrefsIfPresent() {
+    const p1Prefs = $('tut-page1-prefs-wrap');
+    if (!p1Prefs || p1Prefs.classList.contains('hidden')) return;
+    state.clientConfig = await api.saveClientConfig({
+      autoStartWithPoe2: Boolean($('tut-autostart-poe2')?.checked),
+      pobLabAutoMode: $('tut-pob-lab-mode')?.value || 'town',
+    });
+  }
+
   async function closeTutorial(markSeen = true) {
+    await savePage1PrefsIfPresent();
     state.tutorialOpen = false;
     $('tutorial-shell').classList.add('hidden');
     api.setInteractive(false);
@@ -1906,6 +1984,7 @@ async function init() {
   $('tut-arrow-left').addEventListener('click', () => { if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); } });
   $('tut-arrow-right').addEventListener('click', () => { if (state.tutorialSlideIdx < slides.length - 1) { state.tutorialSlideIdx++; renderTutorialSlide(); } });
   $('tut-next-btn').addEventListener('click', async () => {
+    await savePage1PrefsIfPresent();
     if (state.tutorialSlideIdx < slides.length - 1) {
       state.tutorialSlideIdx++;
       renderTutorialSlide();
@@ -2133,7 +2212,19 @@ async function init() {
   // Price Check events
   $('price-parse-paste-btn').addEventListener('click', () => loadPriceCheckItem($('price-manual-paste').value));
   $('price-search-btn').addEventListener('click', runTradeSearch);
-  $('price-open-web-btn').addEventListener('click', () => { if (state.lastTradeUrl) api.openExternal(state.lastTradeUrl); });
+  $('price-open-web-btn').addEventListener('click', () => {
+    if (!state.lastTradeUrl) return;
+    if (api.openTradeUrl) api.openTradeUrl(state.lastTradeUrl);
+    else api.openExternal(state.lastTradeUrl);
+  });
+  $('build-goal-mode-select')?.addEventListener('change', async (e) => {
+    const mode = e.target.value === 'api' ? 'api' : 'math';
+    if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = mode;
+    try {
+      const res = await localFetch('/api/settings', { method: 'POST', body: JSON.stringify({ goalTriageMode: mode }) });
+      if (res?.settings) state.hubSettings = res.settings;
+    } catch { /* ignore */ }
+  });
   $('price-ask-ai-btn').addEventListener('click', () => {
     if (!state.parsedItem) return;
     state.askAttachments.itemText = state.parsedItem.raw;
@@ -2271,6 +2362,10 @@ async function init() {
       clientLogPath: $('set-client-log').value.trim(),
       voiceTldrEnabled: $('set-voice-tldr').checked,
       onlyShowInPoe2: $('set-only-in-poe2').checked,
+      autoStartWithPoe2: $('set-autostart-poe2') ? $('set-autostart-poe2').checked : Boolean(state.clientConfig?.autoStartWithPoe2),
+      tradeBrowser: $('set-trade-browser') ? $('set-trade-browser').value : (state.clientConfig?.tradeBrowser || 'auto-popup'),
+      autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
+      pobLabAutoMode: $('set-pob-lab-mode') ? $('set-pob-lab-mode').value : (state.clientConfig?.pobLabAutoMode || 'town'),
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
@@ -2324,7 +2419,10 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone }) => loadZoneGuide(zone));
+  api.onZoneChanged(({ zone }) => {
+    loadZoneGuide(zone);
+    buildAdvisor?.onZoneChanged?.(zone);
+  });
   if (api.onPanelState) {
     api.onPanelState(({ open }) => {
       if (state.clientConfig?.zoneGuideOptions?.autoMinimizeOnPanel === false) {
@@ -2347,7 +2445,7 @@ async function init() {
       }
     });
   }
-  api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); });
+  api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
 }
 

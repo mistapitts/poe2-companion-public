@@ -53,6 +53,15 @@ function getDefaultConfig() {
     ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1',
     geminiSearchGrounding: true,
     checkLocalKbFirst: true,
+    goalTriageMode: 'math', // 'math' ($0 instant PoB2 Lab+Shopper) | 'api' (use API key)
+    aiDefaultEffort: 'medium', // 'default' | 'low' | 'medium' | 'high'
+    aiFeatureOverrides: {
+      askAi: { model: '', effort: '' },
+      goalTriage: { model: '', effort: 'medium' },
+      upgradeShopper: { model: '', effort: 'high' },
+      buildCoach: { model: '', effort: 'high' },
+      memoryRollover: { model: '', effort: 'low' },
+    },
     poe2League: process.env.POE2_LEAGUE || 'Conquerors of Wraeclast',
     poe2PatchTag: 'poe2-1.0-conquerors',
   };
@@ -68,6 +77,13 @@ function loadConfig(settingsPath) {
         ...saved,
         aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) },
         apiKeys: { ...defaults.apiKeys, ...(saved.apiKeys || {}) },
+        aiFeatureOverrides: {
+          askAi: { ...defaults.aiFeatureOverrides.askAi, ...(saved.aiFeatureOverrides?.askAi || {}) },
+          goalTriage: { ...defaults.aiFeatureOverrides.goalTriage, ...(saved.aiFeatureOverrides?.goalTriage || {}) },
+          upgradeShopper: { ...defaults.aiFeatureOverrides.upgradeShopper, ...(saved.aiFeatureOverrides?.upgradeShopper || {}) },
+          buildCoach: { ...defaults.aiFeatureOverrides.buildCoach, ...(saved.aiFeatureOverrides?.buildCoach || {}) },
+          memoryRollover: { ...defaults.aiFeatureOverrides.memoryRollover, ...(saved.aiFeatureOverrides?.memoryRollover || {}) },
+        },
       };
     } catch {
       return defaults;
@@ -131,6 +147,25 @@ function saveConfig(patch, settingsPath) {
   if (patch.poe2League !== undefined && String(patch.poe2League).trim()) {
     next.poe2League = String(patch.poe2League).trim();
   }
+  if (patch.goalTriageMode === 'math' || patch.goalTriageMode === 'api') {
+    next.goalTriageMode = patch.goalTriageMode;
+  }
+  if (['default', 'low', 'medium', 'high'].includes(String(patch.aiDefaultEffort || ''))) {
+    next.aiDefaultEffort = patch.aiDefaultEffort;
+  }
+  if (patch.aiFeatureOverrides && typeof patch.aiFeatureOverrides === 'object') {
+    next.aiFeatureOverrides = { ...(current.aiFeatureOverrides || {}) };
+    for (const key of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
+      if (patch.aiFeatureOverrides[key] && typeof patch.aiFeatureOverrides[key] === 'object') {
+        const prev = next.aiFeatureOverrides[key] || { model: '', effort: '' };
+        const incoming = patch.aiFeatureOverrides[key];
+        next.aiFeatureOverrides[key] = {
+          model: incoming.model !== undefined ? String(incoming.model || '').trim() : prev.model,
+          effort: incoming.effort !== undefined ? String(incoming.effort || '').trim() : prev.effort,
+        };
+      }
+    }
+  }
 
   atomicWriteJson(settingsPath, next);
   return next;
@@ -148,6 +183,18 @@ function isProviderReady(cfg, providerId = cfg.aiProvider) {
   if (!meta) return false;
   if (!meta.requiresKey) return true;
   return Boolean(String(cfg.apiKeys?.[providerId] || '').trim());
+}
+
+function resolveFeatureAi(cfg, featureKey = 'askAi') {
+  const provider = cfg.aiProvider || 'gemini';
+  const apiKey = cfg.apiKeys?.[provider] || '';
+  const defaultModel = cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '';
+  const override = cfg.aiFeatureOverrides?.[featureKey] || {};
+  const model = String(override.model || '').trim() || defaultModel;
+  const effortRaw = String(override.effort || '').trim() || String(cfg.aiDefaultEffort || 'medium').trim();
+  const reasoningEffort = ['low', 'medium', 'high'].includes(effortRaw) ? effortRaw : '';
+  const baseUrl = provider === 'ollama' ? (cfg.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
+  return { provider, apiKey, model, reasoningEffort, baseUrl };
 }
 
 function toPublicConfig(cfg) {
@@ -172,6 +219,9 @@ function toPublicConfig(cfg) {
     ollamaBaseUrl: cfg.ollamaBaseUrl,
     geminiSearchGrounding: Boolean(cfg.geminiSearchGrounding),
     checkLocalKbFirst: cfg.checkLocalKbFirst !== false,
+    goalTriageMode: cfg.goalTriageMode === 'api' ? 'api' : 'math',
+    aiDefaultEffort: cfg.aiDefaultEffort || 'medium',
+    aiFeatureOverrides: cfg.aiFeatureOverrides || {},
     poe2League: cfg.poe2League,
   };
 }
@@ -183,5 +233,6 @@ module.exports = {
   loadConfig,
   saveConfig,
   isProviderReady,
+  resolveFeatureAi,
   toPublicConfig,
 };

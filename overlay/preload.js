@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   getAppVersion: () => ipcRenderer.invoke('overlay:get-app-version'),
   getLocalApiUrl: () => ipcRenderer.invoke('overlay:get-local-api-url'),
   openExternal: (url) => ipcRenderer.invoke('overlay:open-external', url),
+  openTradeUrl: (url) => ipcRenderer.invoke('overlay:open-trade-url', url),
+  getTradeBrowsers: () => ipcRenderer.invoke('overlay:get-trade-browsers'),
   openFolder: (dirPath) => ipcRenderer.invoke('overlay:open-folder', dirPath),
   copyClipboard: (text) => ipcRenderer.invoke('overlay:copy-clipboard', text),
   getClientConfig: () => ipcRenderer.invoke('overlay:get-client-config'),
@@ -15,6 +17,8 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   readClipboard: () => ipcRenderer.invoke('overlay:read-clipboard'),
 
   pobGetStatus: (charName) => ipcRenderer.invoke('pob:status', charName),
+  pobPickCustomDir: () => ipcRenderer.invoke('pob:pick-custom-dir'),
+  pobEngineCancel: () => ipcRenderer.invoke('pob:engine-cancel'),
   pobSmartAction: (charName) => ipcRenderer.invoke('pob:smart-action', charName),
   pobStopGuide: () => ipcRenderer.invoke('pob:stop-guide'),
   pobLoadBuild: (charName) => ipcRenderer.invoke('pob:load-build', charName),

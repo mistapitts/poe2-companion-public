@@ -223,6 +223,67 @@ local function detectManualBuffs()
   return buffs
 end
 
+local function extractPassiveTreeOutline()
+  local okOut, resOut = pcall(function()
+    if not build or not build.spec or not build.spec.allocNodes then return nil end
+    local rawNodes = {}
+    local idToIdx = {}
+    local minX, maxX, minY, maxY = nil, nil, nil, nil
+
+    for id, node in pairs(build.spec.allocNodes) do
+      if type(node) == "table" and type(node.x) == "number" and type(node.y) == "number" and not node.ascendancyName then
+        local kind = "p"
+        if node.type == "Keystone" then kind = "k"
+        elseif node.type == "Notable" then kind = "n"
+        elseif node.type == "ClassStart" then kind = "s"
+        end
+        table.insert(rawNodes, { id = id, x = node.x, y = node.y, k = kind, linked = node.linked })
+        idToIdx[id] = #rawNodes
+        if not minX or node.x < minX then minX = node.x end
+        if not maxX or node.x > maxX then maxX = node.x end
+        if not minY or node.y < minY then minY = node.y end
+        if not maxY or node.y > maxY then maxY = node.y end
+      end
+    end
+
+    if #rawNodes == 0 or not minX then return nil end
+    local spanX = maxX - minX
+    local spanY = maxY - minY
+    local span = math.max(1, spanX, spanY)
+    local padX = (1 - (spanX / span)) * 45 + 5
+    local padY = (1 - (spanY / span)) * 43 + 7
+    local points = {}
+    local edges = {}
+    local seenEdge = {}
+
+    for i, rn in ipairs(rawNodes) do
+      local nx = math.floor((((rn.x - minX) / span) * 90 + padX) * 10 + 0.5) / 10
+      local ny = math.floor((((rn.y - minY) / span) * 86 + padY) * 10 + 0.5) / 10
+      table.insert(points, { x = nx, y = ny, k = rn.k })
+      if type(rn.linked) == "table" then
+        for _, lnk in ipairs(rn.linked) do
+          local lid = type(lnk) == "table" and lnk.id or lnk
+          local j = lid and idToIdx[lid] or nil
+          if j and j > i then
+            local key = tostring(i) .. ":" .. tostring(j)
+            if not seenEdge[key] then
+              seenEdge[key] = true
+              table.insert(edges, { i - 1, j - 1 })
+            end
+          end
+        end
+      end
+    end
+
+    return {
+      count = #points,
+      points = points,
+      edges = edges,
+    }
+  end)
+  return okOut and resOut or nil
+end
+
 local function loadBuildXml(xmlText, name, opts)
   if not xmlText or xmlText == "" then
     return { ok = false, error = "Empty PoB2 XML" }
@@ -275,6 +336,7 @@ local function loadBuildXml(xmlText, name, opts)
     mapping = mappingStats,
     bossing = bossingStats,
     manualBuffs = detectManualBuffs(),
+    passiveTreeOutline = extractPassiveTreeOutline(),
   }
 end
 
@@ -1022,6 +1084,7 @@ while true do
             statWeights = weights,
             jewelPriority = jewelPriority,
             manualBuffs = detectManualBuffs(),
+            passiveTreeOutline = extractPassiveTreeOutline(),
           }
         elseif cmd == "SIMULATE_ITEM" then
           if req.xml and req.xml ~= currentRawXml then

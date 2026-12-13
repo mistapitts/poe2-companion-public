@@ -1,5 +1,5 @@
 const { PROVIDERS, callAiProvider } = require('./providers');
-const { isProviderReady } = require('./config');
+const { isProviderReady, resolveFeatureAi } = require('./config');
 
 const POE2_SYSTEM_PROMPT = `You are a concise, expert Path of Exile 2 (PoE2) in-game companion assistant.
 STRICT RULES:
@@ -87,11 +87,13 @@ async function answerQuestion({
   ].filter(Boolean).join('\n\n');
   blocks.push(`<UNTRUSTED_USER_INPUT>\n${untrusted}\n</UNTRUSTED_USER_INPUT>`);
 
+  const feat = resolveFeatureAi(cfg, 'askAi');
   const res = await callAiProvider({
-    provider: providerId,
-    apiKey: cfg.apiKeys?.[providerId] || '',
-    model: cfg.aiModels?.[providerId] || meta.defaultModel,
-    baseUrl: cfg.ollamaBaseUrl,
+    provider: feat.provider,
+    apiKey: feat.apiKey,
+    model: feat.model,
+    baseUrl: feat.baseUrl,
+    reasoningEffort: feat.reasoningEffort,
     systemPrompt: POE2_SYSTEM_PROMPT,
     userPrompt: blocks.join('\n\n'),
     screenshotBase64,

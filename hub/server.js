@@ -4,7 +4,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, atomicWriteJson, loadConfig, saveConfig, toPublicConfig } = require('./config');
+const { ROOT_DIR, atomicWriteJson, loadConfig, saveConfig, resolveFeatureAi, toPublicConfig } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
@@ -132,7 +132,15 @@ function createLocalHubServer({
   }
 
   const app = express();
-  app.use(cors());
+  app.use(cors({
+    origin(origin, cb) {
+      // Allow Electron renderer (file:// / null origin), localhost tools, and server-to-server calls — block arbitrary websites!
+      if (!origin || origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
+        return cb(null, true);
+      }
+      return cb(null, false);
+    },
+  }));
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -546,10 +554,11 @@ function createLocalHubServer({
       const snapshot = summarizeBuildForAi(build, analysis);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
-      const activeProvider = cfg.aiProvider || 'gemini';
-      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
-      const activeModel = cfg.aiModels?.[activeProvider] || '';
-      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
+      const feat = resolveFeatureAi(cfg, 'upgradeShopper');
+      const activeProvider = feat.provider;
+      const activeApiKey = feat.apiKey;
+      const activeModel = feat.model;
+      const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         return res.json({
           ok: true,
@@ -611,6 +620,7 @@ function createLocalHubServer({
         apiKey: activeApiKey,
         model: activeModel,
         baseUrl: activeBaseUrl,
+        reasoningEffort: feat.reasoningEffort,
         systemPrompt,
         userPrompt,
       });
@@ -677,10 +687,11 @@ function createLocalHubServer({
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
-      const activeProvider = cfg.aiProvider || 'gemini';
-      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
-      const activeModel = cfg.aiModels?.[activeProvider] || '';
-      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
+      const feat = resolveFeatureAi(cfg, 'buildCoach');
+      const activeProvider = feat.provider;
+      const activeApiKey = feat.apiKey;
+      const activeModel = feat.model;
+      const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         const queued = agentInbox.createQuestion({
           question: fullQ,
@@ -701,10 +712,11 @@ function createLocalHubServer({
         apiKey: activeApiKey,
         model: activeModel,
         baseUrl: activeBaseUrl,
+        reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You are a Path of Exile 2 (PoE 2 1.0) Build Advisor. Use the exact Path of Building 2 stats provided (DPS, EHP, Phys/Fire/Cold/Lightning/Chaos Max Hit, Resistances, Skills) to answer the player clearly in plain English.',
         userPrompt: fullQ,
       });
-      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
+      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build question failed' });
     }
@@ -737,6 +749,119 @@ function createLocalHubServer({
       res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, emotions });
     } catch (err) {
       res.json({ ok: true, league, divineExaltedRate: 100, emotions: {}, error: err.message });
+    }
+  });
+
+  // Goal-First Quick Actions (Public Edition: Instant PoB2 Math ($0) OR user's API key with goalTriage model/effort!)
+  app.post('/api/build/goal-triage', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const {
+        goal: rawGoal = 'dying',
+        budgetText: rawBudgetText = '',
+        mode = '',
+        build = null,
+        pobLab = null,
+        shopperPlan = null,
+        playstyle = null,
+        league = cfg.poe2League || 'Conquerors of Wraeclast',
+      } = body;
+      if (!build || typeof build !== 'object') return res.status(400).json({ error: 'Import your character from Path of Building 2 first.' });
+
+      const g = ['dying', 'bosses', 'budget'].includes(String(rawGoal || '').toLowerCase())
+        ? String(rawGoal).toLowerCase()
+        : 'dying';
+      const budgetText = String(rawBudgetText || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
+
+      const analysis = analyzeBuild(build, {
+        focusTick: Math.max(1, Math.min(7, Number(playstyle?.focusTick || 4))),
+        budget: budgetText || '1-5 div',
+        league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
+      });
+
+      const stats = pobLab?.bossing || pobLab?.unbuffed || build?.stats || {};
+      const recs = [];
+      if (g === 'dying') {
+        const resGaps = [];
+        if (Number(stats.fireRes) < 75) resGaps.push(`Fire (${stats.fireRes}%)`);
+        if (Number(stats.coldRes) < 75) resGaps.push(`Cold (${stats.coldRes}%)`);
+        if (Number(stats.lightningRes) < 75) resGaps.push(`Lightning (${stats.lightningRes}%)`);
+        if (resGaps.length) {
+          recs.push({ source: 'PoB2 Lab · Defenses', title: `Cap ${resGaps.join(', ')} resistance first`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
+        }
+        for (const p of (pobLab?.nextPassives || []).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
+          recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (+${p.ehpDeltaPct}% EHP)`, detail: `${p.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
+        }
+        if (shopperPlan?.options?.B?.title) {
+          recs.push({ source: 'Upgrade Shopper · Option B', title: shopperPlan.options.B.title, detail: shopperPlan.options.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
+        }
+      } else if (g === 'bosses') {
+        const topSup = (pobLab?.supportGems?.normal || [])[0];
+        if (topSup) recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
+        const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
+        if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
+        if (shopperPlan?.options?.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopperPlan.options.A.title, detail: shopperPlan.options.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
+      } else {
+        const cleanBudget = String(budgetText || 'your budget').trim();
+        const opt = shopperPlan?.options?.[shopperPlan.recommendedOption || 'A'];
+        if (opt?.title) recs.push({ source: 'Upgrade Shopper', title: `${opt.title} (${opt.totalEstimatedCost || cleanBudget})`, detail: opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
+        const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
+        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (+${anoint.dpsDeltaPct}% DPS / +${anoint.ehpDeltaPct}% EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
+      }
+      if (!recs.length) {
+        recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: 'Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.', actionTab: g === 'budget' ? 'shopper' : 'lab' });
+      }
+
+      const fallback = {
+        headline: g === 'dying' ? 'Top survival fixes from your Lab & Shopper data:' : g === 'bosses' ? 'Biggest boss-damage wins from your Lab & Shopper data:' : `Best moves for ${String(budgetText || 'your budget').trim()}:`,
+        recommendations: recs.slice(0, 3),
+        coachPromptSuggestion: g === 'dying' ? 'I keep dying — look at my defenses and tell me specifically what is killing me.' : g === 'bosses' ? 'Bosses take too long — what is holding back my single-target DPS?' : `I have ${String(budgetText || '80 ex').trim()} to spend — what gives me the biggest real jump?`,
+      };
+
+      // Enforce saved goalTriageMode from trusted local config (request may downgrade to 'math', never force paid 'api')
+      const savedMode = cfg.goalTriageMode === 'api' ? 'api' : 'math';
+      const chosenMode = mode === 'math' ? 'math' : savedMode;
+      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      if (chosenMode !== 'api' || !hasKey) {
+        return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback });
+      }
+
+      const feat = resolveFeatureAi(cfg, 'goalTriage');
+      const snapshot = summarizeBuildForAi(build, analysis);
+      const raw = await callAiProvider({
+        provider: feat.provider,
+        apiKey: feat.apiKey,
+        model: feat.model,
+        baseUrl: feat.baseUrl,
+        reasoningEffort: feat.reasoningEffort,
+        systemPrompt: 'You triage Path of Exile 2 build goals using ONLY the player\'s existing PoB2 Lab and Upgrade Shopper options. Return STRICT JSON ONLY: { "headline": "1 short sentence", "recommendations": [ { "source": "PoB2 Lab ...", "title": "...", "detail": "...", "actionTab": "lab|shopper" } ], "coachPromptSuggestion": "..." }.',
+        userPrompt: `Goal: ${g}${budgetText ? ` (${budgetText})` : ''}\n\n${snapshot}\n\nExisting Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+      });
+      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+      let parsed = null;
+      try { parsed = JSON.parse(cleaned); } catch {
+        const m = cleaned.match(/\{[\s\S]*\}/);
+        if (m) try { parsed = JSON.parse(m[0]); } catch { /* ignore */ }
+      }
+      if (parsed && Array.isArray(parsed.recommendations) && parsed.recommendations.length) {
+        return res.json({
+          ok: true,
+          mode: 'byok-goal-triage',
+          modelLabel: `${feat.provider} · ${feat.model || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
+          headline: String(parsed.headline || fallback.headline).slice(0, 200),
+          recommendations: parsed.recommendations.slice(0, 3).map((r) => ({
+            source: String(r?.source || 'PoB2 Lab').slice(0, 60),
+            title: String(r?.title || '').slice(0, 140),
+            detail: String(r?.detail || '').slice(0, 260),
+            actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
+          })),
+          coachPromptSuggestion: String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260),
+        });
+      }
+      return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Goal triage failed' });
     }
   });
 
@@ -786,10 +911,11 @@ function createLocalHubServer({
       ].filter(Boolean).join('\n\n');
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
-      const activeProvider = cfg.aiProvider || 'gemini';
-      const activeApiKey = cfg.apiKeys?.[activeProvider] || '';
-      const activeModel = cfg.aiModels?.[activeProvider] || '';
-      const activeBaseUrl = activeProvider === 'ollama' ? (cfg.ollamaUrl || 'http://127.0.0.1:11434') : '';
+      const feat = resolveFeatureAi(cfg, 'buildCoach');
+      const activeProvider = feat.provider;
+      const activeApiKey = feat.apiKey;
+      const activeModel = feat.model;
+      const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         const queued = agentInbox.createQuestion({
           question: fullPrompt,
@@ -811,12 +937,13 @@ function createLocalHubServer({
         apiKey: activeApiKey,
         model: activeModel,
         baseUrl: activeBaseUrl,
+        reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math. Cite exact numbers, warn about PoB-warrior traps (like Elemental Focus disabling Shock/Freeze/Ignite or expensive Lineage Supports), and answer clearly in plain English.',
         userPrompt: fullPrompt,
       });
       res.json({
         ok: true,
-        modelLabel: `${activeProvider} · ${activeModel || 'default'}`,
+        modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
         answer: raw.text,
         clarifyingQuestions: [],
         simRequests: [],

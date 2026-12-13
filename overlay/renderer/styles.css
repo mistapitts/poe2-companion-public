@@ -1143,3 +1143,87 @@ kbd {
 .build-coach-composer { display: flex; gap: 8px; align-items: stretch; }
 .build-coach-composer textarea { flex: 1; resize: vertical; min-height: 44px; }
 @media (max-width: 860px) { .build-lab-grid, .build-scenarios-strip { grid-template-columns: 1fr; } }
+
+/* Goal-First Quick Actions, Build Freshness Peek, Mini Tree Outline, Per-Feature AI Controls & Trade Browser Hint */
+.build-goal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: rgba(212, 162, 76, 0.08);
+  border: 1px solid rgba(212, 162, 76, 0.28);
+  border-radius: 8px;
+}
+.build-goal-budget-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.build-goal-budget-group input {
+  width: 82px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.build-goal-card {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: rgba(24, 21, 18, 0.92);
+  border: 1px solid rgba(212, 162, 76, 0.45);
+  border-radius: 8px;
+}
+.build-goal-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.build-freshness-box {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: rgba(58, 43, 18, 0.42);
+  border: 1px solid rgba(245, 212, 142, 0.45);
+  border-radius: 8px;
+}
+.build-freshness-box.stale-alert {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(74, 26, 26, 0.42);
+}
+.build-peek-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 190px;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+.build-tree-svg {
+  width: 100%;
+  height: 120px;
+  background: rgba(12, 10, 12, 0.85);
+  border: 1px solid rgba(212, 162, 76, 0.25);
+  border-radius: 6px;
+  display: block;
+}
+.trade-browser-hint {
+  font-size: 10.5px;
+  color: #b8afa0;
+  opacity: 0.9;
+}
+.feature-model-grid {
+  display: grid;
+  grid-template-columns: 120px 1fr 96px;
+  gap: 5px;
+  align-items: center;
+  margin-top: 6px;
+}
+.ggg-disclaimer-footer {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: center;
+  opacity: 0.8;
+}

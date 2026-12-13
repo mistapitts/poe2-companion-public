@@ -5,3 +5,4 @@ data/
 *.log
 .DS_Store
 Thumbs.db
+overlay/win-helper/poe2-win-helper.exe

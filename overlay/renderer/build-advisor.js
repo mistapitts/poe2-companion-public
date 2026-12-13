@@ -86,7 +86,55 @@
       loadingLab: false,
       loadingPlan: false,
       loadingChat: false,
+      loadingGoal: false,
+      goalResult: null,
+      labLastRefreshedAt: null,
+      labDeferredUntilTown: false,
+      freshnessConfirmedAt: 0,
+      tradeBrowserLabel: 'Browser Popup',
     };
+
+    function isTownZoneName(zoneName) {
+      const z = String(zoneName || '').trim().toLowerCase();
+      if (!z) return false;
+      return /encampment|caravan|hideout|refuge|ziggurat encampment|kingsmarch|clearfell encampment|ardura caravan|oriath|town/i.test(z);
+    }
+
+    function formatShortTimeAgo(iso) {
+      if (!iso) return 'Not refreshed yet';
+      const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+      if (diffSec < 60) return 'just now';
+      const min = Math.floor(diffSec / 60);
+      if (min < 60) return `${min}m ago`;
+      const hr = Math.floor(min / 60);
+      if (hr < 24) return `${hr}h ago`;
+      return new Date(iso).toLocaleDateString();
+    }
+
+    function formatEtaSeconds() {
+      const ms = Number(state.clientConfig?.pobLastRunMs || 7000);
+      const sec = Math.max(2, Math.min(45, Math.round(ms / 1000)));
+      return `~${sec}s`;
+    }
+
+    async function refreshTradeBrowserLabel() {
+      if (!api.getTradeBrowsers) return;
+      try {
+        const info = await api.getTradeBrowsers();
+        if (info?.resolvedLabel) bState.tradeBrowserLabel = info.resolvedLabel;
+      } catch {
+        // ignore
+      }
+    }
+
+    function openTradeListing(url) {
+      if (!url) return;
+      if (api.openTradeUrl) {
+        api.openTradeUrl(url);
+      } else if (api.openExternal) {
+        api.openExternal(url);
+      }
+    }
 
     function getActiveCharHint() {
       return state.autoCharacter?.name || state.clientConfig?.playerName || '';
@@ -111,6 +159,7 @@
         $(`build-sub-${id}`)?.classList.toggle('hidden', id !== next);
       });
       if (next === 'coach') {
+        renderCoachFreshnessBanner();
         renderCoachChips();
         renderCoachThread();
       }
@@ -204,13 +253,27 @@
 
     function renderLabEnginePill() {
       const pill = $('build-lab-engine-pill');
+      const meta = $('build-lab-meta');
+      const cancelBtn = $('build-lab-cancel-btn');
+      const refreshBtn = $('build-lab-refresh-btn');
+      if (cancelBtn) cancelBtn.classList.toggle('hidden', !bState.loadingLab);
+      if (refreshBtn) refreshBtn.disabled = bState.loadingLab;
+
+      if (meta) {
+        const lastIso = bState.labLastRefreshedAt || bState.memory?.lastLabAt || null;
+        const lastTxt = lastIso ? `Last refreshed: ${formatShortTimeAgo(lastIso)}` : 'Not calculated yet';
+        const etaTxt = `Est. refresh time: ${formatEtaSeconds()}`;
+        const deferredTxt = bState.labDeferredUntilTown ? ' · Paused until Town/Hideout (or click Refresh)' : '';
+        meta.textContent = `${lastTxt} · ${etaTxt}${deferredTxt}`;
+      }
+
       if (!pill) return;
       if (bState.loadingLab) {
-        pill.textContent = '⚙️ Running local Path of Building 2 calculations...';
+        pill.textContent = `⚙️ Calculating Path of Building 2 recommendations (${formatEtaSeconds()})...`;
         return;
       }
       if (!bState.engineStatus?.available) {
-        pill.textContent = 'Install Path of Building 2 to unlock instant $0 local DPS/EHP simulations';
+        pill.textContent = 'Install Path of Building 2 (or click Locate PoB2 Folder) to unlock instant $0 local simulations';
         return;
       }
       if (!bState.build?.rawXml) {
@@ -293,8 +356,9 @@
       });
     }
 
-    async function runLocalPobLab({ forceRefreshAnoints = false } = {}) {
+    async function runLocalPobLab({ forceRefreshAnoints = false, isAuto = false } = {}) {
       if (!bState.build || !api.pobEngineLabReport || !bState.engineStatus?.available) {
+        renderLabEnginePill();
         renderLabView();
         return;
       }
@@ -303,9 +367,26 @@
         renderLabView();
         return;
       }
+
+      if (isAuto) {
+        const mode = state.clientConfig?.pobLabAutoMode || 'town';
+        if (mode === 'manual') {
+          bState.labDeferredUntilTown = false;
+          renderLabEnginePill();
+          return;
+        }
+        if (mode === 'town' && state.currentZone && !isTownZoneName(state.currentZone)) {
+          bState.labDeferredUntilTown = true;
+          renderLabEnginePill();
+          return;
+        }
+      }
+
       if (bState.loadingLab) return;
       const runChar = bState.build.characterName;
       const runXml = bState.build.rawXml;
+      const startedAt = Date.now();
+      bState.labDeferredUntilTown = false;
       bState.loadingLab = true;
       renderLabEnginePill();
       renderLabView();
@@ -331,26 +412,40 @@
 
         // Guard against character switches while calculation was running!
         if (bState.build?.characterName !== runChar) return;
+        if (labRes?.cancelled || loadRes?.cancelled) {
+          showToast('Build Lab Cancelled', 'Click Refresh Calculated Recommendations whenever you want to run it.');
+          return;
+        }
 
         if (loadRes?.ok) {
           bState.scenarios = loadRes;
         }
         if (labRes?.ok) {
+          // Measure local PoB2 Lab calculation duration BEFORE external poe.ninja price fetch!
+          const elapsedMs = Math.max(1500, Math.min(60000, Date.now() - startedAt));
           await fetchEmotionPricesIfNeeded();
           if (bState.build?.characterName !== runChar) return;
           const rawAnoints = hasCachedAnoints ? bState.memory.cachedAnointments : (labRes.anointments || []);
           const pricedAnoints = priceAnointments(rawAnoints);
+          const finishedIso = new Date().toISOString();
+          bState.labLastRefreshedAt = finishedIso;
           bState.pobLab = {
             ...labRes,
             scenarios: bState.scenarios,
             anointments: pricedAnoints,
           };
-          if (!hasCachedAnoints && pricedAnoints.length) {
-            await persistMemoryPatch({
-              cachedAnointments: pricedAnoints,
-              cachedAnointmentsAt: new Date().toISOString(),
-            });
+          if (api.saveClientConfig) {
+            state.clientConfig = await api.saveClientConfig({ pobLastRunMs: elapsedMs }).catch(() => state.clientConfig);
           }
+          const memPatch = { lastLabAt: finishedIso };
+          if (labRes.passiveTreeOutline || loadRes?.passiveTreeOutline) {
+            memPatch.passiveTreeOutline = labRes.passiveTreeOutline || loadRes.passiveTreeOutline;
+          }
+          if (!hasCachedAnoints && pricedAnoints.length) {
+            memPatch.cachedAnointments = pricedAnoints;
+            memPatch.cachedAnointmentsAt = finishedIso;
+          }
+          await persistMemoryPatch(memPatch);
         }
       } catch {
         // non-fatal
@@ -359,6 +454,7 @@
         renderLabEnginePill();
         renderCharacterSummary();
         renderLabView();
+        renderCoachFreshnessBanner();
       }
     }
 
@@ -382,7 +478,7 @@
           renderAll();
           await refreshStatus();
           if (bState.build.rawXml && bState.engineStatus?.available) {
-            runLocalPobLab({ forceRefreshAnoints: false });
+            runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
           }
         }
       } catch {
@@ -725,13 +821,19 @@
 
     function renderLiveListingRow(l, slot = '') {
       const typeBadge = l.isInstantBuyout
-        ? `<span class="pill trade-instant">⚡ Instant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
+        ? `<span class="pill trade-instant">⚡ Merchant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
         : `<span class="pill trade-stash">💬 Stash Tab</span>`;
       const actionBtn = l.isInstantBuyout
-        ? `<button class="btn btn-primary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">🏠 Travel to Hideout ↗</button>`
+        ? `<button class="btn btn-primary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Trade Listing ↗</button>`
         : l.whisper
-          ? `<button class="btn btn-primary btn-sm build-whisper-btn" data-whisper="${esc(l.whisper)}">💬 Whisper Seller</button>`
-          : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Listing ↗</button>`;
+          ? `<button class="btn btn-primary btn-sm build-whisper-btn" data-whisper="${esc(l.whisper)}">📋 Copy Whisper</button>`
+          : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Trade Listing ↗</button>`;
+      const copyNameBtn = String(l.rarity || '').toLowerCase() === 'unique' && l.itemName
+        ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(l.itemName)}" title="Copy Unique name to paste into PoE 2's in-game / Market">📋 Copy Name</button>`
+        : '';
+      const browserHint = (l.isInstantBuyout || !l.whisper)
+        ? `<span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span>`
+        : '';
       const modsLine = (l.explicitMods || []).slice(0, 4).join(' · ');
 
       let simBadge = '';
@@ -762,6 +864,8 @@
             </div>
             <div class="form-actions">
               ${actionBtn}
+              ${copyNameBtn}
+              ${browserHint}
               <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? `PoB2 Sim: ${fmtDelta(l.pobSim.dpsDeltaPct)} DPS, ${fmtDelta(l.pobSim.ehpDeltaPct)} EHP${l.pobSim.warnings?.length ? ` | ${l.pobSim.warnings.join('; ')}` : ''}` : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask</button>
             </div>
           </div>
@@ -791,8 +895,9 @@
               ${live.map((l) => renderLiveListingRow(l, g.slot || '')).join('')}
             </div>
           ` : ''}
-          <div class="form-actions" style="margin-top:6px;">
-            ${g.tradeUrl ? `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">🔍 Browse All on PoE 2 Trade ↗</button>` : ''}
+          <div class="form-actions" style="margin-top:6px;align-items:center;">
+            ${g.tradeUrl ? `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">Open Trade Listing ↗</button><span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span>` : ''}
+            ${g.uniqueName ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(g.uniqueName)}">📋 Copy Name</button>` : ''}
             <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Upgrade" data-slot="${esc(g.slot || '')}" data-tag="${esc(`${g.slot}: ${g.title}`)}" data-detail="${esc(`${g.estimatedCost || ''} — ${g.why || ''}`)}">💬 Ask About This</button>
           </div>
         </div>
@@ -959,21 +1064,23 @@
 
       mainCol.querySelectorAll('.build-trade-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (btn.dataset.url) api.openExternal(btn.dataset.url);
+          if (btn.dataset.url) openTradeListing(btn.dataset.url);
+        });
+      });
+      mainCol.querySelectorAll('.build-copy-name-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const nm = btn.dataset.name || '';
+          if (!nm) return;
+          await api.copyClipboard(nm);
+          showToast('Item Name Copied', `Press / in PoE 2 and Ctrl+V "${nm}" into the in-game Market.`);
         });
       });
       mainCol.querySelectorAll('.build-whisper-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const w = btn.dataset.whisper || '';
           if (!w) return;
-          const sendFn = api.runChatCommand || api.sendChatCommand;
-          if (sendFn) {
-            const res = await sendFn(w);
-            showToast(res?.ok ? 'Trade Whisper Sent!' : 'Whisper Copied (Paste in PoE 2 Chat)', w.slice(0, 72));
-          } else {
-            await api.copyClipboard(w);
-            showToast('Trade Whisper Copied', 'Paste into PoE 2 chat to whisper seller');
-          }
+          await api.copyClipboard(w);
+          showToast('Trade Whisper Copied', 'Paste into PoE 2 chat (Enter → Ctrl+V) to whisper seller.');
         });
       });
       wireAskTriggers(mainCol);
@@ -1163,10 +1270,200 @@
       });
     }
 
+    function renderMiniPassiveTreeSvg() {
+      const outline = bState.pobLab?.passiveTreeOutline || bState.scenarios?.passiveTreeOutline || bState.memory?.passiveTreeOutline || null;
+      if (outline && Array.isArray(outline.points) && outline.points.length) {
+        const pts = outline.points.slice(0, 350).map((pt) => ({
+          x: Math.max(0, Math.min(100, Number(pt?.x) || 0)),
+          y: Math.max(0, Math.min(100, Number(pt?.y) || 0)),
+          k: ['k', 's', 'n', 'p'].includes(pt?.k) ? pt.k : 'p',
+        }));
+        const lines = (outline.edges || []).slice(0, 320).map((edge) => {
+          const a = Number(edge?.[0]);
+          const b = Number(edge?.[1]);
+          const p1 = Number.isInteger(a) ? pts[a] : null;
+          const p2 = Number.isInteger(b) ? pts[b] : null;
+          if (!p1 || !p2) return '';
+          return `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="#d4a24c" stroke-opacity="0.48" stroke-width="0.9"/>`;
+        }).join('');
+        const dots = pts.map((pt) => {
+          const r = pt.k === 'k' ? 2.8 : pt.k === 's' ? 2.6 : pt.k === 'n' ? 2.0 : 1.1;
+          const fill = pt.k === 'k' ? '#ffcf5c' : pt.k === 's' ? '#66b3ff' : pt.k === 'n' ? '#f5d48e' : '#b89b63';
+          return `<circle cx="${pt.x}" cy="${pt.y}" r="${r}" fill="${fill}"/>`;
+        }).join('');
+        return `<svg class="build-tree-svg" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" aria-label="Allocated passive tree outline">${lines}${dots}</svg>`;
+      }
+      const nodeCount = Number(bState.build?.passiveNodeCount || (bState.build?.passiveNodes?.length || 0));
+      return `<div class="build-tree-svg" style="display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;font-size:10.5px;color:#b8afa0;">${nodeCount ? `${nodeCount} passive nodes allocated.<br/>Refresh PoB2 Lab once to draw tree shape.` : 'No passive tree outline yet.'}</div>`;
+    }
+
+    function renderCoachFreshnessBanner() {
+      const box = $('build-coach-freshness-wrap');
+      if (!box) return;
+      if (!bState.build) {
+        box.classList.add('hidden');
+        return;
+      }
+      const importedAt = bState.build.importedAt ? new Date(bState.build.importedAt) : null;
+      const liveLevel = Number(state.autoCharacter?.level || 0);
+      const savedLevel = Number(bState.build.level || 0);
+      const sameChar = !state.autoCharacter?.name || String(state.autoCharacter.name).toLowerCase() === String(bState.build.characterName || '').toLowerCase();
+      const leveledUp = Boolean(sameChar && liveLevel > savedLevel && savedLevel > 0);
+      const ageMs = importedAt ? Date.now() - importedAt.getTime() : 99999999;
+      const recentlyConfirmed = bState.freshnessConfirmedAt && Date.now() - bState.freshnessConfirmedAt < 30 * 60 * 1000 && !leveledUp;
+      if (recentlyConfirmed) {
+        box.classList.add('hidden');
+        return;
+      }
+
+      box.classList.remove('hidden');
+      box.classList.toggle('stale-alert', leveledUp || ageMs > 4 * 60 * 60 * 1000);
+      const timeLabel = importedAt ? importedAt.toLocaleString() : 'Unknown time';
+
+      const gearItems = Object.entries(bState.build.equippedItems || {})
+        .filter(([, it]) => it && (it.name || it.baseType))
+        .slice(0, 12)
+        .map(([slot, it]) => `<div><span class="muted">${esc(slot)}:</span> <strong>${esc(it.name || it.baseType)}</strong></div>`)
+        .join('') || '<div class="muted">No gear imported.</div>';
+
+      const skillsHtml = (bState.build.skills || [])
+        .filter((sk) => sk.activeSkill?.name)
+        .slice(0, 8)
+        .map((sk) => {
+          const sups = (sk.supports || []).map((s) => s.name).filter(Boolean).join(', ');
+          return `<div><strong>${esc(sk.activeSkill.name)}</strong>${sups ? ` <span class="muted">(${esc(sups)})</span>` : ''}</div>`;
+        })
+        .join('') || '<div class="muted">No skills imported.</div>';
+
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="small">
+            ${leveledUp
+              ? `<strong style="color:#fca5a5;">⚠ You're Level ${liveLevel} now, but your saved build is Level ${savedLevel}!</strong> `
+              : `<strong class="gold-text">Quick Check Before Asking:</strong> `}
+            Saved build is from <strong>${esc(timeLabel)}</strong>. Changed any gear, skills, or passives since then?
+          </div>
+          <div class="form-actions">
+            <button id="build-fresh-update-btn" class="btn btn-primary btn-sm">Update Character Sheet (Opens PoB)</button>
+            <button id="build-fresh-ok-btn" class="btn btn-secondary btn-sm">Looks Up to Date</button>
+          </div>
+        </div>
+        <details style="margin-top:6px;">
+          <summary class="small gold-text" style="cursor:pointer;">Not sure? Peek at your saved gear, skills &amp; passive tree outline ▾</summary>
+          <div class="build-peek-grid small">
+            <div><div class="gold-text" style="font-weight:700;margin-bottom:3px;">Equipped Gear</div>${gearItems}</div>
+            <div><div class="gold-text" style="font-weight:700;margin-bottom:3px;">Skills &amp; Supports</div>${skillsHtml}</div>
+            <div>
+              <div class="gold-text" style="font-weight:700;margin-bottom:3px;">Passive Tree Outline (${bState.build.passiveNodeCount || 0} pts)</div>
+              ${renderMiniPassiveTreeSvg()}
+            </div>
+          </div>
+        </details>
+      `;
+
+      $('build-fresh-update-btn')?.addEventListener('click', () => {
+        $('build-smart-pob-btn')?.click();
+      });
+      $('build-fresh-ok-btn')?.addEventListener('click', () => {
+        bState.freshnessConfirmedAt = Date.now();
+        box.classList.add('hidden');
+      });
+    }
+
+    async function handleGoalQuickAction(goal) {
+      if (!bState.build) {
+        showToast('Import Character First', 'Import your character from Path of Building 2 to get tailored recommendations.');
+        return;
+      }
+      if (bState.loadingGoal) return;
+      const box = $('build-goal-result');
+      const budgetText = $('build-goal-budget-input')?.value.trim() || getEffectiveBudget();
+      const goalMode = $('build-goal-mode-select')?.value || '';
+      bState.loadingGoal = true;
+      if (box) {
+        box.classList.remove('hidden');
+        box.innerHTML = '<div class="small gold-text">⚙️ Reviewing your PoB2 Lab &amp; Upgrade Shopper options...</div>';
+      }
+
+      try {
+        const res = await hubFetch('/api/build/goal-triage', {
+          method: 'POST',
+          body: JSON.stringify({
+            askedBy: state.clientConfig?.playerName || 'Exile',
+            clientId: state.clientConfig?.clientId || null,
+            goal,
+            mode: goalMode,
+            budgetText,
+            build: stripRawXml(bState.build),
+            pobLab: bState.pobLab,
+            shopperPlan: bState.aiPlan,
+            playstyle: bState.playstyle,
+            league: getCurrentLeague(),
+          }),
+        });
+        bState.goalResult = res;
+        renderGoalQuickResult(res, goal, budgetText);
+      } catch (err) {
+        if (box) {
+          box.innerHTML = `<div class="small" style="color:#fca5a5;">Could not run quick triage: ${esc(err.message)}</div>`;
+        }
+      } finally {
+        bState.loadingGoal = false;
+      }
+    }
+
+    function renderGoalQuickResult(res, goal, budgetText) {
+      const box = $('build-goal-result');
+      if (!box || !res) return;
+      const recs = Array.isArray(res.recommendations) ? res.recommendations : [];
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+          <div class="small"><strong class="gold-text">⚡ ${esc(res.headline || 'Best immediate moves:')}</strong> <span class="muted">(${esc(res.modelLabel || 'Triage')})</span></div>
+          <button id="build-goal-close-btn" class="icon-btn small-close" title="Close">✕</button>
+        </div>
+        ${recs.map((r) => `
+          <div class="build-goal-item">
+            <div class="small">
+              <span class="pill">${esc(r.source || 'PoB2 Lab')}</span>
+              <strong>${esc(r.title)}</strong>
+              <div class="muted" style="font-size:10.5px;">${esc(r.detail || '')}</div>
+            </div>
+            <button class="btn btn-secondary btn-sm build-goal-jump-btn" data-tab="${esc(r.actionTab || 'lab')}">View in ${r.actionTab === 'shopper' ? 'Shopper' : 'PoB2 Lab'} →</button>
+          </div>
+        `).join('')}
+        <div class="form-actions" style="margin-top:6px;justify-content:space-between;align-items:center;">
+          <span class="muted small">If those don't sound right, tell Build Coach what's happening for a deeper look:</span>
+          <button id="build-goal-escalate-btn" class="btn btn-primary btn-sm">💬 Ask Build Coach Instead</button>
+        </div>
+      `;
+
+      $('build-goal-close-btn')?.addEventListener('click', () => box.classList.add('hidden'));
+      box.querySelectorAll('.build-goal-jump-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tab = btn.dataset.tab === 'shopper' ? 'shopper' : 'lab';
+          if (tab === 'shopper' && goal === 'budget' && budgetText) {
+            bState.customBudget = budgetText;
+            if ($('build-custom-budget-input')) $('build-custom-budget-input').value = budgetText;
+          }
+          switchSubTab(tab);
+        });
+      });
+      $('build-goal-escalate-btn')?.addEventListener('click', () => {
+        switchSubTab('coach');
+        const inp = $('build-ask-input');
+        if (inp) {
+          inp.value = res.coachPromptSuggestion || '';
+          inp.focus();
+        }
+      });
+    }
+
     function renderAll() {
       renderCharacterSummary();
       renderLabView();
       renderInstantAnalysisAndPlan();
+      renderCoachFreshnessBanner();
       renderCoachChips();
       renderHistoryPanel();
       renderCoachThread();
@@ -1667,8 +1964,25 @@
       });
 
       $('build-generate-btn')?.addEventListener('click', handleGeneratePlan);
-      $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false }));
-      $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true }));
+      $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false, isAuto: false }));
+      $('build-lab-cancel-btn')?.addEventListener('click', async () => {
+        if (api.pobEngineCancel) await api.pobEngineCancel();
+      });
+      $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true, isAuto: false }));
+      $('build-pob-locate-btn')?.addEventListener('click', async () => {
+        if (!api.pobPickCustomDir) return;
+        const res = await api.pobPickCustomDir();
+        if (res?.ok) {
+          showToast('PoB2 Folder Linked!', res.dir);
+          await refreshStatus();
+          if (bState.build?.rawXml) runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
+        } else if (res?.error) {
+          showToast('Invalid Folder', res.error);
+        }
+      });
+      document.querySelectorAll('.build-goal-quick-btn').forEach((btn) => {
+        btn.addEventListener('click', () => handleGoalQuickAction(btn.dataset.goal || 'dying'));
+      });
 
       // Build Coach Controls
       $('build-ask-send-btn')?.addEventListener('click', () => handleBuildCoachSend());
@@ -1743,6 +2057,9 @@
           bState.analysis = data.analysis || null;
           bState.aiPlan = null;
           bState.pobLab = null;
+          bState.goalResult = null;
+          bState.freshnessConfirmedAt = Date.now();
+          $('build-goal-result')?.classList.add('hidden');
           if (api.pobLoadMemory) bState.memory = await api.pobLoadMemory(data.build.characterName);
           const st = $('build-pob-progress');
           if (st) {
@@ -1751,8 +2068,8 @@
           }
           renderAll();
           await refreshStatus();
-          showToast('Character Imported from PoB2!', `${data.build.characterName} · Running local PoB2 Lab...`);
-          runLocalPobLab({ forceRefreshAnoints: false });
+          showToast('Character Imported from PoB2!', `${data.build.characterName} · Syncing local PoB2 Lab...`);
+          runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
         }
       });
     }
@@ -1760,12 +2077,20 @@
     return {
       init() {
         wireEvents();
+        refreshTradeBrowserLabel();
         refreshStatus();
         loadSavedBuildIfAny();
       },
       onTabOpened() {
+        refreshTradeBrowserLabel();
         refreshStatus();
+        renderCoachFreshnessBanner();
         if (!bState.build) loadSavedBuildIfAny();
+      },
+      onZoneChanged(zoneName) {
+        if (bState.labDeferredUntilTown && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
+          runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
+        }
       },
       onCharacterChanged(ch) {
         const nextName = String(ch?.name || '').trim();
@@ -1775,7 +2100,13 @@
           bState.pobLab = null;
           bState.scenarios = null;
           bState.attachments = [];
+          bState.freshnessConfirmedAt = 0;
           loadSavedBuildIfAny();
+        } else {
+          renderCoachFreshnessBanner();
+          if ((state.clientConfig?.pobLabAutoMode || 'town') === 'periodic' && bState.build?.rawXml && bState.engineStatus?.available) {
+            runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
+          }
         }
       },
     };
