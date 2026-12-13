@@ -24,6 +24,7 @@ const {
   summarizeBuildForAi,
   buildTradeSearchUrl,
   parseBudgetToTradeCap,
+  normalizeShoppingItemPrice,
   parseTargetBuildInput,
   diffCurrentVsTargetBuild,
   FOCUS_LABELS,
@@ -583,6 +584,8 @@ function createLocalHubServer({
       const cfg = loadConfig(settingsPath);
       const {
         build = null,
+        pobLab = null,
+        playstyle = null,
         focusTick = 4,
         budget = '1-5 div',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
@@ -674,9 +677,24 @@ function createLocalHubServer({
             : `=== TARGET BUILD GUIDE ===\nURL: ${targetBuildInfo.guideUrl || 'N/A'}\nTitle: ${targetBuildInfo.label}\n${targetBuildInfo.guideExcerpt || ''}`)
         : '';
 
+      const labLines = [];
+      if (pobLab?.scenarios) {
+        const bSc = pobLab.scenarios.bossing || pobLab.scenarios.mapping || pobLab.scenarios.unbuffed;
+        if (bSc?.perSkill?.length) {
+          labLines.push(`Per-Skill PoB2 Math: ${bSc.perSkill.map((sk) => `${sk.skillName || sk.shortName}=${sk.value} ${sk.metricLabel || 'DPS'}`).join(' | ')}`);
+        }
+      }
+      if (pobLab?.statWeights?.length) {
+        labLines.push(`PoB2 Stat Weights: ${pobLab.statWeights.slice(0, 6).map((w) => `${w.label} (+${w.dpsDeltaPct}% DPS / +${w.ehpDeltaPct}% EHP)`).join(' | ')}`);
+      }
+      if (playstyle?.primarySkills?.length) {
+        labLines.push(`Checked Main Damage Skills: ${playstyle.primarySkills.join(', ')}`);
+      }
+      const labSection = labLines.length ? `\n\n=== LOCAL PATH OF BUILDING 2 LAB MATH ===\n${labLines.join('\n')}` : '';
+
       const systemPrompt =
         'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
-      const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${targetSection ? `\n\n${targetSection}` : ''}`;
+      const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
       const raw = await callAiProvider({
         provider: activeProvider,
         apiKey: activeApiKey,
@@ -696,18 +714,21 @@ function createLocalHubServer({
         plan = { summary: 'Generated upgrade advice.', recommendedOption: 'A', recommendedReason: '', shoppingOptions: {}, easyCrafts: [], skillAndSupportUpgrades: [], passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) }, buffsAndTattoos: '' };
       }
 
-      // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings!
+      // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
+      let tradeCalls = 0;
+      let rateLimited = false;
       for (const key of ['A', 'B', 'C', 'D']) {
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
-        opt.items = opt.items.slice(0, key === 'B' ? 3 : 2);
+        opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
         for (const item of opt.items) {
-          const isSaveUp = key === 'C';
-          const maxPrice = isSaveUp ? (item.maxPrice || budgetCap.saveUpMax) : (item.maxPrice || budgetCap.maxAmount);
-          const minPrice = isSaveUp ? budgetCap.saveUpMin : null;
-          const priceCurrency = item.priceCurrency === 'divine' || item.priceCurrency === 'exalted'
-            ? item.priceCurrency
-            : (isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency);
+          const { currency: priceCurrency, maxPrice, minPrice } = normalizeShoppingItemPrice({
+            item,
+            key,
+            itemCount: opt.items.length,
+            budgetCap,
+            divineExaltedRate,
+          });
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
 
@@ -723,6 +744,16 @@ function createLocalHubServer({
             priceCurrency,
           });
           item.liveListings = [];
+          item.tradeSearchStatus = 'pending';
+          if (rateLimited) {
+            item.tradeSearchStatus = 'rate_limited';
+            item.tradeSearchNote = 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.';
+            continue;
+          }
+          if (tradeCalls > 0) {
+            await new Promise((r) => setTimeout(r, 450));
+          }
+          tradeCalls += 1;
           try {
             const res = await trade.searchUpgradeListing({
               league,
@@ -739,7 +770,18 @@ function createLocalHubServer({
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;
-          } catch { /* fallback url keeps all stat/equipment/price filters! */ }
+            item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
+            if (!item.liveListings.length) {
+              item.tradeSearchNote = 'No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.';
+            }
+          } catch (err) {
+            const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
+            if (is429) rateLimited = true;
+            item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
+            item.tradeSearchNote = is429
+              ? 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.'
+              : 'Live preview unavailable — click Open Trade Listing ↗ to view directly.';
+          }
         }
       }
 

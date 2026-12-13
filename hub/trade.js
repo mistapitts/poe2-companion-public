@@ -34,23 +34,63 @@ class Poe2TradeClient {
     ensureDir(this.cacheDir);
     this.leaguesCache = null;
     this.statsIndex = null; // Map<normalizedTemplate, Array<{id, text, type}>>
+    this.cooldownUntil = 0; // Shared rate-limit cooldown so callers fail fast instead of hammering GGG 429s!
+  }
+
+  _parseRetryAfterMs(headerVal) {
+    if (!headerVal) return 0;
+    const s = String(headerVal).trim();
+    const secs = Number(s);
+    if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
+    const parsedDate = Date.parse(s);
+    if (Number.isFinite(parsedDate)) return Math.max(0, parsedDate - Date.now());
+    return 0;
   }
 
   async _fetchJson(url, options = {}) {
-    const res = await fetch(url, {
-      ...options,
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/json',
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(options.headers || {}),
-      },
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`PoE2 Trade API HTTP ${res.status}: ${txt.slice(0, 220)}`);
+    if (Date.now() < this.cooldownUntil) {
+      const remainSec = Math.max(1, Math.ceil((this.cooldownUntil - Date.now()) / 1000));
+      const err = new Error(`PoE2 Trade API HTTP 429: rate limit cooldown active (${remainSec}s remaining)`);
+      err.status = 429;
+      err.retryAfterMs = this.cooldownUntil - Date.now();
+      throw err;
     }
-    return res.json();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await fetch(url, {
+        ...options,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/json',
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {}),
+        },
+      });
+      if (res.status === 429) {
+        const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after')) || 3000;
+        const clampedCooldown = Math.max(1500, Math.min(120000, retryMs));
+        this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + clampedCooldown);
+        // Only auto-retry once if GGG asked for a short wait (<= 5s); never retry on long 60s+ rate-limit blocks!
+        if (attempt === 0 && retryMs <= 5000) {
+          await new Promise((r) => setTimeout(r, Math.max(1000, retryMs)));
+          continue;
+        }
+        const err = new Error(`PoE2 Trade API HTTP 429: rate limited (retry after ${Math.ceil(clampedCooldown / 1000)}s)`);
+        err.status = 429;
+        err.retryAfterMs = clampedCooldown;
+        throw err;
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        const err = new Error(`PoE2 Trade API HTTP ${res.status}: ${txt.slice(0, 220)}`);
+        err.status = res.status;
+        throw err;
+      }
+      return res.json();
+    }
+    const err = new Error('PoE2 Trade API HTTP 429: rate limited');
+    err.status = 429;
+    throw err;
   }
 
   _readCache(name) {
@@ -447,7 +487,22 @@ class Poe2TradeClient {
       const enchantLines = extractModLines(itemObj.enchantMods);
       const implicitLines = extractModLines(itemObj.implicitMods);
       const runeLines = extractModLines(itemObj.runeMods);
+      const bondedLines = extractModLines(itemObj.bondedMods);
+      const fracturedLines = extractModLines(itemObj.fracturedMods);
+      const desecratedLines = extractModLines(itemObj.desecratedMods);
+      const craftedLines = extractModLines(itemObj.craftedMods);
+      const scourgeLines = extractModLines(itemObj.scourgeMods);
       const explicitLines = extractModLines(itemObj.explicitMods);
+      const dedupeLines = (arr) => {
+        const seen = new Set();
+        return arr.filter((ln) => {
+          const k = ln.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      };
+      const allDisplayedMods = dedupeLines([...fracturedLines, ...explicitLines, ...desecratedLines, ...craftedLines, ...bondedLines, ...scourgeLines]);
       const rawBlocks = [];
       const head = [`Rarity: ${rarityLabel}`];
       if (itemObj.name) head.push(cleanPoe2Markup(itemObj.name));
@@ -458,8 +513,17 @@ class Poe2TradeClient {
       if (itemObj.ilvl) rawBlocks.push(`Item Level: ${itemObj.ilvl}`);
       if (enchantLines.length) rawBlocks.push(tagPobMods(enchantLines, 'enchant').join('\n'));
       if (implicitLines.length) rawBlocks.push(tagPobMods(implicitLines, 'implicit').join('\n'));
-      if (runeLines.length) rawBlocks.push(tagPobMods(runeLines, 'rune').join('\n'));
-      if (explicitLines.length) rawBlocks.push(explicitLines.join('\n'));
+      if (runeLines.length || bondedLines.length) {
+        rawBlocks.push(dedupeLines([...tagPobMods(runeLines, 'rune'), ...tagPobMods(bondedLines, 'rune')]).join('\n'));
+      }
+      const modSection = dedupeLines([
+        ...tagPobMods(fracturedLines, 'fractured'),
+        ...explicitLines,
+        ...tagPobMods(desecratedLines, 'desecrated'),
+        ...tagPobMods(craftedLines, 'crafted'),
+        ...scourgeLines,
+      ]);
+      if (modSection.length) rawBlocks.push(modSection.join('\n'));
       if (itemObj.corrupted) rawBlocks.push('Corrupted');
       const rawItemText = rawBlocks.join('\n--------\n');
 
@@ -477,7 +541,7 @@ class Poe2TradeClient {
         whisper: entry?.listing?.whisper || '',
         seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Seller',
         age: formatAge(entry?.listing?.indexed),
-        explicitMods: explicitLines.slice(0, 6),
+        explicitMods: allDisplayedMods.slice(0, 7),
         implicitMods: implicitLines.slice(0, 2),
         rawItemText,
         tradeUrl: actualSearchUrl,

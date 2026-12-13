@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { BrowserWindow, clipboard, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const { looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 
@@ -29,8 +29,35 @@ function getPobExeCandidates() {
   return out;
 }
 
+function getPobDocsDirs() {
+  const dirs = [];
+  try {
+    if (app && typeof app.getPath === 'function') {
+      const electronDocs = app.getPath('documents');
+      if (electronDocs) dirs.push(path.join(electronDocs, 'Path of Building (PoE2)'));
+    }
+  } catch {
+    // ignore outside Electron app context (e.g. unit tests)
+  }
+  const oneDrive = process.env.OneDrive || process.env.OneDriveConsumer || process.env.OneDriveCommercial || '';
+  if (oneDrive) {
+    dirs.push(path.join(oneDrive, 'Documents', 'Path of Building (PoE2)'));
+  }
+  dirs.push(path.join(os.homedir(), 'OneDrive', 'Documents', 'Path of Building (PoE2)'));
+  dirs.push(path.join(os.homedir(), 'Documents', 'Path of Building (PoE2)'));
+  return Array.from(new Set(dirs.map((d) => path.resolve(d))));
+}
+
 function getPobDocsDir() {
-  return path.join(os.homedir(), 'Documents', 'Path of Building (PoE2)');
+  const candidates = getPobDocsDirs();
+  for (const d of candidates) {
+    try {
+      if (fs.existsSync(path.join(d, 'Settings.xml')) || fs.existsSync(d)) return d;
+    } catch {
+      // ignore
+    }
+  }
+  return candidates[0];
 }
 
 function decodeBasicXmlEntities(str = '') {
@@ -48,7 +75,9 @@ function getPobSettingsCandidates(customDir = '') {
   if (cleanCustom) out.push(path.join(cleanCustom, 'Settings.xml'));
   const detectedDir = findPobInstallDir(cleanCustom);
   if (detectedDir) out.push(path.join(detectedDir, 'Settings.xml'));
-  out.push(path.join(getPobDocsDir(), 'Settings.xml'));
+  for (const docDir of getPobDocsDirs()) {
+    out.push(path.join(docDir, 'Settings.xml'));
+  }
   return Array.from(new Set(out));
 }
 
@@ -98,19 +127,38 @@ function findPobExecutable(customDir = '') {
 
 /**
  * Checks ONLY whether PoB2 has a saved PoE OAuth login (boolean presence).
- * Never reads, stores, or transmits any token values.
+ * Scans portable install dir, custom dir, Electron Windows Shell Documents (OneDrive-aware!),
+ * and default Documents. Never reads, stores, or transmits any token values.
  */
-function isPobAuthenticated() {
-  const settingsFile = path.join(getPobDocsDir(), 'Settings.xml');
-  if (!fs.existsSync(settingsFile)) return false;
-  try {
-    const raw = fs.readFileSync(settingsFile, 'utf8');
-    const accountsTag = raw.match(/<Accounts\b[^>]*>/i);
-    if (!accountsTag) return false;
-    return /\blastToken\s*=\s*"[^"]{10,}"/i.test(accountsTag[0]);
-  } catch {
-    return false;
+function isPobAuthenticated(customDir = '') {
+  const candidates = getPobSettingsCandidates(customDir);
+  for (const settingsFile of candidates) {
+    if (!fs.existsSync(settingsFile)) continue;
+    try {
+      const raw = fs.readFileSync(settingsFile, 'utf8');
+      const accountsBlock =
+        raw.match(/<Accounts\b[^>]*>[\s\S]*?<\/Accounts>/i) ||
+        raw.match(/<Accounts\b[^>]*\/>/i) ||
+        raw.match(/<Accounts\b[^>]*>/i);
+      if (!accountsBlock) continue;
+      const blk = accountsBlock[0];
+      // Refresh token lets PoB2 silently refresh OAuth without signing in again
+      if (/\blastRefreshToken\s*=\s*"[^"]{10,}"/i.test(blk)) return true;
+      // Access token (verify tokenExpiry isn't clearly expired when present)
+      if (/\blastToken\s*=\s*"[^"]{10,}"/i.test(blk)) {
+        const expMatch = blk.match(/\btokenExpiry\s*=\s*"(\d+)"/i);
+        if (!expMatch) return true;
+        const expSec = Number(expMatch[1]);
+        if (!Number.isFinite(expSec) || expSec <= 0 || expSec > Math.floor(Date.now() / 1000) - 60) {
+          return true;
+        }
+      }
+      if (/\bsessionID\s*=\s*"[^"]{10,}"/i.test(blk)) return true;
+    } catch {
+      // try next candidate
+    }
   }
+  return false;
 }
 
 function safeFileSlug(name = '') {
@@ -218,6 +266,7 @@ class Pob2Bridge {
   }
 
   _registerGuideIpc() {
+    if (!ipcMain) return;
     ipcMain.on('pob-guide:hover-passthrough', (_e, allowClick) => {
       if (!this.guideWindow || this.guideWindow.isDestroyed()) return;
       this.guideWindow.setIgnoreMouseEvents(!allowClick, { forward: true });
@@ -461,7 +510,7 @@ class Pob2Bridge {
   getStatus(currentCharName = '') {
     const exePath = findPobExecutable(this.customDir);
     const installed = Boolean(exePath);
-    const authenticated = installed && isPobAuthenticated();
+    const authenticated = installed && isPobAuthenticated(this.customDir);
     const savedBuilds = this.listSavedBuilds();
     const cleanChar = String(currentCharName || '').trim().toLowerCase();
     const hasCurrentChar = Boolean(
@@ -474,15 +523,17 @@ class Pob2Bridge {
     if (!installed) {
       stateCode = 'not_installed';
       buttonLabel = 'Install Path of Building, Connect to GGG, and Import Character';
+    } else if (hasCurrentChar) {
+      // If a character profile is already imported, ALWAYS offer Update Character Sheet
+      // (never get stuck on "Connect Path of Building to GGG" after a successful import!)
+      stateCode = 'ready_update';
+      buttonLabel = 'Update Character Sheet (Opens PoB)';
     } else if (!authenticated) {
       stateCode = 'needs_auth';
       buttonLabel = 'Connect Path of Building to GGG and Import Character (Opens PoB)';
-    } else if (!hasCurrentChar) {
+    } else {
       stateCode = 'needs_import';
       buttonLabel = 'Import Character from PoB (Opens PoB)';
-    } else {
-      stateCode = 'ready_update';
-      buttonLabel = 'Update Character Sheet (Opens PoB)';
     }
 
     return {
@@ -545,6 +596,7 @@ class Pob2Bridge {
           this.installTimer = null;
           return;
         }
+        invalidatePobDiscoveryCache();
         const exe = findPobExecutable(this.customDir);
         if (exe) {
           clearInterval(this.installTimer);
@@ -697,26 +749,27 @@ class Pob2Bridge {
     }
 
     if (autoClosedPob) {
-      this.stopGuideSession();
+      if (expectedGen === this.sessionGen) this.stopGuideSession();
     } else {
-      // Auto-close the PoB guide banner cleanly after 9s so it doesn't linger
+      // Auto-close the PoB guide banner cleanly after 9s so it doesn't linger (bound to this attempt!)
       setTimeout(() => {
-        if (this.completed) this.stopGuideSession();
+        if (this.completed && expectedGen === this.sessionGen) this.stopGuideSession();
       }, 9000);
     }
     return true;
   }
 
   async startGuideSession(characterNameHint = '') {
-    this.currentCharacterHint = characterNameHint || '';
-    const launched = await this.launchPobIfNeeded();
-    if (!launched.ok) return launched;
-
-    const alreadyAuthed = isPobAuthenticated();
-    this.steps = buildGuideSteps({ needsAuth: !alreadyAuthed });
-    this.stepIndex = 0;
     this.sessionGen += 1;
     const activeGen = this.sessionGen;
+    this.currentCharacterHint = characterNameHint || '';
+    const launched = await this.launchPobIfNeeded();
+    if (activeGen !== this.sessionGen) return { ok: false, error: 'Superseded by a newer guide session.' };
+    if (!launched.ok) return launched;
+
+    const alreadyAuthed = isPobAuthenticated(this.customDir);
+    this.steps = buildGuideSteps({ needsAuth: !alreadyAuthed });
+    this.stepIndex = 0;
     this.completed = false;
     this.completedMessage = '';
     this.statusMessage = '';
@@ -775,7 +828,7 @@ class Pob2Bridge {
 
       // Auto-advance Step 2 once PoB2 writes OAuth login to Settings.xml
       const authIdx = this.steps.findIndex((s) => s.id === 'authorize');
-      if (authIdx >= 0 && this.stepIndex <= authIdx && isPobAuthenticated()) {
+      if (authIdx >= 0 && this.stepIndex <= authIdx && isPobAuthenticated(this.customDir)) {
         this.stepIndex = Math.min(this.steps.length - 1, authIdx + 1);
         this._pushGuideState();
       }

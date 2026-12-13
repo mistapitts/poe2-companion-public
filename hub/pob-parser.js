@@ -605,40 +605,83 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     }
     if (picked !== null) skillSearchArea = picked;
   }
-  const skillRe = /<Skill\b([^>]*)>([\s\S]*?)<\/Skill>/gi;
+  const skillRe = /<Skill\b([^>]*?)\/>|<Skill\b([^>]*)>([\s\S]*?)<\/Skill>/gi;
   let skm;
   let groupIdx = 0;
+  const isMetaTriggerGem = (g) => {
+    const nm = String(g?.name || '').toLowerCase();
+    const sid = String(g?.skillId || '').toLowerCase();
+    return (
+      /^meta/i.test(sid) ||
+      /^cast on\b/i.test(nm) ||
+      /\binvocation\b/i.test(nm) ||
+      /\bblasphemy\b/i.test(nm) ||
+      /\bcast when\b/i.test(nm) ||
+      /\btriggers?\b/i.test(nm)
+    );
+  };
+  const isSupportGemAttr = (ga, gName) => {
+    const sid = String(ga.skillId || '');
+    const gid = String(ga.gemId || '');
+    if (/support/i.test(sid) || /SupportGem/i.test(gid)) return true;
+    // Check explicit active gem identifiers BEFORE name heuristics so active skills ending in Roman numerals are never misclassified!
+    if (/SkillGem/i.test(gid) && !/Support/i.test(gid)) return false;
+    if (/Player$/i.test(sid) && !/^Support/i.test(sid)) return false;
+    if (/\bsupport\b/i.test(gName)) return true;
+    // PoE 2 Tiered Support Gems end in Roman numerals (e.g. "Efficiency II", "Overabundance II", "Boundless Energy II")
+    if (/\s+(?:I|II|III|IV|V)$/i.test(gName)) return true;
+    return null; // unknown -> infer from position
+  };
+
   while ((skm = skillRe.exec(skillSearchArea))) {
     groupIdx += 1;
-    const sa = parseAttrs(skm[1]);
-    const inner = skm[2];
+    const sa = parseAttrs(skm[1] !== undefined ? skm[1] : (skm[2] || ''));
+    const inner = skm[3] || '';
     const enabled = sa.enabled !== 'false';
+    const mainActiveSkill = Math.max(1, Number(sa.mainActiveSkill || 1));
     const gems = [];
-    const gemRe = /<Gem\b([^>]*)\/>/gi;
+    const gemRe = /<Gem\b([^>]*?)\/>|<Gem\b([^>]*)>[\s\S]*?<\/Gem>/gi;
     let gm;
     while ((gm = gemRe.exec(inner))) {
-      const ga = parseAttrs(gm[1]);
+      const ga = parseAttrs(gm[1] !== undefined ? gm[1] : (gm[2] || ''));
       const gName = ga.nameSpec || ga.skillId || '';
       if (!gName) continue;
+      const explicitSup = isSupportGemAttr(ga, gName);
       gems.push({
         name: gName,
         skillId: ga.skillId || '',
+        gemId: ga.gemId || '',
         level: Number(ga.level || 1),
         quality: Number(ga.quality || 0),
         enabled: ga.enabled !== 'false',
-        isSupport: /support/i.test(ga.skillId || '') || /support/i.test(gName) || gems.length > 0,
+        isSupport: explicitSup !== null ? explicitSup : gems.length > 0,
       });
     }
     if (gems.length) {
-      // First gem in PoB2 group is typically the active skill (unless explicitly marked)
-      gems[0].isSupport = false;
+      const activeGems = gems.filter((g) => !g.isSupport);
+      const primaryActive = activeGems[0] || gems[0];
+      primaryActive.isSupport = false;
+      const isMetaGroup = isMetaTriggerGem(primaryActive);
+      const triggeredActiveGems = isMetaGroup
+        ? gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false)
+        : [];
+      const supportGems = gems.filter((g) => g !== primaryActive && !triggeredActiveGems.includes(g));
+      const triggeredNames = triggeredActiveGems.map((g) => g.name);
+      const displayLabel = isMetaGroup && triggeredNames.length
+        ? `${primaryActive.name} → ${triggeredNames.join(', ')}`
+        : primaryActive.name;
+
       skills.push({
         index: groupIdx,
-        label: sa.label || gems[0].name,
+        label: sa.label || primaryActive.name,
+        displayLabel,
         slot: sa.slot || '',
         enabled,
-        activeSkill: gems[0],
-        supports: gems.slice(1),
+        mainActiveSkill,
+        isMetaGroup,
+        triggeredSkills: triggeredNames,
+        activeSkill: primaryActive,
+        supports: supportGems,
         gems,
       });
     }
@@ -697,10 +740,21 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
   const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills[mainGroupIdx - 1] || skills.find((s) => s.enabled) || skills[0] || null;
-  const mainSkillName = mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
+  const mainSkillName = mainSkillGroup?.displayLabel || mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
 
-  // Build normalized summary metrics directly from PoB2 calculations
-  const combinedDps = Number(stats.CombinedDPS || stats.FullDPS || stats.TotalDPS || stats.AverageDamage || 0);
+  // Build normalized summary metrics directly from PoB2 calculations (avoid tiny/zero CombinedDPS masking AverageDamage!)
+  const pickPositive = (...vals) => {
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 1) return n;
+    }
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+  };
+  const combinedDps = pickPositive(stats.CombinedDPS, stats.FullDPS, stats.TotalDPS, stats.AverageDamage);
   const totalEhp = Number(stats.TotalEHP || 0);
   const life = Number(stats.Life || 0);
   const es = Number(stats.EnergyShield || 0);
@@ -990,21 +1044,27 @@ function buildUpgradeTradeQuery({
   }
 
   if (!uName) {
-    const rawMods = Array.isArray(targetMods) && targetMods.length
-      ? targetMods
-      : (Array.isArray(targetStats) ? targetStats : []);
+    const primaryMods = Array.isArray(targetMods) ? targetMods : [];
+    const fallbackStats = Array.isArray(targetStats) ? targetStats : [];
     const seenIds = new Set();
-    for (const m of rawMods.slice(0, 6)) {
-      const resolved = resolveTradeStatFilter(m, statsIndex);
-      if (!resolved || seenIds.has(resolved.id)) continue;
-      // When total ES equipment filter is already set from e.g. "450+ ES Robe", avoid redundant local flat/% ES mods
-      // that would hide valid 450+ ES robes with a different flat/% roll split!
-      if (eq.es && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')) {
-        continue;
+    const pushFromList = (list) => {
+      for (const m of list.slice(0, 8)) {
+        const resolved = resolveTradeStatFilter(m, statsIndex);
+        if (!resolved || seenIds.has(resolved.id)) continue;
+        // When total ES equipment filter is already set from e.g. "450+ ES Robe", avoid redundant local flat/% ES mods
+        // that would hide valid 450+ ES robes with a different flat/% roll split!
+        if (eq.es && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')) {
+          continue;
+        }
+        seenIds.add(resolved.id);
+        query.stats[0].filters.push(resolved);
+        if (query.stats[0].filters.length >= 5) break;
       }
-      seenIds.add(resolved.id);
-      query.stats[0].filters.push(resolved);
-      if (query.stats[0].filters.length >= 5) break;
+    };
+    pushFromList(primaryMods);
+    // Only fall back to targetStats when primary tradeStatFilters produced < 2 filters (avoids over-constraining AND queries into 0 matches!)
+    if (query.stats[0].filters.length < 2 && fallbackStats.length) {
+      pushFromList(fallbackStats);
     }
   }
 
@@ -1521,6 +1581,59 @@ function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
   return lines.join('\n');
 }
 
+function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, budgetCap, divineExaltedRate = 120 }) {
+  const rate = Math.max(20, Number(divineExaltedRate || 120));
+  const isSaveUp = key === 'C';
+  const defaultCur = isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency;
+  const itemCur = item.priceCurrency === 'divine' || item.priceCurrency === 'exalted' ? item.priceCurrency : null;
+  const rawMax = Number(item.maxPrice);
+
+  let currency = defaultCur;
+  let maxPrice;
+  let minPrice = null;
+
+  if (isSaveUp) {
+    currency = budgetCap.saveUpCurrency;
+    minPrice = Number(budgetCap.saveUpMin || 0) || null;
+    if (Number.isFinite(rawMax) && rawMax > 0) {
+      const converted = itemCur && itemCur !== currency
+        ? (currency === 'divine' ? Math.ceil(rawMax / rate) : Math.round(rawMax * rate))
+        : rawMax;
+      maxPrice = Math.max(converted, (minPrice || 0) + 1);
+      maxPrice = Math.min(maxPrice, Math.max(budgetCap.saveUpMax * 1.5, (minPrice || 0) + 2));
+    } else {
+      maxPrice = budgetCap.saveUpMax;
+    }
+    if (minPrice !== null && maxPrice <= minPrice) {
+      minPrice = null;
+    }
+  } else {
+    const budgetEx = Math.max(1, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount)));
+    // For Option B multi-item bundles, cap each individual slot inside a sensible share of the total budget (never full budget * 3!)
+    const nItems = Math.max(1, Number(itemCount || 1));
+    const maxAllowedEx = key === 'B' && nItems > 1
+      ? Math.max(1, Math.floor((budgetEx * 0.7) / Math.max(1, nItems - 1)))
+      : budgetEx;
+    const defaultShareEx = key === 'B' && nItems > 1
+      ? Math.max(1, Math.floor(budgetEx / nItems))
+      : budgetEx;
+    const targetEx = (Number.isFinite(rawMax) && rawMax > 0 && itemCur)
+      ? Math.min(itemCur === 'divine' ? rawMax * rate : rawMax, maxAllowedEx)
+      : defaultShareEx;
+
+    if ((itemCur === 'divine' || targetEx >= rate * 1.2) && targetEx >= rate) {
+      currency = 'divine';
+      // Floor to 1 decimal place so converted cap NEVER exceeds the player's stated budget!
+      maxPrice = Math.max(1, Math.floor((targetEx / rate) * 10) / 10);
+    } else {
+      currency = 'exalted';
+      maxPrice = Math.max(1, Math.floor(targetEx));
+    }
+  }
+
+  return { currency, maxPrice, minPrice };
+}
+
 module.exports = {
   FOCUS_LABELS,
   BUDGET_TIERS,
@@ -1540,6 +1653,7 @@ module.exports = {
   encodeTradeStateToken,
   buildTradeSearchUrl,
   parseBudgetToTradeCap,
+  normalizeShoppingItemPrice,
   parseTargetBuildInput,
   diffCurrentVsTargetBuild,
 };

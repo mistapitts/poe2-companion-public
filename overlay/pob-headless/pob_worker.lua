@@ -74,11 +74,188 @@ end
 local function pctDelta(before, after)
   local b = num(before, 0)
   local a = num(after, 0)
-  if b <= 0.0001 then
-    if a > 0.0001 then return 100.0 end
+  if b <= 1e-6 then
+    if a > 1e-6 then return 100.0 end
     return 0.0
   end
   return round1(((a - b) / b) * 100)
+end
+
+-- Extract raw unrounded single-skill offensive numbers (NEVER mixes FullDPS across groups!)
+local function extractSkillScore(out)
+  out = out or {}
+  local rawDps = num(out.CombinedDPS, 0)
+  if rawDps <= 0 then rawDps = num(out.TotalDPS, 0) end
+  if rawDps <= 0 and type(out.Minion) == "table" then
+    rawDps = num(out.Minion.CombinedDPS, 0)
+    if rawDps <= 0 then rawDps = num(out.Minion.TotalDPS, 0) end
+  end
+  local rawAvg = num(out.AverageDamage, 0)
+  if rawAvg <= 0 and type(out.Minion) == "table" then
+    rawAvg = num(out.Minion.AverageDamage, 0)
+  end
+  return { rawDps = rawDps, rawAvg = rawAvg }
+end
+
+-- Consistent before/after single-skill delta on raw floats (falls back to AverageDamage cleanly for low-trigger Meta skills like Cast on Elemental Ailment -> Comet)
+local function computeSkillDelta(beforeOut, afterOut)
+  local b = extractSkillScore(beforeOut)
+  local a = extractSkillScore(afterOut)
+  if b.rawDps >= 1.0 then
+    return {
+      pct = round1(((a.rawDps - b.rawDps) / b.rawDps) * 100),
+      absDelta = round1(a.rawDps - b.rawDps),
+      beforeVal = round1(b.rawDps),
+      afterVal = round1(a.rawDps),
+      rawBefore = b.rawDps,
+      rawAfter = a.rawDps,
+      metricLabel = "DPS",
+      fromZero = false,
+    }
+  elseif b.rawAvg >= 1.0 then
+    return {
+      pct = round1(((a.rawAvg - b.rawAvg) / b.rawAvg) * 100),
+      absDelta = round1(a.rawAvg - b.rawAvg),
+      beforeVal = round1(b.rawAvg),
+      afterVal = round1(a.rawAvg),
+      rawBefore = b.rawAvg,
+      rawAfter = a.rawAvg,
+      metricLabel = "Avg Hit",
+      fromZero = false,
+    }
+  elseif b.rawDps > 1e-6 then
+    return {
+      pct = round1(((a.rawDps - b.rawDps) / b.rawDps) * 100),
+      absDelta = round1(a.rawDps - b.rawDps),
+      beforeVal = round1(b.rawDps),
+      afterVal = round1(a.rawDps),
+      rawBefore = b.rawDps,
+      rawAfter = a.rawDps,
+      metricLabel = "DPS",
+      fromZero = false,
+    }
+  elseif a.rawDps >= 1.0 then
+    return {
+      pct = nil,
+      absDelta = round1(a.rawDps),
+      beforeVal = 0,
+      afterVal = round1(a.rawDps),
+      rawBefore = 0,
+      rawAfter = a.rawDps,
+      metricLabel = "DPS",
+      fromZero = true,
+    }
+  elseif a.rawAvg >= 1.0 then
+    return {
+      pct = nil,
+      absDelta = round1(a.rawAvg),
+      beforeVal = 0,
+      afterVal = round1(a.rawAvg),
+      rawBefore = 0,
+      rawAfter = a.rawAvg,
+      metricLabel = "Avg Hit",
+      fromZero = true,
+    }
+  else
+    return {
+      pct = 0.0,
+      absDelta = 0,
+      beforeVal = 0,
+      afterVal = 0,
+      rawBefore = 0,
+      rawAfter = 0,
+      metricLabel = "DPS",
+      fromZero = false,
+    }
+  end
+end
+
+local function abbreviateTriggerName(triggerName)
+  local tl = tostring(triggerName or ""):lower()
+  if tl:find("elemental ailment") then return "CoEA" end
+  if tl:find("critical") then return "CoC" end
+  if tl:find("freeze") then return "CoF" end
+  if tl:find("shock") then return "CoS" end
+  if tl:find("ignite") then return "CoI" end
+  if tl:find("minion death") then return "CoMD" end
+  if tl:find("dodge") then return "CoD" end
+  if tl:find("cast on") or tl:find("cast when") or tl:find("barrier invocation") or tl:find("invocation") then
+    return "Meta"
+  end
+  return ""
+end
+
+local function formatGroupSkillLabels(grp, activeIdx)
+  if not grp or not grp.gemList or not grp.gemList[1] then
+    return "Main Skill", "Main Skill"
+  end
+  local firstName = (grp.gemList[1].gemData and grp.gemList[1].gemData.name) or grp.gemList[1].nameSpec or "Main Skill"
+  local subName = nil
+  if grp.displaySkillList and activeIdx and grp.displaySkillList[activeIdx] then
+    local ae = grp.displaySkillList[activeIdx].activeEffect
+    subName = (ae and ae.grantedEffect and ae.grantedEffect.name)
+      or (ae and ae.srcInstance and ae.srcInstance.nameSpec)
+      or nil
+  end
+  if subName and subName ~= "" and subName:lower() ~= firstName:lower() then
+    local abbr = abbreviateTriggerName(firstName)
+    local shortName = abbr ~= "" and (subName .. " (" .. abbr .. ")") or subName
+    return firstName .. " → " .. subName, shortName
+  end
+  return firstName, firstName
+end
+
+local function playerHasKeystoneOrFlag(keystoneLower, modFlags)
+  if build and build.spec and build.spec.allocNodes then
+    for _, node in pairs(build.spec.allocNodes) do
+      local dn = tostring(node and node.dn or ""):lower()
+      if dn == keystoneLower or dn:gsub("'", "") == keystoneLower:gsub("'", "") then
+        return true
+      end
+    end
+  end
+  local modDB = build and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.modDB
+  if modDB and modDB.Flag and type(modFlags) == "table" then
+    for _, fl in ipairs(modFlags) do
+      local okF, hasF = pcall(function() return modDB:Flag(nil, fl) end)
+      if okF and hasF then return true end
+    end
+  end
+  return false
+end
+
+local function isTwoHandedNoOffhand(itemObj)
+  if not itemObj then return false end
+  local t = tostring(itemObj.type or (itemObj.base and itemObj.base.type) or ""):lower()
+  local tags = (itemObj.base and itemObj.base.tags) or {}
+  -- Bows ALWAYS keep Quivers in Weapon 2!
+  if t == "bow" or tags.bow then return false end
+
+  local isStaff = (t == "staff" or tags.staff) and not (t == "quarterstaff" or t == "warstaff" or tags.warstaff)
+  if isStaff then
+    -- Respect PoE 2's Instruments of Power (allows equipping a Focus alongside a Staff!)
+    local w2Slot = build and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Weapon 2"]
+    local w2Item = w2Slot and w2Slot.selItemId and build.itemsTab.items and build.itemsTab.items[w2Slot.selItemId]
+    local w2Type = tostring((w2Item and (w2Item.type or (w2Item.base and w2Item.base.type))) or ""):lower()
+    if w2Type == "focus" and playerHasKeystoneOrFlag("instruments of power", { "InstrumentsOfPower", "KeystoneInstrumentsOfPower", "StaffWithFocus" }) then
+      return false
+    end
+    return true
+  end
+
+  -- Quarterstaves, Warstaves, Crossbows, Talismans NEVER allow an offhand
+  if t == "quarterstaff" or t == "warstaff" or t == "crossbow" or t == "talisman" or tags.crossbow or tags.warstaff then
+    return true
+  end
+
+  if tags.twohand or t:find("two hand") or t:find("2h") then
+    -- Check Giant's Blood from passive tree OR unique items (allows 2H Axe/Mace/Sword in 1 hand)
+    if playerHasKeystoneOrFlag("giant's blood", { "GiantsBlood", "KeystoneGiantsBlood", "CanDualWieldTwoHandedWeapons" }) then
+      return false
+    end
+    return true
+  end
+  return false
 end
 
 local function extractOutput(out)
@@ -219,7 +396,7 @@ local function applyScenario(scenario, opts)
     cfg.conditionKilledRecently = true
     cfg.conditionUsingFlask = false
   elseif scenario == "bossing" then
-    local bossType = (charLvl >= 66 or wt == "t11-15" or wt == "t16+" or wt == "pinnacle") and "Pinnacle" or "Boss"
+    local bossType = (wt == "t16+" or wt == "pinnacle") and "Pinnacle" or "Boss"
     cfg.enemyIsBoss = bossType
     cfg.enemyLevel = math.max(inferEnemyLevel(wt, charLvl), bossType == "Pinnacle" and 82 or math.floor(charLvl))
     cfg.resistancePenalty = resPen
@@ -228,6 +405,389 @@ local function applyScenario(scenario, opts)
     cfg.conditionUsingFlask = false
   end
   rebuildCalcs()
+end
+
+-- Save/restore helpers for active socket group & sub-skill selection (handles Meta Trigger groups like Cast on Elemental Ailment -> Comet!)
+local function saveSkillSelectionState()
+  local state = {
+    mainSocketGroup = build and build.mainSocketGroup or 1,
+    activeSkills = {},
+  }
+  if build and build.skillsTab and build.skillsTab.socketGroupList then
+    for i, grp in ipairs(build.skillsTab.socketGroupList) do
+      if grp then
+        state.activeSkills[i] = {
+          mainActiveSkill = grp.mainActiveSkill,
+          mainActiveSkillCalcs = grp.mainActiveSkillCalcs,
+        }
+      end
+    end
+  end
+  return state
+end
+
+local function restoreSkillSelectionState(state, skipRebuild)
+  if not state or not build then return end
+  if build.skillsTab and build.skillsTab.socketGroupList then
+    for i, saved in pairs(state.activeSkills or {}) do
+      local grp = build.skillsTab.socketGroupList[i]
+      if grp then
+        grp.mainActiveSkill = saved.mainActiveSkill
+        grp.mainActiveSkillCalcs = saved.mainActiveSkillCalcs
+      end
+    end
+  end
+  build.mainSocketGroup = state.mainSocketGroup
+  if not skipRebuild then
+    rebuildCalcs()
+  end
+end
+
+-- Activates socket group gIdx and auto-resolves Meta Trigger groups to their damaging sub-skill (e.g. Cast on Elemental Ailment -> Comet).
+local function activateBestSubSkillForGroup(gIdx)
+  if not build or not build.skillsTab or not build.skillsTab.socketGroupList then
+    return nil, 1, "Main Skill", "Main Skill"
+  end
+  local grp = build.skillsTab.socketGroupList[gIdx]
+  if not grp then return nil, 1, "Main Skill", "Main Skill" end
+  build.mainSocketGroup = gIdx
+  pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+  rebuildCalcs()
+
+  local bestIdx = num(grp.mainActiveSkill, 1)
+  local curScore = extractSkillScore(build.calcsTab and build.calcsTab.mainOutput)
+  if (curScore.rawDps < 1.0 and curScore.rawAvg < 1.0) and grp.displaySkillList and #grp.displaySkillList > 1 then
+    local bestDps = curScore.rawDps
+    local bestAvg = curScore.rawAvg
+    for i = 1, #grp.displaySkillList do
+      grp.mainActiveSkill = i
+      grp.mainActiveSkillCalcs = i
+      rebuildCalcs()
+      local sc = extractSkillScore(build.calcsTab and build.calcsTab.mainOutput)
+      if (sc.rawDps > bestDps + 0.01) or (bestDps < 1.0 and sc.rawDps < 1.0 and sc.rawAvg > bestAvg + 0.01) then
+        bestDps = sc.rawDps
+        bestAvg = sc.rawAvg
+        bestIdx = i
+      end
+    end
+    grp.mainActiveSkill = bestIdx
+    grp.mainActiveSkillCalcs = bestIdx
+    rebuildCalcs()
+  end
+
+  local fullLabel, shortLabel = formatGroupSkillLabels(grp, bestIdx)
+  return grp, bestIdx, fullLabel, shortLabel
+end
+
+-- Resolve which socket group indices to evaluate (explicit user-selected groups up to 4, else best damaging group fallback)
+local function resolveTargetSkillGroups(selectedSkillGroups)
+  local list = {}
+  local seen = {}
+  local sgList = build and build.skillsTab and build.skillsTab.socketGroupList
+  if not sgList or #sgList == 0 then return list end
+
+  if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 then
+    for _, rawIdx in ipairs(selectedSkillGroups) do
+      local gIdx = tonumber(rawIdx)
+      if gIdx and not seen[gIdx] and sgList[gIdx] and sgList[gIdx].enabled ~= false and sgList[gIdx].gemList and sgList[gIdx].gemList[1] then
+        seen[gIdx] = true
+        table.insert(list, gIdx)
+        if #list >= 4 then break end
+      end
+    end
+    if #list > 0 then return list end
+  end
+
+  -- Fallback when no explicit selection provided: check current mainSocketGroup first; if 0 dmg, find best damaging enabled group
+  local curIdx = num(build.mainSocketGroup, 1)
+  if sgList[curIdx] and sgList[curIdx].gemList and sgList[curIdx].gemList[1] then
+    local saved = saveSkillSelectionState()
+    local bestG = curIdx
+    local bestDps = 0
+    local bestAvg = 0
+    pcall(function()
+      activateBestSubSkillForGroup(curIdx)
+      local sc = extractSkillScore(build.calcsTab and build.calcsTab.mainOutput)
+      bestDps = sc.rawDps
+      bestAvg = sc.rawAvg
+      if bestDps < 1.0 and bestAvg < 1.0 then
+        for i, grp in ipairs(sgList) do
+          if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] and i ~= curIdx then
+            activateBestSubSkillForGroup(i)
+            local gsc = extractSkillScore(build.calcsTab and build.calcsTab.mainOutput)
+            if (gsc.rawDps > bestDps + 0.01) or (bestDps < 1.0 and gsc.rawDps < 1.0 and gsc.rawAvg > bestAvg + 0.01) then
+              bestDps = gsc.rawDps
+              bestAvg = gsc.rawAvg
+              bestG = i
+            end
+          end
+        end
+      end
+    end)
+    restoreSkillSelectionState(saved)
+    return { bestG }
+  end
+
+  for i, grp in ipairs(sgList) do
+    if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] then
+      return { i }
+    end
+  end
+  return list
+end
+
+-- Shallow copy of numeric offensive & defensive fields from build.calcsTab.mainOutput
+local function snapshotRawMainOutput()
+  local out = (build and build.calcsTab and build.calcsTab.mainOutput) or {}
+  local minTbl = type(out.Minion) == "table" and {
+    CombinedDPS = out.Minion.CombinedDPS,
+    TotalDPS = out.Minion.TotalDPS,
+    AverageDamage = out.Minion.AverageDamage,
+  } or nil
+  return {
+    CombinedDPS = out.CombinedDPS,
+    FullDPS = out.FullDPS,
+    TotalDPS = out.TotalDPS,
+    AverageDamage = out.AverageDamage,
+    Minion = minTbl,
+    Speed = out.Speed,
+    HitChance = out.HitChance,
+    CritChance = out.CritChance,
+    CritMultiplier = out.CritMultiplier,
+    ManaCost = out.ManaCost,
+    ManaCostPerSecond = out.ManaCostPerSecond,
+    ManaRegenRecovery = out.ManaRegenRecovery,
+    ManaRegen = out.ManaRegen,
+    ManaLeechGainRate = out.ManaLeechGainRate,
+    NetManaRegen = out.NetManaRegen,
+    TotalEHP = out.TotalEHP,
+    Life = out.Life,
+    EnergyShield = out.EnergyShield,
+    LifeRegenRecovery = out.LifeRegenRecovery,
+    LifeRegen = out.LifeRegen,
+    LifeLeechGainRate = out.LifeLeechGainRate,
+    EnergyShieldRecharge = out.EnergyShieldRecharge,
+    EnergyShieldRechargeDelay = out.EnergyShieldRechargeDelay,
+    EnergyShieldRegenRecovery = out.EnergyShieldRegenRecovery,
+    EnergyShieldLeechGainRate = out.EnergyShieldLeechGainRate,
+    Ward = out.Ward,
+    WardRegenRecovery = out.WardRegenRecovery,
+    Mana = out.Mana,
+    Spirit = out.Spirit,
+    SpiritUnreserved = out.SpiritUnreserved,
+    Armour = out.Armour,
+    ArmourAppliesToElemental = out.ArmourAppliesToElemental,
+    Evasion = out.Evasion,
+    MeleeEvadeChance = out.MeleeEvadeChance,
+    EvadeChance = out.EvadeChance,
+    ProjectileEvadeChance = out.ProjectileEvadeChance,
+    DeflectChance = out.DeflectChance,
+    DeflectEffect = out.DeflectEffect,
+    BlockChance = out.BlockChance,
+    StunThreshold = out.StunThreshold,
+    AilmentThreshold = out.AilmentThreshold,
+    EffectiveMovementSpeedMod = out.EffectiveMovementSpeedMod,
+    ChaosInoculation = out.ChaosInoculation,
+    FireResist = out.FireResist,
+    ColdResist = out.ColdResist,
+    LightningResist = out.LightningResist,
+    ChaosResist = out.ChaosResist,
+    EnemyFireResist = out.EnemyFireResist,
+    FireResistEnemy = out.FireResistEnemy,
+    EnemyColdResist = out.EnemyColdResist,
+    ColdResistEnemy = out.ColdResistEnemy,
+    EnemyLightningResist = out.EnemyLightningResist,
+    LightningResistEnemy = out.LightningResistEnemy,
+    PhysicalMaximumHitTaken = out.PhysicalMaximumHitTaken,
+    FireMaximumHitTaken = out.FireMaximumHitTaken,
+    ColdMaximumHitTaken = out.ColdMaximumHitTaken,
+    LightningMaximumHitTaken = out.LightningMaximumHitTaken,
+    ChaosMaximumHitTaken = out.ChaosMaximumHitTaken,
+    Str = out.Str,
+    Dex = out.Dex,
+    Int = out.Int,
+  }
+end
+
+-- Pin each target group's exact active sub-skill ONCE before item mutations (prevents comparing two different sub-skills & cuts recalcs by 50%+!)
+local function pinTargetSkillGroups(targetGroups)
+  local pinned = {}
+  local beforeSnaps = {}
+  local primaryRaw = nil
+  for _, gIdx in ipairs(targetGroups) do
+    local grp, activeIdx, fullLabel, shortLabel = activateBestSubSkillForGroup(gIdx)
+    if grp then
+      local rawOut = snapshotRawMainOutput()
+      if not primaryRaw then primaryRaw = rawOut end
+      local score = extractSkillScore(rawOut)
+      local metricLabel = (score.rawDps >= 1.0 or score.rawAvg < 1.0) and "DPS" or "Avg Hit"
+      local displayVal = metricLabel == "DPS" and round1(score.rawDps) or round1(score.rawAvg)
+      table.insert(pinned, {
+        gIdx = gIdx,
+        activeIdx = activeIdx,
+        skillName = fullLabel,
+        shortName = shortLabel,
+      })
+      table.insert(beforeSnaps, {
+        socketGroupIndex = gIdx,
+        activeIdx = activeIdx,
+        skillName = fullLabel,
+        shortName = shortLabel,
+        metricLabel = metricLabel,
+        displayVal = displayVal,
+        rawDps = score.rawDps,
+        rawAvg = score.rawAvg,
+        rawOut = rawOut,
+      })
+    end
+  end
+  if not primaryRaw then primaryRaw = snapshotRawMainOutput() end
+  return pinned, beforeSnaps, primaryRaw
+end
+
+-- Fast pinned measurement after equipping candidate gear: uses the EXACT pinned {gIdx, activeIdx} without re-selecting sub-skills!
+local function measurePinnedGroups(pinned)
+  local snaps = {}
+  local primaryRaw = nil
+  local sgList = build and build.skillsTab and build.skillsTab.socketGroupList
+  if not sgList then return snaps, snapshotRawMainOutput() end
+  for _, p in ipairs(pinned) do
+    local grp = sgList[p.gIdx]
+    if grp then
+      build.mainSocketGroup = p.gIdx
+      grp.mainActiveSkill = p.activeIdx
+      grp.mainActiveSkillCalcs = p.activeIdx
+      rebuildCalcs()
+      local rawOut = snapshotRawMainOutput()
+      if not primaryRaw then primaryRaw = rawOut end
+      local score = extractSkillScore(rawOut)
+      local metricLabel = (score.rawDps >= 1.0 or score.rawAvg < 1.0) and "DPS" or "Avg Hit"
+      local displayVal = metricLabel == "DPS" and round1(score.rawDps) or round1(score.rawAvg)
+      table.insert(snaps, {
+        socketGroupIndex = p.gIdx,
+        activeIdx = p.activeIdx,
+        skillName = p.skillName,
+        shortName = p.shortName,
+        metricLabel = metricLabel,
+        displayVal = displayVal,
+        rawDps = score.rawDps,
+        rawAvg = score.rawAvg,
+        rawOut = rawOut,
+      })
+    end
+  end
+  if not primaryRaw then primaryRaw = snapshotRawMainOutput() end
+  return snaps, primaryRaw
+end
+
+-- Measure all target skill groups under the current equipped state & scenario (caller handles save/restore!)
+local function measureSelectedGroups(targetGroups)
+  local _, snaps, primaryRaw = pinTargetSkillGroups(targetGroups)
+  return snaps, primaryRaw
+end
+
+local function buildScenarioStatsWithPerSkill(targetGroups)
+  local saved = saveSkillSelectionState()
+  local snaps, primaryRaw = nil, nil
+  local okM = pcall(function()
+    snaps, primaryRaw = measureSelectedGroups(targetGroups)
+  end)
+  restoreSkillSelectionState(saved)
+  local out = extractOutput(primaryRaw or (build.calcsTab and build.calcsTab.mainOutput))
+  if okM and snaps and #snaps > 0 then
+    local perSkill = {}
+    local sumDps = 0
+    local hasDpsSkill = false
+    local sumAvg = 0
+    for _, s in ipairs(snaps) do
+      if s.metricLabel == "DPS" and s.rawDps >= 1.0 then
+        sumDps = sumDps + s.rawDps
+        hasDpsSkill = true
+      elseif s.rawAvg >= 1.0 then
+        sumAvg = sumAvg + s.rawAvg
+      end
+      table.insert(perSkill, {
+        socketGroupIndex = s.socketGroupIndex,
+        skillName = s.skillName,
+        shortName = s.shortName,
+        metricLabel = s.metricLabel,
+        value = s.displayVal,
+        dps = round1(s.rawDps),
+        averageDamage = round1(s.rawAvg),
+      })
+    end
+    out.perSkill = perSkill
+    if hasDpsSkill then
+      out.combinedDps = round1(sumDps)
+      out.primaryMetricLabel = "DPS"
+    elseif sumAvg >= 1.0 then
+      out.combinedDps = round1(sumAvg)
+      out.primaryMetricLabel = "Avg Hit"
+    else
+      out.primaryMetricLabel = "DPS"
+    end
+  end
+  return out
+end
+
+-- Compare beforeSnaps vs afterSnaps across all selected skill groups and compute headline + per-skill deltas
+local function compareMultiSkillSnaps(beforeSnaps, afterSnaps)
+  local perSkill = {}
+  local sumBeforeDps, sumAfterDps = 0, 0
+  local hasDpsBefore, hasDpsAfter = false, false
+  local sumBeforeAvg, sumAfterAvg = 0, 0
+  local hasAvgBefore = false
+
+  for i, bSnap in ipairs(beforeSnaps) do
+    local aSnap = afterSnaps[i]
+    if aSnap then
+      local delta = computeSkillDelta(bSnap.rawOut, aSnap.rawOut)
+      if delta.metricLabel == "DPS" then
+        sumBeforeDps = sumBeforeDps + delta.rawBefore
+        sumAfterDps = sumAfterDps + delta.rawAfter
+        if delta.rawBefore >= 1.0 then hasDpsBefore = true end
+        if delta.rawAfter >= 1.0 then hasDpsAfter = true end
+      else
+        sumBeforeAvg = sumBeforeAvg + delta.rawBefore
+        sumAfterAvg = sumAfterAvg + delta.rawAfter
+        if delta.rawBefore >= 1.0 then hasAvgBefore = true end
+      end
+      table.insert(perSkill, {
+        socketGroupIndex = bSnap.socketGroupIndex,
+        skillName = bSnap.skillName,
+        shortName = bSnap.shortName,
+        metricLabel = delta.metricLabel,
+        before = delta.beforeVal,
+        after = delta.afterVal,
+        dpsDeltaPct = delta.pct,
+        absDelta = delta.absDelta,
+        fromZero = delta.fromZero,
+      })
+    end
+  end
+
+  local headlinePct = 0.0
+  local headlineMetric = "DPS"
+  local headlineFromZero = false
+  if hasDpsBefore and sumBeforeDps > 1e-6 then
+    headlinePct = round1(((sumAfterDps - sumBeforeDps) / sumBeforeDps) * 100)
+    headlineMetric = "DPS"
+  elseif hasAvgBefore and sumBeforeAvg > 1e-6 then
+    headlinePct = round1(((sumAfterAvg - sumBeforeAvg) / sumBeforeAvg) * 100)
+    headlineMetric = "Avg Hit"
+  elseif sumBeforeDps > 1e-6 then
+    headlinePct = round1(((sumAfterDps - sumBeforeDps) / sumBeforeDps) * 100)
+    headlineMetric = "DPS"
+  elseif hasDpsAfter then
+    headlinePct = nil
+    headlineFromZero = true
+    headlineMetric = "DPS"
+  elseif #perSkill == 1 and perSkill[1].dpsDeltaPct ~= nil then
+    headlinePct = perSkill[1].dpsDeltaPct
+    headlineMetric = perSkill[1].metricLabel
+  end
+
+  return perSkill, headlinePct, headlineMetric, headlineFromZero
 end
 
 local function detectManualBuffs()
@@ -339,18 +899,19 @@ local function loadBuildXml(xmlText, name, opts)
   currentRawXml = xmlText
   currentCharName = nextCharName
 
-  local rawUnbuffed = extractOutput(build.calcsTab.mainOutput)
+  local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
+  local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
   local charLvl = num(build.characterLevel, 1)
   local actGuess, actResPen = inferCampaignActFromLevel(charLvl)
 
   applyScenario("unbuffed", opts)
-  local unbuffedActAdjusted = extractOutput(build.calcsTab.mainOutput)
+  local unbuffedActAdjusted = buildScenarioStatsWithPerSkill(targetGroups)
 
   applyScenario("mapping", opts)
-  local mappingStats = extractOutput(build.calcsTab.mainOutput)
+  local mappingStats = buildScenarioStatsWithPerSkill(targetGroups)
 
   applyScenario("bossing", opts)
-  local bossingStats = extractOutput(build.calcsTab.mainOutput)
+  local bossingStats = buildScenarioStatsWithPerSkill(targetGroups)
 
   -- Default active state to the requested farming goal (or balanced -> bossing for honest single-target math)
   local goal = tostring((opts and opts.farmingGoal) or "balanced"):lower()
@@ -365,6 +926,7 @@ local function loadBuildXml(xmlText, name, opts)
     characterLevel = charLvl,
     inferredAct = actGuess,
     appliedResPenalty = actResPen,
+    selectedSkillGroups = targetGroups,
     rawUnbuffed = rawUnbuffed,
     unbuffed = unbuffedActAdjusted,
     mapping = mappingStats,
@@ -946,7 +1508,8 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
     return { mainSkill = "", availableNow = {}, lineageSupports = {}, utilityOptions = {}, synergySupports = {}, currentSupports = {} }
   end
 
-  local mainSkillName = (grp.gemList[1].gemData and grp.gemList[1].gemData.name) or grp.gemList[1].nameSpec or "Main Skill"
+  local activeIdx = num(grp.mainActiveSkill, 1)
+  local mainSkillName, mainShortName = formatGroupSkillLabels(grp, activeIdx)
   local equippedNames = {}
   local currentSupports = {}
   for i = 2, #grp.gemList do
@@ -954,11 +1517,13 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
     local gName = (g.gemData and g.gemData.name) or g.nameSpec or ""
     if gName ~= "" then
       equippedNames[gName:lower()] = true
-      table.insert(currentSupports, gName)
+      local isSup = (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support)
+      if isSup or not (g.gemData and g.gemData.grantedEffect) then
+        table.insert(currentSupports, gName)
+      end
     end
   end
 
-  local baseDps = num(calcBase.CombinedDPS, num(calcBase.TotalDPS, num(calcBase.AverageDamage, 0)))
   local availableNow = {}
   local lineageSupports = {}
   local utilityOptions = {}
@@ -995,15 +1560,16 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
           grp.gemList[slotIdx] = nil
 
           if cOk and out then
-            local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
-            local dPct = pctDelta(baseDps, newDps)
+            local sDelta = computeSkillDelta(calcBase, out)
+            local dPct = num(sDelta.pct, 0)
             local tip = extractSupportTooltipInfo(gemData)
             local desc = tip.description
             local warnings, tags = analyzeSupportTraps(gName, desc, tip.statLines, calcBase, out, mechanicProfile)
             local entry = {
               name = gName,
               dpsDeltaPct = dPct,
-              dpsAbs = round1(newDps - baseDps),
+              metricLabel = sDelta.metricLabel,
+              dpsAbs = sDelta.absDelta,
               manaCostDelta = round1(num(out.ManaCost, 0) - num(calcBase.ManaCost, 0)),
               lineage = isLineageSupport(gemData),
               reqLevel = num(gemData.reqLevel, 1),
@@ -1102,9 +1668,8 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
         addSet[node] = true
         local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
         if cOk and out then
-          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+          local dPct = num(computeSkillDelta(calcBase, out).pct, 0)
           local newEhp = num(out.TotalEHP, 0)
-          local dPct = pctDelta(baseDps, newDps)
           local ePct = pctDelta(baseEhp, newEhp)
           local pts = math.max(1, num(node.pathDist, 1))
           if dPct > 0.5 or ePct > 0.5 then
@@ -1131,9 +1696,8 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
         local remSet = { [node] = true }
         local cOk, out = pcall(calcFunc, { removeNodes = remSet }, false, nil, false)
         if cOk and out then
-          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
           local newEhp = num(out.TotalEHP, 0)
-          local lossDps = round1(-pctDelta(baseDps, newDps))
+          local lossDps = round1(-num(computeSkillDelta(calcBase, out).pct, 0))
           local lossEhp = round1(-pctDelta(baseEhp, newEhp))
           table.insert(respecCandidates, {
             id = tostring(id),
@@ -1165,9 +1729,8 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
           local addSet = { [node] = true }
           local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
           if cOk and out then
-            local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+            local dPct = num(computeSkillDelta(calcBase, out).pct, 0)
             local newEhp = num(out.TotalEHP, 0)
-            local dPct = pctDelta(baseDps, newDps)
             local ePct = pctDelta(baseEhp, newEhp)
             table.insert(ascendancyOrder, {
               id = tostring(id),
@@ -1194,9 +1757,8 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
         local addSet = { [node] = true }
         local cOk, out = pcall(calcFunc, { addNodes = addSet }, false, nil, false)
         if cOk and out then
-          local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+          local dPct = num(computeSkillDelta(calcBase, out).pct, 0)
           local newEhp = num(out.TotalEHP, 0)
-          local dPct = pctDelta(baseDps, newDps)
           local ePct = pctDelta(baseEhp, newEhp)
           if dPct > 0.8 or ePct > 0.8 then
             local emotions = {}
@@ -1296,9 +1858,8 @@ local function runStatWeights(calcFunc, calcBase, mechanicProfile)
       end)
       build.configTab.input.customMods = customTextBase
       if cOk and out then
-        local newDps = num(out.CombinedDPS, num(out.TotalDPS, num(out.AverageDamage, 0)))
+        local dPct = num(computeSkillDelta(calcBase, out).pct, 0)
         local newEhp = num(out.TotalEHP, 0)
-        local dPct = pctDelta(baseDps, newDps)
         local ePct = pctDelta(baseEhp, newEhp)
         if math.abs(dPct) >= 0.2 or math.abs(ePct) >= 0.2 then
           local row = { label = p.label, dpsDeltaPct = dPct, ehpDeltaPct = ePct }
@@ -1344,84 +1905,290 @@ local function normalizeSlotName(slotRaw)
   return raw
 end
 
-local function simulateSingleItem(slotRaw, itemText)
-  if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
+local function collectItemWarnings(itemObj, b, a, charLvl)
+  local warnings = {}
+  if a.fireRes < 75 and a.fireRes < b.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", b.fireRes, a.fireRes)) end
+  if a.coldRes < 75 and a.coldRes < b.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", b.coldRes, a.coldRes)) end
+  if a.lightningRes < 75 and a.lightningRes < b.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", b.lightningRes, a.lightningRes)) end
+  if itemObj and itemObj.requirements then
+    local reqLvl = num(itemObj.requirements.level, 0)
+    if reqLvl > num(charLvl, 1) then
+      table.insert(warnings, string.format("Requires Level %d (you are Lvl %d)", reqLvl, math.floor(num(charLvl, 1))))
+    end
+    if num(itemObj.requirements.str, 0) > a.str then table.insert(warnings, string.format("Short %d Strength", num(itemObj.requirements.str, 0) - a.str)) end
+    if num(itemObj.requirements.dex, 0) > a.dex then table.insert(warnings, string.format("Short %d Dexterity", num(itemObj.requirements.dex, 0) - a.dex)) end
+    if num(itemObj.requirements.int, 0) > a.int then table.insert(warnings, string.format("Short %d Intelligence", num(itemObj.requirements.int, 0) - a.int)) end
+  end
+  return warnings
+end
+
+local function resGainBelowCap(beforeRes, afterRes)
+  return math.min(75, num(afterRes, 0)) - math.min(75, num(beforeRes, 0))
+end
+
+local function scoreSlotCandidate(cand)
+  local dpsScore = num(cand.dpsDeltaPct, 0)
+  local ehpScore = num(cand.ehpDeltaPct, 0)
+  local rGap = resGainBelowCap(cand.before.fireRes, cand.after.fireRes)
+             + resGainBelowCap(cand.before.coldRes, cand.after.coldRes)
+             + resGainBelowCap(cand.before.lightningRes, cand.after.lightningRes)
+  return dpsScore + (ehpScore * 0.65) + (rGap * 0.25)
+end
+
+local function evalSingleSlotWithBefore(slotName, itemObj, pinnedGroups, beforeSnaps, beforeOut, charLvl)
+  local slotObj = build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[slotName]
+  if not slotObj then
+    return nil, "Slot not found: " .. tostring(slotName)
+  end
+  local savedSlots = {}
+  local addedId = nil
+  local offhandCleared = false
+  local afterSnaps, afterPrimaryRaw = nil, nil
+
+  local okEval, evalErr = pcall(function()
+    savedSlots[slotName] = slotObj.selItemId or 0
+    -- Also preserve Weapon 2 unconditionally when replacing Weapon 1 in case PoB2 auto-clears offhand!
+    if slotName == "Weapon 1" and build.itemsTab.slots["Weapon 2"] then
+      savedSlots["Weapon 2"] = build.itemsTab.slots["Weapon 2"].selItemId or 0
+    end
+    build.itemsTab:AddItem(itemObj, true)
+    if not itemObj.id then error("PoB2 AddItem did not assign item id") end
+    addedId = itemObj.id
+    slotObj:SetSelItemId(addedId)
+
+    -- Accurate 2H Weapon simulation: clear Weapon 2 (Focus/Shield) when equipping a non-Bow 2H weapon in Weapon 1!
+    if slotName == "Weapon 1" and isTwoHandedNoOffhand(itemObj) then
+      local w2Slot = build.itemsTab.slots["Weapon 2"]
+      if w2Slot and (w2Slot.selItemId or 0) ~= 0 then
+        w2Slot:SetSelItemId(0)
+        offhandCleared = true
+      end
+    end
+
+    afterSnaps, afterPrimaryRaw = measurePinnedGroups(pinnedGroups)
+  end)
+
+  -- Unconditional slot + temporary item cleanup
+  pcall(function()
+    for sName, prevId in pairs(savedSlots) do
+      if build.itemsTab.slots[sName] then
+        build.itemsTab.slots[sName]:SetSelItemId(prevId)
+      end
+    end
+    if addedId then
+      if build.itemsTab.items then build.itemsTab.items[addedId] = nil end
+      if build.itemsTab.itemOrderList then
+        for i = #build.itemsTab.itemOrderList, 1, -1 do
+          if build.itemsTab.itemOrderList[i] == addedId then
+            table.remove(build.itemsTab.itemOrderList, i)
+          end
+        end
+      end
+    end
+  end)
+
+  if not okEval or not afterSnaps then
+    return nil, tostring(evalErr or "Simulation failed")
+  end
+
+  local afterOut = extractOutput(afterPrimaryRaw)
+  local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(beforeSnaps, afterSnaps)
+  local warnings = collectItemWarnings(itemObj, beforeOut, afterOut, charLvl)
+  return {
+    ok = true,
+    slot = slotName,
+    itemName = itemObj.name or itemObj.baseName or "Simulated Item",
+    dpsDeltaPct = headlinePct,
+    dpsMetricLabel = headlineMetric,
+    fromZero = headlineFromZero,
+    perSkill = perSkill,
+    offhandCleared = offhandCleared,
+    ehpDeltaPct = pctDelta(beforeOut.totalEhp, afterOut.totalEhp),
+    lifeDelta = afterOut.life - beforeOut.life,
+    esDelta = afterOut.energyShield - beforeOut.energyShield,
+    resDeltas = {
+      fire = afterOut.fireRes - beforeOut.fireRes,
+      cold = afterOut.coldRes - beforeOut.coldRes,
+      lightning = afterOut.lightningRes - beforeOut.lightningRes,
+      chaos = afterOut.chaosRes - beforeOut.chaosRes,
+    },
+    before = beforeOut,
+    after = afterOut,
+    warnings = warnings,
+  }, nil
+end
+
+local function simulateSingleItem(slotRaw, itemText, selectedSkillGroups)
+  if not build or not build.calcsTab or not build.itemsTab then return { ok = false, error = "No build loaded" } end
   if not itemText or itemText == "" then return { ok = false, error = "Empty item text" } end
   local okItem, itemObj = pcall(function() return new("Item"):Item(itemText) end)
   if not okItem or not itemObj or not itemObj.base then
     return { ok = false, error = "PoB2 could not parse item text" }
   end
-  local slot = normalizeSlotName(slotRaw ~= "" and slotRaw or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
-  local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
-  local cOk, out = pcall(calcFunc, { repSlotName = slot, repItem = itemObj }, false, nil, false)
-  if not cOk or not out then
-    return { ok = false, error = "PoB2 simulation failed for slot " .. tostring(slot) }
+
+  local rawTrim = tostring(slotRaw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local primaryAuto = (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1"
+  local slot = normalizeSlotName(rawTrim ~= "" and slotRaw or primaryAuto)
+  local isGenericRing = (rawTrim == "ring") or (rawTrim == "" and normalizeSlotName(primaryAuto) == "Ring 1")
+
+  local targetGroups = resolveTargetSkillGroups(selectedSkillGroups)
+  local savedSel = saveSkillSelectionState()
+  local charLvl = num(build.characterLevel, 1)
+  local bestRes, errMsg = nil, nil
+
+  local okOuter, outerErr = pcall(function()
+    local pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
+    local beforeOut = extractOutput(beforePrimaryRaw)
+
+    if isGenericRing and build.itemsTab.slots["Ring 1"] and build.itemsTab.slots["Ring 2"] then
+      local r1, e1 = evalSingleSlotWithBefore("Ring 1", itemObj, pinnedGroups, beforeSnaps, beforeOut, charLvl)
+      -- Re-parse a fresh Item instance for Ring 2 so PoB2 AddItem never reuses deleted item metadata
+      local okI2, itemObj2 = pcall(function() return new("Item"):Item(itemText) end)
+      local r2, e2 = nil, nil
+      if okI2 and itemObj2 and itemObj2.base then
+        r2, e2 = evalSingleSlotWithBefore("Ring 2", itemObj2, pinnedGroups, beforeSnaps, beforeOut, charLvl)
+      end
+      if r1 and r2 then
+        if scoreSlotCandidate(r2) > scoreSlotCandidate(r1) + 0.05 then
+          bestRes = r2
+        else
+          bestRes = r1
+        end
+        bestRes.testedBothRings = true
+      elseif r1 then
+        bestRes = r1
+      elseif r2 then
+        bestRes = r2
+      else
+        errMsg = e1 or e2 or "Ring simulation failed"
+      end
+    else
+      bestRes, errMsg = evalSingleSlotWithBefore(slot, itemObj, pinnedGroups, beforeSnaps, beforeOut, charLvl)
+    end
+  end)
+
+  -- Unconditionally restore original skill selection & full calcs!
+  restoreSkillSelectionState(savedSel)
+
+  if not okOuter then
+    return { ok = false, error = "PoB2 simulation failed: " .. tostring(outerErr) }
   end
-  local b = extractOutput(calcBase)
-  local a = extractOutput(out)
-  local warnings = {}
-  if a.fireRes < 75 and a.fireRes < b.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", b.fireRes, a.fireRes)) end
-  if a.coldRes < 75 and a.coldRes < b.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", b.coldRes, a.coldRes)) end
-  if a.lightningRes < 75 and a.lightningRes < b.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", b.lightningRes, a.lightningRes)) end
-  if itemObj.requirements then
-    if num(itemObj.requirements.str, 0) > a.str then table.insert(warnings, string.format("Short %d Strength", num(itemObj.requirements.str, 0) - a.str)) end
-    if num(itemObj.requirements.dex, 0) > a.dex then table.insert(warnings, string.format("Short %d Dexterity", num(itemObj.requirements.dex, 0) - a.dex)) end
-    if num(itemObj.requirements.int, 0) > a.int then table.insert(warnings, string.format("Short %d Intelligence", num(itemObj.requirements.int, 0) - a.int)) end
+  if not bestRes then
+    return { ok = false, error = "PoB2 simulation failed for slot " .. tostring(slot) .. (errMsg and (": " .. tostring(errMsg)) or "") }
   end
-  return {
-    ok = true,
-    slot = slot,
-    itemName = itemObj.name or itemObj.baseName or "Simulated Item",
-    dpsDeltaPct = pctDelta(b.combinedDps, a.combinedDps),
-    ehpDeltaPct = pctDelta(b.totalEhp, a.totalEhp),
-    lifeDelta = a.life - b.life,
-    esDelta = a.energyShield - b.energyShield,
-    resDeltas = {
-      fire = a.fireRes - b.fireRes,
-      cold = a.coldRes - b.coldRes,
-      lightning = a.lightningRes - b.lightningRes,
-      chaos = a.chaosRes - b.chaosRes,
-    },
-    before = b,
-    after = a,
-    warnings = warnings,
-  }
+  return bestRes
 end
 
-local function simulateBundle(itemsList)
+local function simulateBundle(itemsList, selectedSkillGroups)
   if not build or not build.itemsTab or not build.calcsTab then return { ok = false, error = "No build loaded" } end
   if type(itemsList) ~= "table" or #itemsList == 0 then return { ok = false, error = "Empty bundle" } end
-  local before = extractOutput(build.calcsTab.mainOutput)
+
+  local targetGroups = resolveTargetSkillGroups(selectedSkillGroups)
+  local savedSel = saveSkillSelectionState()
+  local charLvl = num(build.characterLevel, 1)
+
+  -- Reserve explicit Ring 1 / Ring 2 slots FIRST so generic "Ring" never steals an explicit ring slot!
+  local explicitRing1, explicitRing2 = false, false
+  local genericRingCount = 0
+  local genericRingIdx = nil
+  for idx, entry in ipairs(itemsList) do
+    local rl = tostring(entry.slot or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if rl == "ring 1" then explicitRing1 = true
+    elseif rl == "ring 2" then explicitRing2 = true
+    elseif rl == "ring" then
+      genericRingCount = genericRingCount + 1
+      genericRingIdx = idx
+    end
+  end
+  local preferredRingSlot = nil
+  if genericRingCount == 1 and genericRingIdx and build.itemsTab.slots["Ring 1"] and build.itemsTab.slots["Ring 2"] then
+    if explicitRing1 and not explicitRing2 then
+      preferredRingSlot = "Ring 2"
+    elseif explicitRing2 and not explicitRing1 then
+      preferredRingSlot = "Ring 1"
+    elseif not explicitRing1 and not explicitRing2 then
+      local ringProbe = simulateSingleItem("Ring", itemsList[genericRingIdx].itemText or "", selectedSkillGroups)
+      if ringProbe and ringProbe.ok and (ringProbe.slot == "Ring 1" or ringProbe.slot == "Ring 2") then
+        preferredRingSlot = ringProbe.slot
+      end
+    end
+  end
+
   local savedSlots = {}
   local addedIds = {}
   local simulatedSlots = {}
-
+  local skippedItems = {}
+  local parsedItems = {}
   local usedSlots = {}
-  local okSim, after = pcall(function()
-    for _, entry in ipairs(itemsList) do
+  local equipped2hNoOffhand = false
+  local pinnedGroups, beforeSnaps, beforePrimaryRaw = nil, nil, nil
+  local afterSnaps, afterPrimaryRaw = nil, nil
+
+  local okSim, simErr = pcall(function()
+    pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
+
+    -- Always process Weapon 1 before Weapon 2 so 2H weapons cleanly guard against conflicting offhands!
+    local orderedIdxs = {}
+    for idx = 1, #itemsList do table.insert(orderedIdxs, idx) end
+    table.sort(orderedIdxs, function(a, b)
+      local sa = normalizeSlotName(itemsList[a].slot or "")
+      local sb = normalizeSlotName(itemsList[b].slot or "")
+      local pa = sa == "Weapon 1" and 1 or (sa == "Weapon 2" and 3 or 2)
+      local pb = sb == "Weapon 1" and 1 or (sb == "Weapon 2" and 3 or 2)
+      if pa ~= pb then return pa < pb end
+      return a < b
+    end)
+
+    for _, idx in ipairs(orderedIdxs) do
+      local entry = itemsList[idx]
       local okItem, itemObj = pcall(function() return new("Item"):Item(entry.itemText or "") end)
-      if okItem and itemObj and itemObj.base then
-        local slotName = normalizeSlotName(entry.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "")
-        if slotName == "Ring 1" and usedSlots["Ring 1"] and build.itemsTab.slots["Ring 2"] then
+      if not okItem or not itemObj or not itemObj.base then
+        table.insert(skippedItems, { index = idx, slot = tostring(entry.slot or ""), reason = "Unparseable item text" })
+      else
+        local rl = tostring(entry.slot or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+        local slotName = (idx == genericRingIdx and preferredRingSlot)
+          or normalizeSlotName(entry.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "")
+        if (slotName == "Ring 1" or rl == "ring") and usedSlots["Ring 1"] and not usedSlots["Ring 2"] and build.itemsTab.slots["Ring 2"] then
           slotName = "Ring 2"
+        elseif slotName == "Ring 2" and usedSlots["Ring 2"] and not usedSlots["Ring 1"] and build.itemsTab.slots["Ring 1"] then
+          slotName = "Ring 1"
         end
         local slotObj = build.itemsTab.slots and build.itemsTab.slots[slotName]
-        if slotObj then
+        if not slotObj then
+          table.insert(skippedItems, { index = idx, slot = slotName, reason = "Unknown PoB2 slot" })
+        elseif slotName == "Weapon 2" and equipped2hNoOffhand then
+          table.insert(skippedItems, { index = idx, slot = slotName, reason = "Cannot equip offhand with 2-handed weapon" })
+        elseif usedSlots[slotName] then
+          table.insert(skippedItems, { index = idx, slot = slotName, reason = "Duplicate slot in bundle" })
+        else
           usedSlots[slotName] = true
           if savedSlots[slotName] == nil then
             savedSlots[slotName] = slotObj.selItemId or 0
           end
+          if slotName == "Weapon 1" and build.itemsTab.slots["Weapon 2"] and savedSlots["Weapon 2"] == nil then
+            savedSlots["Weapon 2"] = build.itemsTab.slots["Weapon 2"].selItemId or 0
+          end
           build.itemsTab:AddItem(itemObj, true)
           if itemObj.id then
             table.insert(addedIds, itemObj.id)
+            table.insert(parsedItems, itemObj)
             slotObj:SetSelItemId(itemObj.id)
             table.insert(simulatedSlots, slotName)
+            if slotName == "Weapon 1" and isTwoHandedNoOffhand(itemObj) then
+              equipped2hNoOffhand = true
+              local w2Slot = build.itemsTab.slots["Weapon 2"]
+              if w2Slot and (w2Slot.selItemId or 0) ~= 0 then
+                w2Slot:SetSelItemId(0)
+              end
+            end
           end
         end
       end
     end
-    rebuildCalcs()
-    return extractOutput(build.calcsTab.mainOutput)
+
+    if #simulatedSlots > 0 then
+      afterSnaps, afterPrimaryRaw = measurePinnedGroups(pinnedGroups)
+    end
   end)
 
   -- ALWAYS restore exact original equipped state (clean both items map AND itemOrderList even on error)!
@@ -1443,22 +2210,46 @@ local function simulateBundle(itemsList)
         end
       end
     end
-    rebuildCalcs()
   end)
+  restoreSkillSelectionState(savedSel)
 
-  if not okSim or type(after) ~= "table" then
-    return { ok = false, error = "Bundle simulation failed: " .. tostring(after) }
+  if not okSim or #simulatedSlots == 0 or not beforeSnaps or not afterSnaps then
+    return {
+      ok = false,
+      error = #simulatedSlots == 0 and "No bundle items could be simulated" or ("Bundle simulation failed: " .. tostring(simErr)),
+      skippedItems = skippedItems,
+    }
   end
 
+  local before = extractOutput(beforePrimaryRaw)
+  local after = extractOutput(afterPrimaryRaw)
+  local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(beforeSnaps, afterSnaps)
+
   local warnings = {}
-  if after.fireRes < 75 and after.fireRes < before.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", before.fireRes, after.fireRes)) end
-  if after.coldRes < 75 and after.coldRes < before.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", before.coldRes, after.coldRes)) end
-  if after.lightningRes < 75 and after.lightningRes < before.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", before.lightningRes, after.lightningRes)) end
+  local seenWarn = {}
+  local function pushWarn(w)
+    if not seenWarn[w] then
+      seenWarn[w] = true
+      table.insert(warnings, w)
+    end
+  end
+  if after.fireRes < 75 and after.fireRes < before.fireRes then pushWarn(string.format("Fire Res drops %d%% → %d%%", before.fireRes, after.fireRes)) end
+  if after.coldRes < 75 and after.coldRes < before.coldRes then pushWarn(string.format("Cold Res drops %d%% → %d%%", before.coldRes, after.coldRes)) end
+  if after.lightningRes < 75 and after.lightningRes < before.lightningRes then pushWarn(string.format("Lightning Res drops %d%% → %d%%", before.lightningRes, after.lightningRes)) end
+  for _, pItem in ipairs(parsedItems) do
+    for _, w in ipairs(collectItemWarnings(pItem, before, after, charLvl)) do
+      pushWarn(w)
+    end
+  end
 
   return {
     ok = true,
     slots = simulatedSlots,
-    dpsDeltaPct = pctDelta(before.combinedDps, after.combinedDps),
+    skippedItems = skippedItems,
+    dpsDeltaPct = headlinePct,
+    dpsMetricLabel = headlineMetric,
+    fromZero = headlineFromZero,
+    perSkill = perSkill,
     ehpDeltaPct = pctDelta(before.totalEhp, after.totalEhp),
     lifeDelta = after.life - before.life,
     esDelta = after.energyShield - before.energyShield,
@@ -1471,14 +2262,22 @@ end
 local function simulateWhatIf(req)
   if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
   local ABSENT = {}
-  local before = extractOutput(build.calcsTab.mainOutput)
+  local savedSel = saveSkillSelectionState()
+  local targetGroups = resolveTargetSkillGroups(req.selectedSkillGroups)
+  if targetGroups[1] then
+    pcall(activateBestSubSkillForGroup, targetGroups[1])
+  end
+  local beforeRaw = snapshotRawMainOutput()
+  local before = extractOutput(beforeRaw)
   local notes = {}
   local savedCfg = {}
   local savedGemSlot = nil
   local savedGemPrev = nil
+  local savedW2Id = nil
   local targetGrp = nil
   local cfg = build.configTab and build.configTab.input
   local out = nil
+  local resOutRaw = nil
   local exportedXml = nil
   local exportErr = nil
   local needsFullReload = false
@@ -1558,8 +2357,26 @@ local function simulateWhatIf(req)
       end
     end
 
-    local calcFunc = build.calcsTab:GetMiscCalculator()
     local override = {}
+    if req.itemText and req.itemText ~= "" then
+      local okItem, itemObj = pcall(function() return new("Item"):Item(req.itemText) end)
+      if okItem and itemObj and itemObj.base then
+        local slot = normalizeSlotName((req.slot and req.slot ~= "") and req.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
+        override.repSlotName = slot
+        override.repItem = itemObj
+        if slot == "Weapon 1" and isTwoHandedNoOffhand(itemObj) and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Weapon 2"] then
+          local w2Slot = build.itemsTab.slots["Weapon 2"]
+          if (w2Slot.selItemId or 0) ~= 0 then
+            savedW2Id = w2Slot.selItemId
+            w2Slot:SetSelItemId(0)
+            rebuildCalcs()
+          end
+        end
+        table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
+      end
+    end
+
+    local calcFunc = build.calcsTab:GetMiscCalculator()
 
     if type(req.addNodeNames) == "table" and #req.addNodeNames > 0 then
       override.addNodes = {}
@@ -1593,18 +2410,9 @@ local function simulateWhatIf(req)
       end
     end
 
-    if req.itemText and req.itemText ~= "" then
-      local okItem, itemObj = pcall(function() return new("Item"):Item(req.itemText) end)
-      if okItem and itemObj and itemObj.base then
-        local slot = normalizeSlotName((req.slot and req.slot ~= "") and req.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
-        override.repSlotName = slot
-        override.repItem = itemObj
-        table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
-      end
-    end
-
     local cOk, resOut = pcall(calcFunc, override, false, nil, false)
     if cOk and resOut then
+      resOutRaw = resOut
       out = extractOutput(resOut)
     end
 
@@ -1627,6 +2435,12 @@ local function simulateWhatIf(req)
             build.spec.allocNodes[node.id] = nil
           end
         end
+        if override.repItem and override.repSlotName and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[override.repSlotName] then
+          build.itemsTab:AddItem(override.repItem, true)
+          if override.repItem.id then
+            build.itemsTab.slots[override.repSlotName]:SetSelItemId(override.repItem.id)
+          end
+        end
         if build.spec.BuildAllDependsAndPaths then
           build.spec:BuildAllDependsAndPaths()
         end
@@ -1640,11 +2454,14 @@ local function simulateWhatIf(req)
     end
   end)
 
-  -- UNCONDITIONAL cleanup: restore gem swap, config overrides (deleting originally-nil keys!), or reload XML!
+  -- UNCONDITIONAL cleanup: restore Weapon 2, gem swap, config overrides (deleting originally-nil keys!), skill selection, or reload XML!
   if needsFullReload and currentRawXml then
     pcall(loadBuildXml, currentRawXml, currentCharName, req)
   else
     pcall(function()
+      if savedW2Id ~= nil and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Weapon 2"] then
+        build.itemsTab.slots["Weapon 2"]:SetSelItemId(savedW2Id)
+      end
       if targetGrp and savedGemSlot then
         targetGrp.gemList[savedGemSlot] = savedGemPrev
       end
@@ -1653,20 +2470,20 @@ local function simulateWhatIf(req)
           if prevV == ABSENT then cfg[k] = nil else cfg[k] = prevV end
         end
       end
-      if (targetGrp and savedGemSlot) or next(savedCfg) ~= nil then
-        rebuildCalcs()
-      end
     end)
+    restoreSkillSelectionState(savedSel)
   end
 
   if not okSim or not out then
     return { ok = false, error = "PoB2 what-if calculation failed" .. (simErr and (": " .. tostring(simErr)) or "") }
   end
 
+  local sDelta = computeSkillDelta(beforeRaw, resOutRaw or {})
   return {
     ok = true,
     notes = notes,
-    dpsDeltaPct = pctDelta(before.combinedDps, out.combinedDps),
+    dpsDeltaPct = sDelta.pct ~= nil and sDelta.pct or 0.0,
+    dpsMetricLabel = sDelta.metricLabel,
     ehpDeltaPct = pctDelta(before.totalEhp, out.totalEhp),
     lifeDelta = out.life - before.life,
     esDelta = out.energyShield - before.energyShield,
@@ -1853,24 +2670,24 @@ while true do
             if not loaded.ok then return loaded end
           end
           if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
-          local prevGroup = build.mainSocketGroup
+          local savedSel = saveSkillSelectionState()
           local reqGroup = tonumber(req.socketGroupIndex)
-          local groupTouched = false
+          local targetGroups = resolveTargetSkillGroups(req.selectedSkillGroups)
+          local primaryGroup = (reqGroup and build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[reqGroup])
+            and reqGroup
+            or (targetGroups[1] or num(build.mainSocketGroup, 1))
           local labPayload = nil
           local okLab, labErr = pcall(function()
-            if reqGroup and build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[reqGroup] then
-              build.mainSocketGroup = reqGroup
-              groupTouched = true
-            end
             local goal = tostring(req.farmingGoal or "balanced"):lower()
             applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+            activateBestSubSkillForGroup(primaryGroup)
             local mechanicProfile = buildMechanicProfile(build.calcsTab.mainOutput, req)
             local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
             local supports = runSupportGemScan(calcFunc, calcBase, mechanicProfile)
             local treeData = runPassiveAndAnointScan(calcFunc, calcBase, req.focusTick or 4, req.includeAnoints ~= false)
             local weights, jewelPriority = runStatWeights(calcFunc, calcBase, mechanicProfile)
             local outStats = extractOutput(calcBase)
-            local activeGroupIdx = tonumber(build.mainSocketGroup) or 1
+            local activeGroupIdx = tonumber(build.mainSocketGroup) or primaryGroup
 
             -- Multi-skill rotation support scan (for 2nd-4th checked Main Damage Skills!)
             local additionalSkillSupports = {}
@@ -1880,9 +2697,7 @@ while true do
                 local gIdx = tonumber(rawGIdx)
                 if gIdx and not seenGrp[gIdx] and build.skillsTab.socketGroupList[gIdx] and #additionalSkillSupports < 3 then
                   seenGrp[gIdx] = true
-                  build.mainSocketGroup = gIdx
-                  groupTouched = true
-                  rebuildCalcs()
+                  activateBestSubSkillForGroup(gIdx)
                   local subProf = buildMechanicProfile(build.calcsTab.mainOutput, req)
                   local subCalc, subBase = build.calcsTab:GetMiscCalculator()
                   local subSupps = runSupportGemScan(subCalc, subBase, subProf)
@@ -1895,11 +2710,27 @@ while true do
               end
             end
 
+            -- Also compute fresh multi-skill unbuffed/mapping/bossing snapshot for the Character Snapshot card!
+            applyScenario("unbuffed", req)
+            local unbuffedSnap = buildScenarioStatsWithPerSkill(targetGroups)
+            applyScenario("mapping", req)
+            local mappingSnap = buildScenarioStatsWithPerSkill(targetGroups)
+            applyScenario("bossing", req)
+            local bossingSnap = buildScenarioStatsWithPerSkill(targetGroups)
+            -- Leave active scenario matching the user's requested farming goal!
+            applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+
             labPayload = {
               ok = true,
               scenario = (goal == "mapping" or goal == "mobs") and "mapping" or "bossing",
               socketGroupIndex = activeGroupIdx,
+              selectedSkillGroups = targetGroups,
               stats = outStats,
+              scenarios = {
+                unbuffed = unbuffedSnap,
+                mapping = mappingSnap,
+                bossing = bossingSnap,
+              },
               mechanicProfile = mechanicProfile,
               supportGems = supports,
               additionalSkillSupports = additionalSkillSupports,
@@ -1914,13 +2745,8 @@ while true do
             }
           end)
 
-          -- UNCONDITIONAL restoration of original mainSocketGroup + calcs even if an error occurred mid-scan!
-          pcall(function()
-            build.mainSocketGroup = prevGroup
-            if groupTouched or reqGroup then
-              rebuildCalcs()
-            end
-          end)
+          -- UNCONDITIONAL restoration of original mainSocketGroup + active sub-skills + calcs even if an error occurred mid-scan!
+          restoreSkillSelectionState(savedSel)
 
           if not okLab or not labPayload then
             return { ok = false, error = "PoB2 Lab scan failed: " .. tostring(labErr) }
@@ -1934,7 +2760,7 @@ while true do
           if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
           local goal = tostring(req.farmingGoal or "balanced"):lower()
           applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
-          return simulateSingleItem(req.slot or "", req.itemText or "")
+          return simulateSingleItem(req.slot or "", req.itemText or "", req.selectedSkillGroups)
         elseif cmd == "SIMULATE_BUNDLE" then
           if req.xml and req.xml ~= currentRawXml then
             local loaded = loadBuildXml(req.xml, req.characterName, req)
@@ -1943,7 +2769,7 @@ while true do
           if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
           local goal = tostring(req.farmingGoal or "balanced"):lower()
           applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
-          return simulateBundle(req.items or {})
+          return simulateBundle(req.items or {}, req.selectedSkillGroups)
         elseif cmd == "SIMULATE_WHATIF" then
           if req.xml and req.xml ~= currentRawXml then
             local loaded = loadBuildXml(req.xml, req.characterName, req)

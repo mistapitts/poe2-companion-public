@@ -178,6 +178,8 @@ class Pob2HeadlessEngine {
     this.pobVersion = null;
     this.lastError = null;
     this.customDir = '';
+    this._serialChain = Promise.resolve();
+    this._cancelGen = 0;
   }
 
   setCustomDir(dir = '') {
@@ -190,6 +192,7 @@ class Pob2HeadlessEngine {
   }
 
   cancelActive() {
+    this._cancelGen += 1;
     let hadPending = false;
     for (const [id, entry] of this.pending) {
       hadPending = true;
@@ -409,8 +412,29 @@ if ($rc -ne 0) {
     return bootPromise;
   }
 
-  async sendCommand(payload, timeoutMs = 25000) {
+  sendCommand(payload, timeoutMs = 25000) {
+    // Queue commands serially so a 20s SIMULATE_ITEM timeout NEVER starts ticking while queued behind a 45s LAB_REPORT,
+    // AND stamp _cancelGen so cancelActive() cancels queued commands cleanly without spawning a fresh PoB2 worker!
+    const queuedGen = this._cancelGen;
+    const runTask = () => {
+      if (queuedGen !== this._cancelGen) {
+        return Promise.resolve({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
+      }
+      return this._execCommandNow(payload, timeoutMs, queuedGen);
+    };
+    const next = this._serialChain.then(runTask, runTask);
+    this._serialChain = next.catch(() => {});
+    return next;
+  }
+
+  async _execCommandNow(payload, timeoutMs = 25000, queuedGen = this._cancelGen) {
+    if (queuedGen !== this._cancelGen) {
+      return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+    }
     const started = await this.ensureStarted();
+    if (queuedGen !== this._cancelGen) {
+      return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+    }
     if (!started.ok) return started;
     if (!this.proc || !this.proc.stdin.writable) {
       return { ok: false, error: 'PoB2 engine stdin not writable' };
@@ -422,7 +446,6 @@ if ($rc -ne 0) {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        // Retire wedged worker so next call starts clean instead of accumulating stuck native work
         if (this.proc === childRef) this.stop();
         resolve({ ok: false, error: `PoB2 calculation timed out (${payload.cmd})` });
       }, timeoutMs);
@@ -444,7 +467,8 @@ if ($rc -ne 0) {
       characterName,
       waystoneTier: opts.waystoneTier || 'auto',
       farmingGoal: opts.farmingGoal || 'balanced',
-    }, 20000);
+      selectedSkillGroups: Array.isArray(opts.selectedSkillGroups) ? opts.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+    }, 25000);
   }
 
   async runLabReport(xml, opts = {}) {
@@ -461,7 +485,7 @@ if ($rc -ne 0) {
     }, 55000);
   }
 
-  async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced' } = {}) {
+  async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     return this.sendCommand({
       cmd: 'SIMULATE_ITEM',
       xml,
@@ -470,10 +494,11 @@ if ($rc -ne 0) {
       characterName,
       waystoneTier,
       farmingGoal,
-    }, 20000);
+      selectedSkillGroups: Array.isArray(selectedSkillGroups) ? selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+    }, 25000);
   }
 
-  async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced' } = {}) {
+  async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     return this.sendCommand({
       cmd: 'SIMULATE_BUNDLE',
       xml,
@@ -481,7 +506,8 @@ if ($rc -ne 0) {
       characterName,
       waystoneTier,
       farmingGoal,
-    }, 25000);
+      selectedSkillGroups: Array.isArray(selectedSkillGroups) ? selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+    }, 30000);
   }
 
   async simulateWhatIf(xml, req = {}) {
@@ -495,6 +521,7 @@ if ($rc -ne 0) {
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
+      selectedSkillGroups: Array.isArray(req.selectedSkillGroups) ? req.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
       exportXml: Boolean(req.exportCode),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
