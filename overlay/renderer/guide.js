@@ -297,6 +297,66 @@
     };
   }
 
+  function sortBossAttacks(attacks = []) {
+    const rank = { scripted_kill: 0, lethal_risk: 1, danger: 2, normal: 3 };
+    return (Array.isArray(attacks) ? attacks : [])
+      .map((atk, idx) => ({ atk, idx }))
+      .sort((a, b) => {
+        const ra = rank[a.atk?.risk] ?? 3;
+        const rb = rank[b.atk?.risk] ?? 3;
+        return ra !== rb ? ra - rb : a.idx - b.idx;
+      })
+      .map((x) => x.atk);
+  }
+
+  function getBossRiskBadge(risk = '') {
+    if (risk === 'scripted_kill') return { cls: 'scripted-kill', label: 'INSTANT DEATH' };
+    if (risk === 'lethal_risk') return { cls: 'lethal-risk', label: 'LETHAL RISK' };
+    if (risk === 'danger') return { cls: 'danger', label: 'DANGER' };
+    return { cls: 'normal', label: 'TIP' };
+  }
+
+  function renderBossAttacksGuideHtml(attacks = [], searchQuery = '') {
+    const sorted = sortBossAttacks(attacks);
+    if (!sorted.length) return '';
+    const q = norm(searchQuery);
+    const lethalCount = sorted.filter((a) => a?.risk === 'scripted_kill' || a?.risk === 'lethal_risk').length;
+    const rows = sorted.map((atk) => {
+      const rm = getBossRiskBadge(atk?.risk);
+      const metaParts = [atk?.phase, atk?.actor].filter(Boolean);
+      const metaTag = metaParts.length ? ` <span class="muted small">(${esc(metaParts.join(' · '))})</span>` : '';
+      const hay = [atk?.name, atk?.cue, atk?.response, atk?.effect, atk?.phase, atk?.actor].filter(Boolean).join(' ').toLowerCase();
+      const shouldOpen = Boolean(q && hay.includes(q));
+      return `<details class="boss-attack-details"${shouldOpen ? ' open' : ''}>
+        <summary><span class="boss-risk-badge ${rm.cls}">${rm.label}</span> <strong>${esc(atk?.name || 'Attack')}</strong>${metaTag} <span class="boss-atk-caret">▾</span></summary>
+        <div class="boss-attack-detail-body">
+          ${atk?.cue ? `<div><strong>Cue:</strong> ${esc(atk.cue)}</div>` : ''}
+          ${atk?.response ? `<div><strong>Dodge:</strong> ${esc(atk.response)}</div>` : ''}
+          ${atk?.effect ? `<div class="muted small"><strong>Effect:</strong> ${esc(atk.effect)}</div>` : ''}
+        </div>
+      </details>`;
+    }).join('');
+    return `<div class="boss-guide-attacks-wrap">
+      <div class="boss-guide-attacks-head">Key Attacks &amp; Mechanics (${sorted.length}${lethalCount ? ` · ${lethalCount} Lethal` : ''}) — click any move for dodge timing</div>
+      ${rows}
+    </div>`;
+  }
+
+  function mergeAttackLists(existing = [], incoming = []) {
+    const out = [];
+    const seen = new Set();
+    for (const list of [existing, incoming]) {
+      for (const atk of Array.isArray(list) ? list : []) {
+        if (!atk || !atk.name) continue;
+        const k = norm(atk.id || atk.name);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(atk);
+      }
+    }
+    return out;
+  }
+
   function buildBossDirectory(allZones = [], extraBosses = []) {
     const groups = [
       { id: 'campaign-1-4', icon: '⚔️', title: 'Campaign Bosses (Acts 1–4)', items: [] },
@@ -327,6 +387,7 @@
       if (incoming.location && !existing.location.includes(incoming.zoneName || incoming.location)) {
         existing.location = `${existing.location} / ${incoming.location}`;
       }
+      existing.attacks = mergeAttackLists(existing.attacks, incoming.attacks);
       const dropSet = new Set([...(existing.drops || []), ...(incoming.drops || [])]);
       existing.drops = Array.from(dropSet);
       const aliasSet = new Set([...(existing.aliases || []), ...(incoming.aliases || [])]);
@@ -337,6 +398,8 @@
     for (const z of allZones || []) {
       if (!z.bossTips && !z.isEndgameBossMap) continue;
       const entry = {
+        id: z.bossTips?.id || '',
+        familyId: z.bossTips?.familyId || '',
         boss: z.bossTips?.boss || z.bossName || z.name,
         location: `${formatActLabel(z.act)} · ${z.name}${z.areaLevel ? ` (Lv ${z.areaLevel})` : ''}`,
         zoneName: z.name,
@@ -345,13 +408,14 @@
         watchOut: z.bossTips?.watchOut || '',
         special: z.bossTips?.special || '',
         knownBug: z.bossTips?.knownBug || '',
+        attacks: Array.isArray(z.bossTips?.attacks) ? z.bossTips.attacks.slice() : [],
         drops: [
           ...(z.chaseDrops || []),
           ...(z.rewards || []).filter((r) => r.permanent).map((r) => `★ ${r.reward}`),
         ],
         infoPending: Boolean(z.infoPending),
       };
-      const key = norm(entry.boss);
+      const key = entry.id ? `id:${norm(entry.id)}` : `zone:${norm(z.act)}:${norm(z.name)}:${norm(entry.boss)}`;
       if (bossByKey.has(key)) {
         mergeIntoExisting(bossByKey.get(key), entry);
         continue;
@@ -369,8 +433,9 @@
     }
 
     for (const b of extraBosses || []) {
-      const key = norm(b.boss);
       const extraEntry = {
+        id: b.id || '',
+        familyId: b.familyId || '',
         boss: b.boss,
         location: b.location || b.category || 'Endgame',
         zoneName: b.location || '',
@@ -379,11 +444,20 @@
         watchOut: b.watchOut || '',
         special: b.special || '',
         knownBug: b.knownBug || '',
+        attacks: Array.isArray(b.attacks) ? b.attacks.slice() : [],
         drops: b.drops || [],
         infoPending: false,
       };
+      const key = extraEntry.id ? `id:${norm(extraEntry.id)}` : `extra:${norm(extraEntry.location)}:${norm(extraEntry.boss)}`;
+      const existingByName = !bossByKey.has(key)
+        ? Array.from(bossByKey.values()).find((e) => norm(e.boss) === norm(extraEntry.boss))
+        : null;
       if (bossByKey.has(key)) {
         mergeIntoExisting(bossByKey.get(key), extraEntry);
+        continue;
+      }
+      if (existingByName) {
+        mergeIntoExisting(existingByName, extraEntry);
         continue;
       }
       bossByKey.set(key, extraEntry);
@@ -457,6 +531,10 @@
             z.nextZone,
             z.bossName,
             z.bossTips?.boss,
+            z.bossTips?.watchOut,
+            z.bossTips?.special,
+            z.bossTips?.knownBug,
+            ...(z.bossTips?.attacks || []).map((a) => `${a.name || ''} ${a.cue || ''} ${a.response || ''} ${a.effect || ''} ${a.phase || ''} ${a.actor || ''}`),
             ...(z.chaseDrops || []),
             ...(z.rewards || []).map((r) => `${r.target} ${r.reward}`),
           ]
@@ -512,7 +590,7 @@
           }
           if (z.bossTips) {
             parts.push(
-              `<div class="boss-tip-box" style="margin-top:4px;"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss · ${esc(z.bossTips.boss)}${z.bossTips.damageType ? ` (${esc(z.bossTips.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${esc(z.bossTips.watchOut)}</div>${z.bossTips.special ? `<div class="muted small"><strong>Special:</strong> ${esc(z.bossTips.special)}</div>` : ''}${z.bossTips.knownBug ? `<div class="boss-bug-warn">${esc(z.bossTips.knownBug)}</div>` : ''}</div>`
+              `<div class="boss-tip-box" style="margin-top:4px;"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss · ${esc(z.bossTips.boss)}${z.bossTips.damageType ? ` (${esc(z.bossTips.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${esc(z.bossTips.watchOut)}</div>${renderBossAttacksGuideHtml(z.bossTips.attacks, searchQuery)}${z.bossTips.special ? `<div class="muted small" style="margin-top:4px;"><strong>Special:</strong> ${esc(z.bossTips.special)}</div>` : ''}${z.bossTips.knownBug ? `<div class="boss-bug-warn">${esc(z.bossTips.knownBug)}</div>` : ''}</div>`
             );
           }
           body.innerHTML = parts.join('');
@@ -572,7 +650,18 @@
       for (const grp of groups) {
         const matching = grp.items.filter((b) => {
           if (!q) return true;
-          const hay = [b.boss, b.location, b.zoneName, ...(b.aliases || []), b.damageType, b.watchOut, b.special, b.knownBug, ...(b.drops || [])]
+          const hay = [
+            b.boss,
+            b.location,
+            b.zoneName,
+            ...(b.aliases || []),
+            b.damageType,
+            b.watchOut,
+            b.special,
+            b.knownBug,
+            ...(b.attacks || []).map((a) => `${a.name || ''} ${a.cue || ''} ${a.response || ''} ${a.effect || ''} ${a.phase || ''} ${a.actor || ''}`),
+            ...(b.drops || []),
+          ]
             .join(' ')
             .toLowerCase();
           return hay.includes(q);
@@ -604,6 +693,9 @@
           }
           if (b.watchOut) {
             parts.push(`<div><strong>Watch Out &amp; Dodge:</strong> ${esc(b.watchOut)}</div>`);
+          }
+          if (Array.isArray(b.attacks) && b.attacks.length) {
+            parts.push(renderBossAttacksGuideHtml(b.attacks, searchQuery));
           }
           if (b.special) {
             parts.push(`<div class="muted small"><strong>Special Mechanics:</strong> ${esc(b.special)}</div>`);
@@ -878,10 +970,21 @@
       const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status)) || null;
       const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
 
+      // Determine player's live read-only Runeshape Tome keybind from poe2_production_Config.ini
+      const rk = dialogueStatus?.runeshapeKeybind || null;
+      const tomeKeyTag = rk?.found
+        ? (rk.bound && rk.keyLabel ? `(${rk.keyLabel})` : '(Unbound)')
+        : '(Default: B)';
+      const tomeHowToHtml = rk?.found && rk.bound && rk.keyLabel
+        ? `<strong>How to open Runeshape Tome:</strong> Press <strong>${esc(rk.keyLabel)}</strong> in PoE 2 to open your Runeshape Tome first, then click <strong>Scan Runeshape Tome</strong> and snip the recipe list.`
+        : rk?.found && rk.bound === false
+          ? `<strong>⚠ Runeshape Tome keybind is Unbound in PoE 2</strong> (${esc((rk.inputMode || 'current').toUpperCase())} bindings): Go to <strong>PoE 2 Options → Input → Open Expedition / Runeshape Panel</strong> to bind a key (or open it from the bottom-right in-game menu), pull up the Tome first, then click <strong>Scan Runeshape Tome</strong>.`
+          : `<strong>How to open Runeshape Tome:</strong> Default key is <strong>B</strong> (or check <strong>PoE 2 Options → Input → Open Expedition / Runeshape Panel</strong> if you rebound B). Open the Tome in-game first, then click Scan!`;
+
       // Plain-English explanation banner (zero confusing dev/league jargon!)
       const warn = document.createElement('div');
       warn.className = 'verisium-banner';
-      warn.innerHTML = '<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act\'s <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome (press B)</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder\'s Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.';
+      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act's <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder's Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.`;
       containerEl.appendChild(warn);
 
       // PoE 2 "Output Dialogue to Chat" strictly read-only status banner (never modifies PoE 2 files!)
@@ -892,9 +995,9 @@
           <div style="flex:1;min-width:220px;">
             <strong>⚠ PoE 2's "Output Dialogue to Chat" is currently OFF</strong>
             <div class="small" style="margin-top:2px;">
-              PoE 2 only writes Farrow's Runestone &amp; Vault callouts to <code>Client.txt</code> when this setting is ON. PoE2 Companion never modifies your PoE 2 settings file — turn it on in-game in 3 seconds: <strong>Options → Interface → Chat → Output Dialogue to Chat (ON)</strong>, click <strong>Save</strong>, then click <strong>Re-check Setting</strong>.
+              PoE 2 only writes Farrow's Runestone &amp; Vault callouts to <code>Client.txt</code> when this setting is ON. PoE2 Companion never modifies your PoE 2 settings file — turn it on in-game in 3 seconds: <strong>Options → UI → Chat → Output Dialogue to Chat (ON)</strong>, click <strong>Save</strong>, then click <strong>Re-check Setting</strong>.
             </div>
-            <div class="small muted" style="margin-top:3px;"><strong>Heads up:</strong> Any Runestones or Vaults you already found <em>before</em> turning this on won't populate from your log — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
+            <div class="small muted" style="margin-top:3px;"><strong>Heads up:</strong> Any Runestones or Vaults you already found <em>before</em> turning this on won't populate from your log — check past ones off manually below or use <strong>Scan Runeshape Tome ${esc(tomeKeyTag)}</strong>.</div>
           </div>
           <div class="form-actions" style="flex-shrink:0;">
             <button id="verisium-recheck-dialogue-btn" type="button" class="btn btn-primary btn-sm">🔄 Re-check Setting</button>
@@ -910,7 +1013,7 @@
         okBanner.innerHTML = `
           <div style="flex:1;min-width:220px;">
             <strong>✅ PoE 2's "Output Dialogue to Chat" is now ON!</strong>
-            <div class="small" style="margin-top:2px;">Future Runestones &amp; Vaults will now auto-check live as Farrow calls them out. <strong>Any runes you already found before turning this on won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
+            <div class="small" style="margin-top:2px;">Future Runestones &amp; Vaults will now auto-check live as Farrow calls them out. <strong>Any runes you already found before turning this on won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome ${esc(tomeKeyTag)}</strong>.</div>
           </div>
           <button id="verisium-dismiss-dialogue-btn" type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;">Got it ✓</button>
         `;
@@ -920,17 +1023,18 @@
         containerEl.appendChild(okBanner);
       }
 
-      // Progress + Auto-Detect + Runeshape Tome (B) OCR Scanner Toolbar
+      // Progress + Auto-Detect + Runeshape Tome OCR Scanner Toolbar
       const toolbar = document.createElement('div');
       toolbar.className = 'verisium-toolbar';
       toolbar.innerHTML = `
         <div style="flex:1;min-width:220px;">
           <div><strong>Campaign Unlocks:</strong> ${campaignDone} / ${campaignItems.length} (${pct}%) <span class="muted small">· Ancient Runes: ${ancientDone}/${ancientItems.length}</span></div>
           <div class="verisium-progress-track"><div class="verisium-progress-fill" style="width:${pct}%;"></div></div>
+          <div class="small muted" style="margin-top:4px;">${tomeHowToHtml}</div>
         </div>
         <div class="form-actions">
           <button id="verisium-scan-log-btn" type="button" class="btn btn-primary btn-sm" title="Reads your PoE 2 Client.txt for Farrow's Runestone &amp; Vault dialogue lines (100% read-only &amp; GGG-safe!)">🔍 Auto-Detect from PoE2 Log</button>
-          <button id="verisium-scan-tome-btn" type="button" class="btn btn-secondary btn-sm" title="Press B in PoE 2 to open your Runeshape Tome, click this button, and snip your Tome screen to auto-check unlocked recipes!">📷 Scan Runeshape Tome (B)</button>
+          <button id="verisium-scan-tome-btn" type="button" class="btn btn-secondary btn-sm" title="${rk?.found && rk.bound && rk.keyLabel ? `Open your Runeshape Tome in PoE 2 (${esc(rk.keyLabel)}) first, then click here to snip & scan it!` : 'Open your Runeshape Tome in PoE 2 first (bind under Options → Input if unbound), then click here to snip & scan it!'}">📷 Scan Runeshape Tome ${esc(tomeKeyTag)}</button>
         </div>
       `;
       if (onScanVerisiumLog) {

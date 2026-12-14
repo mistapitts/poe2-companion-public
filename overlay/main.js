@@ -535,6 +535,8 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
 }
 
 let snipInProgress = false;
+let snipGen = 0;
+let snipStartedAt = 0;
 
 async function captureCursorRegionOcr() {
   try {
@@ -572,8 +574,18 @@ async function captureCursorRegionOcr() {
 
 async function captureScreenSnipFromUser() {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Overlay window unavailable.' };
-  if (snipInProgress) return { ok: false, error: 'A screen snip is already in progress.' };
+  if (snipInProgress) {
+    if (Date.now() - snipStartedAt < 2500) {
+      return { ok: false, error: 'A screen snip is already starting.' };
+    }
+    const stillActive = await winInput.isSnipToolActive().catch(() => false);
+    if (stillActive) return { ok: false, error: 'A screen snip is already in progress.' };
+    snipGen += 1;
+    snipInProgress = false;
+  }
+  const myGen = ++snipGen;
   snipInProgress = true;
+  snipStartedAt = Date.now();
   suppressBlurCloseUntil = Date.now() + 48000;
   const prevImg = clipboard.readImage();
   const prevSig = prevImg && !prevImg.isEmpty() ? prevImg.toDataURL().slice(0, 200) + ':' + prevImg.toPNG().length : '';
@@ -581,6 +593,7 @@ async function captureScreenSnipFromUser() {
   const wasVisible = mainWindow.isVisible();
   const wasInteractive = modalOrEditInteractive;
   let capturedDataUrl = '';
+  const startedAt = snipStartedAt;
   try {
     try {
       mainWindow.setAlwaysOnTop(false);
@@ -588,6 +601,7 @@ async function captureScreenSnipFromUser() {
     } catch { /* ignore */ }
 
     await new Promise((r) => setTimeout(r, 180));
+    if (myGen !== snipGen) return { ok: false, cancelled: true, error: 'Snip superseded.' };
     try {
       shell.openExternal('ms-screenclip:');
     } catch {
@@ -597,9 +611,10 @@ async function captureScreenSnipFromUser() {
     const deadline = Date.now() + 45000;
     let sawSnipUi = false;
     let leftSnipUiAt = 0;
-    const isSnipWindow = (t) => /^(?:snipping tool|screen snipping|screen clipping|snip & sketch|windows shell experience)$/i.test(String(t || '').trim());
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 280));
+    const isSnipWindow = (t) => /^(?:screen snipping|screen clipping|snip & sketch|windows shell experience)$/i.test(String(t || '').trim());
+    while (Date.now() < deadline && myGen === snipGen && snipInProgress) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (myGen !== snipGen || !snipInProgress) break;
       const curImg = clipboard.readImage();
       if (curImg && !curImg.isEmpty()) {
         const curPng = curImg.toPNG();
@@ -611,35 +626,43 @@ async function captureScreenSnipFromUser() {
           break;
         }
       }
-      const fg = await winInput.getActiveWindowTitle().catch(() => '');
-      if (isSnipWindow(fg)) {
+      const [fg, snipHostAlive] = await Promise.all([
+        winInput.getActiveWindowTitle().catch(() => ''),
+        winInput.isSnipToolActive().catch(() => false),
+      ]);
+      if (myGen !== snipGen) break;
+      if (isSnipWindow(fg) || snipHostAlive) {
         sawSnipUi = true;
         leftSnipUiAt = 0;
       } else if (sawSnipUi) {
         if (!leftSnipUiAt) leftSnipUiAt = Date.now();
-        else if (Date.now() - leftSnipUiAt >= 1400) break;
+        else if (Date.now() - leftSnipUiAt >= 900) break;
+      } else if (Date.now() - startedAt >= 3500 && (isPoe2GameTitle(fg) || /poe2 companion/i.test(fg) || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()))) {
+        break;
       }
     }
   } finally {
-    snipInProgress = false;
-    suppressBlurCloseUntil = Date.now() + 1500;
-    try {
-      if (wasVisible && !mainWindow.isDestroyed()) {
-        const fgAfter = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
-        const switchedAwayOnCancel = !capturedDataUrl && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
-        if (wasInteractive && !switchedAwayOnCancel) {
-          setOverlayInteractive(true);
-        } else if (switchedAwayOnCancel) {
-          returnFocusToPoe2OnClose = false;
-          lastPoe2Focused = false;
-          sendToRenderer('overlay:force-close-modal', {});
-          setOverlayInteractive(false);
-        } else {
-          mainWindow.showInactive();
-          mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (myGen === snipGen) {
+      snipInProgress = false;
+      suppressBlurCloseUntil = Date.now() + 1500;
+      try {
+        if (wasVisible && !mainWindow.isDestroyed()) {
+          const fgAfter = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
+          const switchedAwayOnCancel = !capturedDataUrl && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
+          if (wasInteractive && !switchedAwayOnCancel) {
+            setOverlayInteractive(true);
+          } else if (switchedAwayOnCancel) {
+            returnFocusToPoe2OnClose = false;
+            lastPoe2Focused = false;
+            sendToRenderer('overlay:force-close-modal', {});
+            setOverlayInteractive(false);
+          } else {
+            mainWindow.showInactive();
+            mainWindow.setAlwaysOnTop(true, 'screen-saver');
+          }
         }
-      }
-    } catch { /* ignore */ }
+      } catch { /* ignore */ }
+    }
   }
 
   if (!capturedDataUrl) {

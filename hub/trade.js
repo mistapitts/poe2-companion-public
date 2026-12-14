@@ -478,8 +478,7 @@ class Poe2TradeClient {
     const listings = (fetchRes?.result || []).map((entry) => {
       const price = entry?.listing?.price || null;
       const fee = Number(entry?.listing?.fee || 0);
-      const method = String(entry?.listing?.method || '').toLowerCase();
-      const isInstantBuyout = fee > 0 || method === 'psapi' || Boolean(entry?.listing?.hideout_token);
+      const isInstantBuyout = fee > 0 || Boolean(entry?.listing?.hideout_token);
       const itemObj = entry?.item || {};
       const rarityLabel = itemObj.frameType === 3 ? 'Unique' : itemObj.frameType === 1 ? 'Magic' : itemObj.frameType === 0 ? 'Normal' : 'Rare';
       const propLines = (itemObj.properties || []).map(formatPropLine).filter(Boolean);

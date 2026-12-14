@@ -294,14 +294,36 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         Start-Sleep -Milliseconds 35
         & $reply 'OK' 'paused'
       }
+    } elseif ($cmd -eq 'IS_SNIP_ACTIVE') {
+      $snip = Get-Process -Name 'ScreenClippingHost' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+      & $reply 'OK' $(if ($snip) { '1' } else { '0' })
     } elseif ($cmd -eq 'CHAT') {
-      $escaped = $arg -replace '([+^%~(){}\\[\\]])', '{$1}'
-      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-      Start-Sleep -Milliseconds 35
-      [System.Windows.Forms.SendKeys]::SendWait($escaped)
-      Start-Sleep -Milliseconds 25
-      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-      & $reply 'OK' 'sent'
+      $cleanCmd = (($arg -replace '[\r\n]+', ' ').Trim())
+      if ([string]::IsNullOrEmpty($cleanCmd)) {
+        & $reply 'OK' 'empty'
+      } else {
+        $fg = [WinUser32]::GetForegroundWindow()
+        $sbFg = New-Object System.Text.StringBuilder 256
+        [void][WinUser32]::GetWindowText($fg, $sbFg, $sbFg.Capacity)
+        if ($sbFg.ToString() -notmatch 'Path of Exile 2') {
+          & $reply 'OK' 'not-focused'
+        } else {
+          $hadText = [System.Windows.Forms.Clipboard]::ContainsText()
+          $prevText = if ($hadText) { [System.Windows.Forms.Clipboard]::GetText() } else { $null }
+          [System.Windows.Forms.Clipboard]::SetText($cleanCmd)
+          $seqW = [WinUser32]::GetClipboardSequenceNumber()
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Start-Sleep -Milliseconds 20
+          [System.Windows.Forms.SendKeys]::SendWait('^a^v')
+          Start-Sleep -Milliseconds 18
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          if ($hadText -and $null -ne $prevText) {
+            Start-Sleep -Milliseconds 450
+            if ([WinUser32]::GetClipboardSequenceNumber() -eq $seqW) { [System.Windows.Forms.Clipboard]::SetText($prevText) }
+          }
+          & $reply 'OK' 'sent'
+        }
+      }
     } else {
       & $reply 'ERR' 'unknown'
     }
@@ -437,6 +459,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Number.isFinite(n) ? n : null;
   }
 
+  async isSnipToolActive() {
+    const res = await this._send('IS_SNIP_ACTIVE', '', 600);
+    return Boolean(res.ok && String(res.value || '').trim() === '1');
+  }
+
   async copyHoveredItem(mode = 'price') {
     const res = await this._send('COPY_ITEM', mode, 1600);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
@@ -467,7 +494,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     // Safety: only fire chat commands when Path of Exile 2 is focused
     const focused = await this.isPoe2Focused();
     if (!focused) return { ok: false, value: 'Path of Exile 2 is not focused' };
-    return this._send('CHAT', command);
+    const res = await this._send('CHAT', command);
+    return {
+      ok: Boolean(res?.ok && res?.value === 'sent'),
+      value: res?.value || 'failed',
+    };
   }
 
   stop() {

@@ -591,24 +591,78 @@ function hasUnsupportedIniEncoding(buf) {
 }
 
 /**
- * Reads `output_all_dialogue_to_chat` from PoE 2's poe2_production_Config.ini (100% read-only).
- * PoE 2 ships with this OFF by default; when OFF, NPC dialogue (including Farrow's Runestone
- * & Vault lines) is NOT written to Client.txt.
+ * Converts a PoE 2 INI Windows Virtual-Key entry (e.g. "66", "85 2", "0") into a human-readable keybind label.
+ */
+function vkCodeToKeyLabel(rawVal = '') {
+  const parts = String(rawVal || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  const vk = Number(parts[0]);
+  if (!Number.isFinite(vk) || vk <= 0) return null;
+  const mod = parts.length > 1 ? Number(parts[1]) : 0;
+
+  let base = '';
+  if (vk >= 65 && vk <= 90) base = String.fromCharCode(vk);
+  else if (vk >= 48 && vk <= 57) base = String.fromCharCode(vk);
+  else if (vk >= 96 && vk <= 105) base = `Num${vk - 96}`;
+  else if (vk >= 112 && vk <= 123) base = `F${vk - 111}`;
+  else {
+    const special = {
+      4: 'Mouse3', 5: 'Mouse4', 6: 'Mouse5',
+      8: 'Backspace', 9: 'Tab', 13: 'Enter', 19: 'Pause', 20: 'CapsLock',
+      27: 'Esc', 32: 'Space', 33: 'PgUp', 34: 'PgDn', 35: 'End', 36: 'Home',
+      37: 'Left', 38: 'Up', 39: 'Right', 40: 'Down', 45: 'Ins', 46: 'Del',
+      106: 'Num*', 107: 'Num+', 109: 'Num-', 110: 'Num.', 111: 'Num/',
+      186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/', 192: '`',
+      219: '[', 220: '\\', 221: ']', 222: "'",
+    };
+    base = special[vk] || `Key(${vk})`;
+  }
+
+  const mods = [];
+  if (Number.isFinite(mod) && mod > 0) {
+    if (mod & 2) mods.push('Ctrl');
+    if (mod & 4) mods.push('Alt');
+    if (mod & 1) mods.push('Shift');
+  }
+  return mods.length ? `${mods.join('+')}+${base}` : base;
+}
+
+/**
+ * Reads `output_all_dialogue_to_chat` AND the player's active Runeshape Tome keybind (`open_expedition_panel`)
+ * from PoE 2's poe2_production_Config.ini (100% read-only — never modifies any PoE 2 files).
  */
 function readPoe2DialogueLogStatus({ documentsDir = '', customPath = '' } = {}) {
   const configPath = findPoe2ConfigIniPath({ documentsDir, customPath });
   if (!configPath) {
-    return { found: false, enabled: null, settingFound: false, configPath: null, unsupportedEncoding: false };
+    return {
+      found: false,
+      enabled: null,
+      settingFound: false,
+      configPath: null,
+      unsupportedEncoding: false,
+      runeshapeKeybind: { found: false, inputMode: 'unknown', bound: null, keyLabel: null },
+    };
   }
   try {
     const buf = fs.readFileSync(configPath);
     if (hasUnsupportedIniEncoding(buf)) {
-      return { found: true, enabled: null, settingFound: false, configPath, unsupportedEncoding: true };
+      return {
+        found: true,
+        enabled: null,
+        settingFound: false,
+        configPath,
+        unsupportedEncoding: true,
+        runeshapeKeybind: { found: false, inputMode: 'unknown', bound: null, keyLabel: null },
+      };
     }
     const raw = buf.toString('utf8').replace(/^\uFEFF/, '');
     const lines = raw.split(/\r?\n/);
     let curSection = '';
     let uiMatch = null;
+    let userInputMode = '';
+    let lastKbmMode = '';
+    let wasdExpRaw = null;
+    let mouseExpRaw = null;
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
@@ -617,20 +671,53 @@ function readPoe2DialogueLogStatus({ documentsDir = '', customPath = '' } = {}) 
         curSection = sec[1].trim().toLowerCase();
         continue;
       }
-      if (curSection !== 'ui') continue;
-      const kv = trimmed.match(/^output_all_dialogue_to_chat\s*=\s*(.+)$/i);
-      if (kv) {
-        const val = kv[1].trim().toLowerCase();
-        uiMatch = val === 'true' || val === '1';
+      if (curSection === 'ui') {
+        const kv = trimmed.match(/^output_all_dialogue_to_chat\s*=\s*(.+)$/i);
+        if (kv) {
+          const val = kv[1].trim().toLowerCase();
+          uiMatch = val === 'true' || val === '1';
+        }
+      } else if (curSection === 'general') {
+        const im = trimmed.match(/^user_input_mode\s*=\s*(.+)$/i);
+        if (im) userInputMode = im[1].trim().toLowerCase();
+        const kbm = trimmed.match(/^last_selected_kbm_input_mode\s*=\s*(.+)$/i);
+        if (kbm) lastKbmMode = kbm[1].trim().toLowerCase();
+      } else if (curSection === 'wasd_action_keys') {
+        const ex = trimmed.match(/^open_expedition_panel\s*=\s*(.+)$/i);
+        if (ex) wasdExpRaw = ex[1].trim();
+      } else if (curSection === 'action_keys') {
+        const ex = trimmed.match(/^open_expedition_panel\s*=\s*(.+)$/i);
+        if (ex) mouseExpRaw = ex[1].trim();
       }
     }
+
+    const activeMode = (userInputMode === 'wasd' || userInputMode === 'mouse')
+      ? userInputMode
+      : (lastKbmMode === 'wasd' || lastKbmMode === 'mouse')
+        ? lastKbmMode
+        : 'mouse';
+    // Never borrow the mouse section's binding when WASD is active (or vice versa) — return unknown if omitted!
+    const rawBind = activeMode === 'wasd' ? wasdExpRaw : mouseExpRaw;
+    const keyLabel = rawBind !== null ? vkCodeToKeyLabel(rawBind) : null;
+    const runeshapeKeybind = rawBind !== null
+      ? { found: true, inputMode: activeMode, bound: Boolean(keyLabel), keyLabel }
+      : { found: false, inputMode: activeMode, bound: null, keyLabel: null };
+
     if (uiMatch !== null) {
-      return { found: true, enabled: uiMatch, settingFound: true, configPath, unsupportedEncoding: false };
+      return { found: true, enabled: uiMatch, settingFound: true, configPath, unsupportedEncoding: false, runeshapeKeybind };
     }
     // Missing key under [UI] defaults to OFF in Path of Exile 2
-    return { found: true, enabled: false, settingFound: false, configPath, unsupportedEncoding: false };
+    return { found: true, enabled: false, settingFound: false, configPath, unsupportedEncoding: false, runeshapeKeybind };
   } catch (err) {
-    return { found: false, enabled: null, settingFound: false, configPath, unsupportedEncoding: false, error: err?.message || 'Read failed' };
+    return {
+      found: false,
+      enabled: null,
+      settingFound: false,
+      configPath,
+      unsupportedEncoding: false,
+      runeshapeKeybind: { found: false, inputMode: 'unknown', bound: null, keyLabel: null },
+      error: err?.message || 'Read failed',
+    };
   }
 }
 
@@ -646,5 +733,6 @@ module.exports = {
   matchRuneshapeTomeOcr,
   findPoe2ConfigIniPath,
   hasUnsupportedIniEncoding,
+  vkCodeToKeyLabel,
   readPoe2DialogueLogStatus,
 };

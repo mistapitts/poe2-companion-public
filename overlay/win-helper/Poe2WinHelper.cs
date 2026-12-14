@@ -20,7 +20,15 @@ namespace Poe2WinHelper
         public const uint KEYEVENTF_KEYUP = 0x0002;
         public const uint MAPVK_VK_TO_VSC = 0;
         public const uint CF_UNICODETEXT = 13;
+        public const uint CF_TEXT = 1;
+        public const uint CF_OEMTEXT = 7;
+        public const uint CF_DIB = 8;
+        public const uint CF_HDROP = 15;
+        public const uint CF_DIBV5 = 17;
+        public const uint GMEM_MOVEABLE = 0x0002;
+        public static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
 
+        public const ushort VK_RETURN = 0x0D;
         public const ushort VK_SHIFT = 0x10;
         public const ushort VK_CONTROL = 0x11;
         public const ushort VK_MENU = 0x12;
@@ -34,6 +42,7 @@ namespace Poe2WinHelper
         public const ushort VK_C = 0x43;
         public const ushort VK_D = 0x44;
         public const ushort VK_Q = 0x51;
+        public const ushort VK_V = 0x56;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
@@ -146,6 +155,30 @@ namespace Poe2WinHelper
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr GetClipboardData(uint uFormat);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint EnumClipboardFormats(uint format);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint RegisterClipboardFormat(string lpszFormat);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateWindowEx(
+            uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+            int x, int y, int nWidth, int nHeight, IntPtr hWndParent,
+            IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalFree(IntPtr hMem);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern IntPtr GlobalLock(IntPtr hMem);
@@ -614,6 +647,307 @@ namespace Poe2WinHelper
             return "";
         }
 
+        private static IntPtr _clipboardOwnerHwnd = IntPtr.Zero;
+        private static uint _cfExcludeMonitor = 0;
+        private static uint _cfCanIncludeHistory = 0;
+        private static uint _cfCanUploadCloud = 0;
+
+        private static IntPtr GetClipboardOwnerHwnd()
+        {
+            if (_clipboardOwnerHwnd != IntPtr.Zero && Native.IsWindow(_clipboardOwnerHwnd))
+            {
+                return _clipboardOwnerHwnd;
+            }
+            _clipboardOwnerHwnd = Native.CreateWindowEx(
+                0, "STATIC", "PoE2CompanionClipboardOwner", 0,
+                0, 0, 0, 0, Native.HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero
+            );
+            return _clipboardOwnerHwnd;
+        }
+
+        private static bool IsSafeHGlobalClipboardFormat(uint fmt)
+        {
+            if (fmt == Native.CF_UNICODETEXT || fmt == Native.CF_TEXT || fmt == Native.CF_OEMTEXT ||
+                fmt == Native.CF_DIB || fmt == Native.CF_DIBV5 || fmt == Native.CF_HDROP)
+            {
+                return true;
+            }
+            // Registered formats (0xC000..0xFFFF) such as HTML Format, Rich Text Format, PNG are HGLOBAL-backed
+            if (fmt >= 0xC000 && fmt <= 0xFFFF) return true;
+            return false;
+        }
+
+        private static List<KeyValuePair<uint, byte[]>> SnapshotClipboardFormatsWithRetry()
+        {
+            const ulong MaxTotalBytes = 24UL * 1024UL * 1024UL; // 24 MB safety cap (covers full 4K screenshots)
+            var owner = GetClipboardOwnerHwnd();
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                if (Native.OpenClipboard(owner))
+                {
+                    try
+                    {
+                        var snapshot = new List<KeyValuePair<uint, byte[]>>();
+                        ulong totalBytes = 0;
+                        uint fmt = Native.EnumClipboardFormats(0);
+                        while (fmt != 0)
+                        {
+                            if (IsSafeHGlobalClipboardFormat(fmt))
+                            {
+                                IntPtr handle = Native.GetClipboardData(fmt);
+                                if (handle != IntPtr.Zero)
+                                {
+                                    ulong size = Native.GlobalSize(handle).ToUInt64();
+                                    if (size > 0 && size <= MaxTotalBytes && totalBytes + size <= MaxTotalBytes)
+                                    {
+                                        IntPtr ptr = Native.GlobalLock(handle);
+                                        if (ptr != IntPtr.Zero)
+                                        {
+                                            try
+                                            {
+                                                var buf = new byte[(int)size];
+                                                Marshal.Copy(ptr, buf, 0, buf.Length);
+                                                snapshot.Add(new KeyValuePair<uint, byte[]>(fmt, buf));
+                                                totalBytes += size;
+                                            }
+                                            finally
+                                            {
+                                                Native.GlobalUnlock(handle);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            fmt = Native.EnumClipboardFormats(fmt);
+                        }
+                        return snapshot;
+                    }
+                    finally
+                    {
+                        Native.CloseClipboard();
+                    }
+                }
+                Thread.Sleep(10);
+            }
+            return null;
+        }
+
+        private static IntPtr AllocHGlobalFromBytes(byte[] data)
+        {
+            if (data == null || data.Length == 0) return IntPtr.Zero;
+            IntPtr hGlobal = Native.GlobalAlloc(Native.GMEM_MOVEABLE, (UIntPtr)data.Length);
+            if (hGlobal == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr ptr = Native.GlobalLock(hGlobal);
+            if (ptr == IntPtr.Zero)
+            {
+                Native.GlobalFree(hGlobal);
+                return IntPtr.Zero;
+            }
+            try
+            {
+                Marshal.Copy(data, 0, ptr, data.Length);
+            }
+            finally
+            {
+                Native.GlobalUnlock(hGlobal);
+            }
+            return hGlobal;
+        }
+
+        private static bool WriteClipboardTextWithRetry(string text, out uint seqAfterWrite)
+        {
+            seqAfterWrite = 0;
+            var owner = GetClipboardOwnerHwnd();
+            if (owner == IntPtr.Zero) return false;
+            var value = text ?? "";
+            var bytes = Encoding.Unicode.GetBytes(value + "\0");
+            if (_cfExcludeMonitor == 0) _cfExcludeMonitor = Native.RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+            if (_cfCanIncludeHistory == 0) _cfCanIncludeHistory = Native.RegisterClipboardFormat("CanIncludeInClipboardHistory");
+            if (_cfCanUploadCloud == 0) _cfCanUploadCloud = Native.RegisterClipboardFormat("CanUploadToCloudClipboard");
+            var zeroDword = new byte[4];
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                // Prepare HGLOBAL buffers BEFORE acquiring or emptying the clipboard so failure never wipes user clipboard
+                IntPtr hText = AllocHGlobalFromBytes(bytes);
+                if (hText == IntPtr.Zero)
+                {
+                    Thread.Sleep(10);
+                    continue;
+                }
+                IntPtr hExcl = _cfExcludeMonitor != 0 ? AllocHGlobalFromBytes(zeroDword) : IntPtr.Zero;
+                IntPtr hHist = _cfCanIncludeHistory != 0 ? AllocHGlobalFromBytes(zeroDword) : IntPtr.Zero;
+                IntPtr hCloud = _cfCanUploadCloud != 0 ? AllocHGlobalFromBytes(zeroDword) : IntPtr.Zero;
+                bool textTransferred = false, exclTransferred = false, histTransferred = false, cloudTransferred = false;
+
+                if (Native.OpenClipboard(owner))
+                {
+                    try
+                    {
+                        if (Native.EmptyClipboard())
+                        {
+                            if (Native.SetClipboardData(Native.CF_UNICODETEXT, hText) != IntPtr.Zero)
+                            {
+                                textTransferred = true;
+                                if (hExcl != IntPtr.Zero && Native.SetClipboardData(_cfExcludeMonitor, hExcl) != IntPtr.Zero) exclTransferred = true;
+                                if (hHist != IntPtr.Zero && Native.SetClipboardData(_cfCanIncludeHistory, hHist) != IntPtr.Zero) histTransferred = true;
+                                if (hCloud != IntPtr.Zero && Native.SetClipboardData(_cfCanUploadCloud, hCloud) != IntPtr.Zero) cloudTransferred = true;
+                                seqAfterWrite = Native.GetClipboardSequenceNumber();
+                                return true;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Native.CloseClipboard();
+                        if (!textTransferred && hText != IntPtr.Zero) try { Native.GlobalFree(hText); } catch { }
+                        if (!exclTransferred && hExcl != IntPtr.Zero) try { Native.GlobalFree(hExcl); } catch { }
+                        if (!histTransferred && hHist != IntPtr.Zero) try { Native.GlobalFree(hHist); } catch { }
+                        if (!cloudTransferred && hCloud != IntPtr.Zero) try { Native.GlobalFree(hCloud); } catch { }
+                    }
+                }
+                else
+                {
+                    if (hText != IntPtr.Zero) try { Native.GlobalFree(hText); } catch { }
+                    if (hExcl != IntPtr.Zero) try { Native.GlobalFree(hExcl); } catch { }
+                    if (hHist != IntPtr.Zero) try { Native.GlobalFree(hHist); } catch { }
+                    if (hCloud != IntPtr.Zero) try { Native.GlobalFree(hCloud); } catch { }
+                }
+                Thread.Sleep(10);
+            }
+            return false;
+        }
+
+        private static void RestoreClipboardFormatsIfUnchanged(List<KeyValuePair<uint, byte[]>> snapshot, uint expectedSeq)
+        {
+            if (snapshot == null || snapshot.Count == 0) return;
+            var owner = GetClipboardOwnerHwnd();
+            if (owner == IntPtr.Zero) return;
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                if (Native.OpenClipboard(owner))
+                {
+                    try
+                    {
+                        // Check sequence number atomically INSIDE the clipboard lock
+                        if (Native.GetClipboardSequenceNumber() != expectedSeq) return;
+                        if (!Native.EmptyClipboard()) return;
+                        foreach (var item in snapshot)
+                        {
+                            IntPtr hMem = AllocHGlobalFromBytes(item.Value);
+                            if (hMem == IntPtr.Zero) continue;
+                            if (Native.SetClipboardData(item.Key, hMem) == IntPtr.Zero)
+                            {
+                                try { Native.GlobalFree(hMem); } catch { }
+                            }
+                        }
+                        return;
+                    }
+                    finally
+                    {
+                        Native.CloseClipboard();
+                    }
+                }
+                Thread.Sleep(12);
+            }
+        }
+
+        private static bool IsSnipToolProcessActive()
+        {
+            // Check ONLY ScreenClippingHost (the active overlay region-snip host), NOT SnippingTool editor windows!
+            try
+            {
+                var procs = Process.GetProcessesByName("ScreenClippingHost");
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero && Native.IsWindowVisible(p.MainWindowHandle))
+                        {
+                            return true;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string SendInstantChatCommand(string rawCommand)
+        {
+            var cmd = Regex.Replace(rawCommand ?? "", @"[\r\n]+", " ").Trim();
+            if (string.IsNullOrEmpty(cmd)) return "empty";
+            if (cmd.Length > 256) cmd = cmd.Substring(0, 256);
+
+            // Wait cleanly for any held modifiers so Ctrl+V / Enter never collide with user keys
+            int waited = 0;
+            while (waited < 220 && (
+                IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL) ||
+                IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU) ||
+                IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT)))
+            {
+                Thread.Sleep(12);
+                waited += 12;
+            }
+            if (IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL) ||
+                IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU) ||
+                IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT))
+            {
+                return "modifiers-held";
+            }
+
+            if (!IsPoe2ForegroundWindow()) return "not-focused";
+
+            // Same GGG-compliant 1-server-action method used by Awakened PoE Trade / Exiled Exchange 2:
+            // instant Enter -> Ctrl+A -> Ctrl+V -> Enter via native SendInput (preserving ALL HGLOBAL clipboard formats)
+            var prevSnapshot = SnapshotClipboardFormatsWithRetry();
+            uint seqAfterWrite;
+            if (!WriteClipboardTextWithRetry(cmd, out seqAfterWrite)) return "clipboard-busy";
+
+            bool ctrlDown = false;
+            bool dispatched = false;
+            try
+            {
+                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!SendKeyEvent(Native.VK_RETURN, false)) return "input-blocked";
+                Thread.Sleep(8);
+                SendKeyEvent(Native.VK_RETURN, true);
+                Thread.Sleep(20);
+
+                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!SendKeyEvent(Native.VK_LCONTROL, false)) return "input-blocked";
+                ctrlDown = true;
+                Thread.Sleep(8);
+                if (!SendKeyEvent(Native.VK_A, false)) return "input-blocked";
+                SendKeyEvent(Native.VK_A, true);
+                Thread.Sleep(6);
+                if (!SendKeyEvent(Native.VK_V, false)) return "input-blocked";
+                SendKeyEvent(Native.VK_V, true);
+                Thread.Sleep(8);
+                SendKeyEvent(Native.VK_LCONTROL, true);
+                ctrlDown = false;
+
+                Thread.Sleep(18);
+                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!SendKeyEvent(Native.VK_RETURN, false)) return "input-blocked";
+                Thread.Sleep(8);
+                SendKeyEvent(Native.VK_RETURN, true);
+                dispatched = true;
+            }
+            finally
+            {
+                if (ctrlDown) SendKeyEvent(Native.VK_LCONTROL, true);
+                // Wait 450ms after final Enter so PoE 2 finishes reading Ctrl+V even during a frame hitch before restoring!
+                if (prevSnapshot != null && prevSnapshot.Count > 0)
+                {
+                    if (dispatched) Thread.Sleep(450);
+                    RestoreClipboardFormatsIfUnchanged(prevSnapshot, seqAfterWrite);
+                }
+            }
+            return "sent";
+        }
+
         private static bool WaitForClipboardSequenceChange(uint seqBefore, int maxMs)
         {
             var waited = 0;
@@ -798,6 +1132,10 @@ namespace Poe2WinHelper
                             val = Native.GetClipboardSequenceNumber().ToString();
                             break;
 
+                        case "IS_SNIP_ACTIVE":
+                            val = IsSnipToolProcessActive() ? "1" : "0";
+                            break;
+
                         case "COPY_ITEM":
                             val = CopyHoveredPoe2Item(arg);
                             break;
@@ -836,16 +1174,8 @@ namespace Poe2WinHelper
                         }
 
                         case "CHAT":
-                        {
-                            var escaped = EscapeSendKeys(arg);
-                            SendKeys.SendWait("{ENTER}");
-                            Thread.Sleep(35);
-                            SendKeys.SendWait(escaped);
-                            Thread.Sleep(25);
-                            SendKeys.SendWait("{ENTER}");
-                            val = "sent";
+                            val = SendInstantChatCommand(arg);
                             break;
-                        }
 
                         default:
                             Console.Out.WriteLine("ERR|" + reqId + "|unknown");

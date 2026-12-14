@@ -81,9 +81,16 @@ const state = {
   zoneHudManualMinimized: false,
   zoneHudAutoMinimized: false,
   zoneHudPanelOverride: false,
+  bossHudDrawer: {
+    encounterKey: '',
+    open: false,
+    openAttackId: '',
+  },
   ninjaCategories: [],
   ninjaActiveCategory: 'Currency',
   ninjaData: null,
+  appVersion: '1.3.13',
+  latestRelease: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -396,7 +403,8 @@ function applyHudLayout() {
       if (vTab) vTab.classList.toggle('hidden', !minimized);
       if (minimized) {
         const actText = ($('zone-widget-act')?.textContent || 'GUIDE').trim();
-        if (vLabel) vLabel.textContent = `${actText} · GUIDE`;
+        const hasUpdate = $('zone-update-pill') && !$('zone-update-pill').classList.contains('hidden');
+        if (vLabel) vLabel.textContent = `${hasUpdate ? '⬆ ' : ''}${actText} · GUIDE`;
         const dockY = Math.max(135, Math.min(vh - 210, top));
         el.style.left = '0px';
         el.style.top = `${dockY}px`;
@@ -485,6 +493,36 @@ function initDragAndResize() {
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
       });
+    }
+  });
+
+let lastHudOverInteractive = false;
+let lastHudMouseX = -1;
+let lastHudMouseY = -1;
+
+function reconcileHudHoverPassthrough() {
+  if (state.hudEditMode || state.modalOpen || state.tutorialOpen) {
+    lastHudOverInteractive = false;
+    return;
+  }
+  const elAtPoint = (lastHudMouseX >= 0 && lastHudMouseY >= 0)
+    ? document.elementFromPoint(lastHudMouseX, lastHudMouseY)
+    : null;
+  const overInteractive = Boolean(elAtPoint?.closest?.('.hud-interactive'));
+  if (overInteractive !== lastHudOverInteractive) {
+    lastHudOverInteractive = overInteractive;
+    api.setHoverPassthrough(overInteractive);
+  }
+}
+
+  window.addEventListener('mousemove', (e) => {
+    if (state.modalOpen || state.hudEditMode || state.tutorialOpen) return;
+    lastHudMouseX = e.clientX;
+    lastHudMouseY = e.clientY;
+    const overInteractive = Boolean(e.target?.closest?.('.hud-interactive'));
+    if (overInteractive !== lastHudOverInteractive) {
+      lastHudOverInteractive = overInteractive;
+      api.setHoverPassthrough(overInteractive);
     }
   });
 
@@ -666,9 +704,9 @@ function renderPoE2GuideView() {
         if (st?.enabled === true) {
           showToast('✅ PoE 2 Dialogue Logging is ON!', 'Future Runestones & Vaults will auto-check live! Any runes found before turning this on must be checked manually.');
         } else if (st?.enabled === false) {
-          showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → Interface → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
+          showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → UI → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
         } else {
-          showToast('Could Not Read PoE 2 Config', 'Check Options → Interface → Chat → Output Dialogue to Chat (ON) directly in PoE 2.');
+          showToast('Could Not Read PoE 2 Config', 'Check Options → UI → Chat → Output Dialogue to Chat (ON) directly in PoE 2.');
         }
       } finally {
         if (btnEl && btnEl.isConnected) { btnEl.disabled = false; btnEl.textContent = origTxt; }
@@ -707,7 +745,7 @@ function renderPoE2GuideView() {
         if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
           showToast(
             '⚠ PoE 2 Dialogue Logging is OFF',
-            `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → Interface → Chat), hit Save, and click Re-check — past runes won't populate retroactively.`
+            `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → UI → Chat), hit Save, and click Re-check — past runes won't populate retroactively.`
           );
         } else {
           showToast(
@@ -723,8 +761,11 @@ function renderPoE2GuideView() {
     },
     onScanVerisiumTome: async (btnEl) => {
       if (!api.scanVerisiumTomeOcr) return;
+      const pinnedScope = getActiveVerisiumScopeKey();
+      const kbInfo = state.verisiumDialogueStatus?.runeshapeKeybind || null;
+      const keyHint = kbInfo?.bound && kbInfo?.keyLabel ? ` (${kbInfo.keyLabel})` : '';
       const origTxt = btnEl?.textContent || '';
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '📷 Snip your Tome (B)...'; }
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = `📷 Snip your Tome${keyHint}...`; }
       try {
         const res = await api.scanVerisiumTomeOcr();
         if (!res?.ok) {
@@ -736,7 +777,7 @@ function renderPoE2GuideView() {
           incoming[m.id] = { status: 'verified', source: 'tome-ocr', evidence: m.evidence, updatedAt: new Date().toISOString() };
         }
         if (Object.keys(incoming).length) {
-          await mergeVerisiumProgressAtomic(incoming);
+          await mergeVerisiumProgressAtomic(incoming, pinnedScope);
           renderPoE2GuideView();
           renderZoneGuideWidget();
           const namesPreview = (res.matched || []).slice(0, 4).map((m) => m.name).join(', ');
@@ -893,8 +934,9 @@ function renderZoneGuideWidget() {
   }
 
   if (g && opts.showBossTips !== false && g.bossTips) {
-    const bt = g.bossTips;
-    parts.push(`<div class="boss-tip-box"><div class="zone-section-label" style="color:#ffb4b4;">☠ Boss Tips · ${escapeHtml(bt.boss || 'Area Boss')}${bt.damageType ? ` (${escapeHtml(bt.damageType)})` : ''}</div><div><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut || '')}</div>${bt.special ? `<div class="muted" style="margin-top:2px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}${bt.knownBug ? `<div class="boss-bug-warn">${escapeHtml(bt.knownBug)}</div>` : ''}</div>`);
+    parts.push(renderBossHudDrawerHtml(g.bossTips, g.name || state.currentZone || ''));
+  } else if (state.bossHudDrawer.encounterKey) {
+    state.bossHudDrawer = { encounterKey: '', open: false, openAttackId: '' };
   }
 
   if (g && g.endgameForeshadow) {
@@ -920,6 +962,81 @@ function renderZoneGuideWidget() {
   }
 
   $('zone-widget-body').innerHTML = parts.join('');
+  reconcileHudHoverPassthrough();
+}
+
+function sortBossHudAttacks(attacks = []) {
+  const rank = { scripted_kill: 0, lethal_risk: 1, danger: 2, normal: 3 };
+  return (Array.isArray(attacks) ? attacks : [])
+    .map((atk, idx) => ({ atk, idx }))
+    .sort((a, b) => {
+      const ra = rank[a.atk?.risk] ?? 3;
+      const rb = rank[b.atk?.risk] ?? 3;
+      return ra !== rb ? ra - rb : a.idx - b.idx;
+    })
+    .map((x) => x.atk);
+}
+
+function getBossRiskBadgeMeta(risk = '') {
+  if (risk === 'scripted_kill') return { cls: 'scripted-kill', label: 'INSTANT DEATH' };
+  if (risk === 'lethal_risk') return { cls: 'lethal-risk', label: 'LETHAL RISK' };
+  if (risk === 'danger') return { cls: 'danger', label: 'DANGER' };
+  return { cls: 'normal', label: 'TIP' };
+}
+
+function renderBossHudDrawerHtml(bt, zoneName = '') {
+  const encounterKey = String(bt.id || `${zoneName || ''}:${bt.boss || ''}`);
+  if (state.bossHudDrawer.encounterKey !== encounterKey) {
+    state.bossHudDrawer = { encounterKey, open: false, openAttackId: '' };
+  }
+  const attacks = sortBossHudAttacks(bt.attacks || []);
+  const lethalCount = attacks.filter((a) => a?.risk === 'scripted_kill' || a?.risk === 'lethal_risk').length;
+  const isOpen = Boolean(state.bossHudDrawer.open);
+  const countBadge = lethalCount > 0
+    ? `<span class="boss-hud-count-pill lethal">${lethalCount} Lethal</span>`
+    : attacks.length > 0
+      ? `<span class="boss-hud-count-pill">${attacks.length} Moves</span>`
+      : '';
+
+  const attackRowsHtml = attacks.length
+    ? `<div class="boss-attack-list">${attacks.map((atk, idx) => {
+        const atkId = String(atk?.id || `atk_${idx}`);
+        const atkOpen = state.bossHudDrawer.openAttackId === atkId;
+        const rm = getBossRiskBadgeMeta(atk?.risk);
+        const metaParts = [atk?.phase, atk?.actor].filter(Boolean);
+        return `<div class="boss-attack-item">
+          <button type="button" class="boss-attack-toggle hud-interactive${atkOpen ? ' open' : ''}" data-boss-action="toggle-attack" data-attack-id="${escapeHtml(atkId)}" aria-expanded="${atkOpen ? 'true' : 'false'}">
+            <span class="boss-risk-badge ${rm.cls}">${rm.label}</span>
+            <span class="boss-attack-name">${escapeHtml(atk?.name || 'Attack')}</span>
+            <span class="boss-hud-caret">${atkOpen ? '▾' : '▸'}</span>
+          </button>
+          ${atkOpen ? `<div class="boss-attack-detail">
+            ${metaParts.length ? `<div class="boss-attack-meta muted">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+            ${atk?.cue ? `<div><strong>Cue:</strong> ${escapeHtml(atk.cue)}</div>` : ''}
+            ${atk?.response ? `<div><strong>Dodge:</strong> ${escapeHtml(atk.response)}</div>` : ''}
+            ${atk?.effect ? `<div class="muted"><strong>Effect:</strong> ${escapeHtml(atk.effect)}</div>` : ''}
+          </div>` : ''}
+        </div>`;
+      }).join('')}</div>`
+    : '';
+
+  const bodyHtml = isOpen
+    ? `<div class="boss-hud-body">
+        ${bt.damageType ? `<div class="boss-hud-dmg muted"><strong>Damage:</strong> ${escapeHtml(bt.damageType)}</div>` : ''}
+        ${bt.watchOut ? `<div class="boss-hud-summary"><strong>Watch &amp; Dodge:</strong> ${escapeHtml(bt.watchOut)}</div>` : ''}
+        ${attackRowsHtml}
+        ${bt.special ? `<div class="muted" style="margin-top:3px;"><strong>Special:</strong> ${escapeHtml(bt.special)}</div>` : ''}
+        ${bt.knownBug ? `<div class="boss-bug-warn">${escapeHtml(bt.knownBug)}</div>` : ''}
+      </div>`
+    : '';
+
+  return `<div class="boss-tip-box boss-hud-drawer${isOpen ? ' open' : ''}">
+    <button type="button" class="boss-hud-toggle hud-interactive" data-boss-action="toggle-drawer" aria-expanded="${isOpen ? 'true' : 'false'}" title="Click when you reach the boss to view attack tips">
+      <span class="boss-hud-toggle-title">☠ Boss · ${escapeHtml(bt.boss || 'Area Boss')}</span>
+      <span class="boss-hud-toggle-right">${countBadge}<span class="boss-hud-caret">${isOpen ? '▾' : '▸'}</span></span>
+    </button>
+    ${bodyHtml}
+  </div>`;
 }
 
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
@@ -1197,7 +1314,11 @@ function closeModal(keepInteractive = false) {
   state.modalOpen = false;
   $('modal-shell').classList.add('hidden');
   cancelLiveDictation();
-  if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) api.setInteractive(false);
+  lastHudOverInteractive = false;
+  if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) {
+    api.setInteractive(false);
+    reconcileHudHoverPassthrough();
+  }
 }
 
 let buildAdvisor = null;
@@ -3620,6 +3741,40 @@ async function init() {
     e.stopPropagation();
     toggleZoneHudMinimize();
   });
+  const handleBossHudTrigger = (target) => {
+    const btn = target?.closest?.('[data-boss-action]');
+    if (!btn) return false;
+    const action = btn.dataset.bossAction;
+    if (action === 'toggle-drawer') {
+      state.bossHudDrawer.open = !state.bossHudDrawer.open;
+      if (!state.bossHudDrawer.open) state.bossHudDrawer.openAttackId = '';
+      renderZoneGuideWidget();
+      return true;
+    }
+    if (action === 'toggle-attack') {
+      const id = btn.dataset.attackId || '';
+      state.bossHudDrawer.openAttackId = state.bossHudDrawer.openAttackId === id ? '' : id;
+      renderZoneGuideWidget();
+      return true;
+    }
+    return false;
+  };
+  $('zone-widget-body')?.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const btn = e.target?.closest?.('[data-boss-action]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handleBossHudTrigger(btn);
+  });
+  $('zone-widget-body')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const btn = e.target?.closest?.('[data-boss-action]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handleBossHudTrigger(btn);
+  });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.guideSubTab = btn.dataset.guideSub;
@@ -4340,6 +4495,127 @@ async function init() {
       showToast('🔮 Verisium Unlocked!', `${ev.zone || 'Runestone / Vault'} auto-checked from Farrow's dialogue!`);
     }
   });
+function compareSemverPublic(a = '0.0.0', b = '0.0.0') {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+function parseCriticalReleaseMeta(title = '', body = '') {
+  const t = String(title || '');
+  const b = String(body || '');
+  const commentMatch = b.match(/<!--\s*CRITICAL_UPDATE\s*:\s*([^\n>]+?)\s*-->/i);
+  if (commentMatch) return { critical: true, criticalReason: commentMatch[1].trim() };
+  const reasonLine = b.match(/^\s*(?:\*\*)?Critical\s+Reason(?:\*\*)?\s*:\s*(.+)$/im);
+  if (reasonLine) return { critical: true, criticalReason: reasonLine[1].replace(/\*\*/g, '').trim() };
+  const titleMatch = t.match(/\[CRITICAL(?:\s*UPDATE)?\s*[:\-—]\s*([^\]]+)\]/i);
+  if (titleMatch) return { critical: true, criticalReason: titleMatch[1].trim() };
+  if (/\[CRITICAL(?:\s*UPDATE)?\]/i.test(t) || /^\s*#*\s*(?:🚨\s*)?CRITICAL\s+UPDATE/imu.test(b)) {
+    return { critical: true, criticalReason: 'Important security, stability, or compliance fix — please update ASAP' };
+  }
+  return { critical: false, criticalReason: '' };
+}
+
+function isTrustedPublicReleaseUrl(url = '') {
+  return /^https:\/\/github\.com\/mistapitts\/poe2-companion-public\//i.test(String(url || '').trim());
+}
+
+let lastPublicUpdateCheckAt = 0;
+async function checkForPublicUpdates(manual = false) {
+  const now = Date.now();
+  if (!manual && now - lastPublicUpdateCheckAt < 60000) return;
+  lastPublicUpdateCheckAt = now;
+  try {
+    state.appVersion = (await api.getAppVersion?.()) || state.appVersion || '1.3.13';
+    const res = await fetch('https://api.github.com/repos/mistapitts/poe2-companion-public/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) {
+      if (manual) showToast('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
+      return;
+    }
+    const rel = await res.json();
+    const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
+    if (!latestVersion || compareSemverPublic(latestVersion, state.appVersion) <= 0) {
+      if (manual) showToast('Up to Date', `You are running the latest version (v${state.appVersion}).`);
+      return;
+    }
+    const crit = parseCriticalReleaseMeta(rel?.name || '', rel?.body || '');
+    const fallbackUrl = 'https://github.com/mistapitts/poe2-companion-public/releases/latest';
+    const setupAsset = (rel?.assets || []).find((a) => /Setup\.exe$/i.test(a?.name || ''));
+    const candidateUrl = setupAsset?.browser_download_url || rel?.html_url || fallbackUrl;
+    const releaseUrl = isTrustedPublicReleaseUrl(candidateUrl) ? candidateUrl : fallbackUrl;
+    state.latestRelease = {
+      latestVersion,
+      releaseUrl,
+      htmlUrl: rel?.html_url || releaseUrl,
+      critical: crit.critical,
+      criticalReason: crit.criticalReason,
+      body: String(rel?.body || ''),
+    };
+
+    const pill = $('zone-update-pill');
+    if (pill) {
+      pill.textContent = crit.critical ? `🚨 CRITICAL v${latestVersion}` : `⬆ v${latestVersion}`;
+      pill.classList.toggle('critical', crit.critical);
+      pill.classList.remove('hidden');
+    }
+    const bannerEl = $('update-banner');
+    const headlineEl = $('update-banner-headline');
+    const reasonEl = $('update-critical-reason');
+    const installBtn = $('update-install-btn');
+    if (bannerEl) bannerEl.classList.toggle('critical', crit.critical);
+    if (headlineEl) {
+      headlineEl.innerHTML = crit.critical
+        ? `<strong>🚨 CRITICAL UPDATE (<span id="update-version-label">v${escapeHtml(latestVersion)}</span>) — Update ASAP</strong>`
+        : `<strong>⬆ New Update Available (<span id="update-version-label">v${escapeHtml(latestVersion)}</span>)</strong> — Updating keeps all your settings &amp; HUD layout intact.`;
+    }
+    if (reasonEl) {
+      reasonEl.textContent = crit.critical ? `Reason: ${crit.criticalReason} · Settings & HUD layout are preserved.` : '';
+      reasonEl.classList.toggle('hidden', !crit.critical);
+    }
+    if (installBtn) {
+      installBtn.classList.toggle('btn-critical-update', crit.critical);
+      installBtn.classList.toggle('btn-primary', !crit.critical);
+      installBtn.textContent = crit.critical ? '🚨 CRITICAL UPDATE — Update ASAP' : 'Download Update ↗';
+    }
+    const notesLines = String(rel?.body || '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => /^[-*•]\s+/.test(l))
+      .slice(0, 6)
+      .map((l) => `<li>${escapeHtml(l.replace(/^[-*•]\s+/, '').replace(/\*\*/g, ''))}</li>`)
+      .join('');
+    if ($('update-changelog-box')) {
+      $('update-changelog-box').innerHTML = `<div class="update-changelog-title">What's new in v${escapeHtml(latestVersion)}:</div><ul>${notesLines || '<li>New improvements and bug fixes on GitHub Releases.</li>'}</ul>`;
+    }
+    if (bannerEl) bannerEl.classList.remove('hidden');
+    if (manual) {
+      showToast(
+        crit.critical ? `🚨 CRITICAL UPDATE v${latestVersion}` : `Update v${latestVersion} Ready!`,
+        crit.critical ? `Reason: ${crit.criticalReason}` : 'Click Download Update in the banner above.'
+      );
+    }
+  } catch {
+    if (manual) showToast('Update Check Offline', 'Could not reach GitHub Releases right now.');
+  }
+}
+
+  $('update-whats-new-btn')?.addEventListener('click', () => {
+    $('update-changelog-box')?.classList.toggle('hidden');
+  });
+  $('update-dismiss-btn')?.addEventListener('click', () => {
+    $('update-banner')?.classList.add('hidden');
+  });
+  $('update-install-btn')?.addEventListener('click', () => {
+    const url = state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest';
+    api.openExternal?.(url);
+  });
+  checkForPublicUpdates(false);
   api.onHotkeyErrors?.((list) => {
     if (Array.isArray(list) && list.length) {
       showToast('⚠ Hotkey Already In Use', list.join(' '));

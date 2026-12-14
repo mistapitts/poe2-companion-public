@@ -110,6 +110,7 @@
       shopperSimActive: false,
       shopperSimProgress: null,
       planSkillMismatchNotice: '',
+      planOutdatedCharNotice: '',
       playstyle: createDefaultPlaystyle(),
       budget: '1-5 div',
       customBudgetAmount: '',
@@ -1994,6 +1995,9 @@
         : l.whisper
           ? `<button class="btn btn-primary btn-sm build-whisper-btn" data-whisper="${esc(l.whisper)}">📋 Copy Whisper</button>`
           : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Trade Listing ↗</button>`;
+      const purchaseOptionLine = l.isInstantBuyout
+        ? `<span class="trade-purchase-meta instant">⚡ Travel to Hideout (Instant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''})</span>`
+        : `<span class="trade-purchase-meta whisper">💬 Direct Whisper Only (In-Person Trade)</span>`;
       const copyNameBtn = String(l.rarity || '').toLowerCase() === 'unique' && l.itemName
         ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(l.itemName)}" title="Copy Unique name to paste into PoE 2's in-game / Market">📋 Copy Name</button>`
         : '';
@@ -2002,6 +2006,9 @@
         : '';
       const modsLine = (l.explicitMods || []).slice(0, 4).join(' · ');
       const simBadge = renderListingSimBadgeHtml(l);
+      const staleSimTag = simBadge && bState.planOutdatedCharNotice
+        ? '<span class="pill" style="font-size:10px;opacity:0.85;margin-left:4px;" title="Calculated before your latest character update — click Re-Shop Now to refresh">Prev Build</span>'
+        : '';
 
       return `
         <div class="build-live-listing">
@@ -2014,14 +2021,15 @@
               ${l.relaxed ? '<span class="pill" title="Exact mod combo had 0 listings; broadened to match most mods">Broadened match</span>' : ''}
               <span class="muted small">${esc(l.age || '')}</span>
             </div>
-            <div class="form-actions">
-              ${actionBtn}
-              ${copyNameBtn}
-              ${browserHint}
+            <div class="form-actions" style="align-items:flex-start;">
+              <div class="trade-action-stack">
+                <div class="trade-action-row">${actionBtn}${copyNameBtn}${browserHint}</div>
+                ${purchaseOptionLine}
+              </div>
               <button class="btn btn-secondary btn-sm build-ask-trigger" data-sim-ask-id="${esc(simDomId)}" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? formatSimDetailForCoach(l.pobSim) : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask Build Coach</button>
             </div>
           </div>
-          <div class="listing-sim-slot" data-sim-badge-id="${esc(simDomId)}">${simBadge}</div>
+          <div class="listing-sim-slot" data-sim-badge-id="${esc(simDomId)}">${simBadge}${staleSimTag}</div>
           ${modsLine ? `<div class="muted small build-live-mods">${esc(modsLine)}</div>` : ''}
         </div>
       `;
@@ -2029,6 +2037,15 @@
 
     function renderShoppingItemCard(g, optKey = 'A', itemIdx = 0) {
       const live = Array.isArray(g.liveListings) ? g.liveListings : [];
+      const instantCount = live.filter((l) => Boolean(l?.isInstantBuyout)).length;
+      const whisperCount = live.length - instantCount;
+      const cardPurchaseMeta = live.length > 0
+        ? (instantCount > 0 && whisperCount === 0
+          ? `<span class="trade-purchase-meta instant">⚡ Travel to Hideout available (${instantCount}/${live.length} instant buyout)</span>`
+          : instantCount > 0 && whisperCount > 0
+            ? `<span class="trade-purchase-meta mixed">⚡ Travel to Hideout (${instantCount}) · 💬 Direct Whisper Only (${whisperCount})</span>`
+            : `<span class="trade-purchase-meta whisper">💬 Direct Whisper Only (no instant hideout buyout found)</span>`)
+        : `<span class="trade-purchase-meta muted">Purchase options: Instant Buyout &amp; Direct Whisper on PoE 2 Trade</span>`;
       const itemKey = `${g.slot || 'Gear'}:${g.title || ''}`.toLowerCase();
       const checked = bState.exportSelections.items.has(itemKey) ? 'checked' : '';
       const itemNote = [
@@ -2057,8 +2074,8 @@
               ${live.map((l, lIdx) => renderLiveListingRow(l, g.slot || '', `${optKey}_${itemIdx}_${lIdx}`)).join('')}
             </div>
           ` : (g.tradeSearchNote ? `<div class="build-trade-note-row">ℹ️ ${esc(g.tradeSearchNote)}</div>` : '')}
-          <div class="form-actions" style="margin-top:6px;align-items:center;">
-            ${g.tradeUrl ? `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">Open Trade Listing ↗</button><span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span>` : ''}
+          <div class="form-actions" style="margin-top:6px;align-items:flex-start;">
+            ${g.tradeUrl ? `<div class="trade-action-stack"><div class="trade-action-row"><button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">Open Trade Listing ↗</button><span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span></div>${cardPurchaseMeta}</div>` : ''}
             ${g.uniqueName ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(g.uniqueName)}">📋 Copy Name</button>` : ''}
             <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Upgrade" data-slot="${esc(g.slot || '')}" data-tag="${esc(`${g.slot}: ${g.title}`)}" data-detail="${esc(`${g.estimatedCost || ''} — ${g.why || ''}`)}">💬 Ask Build Coach</button>
           </div>
@@ -2082,6 +2099,14 @@
       const shopperSections = [];
       shopperSections.push(`<div id="shopper-generating-banner" class="shopper-generating-banner ${bState.loadingPlan ? '' : 'hidden'}"></div>`);
       if (p) {
+        if (bState.planOutdatedCharNotice) {
+          shopperSections.push(`
+            <div class="shopper-warn-bar shopper-outdated-banner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <span>⚠ ${esc(bState.planOutdatedCharNotice)}</span>
+              <button type="button" id="build-shopper-refresh-outdated-btn" class="btn btn-primary btn-sm">↻ Re-Shop Now</button>
+            </div>
+          `);
+        }
         const recKey = String(p.recommendedOption || 'A').toUpperCase();
         const recMeta = OPTION_META[recKey] || OPTION_META.A;
         const focusLabel = bState.playstyle.sliderMode === 'auto' ? 'Auto' : (FOCUS_LABELS[bState.playstyle.focusTick] || 'Balanced');
@@ -2181,6 +2206,7 @@
       mainCol.innerHTML = shopperSections.join('');
       mainCol.querySelector('#build-shopper-launch-btn')?.addEventListener('click', handleGeneratePlan);
       mainCol.querySelector('#build-shopper-retry-btn')?.addEventListener('click', handleGeneratePlan);
+      mainCol.querySelector('#build-shopper-refresh-outdated-btn')?.addEventListener('click', handleGeneratePlan);
       syncShopperGeneratingUi();
 
       // ================================================================
@@ -3053,6 +3079,7 @@
           : '';
         bState.analysis = res.analysis || bState.analysis;
         bState.aiPlan = res.plan || null;
+        bState.planOutdatedCharNotice = '';
         bState.aiModelLabel = res.modelLabel || '';
         bState.aiSources = res.sources || [];
         logBuildAction('shop:received', {
@@ -3420,12 +3447,21 @@
           await api.pobSaveBuild(res.build);
         }
         cancelActiveShopperUi();
+        const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
+        const nextCharName = String(res.build?.characterName || '').trim().toLowerCase();
+        const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
         bState.build = res.build;
         bState.analysis = res.analysis;
-        bState.aiPlan = null;
+        if (isSameCharUpdate && bState.aiPlan) {
+          const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.planOutdatedCharNotice = `Your character (${res.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+        } else {
+          bState.aiPlan = null;
+          bState.bundleSimB = null;
+          bState.planOutdatedCharNotice = '';
+        }
         bState.pobLab = null;
         bState.scenarios = null;
-        bState.bundleSimB = null;
         bState.activeLabSkillGroup = null;
         bState.playstyle = createDefaultPlaystyle();
         clearExportSelections();
@@ -3491,7 +3527,13 @@
         bState.build.importedAt = new Date().toISOString();
         const saved = await api.pobSaveBuild(bState.build);
         if (saved?.analysis) bState.analysis = saved.analysis;
-        bState.aiPlan = null;
+        bState.pobLab = null;
+        bState.scenarios = null;
+        bumpCalcRev();
+        if (bState.aiPlan) {
+          const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.planOutdatedCharNotice = `Your ${slot} gear slot was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+        }
         $('build-quick-slot-text').value = '';
         $('build-quick-swap-box').classList.add('hidden');
         showToast('Gear Slot Updated', `${slot} → ${name}`);
@@ -3529,7 +3571,13 @@
         bState.build.importedAt = new Date().toISOString();
         const saved = await api.pobSaveBuild(bState.build);
         if (saved?.analysis) bState.analysis = saved.analysis;
-        bState.aiPlan = null;
+        bState.pobLab = null;
+        bState.scenarios = null;
+        bumpCalcRev();
+        if (bState.aiPlan) {
+          const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.planOutdatedCharNotice = `Your skill (${skillName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+        }
         $('build-quick-skill-name').value = '';
         $('build-quick-skill-supports').value = '';
         $('build-quick-swap-box').classList.add('hidden');
@@ -3891,12 +3939,21 @@
             await api.pobSaveBuild(data.build);
           }
           cancelActiveShopperUi();
+          const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
+          const nextCharName = String(data.build?.characterName || '').trim().toLowerCase();
+          const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
           bState.build = data.build;
           bState.analysis = data.analysis || null;
-          bState.aiPlan = null;
+          if (isSameCharUpdate && bState.aiPlan) {
+            const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            bState.planOutdatedCharNotice = `Your character (${data.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+          } else {
+            bState.aiPlan = null;
+            bState.bundleSimB = null;
+            bState.planOutdatedCharNotice = '';
+          }
           bState.pobLab = null;
           bState.scenarios = null;
-          bState.bundleSimB = null;
           bState.activeLabSkillGroup = null;
           bState.goalResult = null;
           bState.freshnessConfirmedAt = Date.now();
@@ -3960,6 +4017,7 @@
         if (bState.build && bState.build.characterName.toLowerCase() !== nextName.toLowerCase()) {
           cancelActiveShopperUi();
           bState.aiPlan = null;
+          bState.planOutdatedCharNotice = '';
           bState.pobLab = null;
           bState.scenarios = null;
           bState.attachments = [];

@@ -2317,7 +2317,350 @@ kbd {
   .btn-spinner,
   .shopper-generating-banner,
   .btn-mic.countdown,
-  .btn-mic.recording {
+  .btn-mic.recording,
+  .btn-critical-update,
+  .update-hud-pill.critical {
     animation: none;
   }
+}
+
+/* ==========================================
+   UPDATE & CRITICAL UPDATE BANNER
+   ========================================== */
+.update-banner {
+  background: linear-gradient(90deg, rgba(168, 118, 45, 0.28), rgba(45, 34, 22, 0.95));
+  border-bottom: 1px solid var(--gold-bright);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.update-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.update-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-changelog {
+  background: rgba(12, 10, 11, 0.78);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.update-changelog-title {
+  font-weight: 700;
+  color: var(--gold-bright);
+  margin-bottom: 4px;
+}
+.update-changelog ul {
+  margin: 4px 0 0 16px;
+  padding: 0;
+}
+.update-hud-pill {
+  padding: 2px 6px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(212, 162, 76, 0.22);
+  border: 1px solid rgba(245, 212, 142, 0.55);
+  color: #f5d48e;
+}
+.update-banner.critical {
+  background: linear-gradient(90deg, rgba(168, 24, 24, 0.94), rgba(88, 14, 18, 0.96));
+  border-bottom: 2px solid #f87171;
+  box-shadow: 0 4px 18px rgba(220, 38, 38, 0.35);
+  color: #fff1f2;
+}
+.update-critical-reason {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fecaca;
+}
+@keyframes criticalBtnPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.65); }
+  50% { box-shadow: 0 0 14px 3px rgba(248, 113, 113, 0.85); }
+}
+.btn-critical-update {
+  background: linear-gradient(180deg, #ef4444, #b91c1c) !important;
+  border: 1px solid #fecaca !important;
+  color: #ffffff !important;
+  font-weight: 800 !important;
+  font-size: 12.5px !important;
+  padding: 7px 14px !important;
+  letter-spacing: 0.2px;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  animation: criticalBtnPulse 1.6s ease-in-out infinite;
+}
+.btn-critical-update:hover {
+  background: linear-gradient(180deg, #f87171, #dc2626) !important;
+}
+.update-hud-pill.critical {
+  background: #dc2626 !important;
+  border-color: #fecaca !important;
+  color: #ffffff !important;
+  font-weight: 800 !important;
+  animation: criticalBtnPulse 1.6s ease-in-out infinite;
+}
+
+/* ==========================================
+   UPGRADE SHOPPER PURCHASE OPTIONS & OUTDATED NOTICE
+   ========================================== */
+.trade-action-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.trade-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.trade-purchase-meta {
+  font-size: 10.5px;
+  line-height: 1.3;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d6cec0;
+}
+.trade-purchase-meta.instant {
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #86efac;
+}
+.trade-purchase-meta.whisper {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+.trade-purchase-meta.mixed {
+  background: rgba(212, 162, 76, 0.16);
+  border-color: rgba(245, 212, 142, 0.45);
+  color: #f5d48e;
+}
+.shopper-outdated-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  background: rgba(217, 119, 6, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  color: #fef3c7;
+  font-size: 12px;
+  line-height: 1.38;
+}
+
+/* ==========================================
+   EXPANDABLE BOSS TIPS (ZONE HUD + POE2 GUIDE)
+   ========================================== */
+.boss-hud-drawer {
+  padding: 0 !important;
+  overflow: hidden;
+}
+.boss-hud-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: transparent;
+  border: none;
+  color: #ffb4b4;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.boss-hud-toggle:hover {
+  background: rgba(238, 104, 104, 0.14);
+}
+.boss-hud-toggle-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.boss-hud-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.boss-hud-count-pill {
+  padding: 1px 5px;
+  border-radius: 9px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f3e8d2;
+}
+.boss-hud-count-pill.lethal {
+  background: rgba(220, 38, 38, 0.36);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+.boss-hud-caret {
+  color: #fca5a5;
+  font-size: 11px;
+  margin-left: 2px;
+}
+.boss-hud-body {
+  padding: 0 8px 7px;
+  border-top: 1px solid rgba(238, 104, 104, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.boss-hud-dmg {
+  font-size: 10.5px;
+  margin-top: 4px;
+}
+.boss-hud-summary {
+  font-size: 11px;
+  line-height: 1.38;
+}
+.boss-attack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.boss-attack-item {
+  border-radius: 4px;
+  background: rgba(12, 10, 11, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.boss-attack-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  background: transparent;
+  border: none;
+  color: #f4ece1;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.boss-attack-toggle:hover,
+.boss-attack-toggle.open {
+  background: rgba(238, 104, 104, 0.14);
+}
+.boss-attack-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.boss-attack-detail {
+  padding: 5px 7px 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.8px;
+  line-height: 1.38;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: rgba(8, 7, 8, 0.55);
+}
+.boss-attack-meta {
+  font-size: 10px;
+  font-style: italic;
+}
+.boss-risk-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.25px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+.boss-risk-badge.scripted-kill {
+  background: #b91c1c;
+  border: 1px solid #fca5a5;
+  color: #ffffff;
+}
+.boss-risk-badge.lethal-risk {
+  background: rgba(220, 38, 38, 0.34);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+}
+.boss-risk-badge.danger {
+  background: rgba(217, 119, 6, 0.28);
+  border: 1px solid rgba(251, 191, 36, 0.62);
+  color: #fde68a;
+}
+.boss-risk-badge.normal {
+  background: rgba(148, 163, 184, 0.2);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+}
+.boss-guide-attacks-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.boss-guide-attacks-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f5d48e;
+}
+.boss-attack-details {
+  border-radius: 5px;
+  background: rgba(12, 10, 11, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.boss-attack-details summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.boss-attack-details summary::-webkit-details-marker { display: none; }
+.boss-attack-details summary:hover {
+  background: rgba(238, 104, 104, 0.12);
+}
+.boss-atk-caret {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.boss-attack-detail-body {
+  padding: 6px 10px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.42;
 }
