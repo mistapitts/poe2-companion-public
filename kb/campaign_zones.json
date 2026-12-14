@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-14T10:23:00Z",
+  "updatedAt": "2026-12-14T14:23:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -2327,11 +2327,12 @@
       "areaLevel": 64,
       "stepOrder": 52.5,
       "isTown": true,
-      "infoPending": true,
-      "questName": "Act 6 Town Hub",
-      "requiredObjective": "Act 6 Town Hub — prep gear/Support Gem recutting and enter Corrupted Expanse.",
+      "infoPending": false,
+      "noWaypoint": false,
+      "questName": "Act 6 Town Hub — The Edge of Oblivion",
+      "requiredObjective": "Speak to The Hooded One here to begin The Edge of Oblivion, prep gear/resistances, and enter Corrupted Expanse.",
       "nextZone": "Corrupted Expanse",
-      "exitTip": "Final campaign hub before the Dreamscape boss gauntlet and Nexus of Nightmare.",
+      "exitTip": "Has a Waypoint — final campaign safe hub before the 3 Ally Dreams, Oriana's Dream (+2 SP), and Nexus of Nightmare.",
       "rewards": [],
       "connectedZones": [
         "Square of the Saviour",
@@ -2454,11 +2455,12 @@
       "act": 6,
       "areaLevel": 64,
       "stepOrder": 58,
-      "infoPending": true,
+      "infoPending": false,
+      "noWaypoint": false,
       "questName": "Act 6 — Domain of the Beast",
-      "requiredObjective": "Fight through Domain of the Beast into the final campaign arena: Nexus of Nightmare.",
+      "requiredObjective": "Push through Domain of the Beast (cap all 3 Elemental Resistances before the finale!) straight to the Nexus of Nightmare.",
       "nextZone": "Nexus of Nightmare",
-      "exitTip": "Push through the final corridors toward the Nexus of Nightmare.",
+      "exitTip": "Has a Waypoint — hug outer walls through the fleshy corridors toward the Nexus of Nightmare threshold (monster damage spikes sharply at Lv 64).",
       "rewards": [],
       "connectedZones": [
         "Oriana's Dream",
