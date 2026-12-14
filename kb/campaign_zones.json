@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-14T06:24:00Z",
+  "updatedAt": "2026-12-14T10:23:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -2118,11 +2118,11 @@
       "act": 5,
       "areaLevel": 57,
       "stepOrder": 44,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Progress through Fallen Estates toward Estate of the High Templar — watch for the side branch to Den of Pleasure (+2 Skill Points) between Fallen Estates and The Undercroft!",
+      "requiredObjective": "Clear through the aristocratic ruins to the gate and summon Cedrus & Elwynian to enter Estate of the High Templar — watch for the side entrance to Den of Pleasure (+2 Skill Points)!",
       "nextZone": "Estate of the High Templar",
-      "exitTip": "Outdoor manor ruins flow diagonally — Den of Pleasure (+2 SP) has dual access doors bridging Fallen Estates and The Undercroft, so you can duck in from either side!",
+      "exitTip": "Outdoor manor ruins flow diagonally — summon Cedrus & Elwynian at the gate, and note Den of Pleasure (+2 SP) has dual access doors bridging Fallen Estates and The Undercroft!",
       "rewards": [],
       "connectedZones": [
         "Gardens of Cecilia",
@@ -2185,11 +2185,11 @@
       "act": 5,
       "areaLevel": 58,
       "stepOrder": 47,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — The Undercroft (Makeshift Prison)",
-      "requiredObjective": "Locate Rafe in the makeshift prison inside The Undercroft and branch to Den of Pleasure (+2 Skill Points) before Cradle of the Nine.",
+      "requiredObjective": "Find Rafe in the Makeshift Prison (Rat Eater quest) inside The Undercroft and branch to Den of Pleasure (+2 Skill Points) before Cradle of the Nine.",
       "nextZone": "Den of Pleasure",
-      "exitTip": "Indoor dungeon tileset — sweep walls in a C-shape; exits (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the makeshift prison!",
+      "exitTip": "Indoor dungeon tileset — sweep the perimeter walls systematically; exits to Cradle of the Nine (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the Makeshift Prison!",
       "rewards": [],
       "connectedZones": [
         "Estate of the High Templar",
@@ -2231,16 +2231,16 @@
       "act": 5,
       "areaLevel": 59,
       "stepOrder": 49,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Cradle of the Nine",
-      "requiredObjective": "Defeat Paulius, Protector of the Nine and advance into The Procession Hall.",
+      "requiredObjective": "Defeat Paulius, Protector of the Nine (mandatory main boss) and advance into The Procession Hall.",
       "nextZone": "The Procession Hall",
       "exitTip": "Follow the central chambers through Paulius's arena into The Procession Hall.",
       "bossTips": {
         "boss": "Paulius, Protector of the Nine",
-        "damageType": "Physical / Elemental",
-        "watchOut": "Heavy guardian strikes in the central chamber — dodge behind his swings and keep moving between slams.",
-        "special": "Area boss of Cradle of the Nine (Lv 59)."
+        "damageType": "Physical (Heavy 2H Mace)",
+        "watchOut": "Very slow, punishing 2-handed mace slams (~1.86s wind-up) that can chunk or one-shot low-Armor builds — dodge roll THROUGH or AROUND his overhead swings (never backpedal straight back) and punish his long recovery!",
+        "special": "Mandatory Act 5 boss in Cradle of the Nine (Lv 59)."
       },
       "rewards": [],
       "connectedZones": [
@@ -2253,16 +2253,16 @@
       "act": 5,
       "areaLevel": 59,
       "stepOrder": 50,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — The Procession Hall",
-      "requiredObjective": "Clear the linear hall and defeat Nero, Pontifex of Utopia to reach Noble Terraces.",
+      "requiredObjective": "Clear the linear hall, check display reliquaries (Forgotten Tithings), and defeat Nero, Pontifex of Utopia to reach Noble Terraces.",
       "nextZone": "Noble Terraces",
-      "exitTip": "Symmetrical linear indoor hall — doorways anchor opposite ends leading straight to Nero and Noble Terraces.",
+      "exitTip": "Has a Waypoint — symmetrical linear hall leading straight from Cradle of the Nine to Nero and Noble Terraces.",
       "bossTips": {
         "boss": "Nero, Pontifex of Utopia",
         "damageType": "Lightning / Elemental",
-        "watchOut": "Lightning-resistant Pontifex — bring capped Lightning Resistance and dodge roll out of telegraphed lightning ground casts.",
-        "special": "Area boss of The Procession Hall (Lv 59). High Lightning Resistance."
+        "watchOut": "Cap Lightning Res! Uses Rune Teleports, a pulling Vacuum Orb (move sideways or Dodge Roll OUT before it pulses/combos), and Sky Beams + Sweeping Lasers (circle arena edges & roll through laser beams if cornered).",
+        "special": "Mandatory Act 5 High Priest boss in The Procession Hall (Lv 59). High Lightning Resistance."
       },
       "rewards": [],
       "connectedZones": [
