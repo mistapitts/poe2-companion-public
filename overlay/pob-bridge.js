@@ -761,9 +761,14 @@ class Pob2Bridge {
       }
     }
 
+    const gearCount = Object.values(build.equipped || {}).filter((it) => it && (it.name || it.baseType)).length;
+    const leadBadge = gearCount > 0 ? '✅ Imported' : '⚠ Imported (0 gear slots!)';
+    const gearSummary = gearCount > 0
+      ? `${gearCount} gear slot${gearCount === 1 ? '' : 's'}`
+      : '0 gear slots — make sure you clicked "Items and Skills" in PoB2!';
     this.completedMessage = autoClosedPob
-      ? `✅ Imported ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${build.skills.length} skill groups) and closed Path of Building 2!`
-      : `✅ Imported ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${build.skills.length} skill groups)! ` +
+      ? `${leadBadge} ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${gearSummary}, ${build.skills.length} skill groups) and closed Path of Building 2!`
+      : `${leadBadge} ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${gearSummary}, ${build.skills.length} skill groups)! ` +
         'You can save this profile in PoB if you want, or just close PoB without saving. Future updates take 4 quick clicks (~10s)!';
     this._pushGuideState();
 

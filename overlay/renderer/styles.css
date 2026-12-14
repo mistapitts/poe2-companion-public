@@ -2156,3 +2156,49 @@ kbd {
 .inline-action-feedback.err {
   color: #fca5a5;
 }
+.build-gear-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 5px;
+  font-size: 11px;
+}
+.build-gear-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.24);
+  cursor: help;
+}
+.build-gear-row:hover {
+  background: rgba(212, 162, 76, 0.12);
+}
+.build-gear-slot {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.build-gear-name {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.gear-rarity-unique { color: #f59e56; }
+.gear-rarity-rare { color: #f5d86c; }
+.gear-rarity-magic { color: #8cb4ff; }
+.gear-rarity-normal { color: #d8d4cc; }
+.build-gear-empty-warn {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+  font-size: 11px;
+  line-height: 1.35;
+}

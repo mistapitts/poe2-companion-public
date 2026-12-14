@@ -1279,6 +1279,79 @@
           });
         }
       }
+
+      // Render collapsible Equipped Gear dropdown inside Character Snapshot so players can confirm imported gear at a glance
+      const gearEl = $('build-gear-strip');
+      const gearCountEl = $('build-gear-count');
+      const gearDetailsEl = $('build-gear-details');
+      if (gearEl) {
+        const gearEntries = Object.entries(b.equipped || {})
+          .filter(([, it]) => it && (it.name || it.baseType));
+        const flasks = Array.isArray(b.flasks) ? b.flasks.filter((f) => f && (f.name || f.baseType)) : [];
+        const charms = Array.isArray(b.charms) ? b.charms.filter((c) => c && (c.name || c.baseType)) : [];
+        const jewels = Array.isArray(b.jewels) ? b.jewels.filter((j) => j && (j.name || j.baseType)) : [];
+        const totalItems = gearEntries.length + flasks.length + charms.length + jewels.length;
+        if (gearCountEl) gearCountEl.textContent = String(gearEntries.length);
+        if (!totalItems) {
+          if (gearDetailsEl) gearDetailsEl.open = true;
+          gearEl.innerHTML = '<div class="build-gear-empty-warn">⚠ No gear imported yet. In Path of Building 2, click <strong>Items and Skills</strong> before <strong>Generate → Copy</strong>!</div>';
+        } else {
+          const rarityCls = (r) => {
+            const rl = String(r || '').toLowerCase();
+            if (rl === 'unique') return 'gear-rarity-unique';
+            if (rl === 'rare') return 'gear-rarity-rare';
+            if (rl === 'magic') return 'gear-rarity-magic';
+            return 'gear-rarity-normal';
+          };
+          const dedupeExplicitMods = (it) => {
+            const imps = Array.isArray(it.implicits) ? it.implicits : [];
+            const allMods = Array.isArray(it.mods) ? it.mods : [];
+            // Parser appends implicits first into mods — strip one occurrence per implicit so identical explicit affixes are preserved
+            const remainingImps = [...imps];
+            return allMods.filter((m) => {
+              const idx = remainingImps.indexOf(m);
+              if (idx >= 0) {
+                remainingImps.splice(idx, 1);
+                return false;
+              }
+              return true;
+            });
+          };
+          const formatModsTip = (it) => {
+            const lines = [];
+            if (it.name) lines.push(it.name);
+            if (it.baseType && it.baseType !== it.name) lines.push(it.baseType);
+            if (Array.isArray(it.implicits) && it.implicits.length) lines.push(...it.implicits.map((m) => `[Imp] ${m}`));
+            if (Array.isArray(it.runes) && it.runes.length) lines.push(...it.runes.map((m) => `[Rune] ${m}`));
+            const explicits = dedupeExplicitMods(it);
+            if (explicits.length) lines.push(...explicits);
+            return lines.join('\n') || 'Equipped item';
+          };
+          const rows = [];
+          if (!gearEntries.length) {
+            rows.push('<div class="build-gear-empty-warn">⚠ 0 equipment slots imported — in PoB2, make sure to click <strong>Items and Skills</strong> before <strong>Generate → Copy</strong>!</div>');
+          }
+          for (const [slot, it] of gearEntries) {
+            const displayName = it.name && it.baseType && it.name !== it.baseType
+              ? `${it.name} (${it.baseType})`
+              : (it.name || it.baseType);
+            rows.push(`<div class="build-gear-row" title="${esc(formatModsTip(it))}">
+              <span class="build-gear-slot">${esc(slot)}</span>
+              <span class="build-gear-name ${rarityCls(it.rarity)}">${esc(displayName)}</span>
+            </div>`);
+          }
+          if (flasks.length) {
+            rows.push(`<div class="build-gear-row"><span class="build-gear-slot">Flasks</span><span class="muted">${esc(flasks.map((f) => f.name || f.baseType).join(', '))}</span></div>`);
+          }
+          if (charms.length) {
+            rows.push(`<div class="build-gear-row"><span class="build-gear-slot">Charms</span><span class="muted">${esc(charms.map((c) => c.name || c.baseType).join(', '))}</span></div>`);
+          }
+          if (jewels.length) {
+            rows.push(`<div class="build-gear-row"><span class="build-gear-slot">Jewels</span><span class="muted">${jewels.length} socketed</span></div>`);
+          }
+          gearEl.innerHTML = `<div class="muted" style="font-size:10px;margin-bottom:3px;">Hover any item to inspect its imported mods:</div>${rows.join('')}`;
+        }
+      }
     }
 
     function wireAskTriggers(rootEl) {
@@ -2420,11 +2493,22 @@
       box.classList.toggle('stale-alert', leveledUp || ageMs > 4 * 60 * 60 * 1000);
       const timeLabel = importedAt ? importedAt.toLocaleString() : 'Unknown time';
 
-      const gearItems = Object.entries(bState.build.equippedItems || {})
+      const gearItems = Object.entries(bState.build.equipped || {})
         .filter(([, it]) => it && (it.name || it.baseType))
         .slice(0, 12)
-        .map(([slot, it]) => `<div><span class="muted">${esc(slot)}:</span> <strong>${esc(it.name || it.baseType)}</strong></div>`)
-        .join('') || '<div class="muted">No gear imported.</div>';
+        .map(([slot, it]) => {
+          const imps = Array.isArray(it.implicits) ? it.implicits : [];
+          const remImps = [...imps];
+          const explicits = (Array.isArray(it.mods) ? it.mods : []).filter((m) => {
+            const idx = remImps.indexOf(m);
+            if (idx >= 0) { remImps.splice(idx, 1); return false; }
+            return true;
+          });
+          const modsTip = [...imps.map((m) => `[Imp] ${m}`), ...(it.runes || []).map((m) => `[Rune] ${m}`), ...explicits].join('\n');
+          const label = it.name && it.baseType && it.name !== it.baseType ? `${it.name} (${it.baseType})` : (it.name || it.baseType);
+          return `<div title="${esc(modsTip)}"><span class="muted">${esc(slot)}:</span> <strong>${esc(label)}</strong></div>`;
+        })
+        .join('') || '<div class="muted">No gear imported — in PoB2, make sure to click "Items and Skills" before Generate → Copy.</div>';
 
       const skillsHtml = (bState.build.skills || [])
         .filter((sk) => sk.activeSkill?.name)

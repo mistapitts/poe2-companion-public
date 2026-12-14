@@ -21,7 +21,8 @@ test('v1.3.8 UI: Build Advisor renames card to Settings for Shopping with slider
   assert.match(shoppingCard, /id="build-slider-auto-chk"/);
   assert.match(shoppingCard, /id="build-focus-slider"/);
   assert.match(shoppingCard, /id="build-generate-btn"/);
-  assert.match(html, /PoE2 Companion v1\.3\.8/);
+  const pkg = JSON.parse(read('package.json'));
+  assert.ok(html.includes(`PoE2 Companion v${pkg.version}`));
 });
 
 test('v1.3.8 Perf: Ctrl+D skips blocking 1080p Ritual OCR, timeout-safe pause check & verified FindWindow fast-path', () => {
