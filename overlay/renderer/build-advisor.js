@@ -118,6 +118,9 @@
       attachments: [], // Removable chips for Build Coach
       loadingLab: false,
       loadingPlan: false,
+      loadingPlanStage: '',
+      loadingPlanStartedAt: 0,
+      loadingPlanBudget: '',
       loadingChat: false,
       loadingGoal: false,
       goalResult: null,
@@ -141,7 +144,99 @@
     let calcRev = 0;
     let adviceRev = 0;
     let shopperSimRunId = 0;
+    let shopperRunGen = 0;
+    let shopperElapsedTimer = null;
+    let shopperAbortCtrl = null;
     let labFinishWaiters = [];
+
+    function stopShopperElapsedTimer() {
+      if (shopperElapsedTimer) {
+        clearInterval(shopperElapsedTimer);
+        shopperElapsedTimer = null;
+      }
+    }
+
+    function syncShopperGeneratingUi() {
+      const running = Boolean(bState.loadingPlan);
+      const elapsedSec = running && bState.loadingPlanStartedAt
+        ? Math.max(0, Math.floor((Date.now() - bState.loadingPlanStartedAt) / 1000))
+        : 0;
+      const stageIsLab = bState.loadingPlanStage === 'lab';
+      const budgetTag = bState.loadingPlanBudget || getEffectiveBudget();
+      const shortText = stageIsLab
+        ? `Finishing PoB2 Math… (${elapsedSec}s)`
+        : `Generating Plan… (${elapsedSec}s)`;
+      const longText = stageIsLab
+        ? `Finishing local PoB2 math before shopping… (${elapsedSec}s)`
+        : `Searching Trade & Generating Plan for ${budgetTag}… (${elapsedSec}s)`;
+
+      const genBtn = $('build-generate-btn');
+      if (genBtn) {
+        genBtn.classList.toggle('btn-generating', running);
+        genBtn.disabled = running;
+        if (running) {
+          genBtn.setAttribute('aria-busy', 'true');
+          genBtn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${esc(shortText)}</span>`;
+          genBtn.title = 'Upgrade Shopper is actively running — please wait for Options A/B/C/D to finish.';
+        } else {
+          genBtn.removeAttribute('aria-busy');
+          genBtn.textContent = '✨ Shop & Generate Plan';
+          genBtn.title = '';
+        }
+      }
+
+      const launchBtn = $('build-shopper-launch-btn');
+      if (launchBtn) {
+        launchBtn.classList.toggle('btn-generating', running);
+        launchBtn.disabled = running;
+        if (running) {
+          launchBtn.setAttribute('aria-busy', 'true');
+          launchBtn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${esc(longText)}</span>`;
+        } else {
+          launchBtn.removeAttribute('aria-busy');
+          launchBtn.textContent = `✨ Shop & Generate Plan (${getEffectiveBudget()})`;
+        }
+      }
+
+      const retryBtn = $('build-shopper-retry-btn');
+      if (retryBtn) {
+        retryBtn.classList.toggle('btn-generating', running);
+        retryBtn.disabled = running;
+        if (running) {
+          retryBtn.setAttribute('aria-busy', 'true');
+          retryBtn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>Retrying… (${elapsedSec}s)</span>`;
+        } else {
+          retryBtn.removeAttribute('aria-busy');
+          retryBtn.textContent = '↻ Retry Plan';
+        }
+      }
+
+      const banner = $('shopper-generating-banner');
+      if (banner) {
+        if (running) {
+          banner.classList.remove('hidden');
+          banner.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span><strong>Upgrade Shopper Running:</strong> ${esc(longText)}</span>`;
+        } else {
+          banner.classList.add('hidden');
+          banner.textContent = '';
+        }
+      }
+    }
+
+    function cancelActiveShopperUi() {
+      shopperRunGen += 1;
+      if (shopperAbortCtrl) {
+        try { shopperAbortCtrl.abort(); } catch { /* ignore */ }
+        shopperAbortCtrl = null;
+      }
+      bState.loadingPlan = false;
+      bState.loadingPlanStage = '';
+      bState.loadingPlanStartedAt = 0;
+      bState.loadingPlanBudget = '';
+      stopShopperElapsedTimer();
+      syncShopperGeneratingUi();
+      $('build-advisor-status')?.classList.add('hidden');
+    }
 
     function logBuildAction(action, detail = null) {
       try {
@@ -1041,6 +1136,7 @@
       try {
         const res = await api.pobLoadBuild(getActiveCharHint());
         if (res?.build) {
+          cancelActiveShopperUi();
           bState.build = res.build;
           bState.analysis = res.analysis;
           bState.scenarios = null;
@@ -1984,6 +2080,7 @@
       // SUBTAB 2: UPGRADE SHOPPER (PURE, UNCLUTTERED SHOPPING PLAN ONLY!)
       // ================================================================
       const shopperSections = [];
+      shopperSections.push(`<div id="shopper-generating-banner" class="shopper-generating-banner ${bState.loadingPlan ? '' : 'hidden'}"></div>`);
       if (p) {
         const recKey = String(p.recommendedOption || 'A').toUpperCase();
         const recMeta = OPTION_META[recKey] || OPTION_META.A;
@@ -2084,6 +2181,7 @@
       mainCol.innerHTML = shopperSections.join('');
       mainCol.querySelector('#build-shopper-launch-btn')?.addEventListener('click', handleGeneratePlan);
       mainCol.querySelector('#build-shopper-retry-btn')?.addEventListener('click', handleGeneratePlan);
+      syncShopperGeneratingUi();
 
       // ================================================================
       // SUBTAB 3: DEDICATED BUFFS, EXPEDITION RUNES, TATTOOS & CHECKS
@@ -2870,17 +2968,27 @@
       bState.shopperSimProgress = null;
       bState.planSkillMismatchNotice = '';
 
+      const myPlanGen = ++shopperRunGen;
+      if (shopperAbortCtrl) {
+        try { shopperAbortCtrl.abort(); } catch { /* ignore */ }
+      }
+      const myAbortCtrl = new AbortController();
+      shopperAbortCtrl = myAbortCtrl;
       const turnBuild = bState.build;
       const turnChar = turnBuild.characterName;
       const turnImportedAt = turnBuild.importedAt;
-      bState.loadingPlan = true;
-      switchSubTab('shopper');
-      const btn = $('build-generate-btn');
       const st = $('build-advisor-status');
       const effBudget = getEffectiveBudget();
       const targetInput = $('build-target-input')?.value.trim() || bState.targetBuildInput || '';
 
-      btn.disabled = true;
+      bState.loadingPlan = true;
+      bState.loadingPlanStage = bState.loadingLab ? 'lab' : 'trade';
+      bState.loadingPlanStartedAt = Date.now();
+      bState.loadingPlanBudget = effBudget;
+      stopShopperElapsedTimer();
+      shopperElapsedTimer = setInterval(syncShopperGeneratingUi, 1000);
+      switchSubTab('shopper');
+      syncShopperGeneratingUi();
       st.classList.remove('hidden');
 
       try {
@@ -2888,6 +2996,7 @@
         if (bState.loadingLab) {
           st.textContent = '⏳ Finishing local PoB2 math for your updated skills before shopping...';
           await waitForActiveLabFinish(12000);
+          if (myPlanGen !== shopperRunGen) return;
           if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
             st.classList.add('hidden');
             return;
@@ -2898,6 +3007,9 @@
             return;
           }
         }
+
+        bState.loadingPlanStage = 'trade';
+        syncShopperGeneratingUi();
 
         const turnRev = calcRev;
         const turnAdviceRev = adviceRev;
@@ -2915,6 +3027,7 @@
 
         const res = await hubFetch('/api/build/advise', {
           method: 'POST',
+          signal: myAbortCtrl.signal,
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
@@ -2927,7 +3040,8 @@
             targetBuildInput: targetInput,
           }),
         });
-        // Only discard if the user switched characters or imported a brand-new build mid-flight!
+        // Only discard if superseded or user switched characters/imported a brand-new build mid-flight!
+        if (myPlanGen !== shopperRunGen) return;
         if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
           st.classList.add('hidden');
           return;
@@ -2947,6 +3061,13 @@
           changedDuringGen,
           parseWarning: Boolean(bState.aiPlan?.parseWarning),
         });
+
+        // Clear loading indicator BEFORE renderAll() so the finished plan renders cleanly with zero flash!
+        bState.loadingPlan = false;
+        bState.loadingPlanStage = '';
+        bState.loadingPlanStartedAt = 0;
+        bState.loadingPlanBudget = '';
+        stopShopperElapsedTimer();
 
         // Render the finished AI plan & live Trade listings IMMEDIATELY — BEFORE persistence awaits or background PoB2 sims!
         renderAll();
@@ -2997,13 +3118,21 @@
           }
         }
       } catch (err) {
+        if (myPlanGen !== shopperRunGen || err?.name === 'AbortError') return;
         logBuildAction('shop:error', err?.message || 'Unknown error');
         window.POE2_REPORT_AUTO_ERROR?.({ source: 'build-shopper', action: 'shop:error', error: err, context: { character: turnChar, budget: effBudget } });
         st.textContent = `Could not generate plan: ${err.message}`;
       } finally {
-        bState.loadingPlan = false;
-        btn.disabled = false;
-        updateMainSkillGate();
+        if (shopperAbortCtrl === myAbortCtrl) shopperAbortCtrl = null;
+        if (myPlanGen === shopperRunGen) {
+          bState.loadingPlan = false;
+          bState.loadingPlanStage = '';
+          bState.loadingPlanStartedAt = 0;
+          bState.loadingPlanBudget = '';
+          stopShopperElapsedTimer();
+          syncShopperGeneratingUi();
+          updateMainSkillGate();
+        }
       }
     }
 
@@ -3290,6 +3419,7 @@
           res.build.targetBuildLabel = bState.targetBuildLabel;
           await api.pobSaveBuild(res.build);
         }
+        cancelActiveShopperUi();
         bState.build = res.build;
         bState.analysis = res.analysis;
         bState.aiPlan = null;
@@ -3760,6 +3890,7 @@
             data.build.targetBuildLabel = bState.targetBuildLabel;
             await api.pobSaveBuild(data.build);
           }
+          cancelActiveShopperUi();
           bState.build = data.build;
           bState.analysis = data.analysis || null;
           bState.aiPlan = null;
@@ -3827,6 +3958,7 @@
         const nextName = String(ch?.name || '').trim();
         if (!nextName) return;
         if (bState.build && bState.build.characterName.toLowerCase() !== nextName.toLowerCase()) {
+          cancelActiveShopperUi();
           bState.aiPlan = null;
           bState.pobLab = null;
           bState.scenarios = null;

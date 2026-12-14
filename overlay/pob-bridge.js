@@ -202,12 +202,12 @@ function buildGuideSteps({ needsAuth }) {
     {
       id: 'import-char',
       shortTitle: 'Pick Character & Import Both',
-      instruction: 'Choose your character (change League if needed), leave the 3 Delete boxes checked, then click <strong>Passive Tree and Jewels</strong> followed by <strong>Items and Skills</strong>.',
+      instruction: 'Click <strong>Start</strong> (if it appears), choose your character (and League if needed), leave the 3 Delete boxes checked, then click <strong>Passive Tree and Jewels</strong> followed by <strong>Items and Skills</strong>.',
       pointer: {
         x: 910,
         y: 192,
         arrow: '⬅',
-        label: 'Click Passive Tree, then Items & Skills',
+        label: 'Start (if shown) → Passive Tree & Items/Skills',
         subLabel: 'Click "Next Step" below when done',
       },
     },
@@ -926,6 +926,7 @@ class Pob2Bridge {
 
 module.exports = {
   Pob2Bridge,
+  buildGuideSteps,
   findPobExecutable,
   isPobAuthenticated,
   POB_LATEST_INSTALLER_URL,

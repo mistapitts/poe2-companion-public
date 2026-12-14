@@ -2234,3 +2234,90 @@ kbd {
   font-size: 11px;
   line-height: 1.35;
 }
+
+/* Shop & Generate Plan in-button running indicator (unmistakable anti-spam state) */
+@keyframes btnSpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes btnGeneratingShimmer {
+  0% { background-position: 0% 50%; box-shadow: 0 0 0 0 rgba(245, 200, 96, 0.48); }
+  50% { background-position: 100% 50%; box-shadow: 0 0 14px 2px rgba(245, 200, 96, 0.58); }
+  100% { background-position: 0% 50%; box-shadow: 0 0 0 0 rgba(245, 200, 96, 0.48); }
+}
+.btn.btn-generating,
+.btn.btn-generating:disabled {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  opacity: 1;
+  cursor: wait;
+  font-variant-numeric: tabular-nums;
+  color: #fff8e6;
+  border-color: #f7d996;
+  background: linear-gradient(120deg, #9a661a 0%, #d49a3a 50%, #9a661a 100%);
+  background-size: 200% 100%;
+  animation: btnGeneratingShimmer 1.6s ease-in-out infinite;
+}
+.btn-spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(255, 248, 230, 0.35);
+  border-top-color: #fff8e6;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: btnSpin 0.75s linear infinite;
+}
+.shopper-generating-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(212, 162, 76, 0.24), rgba(142, 97, 32, 0.16));
+  border: 1px solid rgba(247, 217, 150, 0.72);
+  color: #fff4d2;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 12px rgba(212, 162, 76, 0.28);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+/* Dictation 3-second countdown + Speak Now cue */
+.btn-mic.countdown {
+  background: linear-gradient(180deg, #b87e1e, #8a5b11);
+  border-color: #fcd34d;
+  color: #fff8e6;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 10px rgba(252, 211, 77, 0.45);
+  animation: pulse 0.9s infinite;
+}
+.btn-mic.recording.ready-flash {
+  background: #16803c;
+  border-color: #86efac;
+  color: #fff;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.65);
+}
+.ask-live-dictation-bar.countdown {
+  background: linear-gradient(90deg, rgba(180, 126, 30, 0.28), rgba(32, 24, 14, 0.94));
+  border-color: rgba(252, 211, 77, 0.75);
+  color: #fef3c7;
+}
+.ask-live-dictation-bar.countdown .mic-live-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px #f59e0b;
+}
+.ask-live-dictation-bar.countdown .mic-level-meter {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn.btn-generating,
+  .btn.btn-generating:disabled,
+  .btn-spinner,
+  .shopper-generating-banner,
+  .btn-mic.countdown,
+  .btn-mic.recording {
+    animation: none;
+  }
+}

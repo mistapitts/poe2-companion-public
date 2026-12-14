@@ -230,8 +230,36 @@
     nextBtn.addEventListener('click', () => api.nextStep());
     document.getElementById('close-btn').addEventListener('click', () => api.closeGuide());
 
+    let lastState = null;
+
+    function positionCallout(cur) {
+      if (!cur?.pointer) {
+        callout.classList.add('hidden');
+        return;
+      }
+      pointerArrow.textContent = cur.pointer.arrow || '⬅';
+      pointerText.textContent = cur.pointer.label || cur.shortTitle;
+      pointerSub.textContent = cur.pointer.subLabel || 'Click "Next Step" below when done';
+      // Reset to viewport-bounded width at origin before measuring so old right-edge placement never distorts offsetWidth
+      callout.style.left = '8px';
+      callout.style.top = '8px';
+      callout.style.maxWidth = `${Math.max(180, Math.min(310, window.innerWidth - 28))}px`;
+      callout.classList.remove('hidden');
+      // Measure real rendered pill dimensions + reserve margin for bob animation & bottom bar
+      const calloutW = Math.max(callout.offsetWidth || 0, 200);
+      const calloutH = Math.max(callout.offsetHeight || 0, 56);
+      const barH = Math.max(topBar.offsetHeight || 0, 120);
+      const maxX = Math.max(8, window.innerWidth - calloutW - 18);
+      const maxY = Math.max(8, window.innerHeight - barH - calloutH - 10);
+      const clampedX = Math.max(8, Math.min(maxX, Number(cur.pointer.x || 150)));
+      const clampedY = Math.max(8, Math.min(maxY, Number(cur.pointer.y || 50)));
+      callout.style.left = `${clampedX}px`;
+      callout.style.top = `${clampedY}px`;
+    }
+
     function render(st) {
       if (!st) return;
+      lastState = st;
       topBar.classList.toggle('done', Boolean(st.completed));
 
       if (st.completed) {
@@ -285,19 +313,15 @@
         guideStatus.textContent = '';
       }
 
-      if (cur.pointer) {
-        const clampedX = Math.max(8, Math.min(window.innerWidth - 315, Number(cur.pointer.x || 150)));
-        const clampedY = Math.max(8, Math.min(window.innerHeight - 155, Number(cur.pointer.y || 50)));
-        callout.style.left = `${clampedX}px`;
-        callout.style.top = `${clampedY}px`;
-        pointerArrow.textContent = cur.pointer.arrow || '⬅';
-        pointerText.textContent = cur.pointer.label || cur.shortTitle;
-        pointerSub.textContent = cur.pointer.subLabel || 'Click "Next Step" below when done';
-        callout.classList.remove('hidden');
-      } else {
-        callout.classList.add('hidden');
-      }
+      positionCallout(cur);
     }
+
+    window.addEventListener('resize', () => {
+      if (!lastState || lastState.completed) return;
+      const steps = lastState.steps || [];
+      const curIdx = Math.max(0, Math.min(steps.length - 1, Number(lastState.stepIndex || 0)));
+      if (steps[curIdx]) positionCallout(steps[curIdx]);
+    });
 
     api.onState(render);
   </script>

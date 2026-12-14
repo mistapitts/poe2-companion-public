@@ -35,6 +35,13 @@ const state = {
     active: false,
     seq: 0,
     mode: null,
+    phase: 'idle',
+    countdownRemaining: 0,
+    countdownTimer: null,
+    readyFlashTimer: null,
+    connectionReady: false,
+    pendingFallback: false,
+    finishPromise: null,
     pc: null,
     dc: null,
     stream: null,
@@ -1621,11 +1628,115 @@ function stopMicLevelVisualizer() {
   }
 }
 
+const DICTATION_COUNTDOWN_SECONDS = 3;
+
+function renderDictationCountdownUi(sec) {
+  const btn = $('mic-btn');
+  const bar = $('ask-live-dictation-bar');
+  const rem = Math.max(0, Number(sec || 0));
+  if (btn) {
+    btn.classList.remove('recording', 'ready-flash');
+    btn.classList.add('countdown');
+    btn.textContent = rem > 0 ? `⏳ Speak in ${rem}…` : '⏳ Connecting…';
+    btn.title = rem > 0
+      ? `Warming up mic & dictation — begin speaking in ${rem}s (click to cancel)`
+      : 'Finalizing dictation connection — click to cancel';
+  }
+  if (bar) {
+    bar.classList.remove('hidden');
+    bar.classList.add('countdown');
+  }
+  const label = $('ask-live-label');
+  const hint = $('ask-live-hint');
+  if (label) {
+    label.textContent = rem > 0 ? `Get ready to speak in ${rem}…` : 'Almost ready — connecting…';
+  }
+  if (hint) {
+    hint.textContent = rem > 0
+      ? 'Warming up microphone & dictation — begin speaking when the countdown hits 0 (click button to cancel).'
+      : 'Finishing connection — start speaking as soon as the button turns live!';
+  }
+}
+
+function enterDictationListeningPhase(sid) {
+  const ld = state.liveDictation;
+  if (sid !== ld.seq || !ld.active || ld.phase === 'listening') return;
+  if (ld.countdownTimer) { clearInterval(ld.countdownTimer); ld.countdownTimer = null; }
+
+  if (ld.stream) {
+    try { ld.stream.getAudioTracks().forEach((t) => { t.enabled = true; }); } catch { /* ignore */ }
+  }
+
+  const startingFallback = Boolean(ld.pendingFallback);
+  if (startingFallback) {
+    ld.pendingFallback = false;
+    const started = startFallbackDictationRecorder(ld.stream, sid);
+    if (!started || sid !== ld.seq || !ld.active) return;
+  }
+
+  ld.phase = 'listening';
+  ld.countdownRemaining = 0;
+
+  const btn = $('mic-btn');
+  const bar = $('ask-live-dictation-bar');
+  if (bar) {
+    bar.classList.remove('hidden', 'countdown');
+  }
+  if (btn) {
+    btn.classList.remove('countdown');
+    btn.classList.add('recording', 'ready-flash');
+    btn.textContent = '🎙️ Speak Now!';
+    btn.title = 'Listening! Click to stop dictation';
+    if (ld.readyFlashTimer) clearTimeout(ld.readyFlashTimer);
+    ld.readyFlashTimer = setTimeout(() => {
+      if (sid === ld.seq && ld.active && ld.phase === 'listening') {
+        btn.classList.remove('ready-flash');
+        btn.textContent = '⏹ Stop';
+      }
+      ld.readyFlashTimer = null;
+    }, 1100);
+  }
+
+  if (ld.maxDurationTimer) { clearTimeout(ld.maxDurationTimer); ld.maxDurationTimer = null; }
+  ld.maxDurationTimer = setTimeout(() => {
+    if (sid === ld.seq && ld.active) {
+      finishLiveDictation({ waitForFinalMs: 800 });
+      showToast('Voice Dictation Stopped', 'Auto-stopped after 3 minutes.');
+    }
+  }, 180 * 1000);
+
+  if (!startingFallback) {
+    const label = $('ask-live-label');
+    const hint = $('ask-live-hint');
+    if (label) label.textContent = '🎙️ Speak now — GPT Live Listening!';
+    if (hint) hint.textContent = 'Speak naturally — words stream live into the chat box below!';
+  }
+  $('ask-input')?.focus();
+}
+
+function tryBeginLiveListening(sid) {
+  const ld = state.liveDictation;
+  if (sid !== ld.seq || !ld.active || ld.phase === 'listening') return;
+  if (ld.countdownRemaining <= 0 && ld.connectionReady) {
+    enterDictationListeningPhase(sid);
+  } else if (ld.countdownRemaining <= 0) {
+    ld.phase = 'connecting';
+    renderDictationCountdownUi(0);
+  }
+}
+
 function cleanupLiveDictation({ preserveInput = true, invalidateSeq = true } = {}) {
   const ld = state.liveDictation;
   if (invalidateSeq) ld.seq += 1;
   ld.active = false;
   ld.mode = null;
+  ld.phase = 'idle';
+  ld.countdownRemaining = 0;
+  ld.connectionReady = false;
+  ld.pendingFallback = false;
+  ld.finishPromise = null;
+  if (ld.countdownTimer) { clearInterval(ld.countdownTimer); ld.countdownTimer = null; }
+  if (ld.readyFlashTimer) { clearTimeout(ld.readyFlashTimer); ld.readyFlashTimer = null; }
   if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
   if (ld.maxDurationTimer) { clearTimeout(ld.maxDurationTimer); ld.maxDurationTimer = null; }
   if (ld.abortCtrl) { try { ld.abortCtrl.abort(); } catch { /* ignore */ } ld.abortCtrl = null; }
@@ -1643,10 +1754,15 @@ function cleanupLiveDictation({ preserveInput = true, invalidateSeq = true } = {
   }
   const btn = $('mic-btn');
   if (btn) {
-    btn.classList.remove('recording');
+    btn.classList.remove('recording', 'countdown', 'ready-flash');
     btn.textContent = '🎤 Dictate';
+    btn.title = 'Live voice dictation — 3s countdown, then your words appear directly in the chat box as you speak';
   }
-  $('ask-live-dictation-bar')?.classList.add('hidden');
+  const bar = $('ask-live-dictation-bar');
+  if (bar) {
+    bar.classList.add('hidden');
+    bar.classList.remove('countdown');
+  }
   if (!preserveInput) {
     ld.baseText = '';
     ld.lastRenderedText = '';
@@ -1671,67 +1787,93 @@ function cancelLiveDictation() {
 
 async function finishLiveDictation({ waitForFinalMs = 1200 } = {}) {
   const ld = state.liveDictation;
+  if (ld.finishPromise) return ld.finishPromise;
   if (!ld.active && (!state.mediaRecorder || state.mediaRecorder.state !== 'recording')) return;
-
-  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-    ld.discardOnStop = false;
-    await new Promise((resolve) => {
-      const t = setTimeout(() => {
-        if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-        resolve();
-      }, Math.max(4000, waitForFinalMs));
-      const done = () => {
-        clearTimeout(t);
-        if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-        resolve();
-      };
-      ld.finalizeResolve = done;
-      try { state.mediaRecorder.stop(); } catch { clearTimeout(t); resolve(); }
-    });
+  if (ld.phase === 'countdown' || ld.phase === 'connecting') {
+    cancelLiveDictation();
     return;
   }
 
-  if (ld.mode === 'webrtc' && ld.active) {
-    try {
-      if (ld.stream) ld.stream.getAudioTracks().forEach((t) => { t.enabled = false; });
-      if (ld.dc && ld.dc.readyState === 'open') {
-        ld.dc.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-        await new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-            resolve();
-          }, waitForFinalMs);
-          const done = () => {
-            clearTimeout(timer);
-            if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-            resolve();
-          };
-          ld.finalizeResolve = done;
-        });
+  const stopSid = ld.seq;
+  const runStop = (async () => {
+    if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+      ld.discardOnStop = false;
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+          resolve();
+        };
+        const t = setTimeout(done, Math.max(4000, waitForFinalMs));
+        ld.finalizeResolve = done;
+        try { state.mediaRecorder.stop(); } catch { done(); }
+      });
+      return;
+    }
+
+    if (ld.mode === 'webrtc' && ld.active && stopSid === ld.seq) {
+      try {
+        if (ld.stream) ld.stream.getAudioTracks().forEach((t) => { t.enabled = false; });
+        if (ld.dc && ld.dc.readyState === 'open') {
+          ld.dc.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+          await new Promise((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (ld.finalizeResolve === done) ld.finalizeResolve = null;
+              resolve();
+            };
+            const timer = setTimeout(done, waitForFinalMs);
+            ld.finalizeResolve = done;
+          });
+        }
+      } catch { /* ignore */ }
+      if (stopSid === ld.seq) {
+        cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
       }
-    } catch { /* ignore */ }
-    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+    }
+  })();
+
+  ld.finishPromise = runStop;
+  try {
+    await runStop;
+  } finally {
+    if (ld.finishPromise === runStop) ld.finishPromise = null;
   }
 }
 
-async function startFallbackDictationRecorder(stream, sid) {
+function startFallbackDictationRecorder(stream, sid) {
   const ld = state.liveDictation;
-  if (sid !== ld.seq || !ld.active) {
-    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
-    return;
+  if (sid !== ld.seq || !ld.active || !stream) {
+    try { stream?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    return false;
   }
   const btn = $('mic-btn');
   state.audioChunks = [];
   state.recordStartedAt = Date.now();
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-  const recorder = new MediaRecorder(stream, { mimeType });
+  try { stream.getAudioTracks().forEach((t) => { t.enabled = true; }); } catch { /* ignore */ }
+  let recorder = null;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType });
+  } catch (err) {
+    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+    $('ask-status').textContent = `Voice recorder unavailable: ${err?.message || 'unsupported audio format'}`;
+    $('ask-status').classList.remove('hidden');
+    return false;
+  }
   state.mediaRecorder = recorder;
   ld.mode = 'http-fallback';
   ld.stream = stream;
   ld.discardOnStop = false;
-  $('ask-live-label').textContent = 'Listening (Voice Dictation)...';
+  $('ask-live-label').textContent = '🎙️ Speak now — Listening (Voice Dictation)!';
   $('ask-live-hint').textContent = 'Speak now, then click Done Speaking — words will fill the chat box (or attach for Gemini)!';
-  $('ask-live-dictation-bar')?.classList.remove('hidden');
+  $('ask-live-dictation-bar')?.classList.remove('hidden', 'countdown');
   startMicLevelVisualizer(stream);
 
   const recDraftId = state.askDraftId;
@@ -1779,15 +1921,32 @@ async function startFallbackDictationRecorder(stream, sid) {
     };
     reader.readAsDataURL(blob);
   };
-  recorder.start();
-  btn.classList.add('recording');
-  btn.textContent = '⏹ Stop';
+  try {
+    recorder.start();
+  } catch (err) {
+    state.mediaRecorder = null;
+    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
+    $('ask-status').textContent = `Could not start voice recorder: ${err?.message || 'start failed'}`;
+    $('ask-status').classList.remove('hidden');
+    return false;
+  }
+  if (btn) {
+    btn.classList.remove('countdown');
+    btn.classList.add('recording');
+    if (!ld.readyFlashTimer) btn.textContent = '⏹ Stop';
+  }
+  return true;
 }
 
 async function toggleRecording() {
-  const btn = $('mic-btn');
   const ld = state.liveDictation;
   if (ld.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
+    if (ld.phase === 'countdown' || ld.phase === 'connecting') {
+      cancelLiveDictation();
+      $('ask-status').textContent = 'Voice dictation cancelled.';
+      $('ask-status').classList.remove('hidden');
+      return;
+    }
     await finishLiveDictation({ waitForFinalMs: 1200 });
     $('ask-input')?.focus();
     $('ask-status').textContent = 'Dictation finished — press Enter or click Send!';
@@ -1798,6 +1957,10 @@ async function toggleRecording() {
   const sid = ++ld.seq;
   ld.active = true;
   ld.mode = 'webrtc';
+  ld.phase = 'countdown';
+  ld.countdownRemaining = DICTATION_COUNTDOWN_SECONDS;
+  ld.connectionReady = false;
+  ld.pendingFallback = false;
   ld.discardOnStop = false;
   ld.abortCtrl = new AbortController();
   ld.baseText = $('ask-input')?.value?.trim() || '';
@@ -1805,11 +1968,20 @@ async function toggleRecording() {
   ld.items.clear();
   ld.itemOrder = [];
 
-  btn.classList.add('recording');
-  btn.textContent = '⏹ Stop';
-  $('ask-live-label').textContent = 'Requesting microphone...';
-  $('ask-live-hint').textContent = 'Words appear live in the chat box as you speak!';
-  $('ask-live-dictation-bar')?.classList.remove('hidden');
+  renderDictationCountdownUi(ld.countdownRemaining);
+  ld.countdownTimer = setInterval(() => {
+    if (sid !== ld.seq || !ld.active) {
+      if (ld.countdownTimer) { clearInterval(ld.countdownTimer); ld.countdownTimer = null; }
+      return;
+    }
+    ld.countdownRemaining -= 1;
+    if (ld.countdownRemaining > 0) {
+      renderDictationCountdownUi(ld.countdownRemaining);
+    } else {
+      if (ld.countdownTimer) { clearInterval(ld.countdownTimer); ld.countdownTimer = null; }
+      tryBeginLiveListening(sid);
+    }
+  }, 1000);
 
   let stream = null;
   try {
@@ -1830,16 +2002,11 @@ async function toggleRecording() {
     return;
   }
 
+  if (ld.phase !== 'listening') {
+    try { stream.getAudioTracks().forEach((t) => { t.enabled = false; }); } catch { /* ignore */ }
+  }
   ld.stream = stream;
-  $('ask-live-label').textContent = 'Connecting GPT Live...';
   startMicLevelVisualizer(stream);
-
-  ld.maxDurationTimer = setTimeout(() => {
-    if (sid === ld.seq && ld.active) {
-      finishLiveDictation({ waitForFinalMs: 800 });
-      showToast('Voice Dictation Stopped', 'Auto-stopped after 3 minutes.');
-    }
-  }, 180 * 1000);
 
   let fellBack = false;
   const triggerFallback = async () => {
@@ -1848,11 +2015,30 @@ async function toggleRecording() {
     if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
     if (ld.dc) { try { ld.dc.close(); } catch { /* ignore */ } ld.dc = null; }
     if (ld.pc) { try { ld.pc.close(); } catch { /* ignore */ } ld.pc = null; }
-    await startFallbackDictationRecorder(stream, sid);
+    ld.mode = 'http-fallback';
+    if (ld.phase === 'listening') {
+      await startFallbackDictationRecorder(stream, sid);
+    } else {
+      ld.pendingFallback = true;
+      ld.connectionReady = true;
+      tryBeginLiveListening(sid);
+    }
   };
 
+  // 12s overall connection deadline (covering token fetch + WebRTC SDP/ICE) so mic never stays stuck on "Connecting..."
+  ld.connectTimer = setTimeout(() => {
+    if (sid === ld.seq && ld.active && ld.mode === 'webrtc' && !ld.connectionReady) {
+      try { ld.abortCtrl?.abort(); } catch { /* ignore */ }
+      triggerFallback();
+    }
+  }, 12_000);
+
   try {
-    const tokenRes = await localFetch('/api/transcribe/realtime-token', { method: 'POST', body: JSON.stringify({}) });
+    const tokenRes = await localFetch('/api/transcribe/realtime-token', {
+      method: 'POST',
+      signal: ld.abortCtrl?.signal,
+      body: JSON.stringify({}),
+    });
     if (sid !== ld.seq || !ld.active) return;
     if (!tokenRes?.ok || !tokenRes.clientSecret) throw new Error(tokenRes?.error || 'OpenAI key not configured');
 
@@ -1882,11 +2068,11 @@ async function toggleRecording() {
     dc.onopen = () => {
       if (sid !== ld.seq || !ld.active) return;
       if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
-      $('ask-live-label').textContent = 'GPT Live Listening...';
-      $('ask-live-hint').textContent = 'Speak naturally — words stream live into the chat box below!';
+      ld.connectionReady = true;
+      tryBeginLiveListening(sid);
     };
     dc.onmessage = (event) => {
-      if (sid !== ld.seq || !ld.active) return;
+      if (sid !== ld.seq || !ld.active || ld.phase !== 'listening') return;
       try {
         const msg = JSON.parse(event.data);
         const itemId = String(msg.item_id || 'default');
@@ -1910,12 +2096,6 @@ async function toggleRecording() {
       } catch { /* ignore */ }
     };
 
-    ld.connectTimer = setTimeout(() => {
-      if (sid === ld.seq && ld.active && ld.mode === 'webrtc' && (!ld.dc || ld.dc.readyState !== 'open')) {
-        triggerFallback();
-      }
-    }, 10_000);
-
     const offer = await pc.createOffer();
     if (sid !== ld.seq || !ld.active) return;
     await pc.setLocalDescription(offer);
@@ -1934,7 +2114,7 @@ async function toggleRecording() {
     if (sid !== ld.seq || !ld.active) return;
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
     if (sid !== ld.seq || !ld.active) return;
-    $('ask-input')?.focus();
+    if (ld.phase === 'listening') $('ask-input')?.focus();
   } catch {
     if (sid !== ld.seq || !ld.active) return;
     await triggerFallback();
