@@ -11,6 +11,7 @@ const state = {
   allCampaignZones: [],
   extraBosses: [],
   guideSubTab: 'zones',
+  verisiumDialogueStatus: null,
   eventSource: null,
   currentZone: null,
   currentZoneGuide: null,
@@ -124,8 +125,8 @@ function getVerisiumProgress() {
   return legacy && typeof legacy === 'object' ? { ...legacy } : {};
 }
 
-async function mergeVerisiumProgressAtomic(incoming) {
-  const scopeKey = getActiveVerisiumScopeKey();
+async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
+  const scopeKey = explicitScopeKey || getActiveVerisiumScopeKey();
   if (api.mergeVerisiumProgress) {
     const res = await api.mergeVerisiumProgress({ scopeKey, incoming });
     if (res?.clientConfig) state.clientConfig = res.clientConfig;
@@ -137,20 +138,46 @@ async function mergeVerisiumProgressAtomic(incoming) {
   return merged;
 }
 
-async function toggleVerisiumEntryAtomic(entryId, checked) {
+async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {}) {
   const scopeKey = getActiveVerisiumScopeKey();
   if (api.toggleVerisiumEntry) {
-    const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked });
+    const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked: reset ? null : checked, reset });
     if (res?.clientConfig) state.clientConfig = res.clientConfig;
     return res?.progress || getVerisiumProgress();
   }
   const cur = getVerisiumProgress();
-  cur[entryId] = checked
-    ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
-    : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
+  if (reset || checked === null) {
+    delete cur[entryId];
+  } else {
+    cur[entryId] = checked
+      ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
+      : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
+  }
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: cur };
   state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
   return cur;
+}
+
+function applyVerisiumDialogueStatus(status) {
+  if (!status || !status.ok) return false;
+  const prevTs = Number(state.verisiumDialogueStatus?.checkedAt || 0);
+  const nextTs = Number(status.checkedAt || Date.now());
+  if (prevTs && nextTs < prevTs) return false;
+  state.verisiumDialogueStatus = { ...status, checkedAt: nextTs };
+  return true;
+}
+
+async function refreshVerisiumDialogueStatus({ rerender = true } = {}) {
+  if (!api.getVerisiumDialogueStatus) return null;
+  try {
+    const status = await api.getVerisiumDialogueStatus();
+    if (applyVerisiumDialogueStatus(status) && rerender && state.activeTab === 'guide' && state.guideSubTab === 'verisium') {
+      renderPoE2GuideView();
+    }
+    return state.verisiumDialogueStatus;
+  } catch {
+    return null;
+  }
 }
 
 const VERISIUM_ZONE_TO_ID = {
@@ -603,6 +630,7 @@ function renderPoE2GuideView() {
     searchQuery: $('guide-search-input')?.value || '',
     charProgress: getActiveCharProgress(),
     verisiumProgress: getVerisiumProgress(),
+    dialogueStatus: state.verisiumDialogueStatus,
     onToggleReward: async (rewardId, checked) => {
       const cur = getActiveCharProgress();
       const set = new Set(cur.checkedRewards || []);
@@ -617,25 +645,86 @@ function renderPoE2GuideView() {
       renderPoE2GuideView();
       renderZoneGuideWidget();
     },
+    onResetVerisiumEntry: async (entryId) => {
+      await toggleVerisiumEntryAtomic(entryId, null, { reset: true });
+      logAction('renderer', 'verisium:reset', { entryId });
+      renderPoE2GuideView();
+      renderZoneGuideWidget();
+    },
+    onEnableDialogueLogging: async (btnEl) => {
+      if (!api.enableVerisiumDialogueLogging) return;
+      const origTxt = btnEl?.textContent || '';
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Checking PoE 2...'; }
+      try {
+        const res = await api.enableVerisiumDialogueLogging();
+        if (res?.status) applyVerisiumDialogueStatus(res.status);
+        renderPoE2GuideView();
+        if (res?.ok) {
+          showToast('✅ PoE 2 Dialogue Logging ON', res.message || 'Enabled! Future Runestones & Vaults will auto-check live. Any runes already found before now must be checked manually.');
+        } else {
+          showToast(res?.reason === 'poe2_running' ? '⚠ Turn On In-Game (PoE 2 is Open)' : 'Could Not Update PoE 2 Config', res?.message || 'Open PoE 2 Options → Interface → Chat → Output Dialogue to Chat (ON).');
+        }
+      } catch (err) {
+        showToast('Config Error', err?.message || 'Could not update PoE 2 config.');
+      } finally {
+        if (btnEl && btnEl.isConnected) { btnEl.disabled = false; btnEl.textContent = origTxt; }
+      }
+    },
+    onRefreshDialogueStatus: async (btnEl) => {
+      const origTxt = btnEl?.textContent || '';
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Checking...'; }
+      try {
+        const st = await refreshVerisiumDialogueStatus({ rerender: true });
+        if (st?.enabled) {
+          showToast('✅ PoE 2 Dialogue Logging is ON!', 'Future Runestones & Vaults will auto-check live! Any runes found before turning this on must be checked manually.');
+        } else {
+          showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → Interface → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
+        }
+      } finally {
+        if (btnEl && btnEl.isConnected) { btnEl.disabled = false; btnEl.textContent = origTxt; }
+      }
+    },
+    onDismissDialogueNotice: async () => {
+      if (api.dismissVerisiumDialogueNotice) {
+        const st = await api.dismissVerisiumDialogueNotice();
+        if (st && st.ok) state.verisiumDialogueStatus = st;
+      } else if (state.verisiumDialogueStatus) {
+        state.verisiumDialogueStatus = { ...state.verisiumDialogueStatus, noticeDismissed: true };
+      }
+      renderPoE2GuideView();
+    },
     onScanVerisiumLog: async (btnEl) => {
       if (!api.scanVerisiumLog) return;
       const origTxt = btnEl?.textContent || '';
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = '🔍 Scanning PoE2 Log...'; }
       try {
+        const scopeKeyAtStart = getActiveVerisiumScopeKey();
         const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
         const res = await api.scanVerisiumLog({ characterName: charName, onlyMatchingCharacter: Boolean(charName) });
+        if (res?.dialogueLog) applyVerisiumDialogueStatus(res.dialogueLog);
         if (!res?.ok) {
+          renderPoE2GuideView();
           showToast('Verisium Log Scan', res?.error || 'Could not read Client.txt');
           return;
         }
-        await mergeVerisiumProgressAtomic(res.detected || {});
+        await mergeVerisiumProgressAtomic(res.detected || {}, scopeKeyAtStart);
         renderPoE2GuideView();
         renderZoneGuideWidget();
         const scopeLabel = res.filteredByCharacter && charName ? ` for ${charName}` : '';
-        showToast(
-          '🔮 Verisium Auto-Detect Complete!',
-          `Confirmed ${res.summary?.autoCount || 0} Runestones/Vaults${scopeLabel} from Farrow's dialogue (${(res.scannedLines || 0).toLocaleString()} lines scanned).`
-        );
+        const autoCount = res.summary?.autoCount || 0;
+        const visitedCount = res.summary?.visitedCount || 0;
+        const visitedNote = visitedCount > 0 ? ` (+${visitedCount} visited zone${visitedCount === 1 ? '' : 's'})` : '';
+        if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
+          showToast(
+            '⚠ PoE 2 Dialogue Logging is OFF',
+            `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → Interface → Chat) or click Turn On above — past runes won't populate retroactively.`
+          );
+        } else {
+          showToast(
+            '🔮 Verisium Auto-Detect Complete!',
+            `Confirmed ${autoCount} Runestones/Vaults${visitedNote}${scopeLabel} from Farrow's dialogue (${(res.scannedLines || 0).toLocaleString()} lines scanned).`
+          );
+        }
       } catch (err) {
         showToast('Verisium Scan Error', err.message);
       } finally {
@@ -1137,7 +1226,10 @@ function switchTab(tab) {
   if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
-  if (tab === 'guide') renderPoE2GuideView();
+  if (tab === 'guide') {
+    renderPoE2GuideView();
+    if (state.guideSubTab === 'verisium') refreshVerisiumDialogueStatus({ rerender: true });
+  }
   if (tab === 'ninja') loadNinjaHub();
   if (tab === 'aiSetup') populateAiSetupTab();
   if (tab === 'settings') populateSettingsForm();
@@ -3370,6 +3462,7 @@ async function init() {
       state.guideSubTab = btn.dataset.guideSub;
       document.querySelectorAll('.guide-subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
       renderPoE2GuideView();
+      if (state.guideSubTab === 'verisium') refreshVerisiumDialogueStatus({ rerender: true });
     });
   });
   $('guide-search-input').addEventListener('input', () => renderPoE2GuideView());
@@ -4056,6 +4149,11 @@ async function init() {
   }
   api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
+  api.onVerisiumDialogueStatus?.((status) => {
+    if (!applyVerisiumDialogueStatus(status)) return;
+    if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
+  });
+  refreshVerisiumDialogueStatus({ rerender: true });
   api.onVerisiumEvent?.(async (ev) => {
     if (!ev || !ev.id) return;
     const incoming = {

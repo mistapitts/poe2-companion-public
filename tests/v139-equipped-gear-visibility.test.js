@@ -16,11 +16,12 @@ test('v1.3.9 Equipped Gear Visibility: Build Coach peek uses build.equipped (not
   assert.match(ba, /\$\('build-gear-count'\)/);
   assert.match(ba, /build-gear-empty-warn/);
 
+  const pkg = JSON.parse(read('package.json'));
   const html = read('overlay/renderer/index.html');
   assert.match(html, /id="build-gear-details"/);
   assert.match(html, /id="build-gear-count"/);
   assert.match(html, /id="build-gear-strip"/);
-  assert.match(html, /PoE2 Companion v1\.3\.9/);
+  assert.ok(html.includes(`PoE2 Companion v${pkg.version}`), 'footer version must match package.json');
 
   const bridge = read('overlay/pob-bridge.js');
   assert.match(bridge, /const gearCount = Object\.values\(build\.equipped \|\| \{\}\)/);
