@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   sendChatCommand: (cmd) => ipcRenderer.invoke('overlay:chat-command', cmd),
   captureNow: (mode) => ipcRenderer.invoke('overlay:capture-now', mode),
   readClipboard: () => ipcRenderer.invoke('overlay:read-clipboard'),
+  readClipboardImage: () => ipcRenderer.invoke('overlay:read-clipboard-image'),
 
   pobGetStatus: (charName) => ipcRenderer.invoke('pob:status', charName),
   pobPickCustomDir: () => ipcRenderer.invoke('pob:pick-custom-dir'),

@@ -350,7 +350,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   async isPoe2Focused() {
     const title = await this.getActiveWindowTitle();
-    return /path of exile 2/i.test(title);
+    return /^path of exile 2$/i.test(String(title || '').trim());
   }
 
   async isPoe2Running() {

@@ -71,6 +71,8 @@ let overlayPausedGame = false;
 let isFlushingFrame = false;
 let lastHoverAllowClick = false;
 let suppressBlurCloseUntil = 0;
+let focusCheckGen = 0;
+let dialogOpen = false;
 let externalTradeHandoff = false;
 const launchedInAutostart = process.argv.includes('--autostart');
 
@@ -360,14 +362,26 @@ function flushOverlayWindowFrame() {
   }
 }
 
+function isPoe2GameTitle(title) {
+  return /^path of exile 2$/i.test(String(title || '').trim());
+}
+
+function isTransientWindowsShellTitle(title) {
+  const clean = String(title || '').trim();
+  return /^(?:task switching|search|start|windows input experience|windows shell experience|snipping tool|screen snipping|screen clipping|snip & sketch)$/i.test(clean);
+}
+
 function setOverlayInteractive(interactive) {
   modalOrEditInteractive = Boolean(interactive);
   lastHoverAllowClick = false;
+  focusCheckGen += 1;
+  const opGen = focusCheckGen;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
   if (interactive) {
     if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
     externalTradeHandoff = false;
+    suppressBlurCloseUntil = Math.max(suppressBlurCloseUntil, Date.now() + 1500);
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setFocusable(true);
     mainWindow.setIgnoreMouseEvents(false);
@@ -382,33 +396,35 @@ function setOverlayInteractive(interactive) {
     mainWindow.blur();
     mainWindow.setFocusable(false);
     if (shouldRefocusPoe2) {
-      winInput.getActiveWindowTitle().then((fgTitle) => {
-        if (!mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
-        const switchedToOtherApp = Boolean(
-          fgTitle &&
-          !/path of exile 2/i.test(fgTitle) &&
-          !/poe2 companion/i.test(fgTitle)
-        );
-        if (switchedToOtherApp) {
-          lastPoe2Focused = false;
-          if (cfg.onlyShowInPoe2 !== false && mainWindow.isVisible()) mainWindow.hide();
-          return;
-        }
-        lastPoe2Focused = true;
-        isFlushingFrame = true;
-        try {
-          if (mainWindow.isVisible()) mainWindow.hide();
-        } finally {
-          setTimeout(() => {
-            isFlushingFrame = false;
-          }, 80);
-        }
-        winInput.focusPoe2().finally(() => {
-          if (!mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
-          mainWindow.setAlwaysOnTop(true, 'screen-saver');
-          mainWindow.showInactive();
-        });
-      }).catch(() => {});
+      isFlushingFrame = true;
+      try {
+        if (mainWindow.isVisible()) mainWindow.hide();
+      } finally {
+        setTimeout(() => {
+          isFlushingFrame = false;
+        }, 120);
+      }
+      setTimeout(() => {
+        if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+        winInput.getActiveWindowTitle().then((fgTitle) => {
+          if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+          const cleanFg = String(fgTitle || '').trim();
+          if (!isPoe2GameTitle(cleanFg)) {
+            lastPoe2Focused = false;
+            if (cfg.onlyShowInPoe2 === false && !mainWindow.isDestroyed()) {
+              mainWindow.setAlwaysOnTop(true, 'screen-saver');
+              mainWindow.showInactive();
+            }
+            return;
+          }
+          lastPoe2Focused = true;
+          winInput.focusPoe2().finally(() => {
+            if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+            mainWindow.setAlwaysOnTop(true, 'screen-saver');
+            mainWindow.showInactive();
+          });
+        }).catch(() => {});
+      }, 60);
     } else if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
       mainWindow.hide();
     } else {
@@ -569,8 +585,11 @@ async function captureScreenSnipFromUser() {
     }
 
     const deadline = Date.now() + 45000;
+    let sawSnipUi = false;
+    let leftSnipUiAt = 0;
+    const isSnipWindow = (t) => /^(?:snipping tool|screen snipping|screen clipping|snip & sketch|windows shell experience)$/i.test(String(t || '').trim());
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 280));
       const curImg = clipboard.readImage();
       if (curImg && !curImg.isEmpty()) {
         const curPng = curImg.toPNG();
@@ -582,14 +601,29 @@ async function captureScreenSnipFromUser() {
           break;
         }
       }
+      const fg = await winInput.getActiveWindowTitle().catch(() => '');
+      if (isSnipWindow(fg)) {
+        sawSnipUi = true;
+        leftSnipUiAt = 0;
+      } else if (sawSnipUi) {
+        if (!leftSnipUiAt) leftSnipUiAt = Date.now();
+        else if (Date.now() - leftSnipUiAt >= 1400) break;
+      }
     }
   } finally {
     snipInProgress = false;
     suppressBlurCloseUntil = Date.now() + 1500;
     try {
       if (wasVisible && !mainWindow.isDestroyed()) {
-        if (wasInteractive) {
+        const fgAfter = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
+        const switchedAwayOnCancel = !capturedDataUrl && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
+        if (wasInteractive && !switchedAwayOnCancel) {
           setOverlayInteractive(true);
+        } else if (switchedAwayOnCancel) {
+          returnFocusToPoe2OnClose = false;
+          lastPoe2Focused = false;
+          sendToRenderer('overlay:force-close-modal', {});
+          setOverlayInteractive(false);
         } else {
           mainWindow.showInactive();
           mainWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -679,7 +713,7 @@ function registerPrimaryHotkeys(cfg) {
 
 async function syncPoe2FocusAndMacros() {
   const title = await winInput.getActiveWindowTitle();
-  const inPoe2 = /path of exile 2/i.test(title);
+  const inPoe2 = isPoe2GameTitle(title);
   const inOverlay = /poe2 companion/i.test(title);
   lastPoe2Focused = inPoe2;
 
@@ -738,6 +772,25 @@ async function syncPoe2FocusAndMacros() {
         mainWindow.setIgnoreMouseEvents(false);
         if (!mainWindow.isVisible()) mainWindow.show();
       }
+      return;
+    }
+    const cleanTitle = String(title || '').trim();
+    const inTradeWin = /poe2 trade/i.test(cleanTitle) || tradeBrowser.isTradeWindowFocused();
+    const inTransientShell = isTransientWindowsShellTitle(cleanTitle);
+    if (
+      modalOrEditInteractive &&
+      !dialogOpen &&
+      cleanTitle &&
+      !inOverlay &&
+      !inPoe2 &&
+      !inTradeWin &&
+      !inTransientShell &&
+      Date.now() >= suppressBlurCloseUntil
+    ) {
+      returnFocusToPoe2OnClose = false;
+      lastPoe2Focused = false;
+      sendToRenderer('overlay:force-close-modal', {});
+      setOverlayInteractive(false);
       return;
     }
     if (!mainWindow.isVisible()) mainWindow.show();
@@ -807,22 +860,35 @@ function createWindow() {
       return;
     }
 
+    const blurGen = focusCheckGen;
+    if (!snipInProgress && !dialogOpen && !externalTradeHandoff && Date.now() >= suppressBlurCloseUntil && !tradeBrowser.isTradeWindowFocused()) {
+      // Immediately disarm PoE2 focus return on blur — if they clicked out after Alt+Tabbing, NEVER yank them back to PoE 2!
+      returnFocusToPoe2OnClose = false;
+    }
     setTimeout(async () => {
-      if (!modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
-      if (snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil || tradeBrowser.isTradeWindowFocused()) {
+      if (blurGen !== focusCheckGen || !modalOrEditInteractive || !mainWindow || mainWindow.isDestroyed()) return;
+      if (snipInProgress || dialogOpen || externalTradeHandoff || Date.now() < suppressBlurCloseUntil || tradeBrowser.isTradeWindowFocused()) {
         return;
       }
-      const fgTitle = await winInput.getActiveWindowTitle().catch(() => '');
+      const fgTitle = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
+      if (blurGen !== focusCheckGen || !modalOrEditInteractive || dialogOpen || snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil) {
+        return;
+      }
       const inOverlay = /poe2 companion/i.test(fgTitle);
-      const inPoe2 = /path of exile 2/i.test(fgTitle);
+      const inPoe2 = isPoe2GameTitle(fgTitle);
       const inTradeWindow = /poe2 trade/i.test(fgTitle);
-      if (!inOverlay && !inPoe2 && !inTradeWindow && fgTitle) {
+      const inTransientShell = isTransientWindowsShellTitle(fgTitle);
+      if (inPoe2) {
+        returnFocusToPoe2OnClose = true;
+        return;
+      }
+      if (!inOverlay && !inTradeWindow && !inTransientShell && fgTitle) {
         returnFocusToPoe2OnClose = false;
         lastPoe2Focused = false;
         sendToRenderer('overlay:force-close-modal', {});
         setOverlayInteractive(false);
       }
-    }, 80);
+    }, 110);
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -1129,10 +1195,18 @@ app.whenReady().then(async () => {
     return false;
   });
   ipcMain.handle('overlay:pick-folder', async (_e, title) => {
-    const res = await dialog.showOpenDialog(mainWindow, {
-      title: String(title || 'Select Folder'),
-      properties: ['openDirectory', 'createDirectory'],
-    });
+    dialogOpen = true;
+    suppressBlurCloseUntil = Date.now() + 600000;
+    let res;
+    try {
+      res = await dialog.showOpenDialog(mainWindow, {
+        title: String(title || 'Select Folder'),
+        properties: ['openDirectory', 'createDirectory'],
+      });
+    } finally {
+      dialogOpen = false;
+      suppressBlurCloseUntil = Date.now() + 1200;
+    }
     if (res.canceled || !res.filePaths || !res.filePaths.length) {
       return { ok: false, canceled: true };
     }
@@ -1190,10 +1264,18 @@ app.whenReady().then(async () => {
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
 
   ipcMain.handle('pob:pick-custom-dir', async () => {
-    const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Select Path of Building Community (PoE2) Install Folder',
-      properties: ['openDirectory'],
-    });
+    dialogOpen = true;
+    suppressBlurCloseUntil = Date.now() + 600000;
+    let res;
+    try {
+      res = await dialog.showOpenDialog(mainWindow, {
+        title: 'Select Path of Building Community (PoE2) Install Folder',
+        properties: ['openDirectory'],
+      });
+    } finally {
+      dialogOpen = false;
+      suppressBlurCloseUntil = Date.now() + 1200;
+    }
     if (res.canceled || !res.filePaths || !res.filePaths.length) {
       return { ok: false, canceled: true };
     }
@@ -1305,6 +1387,26 @@ app.whenReady().then(async () => {
     }
   });
   ipcMain.handle('overlay:read-clipboard', () => clipboard.readText() || '');
+  ipcMain.handle('overlay:read-clipboard-image', () => {
+    try {
+      const img = clipboard.readImage();
+      if (!img || img.isEmpty()) return { ok: false, empty: true };
+      const sz = img.getSize();
+      let outImg = img;
+      if (sz.width > 1400) {
+        outImg = img.resize({ width: 1400, quality: 'good' });
+      }
+      const jpeg = outImg.toJPEG(86);
+      if (!jpeg || !jpeg.length) {
+        const png = outImg.toPNG();
+        if (!png || !png.length) return { ok: false, empty: true };
+        return { ok: true, dataUrl: `data:image/png;base64,${png.toString('base64')}`, width: outImg.getSize().width, height: outImg.getSize().height };
+      }
+      return { ok: true, dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, width: outImg.getSize().width, height: outImg.getSize().height };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not read image from clipboard' };
+    }
+  });
   ipcMain.handle('overlay:capture-screen-snip', () => captureScreenSnipFromUser());
   ipcMain.handle('overlay:scan-ritual-ocr', async () => {
     const snip = await captureScreenSnipFromUser();

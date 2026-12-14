@@ -371,21 +371,60 @@ const DEFAULT_DANGER_MODS = [
   'less cooldown recovery',
 ];
 
+function isSafeWaystoneRegex(rule) {
+  if (!rule || rule.length > 80) return false;
+  // Block lookarounds, backreferences, and any nested/repeated group quantifiers that can cause catastrophic backtracking
+  if (/\(\?[=!<]|\\[1-9]/.test(rule)) return false;
+  if (/\([^)]*[+*?{|][^)]*\)\s*[+*?{]/.test(rule)) return false;
+  if (/([+*?}]|\{\d+,?\d*\})\s*[+*?{]/.test(rule)) return false;
+  // Reject excessive unbounded wildcards or large repetition counts
+  const wildcardCount = (rule.match(/\.\*|\.\+/g) || []).length;
+  if (wildcardCount > 4) return false;
+  const braces = rule.match(/\{(\d+)(?:,(\d*))?\}/g) || [];
+  for (const b of braces) {
+    const nums = b.match(/\d+/g) || [];
+    if (nums.some((n) => Number(n) > 8)) return false;
+  }
+  return true;
+}
+
+function compileWaystoneDangerRule(rawRule) {
+  const rule = String(rawRule || '').trim();
+  if (!rule) return null;
+  const lower = rule.toLowerCase();
+  const hasRegexSyntax = /[.*+?^${}()|[\]\\]/.test(rule);
+  if (hasRegexSyntax) {
+    if (!isSafeWaystoneRegex(rule)) {
+      return { rule, invalid: true, test: () => false };
+    }
+    try {
+      const re = new RegExp(rule, 'i');
+      return { rule, invalid: false, test: (txt) => re.test(String(txt || '').slice(0, 300)) };
+    } catch {
+      return { rule, invalid: true, test: () => false };
+    }
+  }
+  return { rule, invalid: false, test: (txt) => String(txt || '').toLowerCase().includes(lower) };
+}
+
 function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
   if (!parsedItem || !parsedItem.isWaystone) {
-    return { isWaystone: false, dangerous: false, matches: [] };
+    return { isWaystone: false, dangerous: false, matches: [], invalidRules: [] };
   }
-  const rules = (Array.isArray(avoidList) ? avoidList : [])
-    .map((r) => String(r || '').trim().toLowerCase())
+  const boundedRules = (Array.isArray(avoidList) ? avoidList : []).slice(0, 60);
+  const compiled = boundedRules
+    .map(compileWaystoneDangerRule)
     .filter(Boolean);
+  const invalidRules = compiled.filter((c) => c.invalid).map((c) => c.rule);
+  const activeCompiled = compiled.filter((c) => !c.invalid);
 
   const matches = [];
   for (let i = 0; i < (parsedItem.mods || []).length; i++) {
     const mod = parsedItem.mods[i];
-    const lower = String(mod.text || '').toLowerCase();
-    const hitRule = rules.find((rule) => lower.includes(rule));
-    if (hitRule) {
-      matches.push({ modIndex: i, modText: mod.text, matchedRule: hitRule });
+    const modText = String(mod.text || '');
+    const hit = activeCompiled.find((c) => c.test(modText));
+    if (hit) {
+      matches.push({ modIndex: i, modText: mod.text, matchedRule: hit.rule });
     }
   }
 
@@ -393,6 +432,7 @@ function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
     isWaystone: true,
     dangerous: matches.length > 0,
     matches,
+    invalidRules,
   };
 }
 

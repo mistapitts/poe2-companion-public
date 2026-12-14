@@ -139,6 +139,7 @@
 
     let statusReqSeq = 0;
     let calcRev = 0;
+    let adviceRev = 0;
     let shopperSimRunId = 0;
     let labFinishWaiters = [];
 
@@ -178,6 +179,7 @@
 
     function bumpCalcRev() {
       calcRev += 1;
+      adviceRev += 1;
       shopperSimRunId += 1;
       bState.shopperSimActive = false;
       bState.shopperSimProgress = null;
@@ -619,12 +621,22 @@
       }
     }
 
-    function openTradeListing(url) {
-      if (!url) return;
-      if (api.openTradeUrl) {
-        api.openTradeUrl(url);
-      } else if (api.openExternal) {
-        api.openExternal(url);
+    async function openTradeListing(url) {
+      if (!url) return { ok: false, error: 'Missing trade URL' };
+      try {
+        if (api.openTradeUrl) {
+          const res = await api.openTradeUrl(url);
+          if (res && typeof res === 'object' && res.ok === false) return res;
+          return { ok: true };
+        }
+        if (api.openExternal) {
+          const res = await api.openExternal(url);
+          if (res && typeof res === 'object' && res.ok === false) return res;
+          return { ok: true };
+        }
+        return { ok: false, error: 'Browser opener unavailable' };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Could not open trade URL' };
       }
     }
 
@@ -704,12 +716,13 @@
     }
 
     async function persistMemoryPatch(patch = {}) {
-      if (!bState.build?.characterName || !api.pobSaveMemory) return;
+      if (!bState.build?.characterName || !api.pobSaveMemory) return false;
       try {
         bState.memory = await api.pobSaveMemory(bState.build.characterName, patch);
         renderHistoryPanel();
+        return true;
       } catch {
-        // ignore
+        return false;
       }
     }
 
@@ -1669,8 +1682,8 @@
       });
       el.querySelector('#build-lab-tier-filter')?.addEventListener('change', async (e) => {
         bState.playstyle.maxSupportTier = Number(e.target.value || 0);
-        bumpCalcRev();
-        // Prune hidden higher-tier support selections so unchecked/hidden gems aren't sent to Coach or Build Planner
+        // Tier filter is a UI/AI display preference — bump adviceRev (not calcRev) so local PoB2 Lab math stays intact!
+        adviceRev += 1;
         const mt = bState.playstyle.maxSupportTier;
         if (mt > 0) {
           for (const [k] of Array.from(bState.exportSelections.supports.entries())) {
@@ -1684,6 +1697,7 @@
         logBuildAction('lab:tier-filter', { maxSupportTier: bState.playstyle.maxSupportTier });
         await persistMemoryPatch({ playstyle: bState.playstyle });
         renderLabView();
+        showToast('Support Gem Tier Filter Updated', mt > 0 ? `Showing Tier 1–${mt} supports.` : 'Showing All Support Gem Tiers (T1–T5).');
       });
     }
 
@@ -2104,25 +2118,67 @@
       }
       sideCol.innerHTML = sideParts.join('');
 
+      const flashBtn = (btn, label, isErr = false) => {
+        if (!btn) return;
+        if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+        const orig = btn.dataset.origLabel;
+        if (btn._fbTimer) clearTimeout(btn._fbTimer);
+        btn.textContent = label;
+        btn.classList.remove('btn-feedback-ok', 'btn-feedback-err');
+        btn.classList.add(isErr ? 'btn-feedback-err' : 'btn-feedback-ok');
+        btn._fbTimer = setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('btn-feedback-ok', 'btn-feedback-err');
+          btn._fbTimer = null;
+        }, 1600);
+      };
       mainCol.querySelectorAll('.build-trade-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          if (btn.dataset.url) openTradeListing(btn.dataset.url);
+        btn.addEventListener('click', async () => {
+          if (!btn.dataset.url || btn.dataset.busy === '1') return;
+          if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+          btn.dataset.busy = '1';
+          btn.disabled = true;
+          btn.textContent = '⏳ Opening...';
+          try {
+            const res = await openTradeListing(btn.dataset.url);
+            if (res?.ok === false) {
+              flashBtn(btn, 'Open Failed', true);
+              showToast('Could Not Open Trade', res.error || 'Failed to open Trade listing.');
+            } else {
+              flashBtn(btn, '✓ Opened Trade');
+            }
+          } finally {
+            btn.disabled = false;
+            delete btn.dataset.busy;
+          }
         });
       });
       mainCol.querySelectorAll('.build-copy-name-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const nm = btn.dataset.name || '';
           if (!nm) return;
-          await api.copyClipboard(nm);
-          showToast('Item Name Copied', `Press / in PoE 2 and Ctrl+V "${nm}" into the in-game Market.`);
+          try {
+            await api.copyClipboard(nm);
+            flashBtn(btn, '✓ Copied!');
+            showToast('Item Name Copied', `Press / in PoE 2 and Ctrl+V "${nm}" into the in-game Market.`);
+          } catch {
+            flashBtn(btn, 'Copy Failed', true);
+            showToast('Copy Failed', 'Could not write item name to clipboard.');
+          }
         });
       });
       mainCol.querySelectorAll('.build-whisper-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const w = btn.dataset.whisper || '';
           if (!w) return;
-          await api.copyClipboard(w);
-          showToast('Trade Whisper Copied', 'Paste into PoE 2 chat (Enter → Ctrl+V) to whisper seller.');
+          try {
+            await api.copyClipboard(w);
+            flashBtn(btn, '✓ Whisper Copied!');
+            showToast('Trade Whisper Copied', 'Paste into PoE 2 chat (Enter → Ctrl+V) to whisper seller.');
+          } catch {
+            flashBtn(btn, 'Copy Failed', true);
+            showToast('Copy Failed', 'Could not copy whisper to clipboard.');
+          }
         });
       });
       wireAskTriggers(mainCol);
@@ -2420,8 +2476,13 @@
       const box = $('build-goal-result');
       const rawGoalAmt = $('build-goal-budget-input')?.value.trim() || '';
       const rawGoalCur = $('build-goal-budget-currency')?.value || 'ex';
-      const budgetText = rawGoalAmt ? `${rawGoalAmt} ${rawGoalCur}` : getEffectiveBudget();
+      const parsedGoalNum = Number(rawGoalAmt);
+      const hasExplicitCustomGoalBudget = Boolean(rawGoalAmt && Number.isFinite(parsedGoalNum) && parsedGoalNum > 0);
+      const budgetText = hasExplicitCustomGoalBudget ? `${parsedGoalNum} ${rawGoalCur}` : getEffectiveBudget();
       const goalMode = $('build-goal-mode-select')?.value || '';
+      const turnChar = bState.build?.characterName || '';
+      const turnImportedAt = bState.build?.importedAt || '';
+      const turnAdviceRev = adviceRev;
       bState.loadingGoal = true;
       if (box) {
         box.classList.remove('hidden');
@@ -2444,8 +2505,12 @@
             league: getCurrentLeague(),
           }),
         });
+        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt || adviceRev !== turnAdviceRev) {
+          if (box) box.classList.add('hidden');
+          return;
+        }
         bState.goalResult = res;
-        renderGoalQuickResult(res, goal, budgetText);
+        renderGoalQuickResult(res, goal, hasExplicitCustomGoalBudget ? { amount: String(parsedGoalNum), currency: rawGoalCur } : null);
       } catch (err) {
         window.POE2_REPORT_AUTO_ERROR?.({ source: 'build-goal-triage', action: 'goal:error', error: err, context: { goal, budgetText } });
         if (box) {
@@ -2456,7 +2521,7 @@
       }
     }
 
-    function renderGoalQuickResult(res, goal, budgetText) {
+    function renderGoalQuickResult(res, goal, customBudgetObj = null) {
       const box = $('build-goal-result');
       if (!box || !res) return;
       const recs = Array.isArray(res.recommendations) ? res.recommendations : [];
@@ -2486,9 +2551,19 @@
       box.querySelectorAll('.build-goal-jump-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const tab = btn.dataset.tab === 'shopper' ? 'shopper' : 'lab';
-          if (tab === 'shopper' && goal === 'budget' && budgetText) {
-            bState.customBudget = budgetText;
-            if ($('build-custom-budget-input')) $('build-custom-budget-input').value = budgetText;
+          if (tab === 'shopper' && goal === 'budget' && customBudgetObj && customBudgetObj.amount) {
+            bState.budget = 'custom';
+            bState.customBudgetAmount = customBudgetObj.amount;
+            const curSel = $('build-custom-budget-currency');
+            const matchedOpt = curSel
+              ? Array.from(curSel.options).find((o) => o.value.toLowerCase() === String(customBudgetObj.currency || '').toLowerCase())
+              : null;
+            bState.customBudgetCurrency = matchedOpt ? matchedOpt.value : 'ex';
+            if ($('build-budget-select')) $('build-budget-select').value = 'custom';
+            $('build-custom-budget-row')?.classList.remove('hidden');
+            if ($('build-custom-budget-amount')) $('build-custom-budget-amount').value = bState.customBudgetAmount;
+            if (curSel && matchedOpt) curSel.value = matchedOpt.value;
+            renderInstantAnalysisAndPlan();
           }
           switchSubTab(tab);
         });
@@ -2741,6 +2816,7 @@
         }
 
         const turnRev = calcRev;
+        const turnAdviceRev = adviceRev;
         const turnPlaystyle = { ...bState.playstyle };
         const freshPobLab = bState.pobLab && bState.pobLabCalcRev === turnRev ? bState.pobLab : null;
         logBuildAction('shop:start', {
@@ -2773,7 +2849,7 @@
           return;
         }
 
-        const changedDuringGen = calcRev !== turnRev;
+        const changedDuringGen = calcRev !== turnRev || adviceRev !== turnAdviceRev;
         bState.planSkillMismatchNotice = changedDuringGen
           ? 'You changed a skill or filter while this plan was generating — PoB2 numbers below reflect your current selection. Click Shop & Generate Plan again if you want fresh AI picks.'
           : '';
@@ -2857,29 +2933,56 @@
     }
 
     async function runDreamConsolidation({ clearAfter = true } = {}) {
-      if (!bState.build) return;
-      const msgs = bState.memory?.chatMessages || [];
-      if (!msgs.length) return;
+      if (!bState.build) {
+        showToast('Import Character First', 'Import your character before saving Build Coach memory.');
+        return;
+      }
+      const origChar = bState.build.characterName;
+      const msgs = [...(bState.memory?.chatMessages || [])];
+      if (!msgs.length) {
+        showToast('No Chat to Save Yet', 'Have a conversation with Build Coach first, then click Save Memory to remember your decisions.');
+        return;
+      }
+      const lastSavedMarker = msgs[msgs.length - 1];
+      const lastMarkerAt = lastSavedMarker?.at || '';
+      const lastMarkerText = lastSavedMarker?.text || '';
+      showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
       try {
         const res = await hubFetch('/api/build/dream', {
           method: 'POST',
           body: JSON.stringify({
-            characterName: bState.build.characterName,
+            characterName: origChar,
             existingNotes: bState.memory?.dreamNotes || [],
             chatMessages: sanitizeOutboundHistory(msgs),
             playstyle: bState.playstyle,
           }),
         });
+        if (bState.build?.characterName !== origChar) return;
         if (res?.ok) {
-          await persistMemoryPatch({
+          const curMsgs = bState.memory?.chatMessages || [];
+          let cutIdx = -1;
+          for (let i = curMsgs.length - 1; i >= 0; i -= 1) {
+            if (lastMarkerAt ? curMsgs[i]?.at === lastMarkerAt : curMsgs[i]?.text === lastMarkerText) {
+              cutIdx = i;
+              break;
+            }
+          }
+          const newerMsgs = cutIdx >= 0 ? curMsgs.slice(cutIdx + 1) : curMsgs.slice(msgs.length);
+          const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
-            chatMessages: clearAfter ? [] : msgs.slice(-4),
+            chatMessages: clearAfter ? newerMsgs : [...msgs.slice(-4), ...newerMsgs],
           });
           renderCoachThread();
-          showToast('Player Memory Consolidated', 'Saved your preferences & build decisions for future chats!');
+          if (savedOk) {
+            showToast('Player Memory Saved!', 'Remembered your preferences & build decisions for future chats.');
+          } else {
+            showToast('Memory Save Failed', 'Could not write memory to disk — your chat history was preserved.');
+          }
+        } else {
+          showToast('Memory Save Failed', res?.error || 'Could not consolidate memory right now.');
         }
-      } catch {
-        // non-fatal
+      } catch (err) {
+        showToast('Memory Save Failed', err?.message || 'Could not reach server.');
       }
     }
 
@@ -3550,8 +3653,13 @@
 
       $('build-coach-dream-btn')?.addEventListener('click', () => runDreamConsolidation({ clearAfter: true }));
       $('build-coach-clear-btn')?.addEventListener('click', async () => {
+        if (!(bState.memory?.chatMessages || []).length) {
+          showToast('Chat Already Empty', 'No Build Coach messages to clear.');
+          return;
+        }
         await persistMemoryPatch({ chatMessages: [] });
         renderCoachThread();
+        showToast('Build Coach Chat Cleared', 'Your saved Memory Notes & character build stay intact.');
       });
 
       api.onPobInstallProgress?.((data) => {
@@ -3708,7 +3816,7 @@
         }
         return { type: 'Copied Item', label, detail, itemText: text };
       },
-      askDirect: async ({ message, extraChips = [], screenshots = [] }) => {
+      askDirect: async ({ message, extraChips = [], screenshots = [], conversationHistory = null }) => {
         if (!bState.build) {
           return {
             ok: false,
@@ -3734,7 +3842,10 @@
           slot: c.slot || '',
           itemText: c.itemText ? String(c.itemText).slice(0, 3000) : '',
         }));
-        const safeHistory = (bState.memory?.chatMessages || []).slice(-10).map((m) => ({
+        const rawHist = Array.isArray(conversationHistory) && conversationHistory.length
+          ? conversationHistory
+          : (bState.memory?.chatMessages || []);
+        const safeHistory = rawHist.slice(-10).map((m) => ({
           role: m.role === 'assistant' ? 'assistant' : 'user',
           text: String(m.text || '').slice(0, 1200),
         }));
@@ -3752,7 +3863,7 @@
             question: String(message || '').trim() || 'Analyze my build and attached items.',
             attachments: attached,
             screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
-            chatHistory: safeHistory,
+            history: safeHistory,
             dreamNotes: safeDreamNotes,
           }),
         });

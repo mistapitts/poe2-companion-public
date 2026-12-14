@@ -1137,7 +1137,10 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle);
-      const attachText = (attachments || []).map((a, i) => `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}`).join('\n');
+      const attachText = (attachments || []).map((a, i) => {
+        const rawSnippet = a.itemText ? `\n   Item text:\n   ${String(a.itemText).slice(0, 1200).replace(/\r?\n/g, '\n   ')}` : '';
+        return `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}${rawSnippet}`;
+      }).join('\n');
       const labBits = [];
       if (pobLab?.stats) {
         const st = pobLab.stats;

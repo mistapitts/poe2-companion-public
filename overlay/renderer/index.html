@@ -159,13 +159,21 @@
           <div id="ask-coach-chips" class="build-coach-chips hidden"></div>
         </div>
 
-        <div class="chips-row" id="ask-chips"></div>
-        <div id="ask-snips-strip" class="idea-snips-strip hidden"></div>
         <div id="screenshot-preview-wrap" class="screenshot-preview hidden">
           <img id="screenshot-preview-img" alt="Captured screenshot" />
         </div>
 
         <div id="ask-chat-thread" class="ask-chat-thread hidden"></div>
+
+        <!-- Unmistakable Attachment Bar Directly Above Composer (Thumbnails + Count + Ready Indicator!) -->
+        <div id="ask-attach-bar" class="ask-composer-attachments hidden">
+          <div class="ask-attach-header">
+            <span id="ask-attach-summary">✅ Attached and ready to send</span>
+            <span class="muted small">Click × on any item to remove</span>
+          </div>
+          <div class="chips-row" id="ask-chips"></div>
+          <div id="ask-snips-strip" class="idea-snips-strip hidden"></div>
+        </div>
 
         <!-- Live GPT Live Voice Dictation Status & Audio Level Meter -->
         <div id="ask-live-dictation-bar" class="ask-live-dictation-bar hidden">
@@ -186,6 +194,7 @@
         <div class="ask-input-row">
           <button id="mic-btn" class="btn btn-mic" title="Live voice dictation (streams words directly into the chat box when OpenAI key is saved, or records voice for Gemini)">🎤 Dictate</button>
           <button id="ask-snip-btn" class="btn btn-secondary" title="Snip a region of your screen to attach (or press Win+Shift+S then Ctrl+V right here — up to 4 screenshots!)">✂️ Snip</button>
+          <button id="ask-paste-img-btn" class="btn btn-secondary" title="Attach the screenshot currently on your Windows clipboard (after Win+Shift+S or PrintScreen)">📋 Paste Image</button>
           <input
             id="ask-input"
             type="text"
@@ -489,6 +498,7 @@
 
       <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (WORKS ON RITUAL REWARDS + WAYSTONE DANGER) -->
       <section id="tab-price" class="tab-view hidden">
+        <div id="price-parse-status-bar" class="status-line hidden" style="margin-bottom:6px;"></div>
         <div id="price-empty" class="empty-state">
           <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it directly.</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
@@ -935,7 +945,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.6</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.7</span>
       </div>
     </div>
   </div>
