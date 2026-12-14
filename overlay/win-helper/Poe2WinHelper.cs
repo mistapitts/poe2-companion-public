@@ -94,6 +94,9 @@ namespace Poe2WinHelper
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
 
         [DllImport("user32.dll")]
@@ -223,7 +226,7 @@ namespace Poe2WinHelper
             }
         }
 
-        private static object AwaitWinRt(object asyncOp, Type resultType, int timeoutMs = 1500)
+        private static object AwaitWinRt(object asyncOp, Type resultType, int timeoutMs = 900)
         {
             var closed = _asTaskGeneric.MakeGenericMethod(resultType);
             var task = closed.Invoke(null, new[] { asyncOp });
@@ -316,13 +319,33 @@ namespace Poe2WinHelper
 
         private static Process FindPoe2Process()
         {
+            // Ultra-fast 0.05ms path via Win32 FindWindow, strictly verifying the owning executable is PathOfExile*
+            try
+            {
+                var hWnd = Native.FindWindow(null, "Path of Exile 2");
+                if (hWnd != IntPtr.Zero)
+                {
+                    uint pid;
+                    Native.GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid != 0)
+                    {
+                        var p = Process.GetProcessById((int)pid);
+                        if (Regex.IsMatch(p.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase))
+                        {
+                            return p;
+                        }
+                    }
+                }
+            }
+            catch { }
             foreach (var p in Process.GetProcesses())
             {
                 try
                 {
                     if (p.MainWindowHandle == IntPtr.Zero) continue;
+                    if (!Regex.IsMatch(p.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase)) continue;
                     var title = GetWindowTitle(p.MainWindowHandle);
-                    if (Regex.IsMatch(title, @"Path of Exile 2", RegexOptions.IgnoreCase))
+                    if (Regex.IsMatch(title, @"^Path of Exile 2$", RegexOptions.IgnoreCase))
                     {
                         return p;
                     }
@@ -607,7 +630,7 @@ namespace Poe2WinHelper
         {
             // 1. Wait cleanly for trigger keys (D/Q/A + Alt/Shift) to release; abort cleanly if still physically held
             int waited = 0;
-            while (waited < 280 && (
+            while (waited < 240 && (
                 IsKeyPhysicallyDown(Native.VK_D) ||
                 IsKeyPhysicallyDown(Native.VK_Q) ||
                 IsKeyPhysicallyDown(Native.VK_A) ||
@@ -628,7 +651,7 @@ namespace Poe2WinHelper
 
             // Brief wait for Ctrl release too (DispatchCopyChord safely handles Ctrl whether held or released)
             int ctrlWait = 0;
-            while (ctrlWait < 100 && (IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL)))
+            while (ctrlWait < 60 && (IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL)))
             {
                 Thread.Sleep(12);
                 ctrlWait += 12;
@@ -643,7 +666,7 @@ namespace Poe2WinHelper
             // 3. Snapshot Win32 clipboard sequence counter — increments on EVERY PoE2 copy even if text is identical!
             uint seqBefore = Native.GetClipboardSequenceNumber();
             if (!DispatchCopyChord(false)) return "DISPATCH_FAILED";
-            bool changed = WaitForClipboardSequenceChange(seqBefore, 360);
+            bool changed = WaitForClipboardSequenceChange(seqBefore, 260);
 
             // 4. Optional single Ctrl+Alt+C fallback ONLY if Ctrl+C didn't update clipboard
             if (!changed && !string.Equals(mode, "basic", StringComparison.OrdinalIgnoreCase) && IsPoe2ForegroundWindow())
@@ -651,7 +674,7 @@ namespace Poe2WinHelper
                 uint seqBeforeAdv = Native.GetClipboardSequenceNumber();
                 if (DispatchCopyChord(true))
                 {
-                    changed = WaitForClipboardSequenceChange(seqBeforeAdv, 240);
+                    changed = WaitForClipboardSequenceChange(seqBeforeAdv, 180);
                 }
             }
 
@@ -789,13 +812,12 @@ namespace Poe2WinHelper
                         case "PAUSE":
                         {
                             var waited = 0;
-                            while (waited < 360 && Control.ModifierKeys != Keys.None)
+                            while (waited < 280 && Control.ModifierKeys != Keys.None)
                             {
-                                Thread.Sleep(15);
-                                waited += 15;
+                                Thread.Sleep(12);
+                                waited += 12;
                             }
-                            var title = GetWindowTitle(Native.GetForegroundWindow());
-                            if (!Regex.IsMatch(title, @"Path of Exile 2", RegexOptions.IgnoreCase))
+                            if (!IsPoe2ForegroundWindow())
                             {
                                 val = "not-focused";
                             }

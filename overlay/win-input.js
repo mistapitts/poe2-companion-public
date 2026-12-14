@@ -415,10 +415,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Boolean(res.ok && res.value === 'focused');
   }
 
-  async ocrImageFile(filePath, timeoutMs = 700) {
+  async ocrImageFile(filePath, timeoutMs = 1050) {
     if (!filePath) return '';
     const res = await this._send('OCR_FILE', filePath, timeoutMs);
-    if (!res.ok) return '';
+    if (!res.ok) return null;
     const val = String(res.value || '');
     if (val.startsWith('B64:')) {
       try {

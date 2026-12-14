@@ -457,10 +457,10 @@ async function isPoe2ScreenAlreadyPaused() {
       types: ['screen'],
       thumbnailSize: { width: 1280, height: 720 },
     });
-    if (!sources.length) return false;
+    if (!sources.length) return 'unknown';
     const thumb = sources[0].thumbnail;
     const size = thumb.getSize();
-    if (!size.width || !size.height) return false;
+    if (!size.width || !size.height) return 'unknown';
 
     const cropRect = {
       x: Math.floor(size.width * 0.22),
@@ -472,10 +472,11 @@ async function isPoe2ScreenAlreadyPaused() {
     tmpPath = path.join(os.tmpdir(), `poe2-pause-check-${process.pid}-${Date.now()}.png`);
     fs.writeFileSync(tmpPath, croppedPng);
 
-    const ocrText = await winInput.ocrImageFile(tmpPath, 1200);
+    const ocrText = await winInput.ocrImageFile(tmpPath, 1050);
+    if (ocrText === null) return 'unknown';
     return detectPoe2PausedFromOcrText(ocrText).paused;
   } catch {
-    return false;
+    return 'unknown';
   } finally {
     if (tmpPath) {
       try {
@@ -487,17 +488,18 @@ async function isPoe2ScreenAlreadyPaused() {
   }
 }
 
-async function maybePausePoe2BeforeOpening() {
+async function maybePausePoe2BeforeOpening({ knownFocused = null } = {}) {
   const cfg = loadClientConfig();
   if (cfg.autoPauseOnOpen === false) return;
   if (modalOrEditInteractive || overlayPausedGame) return;
   if (cfg.skipPauseInTown !== false && isSafeTownOrHideout(logWatcher ? logWatcher.currentZone : '')) {
     return;
   }
-  const focused = await winInput.isPoe2Focused();
+  const focused = knownFocused !== null ? Boolean(knownFocused) : await winInput.isPoe2Focused();
   if (!focused) return;
 
-  if (await isPoe2ScreenAlreadyPaused()) {
+  const pauseState = await isPoe2ScreenAlreadyPaused();
+  if (pauseState === true || pauseState === 'unknown') {
     return;
   }
 
@@ -642,20 +644,11 @@ async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const focused = await winInput.isPoe2Focused();
   const itemText = focused ? await captureItemFromCursor('price') : '';
-  let ocrRitualText = '';
-  if (!itemText && focused) {
-    const rawOcr = await captureCursorRegionOcr();
-    // ONLY treat cursor OCR as a Ritual Reward when Ritual/Tribute/Omen tooltip keywords are actually present!
-    // Otherwise leave empty so pressing Ctrl+D without hovering an item opens the last overlay tab you were on.
-    if (rawOcr && /\b(?:tribute|defer(?:red)?|favour|favor|ritual\s+(?:altar|reward|favour)|omen\s+of)\b/i.test(rawOcr)) {
-      ocrRitualText = rawOcr;
-    }
-  }
-  await maybePausePoe2BeforeOpening();
+  await maybePausePoe2BeforeOpening({ knownFocused: focused });
   setOverlayInteractive(true);
   mainWindow.webContents.send('overlay:open-price-check', {
     itemText,
-    ocrRitualText,
+    ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
   });
 }

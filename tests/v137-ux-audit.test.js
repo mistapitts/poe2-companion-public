@@ -76,11 +76,11 @@ test('v1.3.7 UX: Build Advisor keeps pobLab valid on maxSupportTier change & sen
   assert.match(ba, /customBudgetAmount/);
 });
 
-test('v1.3.7 UX: Public version is 1.3.7 across package.json and overlay footer', () => {
+test('v1.3.7 UX: Public overlay footer version stays in sync with package.json', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.3.7');
+  assert.match(pkg.version, /^1\.\d+\.\d+$/);
   const html = read('overlay/renderer/index.html');
-  assert.match(html, /PoE2 Companion v1\.3\.7/);
+  assert.ok(html.includes(`PoE2 Companion v${pkg.version}`), `Expected footer to include v${pkg.version}`);
 });
 
 test('v1.3.7 Cross-Model Audit Fixes: top-level renderAskCoachChips, itemText chip shape, ReDoS guard, focusCheckGen & preview whisper guard', () => {

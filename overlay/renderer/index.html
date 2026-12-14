@@ -327,7 +327,7 @@
             </div>
 
             <div class="build-rail-card">
-              <div class="build-rail-title">Build Setup &amp; Priority</div>
+              <div class="build-rail-title">Settings for Shopping</div>
               <div class="build-target-bar">
                 <input id="build-target-input" type="text" placeholder="Guide URL or Target PoB2 code..." />
                 <button id="build-target-save-btn" class="btn btn-secondary btn-sm">Link</button>
@@ -387,6 +387,29 @@
                   <option value="mirror">Mirrors of Kalandra</option>
                 </select>
               </div>
+
+              <div class="build-focus-compact">
+                <div class="build-focus-row-top">
+                  <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--text);">
+                    <span>Upgrade Focus (Dmg vs. Def)</span>
+                    <button type="button" class="help-circle" data-help="Controls whether your Shop & Generate Plan and upgrade recommendations prioritize more Damage, more Defense, or a Balance. Leave 'Auto Focus' checked to let PoB2 + AI decide based on your resistances & DPS, or uncheck it to slide manually: Damage if you survive hits easily · Balanced if fights feel slow & risky · Defense if you melt mobs but get 1-shot.">?</button>
+                  </span>
+                </div>
+                <div class="build-focus-row-top">
+                  <label class="checkbox-inline small" style="margin:0;white-space:nowrap;">
+                    <input type="checkbox" id="build-slider-auto-chk" checked />
+                    <span>Auto Focus</span>
+                  </label>
+                  <strong id="build-focus-label" class="gold-text small" style="white-space:nowrap;">Auto</strong>
+                </div>
+                <div class="build-focus-slider-line">
+                  <span class="muted" style="font-size:10px;">⚔ Dmg</span>
+                  <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" disabled />
+                  <span class="muted" style="font-size:10px;">Def 🛡</span>
+                </div>
+              </div>
+
+              <button id="build-generate-btn" class="btn btn-primary" style="width:100%;margin-top:2px;">✨ Shop &amp; Generate Plan</button>
             </div>
 
             <div class="build-rail-card">
@@ -407,26 +430,6 @@
                 <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper <span class="muted" style="font-size:10.5px;margin-left:4px;">(A/B/C/D)</span></button>
                 <button class="build-subtab-btn" data-bsub="buffs">★ Buffs, Runes &amp; Checks</button>
                 <button class="build-subtab-btn" data-bsub="coach">💬 Build Coach <span id="build-coach-chip-count" class="badge hidden" style="margin-left:5px;">0</span></button>
-              </div>
-              <button id="build-generate-btn" class="btn btn-primary btn-sm">✨ Shop &amp; Generate Plan</button>
-            </div>
-
-            <div class="build-focus-bar-horiz">
-              <div class="build-focus-heading">
-                <span class="small" style="font-weight:600;color:var(--text);">Upgrade Focus (Damage vs. Defense)</span>
-                <button type="button" class="help-circle" data-help="Controls whether your Shop & Generate Plan and upgrade recommendations prioritize more Damage, more Defense, or a Balance. Leave 'Auto Focus' checked to let PoB2 + AI decide based on your resistances & DPS, or uncheck it to slide manually: Damage if you survive hits easily · Balanced if fights feel slow & risky · Defense if you melt mobs but get 1-shot.">?</button>
-              </div>
-              <div class="build-focus-horiz-controls">
-                <label class="checkbox-inline small" style="margin:0;white-space:nowrap;">
-                  <input type="checkbox" id="build-slider-auto-chk" checked />
-                  <span>Auto Focus</span>
-                </label>
-                <div class="build-focus-slider-line" style="width:195px;flex:0 1 195px;">
-                  <span class="muted" style="font-size:10px;">⚔ Dmg</span>
-                  <input id="build-focus-slider" type="range" min="1" max="7" step="1" value="4" disabled />
-                  <span class="muted" style="font-size:10px;">Def 🛡</span>
-                </div>
-                <strong id="build-focus-label" class="gold-text small" style="white-space:nowrap;">Auto</strong>
               </div>
             </div>
 
@@ -945,7 +948,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.7</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.8</span>
       </div>
     </div>
   </div>
