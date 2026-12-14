@@ -115,15 +115,24 @@ test('GPS Zone Router suggests Waypoint shortcuts for visited intermediate zones
   assert.match(routeFromTown.fromHereTip, /Waypoint to The Grim Tangle/i);
   assert.match(routeFromTown.fromHereTip, /Cemetery of the Eternals/);
 
-  // Act 5: The Hideaway -> Slums of Theopolis -> Plaza of Patrons -> The Grand Arena
-  const act5Route = findZoneRoute({
+  // Act 5: Slums of Theopolis has NO waypoint (must be skipped!), while Plaza of Patrons has one
+  const act5NoWp = findZoneRoute({
     fromZone: 'The Hideaway',
     toZone: 'The Grand Arena',
     allZones,
     visitedZones: ['The Hideaway', 'Slums of Theopolis'],
   });
-  assert.ok(act5Route);
-  assert.equal(act5Route.waypointShortcut, 'Slums of Theopolis');
+  assert.ok(act5NoWp);
+  assert.equal(act5NoWp.waypointShortcut, null);
+
+  const act5WithWp = findZoneRoute({
+    fromZone: 'The Hideaway',
+    toZone: 'The Grand Arena',
+    allZones,
+    visitedZones: ['The Hideaway', 'Slums of Theopolis', 'Plaza of Patrons'],
+  });
+  assert.ok(act5WithWp);
+  assert.equal(act5WithWp.waypointShortcut, 'Plaza of Patrons');
 });
 
 test('All campaign zones from Act 1 through Act 6 are connected for GPS routing', () => {

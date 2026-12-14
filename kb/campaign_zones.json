@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-13T21:57:22Z",
+  "updatedAt": "2026-12-14T06:24:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -1952,16 +1952,17 @@
       "act": 5,
       "areaLevel": 54,
       "stepOrder": 37,
-      "infoPending": true,
+      "infoPending": false,
+      "noWaypoint": true,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Battle through Slums of Theopolis (Boss: Ursea, Matron of the Slumborn) toward The Cisterns.",
+      "requiredObjective": "Battle through Slums of Theopolis (No Waypoint — optional boss Ursea, Matron of the Slumborn) toward The Cisterns.",
       "nextZone": "The Cisterns",
-      "exitTip": "Follow the main urban streets toward The Cisterns entrance.",
+      "exitTip": "No Waypoint here! Hug the outer ruined street walls to find The Cisterns entrance cleanly (optional Smuggler's Cellars hold extra gear crates).",
       "bossTips": {
         "boss": "Ursea, Matron of the Slumborn",
         "damageType": "Physical / Chaos",
-        "watchOut": "Contaminated sludge pools slow and degen — clear small adds first, then dodge roll LATE in her melee swipe/slam windup to slip behind her flank.",
-        "special": "Found in Slums of Theopolis (Lv 54)."
+        "watchOut": "Swarms adds and drops contaminated sludge / zone-denial pools — bring AoE clear for adds, stay off the arena edges, and dodge roll LATE in her swipe/slam windup.",
+        "special": "Optional boss in Slums of Theopolis (Lv 54)."
       },
       "rewards": [],
       "connectedZones": [
@@ -1976,7 +1977,7 @@
       "areaLevel": 55,
       "stepOrder": 38,
       "questName": "Act 5 — Restoring the Supply (+5% Max Life!)",
-      "requiredObjective": "Destroy the Roach Nests blocking the Waterwheel (Restoring the Supply) and return to Elwynian in The Hideaway for the Mysterious Vial (+20 Permanent Max Life or +15% Mana)!",
+      "requiredObjective": "Destroy the Roach Nests blocking the Waterwheel (Restoring the Supply) and return to Elwynian in The Hideaway for the Mysterious Vial (+5% Permanent Increased Max Life)!",
       "nextZone": "Plaza of Patrons",
       "exitTip": "Has a Waypoint — follow the drainage canals to clear all Roach Nests around the Waterwheel, then return to Elwynian.",
       "bossTips": {
@@ -2005,16 +2006,16 @@
       "act": 5,
       "areaLevel": 55,
       "stepOrder": 39,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Clear through Plaza of Patrons (Boss: The Profane Colossus) — branch into the side area The Grand Arena (+2 Skill Points) before continuing!",
+      "requiredObjective": "Summon Cedrus here to start Dear Veronica and enter The Grand Arena (+2 Skill Points)! Optional boss: The Profane Colossus at the Reverent Fountain.",
       "nextZone": "The Grand Arena",
-      "exitTip": "The Grand Arena branches directly off Plaza of Patrons — don't miss Thrax (+2 SP)!",
+      "exitTip": "Look for the Reverent Fountain and summon Cedrus to open the portal to The Grand Arena (Thrax, +2 SP!) before moving on to Eternal Pantheon.",
       "bossTips": {
         "boss": "The Profane Colossus",
-        "damageType": "Physical / Elemental",
-        "watchOut": "Heavy telegraphed colossus slams — stay mobile around the plaza arena.",
-        "special": "Found in Plaza of Patrons (Lv 55)."
+        "damageType": "Physical / Fire",
+        "watchOut": "Slow wind-up Physical slams can bypass block/parry and trigger erupting Volcanic Fissure lines — DODGE roll out of his slams instead of relying on block!",
+        "special": "Optional boss at the Reverent Fountain in Plaza of Patrons (Lv 55)."
       },
       "rewards": [],
       "connectedZones": [
@@ -2056,15 +2057,15 @@
       "act": 5,
       "areaLevel": 56,
       "stepOrder": 41,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Oriath Campaign (Eternal Pantheon)",
-      "requiredObjective": "Speak with Innocence and defeat Phanos, Last Disciple of Auria to continue into The Hallowed Tombs.",
+      "requiredObjective": "Speak with Innocence, solve the Ring of Statues puzzle (unique jewelry cache), and defeat Phanos, Last Disciple of Auria to continue into The Hallowed Tombs.",
       "nextZone": "The Hallowed Tombs",
-      "exitTip": "Check side alcoves for Innocence and Phanos while pushing toward The Hallowed Tombs.",
+      "exitTip": "Optional Ring of Statues puzzle: 8 statues around a chest — flipping one also flips its 2 adjacent neighbors; align all 8 to open the cache for unique jewelry!",
       "bossTips": {
         "boss": "Phanos, Last Disciple of Auria",
-        "damageType": "Fire / Physical",
-        "watchOut": "Fire-resistant Oriath disciple — dodge telegraphed slams & flame bursts, and avoid standing in narrow pantheon corners.",
+        "damageType": "Fire / Lightning / Physical",
+        "watchOut": "Unblockable phase slams, elemental beams/flamethrowers, and expanding bullet-hell projectile rings — save Dodge Roll (don't block/parry beams), use hit-and-run windows, and cap Fire & Lightning Res.",
         "special": "Area boss of Eternal Pantheon (Lv 56). High Fire Resistance."
       },
       "rewards": [],
@@ -2101,11 +2102,11 @@
       "act": 5,
       "areaLevel": 57,
       "stepOrder": 43,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Traverse the overgrown hedge-maze of Gardens of Cecilia and continue into Fallen Estates.",
+      "requiredObjective": "Traverse the overgrown Hedge Maze of Gardens of Cecilia (no zone boss; optional Paintress ring encounter) and continue into Fallen Estates.",
       "nextZone": "Fallen Estates",
-      "exitTip": "Hedge-maze layout — hug the outer wall edges to uncover pathing boundaries faster.",
+      "exitTip": "Hedge-maze layout — hug one outer wall edge (left or right) to reach Fallen Estates cleanly; watch for optional encounter The Paintress inside the maze for ring drops.",
       "rewards": [],
       "connectedZones": [
         "The Hallowed Tombs",
@@ -2119,8 +2120,8 @@
       "stepOrder": 44,
       "infoPending": true,
       "questName": "Act 5 — Oriath Campaign",
-      "requiredObjective": "Progress through Fallen Estates — watch for the side branch toward Den of Pleasure (+2 Skill Points) between Fallen Estates and The Undercroft!",
-      "nextZone": "Blighted Crypt",
+      "requiredObjective": "Progress through Fallen Estates toward Estate of the High Templar — watch for the side branch to Den of Pleasure (+2 Skill Points) between Fallen Estates and The Undercroft!",
+      "nextZone": "Estate of the High Templar",
       "exitTip": "Outdoor manor ruins flow diagonally — Den of Pleasure (+2 SP) has dual access doors bridging Fallen Estates and The Undercroft, so you can duck in from either side!",
       "rewards": [],
       "connectedZones": [
@@ -2135,7 +2136,7 @@
       "areaLevel": 58,
       "stepOrder": 45,
       "questName": "Act 5 — The Blighted (+40 Spirit!)",
-      "requiredObjective": "Destroy the Heart of the Blight, defeat the Blighted Revulsion, consume the Gemcrust Skull (+30 Permanent Spirit), and turn in The Blighted to Elwynian!",
+      "requiredObjective": "Destroy the Heart of the Blight, defeat the Blighted Revulsion, consume the Gemcrust Skull (+40 Permanent Spirit), and turn in The Blighted to Elwynian!",
       "nextZone": "The Hallowed Tombs",
       "exitTip": "Side area off The Hallowed Tombs — pick up and right-click the Gemcrust Skull for +40 Spirit!",
       "bossTips": {
@@ -2162,16 +2163,16 @@
       "act": 5,
       "areaLevel": 58,
       "stepOrder": 46,
-      "infoPending": true,
+      "infoPending": false,
       "questName": "Act 5 — Estate of the High Templar",
-      "requiredObjective": "Place the 4 busts and defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
+      "requiredObjective": "Collect & place the 4 Busts onto their plinths in the Dining Hall, then defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
       "nextZone": "The Undercroft",
-      "exitTip": "Defeating Siro opens the descent into The Undercroft (Spirit Walker builds can also tame Siro as a beast companion!).",
+      "exitTip": "Place all 4 Busts in the Dining Hall to summon Siro and unlock the descent into The Undercroft (Spirit Walker builds can also tame Siro!).",
       "bossTips": {
         "boss": "Siro, the Tortured Beast",
-        "damageType": "Physical / Fire",
-        "watchOut": "Heavy beast lunges & fire-infused slams — dodge laterally on leap windups and keep clear of walls.",
-        "special": "Fire-resistant Lv 58 boss guarding The Undercroft entrance; tameable by Spirit Walker builds."
+        "damageType": "Physical (Bleed) / Fire",
+        "watchOut": "BRING A STAUNCHING CHARM! Siro inflicts Bleed and HEALS/LEECHES huge life whenever he hits a bleeding player. Step sideways out of his unstoppable linear table-charge (cannot be stunned or knocked back).",
+        "special": "Fire-resistant Lv 58 Dining Hall boss (use Cold/Lightning/Chaos if possible); tameable by Spirit Walker builds."
       },
       "rewards": [],
       "connectedZones": [
