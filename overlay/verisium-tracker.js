@@ -2,7 +2,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-const { execFile } = require('child_process');
 
 /**
  * 100% GGG-safe, read-only Verisium Runestones, Runic Vaults & Ancient Runes catalog +
@@ -553,25 +552,20 @@ function mergeVerisiumMaps(existing = {}, incoming = {}) {
 }
 
 /**
- * Locates Path of Exile 2's user config file (poe2_production_Config.ini).
- * When `forWrite` is true and `documentsDir` (or `customPath`) is supplied, ONLY targets
- * the authoritative Documents folder so we never accidentally edit a stale OneDrive copy.
+ * Locates Path of Exile 2's user config file (poe2_production_Config.ini) for read-only inspection.
+ * Never modifies any Path of Exile 2 files.
  */
-function findPoe2ConfigIniPath({ documentsDir = '', customPath = '', forWrite = false } = {}) {
+function findPoe2ConfigIniPath({ documentsDir = '', customPath = '' } = {}) {
   const candidates = [];
   if (customPath) {
     candidates.push(String(customPath));
   } else if (documentsDir) {
     candidates.push(path.join(String(documentsDir), 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini'));
   }
-  if (!forWrite || (!customPath && !documentsDir)) {
-    const home = os.homedir();
-    if (home) {
-      candidates.push(path.join(home, 'Documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini'));
-      if (!forWrite) {
-        candidates.push(path.join(home, 'OneDrive', 'Documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini'));
-      }
-    }
+  const home = os.homedir();
+  if (home) {
+    candidates.push(path.join(home, 'Documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini'));
+    candidates.push(path.join(home, 'OneDrive', 'Documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini'));
   }
   const seen = new Set();
   for (const cand of candidates) {
@@ -586,7 +580,7 @@ function findPoe2ConfigIniPath({ documentsDir = '', customPath = '', forWrite = 
 }
 
 /**
- * Checks raw file bytes for UTF-16 BOMs or NUL bytes so we NEVER corrupt non-UTF-8 INI files.
+ * Checks raw file bytes for UTF-16 BOMs or NUL bytes before UTF-8 decoding.
  */
 function hasUnsupportedIniEncoding(buf) {
   if (!Buffer.isBuffer(buf) || buf.length === 0) return false;
@@ -597,29 +591,12 @@ function hasUnsupportedIniEncoding(buf) {
 }
 
 /**
- * Queries Windows `tasklist` directly for any running PathOfExile* process (not just a visible window!).
- * Returns strictly 'running' | 'stopped' | 'unknown'. Never treats a probe error as 'stopped'.
- */
-function probePoe2ProcessState({ timeoutMs = 2500 } = {}) {
-  if (process.platform !== 'win32') return Promise.resolve('unknown');
-  return new Promise((resolve) => {
-    execFile('tasklist', ['/FO', 'CSV', '/NH'], { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
-      if (err || typeof stdout !== 'string' || !stdout.includes('","')) {
-        return resolve('unknown');
-      }
-      const running = /^"PathOfExile[^"]*\.exe",/im.test(stdout);
-      resolve(running ? 'running' : 'stopped');
-    });
-  });
-}
-
-/**
  * Reads `output_all_dialogue_to_chat` from PoE 2's poe2_production_Config.ini (100% read-only).
  * PoE 2 ships with this OFF by default; when OFF, NPC dialogue (including Farrow's Runestone
  * & Vault lines) is NOT written to Client.txt.
  */
 function readPoe2DialogueLogStatus({ documentsDir = '', customPath = '' } = {}) {
-  const configPath = findPoe2ConfigIniPath({ documentsDir, customPath, forWrite: false });
+  const configPath = findPoe2ConfigIniPath({ documentsDir, customPath });
   if (!configPath) {
     return { found: false, enabled: null, settingFound: false, configPath: null, unsupportedEncoding: false };
   }
@@ -632,7 +609,6 @@ function readPoe2DialogueLogStatus({ documentsDir = '', customPath = '' } = {}) 
     const lines = raw.split(/\r?\n/);
     let curSection = '';
     let uiMatch = null;
-    let anyMatch = null;
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
@@ -641,180 +617,20 @@ function readPoe2DialogueLogStatus({ documentsDir = '', customPath = '' } = {}) 
         curSection = sec[1].trim().toLowerCase();
         continue;
       }
+      if (curSection !== 'ui') continue;
       const kv = trimmed.match(/^output_all_dialogue_to_chat\s*=\s*(.+)$/i);
       if (kv) {
         const val = kv[1].trim().toLowerCase();
-        const isTrue = val === 'true' || val === '1';
-        if (curSection === 'ui') uiMatch = isTrue;
-        anyMatch = isTrue;
+        uiMatch = val === 'true' || val === '1';
       }
     }
     if (uiMatch !== null) {
       return { found: true, enabled: uiMatch, settingFound: true, configPath, unsupportedEncoding: false };
     }
-    if (anyMatch !== null) {
-      return { found: true, enabled: anyMatch, settingFound: true, configPath, unsupportedEncoding: false };
-    }
-    // Missing key defaults to OFF in Path of Exile 2
+    // Missing key under [UI] defaults to OFF in Path of Exile 2
     return { found: true, enabled: false, settingFound: false, configPath, unsupportedEncoding: false };
   } catch (err) {
     return { found: false, enabled: null, settingFound: false, configPath, unsupportedEncoding: false, error: err?.message || 'Read failed' };
-  }
-}
-
-/**
- * Safely enables `output_all_dialogue_to_chat=true` inside `[UI]` of poe2_production_Config.ini.
- * Hardening:
- * - Only writes to authoritative Documents path (never stale OneDrive fallbacks).
- * - Requires confirmed process stopped (`poe2ProcessState === 'stopped'`, or legacy `!isPoe2Running`).
- * - Refuses non-UTF-8 / UTF-16 / NUL-byte files.
- * - Updates ALL `output_all_dialogue_to_chat` keys inside `[UI]` (never touches other sections).
- * - Re-checks original file bytes right before atomic rename to prevent clobbering concurrent edits.
- * - Re-reads effective status after rename to verify `[UI]` is truly `true`.
- */
-function enablePoe2DialogueLogging({ documentsDir = '', customPath = '', poe2ProcessState = null, isPoe2Running = false, force = false } = {}) {
-  const writePath = findPoe2ConfigIniPath({ documentsDir, customPath, forWrite: true });
-  if (!writePath) {
-    return {
-      ok: false,
-      reason: 'not_found',
-      configPath: null,
-      message: 'Could not find poe2_production_Config.ini in your Documents\\My Games\\Path of Exile 2 folder yet. Launch Path of Exile 2 once first.',
-    };
-  }
-  const status = readPoe2DialogueLogStatus({ customPath: writePath });
-  if (status.unsupportedEncoding) {
-    return {
-      ok: false,
-      reason: 'unsupported_encoding',
-      configPath: writePath,
-      message: 'Your PoE 2 config file uses an unsupported text encoding (UTF-16/binary), so we skipped editing it to keep your settings safe. Turn it on in-game instead: Options → Interface → Chat → Output Dialogue to Chat (ON).',
-    };
-  }
-  if (!status.found) {
-    return {
-      ok: false,
-      reason: 'not_found',
-      configPath: null,
-      message: 'Could not read poe2_production_Config.ini. Turn it on in-game under Options → Interface → Chat → Output Dialogue to Chat (ON).',
-    };
-  }
-  if (status.enabled === true) {
-    return {
-      ok: true,
-      changed: false,
-      alreadyEnabled: true,
-      configPath: writePath,
-      message: 'PoE 2 "Output Dialogue to Chat" is already ON! Future Runestones & Vaults will auto-check live.',
-    };
-  }
-  if (!force) {
-    if (poe2ProcessState === 'unknown') {
-      return {
-        ok: false,
-        reason: 'poe2_state_unknown',
-        configPath: writePath,
-        message: 'Could not confirm that Path of Exile 2 is fully closed, so we skipped editing its config file to avoid conflicts. Turn it on in-game under Options → Interface → Chat → Output Dialogue to Chat (ON), or close PoE 2 and try again.',
-      };
-    }
-    if (poe2ProcessState === 'running' || (poe2ProcessState === null && isPoe2Running)) {
-      return {
-        ok: false,
-        reason: 'poe2_running',
-        configPath: writePath,
-        message: 'Path of Exile 2 is open right now — editing its config file while the game runs gets overwritten when you close PoE 2. Turn it on in-game instead: Options → Interface → Chat → Output Dialogue to Chat (ON) — works right away! (Or close PoE 2 first, then click Turn On again.)',
-      };
-    }
-  }
-
-  try {
-    const origBuf = fs.readFileSync(writePath);
-    if (hasUnsupportedIniEncoding(origBuf)) {
-      return {
-        ok: false,
-        reason: 'unsupported_encoding',
-        configPath: writePath,
-        message: 'Your PoE 2 config file uses an unsupported text encoding, so we skipped editing it safely.',
-      };
-    }
-    const rawWithBom = origBuf.toString('utf8');
-    const hasBom = rawWithBom.startsWith('\uFEFF');
-    const raw = hasBom ? rawWithBom.slice(1) : rawWithBom;
-    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
-    const lines = raw.split(/\r?\n/);
-
-    let uiHeaderIdx = -1;
-    let curSection = '';
-    let replacedInUi = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      const trimmed = lines[i].trim();
-      const sec = trimmed.match(/^\[([^\]]+)\]$/);
-      if (sec) {
-        curSection = sec[1].trim().toLowerCase();
-        if (curSection === 'ui' && uiHeaderIdx === -1) uiHeaderIdx = i;
-        continue;
-      }
-      if (curSection === 'ui' && /^output_all_dialogue_to_chat\s*=/i.test(trimmed)) {
-        lines[i] = 'output_all_dialogue_to_chat=true';
-        replacedInUi = true;
-      }
-    }
-
-    if (!replacedInUi) {
-      if (uiHeaderIdx !== -1) {
-        lines.splice(uiHeaderIdx + 1, 0, 'output_all_dialogue_to_chat=true');
-      } else {
-        if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('');
-        lines.push('[UI]', 'output_all_dialogue_to_chat=true');
-      }
-    }
-
-    const updated = (hasBom ? '\uFEFF' : '') + lines.join(eol);
-    const tmpPath = `${writePath}.poe2companion.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, updated, 'utf8');
-    try {
-      // Revalidate original bytes right before atomic swap so a concurrent PoE 2 write is never clobbered
-      const latestBuf = fs.readFileSync(writePath);
-      if (!latestBuf.equals(origBuf)) {
-        try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-        return {
-          ok: false,
-          reason: 'concurrent_edit',
-          configPath: writePath,
-          message: 'Path of Exile 2 updated its config file at the same moment, so we cancelled our write safely. Please try again once PoE 2 is closed (or toggle Output Dialogue to Chat ON in-game).',
-        };
-      }
-      fs.renameSync(tmpPath, writePath);
-    } catch (renameErr) {
-      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-      throw renameErr;
-    }
-
-    const verified = readPoe2DialogueLogStatus({ customPath: writePath });
-    if (!verified.found || verified.enabled !== true) {
-      return {
-        ok: false,
-        reason: 'verify_failed',
-        configPath: writePath,
-        message: 'Updated PoE 2 config file, but could not verify output_all_dialogue_to_chat=true under [UI]. Please toggle it ON in PoE 2 Options → Interface → Chat.',
-      };
-    }
-
-    return {
-      ok: true,
-      changed: true,
-      alreadyEnabled: false,
-      configPath: writePath,
-      message: 'Turned ON "Output Dialogue to Chat" in your PoE 2 config! Future Runestones & Vaults will auto-check live next time you play. Any Runestones you already found before now won\'t populate automatically — check those off manually or scan your Runeshape Tome (B).',
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      reason: 'write_error',
-      configPath: writePath,
-      message: `Could not update PoE 2 config file: ${err?.message || 'write error'}. You can turn it on in-game under Options → Interface → Chat → Output Dialogue to Chat.`,
-    };
   }
 }
 
@@ -830,7 +646,5 @@ module.exports = {
   matchRuneshapeTomeOcr,
   findPoe2ConfigIniPath,
   hasUnsupportedIniEncoding,
-  probePoe2ProcessState,
   readPoe2DialogueLogStatus,
-  enablePoe2DialogueLogging,
 };

@@ -6,144 +6,117 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const tracker = require('../overlay/verisium-tracker');
 const {
   findPoe2ConfigIniPath,
   hasUnsupportedIniEncoding,
   readPoe2DialogueLogStatus,
-  enablePoe2DialogueLogging,
-} = require('../overlay/verisium-tracker');
+} = tracker;
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-function makeTempConfig(iniBody, { withBom = false } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-ini-test-'));
+function makeTempConfig(iniBody, { withBom = false, rawBuf = null } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-ini-ro-test-'));
   const cfgDir = path.join(dir, 'My Games', 'Path of Exile 2');
   fs.mkdirSync(cfgDir, { recursive: true });
   const cfgPath = path.join(cfgDir, 'poe2_production_Config.ini');
-  fs.writeFileSync(cfgPath, (withBom ? '\uFEFF' : '') + iniBody, 'utf8');
+  if (rawBuf) {
+    fs.writeFileSync(cfgPath, rawBuf);
+  } else {
+    fs.writeFileSync(cfgPath, (withBom ? '\uFEFF' : '') + iniBody, 'utf8');
+  }
   return { dir, cfgPath };
 }
 
-test('Verisium dialogue config: reads false/true, requires confirmed stopped state & preserves BOM/CRLF', () => {
-  const sampleIni = '[DISPLAY]\r\nfullscreen=false\r\n\r\n[UI]\r\nshow_local_chat=true\r\noutput_all_dialogue_to_chat=false\r\nuse_wasd_to_move=false\r\n';
-  const { dir, cfgPath } = makeTempConfig(sampleIni, { withBom: true });
+test('Strictly read-only Verisium dialogue config: detects OFF/ON/missing/UTF-16 and leaves fake config byte-for-byte unchanged', () => {
+  assert.equal(tracker.enablePoe2DialogueLogging, undefined, 'must not export any PoE 2 config writer');
+  assert.equal(tracker.probePoe2ProcessState, undefined);
+
+  const sampleOff = '[DISPLAY]\r\noutput_all_dialogue_to_chat=true\r\n\r\n[UI]\r\nshow_local_chat=true\r\noutput_all_dialogue_to_chat=false\r\n';
+  const { dir: d1, cfgPath: p1 } = makeTempConfig(sampleOff, { withBom: true });
+  const before1 = fs.readFileSync(p1);
   try {
-    assert.equal(findPoe2ConfigIniPath({ documentsDir: dir, forWrite: true }), cfgPath);
-
-    const st0 = readPoe2DialogueLogStatus({ documentsDir: dir });
-    assert.equal(st0.found, true);
-    assert.equal(st0.enabled, false);
-    assert.equal(st0.settingFound, true);
-    assert.equal(st0.configPath, cfgPath);
-
-    const blocked = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'running' });
-    assert.equal(blocked.ok, false);
-    assert.equal(blocked.reason, 'poe2_running');
-    assert.match(blocked.message, /Options → Interface → Chat → Output Dialogue to Chat/i);
-
-    const unknown = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'unknown' });
-    assert.equal(unknown.ok, false);
-    assert.equal(unknown.reason, 'poe2_state_unknown');
-    assert.equal(readPoe2DialogueLogStatus({ documentsDir: dir }).enabled, false);
-
-    const enabled = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'stopped' });
-    assert.equal(enabled.ok, true);
-    assert.equal(enabled.changed, true);
-    assert.match(enabled.message, /already found before now won't populate/i);
-
-    const rawAfter = fs.readFileSync(cfgPath, 'utf8');
-    assert.ok(rawAfter.startsWith('\uFEFF'), 'must preserve UTF-8 BOM');
-    assert.ok(rawAfter.includes('show_local_chat=true\r\noutput_all_dialogue_to_chat=true\r\nuse_wasd_to_move=false\r\n'));
-
-    const st1 = readPoe2DialogueLogStatus({ documentsDir: dir });
-    assert.equal(st1.enabled, true);
-
-    const again = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'stopped' });
-    assert.equal(again.ok, true);
-    assert.equal(again.alreadyEnabled, true);
-    assert.equal(again.changed, false);
+    assert.equal(findPoe2ConfigIniPath({ documentsDir: d1 }), p1);
+    const st = readPoe2DialogueLogStatus({ documentsDir: d1 });
+    assert.equal(st.found, true);
+    assert.equal(st.enabled, false, '[UI] section must take precedence over other sections');
+    assert.equal(st.settingFound, true);
+    assert.equal(st.unsupportedEncoding, false);
+    assert.ok(fs.readFileSync(p1).equals(before1), 'fake poe2_production_Config.ini must remain byte-for-byte unchanged');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(d1, { recursive: true, force: true });
   }
-});
 
-test('Verisium dialogue config: [UI]-only write handles duplicate keys & refuses UTF-16LE / missing authoritative doc path', () => {
-  const dupIni = '[DISPLAY]\noutput_all_dialogue_to_chat=false\n\n[UI]\noutput_all_dialogue_to_chat=false\nshow_local_chat=true\noutput_all_dialogue_to_chat=false\n';
-  const { dir, cfgPath } = makeTempConfig(dupIni);
-  const emptyDocDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-empty-docs-'));
+  const sampleOn = '[UI]\noutput_all_dialogue_to_chat=true\n';
+  const { dir: d2, cfgPath: p2 } = makeTempConfig(sampleOn);
+  const before2 = fs.readFileSync(p2);
   try {
-    assert.equal(findPoe2ConfigIniPath({ documentsDir: emptyDocDir, forWrite: true }), null);
+    const st = readPoe2DialogueLogStatus({ documentsDir: d2 });
+    assert.equal(st.found, true);
+    assert.equal(st.enabled, true);
+    assert.ok(fs.readFileSync(p2).equals(before2), 'ON config must remain byte-for-byte unchanged');
+  } finally {
+    fs.rmSync(d2, { recursive: true, force: true });
+  }
 
-    const res = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'stopped' });
-    assert.equal(res.ok, true);
-    assert.equal(res.changed, true);
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    assert.ok(raw.includes('[DISPLAY]\noutput_all_dialogue_to_chat=false\n'));
-    assert.ok(raw.includes('[UI]\noutput_all_dialogue_to_chat=true\nshow_local_chat=true\noutput_all_dialogue_to_chat=true\n'));
-    assert.equal(readPoe2DialogueLogStatus({ documentsDir: dir }).enabled, true);
+  const sampleMissing = '[UI]\nshow_local_chat=true\n';
+  const { dir: d3, cfgPath: p3 } = makeTempConfig(sampleMissing);
+  const before3 = fs.readFileSync(p3);
+  try {
+    const st = readPoe2DialogueLogStatus({ documentsDir: d3 });
+    assert.equal(st.found, true);
+    assert.equal(st.enabled, false);
+    assert.equal(st.settingFound, false);
+    assert.ok(fs.readFileSync(p3).equals(before3), 'missing-key config must remain byte-for-byte unchanged');
+  } finally {
+    fs.rmSync(d3, { recursive: true, force: true });
+  }
 
-    const utf16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('[UI]\r\noutput_all_dialogue_to_chat=false\r\n', 'utf16le')]);
-    fs.writeFileSync(cfgPath, utf16Buf);
+  const utf16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('[UI]\r\noutput_all_dialogue_to_chat=false\r\n', 'utf16le')]);
+  const { dir: d4, cfgPath: p4 } = makeTempConfig('', { rawBuf: utf16Buf });
+  try {
     assert.equal(hasUnsupportedIniEncoding(utf16Buf), true);
-    const utf16Res = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'stopped' });
-    assert.equal(utf16Res.ok, false);
-    assert.equal(utf16Res.reason, 'unsupported_encoding');
-    assert.ok(fs.readFileSync(cfgPath).equals(utf16Buf));
+    const st = readPoe2DialogueLogStatus({ documentsDir: d4 });
+    assert.equal(st.found, true);
+    assert.equal(st.enabled, null);
+    assert.equal(st.unsupportedEncoding, true);
+    assert.ok(fs.readFileSync(p4).equals(utf16Buf), 'UTF-16LE config must remain byte-for-byte unchanged');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(emptyDocDir, { recursive: true, force: true });
+    fs.rmSync(d4, { recursive: true, force: true });
   }
 });
 
-test('Verisium dialogue config: inserts output_all_dialogue_to_chat=true under [UI] if key missing', () => {
-  const { dir, cfgPath } = makeTempConfig('[GENERAL]\nfoo=bar\n\n[UI]\nshow_local_chat=true\n');
-  try {
-    const st0 = readPoe2DialogueLogStatus({ documentsDir: dir });
-    assert.equal(st0.found, true);
-    assert.equal(st0.enabled, false);
-    assert.equal(st0.settingFound, false);
-
-    const res = enablePoe2DialogueLogging({ documentsDir: dir, poe2ProcessState: 'stopped' });
-    assert.equal(res.ok, true);
-    assert.equal(res.changed, true);
-
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    assert.ok(raw.includes('[UI]\noutput_all_dialogue_to_chat=true\nshow_local_chat=true\n'));
-    assert.equal(readPoe2DialogueLogStatus({ documentsDir: dir }).enabled, true);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('v1.3.10 Verisium UI, IPC & cross-model hardening: autoHandled, legacy migration on Reset, pinned scan scope & monotonic status', () => {
+test('v1.3.11 Strictly Read-Only PoE 2 Config Policy: zero writes anywhere in overlay, read-only Re-check & Reset preserved', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.ok(read('overlay/renderer/index.html').includes(`PoE2 Companion v${pkg.version}`));
 
+  const trackerSrc = read('overlay/verisium-tracker.js');
+  assert.doesNotMatch(trackerSrc, /writeFileSync|renameSync|enablePoe2DialogueLogging/, 'verisium-tracker.js must be 100% read-only');
+
   const mainJs = read('overlay/main.js');
+  assert.doesNotMatch(mainJs, /enablePoe2DialogueLogging|maybeAutoEnablePoe2DialogueLog|verisium:enable-dialogue|dialogueAutoEnableTimer/, 'main.js must never auto-enable or write poe2_production_Config.ini');
   assert.match(mainJs, /ipcMain\.handle\('verisium:dialogue-status'/);
-  assert.match(mainJs, /ipcMain\.handle\('verisium:enable-dialogue'/);
   assert.match(mainJs, /ipcMain\.handle\('verisium:dismiss-dialogue-notice'/);
-  assert.match(mainJs, /probePoe2ProcessState/);
-  assert.match(mainJs, /verisiumDialogueAutoHandled/);
-  assert.match(mainJs, /maybeAutoEnablePoe2DialogueLog\(\{ trigger: 'poe2-exit', retryOnRunning: true \}\)/);
   assert.match(mainJs, /if \(reset \|\| checked === null\)/);
-  assert.match(mainJs, /const hasScoped = Boolean\(byScope\[safeKey\]/);
+  assert.match(mainJs, /const hasScoped = Object\.prototype\.hasOwnProperty\.call\(byScope, safeKey\)/);
 
   const preload = read('overlay/preload.js');
+  assert.doesNotMatch(preload, /enableVerisiumDialogueLogging|onVerisiumDialogueStatus/);
   assert.match(preload, /getVerisiumDialogueStatus/);
-  assert.match(preload, /enableVerisiumDialogueLogging/);
   assert.match(preload, /dismissVerisiumDialogueNotice/);
-  assert.match(preload, /onVerisiumDialogueStatus/);
 
   const guideJs = read('overlay/renderer/guide.js');
+  assert.doesNotMatch(guideJs, /verisium-enable-dialogue-btn|onEnableDialogueLogging/);
+  assert.match(guideJs, /never modifies your PoE 2 settings file/i);
+  assert.match(guideJs, /verisium-recheck-dialogue-btn/);
   assert.match(guideJs, /verisium-dialogue-alert warn/);
   assert.match(guideJs, /verisium-dialogue-alert ok/);
-  assert.match(guideJs, /willAutoOnClose = !dialogueStatus\.autoHandled/);
-  assert.match(guideJs, /already found before now won't populate/i);
+  assert.match(guideJs, /already found before turning this on won't populate/i);
   assert.match(guideJs, /verisium-reset-btn/);
 
   const appJs = read('overlay/renderer/app.js');
+  assert.doesNotMatch(appJs, /onEnableDialogueLogging|enableVerisiumDialogueLogging/);
   assert.match(appJs, /onResetVerisiumEntry/);
   assert.match(appJs, /PoE 2 Dialogue Logging is OFF/);
   assert.match(appJs, /applyVerisiumDialogueStatus/);

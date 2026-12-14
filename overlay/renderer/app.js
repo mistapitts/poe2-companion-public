@@ -651,34 +651,17 @@ function renderPoE2GuideView() {
       renderPoE2GuideView();
       renderZoneGuideWidget();
     },
-    onEnableDialogueLogging: async (btnEl) => {
-      if (!api.enableVerisiumDialogueLogging) return;
-      const origTxt = btnEl?.textContent || '';
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Checking PoE 2...'; }
-      try {
-        const res = await api.enableVerisiumDialogueLogging();
-        if (res?.status) applyVerisiumDialogueStatus(res.status);
-        renderPoE2GuideView();
-        if (res?.ok) {
-          showToast('✅ PoE 2 Dialogue Logging ON', res.message || 'Enabled! Future Runestones & Vaults will auto-check live. Any runes already found before now must be checked manually.');
-        } else {
-          showToast(res?.reason === 'poe2_running' ? '⚠ Turn On In-Game (PoE 2 is Open)' : 'Could Not Update PoE 2 Config', res?.message || 'Open PoE 2 Options → Interface → Chat → Output Dialogue to Chat (ON).');
-        }
-      } catch (err) {
-        showToast('Config Error', err?.message || 'Could not update PoE 2 config.');
-      } finally {
-        if (btnEl && btnEl.isConnected) { btnEl.disabled = false; btnEl.textContent = origTxt; }
-      }
-    },
     onRefreshDialogueStatus: async (btnEl) => {
       const origTxt = btnEl?.textContent || '';
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Checking...'; }
       try {
         const st = await refreshVerisiumDialogueStatus({ rerender: true });
-        if (st?.enabled) {
+        if (st?.enabled === true) {
           showToast('✅ PoE 2 Dialogue Logging is ON!', 'Future Runestones & Vaults will auto-check live! Any runes found before turning this on must be checked manually.');
-        } else {
+        } else if (st?.enabled === false) {
           showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → Interface → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
+        } else {
+          showToast('Could Not Read PoE 2 Config', 'Check Options → Interface → Chat → Output Dialogue to Chat (ON) directly in PoE 2.');
         }
       } finally {
         if (btnEl && btnEl.isConnected) { btnEl.disabled = false; btnEl.textContent = origTxt; }
@@ -717,7 +700,7 @@ function renderPoE2GuideView() {
         if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
           showToast(
             '⚠ PoE 2 Dialogue Logging is OFF',
-            `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → Interface → Chat) or click Turn On above — past runes won't populate retroactively.`
+            `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → Interface → Chat), hit Save, and click Re-check — past runes won't populate retroactively.`
           );
         } else {
           showToast(
@@ -4149,10 +4132,6 @@ async function init() {
   }
   api.onCharacterUpdated((ch) => { state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
   api.onWhisper((whisper) => showWhisperBar(whisper));
-  api.onVerisiumDialogueStatus?.((status) => {
-    if (!applyVerisiumDialogueStatus(status)) return;
-    if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
-  });
   refreshVerisiumDialogueStatus({ rerender: true });
   api.onVerisiumEvent?.(async (ev) => {
     if (!ev || !ev.id) return;

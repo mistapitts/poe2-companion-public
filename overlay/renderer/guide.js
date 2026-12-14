@@ -407,7 +407,6 @@
     onResetVerisiumEntry = null,
     onScanVerisiumLog = null,
     onScanVerisiumTome = null,
-    onEnableDialogueLogging = null,
     onRefreshDialogueStatus = null,
     onDismissDialogueNotice = null,
     onPreviewZone = null,
@@ -885,46 +884,33 @@
       warn.innerHTML = '<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act\'s <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome (press B)</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder\'s Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.';
       containerEl.appendChild(warn);
 
-      // PoE 2 "Output Dialogue to Chat" live status / auto-enable notice banner
+      // PoE 2 "Output Dialogue to Chat" strictly read-only status banner (never modifies PoE 2 files!)
       if (dialogueStatus && dialogueStatus.found && dialogueStatus.enabled === false) {
         const dBanner = document.createElement('div');
         dBanner.className = 'verisium-dialogue-alert warn';
-        const isOpen = Boolean(dialogueStatus.poe2Running);
-        const willAutoOnClose = !dialogueStatus.autoHandled;
         dBanner.innerHTML = `
           <div style="flex:1;min-width:220px;">
             <strong>⚠ PoE 2's "Output Dialogue to Chat" is currently OFF</strong>
             <div class="small" style="margin-top:2px;">
-              ${isOpen
-                ? `PoE 2 only writes Farrow's Runestone lines to <code>Client.txt</code> when this setting is ON. Since PoE 2 is open right now, flip it ON in-game (<strong>Options → Interface → Chat → Output Dialogue to Chat</strong>) — takes 3 seconds and works right away! <em>(${willAutoOnClose ? "Or close PoE 2 and we'll turn it on automatically for you." : 'Or close PoE 2 first, then click Turn On here.'})</em>`
-                : 'PoE 2 only writes Farrow\'s Runestone lines to <code>Client.txt</code> when this setting is ON. Click the button on the right to turn it on in your PoE 2 config right now.'}
+              PoE 2 only writes Farrow's Runestone &amp; Vault callouts to <code>Client.txt</code> when this setting is ON. PoE2 Companion never modifies your PoE 2 settings file — turn it on in-game in 3 seconds: <strong>Options → Interface → Chat → Output Dialogue to Chat (ON)</strong>, click <strong>Save</strong>, then click <strong>Re-check Setting</strong>.
             </div>
-            <div class="small muted" style="margin-top:3px;"><strong>Heads up:</strong> Any Runestones or Vaults you already found <em>before</em> turning this on won\'t populate from your log — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
+            <div class="small muted" style="margin-top:3px;"><strong>Heads up:</strong> Any Runestones or Vaults you already found <em>before</em> turning this on won't populate from your log — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
           </div>
           <div class="form-actions" style="flex-shrink:0;">
-            ${isOpen
-              ? `<button id="verisium-recheck-dialogue-btn" type="button" class="btn btn-secondary btn-sm">🔄 Re-check Setting</button>
-                 <button id="verisium-enable-dialogue-btn" type="button" class="btn btn-primary btn-sm" title="Requires Path of Exile 2 to be closed so PoE 2 doesn't overwrite the file">⚡ Turn On (Needs PoE2 Closed)</button>`
-              : `<button id="verisium-enable-dialogue-btn" type="button" class="btn btn-primary btn-sm">⚡ Turn On in PoE 2 Config</button>`}
+            <button id="verisium-recheck-dialogue-btn" type="button" class="btn btn-primary btn-sm">🔄 Re-check Setting</button>
           </div>
         `;
-        if (onEnableDialogueLogging) {
-          dBanner.querySelector('#verisium-enable-dialogue-btn')?.addEventListener('click', (e) => onEnableDialogueLogging(e.currentTarget));
-        }
         if (onRefreshDialogueStatus) {
           dBanner.querySelector('#verisium-recheck-dialogue-btn')?.addEventListener('click', (e) => onRefreshDialogueStatus(e.currentTarget));
         }
         containerEl.appendChild(dBanner);
-      } else if (dialogueStatus && dialogueStatus.found && dialogueStatus.enabled === true && dialogueStatus.autoEnabledByApp && !dialogueStatus.noticeDismissed) {
+      } else if (dialogueStatus && dialogueStatus.found && dialogueStatus.enabled === true && dialogueStatus.wasPreviouslyOff && !dialogueStatus.noticeDismissed) {
         const okBanner = document.createElement('div');
         okBanner.className = 'verisium-dialogue-alert ok';
-        const heading = dialogueStatus.enabledSource === 'manual'
-          ? '✅ Turned ON PoE 2\'s "Output Dialogue to Chat"!'
-          : '✅ We turned ON PoE 2\'s "Output Dialogue to Chat" for you!';
         okBanner.innerHTML = `
           <div style="flex:1;min-width:220px;">
-            <strong>${heading}</strong>
-            <div class="small" style="margin-top:2px;">Future Runestones &amp; Vaults will now auto-check live as Farrow calls them out. <strong>Any runes you already found before now won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
+            <strong>✅ PoE 2's "Output Dialogue to Chat" is now ON!</strong>
+            <div class="small" style="margin-top:2px;">Future Runestones &amp; Vaults will now auto-check live as Farrow calls them out. <strong>Any runes you already found before turning this on won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome (B)</strong>.</div>
           </div>
           <button id="verisium-dismiss-dialogue-btn" type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;">Got it ✓</button>
         `;

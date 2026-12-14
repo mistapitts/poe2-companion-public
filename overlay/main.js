@@ -35,9 +35,7 @@ const {
   matchRuneshapeTomeOcr,
   mergeVerisiumMaps,
   getVerisiumScopeKey,
-  probePoe2ProcessState,
   readPoe2DialogueLogStatus,
-  enablePoe2DialogueLogging,
 } = require('./verisium-tracker');
 const {
   isSafeTownOrHideout,
@@ -70,7 +68,6 @@ let localApiUrl = 'http://127.0.0.1:4829';
 const localApiToken = crypto.randomBytes(24).toString('hex');
 let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
-let dialogueAutoEnableTimer = null;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
 let lastPoe2Running = null;
@@ -103,10 +100,7 @@ function getDefaultClientConfig() {
     characterProgress: {},
     verisiumProgress: {},
     verisiumProgressByScope: {},
-    verisiumDialogueAutoHandled: false,
-    verisiumDialogueAutoEnabled: false,
-    verisiumDialogueEnabledSource: '',
-    verisiumDialogueAutoEnabledAt: null,
+    verisiumDialogueWasOff: false,
     verisiumDialogueNoticeDismissed: false,
     clientLogPath: '',
     voiceTldrEnabled: false,
@@ -718,68 +712,24 @@ function registerPrimaryHotkeys(cfg) {
   }
 }
 
-async function buildDialogueStatusPayload(overrideProcessState = null) {
+function buildDialogueStatusPayload() {
   const curCfg = loadClientConfig();
   let documentsDir = '';
   try { documentsDir = app.getPath('documents'); } catch { /* ignore */ }
+  // Strictly read-only inspection of poe2_production_Config.ini (never modifies PoE 2 game files)
   const status = readPoe2DialogueLogStatus({ documentsDir });
-  const procState = overrideProcessState !== null
-    ? overrideProcessState
-    : await probePoe2ProcessState().catch(() => 'unknown');
-  const poe2Running = procState === 'running' || (procState === 'unknown' && Boolean(lastPoe2Running));
+  let wasOff = Boolean(curCfg.verisiumDialogueWasOff);
+  if (status.found && status.enabled === false && !wasOff) {
+    wasOff = true;
+    saveClientConfig({ verisiumDialogueWasOff: true, verisiumDialogueNoticeDismissed: false });
+  }
   return {
     ok: true,
     ...status,
-    poe2ProcessState: procState,
-    poe2Running,
-    autoHandled: Boolean(curCfg.verisiumDialogueAutoHandled || curCfg.verisiumDialogueAutoEnabled),
-    autoEnabledByApp: Boolean(curCfg.verisiumDialogueAutoEnabled),
-    enabledSource: curCfg.verisiumDialogueEnabledSource || (curCfg.verisiumDialogueAutoEnabled ? 'auto' : ''),
-    autoEnabledAt: curCfg.verisiumDialogueAutoEnabledAt || null,
+    wasPreviouslyOff: wasOff,
     noticeDismissed: Boolean(curCfg.verisiumDialogueNoticeDismissed),
     checkedAt: Date.now(),
   };
-}
-
-async function maybeAutoEnablePoe2DialogueLog({ trigger = 'startup', retryOnRunning = false } = {}) {
-  const curCfg = loadClientConfig();
-  if (curCfg.verisiumDialogueAutoHandled || curCfg.verisiumDialogueAutoEnabled) {
-    return buildDialogueStatusPayload();
-  }
-  let documentsDir = '';
-  try { documentsDir = app.getPath('documents'); } catch { /* ignore */ }
-  const status = readPoe2DialogueLogStatus({ documentsDir });
-  if (!status.found || status.unsupportedEncoding) return buildDialogueStatusPayload();
-  if (status.enabled === true) {
-    saveClientConfig({ verisiumDialogueAutoHandled: true });
-    return buildDialogueStatusPayload();
-  }
-  const procState = await probePoe2ProcessState().catch(() => 'unknown');
-  if (procState !== 'stopped') {
-    if (retryOnRunning && procState === 'running') {
-      if (dialogueAutoEnableTimer) clearTimeout(dialogueAutoEnableTimer);
-      dialogueAutoEnableTimer = setTimeout(() => {
-        dialogueAutoEnableTimer = null;
-        maybeAutoEnablePoe2DialogueLog({ trigger: `${trigger}-retry`, retryOnRunning: false }).catch(() => {});
-      }, 4000);
-    }
-    return buildDialogueStatusPayload(procState);
-  }
-  const res = enablePoe2DialogueLogging({ documentsDir, poe2ProcessState: procState });
-  if (res.ok && res.changed) {
-    saveClientConfig({
-      verisiumDialogueAutoHandled: true,
-      verisiumDialogueAutoEnabled: true,
-      verisiumDialogueEnabledSource: 'auto',
-      verisiumDialogueAutoEnabledAt: new Date().toISOString(),
-      verisiumDialogueNoticeDismissed: false,
-    });
-    diagLog?.record('main', 'verisium:dialogue-auto-enabled', { trigger });
-    const payload = await buildDialogueStatusPayload('stopped');
-    sendToRenderer('overlay:verisium-dialogue-status', payload);
-    return payload;
-  }
-  return buildDialogueStatusPayload(procState);
 }
 
 async function syncPoe2FocusAndMacros() {
@@ -807,10 +757,6 @@ async function syncPoe2FocusAndMacros() {
 
   const nowMs = Date.now();
   if (inPoe2) {
-    if (dialogueAutoEnableTimer) {
-      clearTimeout(dialogueAutoEnableTimer);
-      dialogueAutoEnableTimer = null;
-    }
     if (lastPoe2Running !== true) {
       lastPoe2Running = true;
       updateTrayStatusMenu();
@@ -820,19 +766,8 @@ async function syncPoe2FocusAndMacros() {
     lastRunningCheckAt = nowMs;
     const runningNow = await winInput.isPoe2Running().catch(() => false);
     if (runningNow !== lastPoe2Running) {
-      const wasRunning = lastPoe2Running === true;
       lastPoe2Running = runningNow;
       updateTrayStatusMenu();
-      if (runningNow && dialogueAutoEnableTimer) {
-        clearTimeout(dialogueAutoEnableTimer);
-        dialogueAutoEnableTimer = null;
-      } else if (wasRunning && !runningNow) {
-        if (dialogueAutoEnableTimer) clearTimeout(dialogueAutoEnableTimer);
-        dialogueAutoEnableTimer = setTimeout(() => {
-          dialogueAutoEnableTimer = null;
-          maybeAutoEnablePoe2DialogueLog({ trigger: 'poe2-exit', retryOnRunning: true }).catch(() => {});
-        }, 3500);
-      }
     }
   }
 
@@ -1149,10 +1084,6 @@ app.whenReady().then(async () => {
   });
   logWatcher.start();
 
-  setTimeout(() => {
-    maybeAutoEnablePoe2DialogueLog({ trigger: 'startup' }).catch(() => {});
-  }, 1500);
-
   focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
 
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
@@ -1193,7 +1124,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('verisium:scan-log', async (_e, opts = {}) => {
     try {
-      const dialogueLog = await buildDialogueStatusPayload();
+      const dialogueLog = buildDialogueStatusPayload();
       const logPath = logWatcher?.filePath || (logWatcher ? await logWatcher._resolveFilePath() : null);
       if (!logPath) {
         return { ok: false, dialogueLog, error: 'PoE 2 Client.txt not found yet. Launch Path of Exile 2 or check your Client.txt path in Settings.' };
@@ -1209,27 +1140,8 @@ app.whenReady().then(async () => {
       return { ok: false, error: err.message || 'Could not scan Client.txt for Verisium Runestones.' };
     }
   });
-  ipcMain.handle('verisium:dialogue-status', async () => buildDialogueStatusPayload());
-  ipcMain.handle('verisium:enable-dialogue', async () => {
-    let documentsDir = '';
-    try { documentsDir = app.getPath('documents'); } catch { /* ignore */ }
-    const procState = await probePoe2ProcessState().catch(() => 'unknown');
-    const res = enablePoe2DialogueLogging({ documentsDir, poe2ProcessState: procState });
-    if (res.ok && res.changed) {
-      saveClientConfig({
-        verisiumDialogueAutoHandled: true,
-        verisiumDialogueAutoEnabled: true,
-        verisiumDialogueEnabledSource: 'manual',
-        verisiumDialogueAutoEnabledAt: new Date().toISOString(),
-        verisiumDialogueNoticeDismissed: false,
-      });
-      diagLog?.record('main', 'verisium:dialogue-manual-enabled', { poe2ProcessState: procState });
-    }
-    const status = await buildDialogueStatusPayload(procState);
-    sendToRenderer('overlay:verisium-dialogue-status', status);
-    return { ...res, status };
-  });
-  ipcMain.handle('verisium:dismiss-dialogue-notice', async () => {
+  ipcMain.handle('verisium:dialogue-status', () => buildDialogueStatusPayload());
+  ipcMain.handle('verisium:dismiss-dialogue-notice', () => {
     saveClientConfig({ verisiumDialogueNoticeDismissed: true });
     return buildDialogueStatusPayload();
   });
@@ -1237,7 +1149,7 @@ app.whenReady().then(async () => {
     const curCfg = loadClientConfig();
     const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const hasScoped = Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object' && Object.keys(byScope[safeKey]).length);
+    const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
     const existing = hasScoped
       ? byScope[safeKey]
       : (curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
@@ -1251,7 +1163,7 @@ app.whenReady().then(async () => {
     const curCfg = loadClientConfig();
     const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const hasScoped = Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object' && Object.keys(byScope[safeKey]).length);
+    const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
     const cur = hasScoped
       ? { ...byScope[safeKey] }
       : (curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
@@ -1551,7 +1463,6 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   if (diagLog) diagLog.flush();
   if (focusPollTimer) clearInterval(focusPollTimer);
-  if (dialogueAutoEnableTimer) clearTimeout(dialogueAutoEnableTimer);
   if (logWatcher) logWatcher.stop();
   if (tradeBrowser) tradeBrowser.dispose();
   if (pobBridge) pobBridge.dispose();
