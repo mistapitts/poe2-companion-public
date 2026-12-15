@@ -15,6 +15,133 @@
     return String(s || '').trim().toLowerCase();
   }
 
+  const DEFAULT_SOURCE_DIRECTORY = {
+    poe2db: { name: 'PoE2DB', url: 'https://poe2db.tw/', note: 'Datamined zones, bosses, skills, runes & quest rewards' },
+    poe2wiki: { name: 'PoE2 Wiki', url: 'https://www.poe2wiki.net/', note: 'Community-maintained PoE 2 mechanics & quest wiki' },
+    pathofexilegg: { name: 'PathOfExile.gg', url: 'https://pathofexile.gg/', note: 'PoE 2 1.0 launch campaign & permanent buff database' },
+    maxroll: { name: 'Maxroll PoE2', url: 'https://maxroll.gg/poe2', note: 'Campaign walkthroughs, boss mechanics & endgame guides' },
+    mobalytics: { name: 'Mobalytics PoE2', url: 'https://mobalytics.gg/poe-2', note: 'Campaign routes, boss tips & build mechanics guides' },
+    poevault: { name: 'PoE-Vault', url: 'https://www.poe-vault.com/poe2', note: 'Campaign permanent bonuses & boss reference guides' },
+    reddit: { name: 'r/PathOfExile2 Community', url: 'https://www.reddit.com/r/PathOfExile2/', note: 'Live 1.0 player verifications & bug reports' },
+    ggg: { name: 'Official GGG PoE 2 Notes', url: 'https://www.pathofexile.com/forum', note: 'Official Path of Exile 2 1.0 Conquerors of Wraeclast patch notes' },
+  };
+
+  function resolveSourceEntries(sourceList = [], sourceDirectory = null) {
+    const dir = (sourceDirectory && typeof sourceDirectory === 'object')
+      ? { ...DEFAULT_SOURCE_DIRECTORY, ...sourceDirectory }
+      : DEFAULT_SOURCE_DIRECTORY;
+    const out = [];
+    const seen = new Set();
+    for (const item of Array.isArray(sourceList) ? sourceList : []) {
+      let entry = null;
+      if (typeof item === 'string') {
+        entry = dir[item] || { name: item, url: '', note: '' };
+      } else if (item && typeof item === 'object' && item.name) {
+        entry = item;
+      }
+      if (!entry || !entry.name) continue;
+      const key = norm(entry.name);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+    }
+    return out;
+  }
+
+  const ALLOWED_SOURCE_HOSTS = new Set([
+    'poe2db.tw',
+    'www.poe2db.tw',
+    'poe2wiki.net',
+    'www.poe2wiki.net',
+    'pathofexile.gg',
+    'www.pathofexile.gg',
+    'maxroll.gg',
+    'www.maxroll.gg',
+    'mobalytics.gg',
+    'www.mobalytics.gg',
+    'poe-vault.com',
+    'www.poe-vault.com',
+    'reddit.com',
+    'www.reddit.com',
+    'pathofexile.com',
+    'www.pathofexile.com',
+  ]);
+
+  function isTrustedSourceUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || '').trim());
+      return u.protocol === 'https:' && ALLOWED_SOURCE_HOSTS.has(u.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  function renderSourcesDropdownHtml(sourceList = [], sourceDirectory = null) {
+    const entries = resolveSourceEntries(sourceList, sourceDirectory);
+    if (!entries.length) return '';
+    const itemsHtml = entries
+      .map((s) => {
+        const linkEl = isTrustedSourceUrl(s.url)
+          ? `<button type="button" class="guide-source-link" data-open-external="${esc(s.url)}">${esc(s.name)} ↗</button>`
+          : `<strong>${esc(s.name)}</strong>`;
+        return `<div class="guide-source-item">${linkEl}${s.note ? ` <span class="muted small">— ${esc(s.note)}</span>` : ''}</div>`;
+      })
+      .join('');
+    return `<details class="guide-sources-dropdown"><summary>📚 Sources (${entries.length}) ▸</summary><div class="guide-sources-list">${itemsHtml}</div></details>`;
+  }
+
+  const FULL_RUNES_SOUL_CORES_CATALOG = [
+    {
+      id: 'expedition-runes',
+      icon: '🧭',
+      title: 'Expedition Exclusive Runes (Logbooks & Expedition · Lvl 50+)',
+      sources: ['poe2db', 'poe2wiki', 'maxroll', 'ggg'],
+      items: [
+        { name: "Countess Seske's Rune of Archery", slot: 'Bow', effect: 'Bow Attacks fire 1 additional Arrow (Bonded: +20% Projectile Speed)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Bow & Projectile Attack builds' },
+        { name: "Thane Grannell's Rune of Mastery", slot: 'Gloves', effect: '+30% Magnitude of Non-Damaging Ailments like Shock & Freeze (Bonded: +15% Ele Ailment Duration)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Lightning / Cold / Shock & Freeze builds' },
+        { name: "Courtesan Mannan's Rune of Cruelty", slot: 'Gloves', effect: '+20% Magnitude of Damaging Ailments like Ignite, Bleed & Poison (Bonded: +15% Duration)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Ignite / Bleed / Poison DoT builds' },
+        { name: "Thane Girt's Rune of Wildness", slot: 'Wand / Staff', effect: '25% chance for Spells to fire 2 additional Projectiles (Bonded: Rage grants Spell Damage)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Projectile Spellcasters (Spark, Ember Fusillade, Frostbolt)' },
+        { name: "Thane Myrk's Rune of Summer", slot: 'Martial Weapon', effect: 'Adds 23–34 Fire Damage to Attacks vs Ignited Enemies (Bonded: +2% Max Fire Res)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Fire Attack / Ignite Melee, Spear & Crossbow builds' },
+        { name: "Lady Hestra's Rune of Winter", slot: 'Martial Weapon', effect: 'Adds 19 to 28 Cold Damage against Chilled Enemies (Bonded: +2% Max Cold Res)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Cold Attack / Freeze Spear, Quarterstaff & Bow builds' },
+        { name: "Thane Leld's Rune of Spring", slot: 'Martial Weapon', effect: 'Adds 1 to 60 Lightning Damage against Shocked Enemies (Bonded: +2% Max Lightning Res)', source: 'Expedition / Logbooks (Lvl 50+)', bestFor: 'Lightning Spear, Quarterstaff, Bow & Shock Attack builds' },
+        { name: "Hedgewitch Assandra's Rune of Wisdom", slot: 'Wand / Staff', effect: '+1 to Level of all Spell Skills (high-tier endgame socketable)', source: 'Expedition / Endgame Pinnacle Socketables', bestFor: 'Spellcasters scaling Gem Levels' },
+        { name: "Fenumus' Rune of Agony", slot: 'Weapon', effect: 'Gain 13% of Damage as Extra Chaos Damage', source: 'Expedition / Endgame Socketables (Lvl 50+)', bestFor: 'High-hit Physical, Elemental & Chaos endgame builds' },
+        { name: "Fenumus' Rune of Spinning", slot: 'Gloves', effect: '8% increased Cast Speed', source: 'Expedition / Endgame Socketables (Lvl 50+)', bestFor: 'Spellcasters needing faster cast smoothness' },
+        { name: "Fenumus' Rune of Draining", slot: 'Gloves', effect: '20% increased Withered Magnitude', source: 'Expedition / Endgame Socketables (Lvl 50+)', bestFor: 'Chaos & Wither DoT builds' },
+        { name: "Saqawal's Rune of the Sky", slot: 'Martial Weapon', effect: 'Gain 5% of Damage as Extra Damage of all Elements', source: 'Endgame Socketables', bestFor: 'Trinity / Multi-Elemental Attack & Spear builds' },
+      ],
+    },
+    {
+      id: 'soul-cores',
+      icon: '🩸',
+      title: 'Trials of Chaos Soul Cores (Ultimatum · PoE 2 1.0)',
+      sources: ['poe2db', 'poe2wiki', 'maxroll', 'mobalytics'],
+      items: [
+        { name: 'Soul Core of Azcapa', slot: 'Martial Weapon / Gloves', effect: 'Weapon: +15 to Spirit · Gloves: 10% increased Quantity of Gold Dropped by Slain Enemies', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Spirit-starved Aura/Meta setups & Gold farming' },
+        { name: 'Soul Core of Citaqualotl', slot: 'Martial Weapon / Armour', effect: 'Weapon: 40% increased Elemental Damage with Attacks · Armour: +6% to all Elemental Resistances', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Elemental Attack builds (Spear, Bow, Quarterstaff, Crossbow) & all-res fixing' },
+        { name: 'Soul Core of Tacati', slot: 'Armour / Martial Weapon', effect: 'Armour: +13% to Chaos Resistance · Weapon: 25% increased Magnitude of Poison you inflict', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Chaos Resistance capping in Endgame Maps & Poison builds' },
+        { name: 'Soul Core of Jiquani', slot: 'Body Armour / Martial Weapon', effect: 'Body Armour: 5% increased maximum Life · Weapon: Recover 5% of maximum Life on Kill', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Life-stacking & mapping sustain' },
+        { name: 'Soul Core of Zalatl', slot: 'Helmet / Martial Weapon', effect: 'Helmet: 5% increased maximum Mana · Weapon: Recover 4% of maximum Mana on Kill', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Archmage / Mind over Matter & heavy Mana spenders' },
+        { name: 'Soul Core of Ticaba', slot: 'Martial Weapon / Body Armour / Shield', effect: 'Weapon: +5% to Critical Damage Bonus · Body Armour/Shield/Buckler: Hits against you have 50% reduced Critical Damage Bonus', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Crit Attack builds & Endgame Crit survivability' },
+        { name: 'Soul Core of Puhuarte / Tzamoto / Xopec', slot: 'Gloves / Helmet / Boots / Weapon', effect: 'Gloves/Helmet/Boots: +2% to Maximum Fire / Cold / Lightning Resistance · Weapon: 40% Ignite / 60% Freeze / 25% Shock', source: 'Trial of Chaos (Ultimatum)', bestFor: 'Endgame Pinnacle boss mitigation once base 75% resists are capped' },
+        { name: "Soul Core of Atmohua & Atmohua's Soul Core of Retreat", slot: 'Weapon / Armour / Focus', effect: 'Base: Convert 40% of Requirements to Strength · Retreat (Lvl 50+): Body Armour 40% ES from Focus / Focus 30% ES from Body Armour', source: 'Trial of Chaos (Ultimatum)', bestFor: 'High-Str requirements & Energy Shield Focus builds' },
+      ],
+    },
+    {
+      id: 'basic-runes-idols',
+      icon: '🪨',
+      title: 'Core Socketable Runes & Azmerian Idols',
+      sources: ['poe2db', 'poe2wiki', 'maxroll'],
+      items: [
+        { name: 'Iron Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: +20% Increased Physical Damage · Armour: +20% Increased Armour, Evasion & Energy Shield', source: 'Core Drop (Act 1+)', bestFor: 'Physical weapons & high-defense Body Armours/Shields' },
+        { name: 'Desert / Glacial / Storm Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: Adds Flat Fire / Cold / Lightning Attack Damage · Armour: +12% Fire / Cold / Lightning Resistance', source: 'Core Drop (Act 1+)', bestFor: 'Fast resistance capping in Armour or early flat elemental weapon damage' },
+        { name: 'Body / Mind Rune', slot: 'Armour', effect: 'Body: +25 Maximum Life · Mind: +25 Maximum Mana (Weapon: Leech)', source: 'Core Drop (Act 1+)', bestFor: 'Early campaign Life / Mana pool upgrades once resists are comfortable' },
+        { name: 'Storm / Vision / Inspiration Runes', slot: 'Weapon / Armour', effect: 'Vision: +100 Accuracy (Weapon) / +10% Life & Mana Recovery from Flasks · Inspiration: +15% Mana Regen', source: 'Core Drop (Act 1+)', bestFor: 'Fixing Accuracy on Attack builds or Mana sustain on Casters' },
+        { name: 'Azmerian Spirit Idols (Bear, Owl, Fox, Stag, Rabbit, Boar)', slot: 'Armour / Weapons', effect: 'Specialized endgame socketables from Azmerian Wisps granting niche offensive, Spirit, Charm, or defensive bonuses.', source: 'Azmerian Wisps (Campaign & Atlas Maps)', bestFor: 'Endgame min-maxing once core resists & damage sockets are solved' },
+      ],
+    },
+  ];
+
   function formatActLabel(act) {
     return typeof act === 'number' ? `Act ${act}` : String(act || 'PoE2');
   }
@@ -211,8 +338,12 @@
         ? charProgress.manualStepOrder
         : autoFurthestOrder;
 
+    const allOrderedSteps = (allZones || [])
+      .filter((z) => typeof z.stepOrder === 'number')
+      .sort((a, b) => a.stepOrder - b.stepOrder);
     const activeCampaignStep =
       campaignSteps.find((z) => z.stepOrder === effectiveOrder) ||
+      allOrderedSteps.find((z) => z.stepOrder === effectiveOrder) ||
       campaignSteps.filter((z) => z.stepOrder <= effectiveOrder).pop() ||
       null;
 
@@ -392,6 +523,8 @@
       existing.drops = Array.from(dropSet);
       const aliasSet = new Set([...(existing.aliases || []), ...(incoming.aliases || [])]);
       existing.aliases = Array.from(aliasSet);
+      const srcSet = new Set([...(existing.sources || []), ...(incoming.sources || [])]);
+      existing.sources = Array.from(srcSet);
       existing.infoPending = Boolean(existing.infoPending && incoming.infoPending);
     };
 
@@ -413,6 +546,7 @@
           ...(z.chaseDrops || []),
           ...(z.rewards || []).filter((r) => r.permanent).map((r) => `★ ${r.reward}`),
         ],
+        sources: Array.isArray(z.sources) ? z.sources.slice() : [],
         infoPending: Boolean(z.infoPending),
       };
       const key = entry.id ? `id:${norm(entry.id)}` : `zone:${norm(z.act)}:${norm(z.name)}:${norm(entry.boss)}`;
@@ -446,6 +580,7 @@
         knownBug: b.knownBug || '',
         attacks: Array.isArray(b.attacks) ? b.attacks.slice() : [],
         drops: b.drops || [],
+        sources: Array.isArray(b.sources) ? b.sources.slice() : ['poe2db', 'poe2wiki', 'maxroll'],
         infoPending: false,
       };
       const key = extraEntry.id ? `id:${norm(extraEntry.id)}` : `extra:${norm(extraEntry.location)}:${norm(extraEntry.boss)}`;
@@ -471,6 +606,7 @@
     containerEl,
     allZones = [],
     extraBosses = [],
+    sourceDirectory = null,
     subTab = 'zones',
     searchQuery = '',
     charProgress = null,
@@ -630,6 +766,16 @@
             body.appendChild(btnRow);
           }
 
+          const zoneSrcHtml = renderSourcesDropdownHtml(
+            Array.isArray(z.sources) && z.sources.length ? z.sources : ['poe2db', 'poe2wiki', 'maxroll'],
+            sourceDirectory
+          );
+          if (zoneSrcHtml) {
+            const srcWrap = document.createElement('div');
+            srcWrap.innerHTML = zoneSrcHtml;
+            body.appendChild(srcWrap.firstElementChild);
+          }
+
           zDet.appendChild(body);
           actDet.appendChild(zDet);
         }
@@ -708,6 +854,11 @@
               `<div style="margin-top:4px;"><strong style="color:#f5d48e;">Notable Drops / Rewards:</strong> ${b.drops.map((d) => `<div class="reward-item permanent">• ${esc(d)}</div>`).join('')}</div>`
             );
           }
+          const bossSrcHtml = renderSourcesDropdownHtml(
+            Array.isArray(b.sources) && b.sources.length ? b.sources : ['poe2db', 'poe2wiki', 'maxroll'],
+            sourceDirectory
+          );
+          if (bossSrcHtml) parts.push(bossSrcHtml);
           body.innerHTML = parts.join('');
           bDet.appendChild(body);
           grpDet.appendChild(bDet);
@@ -721,7 +872,7 @@
       return;
     }
 
-    // SUB-TAB 3: PERMANENT BUFFS CHECKLIST (Per-Character!)
+    // SUB-TAB 3: PERMANENT BUFFS CHECKLIST (Per-Character! Auto-Synced from PoB2 XML + Client.txt!)
     if (subTab === 'buffs') {
       const perms = [];
       for (const z of allZones || []) {
@@ -732,10 +883,20 @@
           perms.push({ z, r });
         }
       }
+      const rewardSources = (charProgress?.rewardSources && typeof charProgress.rewardSources === 'object') ? charProgress.rewardSources : {};
       const doneCount = perms.filter(({ r }) => r.id && checked.has(r.id)).length;
       const summary = document.createElement('div');
       summary.className = 'inbox-header-note';
-      summary.innerHTML = `<span><strong>Permanent Campaign Buffs Collected:</strong> ${doneCount} / ${perms.length} (saved automatically for your current character)</span>`;
+      summary.style.flexDirection = 'column';
+      summary.style.alignItems = 'stretch';
+      summary.style.gap = '4px';
+      summary.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span><strong>Permanent Campaign Buffs Collected:</strong> ${doneCount} / ${perms.length} (saved per character)</span>
+          <span class="muted small">Stat buffs auto-sync from Path of Building 2 · +2 Passive books auto-check live from Client.txt</span>
+        </div>
+        ${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'pathofexilegg', 'poevault', 'maxroll'], sourceDirectory)}
+      `;
       containerEl.appendChild(summary);
 
       const list = document.createElement('div');
@@ -745,11 +906,23 @@
         row.className = 'rx-option-row';
         row.style.cursor = 'pointer';
         const isDone = Boolean(r.id && checked.has(r.id));
+        const srcTag = r.id ? rewardSources[r.id] : '';
+        const srcBadge = isDone
+          ? (srcTag === 'pob2'
+            ? '<span class="buff-src-badge auto-pob">✓ Auto (PoB2)</span>'
+            : srcTag === 'clientlog'
+              ? '<span class="buff-src-badge auto-log">✓ Auto (Log)</span>'
+              : '<span class="buff-src-badge manual">✓ Checked</span>')
+          : '';
         row.innerHTML = `
-          <div style="display:flex;align-items:flex-start;gap:8px;">
+          <div style="display:flex;align-items:flex-start;gap:8px;width:100%;">
             <input type="checkbox" ${isDone ? 'checked' : ''} style="margin-top:3px;" />
-            <div style="${isDone ? 'opacity:0.55;text-decoration:line-through;' : ''}">
-              <strong>${esc(formatActLabel(z.act))} · ${esc(z.name)}</strong> — <span style="color:#f5d48e;">${esc(r.reward)}</span>
+            <div style="flex:1;min-width:0;${isDone ? 'opacity:0.72;' : ''}">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="${isDone ? 'text-decoration:line-through;' : ''}">${esc(formatActLabel(z.act))} · ${esc(z.name)}</strong>
+                <span style="color:#f5d48e;${isDone ? 'text-decoration:line-through;' : ''}">— ${esc(r.reward)}</span>
+                ${srcBadge}
+              </div>
               <div class="muted small">Source: ${esc(r.target)}${z.questName ? ` · Quest: ${esc(z.questName)}` : ''}</div>
             </div>
           </div>
@@ -760,6 +933,57 @@
         list.appendChild(row);
       }
       containerEl.appendChild(list);
+      return;
+    }
+
+    // SUB-TAB 3B: FULL RUNES, SOUL CORES & IDOLS REFERENCE CATALOG (Moved out of Build Advisor!)
+    if (subTab === 'runes') {
+      const intro = document.createElement('div');
+      intro.className = 'inbox-header-note';
+      intro.style.flexDirection = 'column';
+      intro.style.alignItems = 'stretch';
+      intro.style.gap = '4px';
+      intro.innerHTML = `
+        <div><strong>🔥 Complete Socketable Catalog (Expedition Runes, Soul Cores &amp; Idols)</strong></div>
+        <div class="small muted">Browse every high-impact Expedition Exclusive Rune, Trials of Chaos Soul Core, Core Rune &amp; Azmerian Idol here. For socketables filtered specifically to <em>your equipped weapon &amp; build</em>, check <strong>Build Advisor → Buffs, Runes &amp; Checks</strong>!</div>
+      `;
+      containerEl.appendChild(intro);
+
+      let anyShown = false;
+      for (const grp of FULL_RUNES_SOUL_CORES_CATALOG) {
+        const matching = grp.items.filter((it) => {
+          if (!q) return true;
+          return `${grp.title} ${it.name} ${it.slot} ${it.effect} ${it.source} ${it.bestFor}`.toLowerCase().includes(q);
+        });
+        if (!matching.length) continue;
+        anyShown = true;
+
+        const det = document.createElement('details');
+        det.className = 'rx-cat';
+        det.open = true;
+        det.innerHTML = `<summary>${grp.icon} ${esc(grp.title)} (${matching.length}) ▾</summary>`;
+
+        const body = document.createElement('div');
+        body.className = 'guide-card-body';
+        body.innerHTML = matching
+          .map(
+            (it) => `
+            <div class="build-expedition-rune">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong class="small gold-text">${esc(it.name)}</strong>
+                <span class="pill">${esc(it.slot)}</span>
+              </div>
+              <div class="small" style="margin-top:2px;">${esc(it.effect)}</div>
+              <div class="muted" style="font-size:10.5px;margin-top:2px;">${esc(it.source)} · Best for: ${esc(it.bestFor)}</div>
+            </div>`
+          )
+          .join('') + renderSourcesDropdownHtml(grp.sources, sourceDirectory);
+        det.appendChild(body);
+        containerEl.appendChild(det);
+      }
+      if (!anyShown) {
+        containerEl.innerHTML = `<div class="muted small">No runes, soul cores, or idols matched "${esc(searchQuery)}".</div>`;
+      }
       return;
     }
 
@@ -871,7 +1095,7 @@
             (b) =>
               `<div class="trial-box ${b.tone === 'good' ? 'good' : b.tone === 'bad' ? 'bad' : ''}"><strong>${esc(b.heading)}</strong>${b.lines.map((l) => `<div>• ${l}</div>`).join('')}</div>`
           )
-          .join('');
+          .join('') + renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'maxroll', 'mobalytics'], sourceDirectory);
         det.appendChild(body);
         containerEl.appendChild(det);
       }
@@ -984,7 +1208,7 @@
       // Plain-English explanation banner (zero confusing dev/league jargon!)
       const warn = document.createElement('div');
       warn.className = 'verisium-banner';
-      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act's <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder's Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.`;
+      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act's <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder's Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'ggg', 'reddit'], sourceDirectory)}`;
       containerEl.appendChild(warn);
 
       // PoE 2 "Output Dialogue to Chat" strictly read-only status banner (never modifies PoE 2 files!)
@@ -1131,5 +1355,7 @@
     resolveSmartZoneView,
     buildBossDirectory,
     renderPoE2GuideTab,
+    renderSourcesDropdownHtml,
+    FULL_RUNES_SOUL_CORES_CATALOG,
   };
 })(window);

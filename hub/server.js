@@ -110,6 +110,7 @@ function createLocalHubServer({
         return {
           zones: validZones,
           extraBosses: Array.isArray(parsed.extraBosses) ? parsed.extraBosses : [],
+          sourceDirectory: parsed.sourceDirectory && typeof parsed.sourceDirectory === 'object' ? parsed.sourceDirectory : null,
           updatedAt: parsed.updatedAt || null,
           patchTag: parsed.patch_tag || 'poe2-1.0',
         };

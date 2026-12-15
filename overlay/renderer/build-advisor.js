@@ -113,6 +113,14 @@
       shopperSimProgress: null,
       planSkillMismatchNotice: '',
       planOutdatedCharNotice: '',
+      labOpenSections: (() => {
+        const defaults = { mech: true, supports: true, passives: true, anoints: false, weights: false, jewels: false };
+        try {
+          const saved = JSON.parse(localStorage.getItem('poe2_lab_open_sections') || 'null');
+          if (saved && typeof saved === 'object') return { ...defaults, ...saved };
+        } catch { /* ignore */ }
+        return defaults;
+      })(),
       playstyle: createDefaultPlaystyle(),
       budget: '1-5 div',
       customBudgetAmount: '',
@@ -1225,6 +1233,7 @@
           cancelActiveShopperUi();
           bState.build = res.build;
           bState.analysis = res.analysis;
+          window.POE2_SYNC_POB_QUEST_BUFFS?.(res.build);
           bState.scenarios = null;
           bState.bundleSimB = null;
           bState.activeLabSkillGroup = null;
@@ -1714,6 +1723,8 @@
         bestNextMoves.push(`<strong>Anoint:</strong> ${esc(pick.name)} (${esc(pick.costLabel || '')})`);
       }
 
+      const isLabOpen = (sec) => Boolean(bState.labOpenSections?.[sec]);
+
       el.innerHTML = `
         ${bestNextMoves.length ? `
           <div class="build-summary-banner">
@@ -1722,213 +1733,253 @@
           </div>
         ` : ''}
         ${mechDiagnostics.length ? `
-          <div class="build-card" style="border-color:rgba(247,217,150,0.45);">
-            <div class="build-section-head">
-              <div class="build-card-title">🔍 Build Mechanics &amp; Sustain Checks (${mechDiagnostics.length})</div>
-              <span class="muted" style="font-size:10px;">Charges, Mana, Accuracy &amp; Defense Layers</span>
-            </div>
-            ${mechDiagnostics.map((dg) => `
-              <div class="build-lab-row" style="align-items:flex-start;gap:8px;">
-                <div style="min-width:0;">
-                  <strong style="color:${dg.severity === 'high' ? '#fca5a5' : dg.severity === 'medium' ? '#fde68a' : '#f7d996'};">${dg.severity === 'high' ? '⚠ ' : '⚡ '}${esc(dg.title)}</strong>
-                  <div class="small muted" style="line-height:1.35;">${esc(dg.detail)}</div>
-                </div>
-                <button class="btn btn-secondary btn-sm build-ask-trigger" style="flex:0 0 auto;" data-chip-type="Mechanic Check" data-tag="${esc(dg.title)}" data-detail="${esc(dg.detail)}">💬 Ask Build Coach</button>
+          <details class="build-card lab-section-details" data-lab-sec="mech" style="border-color:rgba(247,217,150,0.45);" ${isLabOpen('mech') ? 'open' : ''}>
+            <summary class="lab-section-summary">
+              <div class="build-card-title" style="margin:0;">🔍 Build Mechanics &amp; Sustain Checks (${mechDiagnostics.length})</div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="muted" style="font-size:10px;">Charges, Mana, Accuracy &amp; Defense Layers</span>
+                <span class="lab-section-caret">▾</span>
               </div>
-            `).join('')}
-          </div>
+            </summary>
+            <div class="lab-section-body">
+              ${mechDiagnostics.map((dg) => `
+                <div class="build-lab-row" style="align-items:flex-start;gap:8px;">
+                  <div style="min-width:0;">
+                    <strong style="color:${dg.severity === 'high' ? '#fca5a5' : dg.severity === 'medium' ? '#fde68a' : '#f7d996'};">${dg.severity === 'high' ? '⚠ ' : '⚡ '}${esc(dg.title)}</strong>
+                    <div class="small muted" style="line-height:1.35;">${esc(dg.detail)}</div>
+                  </div>
+                  <button class="btn btn-secondary btn-sm build-ask-trigger" style="flex:0 0 auto;" data-chip-type="Mechanic Check" data-tag="${esc(dg.title)}" data-detail="${esc(dg.detail)}">💬 Ask Build Coach</button>
+                </div>
+              `).join('')}
+            </div>
+          </details>
         ` : ''}
         <div class="build-lab-grid">
           <!-- CARD 1: SUPPORT GEMS -->
-          <div class="build-card">
-            <div class="build-section-head">
-              <div class="build-card-title">💎 Best Support Gems — ${esc(activeSkillName)}</div>
-              <label class="gem-tier-filter-label" title="Filter supports by the highest Uncut Support Gem Tier you can use right now">
-                <span>Max Gem Tier:</span>
-                <select id="build-lab-tier-filter" class="gem-tier-filter-select">
-                  <option value="0" ${maxTier === 0 ? 'selected' : ''}>All Tiers (T1–T5)</option>
-                  <option value="1" ${maxTier === 1 ? 'selected' : ''}>Tier 1 Only</option>
-                  <option value="2" ${maxTier === 2 ? 'selected' : ''}>Up to Tier 2</option>
-                  <option value="3" ${maxTier === 3 ? 'selected' : ''}>Up to Tier 3</option>
-                  <option value="4" ${maxTier === 4 ? 'selected' : ''}>Up to Tier 4</option>
-                  <option value="5" ${maxTier === 5 ? 'selected' : ''}>Up to Tier 5</option>
-                </select>
-              </label>
+          <details class="build-card lab-section-details" data-lab-sec="supports" ${isLabOpen('supports') ? 'open' : ''}>
+            <summary class="lab-section-summary">
+              <div class="build-card-title" style="margin:0;">💎 Best Support Gems — ${esc(activeSkillName)}</div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label class="gem-tier-filter-label" onclick="event.stopPropagation()" title="Filter supports by the highest Uncut Support Gem Tier you can use right now">
+                  <span>Max Gem Tier:</span>
+                  <select id="build-lab-tier-filter" class="gem-tier-filter-select" onclick="event.stopPropagation()">
+                    <option value="0" ${maxTier === 0 ? 'selected' : ''}>All Tiers (T1–T5)</option>
+                    <option value="1" ${maxTier === 1 ? 'selected' : ''}>Tier 1 Only</option>
+                    <option value="2" ${maxTier === 2 ? 'selected' : ''}>Up to Tier 2</option>
+                    <option value="3" ${maxTier === 3 ? 'selected' : ''}>Up to Tier 3</option>
+                    <option value="4" ${maxTier === 4 ? 'selected' : ''}>Up to Tier 4</option>
+                    <option value="5" ${maxTier === 5 ? 'selected' : ''}>Up to Tier 5</option>
+                  </select>
+                </label>
+                <span class="lab-section-caret">▾</span>
+              </div>
+            </summary>
+            <div class="lab-section-body">
+              <div class="small muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>Equipped: ${esc((sg.currentSupports || []).join(', ') || 'None')}</span>
+                <span style="font-size:10px;">Hover/click gem name for tooltip</span>
+              </div>
+              <div class="small gold-text" style="margin-top:5px;"><strong>Available Now (Normal Supports${maxTier > 0 ? ` · Max Tier ${maxTier}` : ''})</strong>${hiddenHigherTierCount > 0 ? ` <span class="muted" style="font-weight:400;">(${hiddenHigherTierCount} higher-tier hidden)</span>` : ''}</div>
+              <div class="build-supp-col-header">
+                <span>Support Gem</span>
+                <span style="text-align:center;">Mana Cost Change</span>
+                <span style="text-align:right;">DPS Change</span>
+              </div>
+              ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} damage upgrades found — try widening Max Gem Tier above.` : 'No compatible upgrades found for current weapon/skill setup.'}</div>`}
+              ${synergySupps.length ? `
+                <div class="small gold-text" style="margin-top:8px;"><strong>⚡ Charge / Infusion Synergy Supports (Weigh vs. Raw DPS)</strong></div>
+                ${synergySupps.map((g) => renderSuppRow(g, false)).join('')}
+              ` : ''}
+              ${additionalSkills.length ? additionalSkills.map((sub) => {
+                const subAvail = (sub.availableNow || []).filter(matchesTier).slice(0, 6);
+                const subSyn = (sub.synergySupports || []).filter(matchesTier).slice(0, 3);
+                return `
+                <details style="margin-top:7px;">
+                  <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${subAvail.length})</summary>
+                  <div class="small muted" style="margin:3px 0;">Equipped: ${esc((sub.currentSupports || []).join(', ') || 'None')}</div>
+                  ${subAvail.length ? subAvail.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} supports found for ${esc(sub.mainSkill)}.` : `No compatible support upgrades found for ${esc(sub.mainSkill)}.`}</div>`}
+                  ${subSyn.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
+                </details>
+              `;
+              }).join('') : ''}
+              ${utilitySupps.length ? `
+                <details style="margin-top:5px;">
+                  <summary class="small gold-text" style="cursor:pointer;">⚡ Utility / Crowd Control / Clear Feel Options (${utilitySupps.length})</summary>
+                  ${utilitySupps.map((g) => renderSuppRow(g, false)).join('')}
+                </details>
+              ` : ''}
+              ${lineageSupps.length ? `
+                <details style="margin-top:5px;">
+                  <summary class="small gold-text" style="cursor:pointer;">👑 Endgame Chase Lineage Supports (${lineageSupps.length})</summary>
+                  ${lineageSupps.map((g) => renderSuppRow(g, true)).join('')}
+                </details>
+              ` : ''}
             </div>
-            <div class="small muted" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span>Equipped: ${esc((sg.currentSupports || []).join(', ') || 'None')}</span>
-              <span style="font-size:10px;">Hover/click gem name for tooltip</span>
-            </div>
-            <div class="small gold-text" style="margin-top:5px;"><strong>Available Now (Normal Supports${maxTier > 0 ? ` · Max Tier ${maxTier}` : ''})</strong>${hiddenHigherTierCount > 0 ? ` <span class="muted" style="font-weight:400;">(${hiddenHigherTierCount} higher-tier hidden)</span>` : ''}</div>
-            <div class="build-supp-col-header">
-              <span>Support Gem</span>
-              <span style="text-align:center;">Mana Cost Change</span>
-              <span style="text-align:right;">DPS Change</span>
-            </div>
-            ${normalSupps.length ? normalSupps.map((g) => renderSuppRow(g, false)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} damage upgrades found — try widening Max Gem Tier above.` : 'No compatible upgrades found for current weapon/skill setup.'}</div>`}
-            ${synergySupps.length ? `
-              <div class="small gold-text" style="margin-top:8px;"><strong>⚡ Charge / Infusion Synergy Supports (Weigh vs. Raw DPS)</strong></div>
-              ${synergySupps.map((g) => renderSuppRow(g, false)).join('')}
-            ` : ''}
-            ${additionalSkills.length ? additionalSkills.map((sub) => {
-              const subAvail = (sub.availableNow || []).filter(matchesTier).slice(0, 6);
-              const subSyn = (sub.synergySupports || []).filter(matchesTier).slice(0, 3);
-              return `
-              <details style="margin-top:7px;">
-                <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${subAvail.length})</summary>
-                <div class="small muted" style="margin:3px 0;">Equipped: ${esc((sub.currentSupports || []).join(', ') || 'None')}</div>
-                ${subAvail.length ? subAvail.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} supports found for ${esc(sub.mainSkill)}.` : `No compatible support upgrades found for ${esc(sub.mainSkill)}.`}</div>`}
-                ${subSyn.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
-              </details>
-            `;
-            }).join('') : ''}
-            ${utilitySupps.length ? `
-              <details style="margin-top:5px;">
-                <summary class="small gold-text" style="cursor:pointer;">⚡ Utility / Crowd Control / Clear Feel Options (${utilitySupps.length})</summary>
-                ${utilitySupps.map((g) => renderSuppRow(g, false)).join('')}
-              </details>
-            ` : ''}
-            ${lineageSupps.length ? `
-              <details style="margin-top:5px;">
-                <summary class="small gold-text" style="cursor:pointer;">👑 Endgame Chase Lineage Supports (${lineageSupps.length})</summary>
-                ${lineageSupps.map((g) => renderSuppRow(g, true)).join('')}
-              </details>
-            ` : ''}
-          </div>
+          </details>
 
           <!-- CARD 2: NEXT PASSIVES, RESPEC WINS & ASCENDANCY -->
-          <div class="build-card">
-            <div class="build-section-head">
-              <div class="build-card-title">🌳 Best Next Passive Skills (Value Per Point)</div>
-              <span class="muted" style="font-size:10px;">Check any → Ask Coach or Export above</span>
-            </div>
-            ${nextPassives.length ? nextPassives.map((n) => {
-              const pKey = String(n.name || '').toLowerCase();
-              const pChecked = bState.exportSelections.passives.has(pKey) ? 'checked' : '';
-              const pNote = `${n.points} pts · ${fmtDelta(n.dpsDeltaPct)} DPS / ${fmtDelta(n.ehpDeltaPct)} EHP`;
-              return `
-              <div class="build-lab-row-compact">
-                <div class="build-lab-row-top">
-                  <label class="export-check-label" style="min-width:0;">
-                    <input type="checkbox" class="export-select-chk" data-exp-kind="passives" data-exp-key="${esc(pKey)}" data-exp-name="${esc(n.name)}" data-exp-node-id="${esc(n.id || n.nodeId || '')}" data-exp-note="${esc(pNote)}" ${pChecked} title="Check to Ask Build Coach or Export to Build" />
-                    <strong>${esc(n.name)}</strong>
-                    <span class="muted" style="font-size:10px;">(${n.points}pt${n.points === 1 ? '' : 's'})</span>
-                  </label>
-                  <div class="build-lab-metrics">
-                    ${n.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill">${fmtDelta(n.dpsDeltaPct)} DPS (${n.dpsPerPoint}%/pt)</span>` : ''}
-                    ${n.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(n.ehpDeltaPct)} EHP</span>` : ''}
-                  </div>
-                </div>
-                ${n.stats?.length ? `<div class="muted" style="font-size:10.5px;padding-left:20px;">${esc(n.stats.slice(0, 2).join(' · '))}</div>` : ''}
+          <details class="build-card lab-section-details" data-lab-sec="passives" ${isLabOpen('passives') ? 'open' : ''}>
+            <summary class="lab-section-summary">
+              <div class="build-card-title" style="margin:0;">🌳 Best Next Passive Skills (Value Per Point)</div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="muted" style="font-size:10px;">Check any → Ask Coach or Export above</span>
+                <span class="lab-section-caret">▾</span>
               </div>
-            `;
-            }).join('') : '<div class="small muted">No nearby reachable notables found within 8 points.</div>'}
-            ${respecWins.length ? `
-              <div class="small gold-text" style="margin-top:6px;"><strong>♻️ Respec Candidates (Lowest Value Allocated)</strong></div>
-              ${respecWins.map((r) => {
-                const rKey = String(r.name || '').toLowerCase();
-                const rChecked = bState.exportSelections.respecs.has(rKey) ? 'checked' : '';
-                const rNote = `Respec candidate — dropping loses only ${r.dpsLossPct}% DPS / ${r.ehpLossPct}% EHP`;
+            </summary>
+            <div class="lab-section-body">
+              ${nextPassives.length ? nextPassives.map((n) => {
+                const pKey = String(n.name || '').toLowerCase();
+                const pChecked = bState.exportSelections.passives.has(pKey) ? 'checked' : '';
+                const pNote = `${n.points} pts · ${fmtDelta(n.dpsDeltaPct)} DPS / ${fmtDelta(n.ehpDeltaPct)} EHP`;
                 return `
-                <div class="build-lab-row">
-                  <label class="export-check-label">
-                    <input type="checkbox" class="export-select-chk" data-exp-kind="respecs" data-exp-key="${esc(rKey)}" data-exp-name="Respec ${esc(r.name)}" data-exp-note="${esc(rNote)}" ${rChecked} />
-                    <strong>${esc(r.name)}</strong>
-                  </label>
-                  <span class="muted" style="font-size:10.5px;">-${r.dpsLossPct}% DPS / -${r.ehpLossPct}% EHP</span>
-                </div>`;
-              }).join('')}
-            ` : ''}
-            ${ascOrder.length ? `
-              <details style="margin-top:5px;">
-                <summary class="small gold-text" style="cursor:pointer;">🏛️ Next Ascendancy Notables (${ascOrder.length})</summary>
-                ${ascOrder.map((an) => {
-                  const aKey = String(an.name || '').toLowerCase();
-                  const aChecked = bState.exportSelections.ascendancy.has(aKey) ? 'checked' : '';
-                  const aNote = `${an.ascendancy}: ${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP`;
+                <div class="build-lab-row-compact">
+                  <div class="build-lab-row-top">
+                    <label class="export-check-label" style="min-width:0;">
+                      <input type="checkbox" class="export-select-chk" data-exp-kind="passives" data-exp-key="${esc(pKey)}" data-exp-name="${esc(n.name)}" data-exp-node-id="${esc(n.id || n.nodeId || '')}" data-exp-note="${esc(pNote)}" ${pChecked} title="Check to Ask Build Coach or Export to Build" />
+                      <strong>${esc(n.name)}</strong>
+                      <span class="muted" style="font-size:10px;">(${n.points}pt${n.points === 1 ? '' : 's'})</span>
+                    </label>
+                    <div class="build-lab-metrics">
+                      ${n.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill">${fmtDelta(n.dpsDeltaPct)} DPS (${n.dpsPerPoint}%/pt)</span>` : ''}
+                      ${n.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(n.ehpDeltaPct)} EHP</span>` : ''}
+                    </div>
+                  </div>
+                  ${n.stats?.length ? `<div class="muted" style="font-size:10.5px;padding-left:20px;">${esc(n.stats.slice(0, 2).join(' · '))}</div>` : ''}
+                </div>
+              `;
+              }).join('') : '<div class="small muted">No nearby reachable notables found within 8 points.</div>'}
+              ${respecWins.length ? `
+                <div class="small gold-text" style="margin-top:6px;"><strong>♻️ Respec Candidates (Lowest Value Allocated)</strong></div>
+                ${respecWins.map((r) => {
+                  const rKey = String(r.name || '').toLowerCase();
+                  const rChecked = bState.exportSelections.respecs.has(rKey) ? 'checked' : '';
+                  const rNote = `Respec candidate — dropping loses only ${r.dpsLossPct}% DPS / ${r.ehpLossPct}% EHP`;
                   return `
                   <div class="build-lab-row">
                     <label class="export-check-label">
-                      <input type="checkbox" class="export-select-chk" data-exp-kind="ascendancy" data-exp-key="${esc(aKey)}" data-exp-name="${esc(an.name)}" data-exp-node-id="${esc(an.id || an.nodeId || '')}" data-exp-note="${esc(aNote)}" ${aChecked} />
-                      <strong>${esc(an.name)}</strong> <span class="muted" style="font-size:10px;">(${esc(an.ascendancy)})</span>
+                      <input type="checkbox" class="export-select-chk" data-exp-kind="respecs" data-exp-key="${esc(rKey)}" data-exp-name="Respec ${esc(r.name)}" data-exp-note="${esc(rNote)}" ${rChecked} />
+                      <strong>${esc(r.name)}</strong>
                     </label>
-                    <div class="build-lab-metrics">
-                      <span class="pob-delta-pill">${fmtDelta(an.dpsDeltaPct)} DPS</span>
-                      ${an.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(an.ehpDeltaPct)} EHP</span>` : ''}
-                    </div>
-                  </div>
-                `;
+                    <span class="muted" style="font-size:10.5px;">-${r.dpsLossPct}% DPS / -${r.ehpLossPct}% EHP</span>
+                  </div>`;
                 }).join('')}
-              </details>
-            ` : ''}
-          </div>
+              ` : ''}
+              ${ascOrder.length ? `
+                <details style="margin-top:5px;">
+                  <summary class="small gold-text" style="cursor:pointer;">🏛️ Next Ascendancy Notables (${ascOrder.length})</summary>
+                  ${ascOrder.map((an) => {
+                    const aKey = String(an.name || '').toLowerCase();
+                    const aChecked = bState.exportSelections.ascendancy.has(aKey) ? 'checked' : '';
+                    const aNote = `${an.ascendancy}: ${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP`;
+                    return `
+                    <div class="build-lab-row">
+                      <label class="export-check-label">
+                        <input type="checkbox" class="export-select-chk" data-exp-kind="ascendancy" data-exp-key="${esc(aKey)}" data-exp-name="${esc(an.name)}" data-exp-node-id="${esc(an.id || an.nodeId || '')}" data-exp-note="${esc(aNote)}" ${aChecked} />
+                        <strong>${esc(an.name)}</strong> <span class="muted" style="font-size:10px;">(${esc(an.ascendancy)})</span>
+                      </label>
+                      <div class="build-lab-metrics">
+                        <span class="pob-delta-pill">${fmtDelta(an.dpsDeltaPct)} DPS</span>
+                        ${an.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(an.ehpDeltaPct)} EHP</span>` : ''}
+                      </div>
+                    </div>
+                  `;
+                  }).join('')}
+                </details>
+              ` : ''}
+            </div>
+          </details>
         </div>
 
-        <!-- CARD 3: TOP 20 AMULET ANOINTMENTS TIER LIST (COMPACT DROPDOWNS + LIVE EMOTION COSTS!) -->
-        <div class="build-card">
-          <div class="build-upgrade-head">
-            <div class="build-card-title">📿 Top ${anoints.length} Amulet Anointments Tier List (Click Any Row for Stats)</div>
-            <span class="muted" style="font-size:10.5px;">${esc(anointCachedNote)}</span>
+        <!-- CARD 3: TOP 20 AMULET ANOINTMENTS TIER LIST (COLLAPSIBLE SECTION + COMPACT ROW DROPDOWNS!) -->
+        <details class="build-card lab-section-details" data-lab-sec="anoints" ${isLabOpen('anoints') ? 'open' : ''}>
+          <summary class="lab-section-summary">
+            <div class="build-card-title" style="margin:0;">📿 Top ${anoints.length} Amulet Anointments Tier List</div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="muted" style="font-size:10.5px;">${esc(anointCachedNote)}</span>
+              <span class="lab-section-caret">▾</span>
+            </div>
+          </summary>
+          <div class="lab-section-body">
+            ${anoints.length ? anoints.map((an, idx) => {
+              const isTop = topAnoint && an.name === topAnoint.name;
+              const isBudget = budgetAnoint && an.name === budgetAnoint.name;
+              const anKey = String(an.name || '').toLowerCase();
+              const anChecked = bState.exportSelections.anoints.has(anKey) ? 'checked' : '';
+              const anNote = `${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP | Cost: ${an.costLabel} | ${(an.stats || []).join('; ')}`;
+              return `
+                <details class="anoint-dropdown">
+                  <summary>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <input type="checkbox" class="export-select-chk" data-exp-kind="anoints" data-exp-key="${esc(anKey)}" data-exp-name="Anoint: ${esc(an.name)}" data-exp-note="${esc(anNote)}" ${anChecked} onclick="event.stopPropagation()" title="Check to Ask Build Coach" />
+                      <strong>#${idx + 1} ${esc(an.name)}</strong>
+                      ${isTop ? '<span class="badge badge-gold">👑 Best Overall</span>' : ''}
+                      ${isBudget ? '<span class="pob-delta-pill">💰 Best Budget</span>' : ''}
+                      ${an.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill">${fmtDelta(an.dpsDeltaPct)} DPS</span>` : ''}
+                      ${an.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(an.ehpDeltaPct)} EHP</span>` : ''}
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <span class="gold-text small">${esc(an.costLabel || '')}</span>
+                      <span class="muted small">▾</span>
+                    </div>
+                  </summary>
+                  <div class="anoint-dropdown-body">
+                    <div><strong>Emotions:</strong> ${esc((an.emotionDetails || []).map((e) => `${e.fullName}${e.ex != null ? ` (${e.ex} ex)` : ''}`).join(' + ') || (an.emotions || []).join(' + '))}</div>
+                    ${an.stats?.length ? `<div class="muted" style="margin-top:3px;">${an.stats.map(esc).join('<br/>')}</div>` : ''}
+                  </div>
+                </details>
+              `;
+            }).join('') : '<div class="small muted">No anointments calculated yet.</div>'}
           </div>
-          ${anoints.length ? anoints.map((an, idx) => {
-            const isTop = topAnoint && an.name === topAnoint.name;
-            const isBudget = budgetAnoint && an.name === budgetAnoint.name;
-            const anKey = String(an.name || '').toLowerCase();
-            const anChecked = bState.exportSelections.anoints.has(anKey) ? 'checked' : '';
-            const anNote = `${fmtDelta(an.dpsDeltaPct)} DPS / ${fmtDelta(an.ehpDeltaPct)} EHP | Cost: ${an.costLabel} | ${(an.stats || []).join('; ')}`;
-            return `
-              <details class="anoint-dropdown">
-                <summary>
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <input type="checkbox" class="export-select-chk" data-exp-kind="anoints" data-exp-key="${esc(anKey)}" data-exp-name="Anoint: ${esc(an.name)}" data-exp-note="${esc(anNote)}" ${anChecked} onclick="event.stopPropagation()" title="Check to Ask Build Coach" />
-                    <strong>#${idx + 1} ${esc(an.name)}</strong>
-                    ${isTop ? '<span class="badge badge-gold">👑 Best Overall</span>' : ''}
-                    ${isBudget ? '<span class="pob-delta-pill">💰 Best Budget</span>' : ''}
-                    ${an.dpsDeltaPct > 0.2 ? `<span class="pob-delta-pill">${fmtDelta(an.dpsDeltaPct)} DPS</span>` : ''}
-                    ${an.ehpDeltaPct > 0.2 ? `<span class="pob-delta-pill neutral">${fmtDelta(an.ehpDeltaPct)} EHP</span>` : ''}
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="gold-text small">${esc(an.costLabel || '')}</span>
-                    <span class="muted small">▾</span>
-                  </div>
-                </summary>
-                <div class="anoint-dropdown-body">
-                  <div><strong>Emotions:</strong> ${esc((an.emotionDetails || []).map((e) => `${e.fullName}${e.ex != null ? ` (${e.ex} ex)` : ''}`).join(' + ') || (an.emotions || []).join(' + '))}</div>
-                  ${an.stats?.length ? `<div class="muted" style="margin-top:3px;">${an.stats.map(esc).join('<br/>')}</div>` : ''}
-                </div>
-              </details>
-            `;
-          }).join('') : '<div class="small muted">No anointments calculated yet.</div>'}
-        </div>
+        </details>
 
         <!-- CARD 4: STAT WEIGHTS & JEWEL PRIORITY -->
         <div class="build-lab-grid">
-          <div class="build-card">
-            <div class="build-card-title">📊 Your Exact Stat Weights (PoB2 Math)</div>
-            ${statWeights.map((w) => `
-              <div class="build-lab-row">
-                <span class="small"><strong>${esc(w.label)}</strong></span>
-                <div>
-                  ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
-                  ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+          <details class="build-card lab-section-details" data-lab-sec="weights" ${isLabOpen('weights') ? 'open' : ''}>
+            <summary class="lab-section-summary">
+              <div class="build-card-title" style="margin:0;">📊 Your Exact Stat Weights (PoB2 Math)</div>
+              <span class="lab-section-caret">▾</span>
+            </summary>
+            <div class="lab-section-body">
+              ${statWeights.map((w) => `
+                <div class="build-lab-row">
+                  <span class="small"><strong>${esc(w.label)}</strong></span>
+                  <div>
+                    ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
+                    ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+                  </div>
                 </div>
-              </div>
-            `).join('') || '<div class="small muted">No stat weights calculated.</div>'}
-          </div>
-          <div class="build-card">
-            <div class="build-card-title">💠 Best Jewel Stats For Your Build</div>
-            ${jewelPriority.map((w, idx) => `
-              <div class="build-lab-row">
-                <span class="small"><strong>#${idx + 1} ${esc(w.label)}</strong></span>
-                <div>
-                  ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
-                  ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+              `).join('') || '<div class="small muted">No stat weights calculated.</div>'}
+            </div>
+          </details>
+          <details class="build-card lab-section-details" data-lab-sec="jewels" ${isLabOpen('jewels') ? 'open' : ''}>
+            <summary class="lab-section-summary">
+              <div class="build-card-title" style="margin:0;">💠 Best Jewel Stats For Your Build</div>
+              <span class="lab-section-caret">▾</span>
+            </summary>
+            <div class="lab-section-body">
+              ${jewelPriority.map((w, idx) => `
+                <div class="build-lab-row">
+                  <span class="small"><strong>#${idx + 1} ${esc(w.label)}</strong></span>
+                  <div>
+                    ${w.dpsDeltaPct ? `<span class="pob-delta-pill">${fmtDelta(w.dpsDeltaPct)} DPS</span>` : ''}
+                    ${w.ehpDeltaPct ? `<span class="pob-delta-pill neutral">${fmtDelta(w.ehpDeltaPct)} EHP</span>` : ''}
+                  </div>
                 </div>
-              </div>
-            `).join('') || '<div class="small muted">Import build to rank Jewel modifiers.</div>'}
-          </div>
+              `).join('') || '<div class="small muted">Import build to rank Jewel modifiers.</div>'}
+            </div>
+          </details>
         </div>
       `;
+
+      el.querySelectorAll('.lab-section-details[data-lab-sec]').forEach((det) => {
+        det.addEventListener('toggle', () => {
+          const sec = det.dataset.labSec;
+          if (sec) {
+            bState.labOpenSections[sec] = det.open;
+            try { localStorage.setItem('poe2_lab_open_sections', JSON.stringify(bState.labOpenSections)); } catch { /* ignore */ }
+          }
+        });
+      });
 
       wireAskTriggers(el);
       wireExportCheckboxes(el);
@@ -2528,20 +2579,29 @@
           `);
         }
 
-        const expRunes = a?.expeditionRunes || [];
-        if (expRunes.length) {
+        const buildRunes = Array.isArray(a?.recommendedExpeditionRunes) && a.recommendedExpeditionRunes.length
+          ? a.recommendedExpeditionRunes
+          : (a?.expeditionRunes || []);
+        const weaponLabel = a?.equippedWeaponSummary || 'Your Build';
+        if (buildRunes.length) {
           checkSections.push(`
             <div class="build-card">
-              <div class="build-card-title">🔥 Expedition Exclusive Runes, Soul Cores &amp; Idols</div>
-              <div class="small muted">High-impact endgame socketables dropped from Expedition / Logbooks, Trials of Chaos &amp; Azmerian Wisps.</div>
-              ${expRunes.map((er) => `
+              <div class="build-section-head">
+                <div class="build-card-title">🔥 Recommended Runes &amp; Soul Cores (${esc(weaponLabel)})</div>
+                <button type="button" class="btn btn-secondary btn-sm build-open-guide-btn" data-guide-jump="runes">📖 Full Catalog in PoE2 Guide ↗</button>
+              </div>
+              <div class="small muted">Filtered strictly to your equipped weapon &amp; damage setup — top recommendations sorted to the top.</div>
+              ${buildRunes.map((er) => `
                 <div class="build-expedition-rune">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <strong class="small gold-text">${esc(er.name)}</strong>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      ${er.recommended ? '<span class="rune-top-pick-badge">⭐ Top Pick</span>' : ''}
+                      <strong class="small gold-text">${esc(er.name)}</strong>
+                    </div>
                     <span class="pill">${esc(er.slot)}</span>
                   </div>
                   <div class="small" style="margin-top:2px;">${esc(er.effect)}</div>
-                  <div class="muted" style="font-size:10.5px;margin-top:2px;">${esc(er.source)} · Best for: ${esc(er.bestFor)}</div>
+                  <div class="muted" style="font-size:10.5px;margin-top:2px;">${er.matchReason ? `<span style="color:#a7f3d0;">${esc(er.matchReason)}</span> · ` : ''}${esc(er.source)}</div>
                 </div>
               `).join('')}
             </div>
@@ -2550,18 +2610,27 @@
 
         checksCol.innerHTML = checkSections.join('');
         wireAskTriggers(checksCol);
+        checksCol.querySelectorAll('.build-open-guide-btn').forEach((btn) => {
+          btn.addEventListener('click', () => window.POE2_OPEN_GUIDE_SUBTAB?.(btn.dataset.guideJump || 'runes'));
+        });
       }
 
-      // RIGHT COLUMN OF SUBTAB 3: Permanent & Swappable Campaign Buffs (Acts 1–6) + Tattoos + Basic Runes
+      // RIGHT COLUMN OF SUBTAB 3: Swappable Build Choices + Tattoos + Basic Runes (Permanent Buffs Checklist lives in PoE2 Guide!)
       const sideParts = [];
-      sideParts.push('<div class="build-card-title">★ Campaign Buffs (Acts 1–6), Tattoos &amp; Runes</div>');
+      sideParts.push('<div class="build-card-title">★ Swappable Build Choices, Tattoos &amp; Socket Picks</div>');
+      sideParts.push(`
+        <div class="build-side-group" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div class="small muted">All permanent one-time Campaign Buffs (Cold/Fire/Light Res, +Life, +Spirit, +Skill Points) are tracked automatically in one place inside <strong>PoE2 Guide</strong>.</div>
+          <button type="button" class="btn btn-secondary btn-sm build-open-guide-btn" data-guide-jump="buffs">★ Open Permanent Buffs Tracker ↗</button>
+        </div>
+      `);
       if (p?.buffsAndTattoos) {
         sideParts.push(`<div class="build-buff-ai-note small">${renderCleanMarkdown(p.buffsAndTattoos)}</div>`);
       }
       if (a?.runeRecs?.length) {
         sideParts.push(`
           <div class="build-side-group">
-            <div class="small gold-text"><strong>Recommended Socket Runes / Soul Cores Right Now</strong></div>
+            <div class="small gold-text"><strong>Quick Socket Fixes Right Now</strong></div>
             ${a.runeRecs.map((r) => `<div class="small">• <strong>${esc(r.label)}</strong> — <span class="muted">${esc(r.reason)}</span></div>`).join('')}
           </div>
         `);
@@ -2576,10 +2645,13 @@
           </div>
         `);
       }
-      for (const buff of a?.permanentBuffs || []) {
+      const swappableList = Array.isArray(a?.swappableBuffs)
+        ? a.swappableBuffs
+        : (a?.permanentBuffs || []).filter((b) => b.swappable);
+      for (const buff of swappableList) {
         sideParts.push(`
           <details class="build-buff-details">
-            <summary>${esc(buff.name)} <span class="pill">${buff.swappable ? 'Swappable' : 'Permanent'}</span></summary>
+            <summary>${esc(buff.name)} <span class="pill">Swappable</span></summary>
             <div class="small muted" style="margin:3px 0;">${esc(buff.location)}</div>
             ${buff.options.map((o) => `<div class="small">• <strong>${esc(o.label)}</strong> — <span class="muted">${esc(o.note)}</span></div>`).join('')}
             <button class="btn btn-secondary btn-sm build-ask-trigger" style="margin-top:5px;" data-chip-type="Buff" data-tag="${esc(buff.name)}">💬 Ask Build Coach</button>
@@ -2590,6 +2662,9 @@
         sideParts.push(`<div class="build-ea-note">ℹ️ ${esc(a.removedEaBuffNote)}</div>`);
       }
       sideCol.innerHTML = sideParts.join('');
+      sideCol.querySelectorAll('.build-open-guide-btn').forEach((btn) => {
+        btn.addEventListener('click', () => window.POE2_OPEN_GUIDE_SUBTAB?.(btn.dataset.guideJump || 'buffs'));
+      });
 
       const flashBtn = (btn, label, isErr = false) => {
         if (!btn) return;
@@ -4235,11 +4310,13 @@
           st.textContent = res?.error || 'Could not decode that PoB2 code.';
           return;
         }
+        // Tag manual Paste Code imports as 'pob2-paste' and persist so pasted guide builds NEVER auto-sync onto the player's own Permanent Buffs checklist!
+        res.build.source = 'pob2-paste';
         if (bState.targetBuildInput) {
           res.build.targetBuildInput = bState.targetBuildInput;
           res.build.targetBuildLabel = bState.targetBuildLabel;
-          await api.pobSaveBuild(res.build);
         }
+        await api.pobSaveBuild(res.build);
         cancelActiveShopperUi();
         const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
         const nextCharName = String(res.build?.characterName || '').trim().toLowerCase();
@@ -4746,6 +4823,7 @@
           const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
           bState.build = data.build;
           bState.analysis = data.analysis || null;
+          window.POE2_SYNC_POB_QUEST_BUFFS?.(data.build);
           if (isSameCharUpdate && bState.aiPlan) {
             const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
             bState.planOutdatedCharNotice = `Your character (${data.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;

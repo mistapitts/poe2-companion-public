@@ -38,19 +38,17 @@ const PERMANENT_SWAPPABLE_BUFFS = [
     options: [
       { label: '+1 Charm Slot + 30% Increased Charm Charges Gained', bestFor: 'defense', note: 'Best for fast Freeze/Stun/Resist Charm uptime during mapping & bosses.' },
       { label: '+1 Charm Slot + 30% Increased Charm Effect Duration', bestFor: 'duration', note: 'Pick for longer immunity windows against tough boss ailments.' },
-      { label: 'Also in Act 2: +10% Lightning Resistance (Sisters of Garukhan)', bestFor: 'lightning', note: 'Interact with the Sisters of Garukhan Shrine in The Spires of Deshar.' },
     ],
   },
   {
     id: 'act3-venom-draught',
-    name: "Act 3 — Servi's Venom Draught + Spirit & Fire Res",
+    name: "Act 3 — Servi's Venom Draught",
     swappable: true,
-    location: 'The Venom Crypts (Swappable in 1.0!) · Azak Bog (Ignagduk) · Jiquani\'s Machinarium (Blackjaw)',
+    location: 'The Venom Crypts · Swappable anytime from your Passive Skill screen in 1.0!',
     options: [
       { label: '+25% Increased Stun Threshold', bestFor: 'stun', note: 'Great for melee / low-Life ES builds that get interrupted.' },
       { label: '+30% Increased Elemental Ailment Threshold', bestFor: 'defense', note: 'Strongest all-around defensive pick against Freeze, Shock & Ignite.' },
       { label: '+25% Increased Mana Regeneration Rate', bestFor: 'mana', note: 'Best for casters & heavy Mana spenders.' },
-      { label: 'Also in Act 3: +30 Spirit (Ignagduk, Azak Bog) & +10% Fire Res (Blackjaw)', bestFor: 'spirit', note: 'Both are permanent missable side-boss drops — never skip them!' },
     ],
   },
   {
@@ -76,13 +74,12 @@ const PERMANENT_SWAPPABLE_BUFFS = [
   },
   {
     id: 'act4-goddess',
-    name: 'Act 4 — Goddess of Justice + Eye of Hinekora',
+    name: 'Act 4 — Goddess of Justice (Flask Recovery)',
     swappable: true,
-    location: 'Abandoned Prison (Chapel Key + Forael, Swappable!) · Eye of Hinekora (Silent Hall)',
+    location: 'Abandoned Prison (Chapel Key + Forael) · Swappable anytime on Passive Skill screen!',
     options: [
       { label: '+30% Increased Life Recovery from Flasks', bestFor: 'life', note: 'Best default for Life & Hybrid builds.' },
       { label: '+30% Increased Mana Recovery from Flasks', bestFor: 'mana', note: 'Best for Mind over Matter / Archmage / heavy Mana spenders.' },
-      { label: 'Also in Act 4: +5% Maximum Mana (Eye of Hinekora — Silent Hall)', bestFor: 'mana', note: 'Permanent missable bonus in Silent Hall.' },
     ],
   },
   {
@@ -102,53 +99,472 @@ const EXPEDITION_SPECIAL_RUNES = [
   {
     name: "Countess Seske's Rune of Archery",
     source: 'Expedition / Logbooks (Lvl 50+)',
-    slot: 'Bows',
+    slot: 'Bow',
+    weaponTypes: ['bow'],
+    tags: ['attack', 'projectile', 'bow'],
     effect: 'Bow Attacks fire 1 additional Arrow (Bonded: +20% Projectile Speed)',
-    bestFor: 'Bow / Projectile builds',
+    bestFor: 'Bow & Projectile Attack builds',
+  },
+  {
+    name: "Thane Leld's Rune of Spring",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Martial Weapon',
+    weaponTypes: ['martial'],
+    tags: ['attack', 'lightning', 'shock'],
+    effect: 'Adds 1 to 60 Lightning Damage against Shocked Enemies (Bonded: +2% Max Lightning Res)',
+    bestFor: 'Lightning Spear, Bow, Quarterstaff & Shock Attack builds',
   },
   {
     name: "Thane Grannell's Rune of Mastery",
     source: 'Expedition / Logbooks (Lvl 50+)',
     slot: 'Gloves',
-    effect: '+30% Magnitude of Non-Damaging Ailments like Shock/Freeze (Bonded: +15% Ele Ailment Duration)',
+    weaponTypes: ['any'],
+    tags: ['lightning', 'cold', 'shock', 'freeze', 'ailment'],
+    effect: '+30% Magnitude of Non-Damaging Ailments like Shock & Freeze (Bonded: +15% Ele Ailment Duration)',
     bestFor: 'Lightning / Cold / Shock & Freeze builds',
   },
   {
     name: "Courtesan Mannan's Rune of Cruelty",
     source: 'Expedition / Logbooks (Lvl 50+)',
     slot: 'Gloves',
-    effect: '+20% Magnitude of Damaging Ailments like Ignite/Bleed/Poison (Bonded: +15% Duration)',
+    weaponTypes: ['any'],
+    tags: ['fire', 'chaos', 'dot', 'ignite', 'bleed', 'poison'],
+    effect: '+20% Magnitude of Damaging Ailments like Ignite, Bleed & Poison (Bonded: +15% Duration)',
     bestFor: 'Ignite / Bleed / Poison DoT builds',
   },
   {
     name: "Thane Girt's Rune of Wildness",
     source: 'Expedition / Logbooks (Lvl 50+)',
     slot: 'Wand / Staff',
+    weaponTypes: ['wand', 'staff'],
+    tags: ['spell', 'projectile'],
     effect: '25% chance for Spells to fire 2 additional Projectiles (Bonded: Rage grants Spell Damage)',
     bestFor: 'Projectile Spellcasters',
+  },
+  {
+    name: "Hedgewitch Assandra's Rune of Wisdom",
+    source: 'Expedition / Endgame Socketables',
+    slot: 'Wand / Staff',
+    weaponTypes: ['wand', 'staff'],
+    tags: ['spell'],
+    effect: '+1 to Level of all Spell Skills',
+    bestFor: 'Spellcasters scaling Gem Levels',
   },
   {
     name: "Thane Myrk's Rune of Summer",
     source: 'Expedition / Logbooks (Lvl 50+)',
     slot: 'Martial Weapon',
+    weaponTypes: ['martial'],
+    tags: ['attack', 'fire', 'ignite'],
     effect: 'Adds 23–34 Fire Damage to Attacks vs Ignited Enemies (Bonded: +2% Max Fire Res)',
-    bestFor: 'Fire Attack / Ignite Melee & Spear builds',
+    bestFor: 'Fire Attack / Ignite Melee, Spear & Crossbow builds',
   },
   {
-    name: "Fenumus' Rune of Agony / Spinning / Draining",
+    name: "Lady Hestra's Rune of Winter",
+    source: 'Expedition / Logbooks (Lvl 50+)',
+    slot: 'Martial Weapon',
+    weaponTypes: ['martial'],
+    tags: ['attack', 'cold', 'freeze'],
+    effect: 'Adds 19 to 28 Cold Damage against Chilled Enemies (Bonded: +2% Max Cold Res)',
+    bestFor: 'Cold Attack / Freeze Spear, Quarterstaff & Bow builds',
+  },
+  {
+    name: "Saqawal's Rune of the Sky",
+    source: 'Endgame Socketables (Lvl 50+)',
+    slot: 'Martial Weapon',
+    weaponTypes: ['martial'],
+    tags: ['attack', 'lightning', 'fire', 'cold'],
+    effect: 'Gain 5% of Damage as Extra Damage of all Elements',
+    bestFor: 'Elemental & Trinity Attack builds (Spear, Bow, Quarterstaff, Crossbow)',
+  },
+  {
+    name: "Fenumus' Rune of Agony",
     source: 'Expedition / Endgame Socketables (Lvl 50+)',
-    slot: 'Weapon / Gloves',
-    effect: 'Agony: Gain 13% Damage as Extra Chaos · Spinning: +8% Cast Speed · Draining: +20% Withered Magnitude (+7% Chaos Res)',
-    bestFor: 'Chaos / Spell / Hybrid Endgame builds',
+    slot: 'Weapon',
+    weaponTypes: ['any_weapon'],
+    tags: ['chaos', 'physical', 'attack', 'spell'],
+    effect: 'Gain 13% of Damage as Extra Chaos Damage',
+    bestFor: 'High-hit Physical, Elemental & Chaos endgame builds',
   },
   {
-    name: 'Trials of Chaos Soul Cores & Azmerian Idols',
-    source: 'Trials of Chaos (Ultimatum) & Azmerian Wisps',
-    slot: 'Armour / Weapons',
-    effect: 'Soul Cores grant Max Res, Spirit, Crit Bonus, or Ele Penetration; Idols grant specialized endgame weapon/armour modifiers.',
-    bestFor: 'Endgame min-maxing once resistances are capped',
+    name: "Fenumus' Rune of Spinning",
+    source: 'Expedition / Endgame Socketables (Lvl 50+)',
+    slot: 'Gloves',
+    weaponTypes: ['any'],
+    tags: ['spell', 'cast_speed'],
+    effect: '+8% Increased Cast Speed',
+    bestFor: 'Spellcasters needing faster cast speed',
+  },
+  {
+    name: "Fenumus' Rune of Draining",
+    source: 'Expedition / Endgame Socketables (Lvl 50+)',
+    slot: 'Gloves',
+    weaponTypes: ['any'],
+    tags: ['chaos', 'dot'],
+    effect: '20% increased Withered Magnitude',
+    bestFor: 'Chaos & Wither DoT builds',
+  },
+  {
+    name: 'Soul Core of Citaqualotl',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Martial Weapon / Armour',
+    weaponTypes: ['any'],
+    tags: ['attack', 'lightning', 'fire', 'cold', 'ele_res'],
+    effect: 'Weapon: 40% increased Elemental Damage with Attacks · Armour: +6% to all Elemental Resistances',
+    bestFor: 'Elemental Attack builds & capping All Elemental Resistances',
+  },
+  {
+    name: 'Soul Core of Azcapa',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Martial Weapon / Gloves',
+    weaponTypes: ['any'],
+    tags: ['spirit'],
+    effect: 'Weapon: +15 to Spirit · Gloves: 10% increased Quantity of Gold Dropped by Slain Enemies',
+    bestFor: 'Spirit-tight Aura / Meta builds & Gold farming',
+  },
+  {
+    name: 'Soul Core of Tacati',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Armour / Martial Weapon',
+    weaponTypes: ['any'],
+    tags: ['chaos_res', 'poison', 'dot'],
+    effect: 'Armour: +13% to Chaos Resistance · Weapon: 25% increased Magnitude of Poison you inflict',
+    bestFor: 'Capping Chaos Resistance in Endgame Maps & Poison builds',
+  },
+  {
+    name: 'Soul Core of Ticaba',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Martial Weapon / Body Armour / Shield',
+    weaponTypes: ['any'],
+    tags: ['crit', 'defense'],
+    effect: 'Weapon: +5% to Critical Damage Bonus · Body Armour/Shield: Hits against you have 50% reduced Critical Damage Bonus',
+    bestFor: 'Crit builds & Endgame Crit survivability',
+  },
+  {
+    name: 'Soul Core of Jiquani',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Body Armour / Martial Weapon',
+    weaponTypes: ['any'],
+    tags: ['life'],
+    effect: 'Body Armour: 5% increased maximum Life · Weapon: Recover 5% of maximum Life on Kill',
+    bestFor: 'Life builds & fast map sustain',
+  },
+  {
+    name: 'Soul Core of Zalatl',
+    source: 'Trial of Chaos (Ultimatum)',
+    slot: 'Helmet / Martial Weapon',
+    weaponTypes: ['any'],
+    tags: ['mana', 'spell'],
+    effect: 'Helmet: 5% increased maximum Mana · Weapon: Recover 4% of maximum Mana on Kill',
+    bestFor: 'Archmage / Mind over Matter & heavy Mana spenders',
+  },
+  {
+    name: "Atmohua's Soul Core of Retreat",
+    source: 'Trial of Chaos (Ultimatum · Lvl 50+)',
+    slot: 'Body Armour / Focus',
+    weaponTypes: ['focus', 'caster'],
+    tags: ['es'],
+    effect: 'Body Armour: 40% increased Energy Shield from Equipped Focus · Focus: 30% increased ES from Equipped Body Armour',
+    bestFor: 'Energy Shield Focus casters',
   },
 ];
+
+// Exact PoB2 Data/QuestRewards.lua -> kb/campaign_zones.json permanent reward ID mapping.
+// PoB2 boolean quest rewards use defaultState = true and ONLY write <Input boolean="false" .../> when MISSING!
+const POB2_BOOLEAN_QUEST_BUFF_MAP = {
+  'questAct 1ClearfellBeira': 'a1_beira_cold',
+  'questAct 1FreythornKing In The Mists': 'a1_king_spirit',
+  'questAct 1Ogham ManorCandlemass': 'a1_candlemass_life',
+  'questAct 2Spires of DesharSisters of Garukhan Shrine': 'a2_garukhan_light',
+  'questAct 3Azak BogIgnagduk': 'a3_ignagduk_spirit',
+  "questAct 3Jiquani's MachinariumBlackjaw": 'a3_blackjaw_fire',
+  'questAct 4Eye of HinekoraSilent Hall': 'a4_navali_mana',
+  'questInterlude 2Khari CrossingMolten Shrine': 'a5_cisterns_life',
+  'questInterlude 3Kriar VillageLythara': 'a5_blighted_spirit',
+};
+
+const POB2_CHOICE_QUEST_BUFF_MAP = {
+  'questAct 2Valley of the TitansMedallion': 'a2_titan_altar',
+  'questAct 3Venom CryptsVenom Draught': 'a3_venom_draught',
+  'questAct 4Eye of HinekoraTribal Medicine': 'a4_shark_fin_lesson',
+  'questAct 4Abandoned PrisonGoddess of Justice': 'a4_justice_flask',
+};
+
+// Grouped choice quests that require ALL sub-choices to be selected before marking the combined tracker item complete
+const POB2_GROUPED_CHOICE_QUEST_BUFFS = {
+  a4_tattoo_shrines: [
+    "questAct 4Halls Of The DeadTawhoa's Test",
+    "questAct 4Halls Of The DeadTasalio's Test",
+    "questAct 4Halls Of The DeadNgamahu's Test",
+  ],
+};
+
+function extractActiveConfigSetInner(xmlText = '') {
+  if (!xmlText || typeof xmlText !== 'string' || !xmlText.includes('<Config')) return null;
+  const cfgMatch = xmlText.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
+  if (!cfgMatch) return null;
+  const cfgAttrs = parseAttrs(cfgMatch[1]);
+  const activeId = cfgAttrs.activeConfigSet || '1';
+  let setInner = null;
+  const setRe = /<ConfigSet\b([^>]*)>([\s\S]*?)<\/ConfigSet>/gi;
+  let sm;
+  while ((sm = setRe.exec(cfgMatch[2]))) {
+    const sa = parseAttrs(sm[1]);
+    if (setInner === null || sa.id === activeId) {
+      setInner = sm[2];
+      if (sa.id === activeId) break;
+    }
+  }
+  return { cfgInner: cfgMatch[2], setInner, hasConfigSet: setInner !== null };
+}
+
+function extractPobQuestRewards(xmlText = '', level = 1, { hasCharacterName = false } = {}) {
+  const cfg = extractActiveConfigSetInner(xmlText);
+  if (!cfg || !cfg.hasConfigSet) {
+    return { detected: false, collectedIds: [], missingIds: [], choices: {}, partialGroups: {} };
+  }
+  const setInner = cfg.setInner || '';
+  const inputsByName = new Map();
+  let booleanFalseCount = 0;
+  let booleanTrueCount = 0;
+  const inputRe = /<Input\b([^>]*)\/>/gi;
+  let im;
+  while ((im = inputRe.exec(setInner))) {
+    const ia = parseAttrs(im[1]);
+    if (!ia.name) continue;
+    inputsByName.set(ia.name, ia);
+    if (Object.prototype.hasOwnProperty.call(POB2_BOOLEAN_QUEST_BUFF_MAP, ia.name)) {
+      if (String(ia.boolean || '').toLowerCase() === 'false') booleanFalseCount += 1;
+      else if (String(ia.boolean || '').toLowerCase() === 'true') booleanTrueCount += 1;
+    }
+  }
+
+  const collected = new Set();
+  const missing = new Set();
+  const choices = {};
+  const partialGroups = {};
+
+  // Single choice quests: PoB2 writes <Input string="ChoiceLabel" name="quest..."/> when selected.
+  for (const [pobKey, rewardId] of Object.entries(POB2_CHOICE_QUEST_BUFF_MAP)) {
+    const inp = inputsByName.get(pobKey);
+    if (inp && typeof inp.string === 'string' && inp.string.trim() && inp.string.trim().toLowerCase() !== 'none') {
+      collected.add(rewardId);
+      choices[rewardId] = inp.string.trim();
+    }
+  }
+
+  // Grouped choice quests (e.g. Act 4 Halls of the Dead requires ALL 3 tattoos before marking a4_tattoo_shrines complete!)
+  for (const [rewardId, keys] of Object.entries(POB2_GROUPED_CHOICE_QUEST_BUFFS)) {
+    const selectedVals = [];
+    for (const k of keys) {
+      const inp = inputsByName.get(k);
+      if (inp && typeof inp.string === 'string' && inp.string.trim() && inp.string.trim().toLowerCase() !== 'none') {
+        selectedVals.push(inp.string.trim());
+      }
+    }
+    if (selectedVals.length === keys.length) {
+      collected.add(rewardId);
+      choices[rewardId] = selectedVals.join(' · ');
+    } else {
+      if (selectedVals.length > 0) {
+        partialGroups[rewardId] = { count: selectedVals.length, total: keys.length, selected: selectedVals };
+      }
+      if (booleanFalseCount > 0 || hasCharacterName) {
+        missing.add(rewardId);
+      }
+    }
+  }
+
+  // Boolean stat-based quests: PoB2 defaultState is true, so PoB2 omits them when COLLECTED
+  // and writes boolean="false" when NOT collected.
+  // Strict provenance guard: NEVER infer omitted quests as collected from a blank planner export or a single manually toggled choice!
+  // Only trust omitted boolean quests when either:
+  // (a) at least 1 boolean quest* <Input boolean="false"/> exists (proving ImportQuestRewardConfig ran), OR
+  // (b) XML has a real imported characterName AND level >= 65 (endgame character who genuinely collected all 9!).
+  const buildMatch = xmlText.match(/<Build\b([^>]*)>/i);
+  const bAttrs = buildMatch ? parseAttrs(buildMatch[1]) : {};
+  const xmlHasCharName = Boolean(
+    hasCharacterName ||
+    (bAttrs.characterName && String(bAttrs.characterName).trim()) ||
+    /<Import\b[^>]*lastAccountHash="[^"]+"/i.test(xmlText)
+  );
+  const trustOmittedAsCollected = booleanFalseCount >= 1 || (xmlHasCharName && Number(level || 1) >= 65);
+  for (const [pobKey, rewardId] of Object.entries(POB2_BOOLEAN_QUEST_BUFF_MAP)) {
+    const inp = inputsByName.get(pobKey);
+    if (inp && String(inp.boolean || '').toLowerCase() === 'false') {
+      missing.add(rewardId);
+    } else if (inp && String(inp.boolean || '').toLowerCase() === 'true') {
+      collected.add(rewardId);
+    } else if (trustOmittedAsCollected) {
+      collected.add(rewardId);
+    }
+  }
+
+  return {
+    detected: trustOmittedAsCollected || booleanTrueCount > 0 || collected.size > 0 || missing.size > 0,
+    collectedIds: Array.from(collected),
+    missingIds: Array.from(missing),
+    choices,
+    partialGroups,
+  };
+}
+
+function detectEquippedWeaponProfile(build) {
+  const eq = build?.equipped || {};
+  const w1 = eq['Weapon 1'] || eq['Main Hand'] || null;
+  const w2 = eq['Weapon 2'] || eq['Off Hand'] || null;
+  const types = new Set();
+  const labels = [];
+
+  const classifyItem = (it) => {
+    if (!it) return;
+    const text = `${it.baseType || ''} ${it.name || ''}`.toLowerCase();
+    if (!text.trim()) return;
+    if (/crossbow/i.test(text)) { types.add('crossbow'); types.add('martial'); labels.push('Crossbow'); }
+    else if (/bow\b/i.test(text) && !/crossbow/i.test(text)) { types.add('bow'); types.add('martial'); labels.push('Bow'); }
+    else if (/quarterstaff|warstaff/i.test(text)) { types.add('quarterstaff'); types.add('martial'); labels.push('Quarterstaff'); }
+    else if (/staff\b/i.test(text)) { types.add('staff'); types.add('caster'); labels.push('Staff'); }
+    else if (/spear|glaive|pike\b|halberd|harpoon|trident|javelin/i.test(text)) { types.add('spear'); types.add('martial'); labels.push('Spear'); }
+    else if (/wand/i.test(text)) { types.add('wand'); types.add('caster'); labels.push('Wand'); }
+    else if (/sceptre/i.test(text)) { types.add('sceptre'); types.add('caster'); labels.push('Sceptre'); }
+    else if (/talisman/i.test(text)) { types.add('talisman'); types.add('martial'); labels.push('Talisman'); }
+    else if (/hammer|mace|maul|club|flail|warpick|pick\b|sledge|morning star/i.test(text)) { types.add('mace'); types.add('martial'); labels.push('Mace'); }
+    else if (/sword|blade|rapier/i.test(text)) { types.add('sword'); types.add('martial'); labels.push('Sword'); }
+    else if (/axe\b|cleaver/i.test(text)) { types.add('axe'); types.add('martial'); labels.push('Axe'); }
+    else if (/claw/i.test(text)) { types.add('claw'); types.add('martial'); labels.push('Claw'); }
+    else if (/dagger/i.test(text)) { types.add('dagger'); types.add('martial'); labels.push('Dagger'); }
+    else if (/quiver/i.test(text)) { types.add('quiver'); labels.push('Quiver'); }
+    else if (/buckler|shield/i.test(text)) { types.add('shield'); labels.push('Shield/Buckler'); }
+    else if (/focus/i.test(text)) { types.add('focus'); types.add('caster'); labels.push('Focus'); }
+  };
+
+  classifyItem(w1);
+  classifyItem(w2);
+
+  // Also infer weapon hint from main skill name only if NO weapon item was imported at all
+  const skillText = [
+    build?.mainSkillName || '',
+    ...(Array.isArray(build?.selectedMainSkills) ? build.selectedMainSkills : []),
+    ...(build?.skills || []).filter((s) => s.enabled).map((s) => `${s.activeSkill?.name || ''} ${(s.supports || []).map((g) => g.name).join(' ')}`),
+  ].join(' ').toLowerCase();
+
+  if (types.size === 0) {
+    if (/\bspear\b|\blightning spear\b|\bglacial lance\b/.test(skillText)) { types.add('spear'); types.add('martial'); labels.push('Spear'); }
+    else if (/\barrow\b|\brain of arrows\b|(?:^|[\s-])[a-z]*bow\b/.test(skillText)) { types.add('bow'); types.add('martial'); labels.push('Bow'); }
+    else if (/\bbolt\b|\bgrenade\b|crossbow\b/.test(skillText)) { types.add('crossbow'); types.add('martial'); labels.push('Crossbow'); }
+  }
+
+  return {
+    types,
+    hasAnyWeapon: Boolean(w1 || w2 || types.size > 0),
+    isMartial: types.has('martial'),
+    isCaster: types.has('caster') || types.has('wand') || types.has('staff'),
+    summary: Array.from(new Set(labels)).join(' + ') || 'Equipped Setup',
+    skillText,
+  };
+}
+
+function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}) {
+  const s = build?.stats || {};
+  const level = Number(build?.level || 1);
+  const wp = detectEquippedWeaponProfile(build);
+  const skillText = wp.skillText;
+  // Inspect ONLY offensive weapon/damage mods (NEVER defensive elemental resistance affixes!) so a pure Physical build wearing Lightning Res rings doesn't get Shock/Lightning runes!
+  const offensiveGearText = Object.values(build?.equipped || {})
+    .flatMap((it) => it?.mods || [])
+    .filter((m) => !/\bresistance\b/i.test(String(m || '')) && /(?:damage|shock|ignite|freeze|chill|bleed|poison|wither|spell|attack|skill)/i.test(String(m || '')))
+    .join(' ')
+    .toLowerCase();
+  const fullText = `${skillText} ${offensiveGearText}`;
+
+  const wantsLightning = /lightning|shock|spark|arc\b|storm|galvanic|volt|tempest|electrocute/.test(fullText);
+  const wantsFire = /fire|ignite|flame|burn|ember|incinerate|solar|magma|detonate/.test(fullText);
+  const wantsCold = /cold|freeze|chill|frost|ice\b|glacial|comet|shatter/.test(fullText);
+  const wantsChaos = /chaos|poison|wither|contagion|essence drain|hexblast|despair/.test(fullText);
+  const wantsDot = /ignite|bleed|poison|wither|contagion|essence drain|damage over time/.test(fullText);
+  const wantsSpell = wp.isCaster || /spell|cast speed|spark|arc|comet|fireball|essence drain|frostbolt|ember fusillade/.test(skillText);
+  const wantsAttack = wp.isMartial || /spear|arrow|bolt|slam|strike|slash|attack|melee|bow|crossbow|quarterstaff/.test(skillText);
+  const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
+  const wantsEs = Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
+  const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter|mana/.test(skillText);
+  const uncappedEle = eff ? (eff.fireRes < eff.target || eff.coldRes < eff.target || eff.lightningRes < eff.target) : false;
+  const lowChaosRes = level >= 55 && Number(s.chaosRes || 0) < 35;
+  const tightSpirit = Number(s.spirit || 0) > 0 && Number(s.spirit || 0) < 120;
+
+  const scored = [];
+  for (const rune of EXPEDITION_SPECIAL_RUNES) {
+    const reqTypes = Array.isArray(rune.weaponTypes) ? rune.weaponTypes : ['any'];
+    // Hard weapon compatibility exclusion: never show Bow runes to non-Bow builds or Wand/Staff runes to non-Caster weapons!
+    if (!reqTypes.includes('any')) {
+      if (reqTypes.includes('any_weapon')) {
+        if (!wp.hasAnyWeapon) continue;
+      } else {
+        const compatible = reqTypes.some((t) => wp.types.has(t));
+        if (!compatible) continue;
+      }
+    }
+    // Also exclude pure Cast Speed gloves for pure Attack builds with no caster weapon
+    if (rune.tags?.includes('cast_speed') && wantsAttack && !wantsSpell) continue;
+
+    let score = 10;
+    const reasons = [];
+
+    if (rune.weaponTypes?.includes('bow') && wp.types.has('bow')) { score += 35; reasons.push('Matches your equipped Bow'); }
+    if ((rune.weaponTypes?.includes('wand') || rune.weaponTypes?.includes('staff')) && (wp.types.has('wand') || wp.types.has('staff'))) {
+      score += 28; reasons.push(`Matches your ${wp.summary}`);
+    }
+    if (rune.weaponTypes?.includes('martial') && wp.isMartial) { score += 16; }
+
+    if (rune.tags?.includes('lightning') && wantsLightning) { score += 30; reasons.push('Boosts Lightning / Shock damage'); }
+    if (rune.tags?.includes('fire') && wantsFire) { score += 30; reasons.push('Boosts Fire / Ignite damage'); }
+    if (rune.tags?.includes('cold') && wantsCold) { score += 30; reasons.push('Boosts Cold / Freeze damage'); }
+    if (rune.tags?.includes('chaos') && wantsChaos) { score += 28; reasons.push('Boosts Chaos / Wither scaling'); }
+    if (rune.tags?.includes('dot') && wantsDot) { score += 24; reasons.push('Boosts Damaging Ailments / DoT'); }
+    if (rune.tags?.includes('ailment') && (wantsLightning || wantsCold)) { score += 22; reasons.push('Amplifies Shock / Freeze magnitude'); }
+    if (rune.tags?.includes('spell') && wantsSpell) { score += 18; reasons.push('Scales Spellcasting'); }
+    if (rune.tags?.includes('attack') && wantsAttack) { score += 14; }
+    if (rune.tags?.includes('crit') && wantsCrit) { score += 22; reasons.push('Scales Critical Strike builds'); }
+    if (rune.tags?.includes('es') && wantsEs) { score += 22; reasons.push('Boosts Energy Shield recovery'); }
+    if (rune.tags?.includes('mana') && wantsMana) { score += 20; reasons.push('Supports heavy Mana / MoM builds'); }
+    if (rune.tags?.includes('life') && !wantsEs && focusTick >= 4) { score += 14; reasons.push('Adds Max Life & sustain'); }
+    if (rune.tags?.includes('ele_res') && uncappedEle) { score += 26; reasons.push('Helps cap Elemental Resistances'); }
+    if (rune.tags?.includes('chaos_res') && lowChaosRes) { score += 28; reasons.push(`Fixes low Chaos Res (${s.chaosRes || 0}%)`); }
+    if (rune.tags?.includes('spirit') && tightSpirit) { score += 18; reasons.push('Adds extra Spirit for Auras/Meta skills'); }
+
+    // Drop completely irrelevant off-element martial runes when the build clearly uses a different element
+    const isElementSpecificRune =
+      (rune.tags?.includes('fire') && !rune.tags?.includes('lightning') && !rune.tags?.includes('cold')) ||
+      (rune.tags?.includes('cold') && !rune.tags?.includes('lightning') && !rune.tags?.includes('fire')) ||
+      (rune.tags?.includes('lightning') && !rune.tags?.includes('fire') && !rune.tags?.includes('cold'));
+    if (isElementSpecificRune) {
+      const matchedEle =
+        (rune.tags.includes('fire') && wantsFire) ||
+        (rune.tags.includes('cold') && wantsCold) ||
+        (rune.tags.includes('lightning') && wantsLightning);
+      if (!matchedEle && (wantsLightning || wantsFire || wantsCold)) continue;
+    }
+
+    // Exclude DoT-only Cruelty gloves when build has zero DoT signals
+    if (rune.name.includes('Cruelty') && !wantsDot) continue;
+
+    scored.push({
+      ...rune,
+      relevanceScore: score,
+      matchReason: reasons[0] || `Compatible with your ${wp.summary}`,
+    });
+  }
+
+  scored.sort((a, b) => b.relevanceScore - a.relevanceScore);
+  const top = scored.slice(0, 8).map((r, idx) => ({
+    ...r,
+    recommended: idx < 3 && r.relevanceScore >= 24,
+  }));
+
+  return {
+    weaponSummary: wp.summary,
+    items: top,
+  };
+}
 
 const REMOVED_EA_BUFF_NOTE = 'Looking for the Seven Pillars of Qimah (the swappable columns from Early Access)? Those were part of the temporary Interludes and were removed in PoE 2 1.0 when Acts 5 & 6 replaced the Interludes — their Spirit & passive power moved into Acts 5–6 above.';
 
@@ -851,6 +1267,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     mainSocketGroup: mainGroupIdx,
     treeVersion,
     configResistancePenalty: extractPobConfigResistancePenalty(xmlText),
+    pobQuestBuffs: extractPobQuestRewards(xmlText, Number(buildAttrs.level || 1)),
     passiveNodeCount: passiveNodes.length,
     passiveNodes: passiveNodes.slice(0, 260),
     stats: {
@@ -1406,6 +1823,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     lightning: eff.lightningRes < resCap ? 'Tawhoa: +5% Lightning Res (below target!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
   };
 
+  const filteredRunes = filterExpeditionRunesForBuild(build, { eff, focusTick });
+  const swappableBuffs = PERMANENT_SWAPPABLE_BUFFS.filter((b) => b.swappable);
+
   return {
     focusTick,
     focusLabel: FOCUS_LABELS[focusTick] || FOCUS_LABELS[4],
@@ -1416,7 +1836,10 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     gemChecks: gemChecks.slice(0, 6),
     quickGearUpgrades,
     permanentBuffs: PERMANENT_SWAPPABLE_BUFFS,
+    swappableBuffs,
     expeditionRunes: EXPEDITION_SPECIAL_RUNES,
+    recommendedExpeditionRunes: filteredRunes.items,
+    equippedWeaponSummary: filteredRunes.weaponSummary,
     removedEaBuffNote: REMOVED_EA_BUFF_NOTE,
     tattooAdvice,
     runeRecs,
@@ -1914,6 +2337,9 @@ module.exports = {
   resolvePobInputToXml,
   parsePobXml,
   extractPobConfigResistancePenalty,
+  extractPobQuestRewards,
+  detectEquippedWeaponProfile,
+  filterExpeditionRunesForBuild,
   getEffectiveActResistances,
   analyzeBuild,
   summarizeBuildForAi,

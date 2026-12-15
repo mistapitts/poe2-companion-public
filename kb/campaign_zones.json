@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-14T21:50:00Z",
+  "updatedAt": "2026-12-15T12:47:42.354Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -58,7 +58,13 @@
       "connectedZones": [
         "Clearfell Encampment"
       ],
-      "bossName": "The Bloated Miller"
+      "bossName": "The Bloated Miller",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Clearfell Encampment",
@@ -99,6 +105,12 @@
       "connectedZones": [
         "Clearfell",
         "Vastiri Outskirts"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -165,7 +177,14 @@
         "Mud Burrow",
         "The Grelwood"
       ],
-      "bossName": "Beira of the Rotten Pack"
+      "bossName": "Beira of the Rotten Pack",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Mud Burrow",
@@ -222,7 +241,13 @@
       "connectedZones": [
         "Clearfell"
       ],
-      "bossName": "The Devourer"
+      "bossName": "The Devourer",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Grelwood",
@@ -295,7 +320,13 @@
           }
         ]
       },
-      "bossName": "The Brambleghast"
+      "bossName": "The Brambleghast",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Red Vale",
@@ -352,7 +383,13 @@
       "connectedZones": [
         "The Grelwood"
       ],
-      "bossName": "The Rust King"
+      "bossName": "The Rust King",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Grim Tangle",
@@ -403,7 +440,15 @@
         "Cemetery of the Eternals"
       ],
       "verisiumNote": "🔮 Act 1 Verisium Runestone (1/3) — Inspect & clear the Runestone here for Farrow (The Runeseeker) to unlock Act 1's Lost Catacombs Runic Vault.",
-      "bossName": "The Rotten Druid"
+      "bossName": "The Rotten Druid",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Cemetery of the Eternals",
@@ -455,7 +500,13 @@
         "Tomb of the Consort",
         "Hunting Grounds"
       ],
-      "bossName": "Lachlann of Endless Lament"
+      "bossName": "Lachlann of Endless Lament",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Mausoleum of the Praetor",
@@ -513,7 +564,13 @@
       "connectedZones": [
         "Cemetery of the Eternals"
       ],
-      "bossName": "Draven, the Eternal Praetor"
+      "bossName": "Draven, the Eternal Praetor",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Tomb of the Consort",
@@ -570,7 +627,13 @@
       "connectedZones": [
         "Cemetery of the Eternals"
       ],
-      "bossName": "Asinia, the Praetor's Consort"
+      "bossName": "Asinia, the Praetor's Consort",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Hunting Grounds",
@@ -635,7 +698,16 @@
         "Ogham Farmlands"
       ],
       "verisiumNote": "🔮 Act 1 Verisium Runestone (2/3) — Find & clear the Runestone here to progress Farrow's Verisium Anvil unlock.",
-      "bossName": "The Crowbell"
+      "bossName": "The Crowbell",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Freythorn",
@@ -701,7 +773,14 @@
       "connectedZones": [
         "Hunting Grounds"
       ],
-      "bossName": "The King in the Mists"
+      "bossName": "The King in the Mists",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Ogham Farmlands",
@@ -725,7 +804,16 @@
         "Hunting Grounds",
         "Ogham Village"
       ],
-      "verisiumNote": "🔮 Act 1 Verisium Runestone (3/3) — Final Act 1 Runestone before entering the Lost Catacombs Runic Vault (unlocks Verisium Anvil & basic Runeforging!)."
+      "verisiumNote": "🔮 Act 1 Verisium Runestone (3/3) — Final Act 1 Runestone before entering the Lost Catacombs Runic Vault (unlocks Verisium Anvil & basic Runeforging!).",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Ogham Village",
@@ -790,7 +878,14 @@
         "Ogham Farmlands",
         "The Manor Ramparts"
       ],
-      "bossName": "The Executioner"
+      "bossName": "The Executioner",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "The Manor Ramparts",
@@ -805,6 +900,12 @@
       "connectedZones": [
         "Ogham Village",
         "Ogham Manor"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -886,7 +987,14 @@
         "The Manor Ramparts",
         "Clearfell Encampment"
       ],
-      "bossName": "Count Geonor (Act 1 Boss) & Candlemass"
+      "bossName": "Count Geonor (Act 1 Boss) & Candlemass",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Vastiri Outskirts",
@@ -928,7 +1036,13 @@
         "Clearfell Encampment",
         "The Ardura Caravan"
       ],
-      "bossName": "Rathbreaker"
+      "bossName": "Rathbreaker",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Ardura Caravan",
@@ -976,6 +1090,12 @@
         "Deshar",
         "Dreadnought",
         "Sandswept Marsh"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -991,6 +1111,12 @@
       "connectedZones": [
         "The Ardura Caravan",
         "Mawdun Mine"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1057,7 +1183,13 @@
         "Mawdun Quarry",
         "The Ardura Caravan"
       ],
-      "bossName": "Rudja, the Dread Engineer"
+      "bossName": "Rudja, the Dread Engineer",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Traitor's Passage",
@@ -1116,7 +1248,14 @@
         "The Halani Gates",
         "Trial of the Sekhemas"
       ],
-      "bossName": "Balbala, the Traitor"
+      "bossName": "Balbala, the Traitor",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Trial of the Sekhemas",
@@ -1186,7 +1325,14 @@
           }
         ]
       },
-      "bossName": "Rattlecage / Hadi & Rafiq / Ashar / Zarokh"
+      "bossName": "Rattlecage / Hadi & Rafiq / Ashar / Zarokh",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "The Halani Gates",
@@ -1236,7 +1382,13 @@
         "Traitor's Passage",
         "The Ardura Caravan"
       ],
-      "bossName": "Jamanra, the Risen King"
+      "bossName": "Jamanra, the Risen King",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Mastodon Badlands",
@@ -1252,6 +1404,12 @@
         "The Ardura Caravan",
         "The Bone Pits",
         "Lightless Passage"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1267,6 +1425,12 @@
       "connectedZones": [
         "Mastodon Badlands",
         "The Well of Souls"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1281,6 +1445,12 @@
       "rewards": [],
       "connectedZones": [
         "Lightless Passage"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1343,7 +1513,16 @@
         "The Ardura Caravan"
       ],
       "verisiumNote": "🔮 Act 2 Verisium Runestone (1/3 · Preserved Witness) — Clear this Runestone for Farrow (complete Act 1 Lost Catacombs Vault first so recipes do not lock!).",
-      "bossName": "Ekbab, Ancient Steed & Iktab, the Deathlord"
+      "bossName": "Ekbab, Ancient Steed & Iktab, the Deathlord",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Keth",
@@ -1409,7 +1588,16 @@
         "The Lost City"
       ],
       "verisiumNote": "🔮 Act 2 Verisium Runestone (2/3 · Emerging Arm) — Clear this Runestone in Keth for Farrow's Act 2 Runic Vault.",
-      "bossName": "Kabala, Constrictor Queen"
+      "bossName": "Kabala, Constrictor Queen",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "The Lost City",
@@ -1424,6 +1612,12 @@
       "connectedZones": [
         "Keth",
         "Buried Shrines"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1474,7 +1668,13 @@
         "The Lost City",
         "The Ardura Caravan"
       ],
-      "bossName": "Azarian, the Forsaken Son"
+      "bossName": "Azarian, the Forsaken Son",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Valley of the Titans",
@@ -1497,6 +1697,13 @@
       "connectedZones": [
         "The Ardura Caravan",
         "The Titan Grotto"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
       ]
     },
     {
@@ -1547,7 +1754,13 @@
         "Valley of the Titans",
         "The Ardura Caravan"
       ],
-      "bossName": "Zalmarath, the Colossus"
+      "bossName": "Zalmarath, the Colossus",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Deshar",
@@ -1572,7 +1785,16 @@
         "Path of Mourning",
         "The Spires of Deshar"
       ],
-      "verisiumNote": "🔮 Act 2 Verisium Runestone (3/3 · Warding Hand) — Final Act 2 Runestone before the Cave Mouth Runic Vault (unlocks Runic Inscriptions & advanced recipes!)."
+      "verisiumNote": "🔮 Act 2 Verisium Runestone (3/3 · Warding Hand) — Final Act 2 Runestone before the Cave Mouth Runic Vault (unlocks Runic Inscriptions & advanced recipes!).",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Path of Mourning",
@@ -1587,6 +1809,12 @@
       "connectedZones": [
         "Deshar",
         "The Spires of Deshar"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1653,7 +1881,14 @@
         "Deshar",
         "The Ardura Caravan"
       ],
-      "bossName": "Tor Gul, the Defiler"
+      "bossName": "Tor Gul, the Defiler",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Dreadnought",
@@ -1724,7 +1959,13 @@
         "The Ardura Caravan",
         "Sandswept Marsh"
       ],
-      "bossName": "Jamanra, the Abomination"
+      "bossName": "Jamanra, the Abomination",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Ziggurat Encampment",
@@ -1758,6 +1999,12 @@
         "Temple of Kopec",
         "Utzaal",
         "Kingsmarch"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1816,7 +2063,13 @@
         "boss": "Rootdredge",
         "special": "Act 3 optional boss in Sandswept Marsh (drops early Act 3 loot; same family as Endgame Grudgelash)."
       },
-      "bossName": "Rootdredge"
+      "bossName": "Rootdredge",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Jungle Ruins",
@@ -1877,7 +2130,16 @@
         "The Matlan Waterways"
       ],
       "verisiumNote": "🔮 Act 3 Verisium Runestone (1/3) — Clear this Runestone for Farrow's Act 3 Mystic Refuge Vault.",
-      "bossName": "Mighty Silverfist"
+      "bossName": "Mighty Silverfist",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "The Venom Crypts",
@@ -1901,7 +2163,16 @@
         "Jungle Ruins",
         "Ziggurat Encampment"
       ],
-      "verisiumNote": "🔮 Act 3 Verisium Runestone (2/3) — Clear the Runestone inside The Venom Crypts for Farrow."
+      "verisiumNote": "🔮 Act 3 Verisium Runestone (2/3) — Clear the Runestone inside The Venom Crypts for Farrow.",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Infested Barrens",
@@ -1929,6 +2200,12 @@
       "connectedZones": [
         "Jungle Ruins",
         "Chimeral Wetlands"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -1989,7 +2266,16 @@
         "Ziggurat Encampment"
       ],
       "verisiumNote": "🔮 Act 3 Verisium Runestone (3/3) — Final Act 3 Runestone before the Mystic Refuge Runic Vault (unlocks Runic Ward on Uniques & Verisium Anvil upgrades!).",
-      "bossName": "Ignagduk, the Bog Witch"
+      "bossName": "Ignagduk, the Bog Witch",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Chimeral Wetlands",
@@ -2049,7 +2335,14 @@
         "Jiquani's Machinarium",
         "The Temple of Chaos"
       ],
-      "bossName": "Xyclucian, the Chimera"
+      "bossName": "Xyclucian, the Chimera",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "The Temple of Chaos",
@@ -2118,7 +2411,14 @@
           }
         ]
       },
-      "bossName": "Uxmal / Bahlak / Chetza / The Trialmaster"
+      "bossName": "Uxmal / Bahlak / Chetza / The Trialmaster",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Jiquani's Machinarium",
@@ -2176,7 +2476,14 @@
         "Chimeral Wetlands",
         "Jiquani's Sanctum"
       ],
-      "bossName": "Blackjaw, the Remnant"
+      "bossName": "Blackjaw, the Remnant",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Jiquani's Sanctum",
@@ -2234,7 +2541,13 @@
         "Jiquani's Machinarium",
         "Jungle Ruins"
       ],
-      "bossName": "Zicoatl, Warden of the Core"
+      "bossName": "Zicoatl, Warden of the Core",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Matlan Waterways",
@@ -2250,6 +2563,12 @@
         "Jungle Ruins",
         "The Azak Bog",
         "Ziggurat Encampment"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -2274,6 +2593,12 @@
         "Ziggurat Encampment",
         "Apex of Filth",
         "The Molten Vault"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -2331,7 +2656,16 @@
       "connectedZones": [
         "The Drowned City"
       ],
-      "bossName": "Mektul, the Forgemaster"
+      "bossName": "Mektul, the Forgemaster",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
+      ]
     },
     {
       "name": "Apex of Filth",
@@ -2389,7 +2723,13 @@
         "The Drowned City",
         "Ziggurat Encampment"
       ],
-      "bossName": "The Queen of Filth"
+      "bossName": "The Queen of Filth",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Temple of Kopec",
@@ -2431,7 +2771,13 @@
         "Ziggurat Encampment",
         "Utzaal"
       ],
-      "bossName": "Ketzuli, High Priest of the Sun"
+      "bossName": "Ketzuli, High Priest of the Sun",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Utzaal",
@@ -2481,7 +2827,13 @@
         "Ziggurat Encampment",
         "Aggorat"
       ],
-      "bossName": "Viper Napuatzi"
+      "bossName": "Viper Napuatzi",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Aggorat",
@@ -2504,6 +2856,13 @@
       "connectedZones": [
         "Utzaal",
         "The Black Chambers"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
       ]
     },
     {
@@ -2566,7 +2925,13 @@
         "Aggorat",
         "Ziggurat Encampment"
       ],
-      "bossName": "Doryani, Royal Thaumaturge (Act 3 Boss)"
+      "bossName": "Doryani, Royal Thaumaturge (Act 3 Boss)",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Kingsmarch",
@@ -2591,6 +2956,12 @@
         "Arastas",
         "Ngakanu",
         "Oriath Harbour"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -2641,7 +3012,14 @@
         "Kingsmarch",
         "Volcanic Warrens"
       ],
-      "bossName": "The Blind Beast"
+      "bossName": "The Blind Beast",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Volcanic Warrens",
@@ -2691,7 +3069,13 @@
         "Isle of Kin",
         "Kingsmarch"
       ],
-      "bossName": "Krutog, Lord of Kin"
+      "bossName": "Krutog, Lord of Kin",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Whakapanu Island",
@@ -2741,7 +3125,14 @@
         "Kingsmarch",
         "Singing Caverns"
       ],
-      "bossName": "The Great White One"
+      "bossName": "The Great White One",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Singing Caverns",
@@ -2783,7 +3174,13 @@
         "Whakapanu Island",
         "Kingsmarch"
       ],
-      "bossName": "Diamora, Song of Death"
+      "bossName": "Diamora, Song of Death",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Halls of the Dead",
@@ -2842,7 +3239,14 @@
         ],
         "id": "yama-act4"
       },
-      "bossName": "Yama The White"
+      "bossName": "Yama The White",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Trial of the Ancestors",
@@ -2865,6 +3269,13 @@
       "connectedZones": [
         "Halls of the Dead",
         "Kingsmarch"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
       ]
     },
     {
@@ -2888,6 +3299,13 @@
       "connectedZones": [
         "Kingsmarch",
         "Halls of the Dead"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
       ]
     },
     {
@@ -2903,6 +3321,12 @@
       "connectedZones": [
         "Kingsmarch",
         "Journey's End"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -2945,7 +3369,13 @@
           }
         ]
       },
-      "bossName": "Scourge of the Skies"
+      "bossName": "Scourge of the Skies",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Abandoned Prison",
@@ -2996,7 +3426,14 @@
           }
         ]
       },
-      "bossName": "Forael, the Soulkeeper"
+      "bossName": "Forael, the Soulkeeper",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Solitary Confinement",
@@ -3048,7 +3485,13 @@
         "Abandoned Prison",
         "Kingsmarch"
       ],
-      "bossName": "The Prisoner"
+      "bossName": "The Prisoner",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Journey's End",
@@ -3098,7 +3541,14 @@
         "Kedge Bay",
         "Kingsmarch"
       ],
-      "bossName": "Omniphobia"
+      "bossName": "Omniphobia",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
     },
     {
       "name": "Plunder's Point",
@@ -3112,6 +3562,14 @@
       "rewards": [],
       "connectedZones": [
         "Kingsmarch"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "ggg",
+        "reddit"
       ]
     },
     {
@@ -3162,7 +3620,13 @@
         "Kingsmarch",
         "The Excavation"
       ],
-      "bossName": "Torvian, Hand of the Saviour"
+      "bossName": "Torvian, Hand of the Saviour",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Excavation",
@@ -3204,7 +3668,13 @@
           }
         ]
       },
-      "bossName": "Benedictus, First Herald of Utopia"
+      "bossName": "Benedictus, First Herald of Utopia",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Ngakanu",
@@ -3219,6 +3689,12 @@
       "connectedZones": [
         "Kingsmarch",
         "Heart of the Tribe"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -3272,7 +3748,13 @@
         "Ngakanu",
         "Kingsmarch"
       ],
-      "bossName": "Tavakai, Tukohama Chieftain"
+      "bossName": "Tavakai, Tukohama Chieftain",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Oriath Harbour",
@@ -3316,7 +3798,15 @@
           }
         ]
       },
-      "bossName": "Odyg, the Watch Sergeant"
+      "bossName": "Odyg, the Watch Sergeant",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Hideaway",
@@ -3356,6 +3846,14 @@
       "connectedZones": [
         "Oriath Harbour",
         "Slums of Theopolis"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -3401,7 +3899,15 @@
         "The Cisterns",
         "Plaza of Patrons"
       ],
-      "bossName": "Ursea, Matron of the Slumborn"
+      "bossName": "Ursea, Matron of the Slumborn",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Cisterns",
@@ -3452,7 +3958,15 @@
         "Plaza of Patrons"
       ],
       "noWaypoint": false,
-      "bossName": "The Vermin Lord"
+      "bossName": "The Vermin Lord",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Plaza of Patrons",
@@ -3496,7 +4010,15 @@
         "Eternal Pantheon",
         "The Grand Arena"
       ],
-      "bossName": "The Profane Colossus"
+      "bossName": "The Profane Colossus",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Grand Arena",
@@ -3545,7 +4067,15 @@
       "connectedZones": [
         "Plaza of Patrons"
       ],
-      "bossName": "Thrax, Cyclops of Trarthus"
+      "bossName": "Thrax, Cyclops of Trarthus",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Eternal Pantheon",
@@ -3588,7 +4118,15 @@
         "The Grand Arena",
         "The Hallowed Tombs"
       ],
-      "bossName": "Phanos, Last Disciple of Auria"
+      "bossName": "Phanos, Last Disciple of Auria",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Hallowed Tombs",
@@ -3632,7 +4170,15 @@
           }
         ]
       },
-      "bossName": "Caelus, Blighted Knight"
+      "bossName": "Caelus, Blighted Knight",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Gardens of Cecilia",
@@ -3675,7 +4221,15 @@
           }
         ]
       },
-      "bossName": "The Paintress"
+      "bossName": "The Paintress",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Fallen Estates",
@@ -3692,6 +4246,14 @@
         "Gardens of Cecilia",
         "Estate of the High Templar",
         "Den of Pleasure"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -3733,7 +4295,15 @@
       "connectedZones": [
         "The Hallowed Tombs"
       ],
-      "bossName": "Blighted Revulsion"
+      "bossName": "Blighted Revulsion",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Estate of the High Templar",
@@ -3785,7 +4355,15 @@
         "Fallen Estates",
         "The Undercroft"
       ],
-      "bossName": "Siro, the Tortured Beast"
+      "bossName": "Siro, the Tortured Beast",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Undercroft",
@@ -3829,7 +4407,15 @@
           }
         ]
       },
-      "bossName": "Rafe, the Rat Eater"
+      "bossName": "Rafe, the Rat Eater",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Den of Pleasure",
@@ -3879,7 +4465,15 @@
         "Fallen Estates",
         "The Undercroft"
       ],
-      "bossName": "Armando, the Showman"
+      "bossName": "Armando, the Showman",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Cradle of the Nine",
@@ -3922,7 +4516,15 @@
         "The Undercroft",
         "The Procession Hall"
       ],
-      "bossName": "Paulius, Protector of the Nine"
+      "bossName": "Paulius, Protector of the Nine",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Procession Hall",
@@ -3973,7 +4575,15 @@
         "Cradle of the Nine",
         "Noble Terraces"
       ],
-      "bossName": "Nero, Pontifex of Utopia"
+      "bossName": "Nero, Pontifex of Utopia",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Noble Terraces",
@@ -4008,7 +4618,15 @@
         "The Procession Hall",
         "Square of the Saviour"
       ],
-      "bossName": "Magnus, Gavel of the Saviour"
+      "bossName": "Magnus, Gavel of the Saviour",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Square of the Saviour",
@@ -4069,7 +4687,15 @@
         "Noble Terraces",
         "All That Remains"
       ],
-      "bossName": "Lumerius, the Saviour (Act 5 Final Boss)"
+      "bossName": "Lumerius, the Saviour (Act 5 Final Boss)",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "All That Remains",
@@ -4087,6 +4713,14 @@
       "connectedZones": [
         "Square of the Saviour",
         "Corrupted Expanse"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -4106,6 +4740,14 @@
         "Doryani's Dream",
         "Tavakai's Dream",
         "Oriana's Dream"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -4140,7 +4782,15 @@
       "connectedZones": [
         "Corrupted Expanse"
       ],
-      "bossName": "Asala, the Divine Sekhema"
+      "bossName": "Asala, the Divine Sekhema",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Doryani's Dream",
@@ -4174,7 +4824,15 @@
       "connectedZones": [
         "Corrupted Expanse"
       ],
-      "bossName": "Doryani, the Prodigium"
+      "bossName": "Doryani, the Prodigium",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Tavakai's Dream",
@@ -4208,7 +4866,15 @@
       "connectedZones": [
         "Corrupted Expanse"
       ],
-      "bossName": "Tavakai, the Ngakuramakoi"
+      "bossName": "Tavakai, the Ngakuramakoi",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Oriana's Dream",
@@ -4258,7 +4924,15 @@
         "Corrupted Expanse",
         "Domain of the Beast"
       ],
-      "bossName": "Oriana, the Fractured"
+      "bossName": "Oriana, the Fractured",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "Domain of the Beast",
@@ -4275,6 +4949,14 @@
       "connectedZones": [
         "Oriana's Dream",
         "Nexus of Nightmare"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -4336,7 +5018,15 @@
         "Domain of the Beast",
         "The Ziggurat Refuge"
       ],
-      "bossName": "The Beast (Act 6 Final Campaign Boss)"
+      "bossName": "The Beast (Act 6 Final Campaign Boss)",
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "name": "The Ziggurat Refuge",
@@ -4351,6 +5041,14 @@
       "rewards": [],
       "connectedZones": [
         "Nexus of Nightmare"
+      ],
+      "sources": [
+        "pathofexilegg",
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -4381,7 +5079,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Sealed Vault",
@@ -4412,7 +5116,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Derelict Mansion",
@@ -4443,7 +5153,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Sacred Reservoir",
@@ -4472,7 +5188,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Iron Citadel",
@@ -4521,7 +5243,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Copper Citadel",
@@ -4570,7 +5298,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Stone Citadel",
@@ -4619,7 +5353,13 @@
           "priority": "must-grab"
         }
       ],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Hidden Grotto",
@@ -4637,7 +5377,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Narrow winding cavern tunnels — hug one wall to avoid backtracking to the boss arena.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Decay",
@@ -4655,7 +5400,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Tight fungal corridors — watch for explosive spore pods when dashing around corners.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Blooming Field",
@@ -4673,7 +5423,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open field with hedgerows — great layout for Breach & Delirium.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Savannah",
@@ -4691,7 +5446,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open circular plains — loop the perimeter first then sweep the center.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Rustbowl",
@@ -4709,7 +5469,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open desert basin — boss arena sits in a fenced compound near the edge.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Steppe",
@@ -4727,7 +5492,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open layout — sweep clockwise around the outer ridge.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sandspit",
@@ -4745,7 +5515,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Straight coastline — run straight along the shoreline to the boss arena.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Crypt",
@@ -4763,7 +5538,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Compact underground rooms — fast clear with minimal backtracking.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sulphuric Caverns",
@@ -4781,7 +5561,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Dual-boss map — clear surrounding packs before pulling both bosses.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Willow",
@@ -4799,7 +5584,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Dense woods — follow the faint dirt paths toward the arena clearing.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Oasis",
@@ -4817,7 +5607,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Circular oasis around central water — loop the outer ring.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sump",
@@ -4864,7 +5659,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Swamp boardwalks & islets — boss arena is usually on a wide mud platform.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Ravine",
@@ -4910,7 +5710,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Linear canyon path — very straight boss rush.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Lost Catacombs",
@@ -4935,6 +5740,15 @@
       ],
       "connectedZones": [
         "The Grelwood"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
       ]
     },
     {
@@ -4961,6 +5775,15 @@
       ],
       "connectedZones": [
         "Valley of the Titans"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
       ]
     },
     {
@@ -4986,6 +5809,15 @@
       ],
       "connectedZones": [
         "Infested Barrens"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault",
+        "ggg",
+        "reddit"
       ]
     },
     {
@@ -5012,7 +5844,13 @@
         "Expedition Boss Loot & Runic Artifacts"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Sprawling Jungle",
@@ -5037,7 +5875,13 @@
         "Expedition Boss Loot"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Secluded Temple",
@@ -5082,7 +5926,13 @@
         "Expedition Boss Loot"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Obscure Island",
@@ -5130,7 +5980,13 @@
         "Expedition Atlas Points"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Verisium Crater",
@@ -5155,7 +6011,13 @@
         "High-Tier Verisium Crafting Rewards"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Ruins of Kingsmarch",
@@ -5166,7 +6028,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Reforge the Shattered Triskelion at the Verisium Anvil here, then talk to Makoru to sail to Verisium Crater.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "The Burning Monolith",
@@ -5222,7 +6089,13 @@
         "Arbiter's Ignition (Lineage Support)"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Origin Tower",
@@ -5249,7 +6122,13 @@
         "Her Declaration / Seraph's Heart"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Matriarch Halls",
@@ -5273,7 +6152,13 @@
         "Origin Cradle (Arbiter of Divinity Key)"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Patriarch Halls",
@@ -5297,7 +6182,13 @@
         "Origin Spark (Arbiter of Divinity Key)"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Twisted Domain",
@@ -5344,7 +6235,13 @@
         "Breach Atlas Points"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Monastery of the Keepers",
@@ -5362,7 +6259,13 @@
         "special": "Ties directly into the Breach Pinnacle progression toward Tul, Esh, and Xesht."
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Crux of Nothingness",
@@ -5434,7 +6337,13 @@
         "Ritual Atlas Points"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "Simulacrum of Delusion",
@@ -5460,7 +6369,13 @@
         "Delirium Atlas Points"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Withered Willow",
@@ -5481,7 +6396,13 @@
         "special": "Tied to the Strange Reflection Delirium endgame questline."
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
+      ]
     },
     {
       "name": "The Sanguar Sanctuary",
@@ -5506,7 +6427,13 @@
         "Conqueror League Uniques"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "ggg",
+        "poe2db",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Morukoa Castle",
@@ -5528,7 +6455,13 @@
         "Sevira's Signet"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "ggg",
+        "poe2db",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Lazarin Castle",
@@ -5551,7 +6484,13 @@
         "Sevira's Signet"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "ggg",
+        "poe2db",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "Rathmire Castle",
@@ -5574,7 +6513,13 @@
         "Sevira's Signet"
       ],
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "ggg",
+        "poe2db",
+        "maxroll",
+        "reddit"
+      ]
     },
     {
       "name": "The Ezomyte Megaliths",
@@ -5596,7 +6541,12 @@
         "special": "High boss-drop density (Waystones, Uniques, and Atlas boss loot)."
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Castaway",
@@ -5614,7 +6564,12 @@
         "special": "Massive Gold farming map — great for fueling Gambling & Currency Exchange fees!"
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "The Fractured Lake",
@@ -5635,7 +6590,12 @@
         "special": "Rewards a Reflecting Mist choice between mirrored rare rings/amulets."
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "The Reliquary Vault",
@@ -5650,7 +6610,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Easy loot map — check every side alcove for extra chests.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Moment of Zen",
@@ -5662,7 +6627,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Zero combat — price-check every Unique he offers with Ctrl+D before picking!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Abyssal Depths",
@@ -5683,7 +6653,12 @@
         "special": "Drops Desecrated crafting items & Abyssal Jewels."
       },
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Alpine Ridge",
@@ -5701,7 +6676,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Mountain ridge layout — watch narrow cliff passes.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Arid Plains",
@@ -5719,7 +6699,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open desert — easy clear for Breach & Expedition.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Augury",
@@ -5737,7 +6722,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Circular loop map — flip the 3 levers to open the central boss arena.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Azmerian Ranges",
@@ -5783,7 +6773,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Highland trails — follow dirt paths to the summit arena.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Backwash",
@@ -5801,7 +6796,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Swamp islets — stick to raised walkways.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Bastille",
@@ -5819,7 +6819,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Indoor prison blocks — clear rooms before engaging Veynar.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Bazaar",
@@ -5837,7 +6842,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Deadly map boss — cap Chaos Res on high Waystone tiers!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Bloodwood",
@@ -5855,7 +6865,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Forest clearings — clear packs around the boss ring.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Bluff",
@@ -5873,7 +6888,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Linear ridge layout — very fast map clear.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Burial Bog",
@@ -5919,7 +6939,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Marsh layout — hug one perimeter wall.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Caldera",
@@ -5957,7 +6982,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Volcanic crater — watch floor magma pools.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Canyon",
@@ -5975,7 +7005,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Linear canyon — great straight boss-rush layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Cenotes",
@@ -5993,7 +7028,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Watery limestone sinkholes — open boss arena.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Channel",
@@ -6039,7 +7079,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Straight canal lanes — fast linear clear.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Cliffside",
@@ -6057,7 +7102,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Coastal cliffs — open visibility for dodging.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Confluence",
@@ -6075,7 +7125,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Bring Chaos/Poison mitigation on high-tier Waystones.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Creek",
@@ -6093,7 +7148,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Winding forest creek — follow the water to the boss.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Crimson Shores",
@@ -6111,7 +7171,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Coastal beach layout — wide open shoreline.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Deforestation",
@@ -6157,7 +7222,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Cleared woodland — good sightlines for mechanics.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Deserted",
@@ -6175,7 +7245,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open desert dunes.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Digsite",
@@ -6193,7 +7268,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Excavation trenches — linear path to boss.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Epitaph",
@@ -6211,7 +7291,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Graveyard crypt layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Flotsam",
@@ -6229,7 +7314,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Shipwreck beach — follow the coastline.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Forge",
@@ -6275,7 +7365,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Industrial magma foundry — cap 75% Fire Res.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Fortress",
@@ -6321,7 +7416,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Indoor stone fortress — clear corridors carefully.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Frozen Falls",
@@ -6339,7 +7439,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Icy cliffs & waterfalls.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Greenhouse",
@@ -6357,7 +7462,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Overgrown conservatory corridors.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Grimhaven",
@@ -6375,7 +7485,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Town streets — watch narrow doorways.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Headland",
@@ -6421,7 +7536,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Coastal bluff layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Hive",
@@ -6439,7 +7559,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Tight cavern tunnels — watch corner explosions.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Ice Cave",
@@ -6457,7 +7582,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Winding frozen cavern.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Lofty Summit",
@@ -6503,7 +7633,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Mountain peak — cap Fire Res!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Mineshaft",
@@ -6565,7 +7700,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Underground rail tunnels.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Mire",
@@ -6598,7 +7738,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Swamp layout — watch tight boardwalk bridges.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Necropolis",
@@ -6616,7 +7761,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Crypt passages — clear adds before focusing boss.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Ornate Chambers",
@@ -6634,7 +7784,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Palace halls — fast room-to-room clear.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Penitentiary",
@@ -6672,7 +7827,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Prison cells — tight corridors.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Port",
@@ -6690,7 +7850,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Docks & warehouses.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Rockpools",
@@ -6736,7 +7901,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Tidal coastal pools — great open clear.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Rupture",
@@ -6782,7 +7952,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Deadly physical one-shot boss — never roll straight back!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sanctuary",
@@ -6828,7 +8003,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Temple courtyard layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Seepage",
@@ -6846,7 +8026,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Tight underground drains.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sinking Spire",
@@ -6864,7 +8049,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Sunken tower corridors.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Slick",
@@ -6926,7 +8116,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Oil-slicked trenches — watch floor detonations.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Spider Woods",
@@ -6944,7 +8139,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Dense woods — watch ground visuals.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Spring",
@@ -6962,7 +8162,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open springs clearing.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Steaming Springs",
@@ -6980,7 +8185,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open hot springs — great map layout!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Stronghold",
@@ -6998,7 +8208,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Fortified castle keep.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sun Temple",
@@ -7016,7 +8231,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Temple halls — watch sunlit burning beams.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Trenches",
@@ -7034,7 +8254,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Narrow trench lanes — kite back to open crossings.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Vaal City",
@@ -7052,7 +8277,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "One of the deadliest map bosses in PoE 2 — respect her shield wall!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Vaal Factory",
@@ -7098,7 +8328,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Vaal industrial halls — watch doorways.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Vaal Foundry",
@@ -7144,7 +8379,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "DPS-check corridor — keep moving ahead of molten metal.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Vaal Ruins",
@@ -7162,7 +8402,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Ruined Vaal stonework.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Wayward Isle",
@@ -7180,7 +8425,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Coastal island map.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Wetlands",
@@ -7198,7 +8448,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open marshland.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Woodland",
@@ -7216,7 +8471,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open woodland trails.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Barren Atoll",
@@ -7234,7 +8494,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Circular island loop — fast clear layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Bleached Shoals",
@@ -7252,7 +8517,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open bleached sandbars.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Craggy Peninsula",
@@ -7270,7 +8540,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Peninsula loop layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Exhumed Ruins",
@@ -7288,7 +8563,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Ruined stone courtyards.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Forest Outpost",
@@ -7306,7 +8586,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Woodland camp layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Frigid Bluffs",
@@ -7324,7 +8609,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Snowy mountain cliffs.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Grazed Prairie",
@@ -7342,7 +8632,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Wide open prairie — top-tier layout for Breach & Delirium!",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Lush Isle",
@@ -7360,7 +8655,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Tropical island shoreline.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Razed Fields",
@@ -7407,7 +8707,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Open burnt farmlands.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Riverhold",
@@ -7445,7 +8750,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Fortified river crossings.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Rugosa",
@@ -7483,7 +8793,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Dense overgrown cliffs.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Scorched Cay",
@@ -7501,7 +8816,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Volcanic coast layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sinkhole",
@@ -7547,7 +8867,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Deep crater — follow spiral downward to boss.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sinter Rift",
@@ -7593,7 +8918,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Geothermal rift layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Slash",
@@ -7623,7 +8953,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Logged forest trails.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Sloughed Gully",
@@ -7641,7 +8976,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Winding canyon gully.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "Stagnant Basin",
@@ -7659,7 +8999,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Marshy basin layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     },
     {
       "name": "The Assembly",
@@ -7705,7 +9050,12 @@
       "nextZone": "Atlas Map",
       "exitTip": "Grand Oriath hall layout.",
       "rewards": [],
-      "connectedZones": []
+      "connectedZones": [],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll"
+      ]
     }
   ],
   "extraBosses": [
@@ -7740,6 +9090,12 @@
           "response": "Move smoothly in wide circles; preserve Honour and watch Ward hits (1.0 drains Honour!).",
           "effect": "Heavy Cold/Lightning + Honour drain."
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7773,6 +9129,12 @@
           "effect": "Trial fail at 7 Ruin stacks.",
           "kind": "mechanic"
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7817,6 +9179,12 @@
           "effect": "Heavy Fire/Cold/Chaos bursts.",
           "phase": "Phase 2 (<50% HP)"
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7833,6 +9201,12 @@
         "Decree of Flight / Divine Flight",
         "Her Declaration / Seraph's Heart (Lineage Supports)",
         "Atlas Passive Points"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7847,7 +9221,14 @@
         "Sevira's Signets / League Uniques",
         "The Reaper Challenge"
       ],
-      "notes": "Use the warlords' Vault Keys to obtain her Signets, then give the Signets to the Bloodbound Guardians in The Sanguar Sanctuary."
+      "notes": "Use the warlords' Vault Keys to obtain her Signets, then give the Signets to the Bloodbound Guardians in The Sanguar Sanctuary.",
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
     },
     {
       "boss": "Conqueror Warlords (Laukoto, Rithva & Eldra)",
@@ -7860,6 +9241,13 @@
         "Bloodvial of Rithva / Eldra (Reforging Bench)",
         "Castle Vault Keys & Sevira's Signets",
         "Conqueror League Uniques"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -7894,6 +9282,12 @@
           "response": "Circle close/laterally out of beam cones and avoid dense wave overlaps.",
           "effect": "All-Elemental + Chaos burst."
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7929,6 +9323,12 @@
           "response": "Hold big cooldowns while his shield is raised and step off glowing runic circles.",
           "effect": "Wasted burst / delayed blast."
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7942,6 +9342,13 @@
       "drops": [
         "Vorana Expedition Uniques",
         "Expedition Artifacts"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "reddit"
       ]
     },
     {
@@ -7954,6 +9361,12 @@
       "drops": [
         "Medved Expedition Uniques",
         "Expedition Artifacts"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7986,6 +9399,12 @@
           "response": "Wait until blinks finish before slow skills and keep Mana flask/recovery ready.",
           "effect": "Cold DoT + Mana drain."
         }
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     },
     {
@@ -7998,6 +9417,12 @@
       "drops": [
         "Expedition Pinnacle Uniques",
         "Top-Tier Verisium Rewards"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics"
       ]
     }
   ],
@@ -8045,6 +9470,62 @@
         "vault": "Plunder's Point (Deserted Post) & Endgame Expeditions",
         "reward": "Unlocks Weapon Runeforging, the 13 Ancient Runes, and Noble Expedition Runes."
       }
+    ],
+    "sources": [
+      "poe2db",
+      "poe2wiki",
+      "ggg",
+      "reddit"
     ]
+  },
+  "sourceDirectory": {
+    "poe2db": {
+      "id": "poe2db",
+      "name": "PoE2DB",
+      "url": "https://poe2db.tw/",
+      "note": "Datamined zones, bosses, skills, runes & quest rewards"
+    },
+    "poe2wiki": {
+      "id": "poe2wiki",
+      "name": "PoE2 Wiki",
+      "url": "https://www.poe2wiki.net/",
+      "note": "Community-maintained Path of Exile 2 mechanics & quest wiki"
+    },
+    "pathofexilegg": {
+      "id": "pathofexilegg",
+      "name": "PathOfExile.gg",
+      "url": "https://pathofexile.gg/",
+      "note": "PoE 2 1.0 launch campaign & permanent buff database"
+    },
+    "maxroll": {
+      "id": "maxroll",
+      "name": "Maxroll PoE2",
+      "url": "https://maxroll.gg/poe2",
+      "note": "Campaign walkthroughs, boss mechanics & endgame guides"
+    },
+    "mobalytics": {
+      "id": "mobalytics",
+      "name": "Mobalytics PoE2",
+      "url": "https://mobalytics.gg/poe-2",
+      "note": "Campaign routes, boss tips & build mechanics guides"
+    },
+    "poevault": {
+      "id": "poevault",
+      "name": "PoE-Vault",
+      "url": "https://www.poe-vault.com/poe2",
+      "note": "Campaign permanent bonuses & boss reference guides"
+    },
+    "reddit": {
+      "id": "reddit",
+      "name": "r/PathOfExile2 Community",
+      "url": "https://www.reddit.com/r/PathOfExile2/",
+      "note": "Live 1.0 player verifications & bug reports"
+    },
+    "ggg": {
+      "id": "ggg",
+      "name": "Official GGG PoE 2 Notes",
+      "url": "https://www.pathofexile.com/forum",
+      "note": "Official Path of Exile 2 1.0 Conquerors of Wraeclast patch notes"
+    }
   }
 }

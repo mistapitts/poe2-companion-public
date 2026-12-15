@@ -1153,6 +1153,10 @@ app.whenReady().then(async () => {
     diagLog?.record('log', 'verisium:detected', { id: ev?.id, status: ev?.status, zone: ev?.zone });
     mainWindow?.webContents.send('overlay:verisium-event', ev);
   });
+  logWatcher.on('quest-progress', (ev) => {
+    diagLog?.record('log', 'quest:progress', { kind: ev?.kind, zone: ev?.completedZone || ev?.zone, rewardId: ev?.rewardId || null });
+    mainWindow?.webContents.send('overlay:quest-progress', ev);
+  });
   logWatcher.on('trade-action', () => {
     diagLog?.record('log', 'trade:action-detected');
     const cur = loadClientConfig();
@@ -1235,6 +1239,83 @@ app.whenReady().then(async () => {
     byScope[safeKey] = merged;
     const saved = saveClientConfig({ verisiumProgressByScope: byScope });
     return { ok: true, scopeKey: safeKey, progress: merged, clientConfig: saved };
+  });
+  ipcMain.handle('char-progress:patch', (_e, { charKey = 'default', patch = {} } = {}) => {
+    const safeKey = String(charKey || 'default').trim().toLowerCase().slice(0, 96) || 'default';
+    const curCfg = loadClientConfig();
+    const allProg = { ...(curCfg.characterProgress || {}) };
+    const prev = (allProg[safeKey] && typeof allProg[safeKey] === 'object')
+      ? allProg[safeKey]
+      : { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
+
+    const visitedMap = new Map();
+    for (const z of [...(prev.visitedZones || []), ...(Array.isArray(patch.addVisitedZones) ? patch.addVisitedZones : []), ...(Array.isArray(patch.visitedZones) ? patch.visitedZones : [])]) {
+      const s = String(z || '').trim();
+      if (s && !visitedMap.has(s.toLowerCase())) visitedMap.set(s.toLowerCase(), s);
+    }
+
+    const checkedSet = new Set(Array.isArray(prev.checkedRewards) ? prev.checkedRewards : []);
+    const uncheckedSet = new Set(Array.isArray(prev.uncheckedRewards) ? prev.uncheckedRewards : []);
+    const sources = { ...(prev.rewardSources && typeof prev.rewardSources === 'object' ? prev.rewardSources : {}) };
+
+    // Explicit manual toggle (always wins)
+    if (patch.manualToggle && patch.manualToggle.rewardId) {
+      const rid = String(patch.manualToggle.rewardId);
+      if (patch.manualToggle.checked) {
+        checkedSet.add(rid);
+        uncheckedSet.delete(rid);
+        sources[rid] = 'manual';
+      } else {
+        checkedSet.delete(rid);
+        uncheckedSet.add(rid);
+        delete sources[rid];
+      }
+    }
+
+    // Auto-check rewards from PoB2 or Client.txt (never overrides explicit manual uncheck or re-labels existing sourceless manual checks!)
+    if (Array.isArray(patch.autoAddRewards)) {
+      const src = String(patch.autoAddSource || 'pob2');
+      for (const rawId of patch.autoAddRewards) {
+        const rid = String(rawId || '').trim();
+        if (!rid || uncheckedSet.has(rid)) continue;
+        if (!checkedSet.has(rid)) {
+          checkedSet.add(rid);
+          sources[rid] = src;
+        }
+      }
+    }
+
+    // Reconcile PoB2 missing IDs: remove stale 'pob2' auto-checks while strictly preserving 'manual' & 'clientlog' checks!
+    if (Array.isArray(patch.reconcilePobMissing)) {
+      for (const rawId of patch.reconcilePobMissing) {
+        const rid = String(rawId || '').trim();
+        if (!rid) continue;
+        if (checkedSet.has(rid) && sources[rid] === 'pob2') {
+          checkedSet.delete(rid);
+          delete sources[rid];
+        }
+      }
+    }
+
+    const nextEntry = {
+      ...prev,
+      visitedZones: Array.from(visitedMap.values()),
+      checkedRewards: Array.from(checkedSet),
+      uncheckedRewards: Array.from(uncheckedSet),
+      rewardSources: sources,
+    };
+
+    if (typeof patch.questProgressOrder === 'number') {
+      nextEntry.questProgressOrder = patch.allowQuestRewind
+        ? patch.questProgressOrder
+        : Math.max(Number(prev.questProgressOrder || 0), patch.questProgressOrder);
+    }
+    if (patch.manualStepOrder !== undefined) {
+      nextEntry.manualStepOrder = patch.manualStepOrder;
+    }
+
+    const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry } });
+    return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
   });
   ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false, reset = false } = {}) => {
     if (!entryId) return { ok: false, error: 'Missing entryId' };

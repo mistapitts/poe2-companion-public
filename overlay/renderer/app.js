@@ -172,12 +172,25 @@ async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {
   return cur;
 }
 
+function renderZoneDialogueWarning() {
+  const wrap = $('zone-dialogue-warning');
+  if (!wrap) return;
+  const st = state.verisiumDialogueStatus;
+  const shouldShow = Boolean(st && st.found && st.enabled === false && !state.zoneDialogueWarningHidden);
+  wrap.classList.toggle('hidden', !shouldShow);
+  if (!shouldShow) {
+    $('zone-dialogue-warn-detail')?.classList.add('hidden');
+  }
+  if (typeof reconcileHudHoverPassthrough === 'function') reconcileHudHoverPassthrough();
+}
+
 function applyVerisiumDialogueStatus(status) {
   if (!status || !status.ok) return false;
   const prevTs = Number(state.verisiumDialogueStatus?.checkedAt || 0);
   const nextTs = Number(status.checkedAt || Date.now());
   if (prevTs && nextTs < prevTs) return false;
   state.verisiumDialogueStatus = { ...status, checkedAt: nextTs };
+  renderZoneDialogueWarning();
   return true;
 }
 
@@ -579,14 +592,24 @@ function getActiveCharProgress() {
   return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
 }
 
-async function saveActiveCharProgress(patch) {
-  const key = getActiveCharKey();
-  const cur = getActiveCharProgress();
+async function patchCharProgressAtomic(charKey, patch) {
+  const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
+  if (api.patchCharProgress) {
+    const res = await api.patchCharProgress(safeKey, patch);
+    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    return res?.entry || getActiveCharProgress();
+  }
+  const map = state.clientConfig?.characterProgress || {};
+  const cur = map[safeKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
   const nextEntry = { ...cur, ...patch };
   state.clientConfig = await api.saveClientConfig({
-    characterProgress: { [key]: nextEntry },
+    characterProgress: { [safeKey]: nextEntry },
   });
   return nextEntry;
+}
+
+async function saveActiveCharProgress(patch, { charKey = null } = {}) {
+  return patchCharProgressAtomic(charKey || getActiveCharKey(), patch);
 }
 
 const QUEST_DWELL_MS = 30_000;
@@ -659,11 +682,55 @@ async function nudgeQuestStep(delta) {
   let idx = steps.findIndex((s) => s >= curOrder);
   if (idx === -1) idx = steps.length - 1;
   const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + delta));
-  await saveActiveCharProgress({ manualStepOrder: steps[nextIdx] });
+  await saveActiveCharProgress({ manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true });
   renderZoneGuideWidget();
   const targetZ = state.allCampaignZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown);
   if (targetZ) showToast('Quest Step Updated', `Active Quest: Act ${targetZ.act} · ${targetZ.name}`);
 }
+
+function isRealCharacterName(name = '') {
+  const s = String(name || '').trim();
+  if (!s) return false;
+  if (/^(?:default|exile|unnamed|unknown)$/i.test(s)) return false;
+  if (/\(lvl\s*\d+|\(lvl\s*\?\)/i.test(s)) return false;
+  return true;
+}
+
+async function syncPobQuestBuffsIntoCharProgress(build) {
+  const qb = build?.pobQuestBuffs;
+  if (!qb || !qb.detected) return false;
+  if (build?.source === 'pob2-paste') return false;
+  const buildChar = String(build?.characterName || '').trim();
+  if (!isRealCharacterName(buildChar)) return false;
+  const targetKey = buildChar.toLowerCase();
+  const collectedIds = Array.isArray(qb.collectedIds) ? qb.collectedIds : [];
+  const missingIds = Array.isArray(qb.missingIds) ? qb.missingIds : [];
+  if (!collectedIds.length && !missingIds.length) return false;
+
+  await patchCharProgressAtomic(targetKey, {
+    autoAddRewards: collectedIds,
+    autoAddSource: 'pob2',
+    reconcilePobMissing: missingIds,
+  });
+  if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
+    renderPoE2GuideView();
+  }
+  return true;
+}
+
+window.POE2_SYNC_POB_QUEST_BUFFS = (build) => {
+  syncPobQuestBuffsIntoCharProgress(build).catch(() => {});
+};
+
+window.POE2_OPEN_GUIDE_SUBTAB = (subTab = 'buffs') => {
+  state.guideSubTab = subTab;
+  if ($('guide-search-input')) $('guide-search-input').value = '';
+  document.querySelectorAll('.guide-subtab-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.guideSub === subTab);
+  });
+  switchTab('guide');
+  renderPoE2GuideView();
+};
 
 function renderPoE2GuideView() {
   if (!window.POE2_GUIDE) return;
@@ -671,17 +738,16 @@ function renderPoE2GuideView() {
     containerEl: $('guide-accordion'),
     allZones: state.allCampaignZones,
     extraBosses: state.extraBosses,
+    sourceDirectory: state.sourceDirectory || null,
     subTab: state.guideSubTab,
     searchQuery: $('guide-search-input')?.value || '',
     charProgress: getActiveCharProgress(),
     verisiumProgress: getVerisiumProgress(),
     dialogueStatus: state.verisiumDialogueStatus,
     onToggleReward: async (rewardId, checked) => {
-      const cur = getActiveCharProgress();
-      const set = new Set(cur.checkedRewards || []);
-      if (checked) set.add(rewardId);
-      else set.delete(rewardId);
-      await saveActiveCharProgress({ checkedRewards: Array.from(set) });
+      await patchCharProgressAtomic(getActiveCharKey(), {
+        manualToggle: { rewardId, checked: Boolean(checked) },
+      });
       renderPoE2GuideView();
     },
     onToggleVerisium: async (entryId, checked) => {
@@ -962,6 +1028,7 @@ function renderZoneGuideWidget() {
   }
 
   $('zone-widget-body').innerHTML = parts.join('');
+  renderZoneDialogueWarning();
   reconcileHudHoverPassthrough();
 }
 
@@ -1086,6 +1153,7 @@ async function populatePreviewZonesDropdown() {
     const data = await localFetch('/api/campaign/zones');
     state.allCampaignZones = data.zones || [];
     state.extraBosses = data.extraBosses || [];
+    state.sourceDirectory = data.sourceDirectory || null;
     if ($('guide-sync-meta')) {
       $('guide-sync-meta').textContent = `Acts 1–6 (1.0 Launch · ${data.source === 'live-github' ? 'Live Synced' : 'Built-In'}${data.updatedAt ? ` ${data.updatedAt}` : ''})`;
     }
@@ -3895,6 +3963,51 @@ async function init() {
     e.stopPropagation();
     handleBossHudTrigger(btn);
   });
+  $('zone-dialogue-warn-toggle')?.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    $('zone-dialogue-warn-detail')?.classList.toggle('hidden');
+    if (typeof reconcileHudHoverPassthrough === 'function') reconcileHudHoverPassthrough();
+  });
+  $('zone-dialogue-recheck-btn')?.addEventListener('mousedown', async (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Checking...';
+    try {
+      const st = await refreshVerisiumDialogueStatus({ rerender: true });
+      if (st?.enabled === true) {
+        showToast('✅ Dialogue Logging is ON!', 'Quest completions & Verisium Runestones will now track automatically.');
+      } else if (st?.enabled === false) {
+        showToast('Still OFF in PoE 2', 'Go to PoE 2 Options → UI → Chat → Output Dialogue to Chat (ON), click Save, then Re-check.');
+      } else {
+        showToast('Could Not Read PoE 2 Config', 'Verify Options → UI → Chat → Output Dialogue to Chat (ON) directly in PoE 2.');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+  $('zone-dialogue-dismiss-btn')?.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.zoneDialogueWarningHidden = true;
+    renderZoneDialogueWarning();
+  });
+  document.addEventListener('click', (e) => {
+    const extBtn = e.target?.closest?.('[data-open-external]');
+    if (!extBtn) return;
+    const url = String(extBtn.dataset.openExternal || '').trim();
+    if (/^https?:\/\//i.test(url)) {
+      e.preventDefault();
+      api.openExternal?.(url);
+    }
+  });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.guideSubTab = btn.dataset.guideSub;
@@ -4614,6 +4727,64 @@ async function init() {
     renderZoneGuideWidget();
     if (ev.status === 'auto') {
       showToast('🔮 Verisium Unlocked!', `${ev.zone || 'Runestone / Vault'} auto-checked from Farrow's dialogue!`);
+    }
+  });
+  api.onQuestProgress?.(async (ev) => {
+    if (!ev || !ev.kind) return;
+    const evCharKey = isRealCharacterName(ev.characterName)
+      ? String(ev.characterName).trim().toLowerCase()
+      : getActiveCharKey();
+    const curMap = state.clientConfig?.characterProgress || {};
+    const cur = curMap[evCharKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
+
+    if (ev.kind === 'reward-prompt') {
+      showToast('★ +2 Passive Skill Points Used', `Check off which quest book you used in PoE2 Guide → Permanent Buffs${ev.zone ? ` (used in ${ev.zone})` : ''}.`);
+      return;
+    }
+    if (ev.kind === 'reward' && ev.rewardId) {
+      if ((cur.uncheckedRewards || []).includes(ev.rewardId)) return;
+      if ((cur.checkedRewards || []).includes(ev.rewardId)) return;
+      await patchCharProgressAtomic(evCharKey, {
+        autoAddRewards: [ev.rewardId],
+        autoAddSource: 'clientlog',
+      });
+      if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
+        renderPoE2GuideView();
+      }
+      showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
+      return;
+    }
+    if (ev.kind === 'quest-complete' && ev.completedZone) {
+      const allZ = state.allCampaignZones || [];
+      const doneZ = allZ.find((z) => String(z.name || '').toLowerCase() === String(ev.completedZone || '').toLowerCase());
+      if (!doneZ || typeof doneZ.stepOrder !== 'number') return;
+
+      let targetZ = ev.nextZone
+        ? allZ.find((z) => String(z.name || '').toLowerCase() === String(ev.nextZone || '').toLowerCase() && typeof z.stepOrder === 'number')
+        : null;
+      if (!targetZ) {
+        const ordered = allZ
+          .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
+          .sort((a, b) => a.stepOrder - b.stepOrder);
+        targetZ = ordered.find((z) => z.stepOrder > doneZ.stepOrder) || null;
+      }
+      if (!targetZ || typeof targetZ.stepOrder !== 'number') return;
+
+      const view = window.POE2_GUIDE?.resolveSmartZoneView?.({
+        guide: state.currentZoneGuide,
+        allZones: allZ,
+        charProgress: cur,
+      });
+      const currentOrder = Number(view?.effectiveOrder || cur.questProgressOrder || 0);
+      if (currentOrder > doneZ.stepOrder) return;
+
+      const questPatch = { questProgressOrder: targetZ.stepOrder };
+      if (!cur.manualStepOrder || (cur.manualStepOrder >= doneZ.stepOrder && cur.manualStepOrder <= targetZ.stepOrder)) {
+        questPatch.manualStepOrder = null;
+      }
+      await patchCharProgressAtomic(evCharKey, questPatch);
+      renderZoneGuideWidget();
+      showToast('✓ Quest Auto-Completed', `${ev.reason || ev.completedZone} → Next: ${targetZ.name}`);
     }
   });
 function compareSemverPublic(a = '0.0.0', b = '0.0.0') {

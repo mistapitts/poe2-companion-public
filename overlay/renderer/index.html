@@ -19,6 +19,17 @@
 
   <!-- FLOATING WIDGET 1: Campaign Speedrun, Zone Rewards & Boss Dodge Tips -->
   <div id="widget-zoneGuide" class="hud-widget hud-card zone-card hidden" data-widget="zoneGuide">
+    <div id="zone-dialogue-warning" class="zone-dialogue-warning hud-interactive hidden">
+      <button type="button" id="zone-dialogue-warn-toggle" class="zone-dialogue-warn-btn">⚠ Some quests may need to be manually completed with the check mark. <u>Click here to learn more.</u></button>
+      <div id="zone-dialogue-warn-detail" class="zone-dialogue-warn-detail hidden">
+        <div><strong>Why?</strong> PoE 2's <strong>Output Dialogue to Chat</strong> setting is currently OFF, so boss &amp; NPC quest completions aren't written to <code>Client.txt</code>.</div>
+        <div style="margin-top:3px;">For automatic quest &amp; Verisium Runestone tracking, turn it on in PoE 2: <strong>Options → UI → Chat → Output Dialogue to Chat (ON)</strong> and click <strong>Save</strong>. <span class="muted">(PoE2 Companion is 100% read-only and never edits your game files.)</span></div>
+        <div class="form-actions" style="margin-top:5px;">
+          <button type="button" id="zone-dialogue-recheck-btn" class="btn btn-primary btn-sm">↻ Re-check Setting</button>
+          <button type="button" id="zone-dialogue-dismiss-btn" class="btn btn-secondary btn-sm">Hide</button>
+        </div>
+      </div>
+    </div>
     <div class="hud-widget-header drag-handle">
       <div class="header-left">
         <span class="badge badge-blue" id="zone-widget-act">Act 1</span>
@@ -536,6 +547,13 @@
             </div>
           </div>
         </div>
+        <div class="tab-creator-credit">
+          <span>Powered by <strong>Path of Building Community (PoE2)</strong></span>
+          <span class="credit-links">
+            <button type="button" class="credit-link-btn" data-open-external="https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2">GitHub ↗</button>
+            <button type="button" class="credit-link-btn credit-support" data-open-external="https://github.com/sponsors/Wires77">♥ Sponsor PoB2 Dev (Wires77) ↗</button>
+          </span>
+        </div>
       </section>
 
       <!-- TAB 2: AWAKENED-STYLE PRICE CHECK (WORKS ON RITUAL REWARDS + WAYSTONE DANGER) -->
@@ -610,6 +628,14 @@
             </div>
           </div>
         </div>
+        <div class="tab-creator-credit">
+          <span>Inspired by <strong>Exiled Exchange 2</strong> (Kvan7) &amp; <strong>Awakened PoE Trade</strong> (SnosMe)</span>
+          <span class="credit-links">
+            <button type="button" class="credit-link-btn" data-open-external="https://github.com/Kvan7/Exiled-Exchange-2">Exiled Exchange 2 ↗</button>
+            <button type="button" class="credit-link-btn" data-open-external="https://github.com/SnosMe/awakened-poe-trade">Awakened PoE Trade ↗</button>
+            <button type="button" class="credit-link-btn credit-support" data-open-external="https://www.patreon.com/awakened_poe_trade">♥ Support on Patreon ↗</button>
+          </span>
+        </div>
       </section>
 
       <!-- TAB 3: CUSTOM REGEX FILTER CREATOR (+ SAVED WAYSTONE DANGER FILTERS) -->
@@ -649,6 +675,14 @@
         </div>
         <div class="regex-label">Browse Filters by Item Type (Shortest Safe Phrasing Shown — Click to Open)</div>
         <div id="regex-catalog-accordion" class="regex-accordion"></div>
+        <div class="tab-creator-credit">
+          <span>Regex patterns inspired by <strong>poe.re</strong> (veiset)</span>
+          <span class="credit-links">
+            <button type="button" class="credit-link-btn" data-open-external="https://poe.re/">poe.re ↗</button>
+            <button type="button" class="credit-link-btn" data-open-external="https://github.com/veiset/poe.re">GitHub ↗</button>
+            <button type="button" class="credit-link-btn credit-support" data-open-external="https://www.buymeacoffee.com/veiset">♥ Buy veiset a Coffee ↗</button>
+          </span>
+        </div>
       </section>
 
       <!-- TAB 3B: POE2 GUIDE (6-ACT ZONES, QUESTS, BOSS DIRECTORY & PERMANENT BUFFS) -->
@@ -659,15 +693,25 @@
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="bosses">☠ Boss Directory</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="buffs">★ Permanent Buffs</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="verisium">🔮 Verisium Runes</button>
+            <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="runes">🔥 Runes &amp; Idols</button>
             <button class="btn btn-secondary btn-sm guide-subtab-btn" data-guide-sub="trials">🏛️ Ascendancy Trials</button>
           </div>
           <span id="guide-sync-meta" class="muted small">Acts 1–6 (1.0 Launch · Auto-Updates Without Reinstall)</span>
         </div>
         <div class="kb-toolbar">
-          <input id="guide-search-input" type="text" placeholder="Search quest name, area, map, boss name (e.g. Rust King, Manoki, Hooded One, Spirit, Rakiata)..." />
+          <input id="guide-search-input" type="text" placeholder="Search quest name, area, map, boss name, rune, or soul core..." />
           <button id="guide-sync-btn" class="btn btn-secondary btn-sm" title="Download latest Acts 1–6 quest & boss updates from GitHub without reinstalling">↻ Check for Guide Updates</button>
         </div>
         <div id="guide-accordion" class="regex-accordion"></div>
+        <div class="tab-creator-credit">
+          <span>Data sourced from community creators: <strong>PoE2DB</strong> (chuanhsing), <strong>PoE2 Wiki</strong>, <strong>PathOfExile.gg</strong>, <strong>Maxroll</strong> &amp; <strong>Mobalytics</strong></span>
+          <span class="credit-links">
+            <button type="button" class="credit-link-btn" data-open-external="https://poe2db.tw/">PoE2DB ↗</button>
+            <button type="button" class="credit-link-btn credit-support" data-open-external="https://www.patreon.com/chuanhsing">♥ Support PoE2DB ↗</button>
+            <button type="button" class="credit-link-btn" data-open-external="https://www.poe2wiki.net/">PoE2 Wiki ↗</button>
+            <button type="button" class="credit-link-btn" data-open-external="https://pathofexile.gg/">PathOfExile.gg ↗</button>
+          </span>
+        </div>
       </section>
 
       <!-- TAB 4: AD-FREE POE NINJA PRICES HUB (ALL 13 LIVE POE 2 CATEGORIES!) -->
@@ -687,6 +731,13 @@
         <div id="ninja-category-pills" class="ninja-cat-pills"></div>
         <div id="ninja-meta" class="muted small">Live ad-free PoE 2 prices from poe.ninja</div>
         <div id="ninja-list" class="ninja-list"></div>
+        <div class="tab-creator-credit">
+          <span>Live economy data powered by <strong>poe.ninja</strong> (rasmuskl) — consider supporting the creator!</span>
+          <span class="credit-links">
+            <button type="button" class="credit-link-btn" data-open-external="https://poe.ninja/poe2">poe.ninja ↗</button>
+            <button type="button" class="credit-link-btn credit-support" data-open-external="https://www.patreon.com/rasmuskl">♥ Support poe.ninja on Patreon ↗</button>
+          </span>
+        </div>
       </section>
 
       <!-- TAB 5: PERSONAL KNOWLEDGE BASE -->
@@ -1004,7 +1055,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.15</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.16</span>
       </div>
     </div>
   </div>

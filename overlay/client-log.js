@@ -68,6 +68,113 @@ const WHISPER_TO_RE = /@To\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
 const TRADE_TELEPORT_RE = /You have entered [^\r\n]*Hideout\b/i;
 const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
 
+// System & authentic NPC/Boss dialogue quest & permanent-buff detectors (strictly ignores player chat #, $, %, &, @)
+const CLIENT_LOG_HEADER_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+[0-9a-f]+\s+\[INFO Client \d+\]\s*(.+)$/i;
+const PASSIVE_BOOK_GRANT_RE = /^:\s*You have received\s+2\s+(?:Weapon Set\s+)?Passive Skill Points\.?$/i;
+
+// Only combat quest zones where the +2 book drops directly (town turn-in books prompt the user to confirm so using a saved book in town never mischecks the wrong quest!)
+const PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD = {
+  'hunting grounds': 'a1_crowbell_sp',
+  'the hunting grounds': 'a1_crowbell_sp',
+  'keth': 'a2_kabala_sp',
+  'jungle ruins': 'a3_silverfist_sp',
+  'aggorat': 'a3_sacrificial_sp',
+  'trial of the ancestors': 'a4_hinekora_sp',
+  'the grand arena': 'a5_thrax_sp',
+  'grand arena': 'a5_thrax_sp',
+  'den of pleasure': 'a5_armando_sp',
+  "oriana's dream": 'a6_oriana_sp',
+  'nexus of nightmare': 'a6_the_beast_sp',
+};
+
+const QUEST_DIALOGUE_RULES = [
+  {
+    re: /^(?:Jamanra,\s*the Risen King:\s*We will finish this,\s*but not today\.|Sekhema Asala:\s*(?:This is no natural sandstorm!.*|.*return to the caravan and entreat Zarka.*))/i,
+    allowedZones: ['the halani gates'],
+    completedZone: 'The Halani Gates',
+    nextZone: 'Keth',
+    reason: 'Jamanra retreated at The Halani Gates',
+  },
+  {
+    re: /^(?:Count Geonor|The Hooded One):\s*(?:.*(?:the wolf is slain|Geonor is dead|Count is dead|travel east to the Vastiri|to the Vastiri Desert).*)/i,
+    allowedZones: ['ogham manor'],
+    completedZone: 'Ogham Manor',
+    nextZone: 'The Ardura Caravan',
+    reason: 'Defeated Count Geonor in Ogham Manor',
+  },
+  {
+    re: /^(?:Sekhema Asala|The Hooded One):\s*(?:.*(?:Jamanra is no more|Risen King has fallen|the Dreadnought is).*)/i,
+    allowedZones: ['dreadnought', 'dreadnought vanguard'],
+    completedZone: 'Dreadnought',
+    nextZone: 'Ziggurat Encampment',
+    reason: 'Defeated Jamanra, the Abomination',
+  },
+  {
+    re: /^Doryani:\s*(?:.*(?:I yield|Stay your hand|enough,\s*exile).*)/i,
+    allowedZones: ['the black chambers', 'black chambers'],
+    completedZone: 'The Black Chambers',
+    nextZone: 'Kingsmarch',
+    reason: 'Defeated Doryani in The Black Chambers',
+  },
+];
+
+function extractClientLogPayload(line) {
+  const s = String(line || '').trim();
+  if (!s) return '';
+  const m = s.match(CLIENT_LOG_HEADER_RE);
+  if (m) return m[1].trim();
+  // If line has a bracketed engine prefix without standard timestamp, split on FIRST '] ' (never lastIndexOf!)
+  if (s.startsWith('[')) {
+    const idx = s.indexOf('] ');
+    if (idx >= 0) return s.slice(idx + 2).trim();
+  }
+  return '';
+}
+
+function parseQuestAndBuffEventLine(line, currentZone = '') {
+  const payload = extractClientLogPayload(line);
+  if (!payload) return null;
+  // Strictly reject player chat channels (# global, $ trade, % party, & guild, @ whisper)
+  if (/^[#$%&@]/.test(payload)) return null;
+
+  const zKey = String(currentZone || '').trim().toLowerCase();
+
+  if (PASSIVE_BOOK_GRANT_RE.test(payload)) {
+    const rewardId = PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD[zKey] || null;
+    if (rewardId) {
+      return {
+        kind: 'reward',
+        rewardId,
+        zone: currentZone || '',
+        label: '+2 Passive Skill Points',
+      };
+    }
+    return {
+      kind: 'reward-prompt',
+      zone: currentZone || '',
+      label: '+2 Passive Skill Points',
+    };
+  }
+
+  // Authentic NPC/Boss dialogue never starts with ':'
+  if (payload.startsWith(':')) return null;
+  for (const rule of QUEST_DIALOGUE_RULES) {
+    if (rule.re.test(payload)) {
+      if (Array.isArray(rule.allowedZones) && rule.allowedZones.length) {
+        if (!zKey || !rule.allowedZones.includes(zKey)) continue;
+      }
+      return {
+        kind: 'quest-complete',
+        completedZone: rule.completedZone,
+        nextZone: rule.nextZone,
+        zone: currentZone || rule.completedZone,
+        reason: rule.reason,
+      };
+    }
+  }
+  return null;
+}
+
 function findClientLogPath(customPath = '', runningExePath = '') {
   if (customPath && fs.existsSync(customPath)) return customPath;
   if (runningExePath) {
@@ -256,6 +363,9 @@ class ClientLogWatcher extends EventEmitter {
     let lastZone = null;
     let lastChar = null;
     let runningZone = this.currentZone || '';
+    let runningChar = this.character || null;
+    const deferredVerisium = [];
+    const deferredQuest = [];
 
     for (const line of text.split(/\r?\n/)) {
       const zone = parseZoneFromLine(line);
@@ -265,7 +375,10 @@ class ClientLogWatcher extends EventEmitter {
       }
 
       const ch = parseCharacterLevelLine(line);
-      if (ch) lastChar = ch;
+      if (ch) {
+        lastChar = ch;
+        runningChar = ch;
+      }
 
       if (!initial) {
         const whisper = parseWhisperLine(line);
@@ -279,17 +392,17 @@ class ClientLogWatcher extends EventEmitter {
         if (line.includes('Farrow:')) {
           const verisiumEv = parseVerisiumLine(line, runningZone);
           if (verisiumEv) {
-            this.emit('verisium', verisiumEv);
+            deferredVerisium.push({ ...verisiumEv, characterName: runningChar?.name || '' });
           }
+        }
+        const questEv = parseQuestAndBuffEventLine(line, runningZone);
+        if (questEv) {
+          deferredQuest.push({ ...questEv, characterName: runningChar?.name || '' });
         }
       }
     }
 
-    if (lastZone && lastZone !== this.currentZone) {
-      this.currentZone = lastZone;
-      this.emit('zone', { zone: lastZone, initial });
-    }
-
+    // Emit character & zone identity updates BEFORE flushing quest/verisium events from the same chunk!
     if (lastChar) {
       const changed =
         !this.character ||
@@ -300,6 +413,18 @@ class ClientLogWatcher extends EventEmitter {
         this.character = lastChar;
         this.emit('character', { ...lastChar, initial });
       }
+    }
+
+    if (lastZone && lastZone !== this.currentZone) {
+      this.currentZone = lastZone;
+      this.emit('zone', { zone: lastZone, initial });
+    }
+
+    for (const vEv of deferredVerisium) {
+      this.emit('verisium', vEv);
+    }
+    for (const qEv of deferredQuest) {
+      this.emit('quest-progress', qEv);
     }
   }
 
@@ -318,4 +443,5 @@ module.exports = {
   parseCharacterLevelLine,
   parseWhisperLine,
   parseOutgoingTradeActionLine,
+  parseQuestAndBuffEventLine,
 };

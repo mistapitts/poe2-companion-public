@@ -3,7 +3,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
-const { looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
+const { looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild } = require('../hub/pob-parser');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 
 const POB_LATEST_INSTALLER_URL =
@@ -432,6 +432,13 @@ class Pob2Bridge {
         }
       } catch {
         // non-fatal; return original saved build
+      }
+    }
+    if (saved.rawXml && !saved.pobQuestBuffs) {
+      try {
+        saved.pobQuestBuffs = extractPobQuestRewards(saved.rawXml, saved.level);
+      } catch {
+        // non-fatal
       }
     }
     return saved;
