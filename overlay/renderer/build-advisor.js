@@ -79,6 +79,7 @@
         waystoneTier: 'auto',
         farmingGoal: 'balanced',
         buttonComfort: 'medium',
+        tradeMode: 'both',
         sliderMode: 'auto',
         focusTick: 4,
         maxSupportTier: 0,
@@ -99,6 +100,7 @@
       scenarios: null,
       pobLab: null,
       pobLabCalcRev: -1,
+      lastLabCharLevel: null,
       emotionPrices: null,
       activeSubTab: 'lab', // Default: 1. PoB2 Lab -> 2. Upgrade Shopper -> 3. Build Coach
       targetBuildInput: '',
@@ -909,11 +911,83 @@
       pill.textContent = `✓ Live Local PoB2 Engine${ver} Ready ($0 AI · Read-Only)`;
     }
 
+    function detectCampaignContext() {
+      const zoneName = String(state.currentZone || state.currentZoneGuide?.name || '').trim();
+      const furthest = String(state.autoCharacter?.furthestAct || '').trim();
+      const lvl = Number(state.autoCharacter?.level || bState.build?.level || 0);
+      // Endgame hubs (Ziggurat Refuge, Hideout, Atlas maps) must NEVER be misclassified as Campaign for endgame characters!
+      if (/\b(?:hideout|atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
+        return { inCampaign: false, actNum: 0, actLabel: '' };
+      }
+      if (/ziggurat refuge/i.test(zoneName) && (/endgame/i.test(furthest) || lvl >= 65)) {
+        return { inCampaign: false, actNum: 0, actLabel: '' };
+      }
+      const actRaw = state.currentZoneGuide?.act;
+      if (typeof actRaw === 'number' && actRaw >= 1 && actRaw <= 6) {
+        return { inCampaign: true, actNum: actRaw, actLabel: `Act ${actRaw}` };
+      }
+      if (typeof actRaw === 'string' && /endgame/i.test(actRaw)) {
+        return { inCampaign: false, actNum: 0, actLabel: '' };
+      }
+      const actMatch = furthest.match(/^Act\s*([1-6])$/i);
+      if (actMatch) {
+        const n = Number(actMatch[1]);
+        return { inCampaign: true, actNum: n, actLabel: `Act ${n}` };
+      }
+      if (/endgame/i.test(furthest)) {
+        return { inCampaign: false, actNum: 0, actLabel: '' };
+      }
+      if (lvl > 0 && lvl < 65) {
+        return { inCampaign: true, actNum: 0, actLabel: '' };
+      }
+      return { inCampaign: false, actNum: 0, actLabel: '' };
+    }
+
+    function getEffectiveWaystoneTier(ps = bState.playstyle) {
+      const raw = String(ps?.waystoneTier || 'auto').toLowerCase();
+      if (raw !== 'auto') return raw;
+      return detectCampaignContext().inCampaign ? 'campaign' : 'auto';
+    }
+
+    function doesLevelChangeAffectPob(prevLevel, nextLevel, ps = bState.playstyle) {
+      const prev = Number(prevLevel || 0);
+      const next = Number(nextLevel || 0);
+      if (!Number.isFinite(prev) || !Number.isFinite(next) || prev <= 0 || next <= 0 || prev === next) {
+        return false;
+      }
+      const lo = Math.min(prev, next);
+      const hi = Math.max(prev, next);
+      // Support gem tier unlock levels (T2=22, T3=41, T4/5=52) matter only when Max Gem Tier is Auto (0)
+      if (!Number(ps?.maxSupportTier || 0)) {
+        for (const tLvl of [22, 41, 52]) {
+          if (lo < tLvl && hi >= tLvl) return true;
+        }
+      }
+      // Enemy-level / Endgame Waystone brackets matter only when waystoneTier is Auto
+      if (String(ps?.waystoneTier || 'auto').toLowerCase() === 'auto') {
+        for (const wLvl of [66, 70, 75, 79]) {
+          if (lo < wLvl && hi >= wLvl) return true;
+        }
+      }
+      return false;
+    }
+
     function syncPlaystyleControlsFromState() {
       const ps = bState.playstyle;
-      if ($('build-waystone-select')) $('build-waystone-select').value = ps.waystoneTier || 'auto';
+      const wsSel = $('build-waystone-select');
+      if (wsSel) {
+        const camp = detectCampaignContext();
+        const autoOpt = wsSel.querySelector('option[value="auto"]');
+        if (autoOpt) {
+          autoOpt.textContent = camp.inCampaign
+            ? `Campaign${camp.actLabel ? ` (${camp.actLabel} · Auto)` : ' (Auto)'}`
+            : 'Auto (Endgame · By Level)';
+        }
+        wsSel.value = ps.waystoneTier || 'auto';
+      }
       if ($('build-goal-select')) $('build-goal-select').value = ps.farmingGoal || 'balanced';
       if ($('build-buttons-select')) $('build-buttons-select').value = ps.buttonComfort || 'medium';
+      if ($('build-trade-mode-select')) $('build-trade-mode-select').value = ps.tradeMode || 'both';
       const isAuto = ps.sliderMode !== 'manual';
       if ($('build-slider-auto-chk')) $('build-slider-auto-chk').checked = isAuto;
       if ($('build-focus-slider')) {
@@ -1028,13 +1102,17 @@
       renderLabView();
 
       try {
+        const campCtx = detectCampaignContext();
+        const liveCharLevel = Number(state.autoCharacter?.level || 0) || undefined;
         // Even before a user checks their Main Damage Skill(s), run a quick LOAD_XML so Character Snapshot
         // shows accurate Act-adjusted Resistances, EHP, and Passive Tree Outline!
         if (!selectedGroups.length) {
           const loadOnly = await api.pobEngineLoad({
             characterName: runChar,
             rawXml: runXml,
-            waystoneTier: bState.playstyle.waystoneTier,
+            waystoneTier: getEffectiveWaystoneTier(),
+            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            liveCharLevel,
             farmingGoal: bState.playstyle.farmingGoal,
           });
           if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev) return;
@@ -1049,11 +1127,14 @@
 
         const hasCachedAnoints = !forceRefreshAnoints && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
         const primaryGroupIdx = selectedGroups[0] || bState.build?.mainSocketGroup || undefined;
+        const effWaystone = getEffectiveWaystoneTier();
         const [loadRes, labRes] = await Promise.all([
           api.pobEngineLoad({
             characterName: runChar,
             rawXml: runXml,
-            waystoneTier: bState.playstyle.waystoneTier,
+            waystoneTier: effWaystone,
+            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            liveCharLevel,
             farmingGoal: bState.playstyle.farmingGoal,
             selectedSkillGroups: selectedGroups,
           }),
@@ -1061,7 +1142,9 @@
             characterName: runChar,
             rawXml: runXml,
             focusTick: bState.playstyle.sliderMode === 'auto' ? 4 : bState.playstyle.focusTick,
-            waystoneTier: bState.playstyle.waystoneTier,
+            waystoneTier: effWaystone,
+            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            liveCharLevel,
             farmingGoal: bState.playstyle.farmingGoal,
             includeAnoints: !hasCachedAnoints,
             socketGroupIndex: primaryGroupIdx,
@@ -1082,6 +1165,8 @@
           bState.scenarios = labRes.scenarios;
         }
         if (labRes?.ok) {
+          bState.lastLabCharLevel = Number(state.autoCharacter?.level || bState.build?.level || 0) || bState.lastLabCharLevel;
+          bState.lastLabWaystoneTier = effWaystone;
           // Measure local PoB2 Lab calculation duration BEFORE external poe.ninja price fetch!
           const elapsedMs = Math.max(1500, Math.min(60000, Date.now() - startedAt));
           await fetchEmotionPricesIfNeeded();
@@ -1892,8 +1977,11 @@
         ? '<span class="pob-delta-pill muted-pill" title="2-Handed weapon simulation accurately removed your Weapon 2 offhand">2H (no offhand)</span>'
         : '';
       const warnPill = s.warnings?.length
-        ? `<span class="pob-delta-pill warn" title="${esc(s.warnings.join(' · '))}">⚠ ${esc(s.warnings[0])}${s.warnings.length > 1 ? ` (+${s.warnings.length - 1})` : ''}</span>`
+        ? `<span class="pob-delta-pill warn" title="${esc(s.warnings.join(' · '))}">⚠ ${esc(s.warnings[0])}${s.warnings.length > 1 ? ` · +${s.warnings.length - 1} more alert${s.warnings.length > 2 ? 's' : ''}` : ''}</span>`
         : '<span class="pob-delta-pill">✅ Res &amp; Reqs OK</span>';
+      const unrecPill = Array.isArray(s.unrecognizedMods) && s.unrecognizedMods.length
+        ? `<span class="pob-delta-pill muted-pill" title="PoB2 did not parse ${s.unrecognizedMods.length} mod line(s): ${esc(s.unrecognizedMods.join(' | '))}">⚠ ${s.unrecognizedMods.length} Unparsed Mod${s.unrecognizedMods.length > 1 ? 's' : ''}</span>`
+        : '';
 
       const bundleCountLabel = isBundle
         ? (s.expectedSlots && s.expectedSlots > (s.slots?.length || 0)
@@ -1924,6 +2012,7 @@
               ${offhandHint}
               <span class="pob-delta-pill ${ehpCls}">${fmtDelta(s.ehpDeltaPct)} EHP</span>
               ${warnPill}
+              ${unrecPill}
             </div>
             <div class="pob-multiskill-grid">${chipsHtml}</div>
           </div>
@@ -1947,6 +2036,7 @@
             ${offhandHint}
             <span class="pob-delta-pill ${ehpCls}">${fmtDelta(s.ehpDeltaPct)} EHP</span>
             ${warnPill}
+            ${unrecPill}
           </div>
         </div>
       `;
@@ -1958,7 +2048,13 @@
       const dpsPart = perSkill.length >= 1
         ? perSkill.map((sk) => `${sk.shortName || sk.skillName}: ${formatSingleSkillDeltaText(sk)}`).join(', ')
         : `${fmtDelta(s.dpsDeltaPct)} ${s.dpsMetricLabel || 'DPS'}`;
-      return `PoB2 Sim (${s.slot || 'Gear'}): ${dpsPart}, ${fmtDelta(s.ehpDeltaPct)} EHP${s.warnings?.length ? ` | ${s.warnings.join('; ')}` : ''}`;
+      const manaPart = s.manaDelta && (s.manaDelta.costAfter !== s.manaDelta.costBefore || s.manaDelta.regenAfter !== s.manaDelta.regenBefore)
+        ? ` | Mana Cost ${s.manaDelta.costBefore}→${s.manaDelta.costAfter}, Mana Regen ${s.manaDelta.regenBefore}→${s.manaDelta.regenAfter}/s`
+        : '';
+      const unrecPart = Array.isArray(s.unrecognizedMods) && s.unrecognizedMods.length
+        ? ` | Unrecognized PoB2 Mods: ${s.unrecognizedMods.slice(0, 3).join('; ')}`
+        : '';
+      return `PoB2 Sim (${s.slot || 'Gear'}): ${dpsPart}, ${fmtDelta(s.ehpDeltaPct)} EHP${manaPart}${s.warnings?.length ? ` | ${s.warnings.join('; ')}` : ''}${unrecPart}`;
     }
 
     function renderListingSimBadgeHtml(l) {
@@ -1986,7 +2082,43 @@
       return '';
     }
 
-    function renderLiveListingRow(l, slot = '', simDomId = '') {
+    function renderPriceFixRiskBadge(l) {
+      if (!l || l.isInstantBuyout || !l.priceFixRisk) return '';
+      const r = l.priceFixRisk;
+      const score = Number(r.score || 0);
+      const cls = score >= 60 ? 'high' : score >= 30 ? 'medium' : 'low';
+      const icon = score >= 60 ? '🚨' : score >= 30 ? '⚠' : '✓';
+      const tip = (Array.isArray(r.reasons) && r.reasons.length ? r.reasons.join(' · ') : 'Estimated heuristic likelihood seller is price-fixing (listing low to snipe instead of selling)');
+      return `<span class="pricefix-pill ${cls}" title="${esc(`Estimated Price-Fix Risk (${score}% heuristic): ${tip}`)}">${icon} ${esc(score)}% Price-Fix Risk</span>`;
+    }
+
+    function partitionItemListings(rawListings = [], tradeMode = 'both', targetCleanCount = 3) {
+      const mode = String(tradeMode || 'both').toLowerCase();
+      const filtered = (Array.isArray(rawListings) ? rawListings : [])
+        .map((l, origIdx) => ({ l, origIdx }))
+        .filter(({ l }) => {
+          if (!l) return false;
+          if (mode === 'instant') return Boolean(l.isInstantBuyout);
+          if (mode === 'whisper') return !l.isInstantBuyout;
+          return true;
+        });
+
+      const primaryEntries = [];
+      const moreEntries = [];
+      let cleanCount = 0;
+      for (const entry of filtered) {
+        const isLikelyFixed = Boolean(!entry.l.isInstantBuyout && entry.l.priceFixRisk && Number(entry.l.priceFixRisk.score || 0) >= 70);
+        if (cleanCount < targetCleanCount) {
+          primaryEntries.push({ ...entry, collapsedPriceFix: isLikelyFixed });
+          if (!isLikelyFixed) cleanCount += 1;
+        } else {
+          moreEntries.push({ ...entry, collapsedPriceFix: isLikelyFixed });
+        }
+      }
+      return { filtered, primaryEntries, moreEntries };
+    }
+
+    function renderLiveListingRow(l, slot = '', simDomId = '', { collapsedPriceFix = false } = {}) {
       const typeBadge = l.isInstantBuyout
         ? `<span class="pill trade-instant">⚡ Merchant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''}</span>`
         : `<span class="pill trade-stash">💬 Stash Tab</span>`;
@@ -1995,9 +2127,10 @@
         : l.whisper
           ? `<button class="btn btn-primary btn-sm build-whisper-btn" data-whisper="${esc(l.whisper)}">📋 Copy Whisper</button>`
           : `<button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(l.tradeUrl)}">Open Trade Listing ↗</button>`;
+      const priceFixBadge = renderPriceFixRiskBadge(l);
       const purchaseOptionLine = l.isInstantBuyout
         ? `<span class="trade-purchase-meta instant">⚡ Travel to Hideout (Instant Buyout${l.goldFee ? ` · ${fmtNum(l.goldFee)}g` : ''})</span>`
-        : `<span class="trade-purchase-meta whisper">💬 Direct Whisper Only (In-Person Trade)</span>`;
+        : `<span class="trade-purchase-meta whisper">💬 Direct Whisper Only (In-Person Trade)</span>${priceFixBadge}`;
       const copyNameBtn = String(l.rarity || '').toLowerCase() === 'unique' && l.itemName
         ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(l.itemName)}" title="Copy Unique name to paste into PoE 2's in-game / Market">📋 Copy Name</button>`
         : '';
@@ -2010,7 +2143,7 @@
         ? '<span class="pill" style="font-size:10px;opacity:0.85;margin-left:4px;" title="Calculated before your latest character update — click Re-Shop Now to refresh">Prev Build</span>'
         : '';
 
-      return `
+      const innerHtml = `
         <div class="build-live-listing">
           <div class="build-live-top">
             <div>
@@ -2024,7 +2157,7 @@
             <div class="form-actions" style="align-items:flex-start;">
               <div class="trade-action-stack">
                 <div class="trade-action-row">${actionBtn}${copyNameBtn}${browserHint}</div>
-                ${purchaseOptionLine}
+                <div class="trade-purchase-line">${purchaseOptionLine}</div>
               </div>
               <button class="btn btn-secondary btn-sm build-ask-trigger" data-sim-ask-id="${esc(simDomId)}" data-chip-type="Trade Listing" data-slot="${esc(slot)}" data-tag="${esc(`${l.itemName} (${l.priceText})`)}" data-detail="${esc(l.pobSim?.ok ? formatSimDetailForCoach(l.pobSim) : modsLine)}" data-item-text="${esc(l.rawItemText || '')}">💬 Ask Build Coach</button>
             </div>
@@ -2033,19 +2166,39 @@
           ${modsLine ? `<div class="muted small build-live-mods">${esc(modsLine)}</div>` : ''}
         </div>
       `;
+
+      if (collapsedPriceFix && l.priceFixRisk) {
+        const whyPreview = (l.priceFixRisk.reasons || []).slice(0, 2).join(' · ');
+        return `
+          <details class="listing-pricefix-collapsed">
+            <summary>
+              <span class="pricefix-pill high">🚨 ${esc(l.priceFixRisk.score)}% Price-Fix Risk (Collapsed)</span>
+              <strong class="gold-text small">${esc(l.priceText)}</strong>
+              <span class="small muted">${esc(l.itemName)} · ${esc(l.seller || 'Seller')} · ${esc(l.age || '')}</span>
+              ${whyPreview ? `<span class="small muted" style="opacity:0.8;">(${esc(whyPreview)})</span>` : ''}
+              <span class="boss-atk-caret">▾</span>
+            </summary>
+            <div class="listing-pricefix-body">${innerHtml}</div>
+          </details>
+        `;
+      }
+      return innerHtml;
     }
 
-    function renderShoppingItemCard(g, optKey = 'A', itemIdx = 0) {
-      const live = Array.isArray(g.liveListings) ? g.liveListings : [];
+    function renderShoppingItemCard(g, optKey = 'A', itemIdx = 0, { defaultOpen = true } = {}) {
+      const activeMode = bState.playstyle.tradeMode || 'both';
+      const { filtered, primaryEntries, moreEntries } = partitionItemListings(g.liveListings || [], activeMode, 3);
+      const live = filtered.map((e) => e.l);
       const instantCount = live.filter((l) => Boolean(l?.isInstantBuyout)).length;
       const whisperCount = live.length - instantCount;
+      const collapsedFixCount = primaryEntries.filter((e) => e.collapsedPriceFix).length;
       const cardPurchaseMeta = live.length > 0
         ? (instantCount > 0 && whisperCount === 0
           ? `<span class="trade-purchase-meta instant">⚡ Travel to Hideout available (${instantCount}/${live.length} instant buyout)</span>`
           : instantCount > 0 && whisperCount > 0
             ? `<span class="trade-purchase-meta mixed">⚡ Travel to Hideout (${instantCount}) · 💬 Direct Whisper Only (${whisperCount})</span>`
             : `<span class="trade-purchase-meta whisper">💬 Direct Whisper Only (no instant hideout buyout found)</span>`)
-        : `<span class="trade-purchase-meta muted">Purchase options: Instant Buyout &amp; Direct Whisper on PoE 2 Trade</span>`;
+        : `<span class="trade-purchase-meta muted">${activeMode === 'instant' ? 'No Instant Buyout listings matched — try "Both" or click Open Trade Listing ↗' : activeMode === 'whisper' ? 'No Whisper-Only listings matched — try "Both" or click Open Trade Listing ↗' : 'Purchase options: Instant Buyout &amp; Direct Whisper on PoE 2 Trade'}</span>`;
       const itemKey = `${g.slot || 'Gear'}:${g.title || ''}`.toLowerCase();
       const checked = bState.exportSelections.items.has(itemKey) ? 'checked' : '';
       const itemNote = [
@@ -2053,33 +2206,67 @@
         g.estimatedCost ? `Est. Cost: ${g.estimatedCost}` : '',
         g.why || '',
       ].filter(Boolean).join('\n');
+
+      const extraIdsCount = Array.isArray(g.extraListingIds) ? g.extraListingIds.length : 0;
+      const moreCount = moreEntries.length;
+      const isLoadingMore = Boolean(g._loadingMore);
+      const moreSectionHtml = (moreCount > 0 || extraIdsCount > 0) ? `
+        <details class="more-listings-details" data-more-opt="${esc(optKey)}" data-more-item="${itemIdx}"${g._moreListingsOpen ? ' open' : ''}>
+          <summary>▾ Next Listings in Line (${moreCount > 0 ? `${moreCount} ready` : ''}${moreCount > 0 && extraIdsCount > 0 ? ' · ' : ''}${extraIdsCount > 0 ? `+${extraIdsCount} more on Trade` : ''})</summary>
+          <div class="more-listings-body">
+            ${moreEntries.map((ent) => renderLiveListingRow(ent.l, g.slot || '', `${optKey}_${itemIdx}_${ent.origIdx}`, { collapsedPriceFix: ent.collapsedPriceFix })).join('')}
+            ${extraIdsCount > 0 && g.liveQueryId ? `
+              <div style="margin-top:6px;">
+                <button type="button" class="btn btn-secondary btn-sm build-load-more-listings-btn" data-opt-key="${esc(optKey)}" data-item-idx="${itemIdx}"${isLoadingMore ? ' disabled' : ''}>${isLoadingMore ? '⏳ Loading next listings from PoE 2 Trade...' : `⬇ Load Next ${Math.min(10, extraIdsCount)} Live Listings from PoE 2 Trade`}</button>
+              </div>
+            ` : ''}
+          </div>
+        </details>
+      ` : '';
+
+      const summaryCountBadge = live.length
+        ? `<span class="pill" style="font-size:10px;">${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} live` : `${live.length} shown`}</span>`
+        : '';
+      const itemOpen = g._expanded !== undefined ? Boolean(g._expanded) : Boolean(defaultOpen);
+
       return `
-        <div class="build-upgrade-card">
-          <div class="build-upgrade-head">
-            <div>
-              <label class="export-check-label">
-                <input type="checkbox" class="export-select-chk" data-exp-kind="items" data-exp-key="${esc(itemKey)}" data-exp-slot="${esc(g.slot || 'Weapon 1')}" data-exp-name="${esc(g.title || 'Upgrade')}" data-exp-note="${esc(itemNote)}" ${checked} title="Select to include in Build Planner export" />
-                <span class="pill">${esc(g.slot || 'Gear')}</span>
-                <span class="pill">${esc(g.kind || 'Upgrade')}</span>
-                <strong>${esc(g.title)}</strong>
-              </label>
+        <details class="build-upgrade-card build-item-details" data-item-opt="${esc(optKey)}" data-item-idx="${itemIdx}"${itemOpen ? ' open' : ''}>
+          <summary class="build-upgrade-head build-item-summary">
+            <div class="build-item-summary-left">
+              <input type="checkbox" class="export-select-chk" onclick="event.stopPropagation()" data-exp-kind="items" data-exp-key="${esc(itemKey)}" data-exp-slot="${esc(g.slot || 'Weapon 1')}" data-exp-name="${esc(g.title || 'Upgrade')}" data-exp-note="${esc(itemNote)}" ${checked} title="Select to include in Build Planner export or Ask Build Coach" />
+              <span class="pill">${esc(g.slot || 'Gear')}</span>
+              <span class="pill">${esc(g.kind || 'Upgrade')}</span>
+              <strong>${esc(g.title)}</strong>
+              ${summaryCountBadge}
             </div>
-            <span class="gold-text small">${esc(g.estimatedCost || '')}</span>
-          </div>
-          ${Array.isArray(g.targetStats) && g.targetStats.length ? `<div class="small" style="margin:4px 0;"><strong>Target Mods:</strong> ${g.targetStats.map(esc).join(' · ')}</div>` : ''}
-          <div class="small muted">${esc(g.why || '')}</div>
-          ${live.length ? `
-            <div class="build-live-list">
-              <div class="small gold-text" style="margin-top:5px;"><strong>Live For Sale Right Now (${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} matches` : `${live.length} shown`}):</strong></div>
-              ${live.map((l, lIdx) => renderLiveListingRow(l, g.slot || '', `${optKey}_${itemIdx}_${lIdx}`)).join('')}
+            <div class="build-item-summary-right">
+              <span class="gold-text small">${esc(g.estimatedCost || '')}</span>
+              <span class="shopper-caret">▾</span>
             </div>
-          ` : (g.tradeSearchNote ? `<div class="build-trade-note-row">ℹ️ ${esc(g.tradeSearchNote)}</div>` : '')}
-          <div class="form-actions" style="margin-top:6px;align-items:flex-start;">
-            ${g.tradeUrl ? `<div class="trade-action-stack"><div class="trade-action-row"><button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">Open Trade Listing ↗</button><span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span></div>${cardPurchaseMeta}</div>` : ''}
-            ${g.uniqueName ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(g.uniqueName)}">📋 Copy Name</button>` : ''}
-            <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Upgrade" data-slot="${esc(g.slot || '')}" data-tag="${esc(`${g.slot}: ${g.title}`)}" data-detail="${esc(`${g.estimatedCost || ''} — ${g.why || ''}`)}">💬 Ask Build Coach</button>
+          </summary>
+          <div class="build-item-body">
+            ${Array.isArray(g.targetStats) && g.targetStats.length ? `<div class="small" style="margin:4px 0;"><strong>Target Mods:</strong> ${g.targetStats.map(esc).join(' · ')}</div>` : ''}
+            <div class="small muted">${esc(g.why || '')}</div>
+            ${primaryEntries.length ? `
+              <div class="build-live-list">
+                <div class="small gold-text" style="margin-top:5px;">
+                  <strong>Live For Sale Right Now (${g.liveTotalMatches ? `${fmtNum(g.liveTotalMatches)} matches` : `${live.length} shown`}):</strong>
+                  ${collapsedFixCount ? `<span class="muted small" style="margin-left:6px;">(${collapsedFixCount} high-risk price-fix listing${collapsedFixCount > 1 ? 's' : ''} auto-collapsed &amp; extra clean option${collapsedFixCount > 1 ? 's' : ''} promoted)</span>` : ''}
+                </div>
+                ${primaryEntries.map((ent) => renderLiveListingRow(ent.l, g.slot || '', `${optKey}_${itemIdx}_${ent.origIdx}`, { collapsedPriceFix: ent.collapsedPriceFix })).join('')}
+                ${moreSectionHtml}
+              </div>
+            ` : `
+              ${g.tradeSearchNote ? `<div class="build-trade-note-row">ℹ️ ${esc(g.tradeSearchNote)}</div>` : `<div class="build-trade-note-row">ℹ️ No listings matched the selected Trade Purchase Type filter in this batch — click Shop &amp; Generate Plan to re-query Trade, or check Next Listings below.</div>`}
+              ${moreSectionHtml}
+            `}
+            <div class="form-actions" style="margin-top:6px;align-items:flex-start;">
+              ${g.tradeUrl ? `<div class="trade-action-stack"><div class="trade-action-row"><button class="btn btn-secondary btn-sm build-trade-btn" data-url="${esc(g.tradeUrl)}">Open Trade Listing ↗</button><span class="trade-browser-hint">Browser: ${esc(bState.tradeBrowserLabel)}</span></div><div class="trade-purchase-line">${cardPurchaseMeta}</div></div>` : ''}
+              ${g.uniqueName ? `<button class="btn btn-secondary btn-sm build-copy-name-btn" data-name="${esc(g.uniqueName)}">📋 Copy Name</button>` : ''}
+              <button class="btn btn-secondary btn-sm build-ask-trigger" data-chip-type="Upgrade" data-slot="${esc(g.slot || '')}" data-tag="${esc(`${g.slot}: ${g.title}`)}" data-detail="${esc(`${g.estimatedCost || ''} — ${g.why || ''}`)}">💬 Ask Build Coach</button>
+            </div>
           </div>
-        </div>
+        </details>
       `;
     }
 
@@ -2122,6 +2309,7 @@
             </div>
             ${p.recommendedReason ? `<div style="margin-top:3px;">${esc(p.recommendedReason)}</div>` : ''}
             ${p.summary ? `<div class="small muted" style="margin-top:3px;">${esc(p.summary)}</div>` : ''}
+            ${bState.tradeModeChangedNotice ? `<div class="shopper-notice-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>ℹ Trade Purchase Type filter changed — results below are filtered locally from your previous search. Click <strong>Re-Shop Now</strong> to query PoE 2 Trade directly with this filter.</span><button type="button" id="build-shopper-reshop-mode-btn" class="btn btn-secondary btn-sm">↻ Re-Shop Now</button></div>` : ''}
             ${bState.planSkillMismatchNotice ? `<div class="shopper-notice-bar">ℹ ${esc(bState.planSkillMismatchNotice)}</div>` : ''}
             ${p.parseWarning ? `<div class="shopper-warn-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>⚠ ${esc(p.parseWarning)}</span><button type="button" id="build-shopper-retry-btn" class="btn btn-secondary btn-sm">↻ Retry Plan</button></div>` : ''}
             <div id="shopper-sim-progress-bar" class="shopper-sim-progress ${bState.shopperSimActive && bState.shopperSimProgress ? '' : 'hidden'}">${bState.shopperSimActive && bState.shopperSimProgress ? `⚙️ Testing live Trade listings in your local Path of Building 2 (${bState.shopperSimProgress.done}/${bState.shopperSimProgress.total}) — DPS &amp; EHP badges appear automatically as each finishes...` : ''}</div>
@@ -2130,30 +2318,40 @@
         `);
 
         const opts = p.shoppingOptions && typeof p.shoppingOptions === 'object' ? p.shoppingOptions : {};
-        const orderedKeys = [recKey, ...['A', 'B', 'C', 'D'].filter((k) => k !== recKey)];
+        // Always keep Options in fixed A -> B -> C -> D order; highlight Recommended open & prominent, non-recommended compact & muted!
+        const orderedKeys = ['A', 'B', 'C', 'D'];
         for (const k of orderedKeys) {
           const opt = opts[k];
           if (!opt || typeof opt !== 'object') continue;
-          const optItems = Array.isArray(opt.items) ? opt.items.filter((it) => it && typeof it === 'object') : [];
+          const rawItems = Array.isArray(opt.items) ? opt.items : [];
+          const optEntries = rawItems.map((it, rawIdx) => ({ it, rawIdx })).filter(({ it }) => it && typeof it === 'object');
           const meta = OPTION_META[k] || { icon: '◆', label: `Option ${k}` };
           const isRec = k === recKey;
+          const optOpen = opt._expanded !== undefined ? Boolean(opt._expanded) : isRec;
           const bundleBadge = k === 'B'
             ? `<div id="shopper-bundle-sim-slot" style="margin:4px 0;">${bState.bundleSimB?.ok ? renderPobSimBadges(bState.bundleSimB, { isBundle: true }) : ''}</div>`
             : '';
+          const itemCountLabel = optEntries.length > 1 ? `<span class="pill" style="font-size:10px;margin-left:5px;">${optEntries.length} slots</span>` : '';
           shopperSections.push(`
-            <div class="build-card ${isRec ? 'build-option-recommended' : ''}">
-              <div class="build-upgrade-head">
+            <details class="build-card build-option-details ${isRec ? 'build-option-recommended' : 'build-option-secondary'}" data-opt-key="${esc(k)}"${optOpen ? ' open' : ''}>
+              <summary class="build-upgrade-head build-option-summary">
                 <div class="build-card-title">
-                  ${meta.icon} ${esc(meta.label)} — ${esc(opt.title || '')}
+                  ${meta.icon} ${esc(meta.label)}${opt.title ? ` — ${esc(opt.title)}` : ''}
                   ${isRec ? '<span class="badge badge-gold" style="margin-left:6px;">★ Recommended</span>' : ''}
+                  ${itemCountLabel}
                 </div>
-                <span class="gold-text small">${esc(opt.totalEstimatedCost || '')}</span>
+                <div class="build-item-summary-right">
+                  <span class="gold-text small">${esc(opt.totalEstimatedCost || '')}</span>
+                  <span class="shopper-caret">▾</span>
+                </div>
+              </summary>
+              <div class="build-option-body">
+                ${bundleBadge}
+                ${opt.extraNeeded ? `<div class="small" style="color:#fcd34d;"><strong>⏳ Save-Up Target:</strong> ${esc(opt.extraNeeded)}</div>` : ''}
+                ${opt.why ? `<div class="small muted">${esc(opt.why)}</div>` : ''}
+                ${optEntries.map(({ it, rawIdx }) => renderShoppingItemCard(it, k, rawIdx, { defaultOpen: optEntries.length === 1 })).join('')}
               </div>
-              ${bundleBadge}
-              ${opt.extraNeeded ? `<div class="small" style="color:#fcd34d;"><strong>⏳ Save-Up Target:</strong> ${esc(opt.extraNeeded)}</div>` : ''}
-              ${opt.why ? `<div class="small muted">${esc(opt.why)}</div>` : ''}
-              ${optItems.map((it, idx) => renderShoppingItemCard(it, k, idx)).join('')}
-            </div>
+            </details>
           `);
         }
 
@@ -2207,6 +2405,81 @@
       mainCol.querySelector('#build-shopper-launch-btn')?.addEventListener('click', handleGeneratePlan);
       mainCol.querySelector('#build-shopper-retry-btn')?.addEventListener('click', handleGeneratePlan);
       mainCol.querySelector('#build-shopper-refresh-outdated-btn')?.addEventListener('click', handleGeneratePlan);
+      mainCol.querySelector('#build-shopper-reshop-mode-btn')?.addEventListener('click', handleGeneratePlan);
+
+      // Persist open/closed state of Option, Item & Next-Listings dropdowns across re-renders!
+      mainCol.querySelectorAll('details.build-option-details[data-opt-key]').forEach((det) => {
+        det.addEventListener('toggle', () => {
+          const optObj = bState.aiPlan?.shoppingOptions?.[det.dataset.optKey];
+          if (optObj) optObj._expanded = det.open;
+        });
+      });
+      mainCol.querySelectorAll('details.build-item-details[data-item-opt]').forEach((det) => {
+        det.addEventListener('toggle', () => {
+          const itemObj = bState.aiPlan?.shoppingOptions?.[det.dataset.itemOpt]?.items?.[Number(det.dataset.itemIdx)];
+          if (itemObj) itemObj._expanded = det.open;
+        });
+      });
+      mainCol.querySelectorAll('details.more-listings-details[data-more-opt]').forEach((det) => {
+        det.addEventListener('toggle', () => {
+          const itemObj = bState.aiPlan?.shoppingOptions?.[det.dataset.moreOpt]?.items?.[Number(det.dataset.moreItem)];
+          if (itemObj) itemObj._moreListingsOpen = det.open;
+        });
+      });
+
+      mainCol.querySelectorAll('.build-load-more-listings-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const optKey = btn.dataset.optKey || '';
+          const itemIdx = Number(btn.dataset.itemIdx || 0);
+          const itemObj = bState.aiPlan?.shoppingOptions?.[optKey]?.items?.[itemIdx];
+          if (!itemObj || itemObj._loadingMore || !itemObj.liveQueryId || !Array.isArray(itemObj.extraListingIds) || !itemObj.extraListingIds.length) return;
+          const myPlanGen = shopperRunGen;
+          const turnChar = bState.build?.characterName || '';
+          const batchIds = itemObj.extraListingIds.slice(0, 10);
+          itemObj._loadingMore = true;
+          btn.disabled = true;
+          btn.textContent = '⏳ Loading next listings from PoE 2 Trade...';
+          try {
+            const resp = await hubFetch('/api/trade/fetch-more', {
+              method: 'POST',
+              body: JSON.stringify({
+                queryId: itemObj.liveQueryId,
+                ids: batchIds,
+                league: getCurrentLeague(),
+                tradeMode: bState.playstyle.tradeMode || 'both',
+              }),
+            });
+            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) return;
+            const fetched = Array.isArray(resp?.listings) ? resp.listings : [];
+            const existingKeys = new Set(
+              (itemObj.liveListings || []).map((l) => l?.id || `${l?.seller || ''}|${l?.priceText || ''}|${l?.itemName || ''}`)
+            );
+            const dedupedNew = fetched.filter((l) => {
+              const k = l?.id || `${l?.seller || ''}|${l?.priceText || ''}|${l?.itemName || ''}`;
+              if (existingKeys.has(k)) return false;
+              existingKeys.add(k);
+              return true;
+            });
+            const startOrigIdx = (itemObj.liveListings || []).length;
+            itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
+            itemObj.extraListingIds = itemObj.extraListingIds.slice(10);
+            itemObj._moreListingsOpen = true;
+            itemObj._expanded = true;
+            if (bState.aiPlan?.shoppingOptions?.[optKey]) bState.aiPlan.shoppingOptions[optKey]._expanded = true;
+            itemObj._loadingMore = false;
+            renderInstantAnalysisAndPlan();
+            // Progressively simulate newly loaded clean listings in local PoB2!
+            if (dedupedNew.length && bState.build?.rawXml && bState.engineStatus?.available && api.pobEngineSimulateItem) {
+              simulateExtraListingsInLocalPob(optKey, itemIdx, itemObj, startOrigIdx).catch(() => {});
+            }
+          } catch (err) {
+            itemObj._loadingMore = false;
+            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) return;
+            renderInstantAnalysisAndPlan();
+            showToast('Could Not Load More', err?.message || 'PoE 2 Trade temporarily unavailable.');
+          }
+        });
+      });
       syncShopperGeneratingUi();
 
       // ================================================================
@@ -2821,6 +3094,49 @@
       }
     }
 
+    async function simulateExtraListingsInLocalPob(optKey, itemIdx, itemObj, startOrigIdx) {
+      const charName = bState.build?.characterName || '';
+      const importedAt = bState.build?.importedAt || '';
+      const rawXml = bState.build?.rawXml || '';
+      const ps = { ...bState.playstyle };
+      const expectedRev = calcRev;
+      const myPlanGen = shopperRunGen;
+      const selectedSkillGroups = getResolvedSelectedSkillGroups();
+      if (!rawXml || !selectedSkillGroups.length || !bState.engineStatus?.available || !api.pobEngineSimulateItem) return;
+      const campCtx = detectCampaignContext();
+      const list = Array.isArray(itemObj?.liveListings) ? itemObj.liveListings : [];
+      for (let origIdx = startOrigIdx; origIdx < list.length; origIdx += 1) {
+        if (myPlanGen !== shopperRunGen || calcRev !== expectedRev || bState.build?.characterName !== charName || bState.build?.importedAt !== importedAt) return;
+        const l = list[origIdx];
+        if (!l || l.pobSim || l.pobSimError || l.priceFixRisk?.likelyFixed) continue;
+        const simDomId = `${optKey}_${itemIdx}_${origIdx}`;
+        if (!l.rawItemText) {
+          l.pobSimError = 'Item mod text unavailable from Trade API';
+          updateSingleListingBadgeDom(simDomId, l);
+          continue;
+        }
+        try {
+          const sim = await api.pobEngineSimulateItem({
+            characterName: charName,
+            rawXml,
+            slot: itemObj.slot || '',
+            itemText: l.rawItemText,
+            waystoneTier: getEffectiveWaystoneTier(ps),
+            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            farmingGoal: ps.farmingGoal || 'balanced',
+            selectedSkillGroups,
+          });
+          if (myPlanGen !== shopperRunGen || calcRev !== expectedRev || bState.build?.characterName !== charName || bState.build?.importedAt !== importedAt) return;
+          if (sim?.ok) l.pobSim = sim;
+          else l.pobSimError = sim?.error || 'PoB2 could not simulate this item';
+        } catch (err) {
+          if (myPlanGen !== shopperRunGen || calcRev !== expectedRev || bState.build?.characterName !== charName || bState.build?.importedAt !== importedAt) return;
+          l.pobSimError = err?.message || 'Simulation error';
+        }
+        updateSingleListingBadgeDom(simDomId, l);
+      }
+    }
+
     async function simulatePlanLiveListingsInLocalPob(plan, pinned = null) {
       const charName = pinned?.charName || bState.build?.characterName || '';
       const importedAt = pinned?.importedAt || bState.build?.importedAt || '';
@@ -2845,14 +3161,18 @@
         bState.build?.characterName !== charName ||
         bState.build?.importedAt !== importedAt;
 
+      const activeMode = ps.tradeMode || 'both';
+      const simTargetsByKey = new Map();
       let totalListings = 0;
       for (const k of ['A', 'B', 'C', 'D']) {
         const opt = opts[k];
         if (!opt || !Array.isArray(opt.items)) continue;
-        for (const item of opt.items) {
-          const listings = Array.isArray(item?.liveListings) ? item.liveListings : [];
-          totalListings += Math.min(listings.length, 3);
-        }
+        opt.items.forEach((item, itemIdx) => {
+          const { primaryEntries } = partitionItemListings(item?.liveListings || [], activeMode, 3);
+          const cleanPrimary = primaryEntries.filter((e) => !e.collapsedPriceFix);
+          simTargetsByKey.set(`${k}_${itemIdx}`, cleanPrimary);
+          totalListings += cleanPrimary.length;
+        });
       }
       if (!totalListings) return;
 
@@ -2867,12 +3187,12 @@
           if (!opt || !Array.isArray(opt.items)) continue;
           for (let itemIdx = 0; itemIdx < opt.items.length; itemIdx++) {
             const item = opt.items[itemIdx];
-            const listings = Array.isArray(item?.liveListings) ? item.liveListings : [];
+            const cleanEntries = simTargetsByKey.get(`${k}_${itemIdx}`) || [];
             let addedItemToBundleB = false;
-            for (let i = 0; i < Math.min(listings.length, 3); i++) {
+            for (const ent of cleanEntries) {
               if (isStale()) return;
-              const simDomId = `${k}_${itemIdx}_${i}`;
-              const l = listings[i];
+              const simDomId = `${k}_${itemIdx}_${ent.origIdx}`;
+              const l = ent.l;
               l.pobSim = null;
               l.pobSimError = null;
               if (!l.rawItemText) {
@@ -2889,7 +3209,7 @@
                   rawXml,
                   slot: item.slot || '',
                   itemText: l.rawItemText,
-                  waystoneTier: ps.waystoneTier || 'auto',
+                  waystoneTier: getEffectiveWaystoneTier(ps),
                   farmingGoal: ps.farmingGoal || 'balanced',
                   selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
                 });
@@ -2923,7 +3243,7 @@
               characterName: charName,
               rawXml,
               items: optionBItemsForBundle,
-              waystoneTier: ps.waystoneTier || 'auto',
+              waystoneTier: getEffectiveWaystoneTier(ps),
               farmingGoal: ps.farmingGoal || 'balanced',
               selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
             });
@@ -2993,6 +3313,7 @@
       bState.shopperSimActive = false;
       bState.shopperSimProgress = null;
       bState.planSkillMismatchNotice = '';
+      bState.tradeModeChangedNotice = false;
 
       const myPlanGen = ++shopperRunGen;
       if (shopperAbortCtrl) {
@@ -3039,7 +3360,7 @@
 
         const turnRev = calcRev;
         const turnAdviceRev = adviceRev;
-        const turnPlaystyle = { ...bState.playstyle };
+        const turnPlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
         const freshPobLab = bState.pobLab && bState.pobLabCalcRev === turnRev ? bState.pobLab : null;
         logBuildAction('shop:start', {
           character: turnChar,
@@ -3236,7 +3557,7 @@
       const turnChar = turnBuild.characterName;
       const turnImportedAt = turnBuild.importedAt;
       const turnRev = calcRev;
-      const turnPlaystyle = { ...bState.playstyle };
+      const turnPlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
       const turnSkillGroups = getResolvedSelectedSkillGroups();
       bState.loadingChat = true;
       const sendBtn = $('build-ask-send-btn');
@@ -3244,6 +3565,15 @@
       sendBtn.disabled = true;
 
       const attachedNow = [...bState.attachments];
+      // Helpful nudge if user asks "is this better than what I'm using?" without attaching an item or pasting stats!
+      const looksLikeItemCompare = /\b(is this|better than what i|worth (swapping|equipping|buying)|upgrade over my|compare this)\b/i.test(q);
+      const hasPastedStats = /Rarity:|Item Class:|--------/i.test(q);
+      if (!forceSmarter && looksLikeItemCompare && attachedNow.length === 0 && !hasPastedStats) {
+        if (traceEl) {
+          traceEl.innerHTML = '💡 Tip: No item is attached to this question yet — press <strong>Ctrl+C</strong> on an item in PoE 2, click <strong>📎 Attach Copied Item</strong> above, and ask again for exact PoB2 math!';
+          traceEl.classList.remove('hidden');
+        }
+      }
       const attachedLabels = attachedNow.map((a) => `${a.type}: ${a.label}`);
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (!forceSmarter) {
@@ -3602,6 +3932,14 @@
         bState.playstyle.buttonComfort = e.target.value || 'medium';
         await persistMemoryPatch({ playstyle: bState.playstyle });
       });
+      $('build-trade-mode-select')?.addEventListener('change', async (e) => {
+        bState.playstyle.tradeMode = e.target.value || 'both';
+        await persistMemoryPatch({ playstyle: bState.playstyle });
+        if (bState.aiPlan) {
+          bState.tradeModeChangedNotice = true;
+          renderInstantAnalysisAndPlan();
+        }
+      });
       $('build-slider-auto-chk')?.addEventListener('change', async (e) => {
         bState.playstyle.sliderMode = e.target.checked ? 'auto' : 'manual';
         bumpCalcRev();
@@ -3894,7 +4232,7 @@
             characterName: turnChar,
             rawXml: bState.build.rawXml,
             itemText: text,
-            waystoneTier: bState.playstyle.waystoneTier,
+            waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
             farmingGoal: bState.playstyle.farmingGoal,
             selectedSkillGroups: selGroups.length ? selGroups : undefined,
           });
@@ -4004,7 +4342,10 @@
         if (!bState.build) loadSavedBuildIfAny();
       },
       onZoneChanged(zoneName) {
-        if (bState.labDeferredUntilTown && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
+        syncPlaystyleControlsFromState();
+        const effTierNow = getEffectiveWaystoneTier();
+        const tierSwitched = Boolean(bState.lastLabWaystoneTier && bState.lastLabWaystoneTier !== effTierNow);
+        if ((bState.labDeferredUntilTown || tierSwitched) && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
           runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
         }
       },
@@ -4014,20 +4355,33 @@
       onCharacterChanged(ch) {
         const nextName = String(ch?.name || '').trim();
         if (!nextName) return;
+        syncPlaystyleControlsFromState();
         if (bState.build && bState.build.characterName.toLowerCase() !== nextName.toLowerCase()) {
           cancelActiveShopperUi();
           bState.aiPlan = null;
           bState.planOutdatedCharNotice = '';
           bState.pobLab = null;
           bState.scenarios = null;
+          bState.lastLabCharLevel = null;
           bState.attachments = [];
           bState.freshnessConfirmedAt = 0;
           clearExportSelections();
           loadSavedBuildIfAny();
         } else {
           renderCoachFreshnessBanner();
-          if ((state.clientConfig?.pobLabAutoMode || 'town') === 'periodic' && bState.build?.rawXml && bState.engineStatus?.available) {
-            runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
+          const prevLvl = bState.lastLabCharLevel || Number(bState.build?.level || 0);
+          const nextLvl = Number(ch?.level || 0);
+          // Zero-lag smart level-up check: stop immediately if nothing in PoB2 changes at this new level!
+          if (!doesLevelChangeAffectPob(prevLvl, nextLvl, bState.playstyle)) {
+            return;
+          }
+          if ((state.clientConfig?.pobLabAutoMode || 'town') !== 'manual' && bState.build?.rawXml && bState.engineStatus?.available) {
+            if (state.currentZone && !isTownZoneName(state.currentZone)) {
+              bState.labDeferredUntilTown = true;
+              renderLabEnginePill();
+            } else {
+              runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
+            }
           }
         }
       },
@@ -4080,7 +4434,7 @@
               characterName: turnChar,
               rawXml: bState.build.rawXml,
               itemText: text,
-              waystoneTier: bState.playstyle.waystoneTier,
+              waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
               farmingGoal: bState.playstyle.farmingGoal,
               selectedSkillGroups: selGroups.length ? selGroups : undefined,
             });
@@ -4124,14 +4478,15 @@
           text: String(m.text || '').slice(0, 1200),
         }));
         const safeDreamNotes = (bState.memory?.dreamNotes || []).slice(-8).map((n) => String(n || '').slice(0, 260));
+        const effectivePlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
         const res = await hubFetch('/api/build/chat', {
           method: 'POST',
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
-            build: buildPayloadForAi(bState.build, bState.playstyle),
+            build: buildPayloadForAi(bState.build, effectivePlaystyle),
             pobLab: bState.pobLab,
-            playstyle: bState.playstyle,
+            playstyle: effectivePlaystyle,
             budget: getEffectiveBudget(),
             league: getCurrentLeague(),
             question: String(message || '').trim() || 'Analyze my build and attached items.',

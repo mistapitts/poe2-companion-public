@@ -83,7 +83,8 @@ test('v1.3.13 Upgrade Shopper purchase options, preserved plans, Boss HUD/Guide 
 
   const html = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'index.html'), 'utf8');
   assert.ok(html.includes('id="update-banner"') && html.includes('id="update-critical-reason"'), 'Public index.html must include Critical Update banner slots');
-  assert.ok(html.includes('PoE2 Companion v1.3.13'), 'Public footer must show v1.3.13');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(html.includes(`PoE2 Companion v${pkg.version}`), 'Public footer must match package.json version');
 });
 
 test('v1.3.13 Cross-Model Audit Fixes: HWND_MESSAGE clipboard owner, multi-format restore, snipGen, psapi buyout fix & trusted release URL', () => {

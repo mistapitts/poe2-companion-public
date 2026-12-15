@@ -806,6 +806,7 @@ function createLocalHubServer({
       }
 
       // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
+      const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
       let tradeCalls = 0;
       let rateLimited = false;
       for (const key of ['A', 'B', 'C', 'D']) {
@@ -833,8 +834,12 @@ function createLocalHubServer({
             maxPrice,
             minPrice,
             priceCurrency,
+            tradeMode,
           });
           item.liveListings = [];
+          item.extraListingIds = [];
+          item.liveQueryId = '';
+          item.tradeMode = tradeMode;
           item.tradeSearchStatus = 'pending';
           if (rateLimited) {
             item.tradeSearchStatus = 'rate_limited';
@@ -856,11 +861,15 @@ function createLocalHubServer({
               maxPrice,
               minPrice,
               priceCurrency,
-              limit: 3,
+              tradeMode,
+              divineExaltedRate,
+              limit: 10,
             });
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;
+            item.liveQueryId = res?.queryId || '';
+            item.extraListingIds = res?.extraListingIds || [];
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
             if (!item.liveListings.length) {
               item.tradeSearchNote = 'No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.';
@@ -887,6 +896,51 @@ function createLocalHubServer({
       });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build Advisor failed' });
+    }
+  });
+
+  app.post('/api/trade/fetch-more', requireLocalTokenIfSet, async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const {
+        queryId = '',
+        ids = [],
+        league = cfg.poe2League || 'Conquerors of Wraeclast',
+        tradeMode = 'both',
+      } = req.body || {};
+      const cleanQid = String(queryId || '').trim();
+      const cleanIds = (Array.isArray(ids) ? ids : [])
+        .map((x) => String(x || '').trim())
+        .filter((x) => /^[a-z0-9]{8,128}$/i.test(x))
+        .slice(0, 10);
+      if (!cleanQid || !/^[a-z0-9_-]{4,64}$/i.test(cleanQid) || !cleanIds.length) {
+        return res.status(400).json({ error: 'Invalid Trade pagination request.' });
+      }
+      let divineExaltedRate = 120;
+      const currencyRatesMap = {};
+      try {
+        const rates = await currency.getRates(league);
+        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
+        for (const r of rates?.rates || []) {
+          const nm = String(r?.name || '').toLowerCase().trim();
+          const exVal = Number(r?.exaltedValue || 0);
+          if (nm && exVal > 0) currencyRatesMap[nm] = exVal;
+        }
+      } catch { /* fallback 120 */ }
+      const out = await trade.fetchMoreUpgradeListings({
+        queryId: cleanQid,
+        ids: cleanIds,
+        league,
+        divineExaltedRate,
+        currencyRatesMap,
+        tradeMode,
+      });
+      if (out?.ok === false) {
+        return res.status(out.expired ? 410 : 400).json({ error: out.error || 'Could not load more listings' });
+      }
+      res.json({ ok: true, listings: out.listings || [] });
+    } catch (err) {
+      res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
     }
   });
 

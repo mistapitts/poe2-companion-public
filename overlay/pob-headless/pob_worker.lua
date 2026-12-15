@@ -319,6 +319,10 @@ local function extractOutput(out)
     coldRes = math.floor(num(out.ColdResist, 0) + 0.5),
     lightningRes = math.floor(num(out.LightningResist, 0) + 0.5),
     chaosRes = math.floor(num(out.ChaosResist, 0) + 0.5),
+    fireResMax = math.floor(num(out.FireResistMax, 75) + 0.5),
+    coldResMax = math.floor(num(out.ColdResistMax, 75) + 0.5),
+    lightningResMax = math.floor(num(out.LightningResistMax, 75) + 0.5),
+    chaosResMax = math.floor(num(out.ChaosResistMax, 75) + 0.5),
     enemyFireRes = (out.EnemyFireResist ~= nil or out.FireResistEnemy ~= nil) and math.floor(num(out.EnemyFireResist, num(out.FireResistEnemy, 0)) + 0.5) or nil,
     enemyColdRes = (out.EnemyColdResist ~= nil or out.ColdResistEnemy ~= nil) and math.floor(num(out.EnemyColdResist, num(out.ColdResistEnemy, 0)) + 0.5) or nil,
     enemyLightningRes = (out.EnemyLightningResist ~= nil or out.LightningResistEnemy ~= nil) and math.floor(num(out.EnemyLightningResist, num(out.LightningResistEnemy, 0)) + 0.5) or nil,
@@ -370,14 +374,19 @@ local function applyScenario(scenario, opts)
   opts = opts or {}
   if not build or not build.configTab or not build.configTab.input then return end
   local cfg = build.configTab.input
-  local charLvl = num(build.characterLevel, 1)
+  local importedLvl = num(build.characterLevel, 1)
+  local liveLvl = num(opts.liveCharLevel, 0)
+  local charLvl = (liveLvl > importedLvl) and liveLvl or importedLvl
   local _, autoResPen = inferCampaignActFromLevel(charLvl)
   local wt = tostring(opts.waystoneTier or "auto"):lower()
+  local campAct = math.floor(num(opts.campaignAct, 0))
   local resPen = autoResPen
   if wt == "t1-5" or wt == "t6-10" or wt == "t11-15" or wt == "t16+" or wt == "pinnacle" then
     resPen = -60
   elseif opts.resistancePenalty ~= nil then
     resPen = num(opts.resistancePenalty, autoResPen)
+  elseif wt == "campaign" and campAct >= 1 and campAct <= 6 then
+    resPen = -10 * (campAct - 1)
   end
 
   if scenario == "unbuffed" then
@@ -1930,9 +1939,14 @@ end
 
 local function collectItemWarnings(itemObj, b, a, charLvl)
   local warnings = {}
-  if a.fireRes < 75 and a.fireRes < b.fireRes then table.insert(warnings, string.format("Fire Res drops %d%% → %d%%", b.fireRes, a.fireRes)) end
-  if a.coldRes < 75 and a.coldRes < b.coldRes then table.insert(warnings, string.format("Cold Res drops %d%% → %d%%", b.coldRes, a.coldRes)) end
-  if a.lightningRes < 75 and a.lightningRes < b.lightningRes then table.insert(warnings, string.format("Lightning Res drops %d%% → %d%%", b.lightningRes, a.lightningRes)) end
+  local fCap = num(a.fireResMax, 75)
+  local cCap = num(a.coldResMax, 75)
+  local lCap = num(a.lightningResMax, 75)
+  local chCap = num(a.chaosResMax, 75)
+  if a.fireRes < fCap and a.fireRes < b.fireRes then table.insert(warnings, string.format("Fire Res -%d%% (%d%% → %d%%)", b.fireRes - a.fireRes, b.fireRes, a.fireRes)) end
+  if a.coldRes < cCap and a.coldRes < b.coldRes then table.insert(warnings, string.format("Cold Res -%d%% (%d%% → %d%%)", b.coldRes - a.coldRes, b.coldRes, a.coldRes)) end
+  if a.lightningRes < lCap and a.lightningRes < b.lightningRes then table.insert(warnings, string.format("Lightning Res -%d%% (%d%% → %d%%)", b.lightningRes - a.lightningRes, b.lightningRes, a.lightningRes)) end
+  if (not a.chaosInoculation) and a.chaosRes < chCap and a.chaosRes < b.chaosRes then table.insert(warnings, string.format("Chaos Res -%d%% (%d%% → %d%%)", b.chaosRes - a.chaosRes, b.chaosRes, a.chaosRes)) end
   if itemObj and itemObj.requirements then
     local reqLvl = num(itemObj.requirements.level, 0)
     if reqLvl > num(charLvl, 1) then
@@ -2017,6 +2031,24 @@ local function evalSingleSlotWithBefore(slotName, itemObj, pinnedGroups, beforeS
   local afterOut = extractOutput(afterPrimaryRaw)
   local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(beforeSnaps, afterSnaps)
   local warnings = collectItemWarnings(itemObj, beforeOut, afterOut, charLvl)
+  local unrecognizedMods = {}
+  pcall(function()
+    local function scanModList(list)
+      if type(list) ~= "table" then return end
+      for _, m in ipairs(list) do
+        if type(m) == "table" and type(m.line) == "string" and m.line ~= "" then
+          local parsedCount = (type(m.modList) == "table" and #m.modList) or 0
+          if parsedCount == 0 and not m.line:match("^%s*Requires") and not m.line:match("^%s*Item Level") and not m.line:match("^%s*Sockets") and not m.line:match("^%s*Corrupted") then
+            table.insert(unrecognizedMods, m.line)
+          end
+        end
+      end
+    end
+    scanModList(itemObj.explicitModLines)
+    scanModList(itemObj.implicitModLines)
+    scanModList(itemObj.enchantModLines)
+    scanModList(itemObj.runeModLines)
+  end)
   return {
     ok = true,
     slot = slotName,
@@ -2029,6 +2061,16 @@ local function evalSingleSlotWithBefore(slotName, itemObj, pinnedGroups, beforeS
     ehpDeltaPct = pctDelta(beforeOut.totalEhp, afterOut.totalEhp),
     lifeDelta = afterOut.life - beforeOut.life,
     esDelta = afterOut.energyShield - beforeOut.energyShield,
+    manaDelta = {
+      costBefore = beforeOut.manaCost,
+      costAfter = afterOut.manaCost,
+      costDiff = round1(afterOut.manaCost - beforeOut.manaCost),
+      regenBefore = beforeOut.manaRegen,
+      regenAfter = afterOut.manaRegen,
+      netBefore = beforeOut.netManaRegen,
+      netAfter = afterOut.netManaRegen,
+    },
+    unrecognizedMods = unrecognizedMods,
     resDeltas = {
       fire = afterOut.fireRes - beforeOut.fireRes,
       cold = afterOut.coldRes - beforeOut.coldRes,
@@ -2256,9 +2298,14 @@ local function simulateBundle(itemsList, selectedSkillGroups)
       table.insert(warnings, w)
     end
   end
-  if after.fireRes < 75 and after.fireRes < before.fireRes then pushWarn(string.format("Fire Res drops %d%% → %d%%", before.fireRes, after.fireRes)) end
-  if after.coldRes < 75 and after.coldRes < before.coldRes then pushWarn(string.format("Cold Res drops %d%% → %d%%", before.coldRes, after.coldRes)) end
-  if after.lightningRes < 75 and after.lightningRes < before.lightningRes then pushWarn(string.format("Lightning Res drops %d%% → %d%%", before.lightningRes, after.lightningRes)) end
+  local fCap = num(after.fireResMax, 75)
+  local cCap = num(after.coldResMax, 75)
+  local lCap = num(after.lightningResMax, 75)
+  local chCap = num(after.chaosResMax, 75)
+  if after.fireRes < fCap and after.fireRes < before.fireRes then pushWarn(string.format("Fire Res -%d%% (%d%% → %d%%)", before.fireRes - after.fireRes, before.fireRes, after.fireRes)) end
+  if after.coldRes < cCap and after.coldRes < before.coldRes then pushWarn(string.format("Cold Res -%d%% (%d%% → %d%%)", before.coldRes - after.coldRes, before.coldRes, after.coldRes)) end
+  if after.lightningRes < lCap and after.lightningRes < before.lightningRes then pushWarn(string.format("Lightning Res -%d%% (%d%% → %d%%)", before.lightningRes - after.lightningRes, before.lightningRes, after.lightningRes)) end
+  if (not after.chaosInoculation) and after.chaosRes < chCap and after.chaosRes < before.chaosRes then pushWarn(string.format("Chaos Res -%d%% (%d%% → %d%%)", before.chaosRes - after.chaosRes, before.chaosRes, after.chaosRes)) end
   for _, pItem in ipairs(parsedItems) do
     for _, w in ipairs(collectItemWarnings(pItem, before, after, charLvl)) do
       pushWarn(w)

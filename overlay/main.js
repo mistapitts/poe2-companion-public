@@ -80,6 +80,7 @@ let suppressBlurCloseUntil = 0;
 let focusCheckGen = 0;
 let dialogOpen = false;
 let externalTradeHandoff = false;
+let externalSnipActive = false;
 const launchedInAutostart = process.argv.includes('--autostart');
 
 const winInput = new WindowsInputBridge();
@@ -374,9 +375,24 @@ function isPoe2GameTitle(title) {
   return /^path of exile 2$/i.test(String(title || '').trim());
 }
 
+function isExternalSnipToolTitle(title) {
+  const clean = String(title || '').trim();
+  if (!clean) return false;
+  return /^(?:snipping tool|screen snipping|screen clipping|snip & sketch|adobe express|sharex|greenshot|lightshot|gyazo|snagit)\b|\b(?:snipping tool|adobe express)\b/i.test(clean);
+}
+
 function isTransientWindowsShellTitle(title) {
   const clean = String(title || '').trim();
-  return /^(?:task switching|search|start|windows input experience|windows shell experience|snipping tool|screen snipping|screen clipping|snip & sketch)$/i.test(clean);
+  return /^(?:task switching|search|start|windows input experience|windows shell experience(?: host)?|notification center|quick settings|system tray overflow window\.?|program manager)$/i.test(clean);
+}
+
+async function isExternalSnipToolFocused(title, { allowProcessProbe = false } = {}) {
+  if (isExternalSnipToolTitle(title)) return true;
+  if (allowProcessProbe && !String(title || '').trim() && !snipInProgress && winInput && typeof winInput.isSnipToolActive === 'function') {
+    const active = await winInput.isSnipToolActive().catch(() => false);
+    if (active) return true;
+  }
+  return false;
 }
 
 function setOverlayInteractive(interactive) {
@@ -389,6 +405,7 @@ function setOverlayInteractive(interactive) {
   if (interactive) {
     if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
     externalTradeHandoff = false;
+    externalSnipActive = false;
     suppressBlurCloseUntil = Math.max(suppressBlurCloseUntil, Date.now() + 1500);
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setFocusable(true);
@@ -396,7 +413,12 @@ function setOverlayInteractive(interactive) {
     mainWindow.show();
     mainWindow.focus();
   } else {
+    const wasExternalSnip = externalSnipActive;
     externalTradeHandoff = false;
+    externalSnipActive = false;
+    if (wasExternalSnip) {
+      try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+    }
     const shouldRefocusPoe2 = returnFocusToPoe2OnClose;
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
@@ -803,6 +825,21 @@ async function syncPoe2FocusAndMacros() {
   if (snipInProgress) {
     return;
   }
+  const inExternalSnip = !inPoe2 && !inOverlay && isExternalSnipToolTitle(title);
+  if (inExternalSnip) {
+    // External screen snipper (Snipping Tool, Adobe Express, ShareX, etc.):
+    // Keep the overlay OPEN & VISIBLE so the user can snip it freely — ONLY in-overlay snip buttons hide the overlay!
+    if (modalOrEditInteractive && !externalSnipActive) {
+      externalSnipActive = true;
+      try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
+    }
+    if (modalOrEditInteractive && !mainWindow.isVisible()) mainWindow.showInactive();
+    return;
+  }
+  if (externalSnipActive) {
+    externalSnipActive = false;
+    try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+  }
   if (cfg.onlyShowInPoe2 === false) {
     if (!mainWindow.isVisible()) mainWindow.showInactive();
     return;
@@ -922,6 +959,17 @@ function createWindow() {
       const inPoe2 = isPoe2GameTitle(fgTitle);
       const inTradeWindow = /poe2 trade/i.test(fgTitle);
       const inTransientShell = isTransientWindowsShellTitle(fgTitle);
+      const inExternalSnip = !inPoe2 && !inOverlay && await isExternalSnipToolFocused(fgTitle, { allowProcessProbe: true });
+      if (blurGen !== focusCheckGen || !modalOrEditInteractive || dialogOpen || snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil) {
+        return;
+      }
+      if (inExternalSnip) {
+        if (isExternalSnipToolTitle(fgTitle) && !externalSnipActive) {
+          externalSnipActive = true;
+          try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
+        }
+        return;
+      }
       if (inPoe2) {
         returnFocusToPoe2OnClose = true;
         return;
@@ -933,6 +981,13 @@ function createWindow() {
         setOverlayInteractive(false);
       }
     }, 110);
+  });
+
+  mainWindow.on('focus', () => {
+    if (externalSnipActive && mainWindow && !mainWindow.isDestroyed()) {
+      externalSnipActive = false;
+      try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+    }
   });
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));

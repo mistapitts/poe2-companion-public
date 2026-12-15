@@ -25,6 +25,38 @@ function encodeXmlToPobCode(xmlText = '') {
   return deflated.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+/**
+ * Sanitizes PoE 2 item text copied from the Trade site or in-game (Alt+Ctrl+C advanced copy)
+ * before handing it to PoB2's Item parser so Trade annotations never cause bogus -60% DPS drops.
+ * Strips `{ Prefix Modifier ... }` / `{ Suffix Modifier ... }` headers, `(min-max)` roll ranges,
+ * and `Note: ~price ...` lines while preserving all real mod tags like `(implicit)`, `(rune)`, `(fractured)`.
+ */
+function sanitizePoe2ItemTextForPob(rawText = '') {
+  const src = String(rawText || '').replace(/\r\n/g, '\n');
+  if (!src.trim()) return '';
+  const out = [];
+  for (const rawLine of src.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Skip stash/trade price note lines (preserve native PoB2 `{ Prefix/Suffix Modifier ... }` headers so PoB2 retains mod tags/flags!)
+    if (/^Note:\s*~?(?:b\/o|price)\b/i.test(line)) continue;
+    if (/^\{[^}]*\}$/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    // Strip inline Trade roll-range annotations like `18(15-20)%` -> `18%` and `(tier: 1)` hints
+    // without touching valid PoB tags like `(implicit)`, `(rune)`, `(augmented)`, `(local)`!
+    const cleaned = line
+      .replace(/([+-]?\d+(?:\.\d+)?)\s*\(\s*[+-]?\d+(?:\.\d+)?\s*[-–—]\s*[+-]?\d+(?:\.\d+)?\s*\)/g, '$1')
+      .replace(/\s*\(\s*tier\s*:?\s*\d+\s*\)/gi, '')
+      .replace(/\[[^|\]]+\|([^\]]+)\]/g, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (cleaned) out.push(cleaned);
+  }
+  return out.join('\n');
+}
+
 function isValidPob2Dir(dir) {
   if (!dir) return false;
   try {
@@ -490,7 +522,7 @@ if ($rc -ne 0) {
       cmd: 'SIMULATE_ITEM',
       xml,
       slot,
-      itemText,
+      itemText: sanitizePoe2ItemTextForPob(itemText),
       characterName,
       waystoneTier,
       farmingGoal,
@@ -499,10 +531,14 @@ if ($rc -ne 0) {
   }
 
   async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+    const cleanItems = (Array.isArray(items) ? items : []).map((it) => ({
+      ...it,
+      itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
+    }));
     return this.sendCommand({
       cmd: 'SIMULATE_BUNDLE',
       xml,
-      items,
+      items: cleanItems,
       characterName,
       waystoneTier,
       farmingGoal,
@@ -517,7 +553,7 @@ if ($rc -ne 0) {
       addNodeNames: req.addNodeNames || [],
       removeNodeNames: req.removeNodeNames || [],
       slot: req.slot || '',
-      itemText: req.itemText || '',
+      itemText: sanitizePoe2ItemTextForPob(req.itemText || ''),
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
@@ -574,6 +610,7 @@ module.exports = {
   Pob2HeadlessEngine,
   isValidPob2Dir,
   encodeXmlToPobCode,
+  sanitizePoe2ItemTextForPob,
   findPobInstallDir,
   warmPobDiscoveryCache,
   invalidatePobDiscoveryCache,

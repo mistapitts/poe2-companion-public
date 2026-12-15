@@ -1051,6 +1051,13 @@ function inferEquipmentFilters({ title = '', category = '', minDps = null, equip
   return eq;
 }
 
+function resolveTradeStatusOption(tradeMode = 'both') {
+  const m = String(tradeMode || 'both').trim().toLowerCase();
+  if (m === 'instant' || m === 'hideout' || m === 'securable') return 'securable';
+  if (m === 'whisper' || m === 'online') return 'online';
+  return 'available';
+}
+
 function buildUpgradeTradeQuery({
   itemName = null,
   uniqueName = null,
@@ -1067,10 +1074,11 @@ function buildUpgradeTradeQuery({
   statsIndex = null,
   statGroupType = 'and',
   statCountMin = null,
+  tradeMode = 'both',
 } = {}) {
   const uName = String(uniqueName || itemName || '').trim();
   const query = {
-    status: { option: 'available' },
+    status: { option: resolveTradeStatusOption(tradeMode) },
     stats: [{ type: statGroupType === 'count' ? 'count' : 'and', filters: [] }],
     filters: {},
   };
@@ -1155,6 +1163,7 @@ function buildTradeSearchUrl({
   minDps = null,
   equipmentFilters = null,
   statsIndex = null,
+  tradeMode = 'both',
 } = {}) {
   const payload = buildUpgradeTradeQuery({
     itemName,
@@ -1170,6 +1179,7 @@ function buildTradeSearchUrl({
     minDps,
     equipmentFilters,
     statsIndex,
+    tradeMode,
   });
   const token = encodeTradeStateToken(payload.query);
   const leagueSlug = encodeURIComponent(league || 'Conquerors of Wraeclast');
@@ -1742,6 +1752,7 @@ module.exports = {
   analyzeBuild,
   summarizeBuildForAi,
   POE2_FALLBACK_STAT_IDS,
+  resolveTradeStatusOption,
   resolveTradeStatFilter,
   buildUpgradeTradeQuery,
   encodeTradeStateToken,

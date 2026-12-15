@@ -1033,7 +1033,10 @@ function renderBossHudDrawerHtml(bt, zoneName = '') {
   return `<div class="boss-tip-box boss-hud-drawer${isOpen ? ' open' : ''}">
     <button type="button" class="boss-hud-toggle hud-interactive" data-boss-action="toggle-drawer" aria-expanded="${isOpen ? 'true' : 'false'}" title="Click when you reach the boss to view attack tips">
       <span class="boss-hud-toggle-title">☠ Boss · ${escapeHtml(bt.boss || 'Area Boss')}</span>
-      <span class="boss-hud-toggle-right">${countBadge}<span class="boss-hud-caret">${isOpen ? '▾' : '▸'}</span></span>
+      <span class="boss-hud-toggle-right">
+        ${countBadge}
+        <span class="boss-hud-click-hint">${isOpen ? 'Hide tips' : 'Click to see tips'} <span class="boss-hud-caret">${isOpen ? '▾' : '▸'}</span></span>
+      </span>
     </button>
     ${bodyHtml}
   </div>`;
@@ -1073,6 +1076,7 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       }
     }
     renderZoneGuideWidget();
+    buildAdvisor?.onZoneChanged?.(zoneName);
   } catch { /* ignore */ }
 }
 
@@ -3191,17 +3195,28 @@ async function runTradeSearch() {
     for (const l of res.listings || []) {
       const row = document.createElement('div');
       row.className = 'listing-row';
+      const purchasePill = l.isInstantBuyout
+        ? `<span class="purchase-badge buyout" title="Instant Hideout Buyout — teleport directly to seller's merchant">${l.goldFee ? `⚡ Hideout · ${Number(l.goldFee).toLocaleString()}g` : '⚡ Hideout'}</span>`
+        : `<span class="purchase-badge whisper" title="Direct Whisper Only — seller must accept trade manually">💬 Whisper</span>`;
+      const pfr = !l.isInstantBuyout && l.priceFixRisk && Number.isFinite(l.priceFixRisk.score) ? l.priceFixRisk : null;
+      const riskPill = pfr
+        ? `<span class="pricefix-pill ${escapeHtml(pfr.level || 'low')}" title="${escapeHtml(`Estimated ${pfr.score}% chance this Whisper-Only listing is price fixing.\n${(pfr.reasons || []).map((r) => `• ${r}`).join('\n')}`)}">${pfr.score >= 45 ? '⚠' : '✓'} ${pfr.score}% ${pfr.score >= 70 ? 'Price-Fix Risk' : pfr.score >= 45 ? 'Fix Risk' : 'Risk'}</span>`
+        : '';
+      const actionLabel = l.whisper ? 'Whisper' : 'Open Trade ↗';
       row.innerHTML = `
         <span class="listing-price">${l.amount ?? '?'} ${escapeHtml(l.currency)}</span>
         <span class="muted">ilvl ${l.ilvl ?? '-'}</span>
         <span>${escapeHtml(l.seller)}</span>
+        <span class="price-listing-badges">${purchasePill}${riskPill}</span>
         <span class="muted">${escapeHtml(l.age)}</span>
-        <button class="btn btn-secondary btn-sm">Whisper</button>
+        <button class="btn btn-secondary btn-sm">${actionLabel}</button>
       `;
       row.querySelector('button').onclick = async () => {
         if (l.whisper) {
           await api.copyClipboard(l.whisper);
           showToast('Whisper Copied', 'Paste into PoE2 chat (Ctrl+V)');
+        } else if (state.lastTradeUrl) {
+          await api.openTradeUrl(state.lastTradeUrl);
         }
       };
       listEl.appendChild(row);
@@ -3548,6 +3563,7 @@ async function init() {
 
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  $('beta-feedback-jump-btn')?.addEventListener('click', () => $('open-feedback-btn')?.click());
   $('close-btn').addEventListener('click', () => closeModal());
   $('open-feedback-btn').addEventListener('click', async () => {
     const ver = await api.getAppVersion().catch(() => '1.1.2');
@@ -3617,6 +3633,11 @@ async function init() {
       if (isP1) {
         if ($('tut-autostart-poe2')) $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
         if ($('tut-pob-lab-mode')) $('tut-pob-lab-mode').value = state.clientConfig?.pobLabAutoMode || 'town';
+        const curAiMode = state.hubSettings?.aiMode === 'api' ? 'api' : 'agent-inbox';
+        if ($('tut-ai-mode-agent')) $('tut-ai-mode-agent').checked = curAiMode !== 'api';
+        if ($('tut-ai-mode-api')) $('tut-ai-mode-api').checked = curAiMode === 'api';
+        $('tut-ai-agent-info')?.classList.toggle('hidden', curAiMode === 'api');
+        $('tut-ai-api-info')?.classList.toggle('hidden', curAiMode !== 'api');
       }
     }
     const vis = $('tut-visual');
@@ -3667,6 +3688,19 @@ async function init() {
       autoStartWithPoe2: Boolean($('tut-autostart-poe2')?.checked),
       pobLabAutoMode: $('tut-pob-lab-mode')?.value || 'town',
     });
+    const chosenAiMode = $('tut-ai-mode-api')?.checked ? 'api' : 'agent-inbox';
+    if (state.hubSettings && state.hubSettings.aiMode !== chosenAiMode) {
+      try {
+        const res = await localFetch('/api/settings', {
+          method: 'POST',
+          body: JSON.stringify({ aiMode: chosenAiMode }),
+        });
+        if (res?.settings) {
+          state.hubSettings = res.settings;
+          updateActiveProviderPill();
+        }
+      } catch { /* ignore */ }
+    }
   }
 
   async function closeTutorial(markSeen = true) {
@@ -3717,6 +3751,49 @@ async function init() {
       await closeTutorial(true);
       openModal('aiSetup');
     }
+  });
+  const syncTutAiModePanels = async () => {
+    const isApi = Boolean($('tut-ai-mode-api')?.checked);
+    $('tut-ai-agent-info')?.classList.toggle('hidden', isApi);
+    $('tut-ai-api-info')?.classList.toggle('hidden', !isApi);
+    try {
+      const res = await localFetch('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ aiMode: isApi ? 'api' : 'agent-inbox' }),
+      });
+      if (res?.settings) {
+        state.hubSettings = res.settings;
+        updateActiveProviderPill();
+      }
+    } catch { /* ignore */ }
+  };
+  $('tut-ai-mode-agent')?.addEventListener('change', syncTutAiModePanels);
+  $('tut-ai-mode-api')?.addEventListener('change', syncTutAiModePanels);
+  $('tut-copy-agent-prompt-btn')?.addEventListener('click', async () => {
+    try {
+      const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
+      const prompt = typeof buildAgentCopyPrompt === 'function'
+        ? buildAgentCopyPrompt(inst, 'antigravity', null)
+        : `Please read ${inst?.apiBaseUrl || 'http://127.0.0.1:4829'}/api/agent/instructions and set up a local watcher for PoE2 Companion.`;
+      await api.copyClipboard(prompt);
+      flashButtonFeedback($('tut-copy-agent-prompt-btn'), '✓ Setup Prompt Copied!');
+      showToast('Agent Setup Prompt Copied!', 'Paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) to wire up automatically.');
+    } catch (err) {
+      showToast('Copy Error', err?.message || 'Could not load setup prompt.');
+    }
+  });
+  $('tut-open-aisetup-agent-btn')?.addEventListener('click', async () => {
+    await closeTutorial(true);
+    openModal('aiSetup');
+  });
+  $('tut-open-aisetup-api-btn')?.addEventListener('click', async () => {
+    await closeTutorial(true);
+    openModal('aiSetup');
+  });
+  document.querySelectorAll('.free-ai-key-link').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.url) api.openExternal(btn.dataset.url);
+    });
   });
   api.onOpenTutorial(() => openTutorial(0));
 

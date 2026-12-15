@@ -10,11 +10,11 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 test('v1.3.8 UI: Build Advisor renames card to Settings for Shopping with slider & Shop button inside', () => {
   const html = read('overlay/renderer/index.html');
-  assert.match(html, /<div class="build-rail-title">Settings for Shopping<\/div>/);
+  assert.match(html, /<div class="build-rail-title">Settings for Shopping &amp; Build Coaching<\/div>/);
   assert.doesNotMatch(html, /Build Setup &amp; Priority/);
   assert.doesNotMatch(html, /class="build-focus-bar-horiz"/);
 
-  const cardStart = html.indexOf('<div class="build-rail-title">Settings for Shopping</div>');
+  const cardStart = html.indexOf('<div class="build-rail-title">Settings for Shopping &amp; Build Coaching</div>');
   const snapshotStart = html.indexOf('<div class="build-rail-title">Character Snapshot</div>');
   assert.ok(cardStart > 0 && snapshotStart > cardStart);
   const shoppingCard = html.slice(cardStart, snapshotStart);

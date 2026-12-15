@@ -117,6 +117,10 @@
         <div id="update-changelog-box" class="update-changelog hidden"></div>
       </div>
 
+      <div id="beta-feedback-strip" class="beta-feedback-strip">
+        <span>💬 This is a new app and there's gonna be a lot to fix. Please do not hesitate to report any bugs or suggest ideas via <button type="button" id="beta-feedback-jump-btn" class="beta-feedback-link">Feedback &amp; Bugs (GitHub)</button>!</span>
+      </div>
+
       <div class="panel-topbar">
         <div class="brand">
           <span class="diamond">◆</span>
@@ -344,7 +348,7 @@
             </div>
 
             <div class="build-rail-card">
-              <div class="build-rail-title">Settings for Shopping</div>
+              <div class="build-rail-title">Settings for Shopping &amp; Build Coaching</div>
               <div class="build-target-bar">
                 <input id="build-target-input" type="text" placeholder="Guide URL or Target PoB2 code..." />
                 <button id="build-target-save-btn" class="btn btn-secondary btn-sm">Link</button>
@@ -389,6 +393,14 @@
                     <option value="5-20 div">Endgame (5–20 div)</option>
                     <option value="20+ div">High (20+ div)</option>
                     <option value="custom">Custom Amount...</option>
+                  </select>
+                </label>
+                <label class="build-mini-field build-mini-field-wide">
+                  <span>Trade Purchase Type</span>
+                  <select id="build-trade-mode-select" title="Filter live Trade listings & Trade links by Instant Buyout (Travel to Hideout), Direct Whisper Only, or Both">
+                    <option value="both" selected>Both (Hideout + Whisper)</option>
+                    <option value="instant">⚡ Travel to Hideout Only</option>
+                    <option value="whisper">💬 Direct Whisper Only</option>
                   </select>
                 </label>
               </div>
@@ -448,7 +460,7 @@
             <div class="build-stage-header">
               <div class="build-subtabs">
                 <button class="build-subtab-btn active" data-bsub="lab">🧪 PoB2 Lab <span class="pill" style="margin-left:5px;">Quick Suggestions</span></button>
-                <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper <span class="muted" style="font-size:10.5px;margin-left:4px;">(A/B/C/D)</span></button>
+                <button class="build-subtab-btn" data-bsub="shopper">🛒 Upgrade Shopper</button>
                 <button class="build-subtab-btn" data-bsub="buffs">★ Buffs, Runes &amp; Checks</button>
                 <button class="build-subtab-btn" data-bsub="coach">💬 Build Coach <span id="build-coach-chip-count" class="badge hidden" style="margin-left:5px;">0</span></button>
               </div>
@@ -478,6 +490,12 @@
             </div>
 
             <div id="build-sub-shopper" class="build-sub-pane hidden">
+              <div class="shopper-options-legend" aria-label="Upgrade Option Guide">
+                <div class="shopper-legend-item"><strong>🏆 Option A</strong><span>Single Big Upgrade</span></div>
+                <div class="shopper-legend-item"><strong>📦 Option B</strong><span>Multi-Item Bundle</span></div>
+                <div class="shopper-legend-item"><strong>⏳ Option C</strong><span>Save-Up Breakpoint</span></div>
+                <div class="shopper-legend-item"><strong>💡 Option D</strong><span>Smart Value / Off-Guide</span></div>
+              </div>
               <div id="build-recs-main" class="build-recs-main"></div>
             </div>
 
@@ -809,6 +827,23 @@
                 <button id="ai-get-key-btn" class="btn btn-secondary btn-sm">Get API Key ↗</button>
                 <button id="ai-clear-key-btn" class="btn btn-secondary btn-sm">Clear Saved Key</button>
               </div>
+              <details class="free-keys-details" style="margin-top:8px;">
+                <summary>🆓 Where can I get free AI keys to use?</summary>
+                <div class="free-keys-body small">
+                  <div class="free-keys-row">
+                    <div><strong>Google AI Studio (Gemini)</strong> — Free tier with no credit card needed (supports screenshots &amp; voice).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://aistudio.google.com/apikey">Get Free Gemini Key ↗</button>
+                  </div>
+                  <div class="free-keys-row">
+                    <div><strong>OpenRouter (<code>:free</code> models)</strong> — Free tier access to multiple top models (type <code>:free</code> in Filter Models).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://openrouter.ai/keys">Get OpenRouter Key ↗</button>
+                  </div>
+                  <div class="free-keys-row">
+                    <div><strong>Ollama / LM Studio (Local AI)</strong> — 100% free &amp; private on your own PC (no API key needed; choose Ollama above).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://ollama.com/download">Download Ollama ↗</button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div id="ai-ollama-wrap" class="hidden">
@@ -969,7 +1004,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.13</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.14</span>
       </div>
     </div>
   </div>
@@ -1003,6 +1038,50 @@
                 <option value="manual">Manual only</option>
               </select>
             </label>
+          </div>
+          <div id="tut-ai-setup-box" class="tut-ai-setup-box">
+            <div class="small gold-text" style="font-weight:700;margin-bottom:5px;">🤖 Quick AI Setup — How do you want to power Ask AI &amp; Build Coach?</div>
+            <div class="form-actions" style="gap:12px;margin-bottom:6px;flex-wrap:wrap;">
+              <label class="checkbox-inline small" style="cursor:pointer;margin:0;">
+                <input type="radio" name="tut-ai-mode" id="tut-ai-mode-agent" value="agent-inbox" checked />
+                <strong>Subscription / Local AI Agent (Default — No API Key)</strong>
+              </label>
+              <label class="checkbox-inline small" style="cursor:pointer;margin:0;">
+                <input type="radio" name="tut-ai-mode" id="tut-ai-mode-api" value="api" />
+                <strong>Direct API Key (Gemini, OpenAI, Claude, Grok, OpenRouter, Ollama)</strong>
+              </label>
+            </div>
+            <div id="tut-ai-agent-info" class="small muted tut-ai-info-panel">
+              <div><strong>Easy way:</strong> Click <strong>Copy Setup Prompt</strong> below and paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) — it checks this app's local API (<code>/api/agent/instructions</code>) and sets up its own watcher automatically.</div>
+              <div style="margin-top:3px;"><strong>Manual way:</strong> Head to the <strong>🔑 AI Setup</strong> tab anytime to pick custom Inbox folders or separate agents per feature.</div>
+              <div class="form-actions" style="margin-top:6px;">
+                <button type="button" id="tut-copy-agent-prompt-btn" class="btn btn-primary btn-sm">📋 Copy Setup Prompt for My Agent</button>
+                <button type="button" id="tut-open-aisetup-agent-btn" class="btn btn-secondary btn-sm">Open 🔑 AI Setup Tab</button>
+              </div>
+            </div>
+            <div id="tut-ai-api-info" class="small muted tut-ai-info-panel hidden">
+              <div>Go to the <strong>🔑 AI Setup</strong> tab anytime to pick your platform, paste your API key, and choose different models &amp; reasoning effort for each feature.</div>
+              <div class="form-actions" style="margin-top:6px;">
+                <button type="button" id="tut-open-aisetup-api-btn" class="btn btn-primary btn-sm">Open 🔑 AI Setup Tab</button>
+              </div>
+              <details class="free-keys-details" style="margin-top:6px;">
+                <summary>🆓 Where can I get free AI keys to use?</summary>
+                <div class="free-keys-body small">
+                  <div class="free-keys-row">
+                    <div><strong>Google AI Studio (Gemini)</strong> — Generous free tier, no credit card needed (supports screenshots &amp; voice).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://aistudio.google.com/apikey">Get Free Gemini Key ↗</button>
+                  </div>
+                  <div class="free-keys-row">
+                    <div><strong>OpenRouter (<code>:free</code> models)</strong> — Free tier access to dozens of models (filter by <code>:free</code>).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://openrouter.ai/keys">Get OpenRouter Key ↗</button>
+                  </div>
+                  <div class="free-keys-row">
+                    <div><strong>Ollama / LM Studio (Local AI)</strong> — 100% free &amp; private on your own PC (no key required).</div>
+                    <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://ollama.com/download">Download Ollama ↗</button>
+                  </div>
+                </div>
+              </details>
+            </div>
           </div>
         </div>
         <div id="tut-visual" class="tutorial-visual"></div>

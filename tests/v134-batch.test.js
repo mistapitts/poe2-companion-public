@@ -126,7 +126,7 @@ test('v1.3.4: Public UI Main-Skill Gate, Trade normalization & Live PoB2 multi-s
 
   assert.match(uiSrc, /function updateMainSkillGate\(/);
   assert.match(uiSrc, /skill-lock-tooltip/);
-  assert.match(uiSrc, /Math\.min\(listings\.length, 3\)/);
+  assert.match(uiSrc, /partitionItemListings\(item\?\.liveListings \|\| \[\], activeMode, 3\)/);
   assert.match(cssSrc, /\.skill-gate-locked\s*\{/);
   assert.match(srvSrc, /normalizeShoppingItemPrice/);
   assert.match(srvSrc, /tradeSearchNote/);
