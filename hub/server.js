@@ -22,6 +22,10 @@ const {
   parsePobXml,
   analyzeBuild,
   summarizeBuildForAi,
+  formatShopperPlanForCoach,
+  formatSimulationResultsForCoach,
+  normalizeCoachAppFeedback,
+  normalizeRecommendedMainSkills,
   buildTradeSearchUrl,
   parseBudgetToTradeCap,
   normalizeShoppingItemPrice,
@@ -1168,19 +1172,37 @@ function createLocalHubServer({
   });
 
   // Build Coach 2.0 (Public Edition: BYOK or Local Agent Inbox + live PoB2 Lab math!)
-  app.post('/api/build/chat', async (req, res) => {
+  function safeParseCoachJson(rawText = '') {
+    const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    if (!cleaned) return null;
+    try { return JSON.parse(cleaned); } catch { /* try substring */ }
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { return null; }
+    }
+    return null;
+  }
+
+  app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
     try {
       const cfg = loadConfig(settingsPath);
       const {
         build = null,
         pobLab = null,
+        shopperPlan = null,
+        bundleSimB = null,
+        selectedMainSkills = [],
         playstyle = null,
         dreamNotes = [],
+        recommendationHistory = [],
         attachments = [],
         screenshots = [],
         history = [],
         question = '',
         simulationResults = [],
+        simRound = 0,
+        pobEngineAvailable = true,
         focusTick = 4,
         budget = '1-5 div',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
@@ -1189,8 +1211,18 @@ function createLocalHubServer({
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
+      const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
+      const simText = formatSimulationResultsForCoach(simulationResults);
+      const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
+        .slice(0, 8)
+        .map((r) => `- [${r.kind || 'Rec'}] ${String(r.summary || '').slice(0, 160)}`)
+        .join('\n');
+      const checkedSkillsText = Array.isArray(selectedMainSkills) && selectedMainSkills.length
+        ? selectedMainSkills.join(', ')
+        : 'NONE SELECTED (Detect their real damage skill(s) yourself and offer recommendedMainSkills so Shopper & PoB2 Lab work accurately!)';
       const attachText = (attachments || []).map((a, i) => {
         const rawSnippet = a.itemText ? `\n   Item text:\n   ${String(a.itemText).slice(0, 1200).replace(/\r?\n/g, '\n   ')}` : '';
         return `${i + 1}. [${a.type || 'Item'}] ${a.label}${a.detail ? ` — ${a.detail}` : ''}${rawSnippet}`;
@@ -1254,21 +1286,22 @@ function createLocalHubServer({
       if (pobLab?.nextPassives?.length) {
         labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
       }
-      if (simulationResults?.length) {
-        labBits.push('PoB2 What-If Sims: ' + simulationResults.map((s) => `${s.label}: ${s.ok ? `${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}% DPS / ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}% EHP` : s.error}`).join(' | '));
-      }
+      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const fullPrompt = [
-        `League: ${league} | Budget: ${budget}`,
+        `League: ${league} | Budget: ${budget} | Mode: ${hasKey ? (pobEngineAvailable !== false ? 'Local PoB2 Engine AVAILABLE (use simRequests for verified math!)' : 'Local PoB2 Engine UNAVAILABLE') : 'Local Agent Inbox (snapshot-only — answer directly from the supplied PoB2 stats, Lab & Shopper data without requesting tool calls)'}${hasKey ? ` | Sim Round: ${safeRound}/2` : ''}`,
+        `User's Currently Checked Main Damage Skills (for Shopper/Lab): ${checkedSkillsText}`,
         playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
-        dreamNotes?.length ? `Memory Notes: ${dreamNotes.join(' ; ')}` : '',
+        dreamNotes?.length ? `Player Long-Term Memory Notes:\n- ${dreamNotes.join('\n- ')}` : '',
+        recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
         `[Exact PoB2 Stats]\n${snapshot}`,
         labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
+        shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
         attachText ? `[Attached Items]\n${attachText}` : '',
-        history?.length ? `[Recent Chat]\n${history.slice(-8).map((m) => `${m.role}: ${String(m.text || '').slice(0, 400)}`).join('\n')}` : '',
+        history?.length ? `[Recent Unified Conversation History]\n${history.slice(-14).map((m) => `${m.role === 'user' ? 'PLAYER' : 'COACH'}: ${String(m.text || '').slice(0, 650)}`).join('\n')}${hasKey ? '\n(Need older messages? Request { "kind": "history", "query": "keyword" } in simRequests!)' : ''}` : '',
+        simText ? `[On-Demand Local PoB2 Simulations / Queries Executed So Far]\n${simText}\n(${safeRound >= 2 ? 'Final simulation round complete — write your thorough final answer and leave "simRequests": []!' : 'Use these verified numbers! Only request more simRequests if a crucial follow-up test is still needed.'})` : '',
         `Question: ${question}`,
       ].filter(Boolean).join('\n\n');
 
-      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const feat = resolveFeatureAi(cfg, 'buildCoach');
       const activeProvider = feat.provider;
       const activeApiKey = feat.apiKey;
@@ -1294,12 +1327,37 @@ function createLocalHubServer({
         return res.json({
           ok: true,
           modelLabel: 'Local Agent Inbox',
-          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached!`,
+          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math, Upgrade Shopper plan${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached!`,
           clarifyingQuestions: [],
           simRequests: [],
+          recommendedMainSkills: null,
+          appFeedback: null,
           sources: [],
         });
       }
+
+      const publicCoachSystemPrompt = `You are an expert Path of Exile 2 (1.0 "Conquerors of Wraeclast") Build Coach backed by FULL direct access to the player's LIVE local Path of Building 2 calculation engine, their Upgrade Shopper recommendations, and their unified conversation history.
+1. PATH OF EXILE 2 (1.0) ONLY — never mix in PoE 1 mechanics.
+2. CALCULATE IN LOCAL PoB2 FIRST — NEVER GUESS DPS/EHP NUMBERS! When Local PoB2 Engine is AVAILABLE and exact verified numbers aren't already provided, include up to 6 entries in "simRequests" (up to 2 rounds):
+   - { "kind": "whatif", "label": "...", "selectedSkillGroups": ["Main Skill"], "addNodeNames": [], "removeNodeNames": [], "anointNotable": "", "addSupportName": "", "removeSupportName": "", "gemChanges": [{ "action": "add|remove|swap|toggle|setLevel", "skillGroupName": "", "gemName": "", "replaceGemName": "", "level": 20, "quality": 20, "enabled": true }], "slot": "", "itemText": "", "items": [], "configOverrides": {}, "exportCode": false }
+   - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
+   - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
+   - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 }
+   - { "kind": "history", "label": "...", "query": "keyword from earlier chat" }
+3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].
+4. WEIGH CHARGE/INFUSION SUSTAIN & CATCH PoB-WARRIOR TRAPS (Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus, Inhibitor, Rakiata's Flow vs Curses/Pen, Penetration 0% floor, Chaos 2x to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop, Mana sustain).
+5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).
+
+Return STRICT JSON ONLY (no markdown fences):
+{
+  "answer": "Plain-English coaching answer citing verified PoB2 numbers.",
+  "clarifyingQuestions": [],
+  "simRequests": [],
+  "recommendedMainSkills": null,
+  "playstylePatch": null,
+  "recommendationSummary": "",
+  "appFeedback": null
+}`;
 
       const raw = await callAiProvider({
         provider: activeProvider,
@@ -1307,17 +1365,56 @@ function createLocalHubServer({
         model: activeModel,
         baseUrl: activeBaseUrl,
         reasoningEffort: feat.reasoningEffort,
-        systemPrompt: 'You are an expert Path of Exile 2 (1.0) Build Coach backed by real local Path of Building 2 math and deterministic mechanics diagnostics. Cite exact numbers, weigh Charge/Infusion generation & retention (Combat Frenzy, Perpetual Charge, Profusion, Sniper\'s Mark, Resonance) against pure paper-DPS supports whenever the main skill consumes charges, flag PoB-warrior traps (Ambrosia/Concoct flask drain, Hit and Run/Volt/Close Combat conditional inflation, Elemental Focus killing Shock/Freeze/Ignite, Inhibitor blocking charges, Rakiata\'s Flow inverting enemy res vs Curses/Penetration, Penetration flooring at 0%, Chaos 2x damage to ES, low Stun/Ailment Threshold on ES builds, Ranged Accuracy drop, Mana sustain deficits), respect Button Comfort, and answer clearly in plain English.',
+        systemPrompt: publicCoachSystemPrompt,
         userPrompt: fullPrompt,
         screenshots: safeCoachShots,
       });
+      const parsed = safeParseCoachJson(raw.text);
+      const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
+        ? parsed.answer.trim()
+        : String(raw.text || '').trim();
+      const canRequestMoreSims = safeRound < 2;
+      const rawSims = canRequestMoreSims && Array.isArray(parsed?.simRequests)
+        ? parsed.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6)
+        : [];
+      const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build);
+      const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedMainSkills);
+      const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
+        ? parsed.clarifyingQuestions
+            .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
+            .slice(0, 2)
+            .map((cq) => ({
+              question: String(cq.question).trim().slice(0, 220),
+              profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
+              quickReplies: Array.isArray(cq.quickReplies)
+                ? cq.quickReplies.map((r) => String(r || '').trim().slice(0, 80)).filter(Boolean).slice(0, 4)
+                : [],
+            }))
+        : [];
+      let safePlaystylePatch = null;
+      if (parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
+        const p = {};
+        if (['balanced', 'mapping', 'bossing'].includes(parsed.playstylePatch.farmingGoal)) p.farmingGoal = parsed.playstylePatch.farmingGoal;
+        if (['chill', 'medium', 'combo'].includes(parsed.playstylePatch.buttonComfort)) p.buttonComfort = parsed.playstylePatch.buttonComfort;
+        if (typeof parsed.playstylePatch.deathPattern === 'string' && parsed.playstylePatch.deathPattern.trim()) {
+          p.deathPattern = parsed.playstylePatch.deathPattern.trim().slice(0, 120);
+        }
+        if (Object.keys(p).length) safePlaystylePatch = p;
+      }
       res.json({
         ok: true,
+        edition: 'public',
         modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
-        answer: raw.text,
-        clarifyingQuestions: [],
-        simRequests: [],
-        recommendationSummary: String(raw.text || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
+        answer,
+        clarifyingQuestions: safeClarifying,
+        simRequests: rawSims,
+        simRound: safeRound,
+        recommendedMainSkills: normalizedMainSkills,
+        playstylePatch: safePlaystylePatch,
+        recommendationSummary: typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
+          ? parsed.recommendationSummary.trim().slice(0, 220)
+          : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
+        appFeedback: normalizedFeedback,
         sources: raw.sources || [],
       });
     } catch (err) {

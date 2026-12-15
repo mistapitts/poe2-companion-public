@@ -72,7 +72,7 @@ test('v1.3.7 UX: Build Advisor keeps pobLab valid on maxSupportTier change & sen
   const tierBlock = ba.match(/build-lab-tier-filter[\s\S]{0,620}/);
   assert.ok(tierBlock, 'Expected build-lab-tier-filter handler');
   assert.doesNotMatch(tierBlock[0], /bumpCalcRev\(/, 'Changing support tier filter must not invalidate pobLab');
-  assert.match(ba, /history:\s*safeHistory/);
+  assert.match(ba, /history:\s*outboundHistory/);
   assert.match(ba, /customBudgetAmount/);
 });
 
@@ -96,7 +96,7 @@ test('v1.3.7 Cross-Model Audit Fixes: top-level renderAskCoachChips, itemText ch
   assert.ok(renderFnIdx > 0 && renderFnIdx < initFnIdx, 'renderAskCoachChips MUST be defined at top-level before init()');
   assert.match(appJs, /itemText:\s*clip/);
   assert.match(appJs, /whisperPreviewMode/);
-  assert.match(appJs, /conversationHistory:\s*askThreadHist/);
+  assert.match(appJs, /window\.POE2_BUILD_COACH_BRIDGE\.askDirect\(/);
 
   const mainJs = read('overlay/main.js');
   assert.match(mainJs, /let focusCheckGen = 0;/);

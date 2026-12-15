@@ -1476,6 +1476,11 @@ app.whenReady().then(async () => {
     if (!xml) return { ok: false, error: 'No PoB2 XML available for what-if simulation.' };
     return pobEngine.simulateWhatIf(xml, payload);
   });
+  ipcMain.handle('pob:engine-query', (_e, payload = {}) => {
+    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+    if (!xml) return { ok: false, error: 'No PoB2 XML available for PoB2 database/character query.' };
+    return pobEngine.queryPobData(xml, payload);
+  });
   ipcMain.handle('pob:list-build-planner-files', () => listExistingBuildFiles());
   ipcMain.handle('pob:open-build-planner-dir', () => {
     const dir = getBuildPlannerDir();

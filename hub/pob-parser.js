@@ -1738,6 +1738,172 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, budge
   return { currency, maxPrice, minPrice };
 }
 
+function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
+  if (!shopperPlan || typeof shopperPlan !== 'object' || !shopperPlan.shoppingOptions) return '';
+  const lines = [];
+  const recKey = shopperPlan.recommendedOption || '';
+  const metaParts = [];
+  if (recKey) metaParts.push(`AI Recommended: Option ${recKey}`);
+  if (shopperPlan.budget) metaParts.push(`Budget: ${shopperPlan.budget}`);
+  if (shopperPlan.focusLabel) metaParts.push(`Focus: ${shopperPlan.focusLabel}`);
+  if (shopperPlan.tradeMode) metaParts.push(`Trade Filter: ${shopperPlan.tradeMode}`);
+  if (shopperPlan.staleAfterBuildUpdate) metaParts.push('NOTE: Character was updated since this plan was generated');
+  if (metaParts.length) lines.push(metaParts.join(' | '));
+  if (shopperPlan.recommendedReason) lines.push(`Recommended Reason: ${String(shopperPlan.recommendedReason).slice(0, 320)}`);
+  if (shopperPlan.summary) lines.push(`Shopper Summary: ${String(shopperPlan.summary).slice(0, 320)}`);
+
+  const fmtSim = (s) => {
+    if (!s || !s.ok) return '';
+    const perSk = Array.isArray(s.perSkill) && s.perSkill.length > 1
+      ? ` [${s.perSkill.slice(0, 4).map((p) => `${p.skillName}: ${p.dpsDeltaPct >= 0 ? '+' : ''}${p.dpsDeltaPct}%`).join(', ')}]`
+      : '';
+    const warn = Array.isArray(s.warnings) && s.warnings.length ? ` WARN: ${s.warnings.slice(0, 2).join('; ')}` : '';
+    return `PoB2: ${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}% DPS${perSk}, ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}% EHP${warn}`;
+  };
+
+  if (bundleSimB?.ok) {
+    lines.push(`Option B Combined Bundle Sim (${(bundleSimB.slots || []).join(' + ')}): ${fmtSim(bundleSimB)}`);
+  }
+
+  for (const k of ['A', 'B', 'C', 'D']) {
+    const opt = shopperPlan.shoppingOptions[k];
+    if (!opt || typeof opt !== 'object') continue;
+    lines.push(`Option ${k}${k === recKey ? ' [RECOMMENDED]' : ''}: ${opt.title || opt.label || 'Upgrade Option'}${opt.totalEstimate ? ` (~${opt.totalEstimate})` : ''}`);
+    if (opt.why) lines.push(`  Why: ${String(opt.why).slice(0, 220)}`);
+    for (const it of (Array.isArray(opt.items) ? opt.items.slice(0, 4) : [])) {
+      const targetMods = (Array.isArray(it.targetMods) ? it.targetMods : []).slice(0, 5).map((m) => (typeof m === 'string' ? m : `${m.text || m.mod || ''}${m.min ? ` (min ${m.min})` : ''}`)).filter(Boolean).join(', ');
+      lines.push(`  - [${it.slot || 'Slot'}] ${it.title || it.itemName || 'Upgrade'}${it.estimatedCost ? ` (~${it.estimatedCost})` : ''}${targetMods ? ` | Target: ${targetMods}` : ''}`);
+      const liveList = Array.isArray(it.liveListings) ? it.liveListings.slice(0, 4) : [];
+      for (const l of liveList) {
+        const listingName = l.itemName || l.name || l.typeLine || 'Item';
+        const buyTag = l.isInstantBuyout ? `Instant Buyout${l.goldFee ? ` (${l.goldFee}g)` : ''}` : 'Whisper-Only';
+        const pfTag = l.priceFixRisk && typeof l.priceFixRisk.score === 'number'
+          ? ` | Price-Fix Risk ${l.priceFixRisk.score}%${l.priceFixRisk.likelyFixed ? ' (AUTO-COLLAPSED)' : ''}`
+          : '';
+        const simTag = l.pobSim?.ok ? ` | ${fmtSim(l.pobSim)}` : (l.pobSimError ? ` | PoB2 err: ${l.pobSimError}` : '');
+        const combinedMods = [
+          ...(Array.isArray(l.implicitMods) ? l.implicitMods : []),
+          ...(Array.isArray(l.explicitMods) ? l.explicitMods : []),
+          ...(Array.isArray(l.mods) ? l.mods : []),
+        ].filter(Boolean);
+        const modsBrief = combinedMods.length ? ` | Mods: ${combinedMods.slice(0, 5).join('; ').slice(0, 220)}` : '';
+        const idTag = l.id ? ` [id:${String(l.id).slice(0, 14)}]` : '';
+        lines.push(`    * ${l.priceText || `${l.amount || l.priceAmount || '?'} ${l.currency || l.priceCurrency || ''}`} — ${listingName}${idTag} [${buyTag}${pfTag}${simTag}]${modsBrief}`);
+      }
+    }
+  }
+  return lines.join('\n').slice(0, 9500);
+}
+
+function formatSimulationResultsForCoach(simulationResults = []) {
+  if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
+  return simulationResults.map((s, idx) => {
+    const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
+    if (!s.ok) return `- [${idx + 1}] ${label}: Failed (${s.error || 'unknown error'})`;
+    if (s.kind === 'history') {
+      const hits = Array.isArray(s.matches) ? s.matches : [];
+      if (!hits.length) return `- [${idx + 1}] History Search ("${s.query || ''}"): No matching archived messages found.`;
+      return `- [${idx + 1}] History Search ("${s.query || ''}", ${hits.length} match${hits.length === 1 ? '' : 'es'}):\n` +
+        hits.slice(0, 8).map((h) => `    * [${h.at ? String(h.at).slice(0, 16) : 'past'} ${h.role || 'chat'}] ${String(h.text || '').slice(0, 320)}`).join('\n');
+    }
+    if (s.kind === 'query') {
+      if (s.queryType === 'skills') {
+        const rows = (s.skills || []).slice(0, 14).map((r) => `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (Lv${r.level}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`);
+        return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${rows.join('\n    * ') || 'None'}`;
+      }
+      if (s.queryType === 'gems') {
+        const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}, reqLv${g.reqLevel || 0}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}`);
+        return `- [${idx + 1}] PoB2 Gems Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+      }
+      if (s.queryType === 'nodes') {
+        const rows = (s.results || []).slice(0, 15).map((n) => `${n.name} (${n.type}${n.allocated ? ', ALLOCATED' : (n.pathDist != null ? `, ${n.pathDist} pts away` : '')}): ${(n.stats || []).slice(0, 3).join('; ')}`);
+        return `- [${idx + 1}] PoB2 Tree Nodes Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+      }
+      if (s.queryType === 'uniques') {
+        const rows = (s.results || []).slice(0, 8).map((u) => `${u.name} (${u.base || u.category}): ${String(u.summary || '').slice(0, 180)}`);
+        return `- [${idx + 1}] PoB2 Uniques Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+      }
+      if (s.queryType === 'stats') {
+        const st = s.stats || {};
+        return `- [${idx + 1}] PoB2 Full Stats Snapshot: DPS=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}`;
+      }
+    }
+    const perSk = Array.isArray(s.perSkill) && s.perSkill.length > 0
+      ? ` | Per-Skill: ${s.perSkill.slice(0, 4).map((p) => `${p.skillName} ${p.dpsDeltaPct >= 0 ? '+' : ''}${p.dpsDeltaPct}% (${p.beforeDps}→${p.afterDps})`).join(', ')}`
+      : '';
+    const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.slice(0, 5).join('; ')}]` : '';
+    const manaTxt = typeof s.manaDelta === 'number' && s.manaDelta !== 0 ? `, Mana ${s.manaDelta >= 0 ? '+' : ''}${s.manaDelta}` : '';
+    const warnTxt = Array.isArray(s.warnings) && s.warnings.length ? ` [WARNINGS: ${s.warnings.join('; ')}]` : '';
+    const codeTxt = s.hasShareCode || s.pobShareCode ? ' (PoB2 share code ready!)' : '';
+    return `- [${idx + 1}] ${label}${notesTxt}: DPS ${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}%${perSk}, EHP ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}%, Life ${s.lifeDelta >= 0 ? '+' : ''}${s.lifeDelta}, ES ${(s.esDelta || 0) >= 0 ? '+' : ''}${s.esDelta || 0}${manaTxt}${warnTxt}${codeTxt}`;
+  }).join('\n');
+}
+
+function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, extraPiiNames = []) {
+  const src = (rawFeedback && typeof rawFeedback === 'object' && rawFeedback.title)
+    ? rawFeedback
+    : (rawSideThought && typeof rawSideThought === 'object' && rawSideThought.title ? rawSideThought : null);
+  if (!src) return null;
+  const validAreas = new Set(['shopper', 'pob-lab', 'build-coach', 'trade', 'guide', 'overlay', 'other']);
+  const validKinds = new Set(['bug', 'suggestion']);
+  const validSevs = new Set(['low', 'medium', 'high']);
+  const piiNames = [
+    String(build?.characterName || '').trim(),
+    ...(Array.isArray(extraPiiNames) ? extraPiiNames.map((n) => String(n || '').trim()) : []),
+  ].filter((n) => n.length >= 3 && !/^(exile|squad member|player)$/i.test(n));
+  const scrubPii = (str) => {
+    let out = String(str || '').trim();
+    for (const nm of piiNames) {
+      const escRe = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`\\b${escRe}\\b`, 'gi'), '[redacted]');
+    }
+    // Also strip GGG account tags like Name#1234 or email addresses
+    out = out.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[redacted-account]');
+    out = out.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]');
+    return out;
+  };
+  const title = scrubPii(src.title).slice(0, 140);
+  if (!title) return null;
+  const kind = validKinds.has(String(src.kind || '').toLowerCase()) ? String(src.kind).toLowerCase() : 'suggestion';
+  const area = validAreas.has(String(src.area || '').toLowerCase()) ? String(src.area).toLowerCase() : 'shopper';
+  const severity = validSevs.has(String(src.severity || '').toLowerCase()) ? String(src.severity).toLowerCase() : (kind === 'bug' ? 'medium' : 'low');
+  const detail = scrubPii(src.detail || src.description || '').slice(0, 700);
+  const evidence = scrubPii(src.evidence || '').slice(0, 500);
+  return { kind, area, severity, title, detail, evidence };
+}
+
+function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLabels = []) {
+  if (!Array.isArray(rawList) || !rawList.length || !build || !Array.isArray(build.skills)) return null;
+  const enabledGroups = build.skills
+    .map((sk, idx) => ({
+      socketGroupIndex: Number(sk?.socketGroupIndex || idx + 1),
+      name: String(sk?.activeSkill?.name || '').trim(),
+      enabled: sk?.enabled !== false,
+    }))
+    .filter((g) => g.enabled && g.name);
+  if (!enabledGroups.length) return null;
+
+  const matchedNames = [];
+  const matchedIndices = [];
+  const seenIdx = new Set();
+  for (const raw of rawList.slice(0, 4)) {
+    const q = String(raw || '').trim().toLowerCase();
+    if (!q) continue;
+    const hit = enabledGroups.find((g) => g.name.toLowerCase() === q)
+      || enabledGroups.find((g) => g.name.toLowerCase().includes(q) || q.includes(g.name.toLowerCase()));
+    if (hit && !seenIdx.has(hit.socketGroupIndex)) {
+      seenIdx.add(hit.socketGroupIndex);
+      matchedNames.push(hit.name);
+      matchedIndices.push(hit.socketGroupIndex);
+    }
+  }
+  if (!matchedNames.length) return null;
+  const curSet = new Set((Array.isArray(currentSelectedLabels) ? currentSelectedLabels : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+  const sameSelection = curSet.size === matchedNames.length && matchedNames.every((n) => curSet.has(n.toLowerCase()));
+  if (sameSelection) return null;
+  return { skillNames: matchedNames, socketGroupIndices: matchedIndices };
+}
+
 module.exports = {
   FOCUS_LABELS,
   BUDGET_TIERS,
@@ -1751,6 +1917,10 @@ module.exports = {
   getEffectiveActResistances,
   analyzeBuild,
   summarizeBuildForAi,
+  formatShopperPlanForCoach,
+  formatSimulationResultsForCoach,
+  normalizeCoachAppFeedback,
+  normalizeRecommendedMainSkills,
   POE2_FALLBACK_STAT_IDS,
   resolveTradeStatusOption,
   resolveTradeStatFilter,

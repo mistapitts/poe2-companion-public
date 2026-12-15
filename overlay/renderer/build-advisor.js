@@ -406,17 +406,14 @@
     function updateMainSkillGate() {
       hideActiveGemTooltip();
       const locked = Boolean(bState.build && !hasSelectedMainSkills());
+      // Main Damage Skill selection ONLY gates automated zero-LLM calculators (Shopper, PoB2 Lab, Quick Help).
+      // Build Coach works freely anytime and auto-detects the player's actual damage skills!
       const selectors = [
         '#build-generate-btn',
         '#build-shopper-launch-btn',
         '.build-goal-quick-btn',
         '#build-lab-refresh-btn',
         '#build-lab-anoint-refresh-btn',
-        '.build-coach-selected-btn',
-        '#build-coach-attach-clip-btn',
-        '.build-starter-btn',
-        '#build-ask-send-btn',
-        '.build-ask-trigger',
       ];
       document.querySelectorAll(selectors.join(', ')).forEach((el) => {
         el.classList.toggle('skill-gate-locked', locked);
@@ -461,7 +458,10 @@
     }
 
     function sendSelectedToBuildCoach() {
-      if (!requireMainSkillSelected('ask Build Coach')) return;
+      if (!bState.build) {
+        showToast('Import Character First', 'Click "Import / Update (PoB2)" to import your character first.');
+        return;
+      }
       const s = bState.exportSelections;
       const total = getAllCheckedCount();
       if (!total) {
@@ -1358,7 +1358,7 @@
         if (!selected.length) {
           banner.classList.add('warn');
           banner.innerHTML = `
-            <span><strong>⚠ Main Skill not selected.</strong> Please select your main damage skill(s) under <strong>"Character Snapshot"</strong> (left panel) to unlock Shopper, Quick Help, PoB2 Lab &amp; Build Coach.</span>
+            <span><strong>⚠ Main Skill not selected for Shopper / PoB2 Lab.</strong> Select your main damage skill(s) under <strong>"Character Snapshot"</strong> (left panel) to unlock automated calculations — <strong>Build Coach</strong> already works anytime!</span>
             <button type="button" class="build-main-skill-jump">Select Main Skill ↘</button>
           `;
         } else {
@@ -1540,7 +1540,10 @@
       if (!rootEl) return;
       rootEl.querySelectorAll('.build-ask-trigger').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (!requireMainSkillSelected('ask Build Coach')) return;
+          if (!bState.build) {
+            showToast('Import Character First', 'Import your character before asking Build Coach.');
+            return;
+          }
           attachChipToCoach({
             type: btn.dataset.chipType || 'Rec',
             label: btn.dataset.tag || 'Upgrade',
@@ -2711,6 +2714,145 @@
       `;
     }
 
+    function buildPublicFeedbackIssueUrl(fb) {
+      if (!fb || !fb.title) return '';
+      const prefix = fb.kind === 'bug' ? '[Bug]' : '[Suggestion]';
+      const title = `${prefix} (${fb.area || 'shopper'}) ${fb.title}`;
+      const body = [
+        `### Build Coach Self-Audit (${fb.kind === 'bug' ? 'Bug Report' : 'Improvement Suggestion'})`,
+        `- **Area:** ${fb.area || 'shopper'}`,
+        `- **Severity:** ${fb.severity || 'medium'}`,
+        '',
+        fb.detail || '',
+        fb.evidence ? `\n### PoB2 / App Evidence\n${fb.evidence}` : '',
+        '\n*Generated locally by PoE2 Companion Build Coach — submitted manually by user.*',
+      ].filter(Boolean).join('\n');
+      return `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+    }
+
+    function renderCoachVerifiedSimsHtml(verifiedSims) {
+      if (!Array.isArray(verifiedSims) || !verifiedSims.length) return '';
+      const okCount = verifiedSims.filter((v) => v.ok).length;
+      const rows = verifiedSims.map((v) => `
+        <div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}">
+          <strong>${v.ok ? '✓' : '⚠'} ${esc(v.label || v.kind || 'Check')}</strong>
+          <span class="muted">${esc(v.summary || (v.ok ? 'Verified' : v.error || 'Failed'))}</span>
+        </div>
+      `).join('');
+      return `
+        <details class="coach-sim-receipt">
+          <summary>✓ Verified in local PoB2 (${okCount}/${verifiedSims.length} calculation${verifiedSims.length === 1 ? '' : 's'}) ▾</summary>
+          <div class="coach-sim-receipt-body">${rows}</div>
+        </details>
+      `;
+    }
+
+    let coachChatClearGen = 0;
+
+    function renderCoachFeedbackNoticeHtml(m) {
+      if (m?.feedbackFiled?.title) {
+        const tag = m.feedbackFiled.kind === 'bug' ? 'Bug Report' : 'App Suggestion';
+        const suffix = m.feedbackFiled.deduped ? ' (already in dev queue)' : ' sent to owner review queue';
+        return `<div class="coach-feedback-pill">🛠 Build Coach ${esc(tag)}${suffix}: <strong>${esc(m.feedbackFiled.title)}</strong></div>`;
+      }
+      if (m?.edition === 'public' && m?.appFeedback?.title) {
+        const issueUrl = buildPublicFeedbackIssueUrl(m.appFeedback);
+        const tag = m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea';
+        return `
+          <div class="coach-feedback-pill">
+            <span>🛠 Coach spotted a potential ${esc(tag)} (${esc(m.appFeedback.area || 'app')}): <strong>${esc(m.appFeedback.title)}</strong></span>
+            ${issueUrl ? `<button type="button" class="btn btn-secondary btn-sm coach-open-gh-issue-btn" data-url="${esc(issueUrl)}">🐛 Report to GitHub</button>` : ''}
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    function renderCoachRecommendedSkillsHtml(rec, msgMeta = null) {
+      const names = Array.isArray(rec?.skillNames) ? rec.skillNames.filter(Boolean) : [];
+      if (!names.length) return '';
+      const charAttr = esc(msgMeta?.forChar || bState.build?.characterName || '');
+      const impAttr = esc(msgMeta?.forImportedAt || bState.build?.importedAt || '');
+      return `
+        <div class="coach-skill-fix-box">
+          <span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected your real main damage skill${names.length > 1 ? 's' : ''} as <strong>${esc(names.join(', '))}</strong>.</span>
+          <button type="button" class="btn btn-primary btn-sm coach-fix-skills-btn" data-skills="${esc(JSON.stringify(names))}" data-char="${charAttr}" data-imported-at="${impAttr}">✓ Update Selected Main Skills</button>
+        </div>
+      `;
+    }
+
+    async function applyRecommendedMainSkills(skillNames = [], { expectedChar = '', expectedImportedAt = '' } = {}) {
+      if (!bState.build || !Array.isArray(skillNames) || !skillNames.length) return false;
+      if (expectedChar && bState.build.characterName !== expectedChar) {
+        showToast('Different Character Loaded', 'That suggestion was for a different character — re-ask Build Coach for this character.');
+        return false;
+      }
+      if (expectedImportedAt && bState.build.importedAt !== expectedImportedAt) {
+        showToast('Build Updated Since Then', 'Your character sheet was re-imported after that message — check Character Snapshot to confirm.');
+        return false;
+      }
+      const selectable = getEnabledSkillGroups(bState.build);
+      const matched = [];
+      const seen = new Set();
+      for (const nm of skillNames.slice(0, 4)) {
+        const nl = String(nm || '').trim().toLowerCase();
+        if (!nl) continue;
+        const hit = selectable.find((s) => String(s.activeSkill?.name || '').toLowerCase() === nl || String(s.displayLabel || '').toLowerCase() === nl)
+          || selectable.find((s) => String(s.activeSkill?.name || '').toLowerCase().includes(nl));
+        if (hit && !seen.has(Number(hit.index))) {
+          seen.add(Number(hit.index));
+          matched.push(hit);
+        }
+      }
+      if (!matched.length) {
+        showToast('Skills Not Found', 'Could not match those skills on the currently loaded character.');
+        return false;
+      }
+      const checkedNames = matched.map((sk) => sk.displayLabel || sk.activeSkill?.name || '').filter(Boolean);
+      const checkedGroups = matched.map((sk) => Number(sk.index)).filter((n) => Number.isInteger(n) && n > 0);
+      bState.playstyle.primarySkills = checkedNames;
+      bState.playstyle.selectedSkillGroups = checkedGroups;
+      bState.playstyle.selectedSkillEntries = matched.map((sk) => ({
+        index: Number(sk.index),
+        name: sk.displayLabel || sk.activeSkill?.name || '',
+      }));
+      bState.activeLabSkillGroup = checkedGroups[0] || null;
+      const checkedLowerSet = new Set(checkedNames.map((n) => String(n || '').toLowerCase()));
+      for (const [k, v] of Array.from(bState.exportSelections.supports.entries())) {
+        if (v?.targetSkill && !checkedLowerSet.has(String(v.targetSkill).toLowerCase())) {
+          bState.exportSelections.supports.delete(k);
+        }
+      }
+      updateAllExportButtons();
+      bumpCalcRev();
+      await persistMemoryPatch({ playstyle: bState.playstyle });
+      renderCharacterSummary();
+      updateMainSkillGate();
+      showToast('Main Damage Skills Updated!', `Selected ${checkedNames.join(', ')} for PoB2 Lab & Upgrade Shopper.`);
+      if (bState.engineStatus?.available && bState.build?.rawXml) {
+        runLocalPobLab({ forceRefreshAnoints: false, isAuto: false }).catch(() => {});
+      }
+      return true;
+    }
+
+    async function clearActiveCoachChat({ silent = false } = {}) {
+      if (bState.loadingChat) {
+        if (!silent) showToast('Build Coach Busy', 'Wait for Build Coach to finish replying before clearing chat.');
+        return false;
+      }
+      const curMsgs = bState.memory?.chatMessages || [];
+      coachChatClearGen += 1;
+      if (!curMsgs.length) {
+        if (!silent) showToast('Chat Already Empty', 'No Build Coach messages to clear.');
+        return true;
+      }
+      const nextArchive = [...(bState.memory?.chatArchive || []), ...curMsgs];
+      await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive });
+      renderCoachThread();
+      if (!silent) showToast('Build Coach Chat Cleared', 'Earlier messages were archived (searchable anytime) and your Memory Notes stay intact.');
+      return true;
+    }
+
     function renderCoachThread() {
       const thread = $('build-coach-thread');
       if (!thread) return;
@@ -2718,8 +2860,8 @@
       if (!msgs.length) {
         thread.innerHTML = `
           <div class="small muted" style="text-align:center;padding:18px;">
-            Ask anything about your build — passive paths, support gem synergies, surviving bosses, crafting, or click <strong>💬 Ask Build Coach</strong> on any card in <em>PoB2 Lab</em> or <em>Upgrade Shopper</em> to attach it here!<br/>
-            <span style="opacity:0.85;">Backed by your real local Path of Building 2 calculator · Auto-escalates to deep reasoning for complex build questions.</span>
+            Ask anything about your build — passive paths, support gem synergies, surviving bosses, crafting, auditing your Upgrade Shopper list, or click <strong>💬 Ask Build Coach</strong> on any card in <em>PoB2 Lab</em> or <em>Upgrade Shopper</em>!<br/>
+            <span style="opacity:0.85;">Full live access to your local Path of Building 2 calculator · Shared seamlessly with Ask AI Coach mode.</span>
           </div>
         `;
         return;
@@ -2728,14 +2870,18 @@
       thread.innerHTML = msgs
         .map((m, idx) => {
           if (m.role === 'user') {
+            const viaBadge = m.source === 'ask' ? ' <span class="pill" style="font-size:9px;padding:1px 5px;">via Ask AI</span>' : '';
             return `
               <div class="coach-msg user">
-                <div class="coach-msg-meta"><strong>You</strong><span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span></div>
+                <div class="coach-msg-meta"><strong>You${viaBadge}</strong><span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span></div>
                 ${m.attachedLabels?.length ? `<div class="small gold-text" style="margin-bottom:3px;">📎 ${esc(m.attachedLabels.join(' · '))}</div>` : ''}
                 <div>${esc(m.text)}</div>
               </div>
             `;
           }
+          const verifiedHtml = renderCoachVerifiedSimsHtml(m.verifiedSims);
+          const skillFixHtml = renderCoachRecommendedSkillsHtml(m.recommendedMainSkills, m);
+          const feedbackHtml = renderCoachFeedbackNoticeHtml(m);
           const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
             ? m.clarifyingQuestions.map((cq) => `
                 <div class="coach-clarify-box">
@@ -2767,7 +2913,10 @@
                 <span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span>
               </div>
               <div>${renderCleanMarkdown(m.text || '')}</div>
+              ${verifiedHtml}
+              ${skillFixHtml}
               ${codeHtml}
+              ${feedbackHtml}
               ${clarifyHtml}
               ${rateHtml}
             </div>
@@ -2776,6 +2925,25 @@
         .join('');
 
       thread.scrollTop = thread.scrollHeight;
+
+      thread.querySelectorAll('.coach-fix-skills-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            const list = JSON.parse(btn.dataset.skills || '[]');
+            await applyRecommendedMainSkills(list, {
+              expectedChar: btn.dataset.char || '',
+              expectedImportedAt: btn.dataset.importedAt || '',
+            });
+          } catch { /* ignore */ }
+        });
+      });
+
+      thread.querySelectorAll('.coach-open-gh-issue-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const url = btn.dataset.url || '';
+          if (url) api.openExternal?.(url);
+        });
+      });
 
       thread.querySelectorAll('.coach-qr-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -3494,11 +3662,16 @@
     }
 
     async function runDreamConsolidation({ clearAfter = true } = {}) {
+      if (bState.loadingChat) {
+        if (clearAfter) showToast('Build Coach Busy', 'Wait for Build Coach to finish replying before saving memory.');
+        return;
+      }
       if (!bState.build) {
         showToast('Import Character First', 'Import your character before saving Build Coach memory.');
         return;
       }
       const origChar = bState.build.characterName;
+      const startClearGen = coachChatClearGen;
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (!msgs.length) {
         showToast('No Chat to Save Yet', 'Have a conversation with Build Coach first, then click Save Memory to remember your decisions.');
@@ -3507,7 +3680,7 @@
       const lastSavedMarker = msgs[msgs.length - 1];
       const lastMarkerAt = lastSavedMarker?.at || '';
       const lastMarkerText = lastSavedMarker?.text || '';
-      showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
+      if (clearAfter) showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
       try {
         const res = await hubFetch('/api/build/dream', {
           method: 'POST',
@@ -3518,7 +3691,7 @@
             playstyle: bState.playstyle,
           }),
         });
-        if (bState.build?.characterName !== origChar) return;
+        if (bState.build?.characterName !== origChar || coachChatClearGen !== startClearGen) return;
         if (res?.ok) {
           const curMsgs = bState.memory?.chatMessages || [];
           let cutIdx = -1;
@@ -3529,9 +3702,12 @@
             }
           }
           const newerMsgs = cutIdx >= 0 ? curMsgs.slice(cutIdx + 1) : curMsgs.slice(msgs.length);
+          const trimmedToArchive = clearAfter ? msgs : msgs.slice(0, Math.max(0, msgs.length - 6));
+          const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive];
           const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
-            chatMessages: clearAfter ? newerMsgs : [...msgs.slice(-4), ...newerMsgs],
+            chatMessages: clearAfter ? newerMsgs : [...msgs.slice(-6), ...newerMsgs],
+            chatArchive: archivedMsgs,
           });
           renderCoachThread();
           if (savedOk) {
@@ -3547,65 +3723,184 @@
       }
     }
 
-    async function handleBuildCoachSend({ forceSmarter = false } = {}) {
-      if (!requireMainSkillSelected('message Build Coach')) return;
-      const input = $('build-ask-input');
-      const q = input?.value.trim() || '';
-      if (!bState.build || !q || bState.loadingChat) return;
-      // Pin build revision & playstyle for the entire turn so mid-turn imports never mix character revisions!
+    function searchLocalCoachHistory(queryStr = '') {
+      const qRaw = String(queryStr || '').trim().toLowerCase();
+      const tokens = qRaw.split(/\s+/).filter((t) => t.length >= 2);
+      const chatPool = [
+        ...(bState.memory?.chatArchive || []).map((m) => ({ role: m.role || 'chat', text: m.text || '', at: m.at || '', bucket: 'archive' })),
+        ...(bState.memory?.chatMessages || []).map((m) => ({ role: m.role || 'chat', text: m.text || '', at: m.at || '', bucket: 'recent' })),
+      ].filter((e) => e.text && String(e.text).trim());
+      if (!tokens.length) {
+        return chatPool.slice(-8).map(({ role, text, at }) => ({ role, text: String(text).slice(0, 320), at }));
+      }
+      const pool = [
+        ...chatPool,
+        ...(bState.memory?.recommendationHistory || []).map((r) => ({ role: r.kind || 'rec', text: `${r.summary || ''}${r.detail ? ` — ${r.detail}` : ''}`, at: r.at || '', bucket: 'rec' })),
+        ...(bState.memory?.dreamNotes || []).map((n) => ({ role: 'memory', text: String(n || ''), at: '', bucket: 'note' })),
+      ].filter((e) => e.text && String(e.text).trim());
+      const scored = [];
+      for (const entry of pool) {
+        const tl = String(entry.text).toLowerCase();
+        let score = 0;
+        if (tl.includes(qRaw)) score += 4;
+        for (const tok of tokens) {
+          if (tl.includes(tok)) score += 1;
+        }
+        if (score > 0) scored.push({ ...entry, score });
+      }
+      scored.sort((a, b) => b.score - a.score || String(b.at || '').localeCompare(String(a.at || '')));
+      return scored.slice(0, 8).map(({ role, text, at }) => ({ role, text: String(text).slice(0, 340), at }));
+    }
+
+    function findListingItemTextById(plan, listingId) {
+      const want = String(listingId || '').trim();
+      if (!want || !plan?.shoppingOptions) return null;
+      for (const k of ['A', 'B', 'C', 'D']) {
+        const opt = plan.shoppingOptions[k];
+        if (!opt || !Array.isArray(opt.items)) continue;
+        for (const it of opt.items) {
+          for (const l of (Array.isArray(it?.liveListings) ? it.liveListings : [])) {
+            if (l?.id && (String(l.id) === want || String(l.id).startsWith(want)) && l.rawItemText) {
+              return { slot: it.slot || '', itemText: l.rawItemText };
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    function summarizeSimForReceipt(sr, res) {
+      if (!res?.ok) return res?.error || 'Calculation failed';
+      if (res.kind === 'history') {
+        const n = Array.isArray(res.matches) ? res.matches.length : 0;
+        return `Found ${n} archived match${n === 1 ? '' : 'es'} for "${sr.query || ''}"`;
+      }
+      if (res.kind === 'query') {
+        if (res.queryType === 'skills') return `Inspected ${(res.skills || []).length} skill groups in PoB2`;
+        if (res.queryType === 'gems') return `Found ${(res.results || []).length} PoB2 gems matching "${sr.query || ''}"`;
+        if (res.queryType === 'nodes') return `Found ${(res.results || []).length} PoB2 tree nodes matching "${sr.query || ''}"`;
+        if (res.queryType === 'uniques') return `Found ${(res.results || []).length} PoB2 uniques matching "${sr.query || ''}"`;
+        return `Read live PoB2 stats (DPS ${res.stats?.combinedDps || 0}, EHP ${res.stats?.totalEhp || 0})`;
+      }
+      const per = Array.isArray(res.perSkill) && res.perSkill.length > 1
+        ? ` [${res.perSkill.slice(0, 3).map((p) => `${p.skillName} ${p.dpsDeltaPct >= 0 ? '+' : ''}${p.dpsDeltaPct}%`).join(', ')}]`
+        : '';
+      const warn = Array.isArray(res.warnings) && res.warnings.length ? ` · ⚠ ${res.warnings[0]}` : '';
+      return `DPS ${res.dpsDeltaPct >= 0 ? '+' : ''}${res.dpsDeltaPct}%${per} · EHP ${res.ehpDeltaPct >= 0 ? '+' : ''}${res.ehpDeltaPct}%${warn}`;
+    }
+
+    function resolveSimSkillTargets(sr, fallbackGroups) {
+      if (Array.isArray(sr?.selectedSkillGroups) && sr.selectedSkillGroups.length) return sr.selectedSkillGroups;
+      if (sr?.skillGroupName) return [sr.skillGroupName];
+      if (sr?.skillGroupIndex) return [Number(sr.skillGroupIndex)];
+      return Array.isArray(fallbackGroups) && fallbackGroups.length ? fallbackGroups : undefined;
+    }
+
+    async function executeCoachTurn({
+      question = '',
+      extraAttachments = [],
+      screenshots = [],
+      forceSmarter = false,
+      source = 'coach',
+      onStatus = null,
+    } = {}) {
+      const q = String(question || '').trim();
+      if (!bState.build) {
+        return {
+          ok: false,
+          needsImport: true,
+          reply: 'No character sheet is imported yet! Click **↻ Update Character (PoB2)** above (or paste a Path of Building 2 code in Build Advisor) so I can analyze your exact gear, skills, and passive tree.',
+          modelLabel: 'Build Coach',
+        };
+      }
+      if (!q) return { ok: false, reply: 'Type a question first.', modelLabel: 'Build Coach' };
+      if (bState.loadingChat) {
+        return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
+      }
+
+      const sendBtn = $('build-ask-send-btn');
+      // Pin ALL turn state synchronously BEFORE any await so mid-turn character switches never mix data!
       const turnBuild = bState.build;
       const turnChar = turnBuild.characterName;
       const turnImportedAt = turnBuild.importedAt;
-      const turnRev = calcRev;
+      const turnClearGen = coachChatClearGen;
+      const campCtx = detectCampaignContext();
+      const liveLevel = Number(state.autoCharacter?.level || turnBuild.level || 0) || undefined;
       const turnPlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
-      const turnSkillGroups = getResolvedSelectedSkillGroups();
-      bState.loadingChat = true;
-      const sendBtn = $('build-ask-send-btn');
-      const traceEl = $('build-coach-live-trace');
-      sendBtn.disabled = true;
+      const turnPobLab = bState.pobLab;
+      const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
+      const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
+      const turnSelectedSkillGroups = getResolvedSelectedSkillGroups();
+      const turnSelectedSkillNames = getResolvedSelectedSkillLabels();
+      const turnShopperPlan = bState.aiPlan
+        ? { ...bState.aiPlan, staleAfterBuildUpdate: Boolean(bState.shopperPlanStale || bState.aiPlan.staleAfterBuildUpdate) }
+        : null;
+      const turnBundleSimB = bState.bundleSimB || null;
+      const turnBudget = getEffectiveBudget();
+      const turnLeague = getCurrentLeague();
+      const pobAvailable = Boolean(turnBuild.rawXml && bState.engineStatus?.available);
 
-      const attachedNow = [...bState.attachments];
-      // Helpful nudge if user asks "is this better than what I'm using?" without attaching an item or pasting stats!
-      const looksLikeItemCompare = /\b(is this|better than what i|worth (swapping|equipping|buying)|upgrade over my|compare this)\b/i.test(q);
-      const hasPastedStats = /Rarity:|Item Class:|--------/i.test(q);
-      if (!forceSmarter && looksLikeItemCompare && attachedNow.length === 0 && !hasPastedStats) {
-        if (traceEl) {
-          traceEl.innerHTML = '💡 Tip: No item is attached to this question yet — press <strong>Ctrl+C</strong> on an item in PoE 2, click <strong>📎 Attach Copied Item</strong> above, and ask again for exact PoB2 math!';
-          traceEl.classList.remove('hidden');
-        }
-      }
+      // Scope attachments strictly to the composer that submitted this turn (Ask AI never steals Coach tab drafts!)
+      const rawAttached = source === 'coach'
+        ? [...bState.attachments, ...(Array.isArray(extraAttachments) ? extraAttachments : [])]
+        : [...(Array.isArray(extraAttachments) ? extraAttachments : [])];
+      const attachedNow = rawAttached.map((c) => ({
+        type: c.type || 'Item',
+        label: c.label || '',
+        detail: c.detail || '',
+        slot: c.slot || '',
+        itemText: c.itemText ? String(c.itemText).slice(0, 3000) : '',
+      }));
       const attachedLabels = attachedNow.map((a) => `${a.type}: ${a.label}`);
-      const msgs = [...(bState.memory?.chatMessages || [])];
-      if (!forceSmarter) {
-        msgs.push({ role: 'user', text: q, attachedLabels, at: new Date().toISOString() });
-        bState.attachments = [];
-        input.value = '';
-        await persistMemoryPatch({ chatMessages: msgs });
-        renderCoachChips();
-        renderCoachThread();
-      } else {
-        input.value = '';
-      }
+      const userEntry = !forceSmarter
+        ? { role: 'user', text: q, attachedLabels, source, at: new Date().toISOString() }
+        : null;
+      const outboundHistory = sanitizeOutboundHistory([
+        ...(bState.memory?.chatMessages || []),
+        ...(userEntry ? [userEntry] : []),
+      ].slice(-14));
 
-      traceEl.textContent = forceSmarter
-        ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
-        : '⚙️ Checking your local PoB2 Lab calculations & preparing thorough build advice...';
-      traceEl.classList.remove('hidden');
+      const setStatus = (msg) => {
+        if (typeof onStatus === 'function') onStatus(msg);
+      };
 
       try {
+        bState.loadingChat = true;
+        if (sendBtn) sendBtn.disabled = true;
+
+        if (source === 'coach' && userEntry) {
+          bState.attachments = [];
+          renderCoachChips();
+          // Optimistically show user message in Coach thread immediately without mutating saved archive until turn finishes
+          bState.memory = bState.memory || {};
+          bState.memory.chatMessages = [...(bState.memory.chatMessages || []), userEntry];
+          renderCoachThread();
+        }
+
+        setStatus(forceSmarter
+          ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
+          : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
+
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
           build: buildPayloadForAi(turnBuild, turnPlaystyle),
-          pobLab: bState.pobLab,
+          pobLab: turnPobLab,
+          shopperPlan: turnShopperPlan,
+          bundleSimB: turnBundleSimB,
+          selectedMainSkills: turnSelectedSkillNames,
           playstyle: turnPlaystyle,
-          dreamNotes: bState.memory?.dreamNotes || [],
+          dreamNotes: turnDreamNotes,
+          recommendationHistory: turnRecHistory,
           attachments: attachedNow,
-          history: sanitizeOutboundHistory(msgs.slice(-10)),
+          screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
+          history: outboundHistory,
           question: q,
+          pobEngineAvailable: pobAvailable,
+          coachCapabilities: { v2Tools: true, maxSimRounds: 2 },
           focusTick: turnPlaystyle.focusTick,
-          budget: getEffectiveBudget(),
-          league: getCurrentLeague(),
+          budget: turnBudget,
+          league: turnLeague,
           forceSmarter,
         };
 
@@ -3614,94 +3909,208 @@
           body: JSON.stringify(basePayload),
         });
         if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
-          traceEl.classList.add('hidden');
-          return;
+          return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
         }
 
         let latestShareCode = '';
-        // If AI requested on-demand local PoB2 simulations, validate & run them locally against the pinned build!
-        const validSims = Array.isArray(res?.simRequests)
-          ? res.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 3)
-          : [];
-        if (validSims.length && turnBuild.rawXml && bState.engineStatus?.available) {
-          traceEl.textContent = `⚙️ Running ${validSims.length} custom Path of Building 2 simulation${validSims.length > 1 ? 's' : ''} locally...`;
-          const simResults = [];
+        const allSimResults = [];
+        const verifiedSims = [];
+        let simRound = 0;
+
+        // Run up to 2 rounds of on-demand local PoB2 simulations / lookups / archive searches (up to 6 per round)!
+        while (simRound < 2 && Array.isArray(res?.simRequests) && res.simRequests.length) {
+          const validSims = res.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6);
+          if (!validSims.length) break;
+          setStatus(`⚙️ Running ${validSims.length} local Path of Building 2 calculation${validSims.length > 1 ? 's' : ''} (pass ${simRound + 1})...`);
+
           for (const sr of validSims) {
-            const label = String(sr.label || sr.kind || 'Simulation').slice(0, 80);
+            const kind = String(sr.kind || 'whatif').toLowerCase();
+            const label = String(sr.label || sr.queryType || kind || 'PoB2 Check').slice(0, 80);
+            let simRes = null;
             try {
-              const sim = sr.kind === 'item' && typeof sr.itemText === 'string' && sr.itemText.trim()
-                ? await api.pobEngineSimulateItem({
+              if (kind === 'history') {
+                const matches = searchLocalCoachHistory(sr.query || '');
+                simRes = { ok: true, kind: 'history', query: String(sr.query || ''), matches };
+              } else if (!pobAvailable) {
+                simRes = { ok: false, kind, error: 'Local Path of Building 2 engine is not installed/available' };
+              } else if (kind === 'query' && api.pobEngineQuery) {
+                const qRes = await api.pobEngineQuery({
+                  characterName: turnChar,
+                  rawXml: turnBuild.rawXml,
+                  queryType: sr.queryType || 'stats',
+                  query: typeof sr.query === 'string' ? sr.query : '',
+                  limit: Number(sr.limit || 15),
+                  supportOnly: Boolean(sr.supportOnly),
+                  activeOnly: Boolean(sr.activeOnly),
+                  allocatedOnly: Boolean(sr.allocatedOnly),
+                  unallocatedOnly: Boolean(sr.unallocatedOnly),
+                  waystoneTier: turnPlaystyle.waystoneTier,
+                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  liveCharLevel: liveLevel,
+                  farmingGoal: turnPlaystyle.farmingGoal,
+                });
+                simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query' };
+              } else if (kind === 'bundle' && Array.isArray(sr.items) && sr.items.length && api.pobEngineSimulateBundle) {
+                const resolvedItems = sr.items.slice(0, 6).map((it) => {
+                  if (it?.itemText) return it;
+                  const found = it?.listingId ? findListingItemTextById(turnShopperPlan, it.listingId) : null;
+                  return found ? { slot: it.slot || found.slot, itemText: found.itemText } : it;
+                });
+                const bRes = await api.pobEngineSimulateBundle({
+                  characterName: turnChar,
+                  rawXml: turnBuild.rawXml,
+                  items: resolvedItems,
+                  waystoneTier: turnPlaystyle.waystoneTier,
+                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  liveCharLevel: liveLevel,
+                  farmingGoal: turnPlaystyle.farmingGoal,
+                  selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                });
+                simRes = { ...(bRes || { ok: false, error: 'Bundle simulation failed' }), kind: 'bundle' };
+              } else if (kind === 'item' && api.pobEngineSimulateItem) {
+                const fromListing = (!sr.itemText && sr.listingId) ? findListingItemTextById(turnShopperPlan, sr.listingId) : null;
+                const effectiveItemText = typeof sr.itemText === 'string' && sr.itemText.trim() ? sr.itemText : (fromListing?.itemText || '');
+                const effectiveSlot = typeof sr.slot === 'string' && sr.slot.trim() ? sr.slot : (fromListing?.slot || '');
+                if (!effectiveItemText) {
+                  simRes = { ok: false, kind: 'item', error: 'No item text or matching Shopper listingId provided' };
+                } else {
+                  const iRes = await api.pobEngineSimulateItem({
                     characterName: turnChar,
                     rawXml: turnBuild.rawXml,
-                    slot: typeof sr.slot === 'string' ? sr.slot : '',
-                    itemText: sr.itemText,
+                    slot: effectiveSlot,
+                    itemText: effectiveItemText,
                     waystoneTier: turnPlaystyle.waystoneTier,
+                    campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                    liveCharLevel: liveLevel,
                     farmingGoal: turnPlaystyle.farmingGoal,
-                  })
-                : await api.pobEngineSimulateWhatIf({
-                    characterName: turnChar,
-                    rawXml: turnBuild.rawXml,
-                    addNodeNames: Array.isArray(sr.addNodeNames) ? sr.addNodeNames.filter((x) => typeof x === 'string').slice(0, 8) : [],
-                    removeNodeNames: Array.isArray(sr.removeNodeNames) ? sr.removeNodeNames.filter((x) => typeof x === 'string').slice(0, 8) : [],
-                    addSupportName: typeof sr.addSupportName === 'string' ? sr.addSupportName : '',
-                    removeSupportName: typeof sr.removeSupportName === 'string' ? sr.removeSupportName : '',
-                    configOverrides: sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) ? sr.configOverrides : undefined,
-                    slot: typeof sr.slot === 'string' ? sr.slot : '',
-                    itemText: typeof sr.itemText === 'string' ? sr.itemText : '',
-                    exportCode: Boolean(sr.exportCode),
-                    waystoneTier: turnPlaystyle.waystoneTier,
-                    farmingGoal: turnPlaystyle.farmingGoal,
-                    selectedSkillGroups: turnSkillGroups.length ? turnSkillGroups : undefined,
+                    selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
                   });
-              if (sim?.pobShareCode) latestShareCode = sim.pobShareCode;
-              // Never upload reversible full-build share code back to the server — keep it 100% local!
-              const safeSim = { ...(sim || {}) };
-              delete safeSim.pobShareCode;
-              simResults.push({ label, ...safeSim });
+                  simRes = { ...(iRes || { ok: false, error: 'Item simulation failed' }), kind: 'item' };
+                }
+              } else if (api.pobEngineSimulateWhatIf) {
+                const fromListing = (!sr.itemText && sr.listingId) ? findListingItemTextById(turnShopperPlan, sr.listingId) : null;
+                const wRes = await api.pobEngineSimulateWhatIf({
+                  characterName: turnChar,
+                  rawXml: turnBuild.rawXml,
+                  addNodeNames: Array.isArray(sr.addNodeNames) ? sr.addNodeNames.filter((x) => typeof x === 'string').slice(0, 12) : [],
+                  removeNodeNames: Array.isArray(sr.removeNodeNames) ? sr.removeNodeNames.filter((x) => typeof x === 'string').slice(0, 12) : [],
+                  anointNotable: typeof sr.anointNotable === 'string' ? sr.anointNotable : '',
+                  addSupportName: typeof sr.addSupportName === 'string' ? sr.addSupportName : '',
+                  removeSupportName: typeof sr.removeSupportName === 'string' ? sr.removeSupportName : '',
+                  gemChanges: Array.isArray(sr.gemChanges) ? sr.gemChanges.slice(0, 8) : undefined,
+                  configOverrides: sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) ? sr.configOverrides : undefined,
+                  slot: typeof sr.slot === 'string' && sr.slot.trim() ? sr.slot : (fromListing?.slot || ''),
+                  itemText: typeof sr.itemText === 'string' && sr.itemText.trim() ? sr.itemText : (fromListing?.itemText || ''),
+                  items: Array.isArray(sr.items) ? sr.items.slice(0, 6) : undefined,
+                  skillGroupIndex: sr.skillGroupIndex ? Number(sr.skillGroupIndex) : undefined,
+                  skillGroupName: typeof sr.skillGroupName === 'string' ? sr.skillGroupName : undefined,
+                  selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                  exportCode: Boolean(sr.exportCode),
+                  waystoneTier: turnPlaystyle.waystoneTier,
+                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  liveCharLevel: liveLevel,
+                  farmingGoal: turnPlaystyle.farmingGoal,
+                });
+                simRes = { ...(wRes || { ok: false, error: 'What-if simulation failed' }), kind: 'whatif' };
+              } else {
+                simRes = { ok: false, kind, error: 'PoB2 engine method unavailable' };
+              }
             } catch (simErr) {
-              simResults.push({ label, ok: false, error: simErr.message });
+              simRes = { ok: false, kind, error: simErr?.message || 'Simulation error' };
             }
+
+            if (simRes?.cancelled) {
+              return { ok: false, cancelled: true, reply: 'Build Coach calculation was cancelled.', modelLabel: 'Build Coach' };
+            }
+
+            if (simRes?.pobShareCode) latestShareCode = simRes.pobShareCode;
+            const safeSim = { ...(simRes || {}), label, kind };
+            if (safeSim.pobShareCode) {
+              safeSim.hasShareCode = true;
+              delete safeSim.pobShareCode;
+            }
+            allSimResults.push(safeSim);
+            verifiedSims.push({
+              label,
+              kind,
+              ok: Boolean(safeSim.ok),
+              summary: summarizeSimForReceipt(sr, safeSim),
+            });
           }
+
           if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
-            traceEl.classList.add('hidden');
-            return;
+            return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
-          traceEl.textContent = '🧠 Synthesizing final answer with verified local PoB2 simulation numbers...';
+          simRound += 1;
+          setStatus('🧠 Synthesizing answer with your verified local PoB2 numbers...');
           res = await hubFetch('/api/build/chat', {
             method: 'POST',
             body: JSON.stringify({
               ...basePayload,
-              simulationResults: simResults,
+              screenshots: [],
+              simulationResults: allSimResults,
+              simRound,
               isSimFollowup: true,
               simFollowupToken: res.simFollowupToken || '',
             }),
           });
-        }
-        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
-          traceEl.classList.add('hidden');
-          return;
-        }
-
-        if (res?.playstylePatch) {
-          bState.playstyle = { ...bState.playstyle, ...res.playstylePatch };
-          syncPlaystyleControlsFromState();
+          if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+            return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
+          }
         }
 
-        msgs.push({
+        // Strict whitelist for AI playstylePatch (never allow AI to overwrite skills/tradeMode/waystoneTier)
+        if (res?.playstylePatch && typeof res.playstylePatch === 'object' && !Array.isArray(res.playstylePatch)) {
+          const safePatch = {};
+          if (['balanced', 'mapping', 'bossing'].includes(res.playstylePatch.farmingGoal)) safePatch.farmingGoal = res.playstylePatch.farmingGoal;
+          if (['chill', 'medium', 'combo'].includes(res.playstylePatch.buttonComfort)) safePatch.buttonComfort = res.playstylePatch.buttonComfort;
+          if (typeof res.playstylePatch.deathPattern === 'string' && res.playstylePatch.deathPattern.trim()) {
+            safePatch.deathPattern = res.playstylePatch.deathPattern.trim().slice(0, 120);
+          }
+          if (Object.keys(safePatch).length) {
+            bState.playstyle = { ...bState.playstyle, ...safePatch };
+            syncPlaystyleControlsFromState();
+          }
+        }
+
+        const localFeedbackLog = [...(bState.memory?.localFeedbackLog || [])];
+        if (res?.edition === 'public' && res?.appFeedback?.title && !res?.feedbackFiled) {
+          localFeedbackLog.push({ ...res.appFeedback, at: new Date().toISOString() });
+        }
+
+        const assistantEntry = {
           role: 'assistant',
           text: res.answer || '',
+          edition: res.edition || '',
           modelLabel: res.modelLabel || 'Build Coach',
           answerId: res.answerId || null,
           canRetrySmarter: Boolean(res.canRetrySmarter),
           smarterRetryLabel: res.smarterRetryLabel || 'Smarter AI',
           clarifyingQuestions: res.clarifyingQuestions || [],
           pobShareCode: latestShareCode || '',
+          verifiedSims,
+          recommendedMainSkills: res.recommendedMainSkills || null,
+          forChar: turnChar,
+          forImportedAt: turnImportedAt,
+          feedbackFiled: res.feedbackFiled || null,
+          appFeedback: res.appFeedback || null,
+          source,
           at: new Date().toISOString(),
-        });
+        };
+
+        // Re-read FRESH chatMessages at commit time so Clear Chat or rollover is NEVER undone!
+        const freshMsgs = [...(bState.memory?.chatMessages || [])];
+        if (coachChatClearGen === turnClearGen) {
+          if (userEntry && !freshMsgs.some((m) => m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text)) {
+            freshMsgs.push(userEntry);
+          }
+          freshMsgs.push(assistantEntry);
+        }
 
         await persistMemoryPatch({
           playstyle: bState.playstyle,
-          chatMessages: msgs,
+          chatMessages: freshMsgs,
+          localFeedbackLog,
         });
 
         if (res.recommendationSummary) {
@@ -3713,24 +4122,79 @@
         }
 
         renderCoachThread();
-        traceEl.classList.add('hidden');
-        window.POE2_NOTIFY_AI_READY?.({
-          badge: '⚔️ Build Coach Replied',
-          meta: res.modelLabel || 'Build Coach',
-          preview: res.recommendationSummary || res.answer || '',
-          targetTab: 'build',
-          targetSubTab: 'coach',
-        });
 
-        // Auto Mini-Dreamer rollover when chat gets long (keeps token costs low & memory sharp!)
-        if (msgs.length >= 16) {
-          runDreamConsolidation({ clearAfter: false });
-        }
+        return {
+          ok: true,
+          edition: assistantEntry.edition,
+          answerId: assistantEntry.answerId,
+          reply: assistantEntry.text || 'No response from Build Coach.',
+          modelLabel: assistantEntry.modelLabel,
+          clarifyingQuestions: assistantEntry.clarifyingQuestions,
+          verifiedSims,
+          pobShareCode: latestShareCode || '',
+          recommendedMainSkills: assistantEntry.recommendedMainSkills,
+          forChar: turnChar,
+          forImportedAt: turnImportedAt,
+          feedbackFiled: assistantEntry.feedbackFiled,
+          appFeedback: assistantEntry.appFeedback,
+          recommendationSummary: res.recommendationSummary || '',
+          shouldAutoDream: freshMsgs.length >= 16,
+        };
       } catch (err) {
-        traceEl.textContent = `Error: ${err.message}`;
+        if (source === 'coach' && userEntry && bState.memory?.chatMessages) {
+          bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
+          renderCoachThread();
+        }
+        throw err;
       } finally {
         bState.loadingChat = false;
-        sendBtn.disabled = false;
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    }
+
+    async function handleBuildCoachSend({ forceSmarter = false } = {}) {
+      const input = $('build-ask-input');
+      const q = input?.value.trim() || '';
+      if (!bState.build || !q || bState.loadingChat) return;
+      const traceEl = $('build-coach-live-trace');
+      const looksLikeItemCompare = /\b(is this|better than what i|worth (swapping|equipping|buying)|upgrade over my|compare this)\b/i.test(q);
+      const hasPastedStats = /Rarity:|Item Class:|--------/i.test(q);
+      if (!forceSmarter && looksLikeItemCompare && bState.attachments.length === 0 && !hasPastedStats && traceEl) {
+        traceEl.innerHTML = '💡 Tip: No item is attached to this question yet — press <strong>Ctrl+C</strong> on an item in PoE 2, click <strong>📎 Attach Copied Item</strong> above, and ask again for exact PoB2 math!';
+        traceEl.classList.remove('hidden');
+      }
+      if (input) input.value = '';
+      if (traceEl) traceEl.classList.remove('hidden');
+      try {
+        const result = await executeCoachTurn({
+          question: q,
+          forceSmarter,
+          source: 'coach',
+          onStatus: (txt) => {
+            if (traceEl) {
+              traceEl.textContent = txt;
+              traceEl.classList.remove('hidden');
+            }
+          },
+        });
+        if (traceEl) traceEl.classList.add('hidden');
+        if (result?.ok) {
+          if (result.shouldAutoDream) {
+            runDreamConsolidation({ clearAfter: false }).catch(() => {});
+          }
+          window.POE2_NOTIFY_AI_READY?.({
+            badge: '⚔️ Build Coach Replied',
+            meta: result.modelLabel || 'Build Coach',
+            preview: result.recommendationSummary || result.reply || '',
+            targetTab: 'build',
+            targetSubTab: 'coach',
+          });
+        }
+      } catch (err) {
+        if (traceEl) {
+          traceEl.textContent = `Error: ${err.message}`;
+          traceEl.classList.remove('hidden');
+        }
       }
     }
 
@@ -4205,7 +4669,10 @@
 
       document.querySelectorAll('.build-starter-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (!requireMainSkillSelected('use Build Coach starters')) return;
+          if (!bState.build) {
+            showToast('Import Character First', 'Import your character before messaging Build Coach.');
+            return;
+          }
           const inp = $('build-ask-input');
           if (inp) {
             inp.value = btn.dataset.prompt || '';
@@ -4215,7 +4682,10 @@
       });
 
       $('build-coach-attach-clip-btn')?.addEventListener('click', async () => {
-        if (!requireMainSkillSelected('simulate and attach a copied item')) return;
+        if (!bState.build) {
+          showToast('Import Character First', 'Import your character before simulating and attaching a copied item.');
+          return;
+        }
         const turnChar = bState.build.characterName;
         const turnRev = calcRev;
         const text = (await api.readClipboard?.()) || '';
@@ -4228,11 +4698,13 @@
         let detail = '';
         if (bState.build?.rawXml && bState.engineStatus?.available && api.pobEngineSimulateItem) {
           const selGroups = getResolvedSelectedSkillGroups();
+          const campCtx = detectCampaignContext();
           const sim = await api.pobEngineSimulateItem({
             characterName: turnChar,
             rawXml: bState.build.rawXml,
             itemText: text,
             waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
+            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
             farmingGoal: bState.playstyle.farmingGoal,
             selectedSkillGroups: selGroups.length ? selGroups : undefined,
           });
@@ -4252,15 +4724,7 @@
       });
 
       $('build-coach-dream-btn')?.addEventListener('click', () => runDreamConsolidation({ clearAfter: true }));
-      $('build-coach-clear-btn')?.addEventListener('click', async () => {
-        if (!(bState.memory?.chatMessages || []).length) {
-          showToast('Chat Already Empty', 'No Build Coach messages to clear.');
-          return;
-        }
-        await persistMemoryPatch({ chatMessages: [] });
-        renderCoachThread();
-        showToast('Build Coach Chat Cleared', 'Your saved Memory Notes & character build stay intact.');
-      });
+      $('build-coach-clear-btn')?.addEventListener('click', () => clearActiveCoachChat({ silent: false }));
 
       api.onPobInstallProgress?.((data) => {
         const st = $('build-pob-progress');
@@ -4419,8 +4883,11 @@
         $('build-smart-pob-btn')?.click();
       },
       runDream: () => runDreamConsolidation({ clearAfter: false }),
+      clearActiveChat: (opts) => clearActiveCoachChat(opts),
+      applyRecommendedMainSkills: (skillNames, opts) => applyRecommendedMainSkills(skillNames, opts),
+      buildPublicFeedbackIssueUrl: (fb) => buildPublicFeedbackIssueUrl(fb),
       attachCopiedItem: async () => {
-        if (bState.build && !hasSelectedMainSkills()) return null;
+        if (!bState.build) return null;
         const turnChar = bState.build?.characterName || '';
         const text = (await api.readClipboard?.()) || '';
         if (!text || !/Rarity:/i.test(text)) return null;
@@ -4430,11 +4897,13 @@
         if (bState.build?.rawXml && bState.engineStatus?.available && api.pobEngineSimulateItem) {
           try {
             const selGroups = getResolvedSelectedSkillGroups();
+            const campCtx = detectCampaignContext();
             const sim = await api.pobEngineSimulateItem({
               characterName: turnChar,
               rawXml: bState.build.rawXml,
               itemText: text,
               waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
+              campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
               farmingGoal: bState.playstyle.farmingGoal,
               selectedSkillGroups: selGroups.length ? selGroups : undefined,
             });
@@ -4444,67 +4913,18 @@
         }
         return { type: 'Copied Item', label, detail, itemText: text };
       },
-      askDirect: async ({ message, extraChips = [], screenshots = [], conversationHistory = null }) => {
-        if (!bState.build) {
-          return {
-            ok: false,
-            needsImport: true,
-            reply: 'No character sheet is imported yet! Click **↻ Update Character (PoB2)** above (or paste a Path of Building 2 code in Build Advisor) so I can analyze your exact gear, skills, and passive tree.',
-            modelLabel: 'Build Coach',
-          };
-        }
-        if (!hasSelectedMainSkills()) {
-          return {
-            ok: false,
-            needsMainSkill: true,
-            reply: 'Please select at least 1 **Main Damage Skill** first — open the **Build Advisor** tab → **Character Snapshot → 💎 Main Damage Skill(s)** (left panel) and check the skill(s) that deal your main damage so Build Coach can calculate accurate recommendations!',
-            modelLabel: 'Build Coach',
-          };
-        }
-        const turnChar = bState.build.characterName;
-        const turnImportedAt = bState.build.importedAt;
-        const attached = [...bState.attachments, ...(extraChips || [])].map((c) => ({
-          type: c.type || 'Item',
-          label: c.label || '',
-          detail: c.detail || '',
-          slot: c.slot || '',
-          itemText: c.itemText ? String(c.itemText).slice(0, 3000) : '',
-        }));
-        const rawHist = Array.isArray(conversationHistory) && conversationHistory.length
-          ? conversationHistory
-          : (bState.memory?.chatMessages || []);
-        const safeHistory = rawHist.slice(-10).map((m) => ({
-          role: m.role === 'assistant' ? 'assistant' : 'user',
-          text: String(m.text || '').slice(0, 1200),
-        }));
-        const safeDreamNotes = (bState.memory?.dreamNotes || []).slice(-8).map((n) => String(n || '').slice(0, 260));
-        const effectivePlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
-        const res = await hubFetch('/api/build/chat', {
-          method: 'POST',
-          body: JSON.stringify({
-            askedBy: state.clientConfig?.playerName || 'Exile',
-            clientId: state.clientConfig?.clientId || null,
-            build: buildPayloadForAi(bState.build, effectivePlaystyle),
-            pobLab: bState.pobLab,
-            playstyle: effectivePlaystyle,
-            budget: getEffectiveBudget(),
-            league: getCurrentLeague(),
-            question: String(message || '').trim() || 'Analyze my build and attached items.',
-            attachments: attached,
-            screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
-            history: safeHistory,
-            dreamNotes: safeDreamNotes,
-          }),
+      askDirect: async ({ message, extraChips = [], screenshots = [], onStatus = null }) => {
+        const res = await executeCoachTurn({
+          question: String(message || '').trim() || 'Analyze my build and attached items.',
+          extraAttachments: extraChips,
+          screenshots,
+          source: 'ask',
+          onStatus,
         });
-        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
-          return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
+        if (res?.ok && res.shouldAutoDream) {
+          runDreamConsolidation({ clearAfter: false }).catch(() => {});
         }
-        return {
-          ok: true,
-          reply: res?.reply || res?.answer || 'No response from Build Coach.',
-          modelLabel: res?.modelLabel || 'Build Coach',
-          clarifyingQuestions: res?.clarifyingQuestions || [],
-        };
+        return res;
       },
     };
     return controller;

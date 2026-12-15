@@ -2972,3 +2972,63 @@ kbd {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+
+/* Build Coach Verified PoB2 Math Receipt, Main Skill Fix & Audit Feedback Pill (v0.6.15 / v1.3.15) */
+.coach-sim-receipt {
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  font-size: 11px;
+}
+.coach-sim-receipt > summary {
+  cursor: pointer;
+  color: #6ee7b7;
+  font-weight: 600;
+  list-style: none;
+}
+.coach-sim-receipt > summary::-webkit-details-marker { display: none; }
+.coach-sim-receipt-body {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(52, 211, 153, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.coach-sim-receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.coach-sim-receipt-row.ok > strong { color: #a7f3d0; }
+.coach-sim-receipt-row.err > strong { color: #fca5a5; }
+.coach-skill-fix-box {
+  margin-top: 7px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(212, 162, 76, 0.1);
+  border: 1px solid rgba(212, 162, 76, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.coach-feedback-pill {
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(96, 165, 250, 0.09);
+  border: 1px solid rgba(96, 165, 250, 0.3);
+  font-size: 11px;
+  color: #bfdbfe;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}

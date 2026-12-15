@@ -484,7 +484,9 @@ class Pob2Bridge {
       cachedAnointments: null,
       cachedAnointmentsAt: null,
       chatMessages: [],
+      chatArchive: [],
       recommendationHistory: [],
+      localFeedbackLog: [],
     };
   }
 
@@ -502,7 +504,9 @@ class Pob2Bridge {
         playstyle: { ...defaults.playstyle, ...(saved.playstyle || {}) },
         dreamNotes: Array.isArray(saved.dreamNotes) ? saved.dreamNotes : [],
         chatMessages: Array.isArray(saved.chatMessages) ? saved.chatMessages : [],
+        chatArchive: Array.isArray(saved.chatArchive) ? saved.chatArchive : [],
         recommendationHistory: Array.isArray(saved.recommendationHistory) ? saved.recommendationHistory : [],
+        localFeedbackLog: Array.isArray(saved.localFeedbackLog) ? saved.localFeedbackLog : [],
       };
     } catch {
       return defaults;
@@ -511,17 +515,47 @@ class Pob2Bridge {
 
   saveCharacterMemory(characterName = '', patch = {}) {
     const cur = this.loadCharacterMemory(characterName);
+    let nextMsgs = cur.chatMessages;
+    let nextArchive = Array.isArray(patch.chatArchive) ? patch.chatArchive : cur.chatArchive;
+    if (Array.isArray(patch.chatMessages)) {
+      if (patch.chatMessages.length > 24) {
+        const overflow = patch.chatMessages.slice(0, patch.chatMessages.length - 24);
+        nextArchive = [...nextArchive, ...overflow];
+        nextMsgs = patch.chatMessages.slice(-24);
+      } else {
+        nextMsgs = patch.chatMessages;
+      }
+    }
+    // Deduplicate chatArchive by (at + role + text prefix) and keep up to 200 entries
+    const seenArc = new Set();
+    const dedupedArchive = [];
+    for (const m of nextArchive) {
+      if (!m || !m.text) continue;
+      const k = `${m.at || ''}|${m.role || ''}|${String(m.text).slice(0, 60)}`;
+      if (seenArc.has(k)) continue;
+      seenArc.add(k);
+      dedupedArchive.push({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        text: String(m.text || '').slice(0, 1400),
+        at: m.at || '',
+        source: m.source || 'coach',
+      });
+    }
     const next = {
       ...cur,
       ...patch,
       characterName: characterName || cur.characterName || 'Exile',
       updatedAt: new Date().toISOString(),
       playstyle: { ...cur.playstyle, ...(patch.playstyle || {}) },
-      dreamNotes: Array.isArray(patch.dreamNotes) ? patch.dreamNotes.slice(-24) : cur.dreamNotes,
-      chatMessages: Array.isArray(patch.chatMessages) ? patch.chatMessages.slice(-24) : cur.chatMessages,
+      dreamNotes: Array.isArray(patch.dreamNotes) ? patch.dreamNotes.slice(-30) : cur.dreamNotes,
+      chatMessages: nextMsgs,
+      chatArchive: dedupedArchive.slice(-200),
       recommendationHistory: Array.isArray(patch.recommendationHistory)
         ? patch.recommendationHistory.slice(0, 40)
         : cur.recommendationHistory,
+      localFeedbackLog: Array.isArray(patch.localFeedbackLog)
+        ? patch.localFeedbackLog.slice(-40)
+        : cur.localFeedbackLog,
     };
     const slug = safeFileSlug(next.characterName);
     const memPath = path.join(this.buildsDir, `${slug}.memory.json`);

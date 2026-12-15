@@ -2314,11 +2314,44 @@ function renderAskChatThread() {
     } else if (m.role === 'user') {
       blocks.push(`<div class="coach-msg user"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
     } else {
-      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div></div>`);
+      const vSims = Array.isArray(m.verifiedSims) && m.verifiedSims.length
+        ? `<details class="coach-sim-receipt"><summary>✓ Verified in local PoB2 (${m.verifiedSims.filter((v) => v.ok).length}/${m.verifiedSims.length} calculation${m.verifiedSims.length === 1 ? '' : 's'}) ▾</summary><div class="coach-sim-receipt-body">${m.verifiedSims.map((v) => `<div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}"><strong>${v.ok ? '✓' : '⚠'} ${escapeHtml(v.label || v.kind || 'Check')}</strong><span class="muted">${escapeHtml(v.summary || '')}</span></div>`).join('')}</div></details>`
+        : '';
+      const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
+        ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
+        : '';
+      const codeBtn = m.pobShareCode
+        ? `<div class="form-actions" style="margin-top:6px;"><button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(m.pobShareCode)}">📋 Copy Simulated PoB2 Tree Code</button></div>`
+        : '';
+      const fbHtml = m.appFeedback?.title && window.POE2_BUILD_COACH_BRIDGE?.buildPublicFeedbackIssueUrl
+        ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-url="${escapeHtml(window.POE2_BUILD_COACH_BRIDGE.buildPublicFeedbackIssueUrl(m.appFeedback))}">🐛 Report to GitHub</button></div>`
+        : '';
+      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${vSims}${recSkills}${codeBtn}${fbHtml}</div>`);
     }
   }
   el.innerHTML = blocks.join('');
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
+  el.querySelectorAll('.ask-coach-fix-skills-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await window.POE2_BUILD_COACH_BRIDGE?.applyRecommendedMainSkills?.(JSON.parse(btn.dataset.skills || '[]'), {
+          expectedChar: btn.dataset.char || '',
+          expectedImportedAt: btn.dataset.importedAt || '',
+        });
+      } catch { /* ignore */ }
+    });
+  });
+  el.querySelectorAll('.ask-coach-copy-pob-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api.copyClipboard?.(btn.dataset.code || '');
+      showToast('PoB2 Code Copied!', 'Paste into Path of Building 2 → Import/Export Build to preview.');
+    });
+  });
+  el.querySelectorAll('.ask-coach-gh-issue-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.url) api.openExternal?.(btn.dataset.url);
+    });
+  });
   el.scrollTop = el.scrollHeight;
 }
 
@@ -2328,7 +2361,7 @@ function isCharacterBuildQuestion(q = '') {
   if (/^(where is|where do i find|how do i unlock|how to reroll|what does .* do\??|who drops|verisium|trial of sekhemas|trial of chaos|campaign quest)/i.test(s) && !/\b(my |i keep|should i|upgrade|for my)\b/i.test(s)) {
     return false;
   }
-  const directBuildSignal = /\b(why do i keep dying|keep dying|dying so (much|fast|often)|am i dying|getting one[- ]?shot|1[- ]?shot|my build|my dps|my damage|my character|my gear|my weapon|my ring|my amulet|my boots|my chest|my gloves|my helmet|my resists|my resistance|my passive|my tree|my skill|my supports?|upgrade next|what should i upgrade|what should i buy|bosses take too long|survive bosses|fix my|improve my|for my build|cap my resists|more dps|more ehp|respec)\b/i.test(s);
+  const directBuildSignal = /\b(why do i keep dying|keep dying|dying so (much|fast|often)|am i dying|getting one[- ]?shot|1[- ]?shot|my build|my dps|my damage|my character|my gear|my weapon|my ring|my amulet|my boots|my chest|my gloves|my helmet|my resists|my resistance|my passive|my tree|my skill|my supports?|upgrade next|what should i upgrade|what should i buy|bosses take too long|survive bosses|fix my|improve my|for my build|cap my resists|more dps|more ehp|respec|shopper|upgrade plan|option [abcd])\b/i.test(s);
   if (directBuildSignal) return true;
   const personalIntent = /\b(should i|what .* should i|which .* should i|for me|this early|right now|on my|best .* (for|to use|to run|to grab|to get|to socket|to anoint))\b/i.test(s);
   const buildTopic = /\b(supports?|support gems?|gems?|passives?|passive tree|nodes?|keystones?|anoints?|anointments?|runes?|soul cores?|tattoos?|gear|items?|weapons?|rings?|amulets?|boots|gloves|helmets?|body armour|chest|belts?|flasks?|charms?|skills?|spirit|resists?|resistances?|defenses?|armour|evasion|energy shield|dps|damage|ascendancy|upgrades?)\b/i.test(s);
@@ -2543,15 +2576,14 @@ async function submitAsk() {
       if (state.askAttachments.itemText) {
         extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: state.askAttachments.itemText });
       }
-      const askThreadHist = loadAskChatStore().active
-        .filter((m) => m.role === 'user' || m.role === 'assistant')
-        .slice(0, -1)
-        .slice(-10);
       const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
         message: question,
         extraChips,
         screenshots: shots,
-        conversationHistory: askThreadHist,
+        onStatus: (txt) => {
+          $('ask-status').textContent = txt;
+          if (thinkingEl) thinkingEl.textContent = txt;
+        },
       });
       thinkingEl?.remove();
       if (res && res.ok === false) {
@@ -2562,7 +2594,18 @@ async function submitAsk() {
         showToast('Build Coach Error', errMsg);
         return;
       }
-      appendAskChatMessage({ role: 'assistant', badge: '⚔️ Build Coach', meta: res.modelLabel || 'Build Coach', text: res.reply || '' });
+      appendAskChatMessage({
+        role: 'assistant',
+        badge: '⚔️ Build Coach',
+        meta: res.modelLabel || 'Build Coach',
+        text: res.reply || '',
+        verifiedSims: res.verifiedSims || [],
+        recommendedMainSkills: res.recommendedMainSkills || null,
+        forChar: res.forChar || '',
+        forImportedAt: res.forImportedAt || '',
+        pobShareCode: res.pobShareCode || '',
+        appFeedback: res.appFeedback || null,
+      });
       notifyAiResponseReady({
         badge: '⚔️ Build Coach Replied',
         meta: res.modelLabel || 'Build Coach',
@@ -4477,12 +4520,13 @@ async function init() {
   $('ask-coach-update-pob-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
   $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
-  $('ask-coach-clear-btn')?.addEventListener('click', () => {
+  $('ask-coach-clear-btn')?.addEventListener('click', async () => {
     const store = loadAskChatStore();
     store.archived = [...store.active.reverse(), ...store.archived].slice(0, 120);
     store.active = [];
     try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
     renderAskChatThread();
+    await window.POE2_BUILD_COACH_BRIDGE?.clearActiveChat?.({ silent: true });
     showToast('Chat Cleared', 'Earlier messages were saved in your archive.');
   });
   document.querySelectorAll('.ask-coach-starter-btn').forEach((btn) => {

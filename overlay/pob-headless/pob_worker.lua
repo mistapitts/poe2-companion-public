@@ -488,7 +488,36 @@ local function activateBestSubSkillForGroup(gIdx)
   return grp, bestIdx, fullLabel, shortLabel
 end
 
--- Resolve which socket group indices to evaluate (explicit user-selected groups up to 4, else best damaging group fallback)
+-- Find a 1-based socketGroupList index by active skill name or group label (exact match first, then substring)
+local function findSocketGroupByName(skillName)
+  local sgList = build and build.skillsTab and build.skillsTab.socketGroupList
+  if not sgList or not skillName or tostring(skillName) == "" then return nil end
+  local target = tostring(skillName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if target == "" then return nil end
+  local partialIdx = nil
+  for i, grp in ipairs(sgList) do
+    if grp and grp.gemList and grp.gemList[1] then
+      local lbl = tostring(grp.label or ""):lower()
+      if lbl == target then return i end
+      for _, g in ipairs(grp.gemList) do
+        local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+        if not isSupp then
+          local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or ""):lower()
+          if gn == target then return i end
+          if not partialIdx and gn ~= "" and (gn:find(target, 1, true) or target:find(gn, 1, true)) then
+            partialIdx = i
+          end
+        end
+      end
+      if not partialIdx and lbl ~= "" and lbl:find(target, 1, true) then
+        partialIdx = i
+      end
+    end
+  end
+  return partialIdx
+end
+
+-- Resolve which socket group indices to evaluate (explicit user-selected group indices OR skill names up to 4, else best damaging group fallback)
 local function resolveTargetSkillGroups(selectedSkillGroups)
   local list = {}
   local seen = {}
@@ -496,8 +525,11 @@ local function resolveTargetSkillGroups(selectedSkillGroups)
   if not sgList or #sgList == 0 then return list end
 
   if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 then
-    for _, rawIdx in ipairs(selectedSkillGroups) do
-      local gIdx = tonumber(rawIdx)
+    for _, rawEntry in ipairs(selectedSkillGroups) do
+      local gIdx = tonumber(rawEntry)
+      if not gIdx and type(rawEntry) == "string" then
+        gIdx = findSocketGroupByName(rawEntry)
+      end
       if gIdx and not seen[gIdx] and sgList[gIdx] and sgList[gIdx].enabled ~= false and sgList[gIdx].gemList and sgList[gIdx].gemList[1] then
         seen[gIdx] = true
         table.insert(list, gIdx)
@@ -2329,32 +2361,143 @@ local function simulateBundle(itemsList, selectedSkillGroups)
   }
 end
 
+local function restoreCleanBuildXmlLight(opts)
+  if not currentRawXml or currentRawXml == "" then return false end
+  local okR = pcall(function()
+    if GlobalCache and GlobalCache.cachedData then pcall(wipeGlobalCache) end
+    __mainObject__.main:SetMode("BUILD", false, currentCharName or "Exile", currentRawXml, true)
+    runCallback("OnFrame")
+    runCallback("OnFrame")
+    build = __mainObject__.main.modes["BUILD"]
+  end)
+  if not okR or not build or not build.calcsTab or not build.calcsTab.mainOutput then
+    currentRawXml = nil
+    return false
+  end
+  local goal = tostring((opts and opts.farmingGoal) or "balanced"):lower()
+  pcall(applyScenario, (goal == "mapping" or goal == "mobs") and "mapping" or "bossing", opts or {})
+  return true
+end
+
+local function findGemByName(nameStr, preferSupport)
+  if not build or not build.data or not build.data.gems or not nameStr then return nil end
+  local targetLower = tostring(nameStr):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if targetLower == "" then return nil end
+  local best = nil
+  local bestScore = -1
+  for id, gd in pairs(build.data.gems) do
+    if gd and gd.grantedEffect then
+      local isSupp = (gd.grantedEffect.support == true)
+      local gn = tostring(gd.name or ""):lower()
+      local exact = (gn == targetLower)
+      local partial = (not exact) and (gn:find(targetLower, 1, true) ~= nil)
+      if exact or partial then
+        local isItemVariant = tostring(id or ""):lower():find("unique", 1, true) ~= nil
+          or tostring(gd.gameId or ""):lower():find("item", 1, true) ~= nil
+          or (gd.grantedEffect.fromItem == true)
+        local score = 0
+        if exact then score = score + 100 end
+        if preferSupport == nil or isSupp == preferSupport then score = score + 40 end
+        if not isItemVariant then score = score + 20 end
+        -- Prefer lowest tier / base gem when partial-matching (so "Lightning Penetration" doesn't pick arbitrary high-tier variant first)
+        score = score - (num(gd.Tier, 0) * 0.1)
+        if score > bestScore then
+          bestScore = score
+          best = gd
+        end
+      end
+    end
+  end
+  return best
+end
+
+local function findTreeNodeByName(targetName, opts)
+  if not build or not build.spec or not build.spec.nodes or not targetName then return nil end
+  local tl = tostring(targetName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if tl == "" then return nil end
+  local anointOnly = opts and opts.anointOnly == true
+  local myAsc = build.spec.curAscendClassName and tostring(build.spec.curAscendClassName):lower() or ""
+  local partial = nil
+  for _, node in pairs(build.spec.nodes) do
+    if node and node.dn then
+      local allowed = true
+      if anointOnly then
+        allowed = (node.type == "Notable") and (not node.ascendancyName or node.ascendancyName == "")
+      elseif node.ascendancyName and node.ascendancyName ~= "" and myAsc ~= "" then
+        allowed = (tostring(node.ascendancyName):lower() == myAsc)
+      end
+      if allowed then
+        local nl = tostring(node.dn):lower()
+        if nl == tl then return node end
+        if not partial and nl:find(tl, 1, true) then partial = node end
+      end
+    end
+  end
+  return partial
+end
+
 local function simulateWhatIf(req)
   if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
-  local ABSENT = {}
   local savedSel = saveSkillSelectionState()
-  local targetGroups = resolveTargetSkillGroups(req.selectedSkillGroups)
-  if targetGroups[1] then
-    pcall(activateBestSubSkillForGroup, targetGroups[1])
+  local explicitGroups = {}
+  local hasExplicitTarget = false
+  if type(req.selectedSkillGroups) == "table" and #req.selectedSkillGroups > 0 then
+    explicitGroups = req.selectedSkillGroups
+    hasExplicitTarget = true
+  elseif req.skillGroupIndex then
+    explicitGroups = { tonumber(req.skillGroupIndex) }
+    hasExplicitTarget = true
+  elseif req.skillGroupName and tostring(req.skillGroupName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" then
+    explicitGroups = { tostring(req.skillGroupName) }
+    hasExplicitTarget = true
   end
-  local beforeRaw = snapshotRawMainOutput()
-  local before = extractOutput(beforeRaw)
+
+  local targetGroups = {}
+  if hasExplicitTarget then
+    local sgListCheck = build.skillsTab and build.skillsTab.socketGroupList or {}
+    local seenExplicit = {}
+    for _, rawEntry in ipairs(explicitGroups) do
+      local gIdx = tonumber(rawEntry)
+      if not gIdx and type(rawEntry) == "string" then gIdx = findSocketGroupByName(rawEntry) end
+      if gIdx and not seenExplicit[gIdx] and sgListCheck[gIdx] and sgListCheck[gIdx].enabled ~= false and sgListCheck[gIdx].gemList and sgListCheck[gIdx].gemList[1] then
+        seenExplicit[gIdx] = true
+        table.insert(targetGroups, gIdx)
+        if #targetGroups >= 4 then break end
+      end
+    end
+    if #targetGroups == 0 then
+      restoreSkillSelectionState(savedSel)
+      return { ok = false, error = "Requested skill group not found or disabled in this build" }
+    end
+  else
+    targetGroups = resolveTargetSkillGroups(nil)
+  end
+  if #targetGroups == 0 then
+    restoreSkillSelectionState(savedSel)
+    return { ok = false, error = "No enabled skill group found to simulate" }
+  end
+
   local notes = {}
-  local savedCfg = {}
-  local savedGemSlot = nil
-  local savedGemPrev = nil
-  local savedW2Id = nil
-  local targetGrp = nil
+  local parsedItems = {}
   local cfg = build.configTab and build.configTab.input
-  local out = nil
-  local resOutRaw = nil
+  local pinnedGroups, beforeSnaps, beforePrimaryRaw = nil, nil, nil
+  local afterSnaps, afterPrimaryRaw = nil, nil
   local exportedXml = nil
   local exportErr = nil
-  local needsFullReload = false
+  local charLvl = num(build.characterLevel, 1)
 
   local okSim, simErr = pcall(function()
-    -- Optional type-checked PoB2 Config overrides (toggling charges, ailments, enemyDistance 0..150)
+    pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
+
+    -- 1. Verified PoB2 Config overrides (mapped to real ConfigOptions.lua keys; unsupported keys reported honestly!)
     if cfg and type(req.configOverrides) == "table" then
+      local keyAliases = {
+        conditionEnemyElectrocute = "conditionEnemyElectrocuted",
+        enemyPhysicalDamageReduction = "enemyPhysicalReduction",
+        multiplierFrenzyCharges = "overrideFrenzyCharges",
+        multiplierPowerCharges = "overridePowerCharges",
+        multiplierEnduranceCharges = "overrideEnduranceCharges",
+      }
       local boolKeys = {
         useFrenzyCharges = true,
         usePowerCharges = true,
@@ -2363,54 +2506,81 @@ local function simulateWhatIf(req)
         conditionEnemyFrozen = true,
         conditionEnemyIgnited = true,
         conditionEnemyArmourBroken = true,
+        conditionEnemyChilled = true,
+        conditionEnemyBleeding = true,
+        conditionEnemyPoisoned = true,
+        conditionEnemyElectrocuted = true,
+        conditionEnemyBlinded = true,
+        conditionEnemyIntimidated = true,
+        conditionEnemyPinned = true,
+        conditionEnemyFireExposure = true,
+        conditionEnemyColdExposure = true,
+        conditionEnemyLightningExposure = true,
+        conditionLeeching = true,
+        conditionLowLife = true,
+        conditionFullLife = true,
+        conditionMoving = true,
+        conditionUsingFlask = true,
       }
-      local touchedCfg = false
-      for k, v in pairs(req.configOverrides) do
+      local numBounds = {
+        enemyDistance = { 0, 150 },
+        enemyLevel = { 1, 85 },
+        enemyFireResist = { -100, 90 },
+        enemyColdResist = { -100, 90 },
+        enemyLightningResist = { -100, 90 },
+        enemyChaosResist = { -100, 90 },
+        enemyPhysicalReduction = { 0, 90 },
+        overrideFrenzyCharges = { 0, 15 },
+        overridePowerCharges = { 0, 15 },
+        overrideEnduranceCharges = { 0, 15 },
+      }
+      for rawK, v in pairs(req.configOverrides) do
+        local k = keyAliases[rawK] or rawK
         if boolKeys[k] then
           local bVal = (v == true or tostring(v):lower() == "true" or v == 1)
-          savedCfg[k] = (cfg[k] == nil) and ABSENT or cfg[k]
           cfg[k] = bVal
-          touchedCfg = true
           table.insert(notes, "Config " .. tostring(k) .. "=" .. tostring(bVal))
-        elseif k == "enemyDistance" then
+        elseif numBounds[k] then
           local nVal = tonumber(v)
           if nVal then
-            nVal = math.max(0, math.min(150, math.floor(nVal + 0.5)))
-            savedCfg[k] = (cfg[k] == nil) and ABSENT or cfg[k]
+            nVal = math.max(numBounds[k][1], math.min(numBounds[k][2], math.floor(nVal + 0.5)))
             cfg[k] = nVal
-            touchedCfg = true
-            table.insert(notes, "Config enemyDistance=" .. tostring(nVal))
+            table.insert(notes, "Config " .. tostring(k) .. "=" .. tostring(nVal))
           end
+        elseif k == "enemyIsBoss" then
+          local sVal = tostring(v or "")
+          if sVal == "None" or sVal == "Boss" or sVal == "Pinnacle" or sVal == "Uber" then
+            cfg[k] = sVal
+            table.insert(notes, "Config enemyIsBoss=" .. sVal)
+          else
+            table.insert(notes, "Ignored unsupported enemyIsBoss=" .. sVal)
+          end
+        else
+          table.insert(notes, "Ignored unsupported PoB2 config key: " .. tostring(rawK))
         end
       end
-      if touchedCfg then rebuildCalcs() end
     end
 
-    -- Optional temporary support gem swap on main skill (for live Build Coach support what-if!)
-    if req.addSupportName and req.addSupportName ~= "" and build.data and build.data.gems then
-      local targetLower = tostring(req.addSupportName):lower()
-      local matchedGem = nil
-      for _, gd in pairs(build.data.gems) do
-        if gd and gd.grantedEffect and gd.grantedEffect.support and tostring(gd.name or ""):lower() == targetLower then
-          matchedGem = gd
-          break
-        end
-      end
-      targetGrp = findMainSocketGroup()
-      if matchedGem and targetGrp and targetGrp.gemList then
-        savedGemSlot = #targetGrp.gemList + 1
-        if req.removeSupportName and req.removeSupportName ~= "" then
-          local remLower = tostring(req.removeSupportName):lower()
-          for idx = 2, #targetGrp.gemList do
-            local gn = tostring((targetGrp.gemList[idx].gemData and targetGrp.gemList[idx].gemData.name) or targetGrp.gemList[idx].nameSpec or ""):lower()
-            if gn == remLower then
-              savedGemSlot = idx
-              savedGemPrev = targetGrp.gemList[idx]
+    -- 2. Single support gem add/swap (backwards compatible)
+    local sgList = build.skillsTab and build.skillsTab.socketGroupList
+    local primaryTargetGrp = (sgList and sgList[targetGroups[1]]) or findMainSocketGroup()
+    if req.addSupportName and tostring(req.addSupportName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" and primaryTargetGrp and primaryTargetGrp.gemList then
+      local matchedGem = findGemByName(req.addSupportName, true)
+      if matchedGem then
+        local targetSlot = #primaryTargetGrp.gemList + 1
+        local replaced = false
+        if req.removeSupportName and tostring(req.removeSupportName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" then
+          local remLower = tostring(req.removeSupportName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+          for idx = 2, #primaryTargetGrp.gemList do
+            local gn = tostring((primaryTargetGrp.gemList[idx].gemData and primaryTargetGrp.gemList[idx].gemData.name) or primaryTargetGrp.gemList[idx].nameSpec or ""):lower()
+            if gn == remLower or gn:find(remLower, 1, true) then
+              targetSlot = idx
+              replaced = true
               break
             end
           end
         end
-        targetGrp.gemList[savedGemSlot] = {
+        primaryTargetGrp.gemList[targetSlot] = {
           level = build.skillsTab:ProcessGemLevel(matchedGem) or matchedGem.naturalMaxLevel or 1,
           quality = 0,
           count = 1,
@@ -2422,100 +2592,244 @@ local function simulateWhatIf(req)
           skillId = matchedGem.grantedEffectId,
           gemData = matchedGem,
         }
-        table.insert(notes, savedGemPrev and ("Swap Support -> " .. matchedGem.name) or ("+Support: " .. matchedGem.name))
-        rebuildCalcs()
+        table.insert(notes, replaced and ("Swap Support -> " .. matchedGem.name) or ("+Support: " .. matchedGem.name))
+      else
+        table.insert(notes, "Support gem not found in PoB2: " .. tostring(req.addSupportName))
+      end
+    elseif req.removeSupportName and tostring(req.removeSupportName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" and primaryTargetGrp and primaryTargetGrp.gemList then
+      local remLower = tostring(req.removeSupportName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+      for idx = #primaryTargetGrp.gemList, 2, -1 do
+        local gn = tostring((primaryTargetGrp.gemList[idx].gemData and primaryTargetGrp.gemList[idx].gemData.name) or primaryTargetGrp.gemList[idx].nameSpec or ""):lower()
+        if gn == remLower or gn:find(remLower, 1, true) then
+          table.remove(primaryTargetGrp.gemList, idx)
+          table.insert(notes, "-Support: " .. tostring(req.removeSupportName))
+          break
+        end
       end
     end
 
-    local override = {}
-    if req.itemText and req.itemText ~= "" then
-      local okItem, itemObj = pcall(function() return new("Item"):Item(req.itemText) end)
-      if okItem and itemObj and itemObj.base then
-        local slot = normalizeSlotName((req.slot and req.slot ~= "") and req.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
-        override.repSlotName = slot
-        override.repItem = itemObj
-        if slot == "Weapon 1" and isTwoHandedNoOffhand(itemObj) and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Weapon 2"] then
-          local w2Slot = build.itemsTab.slots["Weapon 2"]
-          if (w2Slot.selItemId or 0) ~= 0 then
-            savedW2Id = w2Slot.selItemId
-            w2Slot:SetSelItemId(0)
-            rebuildCalcs()
+    -- 3. General gemChanges array (add / remove / swap / toggle / setLevel on explicit or target skill group)
+    if type(req.gemChanges) == "table" and sgList then
+      for _, ch in ipairs(req.gemChanges) do
+        if type(ch) == "table" then
+          local gIdx = nil
+          if ch.skillGroupIndex ~= nil then
+            gIdx = tonumber(ch.skillGroupIndex)
+          elseif ch.skillGroupName and tostring(ch.skillGroupName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" then
+            gIdx = findSocketGroupByName(ch.skillGroupName)
+          else
+            gIdx = targetGroups[1]
+          end
+          local grp = gIdx and sgList[gIdx] or nil
+          if not grp or not grp.gemList then
+            table.insert(notes, "Skill group not found for gemChange: " .. tostring(ch.skillGroupName or ch.skillGroupIndex or "?"))
+          else
+            local act = tostring(ch.action or "add"):lower()
+            local cleanGemName = tostring(ch.gemName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+            local gl = cleanGemName:lower()
+            if act == "toggle" then
+              if gl ~= "" then
+                local foundGem = false
+                for _, g in ipairs(grp.gemList) do
+                  local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or ""):lower()
+                  if gn == gl or gn:find(gl, 1, true) then
+                    g.enabled = (ch.enabled == nil) and (not (g.enabled ~= false)) or (ch.enabled == true)
+                    table.insert(notes, "Gem " .. (g.nameSpec or gn) .. " enabled=" .. tostring(g.enabled))
+                    foundGem = true
+                    break
+                  end
+                end
+                if not foundGem then table.insert(notes, "Gem not found to toggle: " .. cleanGemName) end
+              else
+                grp.enabled = (ch.enabled == nil) and (not (grp.enabled ~= false)) or (ch.enabled == true)
+                table.insert(notes, "Group #" .. tostring(gIdx) .. " enabled=" .. tostring(grp.enabled))
+              end
+            elseif act == "setlevel" and gl ~= "" then
+              local foundGem = false
+              for _, g in ipairs(grp.gemList) do
+                local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or ""):lower()
+                if gn == gl or gn:find(gl, 1, true) then
+                  if tonumber(ch.level) then g.level = math.max(1, math.min(40, math.floor(tonumber(ch.level)))) end
+                  if tonumber(ch.quality) then g.quality = math.max(0, math.min(30, math.floor(tonumber(ch.quality)))) end
+                  table.insert(notes, "Set " .. (g.nameSpec or gl) .. " Lv" .. tostring(g.level) .. "/" .. tostring(g.quality or 0) .. "q")
+                  foundGem = true
+                  break
+                end
+              end
+              if not foundGem then table.insert(notes, "Gem not found for setLevel: " .. cleanGemName) end
+            elseif act == "remove" and gl ~= "" then
+              local foundGem = false
+              for idx = #grp.gemList, 1, -1 do
+                local gn = tostring((grp.gemList[idx].gemData and grp.gemList[idx].gemData.name) or grp.gemList[idx].nameSpec or ""):lower()
+                if gn == gl or gn:find(gl, 1, true) then
+                  table.remove(grp.gemList, idx)
+                  table.insert(notes, "-Gem: " .. cleanGemName)
+                  foundGem = true
+                  break
+                end
+              end
+              if not foundGem then table.insert(notes, "Gem not found to remove: " .. cleanGemName) end
+            elseif (act == "add" or act == "swap") and gl ~= "" then
+              local matchedGem = findGemByName(cleanGemName, nil)
+              if matchedGem then
+                local slotIdx = #grp.gemList + 1
+                local didReplace = false
+                if act == "swap" then
+                  local rl = tostring(ch.replaceGemName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+                  if rl ~= "" then
+                    for idx = 1, #grp.gemList do
+                      local gn = tostring((grp.gemList[idx].gemData and grp.gemList[idx].gemData.name) or grp.gemList[idx].nameSpec or ""):lower()
+                      if gn == rl or gn:find(rl, 1, true) then
+                        slotIdx = idx
+                        didReplace = true
+                        break
+                      end
+                    end
+                  end
+                  if not didReplace then
+                    table.insert(notes, "Target gem '" .. tostring(ch.replaceGemName or "") .. "' not found; appended " .. matchedGem.name .. " instead")
+                  end
+                end
+                local safeLvl = tonumber(ch.level)
+                  and math.max(1, math.min(40, math.floor(tonumber(ch.level))))
+                  or (build.skillsTab:ProcessGemLevel(matchedGem) or matchedGem.naturalMaxLevel or 1)
+                local safeQual = tonumber(ch.quality) and math.max(0, math.min(30, math.floor(tonumber(ch.quality)))) or 0
+                grp.gemList[slotIdx] = {
+                  level = safeLvl,
+                  quality = safeQual,
+                  count = 1,
+                  enabled = (ch.enabled ~= false),
+                  enableGlobal1 = true,
+                  enableGlobal2 = true,
+                  gemId = matchedGem.id,
+                  nameSpec = matchedGem.name,
+                  skillId = matchedGem.grantedEffectId,
+                  gemData = matchedGem,
+                }
+                table.insert(notes, (didReplace and "Swap -> " or "+Gem: ") .. matchedGem.name)
+              else
+                table.insert(notes, "Gem not found in PoB2: " .. cleanGemName)
+              end
+            end
           end
         end
-        table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
       end
     end
 
-    local calcFunc = build.calcsTab:GetMiscCalculator()
+    -- 4. Single item OR multi-item bundle equipment swaps
+    local itemsToEquip = {}
+    if type(req.items) == "table" and #req.items > 0 then
+      for _, it in ipairs(req.items) do
+        if type(it) == "table" and it.itemText and tostring(it.itemText) ~= "" then
+          table.insert(itemsToEquip, { slot = it.slot or "", itemText = tostring(it.itemText) })
+        end
+      end
+    elseif req.itemText and tostring(req.itemText) ~= "" then
+      table.insert(itemsToEquip, { slot = req.slot or "", itemText = tostring(req.itemText) })
+    end
+    local usedSlots = {}
+    for _, entry in ipairs(itemsToEquip) do
+      local okItem, itemObj = pcall(function() return new("Item"):Item(entry.itemText) end)
+      if okItem and itemObj and itemObj.base and build.itemsTab and build.itemsTab.slots then
+        local slot = normalizeSlotName((entry.slot and entry.slot ~= "") and entry.slot or (itemObj.GetPrimarySlot and itemObj:GetPrimarySlot()) or "Weapon 1")
+        if slot == "Ring 1" and usedSlots["Ring 1"] and not usedSlots["Ring 2"] and build.itemsTab.slots["Ring 2"] then
+          slot = "Ring 2"
+        end
+        local slotObj = build.itemsTab.slots[slot]
+        if slotObj then
+          usedSlots[slot] = true
+          build.itemsTab:AddItem(itemObj, true)
+          if itemObj.id then
+            slotObj:SetSelItemId(itemObj.id)
+            table.insert(parsedItems, itemObj)
+            if slot == "Weapon 1" and isTwoHandedNoOffhand(itemObj) and build.itemsTab.slots["Weapon 2"] then
+              build.itemsTab.slots["Weapon 2"]:SetSelItemId(0)
+            end
+            table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
+          end
+        end
+      else
+        table.insert(notes, "Could not parse item for " .. tostring(entry.slot or "slot"))
+      end
+    end
 
-    if type(req.addNodeNames) == "table" and #req.addNodeNames > 0 then
-      override.addNodes = {}
+    -- 5. Legal passive tree allocations/removals (using PoB2 AllocNode/DeallocNode) + legal Amulet Anoint enchant!
+    local touchedTree = false
+    if type(req.addNodeNames) == "table" and #req.addNodeNames > 0 and build.spec then
       for _, targetName in ipairs(req.addNodeNames) do
-        local tl = tostring(targetName):lower()
-        for _, node in pairs(build.spec.nodes or {}) do
-          if node.dn and node.dn:lower() == tl then
-            if node.path then
-              for _, pNode in ipairs(node.path) do
-                override.addNodes[pNode] = true
-              end
-            end
-            override.addNodes[node] = true
+        local node = findTreeNodeByName(targetName, { anointOnly = false })
+        if node then
+          if build.spec.AllocNode and node.path then
+            pcall(function() build.spec:AllocNode(node) end)
+            touchedTree = true
             table.insert(notes, "+Node: " .. node.dn .. (node.pathDist and (" (" .. tostring(node.pathDist) .. " pts)") or ""))
-            break
-          end
-        end
-      end
-    end
-    if type(req.removeNodeNames) == "table" and #req.removeNodeNames > 0 then
-      override.removeNodes = {}
-      for _, targetName in ipairs(req.removeNodeNames) do
-        local tl = tostring(targetName):lower()
-        for _, node in pairs(build.spec.nodes or {}) do
-          if node.dn and node.dn:lower() == tl then
-            override.removeNodes[node] = true
-            table.insert(notes, "-Node: " .. node.dn)
-            break
-          end
-        end
-      end
-    end
-
-    local cOk, resOut = pcall(calcFunc, override, false, nil, false)
-    if cOk and resOut then
-      resOutRaw = resOut
-      out = extractOutput(resOut)
-    end
-
-    -- Serialize complete tested state BEFORE cleanup when exportXml is requested!
-    if out and req.exportXml and currentRawXml and build.SaveDB then
-      needsFullReload = true
-      local okExp, expRes = pcall(function()
-        if override.addNodes then
-          for node in pairs(override.addNodes) do
-            if node.path then
-              for _, pNode in ipairs(node.path) do
-                build.spec.allocNodes[pNode.id] = pNode
-              end
-            end
+          elseif node.path and build.spec.allocNodes then
+            for _, pNode in ipairs(node.path) do build.spec.allocNodes[pNode.id] = pNode end
             build.spec.allocNodes[node.id] = node
+            touchedTree = true
+            table.insert(notes, "+Node: " .. node.dn .. (node.pathDist and (" (" .. tostring(node.pathDist) .. " pts)") or ""))
+          else
+            table.insert(notes, "Node not reachable from current tree: " .. tostring(node.dn))
+          end
+        else
+          table.insert(notes, "Node not found: " .. tostring(targetName))
+        end
+      end
+    end
+    if req.anointNotable and tostring(req.anointNotable):gsub("^%s+", ""):gsub("%s+$", "") ~= "" then
+      local aNode = findTreeNodeByName(req.anointNotable, { anointOnly = true })
+      if aNode and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Amulet"] then
+        local amSlot = build.itemsTab.slots["Amulet"]
+        local curAm = (amSlot.selItemId and amSlot.selItemId ~= 0) and build.itemsTab.items and build.itemsTab.items[amSlot.selItemId] or nil
+        local rawAm = (curAm and curAm.raw) and tostring(curAm.raw) or "Rarity: NORMAL\nAmber Amulet\n--------\n"
+        -- Replace existing Allocates enchant or prepend new enchant line
+        local cleanLines = {}
+        for ln in rawAm:gmatch("[^\r\n]+") do
+          if not ln:match("^Allocates ") and not ln:match("^%{crafted%}Allocates ") then
+            table.insert(cleanLines, ln)
           end
         end
-        if override.removeNodes then
-          for node in pairs(override.removeNodes) do
+        table.insert(cleanLines, "{crafted}Allocates " .. aNode.dn)
+        local okAm, newAm = pcall(function() return new("Item"):Item(table.concat(cleanLines, "\n")) end)
+        if okAm and newAm and newAm.base then
+          build.itemsTab:AddItem(newAm, true)
+          if newAm.id then
+            amSlot:SetSelItemId(newAm.id)
+            table.insert(notes, "Amulet Anoint: Allocates " .. aNode.dn)
+          end
+        else
+          table.insert(notes, "Could not apply amulet anoint for: " .. aNode.dn)
+        end
+      else
+        table.insert(notes, "Valid anointable Notable not found: " .. tostring(req.anointNotable))
+      end
+    end
+    if type(req.removeNodeNames) == "table" and #req.removeNodeNames > 0 and build.spec then
+      for _, targetName in ipairs(req.removeNodeNames) do
+        local node = findTreeNodeByName(targetName, { anointOnly = false })
+        if node then
+          if build.spec.DeallocNode then
+            pcall(function() build.spec:DeallocNode(node) end)
+          elseif build.spec.allocNodes then
             build.spec.allocNodes[node.id] = nil
           end
+          touchedTree = true
+          table.insert(notes, "-Node: " .. node.dn)
+        else
+          table.insert(notes, "Node not found: " .. tostring(targetName))
         end
-        if override.repItem and override.repSlotName and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[override.repSlotName] then
-          build.itemsTab:AddItem(override.repItem, true)
-          if override.repItem.id then
-            build.itemsTab.slots[override.repSlotName]:SetSelItemId(override.repItem.id)
-          end
-        end
-        if build.spec.BuildAllDependsAndPaths then
-          build.spec:BuildAllDependsAndPaths()
-        end
-        return build:SaveDB("code")
-      end)
+      end
+    end
+    if touchedTree and build.spec.BuildAllDependsAndPaths then
+      pcall(function() build.spec:BuildAllDependsAndPaths() end)
+    end
+
+    -- 6. Rebuild & measure ALL pinned target skill groups cleanly!
+    afterSnaps, afterPrimaryRaw = measurePinnedGroups(pinnedGroups)
+
+    -- 7. Optional full PoB2 share code XML export before cleanup
+    if afterPrimaryRaw and req.exportXml and currentRawXml and build.SaveDB then
+      local okExp, expRes = pcall(function() return build:SaveDB("code") end)
       if okExp and type(expRes) == "string" and expRes:find("<PathOfBuilding") then
         exportedXml = expRes
       elseif not okExp then
@@ -2524,44 +2838,252 @@ local function simulateWhatIf(req)
     end
   end)
 
-  -- UNCONDITIONAL cleanup: restore Weapon 2, gem swap, config overrides (deleting originally-nil keys!), skill selection, or reload XML!
-  if needsFullReload and currentRawXml then
-    pcall(loadBuildXml, currentRawXml, currentCharName, req)
-  else
+  -- UNCONDITIONAL fast clean restore: reload XML without heavy multi-scenario rescan; FAIL & flag restart if restore ever fails!
+  local restoredOk = restoreCleanBuildXmlLight(req)
+  if not restoredOk then
+    return {
+      ok = false,
+      needsRestart = true,
+      error = "PoB2 state restore failed after what-if; restarting engine to keep build clean.",
+    }
+  end
+
+  if not okSim or not beforeSnaps or not afterSnaps or not beforePrimaryRaw or not afterPrimaryRaw then
+    return { ok = false, error = "PoB2 what-if calculation failed" .. (simErr and (": " .. tostring(simErr)) or "") }
+  end
+
+  local before = extractOutput(beforePrimaryRaw)
+  local after = extractOutput(afterPrimaryRaw)
+  local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(beforeSnaps, afterSnaps)
+
+  local warnings = {}
+  local seenWarn = {}
+  local function pushWarn(w)
+    if not seenWarn[w] then
+      seenWarn[w] = true
+      table.insert(warnings, w)
+    end
+  end
+  local fCap = num(after.fireResMax, 75)
+  local cCap = num(after.coldResMax, 75)
+  local lCap = num(after.lightningResMax, 75)
+  local chCap = num(after.chaosResMax, 75)
+  if after.fireRes < fCap and after.fireRes < before.fireRes then pushWarn(string.format("Fire Res -%d%% (%d%% → %d%%)", before.fireRes - after.fireRes, before.fireRes, after.fireRes)) end
+  if after.coldRes < cCap and after.coldRes < before.coldRes then pushWarn(string.format("Cold Res -%d%% (%d%% → %d%%)", before.coldRes - after.coldRes, before.coldRes, after.coldRes)) end
+  if after.lightningRes < lCap and after.lightningRes < before.lightningRes then pushWarn(string.format("Lightning Res -%d%% (%d%% → %d%%)", before.lightningRes - after.lightningRes, before.lightningRes, after.lightningRes)) end
+  if (not after.chaosInoculation) and after.chaosRes < chCap and after.chaosRes < before.chaosRes then pushWarn(string.format("Chaos Res -%d%% (%d%% → %d%%)", before.chaosRes - after.chaosRes, before.chaosRes, after.chaosRes)) end
+  for _, pItem in ipairs(parsedItems) do
+    for _, w in ipairs(collectItemWarnings(pItem, before, after, charLvl)) do
+      pushWarn(w)
+    end
+  end
+
+  return {
+    ok = true,
+    notes = notes,
+    dpsDeltaPct = headlinePct,
+    dpsMetricLabel = headlineMetric,
+    fromZero = headlineFromZero,
+    perSkill = perSkill,
+    ehpDeltaPct = pctDelta(before.totalEhp, after.totalEhp),
+    lifeDelta = after.life - before.life,
+    esDelta = after.energyShield - before.energyShield,
+    manaDelta = (after.mana or 0) - (before.mana or 0),
+    warnings = warnings,
+    before = before,
+    after = after,
+    exportedXml = exportedXml,
+    exportErr = exportErr,
+  }
+end
+
+-- Read-only PoB2 database & live character inspector for Build Coach ("skills" | "gems" | "nodes" | "uniques" | "stats")
+local function queryPobData(req)
+  if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
+  local qType = tostring(req.queryType or "stats"):lower()
+  local qStr = tostring(req.query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local limit = math.max(1, math.min(25, tonumber(req.limit) or 15))
+
+  if qType == "skills" then
+    local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
+    local savedSel = saveSkillSelectionState()
+    local rows = {}
     pcall(function()
-      if savedW2Id ~= nil and build.itemsTab and build.itemsTab.slots and build.itemsTab.slots["Weapon 2"] then
-        build.itemsTab.slots["Weapon 2"]:SetSelItemId(savedW2Id)
-      end
-      if targetGrp and savedGemSlot then
-        targetGrp.gemList[savedGemSlot] = savedGemPrev
-      end
-      if cfg then
-        for k, prevV in pairs(savedCfg) do
-          if prevV == ABSENT then cfg[k] = nil else cfg[k] = prevV end
+      for i, grp in ipairs(sgList) do
+        if grp and grp.gemList and grp.gemList[1] then
+          local activeName = ""
+          local supports = {}
+          local gemLevel = 0
+          local searchBlob = tostring(grp.label or ""):lower()
+          for _, g in ipairs(grp.gemList) do
+            local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+            local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
+            searchBlob = searchBlob .. " " .. gn:lower()
+            if isSupp then
+              if g.enabled ~= false and gn ~= "" then table.insert(supports, gn) end
+            elseif activeName == "" and gn ~= "" then
+              activeName = gn
+              gemLevel = num(g.level, 1)
+            end
+          end
+          if qStr == "" or searchBlob:find(qStr, 1, true) then
+            local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
+            local measuredSkill = activeName
+            if grp.enabled ~= false and activeName ~= "" then
+              activateBestSubSkillForGroup(i)
+              local out = build.calcsTab and build.calcsTab.mainOutput or {}
+              local sc = extractSkillScore(out)
+              dps = math.floor(num(sc.rawDps, 0) + 0.5)
+              avgDmg = math.floor(num(sc.rawAvg, 0) + 0.5)
+              speed = math.floor(num(out.Speed, 0) * 100 + 0.5) / 100
+              manaCost = math.floor(num(out.ManaCost, 0) + 0.5)
+              local activeObj = build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+              if activeObj and activeObj.activeEffect and activeObj.activeEffect.grantedEffect and activeObj.activeEffect.grantedEffect.name then
+                measuredSkill = tostring(activeObj.activeEffect.grantedEffect.name)
+              end
+            end
+            table.insert(rows, {
+              socketGroupIndex = i,
+              enabled = (grp.enabled ~= false),
+              activeSkill = activeName ~= "" and activeName or tostring(grp.label or ("Group #" .. i)),
+              measuredSkill = measuredSkill,
+              level = gemLevel,
+              supports = supports,
+              dps = dps,
+              averageDamage = avgDmg,
+              speed = speed,
+              manaCost = manaCost,
+            })
+          end
         end
       end
     end)
     restoreSkillSelectionState(savedSel)
+    table.sort(rows, function(a, b)
+      if a.dps ~= b.dps then return a.dps > b.dps end
+      return a.averageDamage > b.averageDamage
+    end)
+    while #rows > limit do table.remove(rows) end
+    return { ok = true, queryType = "skills", query = req.query or "", skills = rows }
+  elseif qType == "gems" then
+    local results = {}
+    local supportOnly = (req.supportOnly == true)
+    local activeOnly = (req.activeOnly == true)
+    for _, gd in pairs((build.data and build.data.gems) or {}) do
+      if gd and gd.grantedEffect and gd.name then
+        local isSupp = (gd.grantedEffect.support == true)
+        if (not supportOnly or isSupp) and (not activeOnly or not isSupp) then
+          local nameL = tostring(gd.name):lower()
+          local tagList = {}
+          local tagBlob = ""
+          if type(gd.tags) == "table" then
+            for tk, tv in pairs(gd.tags) do
+              if tv then
+                table.insert(tagList, tostring(tk))
+                tagBlob = tagBlob .. " " .. tostring(tk):lower()
+              end
+            end
+          end
+          local descL = tostring(gd.grantedEffect.description or ""):lower()
+          if qStr == "" or nameL:find(qStr, 1, true) or tagBlob:find(qStr, 1, true) or descL:find(qStr, 1, true) then
+            table.insert(results, {
+              name = gd.name,
+              isSupport = isSupp,
+              tier = num(gd.Tier, 0),
+              lineage = isSupp and isLineageSupport(gd) or false,
+              reqLevel = num(gd.reqLevel, 0),
+              tags = tagList,
+              description = tostring(gd.grantedEffect.description or ""):sub(1, 180),
+            })
+            if #results >= limit then break end
+          end
+        end
+      end
+    end
+    return { ok = true, queryType = "gems", query = req.query or "", results = results }
+  elseif qType == "nodes" then
+    local results = {}
+    local allocOnly = (req.allocatedOnly == true)
+    local unallocOnly = (req.unallocatedOnly == true)
+    local allocMap = (build.spec and build.spec.allocNodes) or {}
+    for _, node in pairs((build.spec and build.spec.nodes) or {}) do
+      if node and node.dn and (node.type == "Notable" or node.type == "Keystone" or node.ascendancyName or qStr ~= "") then
+        local isAlloc = (allocMap[node.id] ~= nil)
+        if (not allocOnly or isAlloc) and (not unallocOnly or not isAlloc) then
+          local nameL = tostring(node.dn):lower()
+          local stats = {}
+          local statBlob = ""
+          if type(node.sd) == "table" then
+            for _, s in ipairs(node.sd) do
+              table.insert(stats, tostring(s))
+              statBlob = statBlob .. " " .. tostring(s):lower()
+            end
+          end
+          if qStr == "" or nameL:find(qStr, 1, true) or statBlob:find(qStr, 1, true) then
+            table.insert(results, {
+              name = node.dn,
+              type = node.ascendancyName and ("Ascendancy:" .. tostring(node.ascendancyName)) or tostring(node.type or "Normal"),
+              allocated = isAlloc,
+              pathDist = node.pathDist and tonumber(node.pathDist) or nil,
+              stats = stats,
+            })
+          end
+        end
+      end
+    end
+    table.sort(results, function(a, b)
+      local ra = (a.type == "Keystone" and 1) or (a.type == "Notable" and 2) or 3
+      local rb = (b.type == "Keystone" and 1) or (b.type == "Notable" and 2) or 3
+      if ra ~= rb then return ra < rb end
+      local da = a.pathDist or 999
+      local db = b.pathDist or 999
+      if da ~= db then return da < db end
+      return a.name < b.name
+    end)
+    while #results > limit do table.remove(results) end
+    return { ok = true, queryType = "nodes", query = req.query or "", results = results }
+  elseif qType == "uniques" then
+    local results = {}
+    local uRoot = (build.data and build.data.uniques) or (data and data.uniques)
+    if type(uRoot) == "table" then
+      for catName, list in pairs(uRoot) do
+        if type(list) == "table" then
+          for _, raw in ipairs(list) do
+            if type(raw) == "string" then
+              local rawL = raw:lower()
+              if qStr == "" or rawL:find(qStr, 1, true) then
+                local lines = {}
+                for ln in raw:gmatch("[^\r\n]+") do
+                  if #lines < 12 then table.insert(lines, ln) end
+                end
+                table.insert(results, {
+                  category = tostring(catName),
+                  name = lines[1] or "Unique",
+                  base = lines[2] or "",
+                  summary = table.concat(lines, " | "):sub(1, 320),
+                })
+                if #results >= limit then break end
+              end
+            end
+          end
+        end
+        if #results >= limit then break end
+      end
+    end
+    return { ok = true, queryType = "uniques", query = req.query or "", results = results }
+  else
+    local out = extractOutput(build.calcsTab and build.calcsTab.mainOutput or {})
+    local equipped = {}
+    if build.itemsTab and build.itemsTab.slots and build.itemsTab.items then
+      for slotName, slotObj in pairs(build.itemsTab.slots) do
+        if slotObj and slotObj.selItemId and slotObj.selItemId ~= 0 and build.itemsTab.items[slotObj.selItemId] then
+          local it = build.itemsTab.items[slotObj.selItemId]
+          equipped[slotName] = tostring(it.name or it.baseName or "Item")
+        end
+      end
+    end
+    return { ok = true, queryType = "stats", stats = out, equipped = equipped }
   end
-
-  if not okSim or not out then
-    return { ok = false, error = "PoB2 what-if calculation failed" .. (simErr and (": " .. tostring(simErr)) or "") }
-  end
-
-  local sDelta = computeSkillDelta(beforeRaw, resOutRaw or {})
-  return {
-    ok = true,
-    notes = notes,
-    dpsDeltaPct = sDelta.pct ~= nil and sDelta.pct or 0.0,
-    dpsMetricLabel = sDelta.metricLabel,
-    ehpDeltaPct = pctDelta(before.totalEhp, out.totalEhp),
-    lifeDelta = out.life - before.life,
-    esDelta = out.energyShield - before.energyShield,
-    before = before,
-    after = out,
-    exportedXml = exportedXml,
-    exportErr = exportErr,
-  }
 end
 
 local function stripMarkupBraces(s)
@@ -2849,6 +3371,15 @@ while true do
           local goal = tostring(req.farmingGoal or "balanced"):lower()
           applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
           return simulateWhatIf(req)
+        elseif cmd == "QUERY_POB" then
+          if req.xml and req.xml ~= currentRawXml then
+            local loaded = loadBuildXml(req.xml, req.characterName, req)
+            if not loaded.ok then return loaded end
+          end
+          if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local goal = tostring(req.farmingGoal or "balanced"):lower()
+          applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+          return queryPobData(req)
         elseif cmd == "EXPORT_POE2_BUILD" then
           if req.xml and req.xml ~= currentRawXml then
             local loaded = loadBuildXml(req.xml, req.characterName, req)

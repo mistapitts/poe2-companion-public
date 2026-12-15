@@ -492,14 +492,30 @@ if ($rc -ne 0) {
     });
   }
 
+  normalizeSkillGroupTargets(list) {
+    if (!Array.isArray(list) || !list.length) return undefined;
+    const out = [];
+    for (const v of list.slice(0, 6)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 1) {
+        out.push(Math.floor(v));
+      } else if (typeof v === 'string' && v.trim()) {
+        const asNum = Number(v.trim());
+        out.push(Number.isFinite(asNum) && asNum >= 1 && /^\d+$/.test(v.trim()) ? Math.floor(asNum) : v.trim().slice(0, 80));
+      }
+    }
+    return out.length ? out : undefined;
+  }
+
   async loadBuildXml(xml, characterName = '', opts = {}) {
     return this.sendCommand({
       cmd: 'LOAD_XML',
       xml,
       characterName,
       waystoneTier: opts.waystoneTier || 'auto',
+      campaignAct: opts.campaignAct ? Number(opts.campaignAct) : undefined,
+      liveCharLevel: opts.liveCharLevel ? Number(opts.liveCharLevel) : undefined,
       farmingGoal: opts.farmingGoal || 'balanced',
-      selectedSkillGroups: Array.isArray(opts.selectedSkillGroups) ? opts.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
     }, 25000);
   }
 
@@ -510,14 +526,16 @@ if ($rc -ne 0) {
       characterName: opts.characterName || '',
       focusTick: opts.focusTick || 4,
       waystoneTier: opts.waystoneTier || 'auto',
+      campaignAct: opts.campaignAct ? Number(opts.campaignAct) : undefined,
+      liveCharLevel: opts.liveCharLevel ? Number(opts.liveCharLevel) : undefined,
       farmingGoal: opts.farmingGoal || 'balanced',
       includeAnoints: opts.includeAnoints !== false,
       socketGroupIndex: opts.socketGroupIndex ? Number(opts.socketGroupIndex) : undefined,
-      selectedSkillGroups: Array.isArray(opts.selectedSkillGroups) ? opts.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
     }, 55000);
   }
 
-  async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+  async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     return this.sendCommand({
       cmd: 'SIMULATE_ITEM',
       xml,
@@ -525,12 +543,14 @@ if ($rc -ne 0) {
       itemText: sanitizePoe2ItemTextForPob(itemText),
       characterName,
       waystoneTier,
+      campaignAct: campaignAct ? Number(campaignAct) : undefined,
+      liveCharLevel: liveCharLevel ? Number(liveCharLevel) : undefined,
       farmingGoal,
-      selectedSkillGroups: Array.isArray(selectedSkillGroups) ? selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(selectedSkillGroups),
     }, 25000);
   }
 
-  async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+  async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
     const cleanItems = (Array.isArray(items) ? items : []).map((it) => ({
       ...it,
       itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
@@ -541,33 +561,70 @@ if ($rc -ne 0) {
       items: cleanItems,
       characterName,
       waystoneTier,
+      campaignAct: campaignAct ? Number(campaignAct) : undefined,
+      liveCharLevel: liveCharLevel ? Number(liveCharLevel) : undefined,
       farmingGoal,
-      selectedSkillGroups: Array.isArray(selectedSkillGroups) ? selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(selectedSkillGroups),
     }, 30000);
   }
 
   async simulateWhatIf(xml, req = {}) {
+    const cleanItems = Array.isArray(req.items)
+      ? req.items.slice(0, 6).map((it) => ({
+          slot: String(it?.slot || ''),
+          itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
+        })).filter((it) => it.itemText)
+      : undefined;
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
       xml,
-      addNodeNames: req.addNodeNames || [],
-      removeNodeNames: req.removeNodeNames || [],
+      addNodeNames: Array.isArray(req.addNodeNames) ? req.addNodeNames.slice(0, 12) : [],
+      removeNodeNames: Array.isArray(req.removeNodeNames) ? req.removeNodeNames.slice(0, 12) : [],
+      anointNotable: typeof req.anointNotable === 'string' ? req.anointNotable.trim().slice(0, 100) : '',
       slot: req.slot || '',
       itemText: sanitizePoe2ItemTextForPob(req.itemText || ''),
+      items: cleanItems && cleanItems.length ? cleanItems : undefined,
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
-      selectedSkillGroups: Array.isArray(req.selectedSkillGroups) ? req.selectedSkillGroups.map(Number).filter(Number.isFinite) : undefined,
+      gemChanges: Array.isArray(req.gemChanges) ? req.gemChanges.slice(0, 8) : undefined,
+      skillGroupIndex: req.skillGroupIndex ? Number(req.skillGroupIndex) : undefined,
+      skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 80) : undefined,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
       exportXml: Boolean(req.exportCode),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
+      campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,
+      liveCharLevel: req.liveCharLevel ? Number(req.liveCharLevel) : undefined,
       farmingGoal: req.farmingGoal || 'balanced',
-    }, 25000);
+    }, 45000);
+    if (res?.needsRestart) {
+      this.stop();
+    }
     if (res?.ok && res.exportedXml) {
       res.pobShareCode = encodeXmlToPobCode(res.exportedXml);
       delete res.exportedXml;
     }
     return res;
+  }
+
+  async queryPobData(xml, req = {}) {
+    return this.sendCommand({
+      cmd: 'QUERY_POB',
+      xml,
+      queryType: String(req.queryType || 'stats').toLowerCase(),
+      query: typeof req.query === 'string' ? req.query.slice(0, 120) : '',
+      limit: Number(req.limit || 15),
+      supportOnly: Boolean(req.supportOnly),
+      activeOnly: Boolean(req.activeOnly),
+      allocatedOnly: Boolean(req.allocatedOnly),
+      unallocatedOnly: Boolean(req.unallocatedOnly),
+      characterName: req.characterName || '',
+      waystoneTier: req.waystoneTier || 'auto',
+      campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,
+      liveCharLevel: req.liveCharLevel ? Number(req.liveCharLevel) : undefined,
+      farmingGoal: req.farmingGoal || 'balanced',
+    }, 35000);
   }
 
   async exportPoe2Build(xml, req = {}) {
