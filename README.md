@@ -87,12 +87,18 @@ npm run dist:win
 
 ## Credits & Acknowledgements
 PoE2 Companion is written from scratch in Electron & Node.js, standing on the shoulders of the incredible Path of Exile open-source and community ecosystem:
+- **[Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)** — Local headless DPS/EHP calculation engine & open-source PoE 2 build planner (MIT License).
 - **[Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2)** (Kvan7) & **[Awakened PoE Trade](https://github.com/SnosMe/awakened-poe-trade)** (SnosMe) — Design inspiration for the `Ctrl+D` price-checking UX, mod filtering workflow, and GGG ToS-safe read-only overlay philosophy.
 - **[poe.re](https://poe.re/)** (veiset) — Inspiration for the shortest-safe-phrasing vendor & stash Regex Filter Creator.
 - **[PoE2DB](https://poe2db.tw/)** (Chuanhsing), **[PoE2 Wiki](https://www.poe2wiki.net/)**, and **[PathOfExile.gg](https://pathofexile.gg/)** — Community-maintained Path of Exile 2 campaign, boss, and item databases.
 - **[poe.ninja](https://poe.ninja/poe2)** — Live Path of Exile 2 Currency Exchange rates API.
 - **Grinding Gear Games** — Official Path of Exile 2 Trade API (`pathofexile.com/api/trade2`) and `Client.txt` log format.
 - **Open-Source Runtime & Tooling:** Electron, Express, and electron-builder.
+
+## Contributing & Community
+Contributions, boss tip fixes, bug reports, and ideas are welcome!
+- Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup, testing (`npm test`), and our strict read-only / GGG-compliant rules.
+- Join **[GitHub Discussions](https://github.com/mistapitts/poe2-companion-public/discussions)** for questions, build tips, and feature ideas, or open a **[GitHub Issue](https://github.com/mistapitts/poe2-companion-public/issues)** to report a bug.
 
 ## License
 MIT License — see [LICENSE](LICENSE). This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
