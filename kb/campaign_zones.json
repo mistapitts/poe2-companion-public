@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-15T15:43:22.893Z",
+  "updatedAt": "2026-12-16T02:21:26.054Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -6377,7 +6377,9 @@
     {
       "name": "The Sanguar Sanctuary",
       "aliases": [
-        "Sanguar Sanctuary"
+        "Sanguar Sanctuary",
+        "Sanguine Sanctuary",
+        "The Sanguine Sanctuary"
       ],
       "act": "Endgame Conqueror",
       "isEndgameBossMap": true,
@@ -6385,34 +6387,39 @@
       "questName": "Conquerors of Wraeclast 1.0 Climax Boss",
       "requiredObjective": "Hand the 3 Warlord Signets to the Bloodbound Guardians and defeat Sevira, Sovereign of Silas!",
       "nextZone": "Atlas Map",
-      "exitTip": "Bring Bleed/Corrupted Blood mitigation (Staunching Charm) and capped resistances.",
+      "exitTip": "Bring heavy Physical mitigation (Armour/ES/Deflect) & Bleed mitigation! POST-FIGHT WARNING: Do NOT click the exit portal immediately after Phase 2 — walk PAST it to click the Crown and claim your loot & Sanguine Treasury Key first, then reopen the Sanctuary from Hideout to cash out the Treasury!",
       "bossTips": {
         "boss": "Sevira, Sovereign of Silas",
-        "damageType": "Physical / Blood / Elemental",
-        "watchOut": "Multi-phase blood-magic waves, crimson arena beams & heavy guard reinforcements — clear guards promptly and watch phase transition bursts.",
-        "special": "Unlocked via Warlord Vault Keys & Signets from Laukoto, Rithva, and Eldra. Drops Bloodvial of Sevira & Conqueror League Uniques.",
+        "damageType": "Heavy Physical / Blood / Elemental",
+        "watchOut": "2-PHASE PINNACLE! P1 (Rooftop): massive unblockable physical auto-attacks + sweeping left/right bat swarms (kite backward!). P2 (Narrowed Cross Arena): horizontal/vertical bat sweeps + red-tiled debuff floor zones. POST-FIGHT TRAP: Walk PAST the exit portal to click the Crown before leaving!",
+        "special": "Unlocked via Sevira’s 3 Warlord Seals (Laukoto, Rithva, Eldra). Drops Cradle of Blood, Pale Sovereign’s Demand Diamond Jewel, Bloodvial of Sevira & Sanguine Treasury Key (reopen Sanctuary from Hideout to open Treasury!).",
+        "id": "sevira-sovereign-of-silas",
         "attacks": [
           {
-            "id": "sevira-blood-waves",
-            "name": "Crimson Blood Projectile Barrage & Dash",
+            "id": "sevira-p1-autos-bats",
+            "name": "Phase 1 (Rooftop) — Heavy Physical Autos & Sweeping Bat Swarms",
             "risk": "lethal_risk",
-            "cue": "Blinks rapidly and releases fanning crimson waves across the sanctuary.",
-            "response": "Stay mobile, cap elemental & chaos resists, and roll through thin gaps during dashes.",
-            "effect": "High Physical/Chaos/Bleed burst."
+            "cue": "Fast physical auto-attacks with quick follow-up hits while bat swarms sweep in from left and right.",
+            "response": "Respect her neutral auto-attacks as much as slams! Bring high Armour/ES/Deflect and kite backward out of cross-sweeping bat swarms.",
+            "effect": "Extreme Physical spike damage.",
+            "phase": "Phase 1"
           },
           {
-            "id": "sevira-pools",
-            "name": "Sanguine Ground Pools & Channeled Reinforcements",
-            "risk": "danger",
-            "cue": "Spawns persistent blood degen pools and summons reinforcements during channeled phases.",
-            "response": "Avoid standing in crimson pools and burst reinforcements/channel windows promptly.",
-            "effect": "Heavy Blood DoT + arena denial."
+            "id": "sevira-p2-cross-arena",
+            "name": "Phase 2 (Cross Arena) — Directional Bat Waves & Red-Tile Floor Decals",
+            "risk": "lethal_risk",
+            "cue": "Arena narrows into a cross shape; bats sweep horizontally/vertically while red-tiled hazard zones light up the floor.",
+            "response": "Read bat spawn vectors immediately to reposition to the safe quadrant and step off red-tiled debuff zones.",
+            "effect": "Heavy Physical/Blood burst + punishing floor debuffs.",
+            "phase": "Phase 2"
           }
         ]
       },
       "chaseDrops": [
-        "Bloodvial of Sevira",
-        "Conqueror League Uniques"
+        "Cradle of Blood (Sevira Blood Flask)",
+        "Pale Sovereign’s Demand (Diamond Jewel)",
+        "Sanguine Treasury Key (Perfected Smithing Imprints)",
+        "Bloodvial of Sevira"
       ],
       "rewards": [],
       "connectedZones": [],
