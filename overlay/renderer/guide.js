@@ -65,6 +65,8 @@
     'www.reddit.com',
     'pathofexile.com',
     'www.pathofexile.com',
+    'pathofexile2.com',
+    'www.pathofexile2.com',
   ]);
 
   function isTrustedSourceUrl(rawUrl) {
@@ -146,9 +148,34 @@
     return typeof act === 'number' ? `Act ${act}` : String(act || 'PoE2');
   }
 
+  const NO_WAYPOINT_ZONES = new Set([
+    'mud burrow',
+    'the riverbank',
+    'the well of souls',
+    'lost catacombs',
+    'skull of the titan',
+    'mystic refuge',
+  ]);
+
+  const OPTIONAL_BRANCH_ZONES = new Set([
+    'the venom crypts',
+    'the azak bog',
+    'the molten vault',
+    'the grand arena',
+    'blighted crypt',
+    'den of pleasure',
+    "plunder's point",
+    'lost catacombs',
+    'skull of the titan',
+    'mystic refuge',
+  ]);
+
+  const ACT6_DREAM_NAMES = ["Asala's Dream", "Doryani's Dream", "Tavakai's Dream"];
+
   function hasWaypoint(zone) {
     if (!zone) return false;
     if (zone.noWaypoint) return false;
+    if (NO_WAYPOINT_ZONES.has(norm(zone.name))) return false;
     if (/no waypoint/i.test(zone.exitTip || '')) return false;
     return true;
   }
@@ -189,12 +216,6 @@
 
     for (const z of allZones || []) {
       for (const c of z.connectedZones || []) addEdge(z.name, c);
-      if (z.nextZone) {
-        for (const part of String(z.nextZone).split(/[→,/]|(?:\bor\b)|(?:\bthen\b)/i)) {
-          const cleaned = part.replace(/\(.*?\)/g, '').trim();
-          if (byKey.has(norm(cleaned))) addEdge(z.name, cleaned);
-        }
-      }
     }
 
     // BFS shortest path
@@ -328,7 +349,7 @@
       autoFurthestOrder = charProgress.questProgressOrder;
     } else {
       for (const z of allZones || []) {
-        if (typeof z.stepOrder === 'number' && visited.has(norm(z.name))) {
+        if (typeof z.stepOrder === 'number' && !OPTIONAL_BRANCH_ZONES.has(norm(z.name)) && visited.has(norm(z.name))) {
           if (z.stepOrder > autoFurthestOrder) autoFurthestOrder = z.stepOrder;
         }
       }
@@ -341,11 +362,27 @@
     const allOrderedSteps = (allZones || [])
       .filter((z) => typeof z.stepOrder === 'number')
       .sort((a, b) => a.stepOrder - b.stepOrder);
-    const activeCampaignStep =
+    let activeCampaignStep =
       campaignSteps.find((z) => z.stepOrder === effectiveOrder) ||
       allOrderedSteps.find((z) => z.stepOrder === effectiveOrder) ||
       campaignSteps.filter((z) => z.stepOrder <= effectiveOrder).pop() ||
       null;
+
+    // Non-linear Act 6 Companion Dreams (Asala / Doryani / Tavakai can be done in ANY order!)
+    // Never loop back to Tavakai's Dream once visited — route to whichever Dream(s) remain, then Oriana's Dream!
+    const hasManualOverrideCheck =
+      typeof charProgress?.manualStepOrder === 'number' && charProgress.manualStepOrder > 0;
+    const inAct6DreamPhase = !hasManualOverrideCheck && effectiveOrder >= 53 && effectiveOrder <= 56;
+    if (inAct6DreamPhase) {
+      const unvisitedDreams = ACT6_DREAM_NAMES.filter((dn) => !visited.has(norm(dn)));
+      if (unvisitedDreams.length > 0) {
+        const nextDreamZone = (allZones || []).find((z) => norm(z.name) === norm(unvisitedDreams[0]));
+        if (nextDreamZone) activeCampaignStep = nextDreamZone;
+      } else {
+        const orianaZone = (allZones || []).find((z) => norm(z.name) === norm("Oriana's Dream"));
+        if (orianaZone) activeCampaignStep = orianaZone;
+      }
+    }
 
     if (!guide) {
       return {
@@ -390,15 +427,29 @@
       }
     }
 
-    // 2. Keep Current Quest sticky whenever visiting Town or ANY earlier zone (or while manual step differs)
-    // Only advances when the user enters a newer/further zone (zoneOrder > effectiveOrder) or clicks ◀ / ✓!
+    // 2. Keep Current Quest sticky whenever visiting Town or ANY earlier zone (or while manual step differs),
+    // EXCEPT:
+    // - Endgame characters (effectiveOrder >= 59) backtracking to an earlier campaign zone for a missed buff/Runestone
+    //   should see the LOCAL zone tips, boss, buff & Runestone FIRST instead of a 22-node route to Nexus!
+    // - Optional side branches (Grand Arena, Blighted Crypt, Venom Crypts, etc.) should show local tips while inside!
     const zoneOrder = typeof guide.stepOrder === 'number' ? guide.stepOrder : 0;
+    const isEndgameBacktrack = !hasManualOverride && effectiveOrder >= 59 && zoneOrder > 0 && zoneOrder < 59;
+    const isInsideOptionalBranch = OPTIONAL_BRANCH_ZONES.has(norm(guide.name));
+    const isAct6ExpanseRouting =
+      inAct6DreamPhase &&
+      (norm(guide.name) === 'corrupted expanse' || norm(guide.name) === 'all that remains') &&
+      activeCampaignStep &&
+      norm(activeCampaignStep.name) !== norm(guide.name);
     const isRevisitingEarlier =
       !stageOverride &&
       !guide.isEndgameBossMap &&
-      effectiveOrder > 0 &&
-      zoneOrder > 0 &&
-      (hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
+      !isEndgameBacktrack &&
+      !isInsideOptionalBranch &&
+      (isAct6ExpanseRouting || (
+        effectiveOrder > 0 &&
+        zoneOrder > 0 &&
+        (hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder)
+      ));
 
     const routeTargetName = stageOverride?.nextZone
       ? stageOverride.nextZone

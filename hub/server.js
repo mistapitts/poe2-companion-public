@@ -176,9 +176,56 @@ function createLocalHubServer({
   }
 
   const app = express();
+
+  function validateInboxDirs(dirs) {
+    for (const candidate of dirs) {
+      const resolved = path.resolve(candidate);
+      if (fs.existsSync(resolved)) {
+        if (!fs.statSync(resolved).isDirectory()) {
+          return `Folder path is a file, not a folder: ${resolved}`;
+        }
+      } else {
+        fs.mkdirSync(resolved, { recursive: true });
+      }
+      const probe = path.join(resolved, `.poe2_write_probe_${process.pid}.tmp`);
+      fs.writeFileSync(probe, 'ok', 'utf8');
+      fs.unlinkSync(probe);
+    }
+    return null;
+  }
+
+  function hasValidLocalToken(req) {
+    if (!localAuthToken) return true;
+    const headerTok = String(req.header('x-poe2-local-token') || '');
+    const queryTok = req.method === 'GET' && req.path === '/api/events' ? String(req.query?.token || '') : '';
+    return headerTok === localAuthToken || (queryTok && queryTok === localAuthToken);
+  }
+
+  // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes, and no-preflight cross-site POSTs!)
+  app.use((req, res, next) => {
+    const host = String(req.headers.host || '').trim();
+    if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host)) {
+      return res.status(403).json({ error: 'Forbidden host header.' });
+    }
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      const isAllowedCorsOrigin =
+        origin === 'null' ||
+        /^file:\/\//i.test(origin) ||
+        /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin);
+      if (!isAllowedCorsOrigin) {
+        return res.status(403).json({ error: 'Cross-origin request blocked.' });
+      }
+      if (req.method !== 'OPTIONS' && localAuthToken && !hasValidLocalToken(req)) {
+        return res.status(403).json({ error: 'Local app session token required for browser-origin requests.' });
+      }
+    }
+    return next();
+  });
+
   app.use(cors({
     origin(origin, cb) {
-      // Allow Electron renderer (file:// / null origin), localhost tools, and server-to-server calls — block arbitrary websites!
+      // Allow Electron renderer (file:// / null origin — authenticated above via x-poe2-local-token) and loopback tools; block arbitrary websites!
       if (!origin || origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
         return cb(null, true);
       }
@@ -337,13 +384,28 @@ function createLocalHubServer({
     res.json({ ok: true, settings: toPublicConfig(loadConfig(settingsPath)) });
   });
 
-  app.post('/api/settings', (req, res) => {
-    const next = saveConfig(req.body || {}, settingsPath);
+  app.post('/api/settings', requireLocalTokenIfSet, (req, res) => {
+    const body = req.body || {};
+    const dirsToCheck = [];
+    if (body.agentInboxDir && String(body.agentInboxDir).trim()) dirsToCheck.push(String(body.agentInboxDir).trim());
+    if (body.agentAnswersDir && String(body.agentAnswersDir).trim()) dirsToCheck.push(String(body.agentAnswersDir).trim());
+    if (body.agentFeatureInboxes && typeof body.agentFeatureInboxes === 'object') {
+      for (const v of Object.values(body.agentFeatureInboxes)) {
+        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
+      }
+    }
+    try {
+      const errMsg = validateInboxDirs(dirsToCheck);
+      if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
+    }
+    const next = saveConfig(body, settingsPath);
     if (
-      req.body?.agentInboxDir !== undefined ||
-      req.body?.agentAnswersDir !== undefined ||
-      req.body?.agentSingleInbox !== undefined ||
-      req.body?.agentFeatureInboxes !== undefined
+      body.agentInboxDir !== undefined ||
+      body.agentAnswersDir !== undefined ||
+      body.agentSingleInbox !== undefined ||
+      body.agentFeatureInboxes !== undefined
     ) {
       agentInbox.configure({
         inboxDir: next.agentInboxDir,
@@ -1327,8 +1389,10 @@ function createLocalHubServer({
         emitEvent('agent:question', queued);
         return res.json({
           ok: true,
+          pendingQuestionId: queued.id,
+          feature: 'buildCoach',
           modelLabel: 'Local Agent Inbox',
-          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math, Upgrade Shopper plan${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached!`,
+          answer: `Sent to your Local Agent Inbox (${queued.id}) with your full Path of Building 2 stats, local PoB2 Lab math, Upgrade Shopper plan${queued.screenshotCount ? ` & ${queued.screenshotCount} screenshot(s)` : ''} attached! Waiting for your local agent's reply...`,
           clarifyingQuestions: [],
           simRequests: [],
           recommendedMainSkills: null,
@@ -1425,8 +1489,7 @@ Return STRICT JSON ONLY (no markdown fences):
 
   function requireLocalTokenIfSet(req, res, next) {
     if (!localAuthToken) return next();
-    const provided = String(req.header('x-poe2-local-token') || '');
-    if (provided !== localAuthToken) {
+    if (!hasValidLocalToken(req)) {
       return res.status(403).json({ error: 'Local app session token required.' });
     }
     return next();

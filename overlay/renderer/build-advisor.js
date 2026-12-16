@@ -3643,6 +3643,7 @@
           : '';
         bState.analysis = res.analysis || bState.analysis;
         bState.aiPlan = res.plan || null;
+        bState.shopperPlanStale = false;
         bState.planOutdatedCharNotice = '';
         bState.aiModelLabel = res.modelLabel || '';
         bState.aiSources = res.sources || [];
@@ -4325,10 +4326,13 @@
         bState.analysis = res.analysis;
         if (isSameCharUpdate && bState.aiPlan) {
           const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.shopperPlanStale = true;
+          bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
           bState.planOutdatedCharNotice = `Your character (${res.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
         } else {
           bState.aiPlan = null;
           bState.bundleSimB = null;
+          bState.shopperPlanStale = false;
           bState.planOutdatedCharNotice = '';
         }
         bState.pobLab = null;
@@ -4396,6 +4400,26 @@
           corrupted: /\bCorrupted\b/i.test(text),
         };
         bState.build.importedAt = new Date().toISOString();
+        // Update rawXml via headless PoB2 so subsequent Re-Shop "PoB2 Verified" deltas measure against the NEW item!
+        if (bState.build.rawXml && typeof api.pobSimulateWhatIf === 'function') {
+          try {
+            const swapSim = await api.pobSimulateWhatIf({
+              xml: bState.build.rawXml,
+              slot,
+              itemText: text,
+              exportXml: true,
+              characterName: bState.build.characterName || 'Exile',
+            });
+            if (swapSim?.ok && swapSim.exportedXml) {
+              bState.build.rawXml = swapSim.exportedXml;
+              bState.build.quickSwapPendingReimport = false;
+            } else {
+              bState.build.quickSwapPendingReimport = true;
+            }
+          } catch {
+            bState.build.quickSwapPendingReimport = true;
+          }
+        }
         const saved = await api.pobSaveBuild(bState.build);
         if (saved?.analysis) bState.analysis = saved.analysis;
         bState.pobLab = null;
@@ -4403,6 +4427,8 @@
         bumpCalcRev();
         if (bState.aiPlan) {
           const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.shopperPlanStale = true;
+          bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
           bState.planOutdatedCharNotice = `Your ${slot} gear slot was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
         }
         $('build-quick-slot-text').value = '';
@@ -4447,6 +4473,8 @@
         bumpCalcRev();
         if (bState.aiPlan) {
           const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          bState.shopperPlanStale = true;
+          bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
           bState.planOutdatedCharNotice = `Your skill (${skillName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
         }
         $('build-quick-skill-name').value = '';
@@ -4826,10 +4854,13 @@
           window.POE2_SYNC_POB_QUEST_BUFFS?.(data.build);
           if (isSameCharUpdate && bState.aiPlan) {
             const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            bState.shopperPlanStale = true;
+            bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
             bState.planOutdatedCharNotice = `Your character (${data.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
           } else {
             bState.aiPlan = null;
             bState.bundleSimB = null;
+            bState.shopperPlanStale = false;
             bState.planOutdatedCharNotice = '';
           }
           bState.pobLab = null;
@@ -5003,6 +5034,29 @@
           runDreamConsolidation({ clearAfter: false }).catch(() => {});
         }
         return res;
+      },
+      receiveLocalAgentAnswer: (rec) => {
+        if (!rec || !rec.answer) return false;
+        const msg = {
+          role: 'assistant',
+          text: String(rec.answer || ''),
+          modelLabel: `🤖 ${rec.agentName || 'Local AI Agent'}`,
+          at: new Date().toISOString(),
+          questionId: rec.questionId || null,
+        };
+        if (bState.memory) {
+          bState.memory.activeChat = Array.isArray(bState.memory.activeChat) ? bState.memory.activeChat : [];
+          const stubIdx = rec.questionId
+            ? bState.memory.activeChat.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
+            : -1;
+          if (stubIdx >= 0) bState.memory.activeChat[stubIdx] = msg;
+          else bState.memory.activeChat.push(msg);
+          if (bState.build?.characterName && api.pobSaveMemory) {
+            api.pobSaveMemory(bState.build.characterName, bState.memory).catch(() => {});
+          }
+        }
+        renderCoachChat();
+        return true;
       },
     };
     return controller;

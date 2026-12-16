@@ -422,7 +422,7 @@ async function callAiProvider({
       },
       body: JSON.stringify({
         model: chosenModel,
-        max_tokens: 1024,
+        max_tokens: 4096,
         system: systemPrompt,
         messages: [{ role: 'user', content }],
       }),

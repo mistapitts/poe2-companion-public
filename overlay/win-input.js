@@ -438,15 +438,18 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async ocrImageFile(filePath, timeoutMs = 1050) {
-    if (!filePath) return '';
+    if (!filePath) return null;
     const res = await this._send('OCR_FILE', filePath, timeoutMs);
     if (!res.ok) return null;
-    const val = String(res.value || '');
+    const val = String(res.value || '').trim();
+    if (!val || val === 'OCR_UNAVAILABLE' || val === 'OCR_TIMEOUT' || val === 'OCR_ERROR' || val === 'OCR_EMPTY') {
+      return null;
+    }
     if (val.startsWith('B64:')) {
       try {
         return Buffer.from(val.slice(4), 'base64').toString('utf8');
       } catch {
-        return '';
+        return null;
       }
     }
     return val;
@@ -491,14 +494,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async sendChatCommand(command) {
-    // Safety: only fire chat commands when Path of Exile 2 is focused
-    const focused = await this.isPoe2Focused();
-    if (!focused) return { ok: false, value: 'Path of Exile 2 is not focused' };
-    const res = await this._send('CHAT', command);
-    return {
-      ok: Boolean(res?.ok && res?.value === 'sent'),
-      value: res?.value || 'failed',
-    };
+    // Safety: single-flight guard prevents hotkey auto-repeat bursts from queuing multiple chat commands!
+    if (this._chatInFlight) return { ok: false, value: 'busy' };
+    this._chatInFlight = true;
+    try {
+      // Safety: only fire chat commands when Path of Exile 2 is focused
+      const focused = await this.isPoe2Focused();
+      if (!focused) return { ok: false, value: 'Path of Exile 2 is not focused' };
+      const res = await this._send('CHAT', command);
+      return {
+        ok: Boolean(res?.ok && res?.value === 'sent'),
+        value: res?.value || 'failed',
+      };
+    } finally {
+      this._chatInFlight = false;
+    }
   }
 
   stop() {

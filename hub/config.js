@@ -19,7 +19,9 @@ function atomicWriteJson(filePath, data) {
 }
 
 function getDefaultConfig() {
-  const hasAnyEnvKey = Boolean(
+  // Never auto-adopt host environment API keys or switch out of Local Agent Inbox without explicit opt-in!
+  const allowEnvKeys = process.env.POE2_ALLOW_ENV_KEYS === '1';
+  const hasAnyEnvKey = allowEnvKeys && Boolean(
     process.env.GEMINI_API_KEY ||
       process.env.OPENAI_API_KEY ||
       process.env.ANTHROPIC_API_KEY ||
@@ -29,7 +31,7 @@ function getDefaultConfig() {
   return {
     port: Number(process.env.PORT || 4829),
     host: '127.0.0.1',
-    // Default to Local Agent Inbox (no API key required!) unless an API key env var is set
+    // Default to Local Agent Inbox (no API key required!) unless explicit env opt-in is enabled
     aiMode: hasAnyEnvKey ? 'api' : 'agent-inbox',
     agentInboxDir: process.env.POE2_AGENT_INBOX_DIR || getDefaultInboxDir(),
     agentAnswersDir: process.env.POE2_AGENT_ANSWERS_DIR || '',
@@ -50,11 +52,11 @@ function getDefaultConfig() {
       ollama: PROVIDERS.ollama.defaultModel,
     },
     apiKeys: {
-      gemini: process.env.GEMINI_API_KEY || '',
-      openai: process.env.OPENAI_API_KEY || '',
-      anthropic: process.env.ANTHROPIC_API_KEY || '',
-      xai: process.env.XAI_API_KEY || '',
-      openrouter: process.env.OPENROUTER_API_KEY || '',
+      gemini: allowEnvKeys ? (process.env.GEMINI_API_KEY || '') : '',
+      openai: allowEnvKeys ? (process.env.OPENAI_API_KEY || '') : '',
+      anthropic: allowEnvKeys ? (process.env.ANTHROPIC_API_KEY || '') : '',
+      xai: allowEnvKeys ? (process.env.XAI_API_KEY || '') : '',
+      openrouter: allowEnvKeys ? (process.env.OPENROUTER_API_KEY || '') : '',
       ollama: '',
     },
     ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1',

@@ -304,6 +304,40 @@ class Poe2TradeClient {
     this.leaguesCache = null;
     this.statsIndex = null; // Map<normalizedTemplate, Array<{id, text, type}>>
     this.cooldownUntil = 0; // Shared rate-limit cooldown so callers fail fast instead of hammering GGG 429s!
+    this.pacingUntil = 0; // Proactive pacing timestamp derived from GGG X-Rate-Limit-* headers
+  }
+
+  _updateRateLimitsFromHeaders(headers) {
+    if (!headers || typeof headers.get !== 'function') return;
+    const pairs = [
+      [headers.get('x-rate-limit-ip'), headers.get('x-rate-limit-ip-state')],
+      [headers.get('x-rate-limit-account'), headers.get('x-rate-limit-account-state')],
+    ];
+    let nextWaitMs = 0;
+    for (const [limitHdr, stateHdr] of pairs) {
+      if (!limitHdr || !stateHdr) continue;
+      const rules = String(limitHdr).split(',').map((s) => s.trim().split(':').map(Number));
+      const states = String(stateHdr).split(',').map((s) => s.trim().split(':').map(Number));
+      for (let i = 0; i < Math.min(rules.length, states.length); i += 1) {
+        const [maxHits, periodSec] = rules[i];
+        const [curHits, , penaltySec] = states[i];
+        if (Number.isFinite(penaltySec) && penaltySec > 0) {
+          nextWaitMs = Math.max(nextWaitMs, Math.min(120000, penaltySec * 1000));
+          continue;
+        }
+        if (Number.isFinite(maxHits) && Number.isFinite(periodSec) && Number.isFinite(curHits) && maxHits > 0 && periodSec > 0) {
+          // Proactively pace BEFORE hitting the ceiling so Shopper batches don't trip 429s!
+          if (curHits >= maxHits) {
+            nextWaitMs = Math.max(nextWaitMs, Math.min(15000, periodSec * 1000));
+          } else if (curHits >= maxHits - 1) {
+            nextWaitMs = Math.max(nextWaitMs, Math.min(4000, Math.ceil((periodSec * 1000) / Math.max(1, maxHits))));
+          }
+        }
+      }
+    }
+    if (nextWaitMs > 0) {
+      this.pacingUntil = Math.max(this.pacingUntil, Date.now() + nextWaitMs);
+    }
   }
 
   _parseRetryAfterMs(headerVal) {
@@ -324,6 +358,10 @@ class Poe2TradeClient {
       err.retryAfterMs = this.cooldownUntil - Date.now();
       throw err;
     }
+    if (Date.now() < this.pacingUntil) {
+      const paceMs = Math.min(5000, this.pacingUntil - Date.now());
+      if (paceMs > 50) await new Promise((r) => setTimeout(r, paceMs));
+    }
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const res = await fetch(url, {
@@ -335,6 +373,7 @@ class Poe2TradeClient {
           ...(options.headers || {}),
         },
       });
+      this._updateRateLimitsFromHeaders(res.headers);
       if (res.status === 429) {
         const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after')) || 3000;
         const clampedCooldown = Math.max(1500, Math.min(120000, retryMs));
@@ -443,17 +482,27 @@ class Poe2TradeClient {
     if (!parsedItem || !Array.isArray(parsedItem.mods)) return parsedItem;
     const index = await this._ensureStatsIndex();
 
+    const cls = String(parsedItem.itemClass || '').toLowerCase();
+    const isWeapon = /bow|crossbow|spear|staff|quarterstaff|wand|sceptre|mace|hammer|sword|axe|claw|dagger|flail|talisman/.test(cls);
+    const isArmour = /body armour|helmet|gloves|boots|shield|buckler|focus/.test(cls);
+
     const matchedMods = parsedItem.mods.map((mod) => {
       const key = normalizeKey(mod.template);
       const candidates = index.get(key) || [];
       let chosen = null;
 
       if (candidates.length) {
-        // Prefer exact mod type (implicit -> implicit, rune -> rune, explicit -> explicit)
-        chosen =
-          candidates.find((c) => c.type === mod.type) ||
-          candidates.find((c) => c.type === 'explicit') ||
-          candidates[0];
+        const ofType = candidates.filter((c) => c.type === mod.type);
+        const pool = ofType.length ? ofType : (candidates.filter((c) => c.type === 'explicit').length ? candidates.filter((c) => c.type === 'explicit') : candidates);
+        const tmplLow = String(mod.template || '').toLowerCase();
+        const wantsLocal =
+          (isWeapon && /attack speed|critical.*chance|physical damage|adds # to # .* damage|accuracy/.test(tmplLow)) ||
+          (isArmour && /armour|evasion|energy shield|block/.test(tmplLow));
+        if (wantsLocal) {
+          chosen = pool.find((c) => /\(local\)/i.test(c.text)) || pool[0];
+        } else {
+          chosen = pool.find((c) => !/\(local\)/i.test(c.text)) || pool[0];
+        }
       }
 
       return {

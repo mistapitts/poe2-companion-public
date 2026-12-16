@@ -31,12 +31,12 @@ test('v1.3.8 Perf: Ctrl+D skips blocking 1080p Ritual OCR, timeout-safe pause ch
   assert.ok(priceCheckFn, 'Expected triggerPriceCheck function');
   assert.doesNotMatch(priceCheckFn[0], /captureCursorRegionOcr\(/, 'triggerPriceCheck must not block empty Ctrl+D with 1080p OCR');
   assert.match(priceCheckFn[0], /maybePausePoe2BeforeOpening\(\{\s*knownFocused:\s*focused\s*\}\)/);
-  assert.match(mainJs, /if \(ocrText === null\) return 'unknown';/);
+  assert.match(mainJs, /if \(ocrText === null \|\| !String\(ocrText\)\.trim\(\)\) return 'unknown';/);
   assert.match(mainJs, /pauseState === 'unknown'/);
 
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /extern IntPtr FindWindow\(/);
   assert.match(cs, /Native\.FindWindow\(null,\s*"Path of Exile 2"\)/);
   assert.match(cs, /PathOfExile/);
-  assert.match(cs, /WaitForClipboardSequenceChange\(seqBefore,\s*260\)/);
+  assert.match(cs, /WaitForClipboardSequenceChange\(seqBefore,\s*280\)/);
 });

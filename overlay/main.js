@@ -274,7 +274,9 @@ function saveClientConfig(patch) {
   };
   const p = getClientConfigPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmp, p);
   return next;
 }
 
@@ -483,12 +485,15 @@ async function isPoe2ScreenAlreadyPaused() {
   if (process.platform !== 'win32') return false;
   let tmpPath = null;
   try {
+    const pt = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(pt) || screen.getPrimaryDisplay();
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width: 1280, height: 720 },
     });
     if (!sources.length) return 'unknown';
-    const thumb = sources[0].thumbnail;
+    const matched = sources.find((s) => String(s.display_id) === String(display?.id)) || sources[0];
+    const thumb = matched.thumbnail;
     const size = thumb.getSize();
     if (!size.width || !size.height) return 'unknown';
 
@@ -503,7 +508,7 @@ async function isPoe2ScreenAlreadyPaused() {
     fs.writeFileSync(tmpPath, croppedPng);
 
     const ocrText = await winInput.ocrImageFile(tmpPath, 1050);
-    if (ocrText === null) return 'unknown';
+    if (ocrText === null || !String(ocrText).trim()) return 'unknown';
     return detectPoe2PausedFromOcrText(ocrText).paused;
   } catch {
     return 'unknown';
@@ -520,23 +525,30 @@ async function isPoe2ScreenAlreadyPaused() {
 
 async function maybePausePoe2BeforeOpening({ knownFocused = null } = {}) {
   const cfg = loadClientConfig();
-  if (cfg.autoPauseOnOpen === false) return;
-  if (modalOrEditInteractive || overlayPausedGame) return;
-  if (cfg.skipPauseInTown !== false && isSafeTownOrHideout(logWatcher ? logWatcher.currentZone : '')) {
-    return;
+  const curZone = logWatcher ? logWatcher.currentZone : '';
+  const inSafeZone = isSafeTownOrHideout(curZone);
+  if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
+  if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
+  if (cfg.skipPauseInTown !== false && inSafeZone) {
+    return { paused: false, inSafeZone: true, reason: 'safe-town' };
   }
   const focused = knownFocused !== null ? Boolean(knownFocused) : await winInput.isPoe2Focused();
-  if (!focused) return;
+  if (!focused) return { paused: false, inSafeZone, reason: 'not-focused' };
 
   const pauseState = await isPoe2ScreenAlreadyPaused();
-  if (pauseState === true || pauseState === 'unknown') {
-    return;
+  if (pauseState === true) {
+    return { paused: true, inSafeZone, reason: 'already-paused' };
+  }
+  if (pauseState === 'unknown') {
+    return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
   }
 
   const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc');
   if (res && res.ok && res.value === 'paused') {
     overlayPausedGame = true;
+    return { paused: true, inSafeZone, reason: 'auto-paused' };
   }
+  return { paused: false, inSafeZone, reason: 'pause-failed' };
 }
 
 async function triggerAskMode({ includeItem = false, includeScreenshot = false }) {
@@ -547,12 +559,15 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
   if (includeItem) itemText = await captureItemFromCursor();
   if (includeScreenshot) screenshotBase64 = await captureScreenBase64();
 
-  await maybePausePoe2BeforeOpening();
+  const pauseInfo = await maybePausePoe2BeforeOpening();
   setOverlayInteractive(true);
   mainWindow.webContents.send('overlay:open-ask', {
     itemText,
     screenshotBase64,
     zone: logWatcher ? logWatcher.currentZone : null,
+    gamePaused: pauseInfo.paused,
+    inSafeZone: pauseInfo.inSafeZone,
+    pauseReason: pauseInfo.reason,
   });
 }
 
@@ -697,12 +712,15 @@ async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const focused = await winInput.isPoe2Focused();
   const itemText = focused ? await captureItemFromCursor('price') : '';
-  await maybePausePoe2BeforeOpening({ knownFocused: focused });
+  const pauseInfo = await maybePausePoe2BeforeOpening({ knownFocused: focused });
   setOverlayInteractive(true);
   mainWindow.webContents.send('overlay:open-price-check', {
     itemText,
     ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
+    gamePaused: pauseInfo.paused,
+    inSafeZone: pauseInfo.inSafeZone,
+    pauseReason: pauseInfo.reason,
   });
 }
 
@@ -786,12 +804,19 @@ async function syncPoe2FocusAndMacros() {
   const cfg = loadClientConfig();
 
   if (inPoe2 && registeredPoe2MacroKeys.length === 0) {
+    if (!global._poe2MacroLastAt) global._poe2MacroLastAt = new Map();
     for (const entry of cfg.quickChatHotkeys || []) {
       const k = String(entry.key || '').trim();
       const cmd = String(entry.command || '').trim();
       if (!k || !cmd) continue;
       try {
-        if (globalShortcut.register(k, () => winInput.sendChatCommand(cmd))) {
+        if (globalShortcut.register(k, () => {
+          const now = Date.now();
+          const prevAt = global._poe2MacroLastAt.get(k) || 0;
+          if (now - prevAt < 400) return;
+          global._poe2MacroLastAt.set(k, now);
+          winInput.sendChatCommand(cmd);
+        })) {
           registeredPoe2MacroKeys.push(k);
         }
       } catch { /* ignore */ }

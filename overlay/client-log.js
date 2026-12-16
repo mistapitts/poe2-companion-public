@@ -15,10 +15,10 @@ const DEFAULT_CLIENT_LOG_PATHS = [
 ];
 
 // Real Path of Exile 2 Client.txt patterns (verified against live PoE2 Client.txt!)
-const LOADING_SCREEN_ZONE_RE = /\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
-const SCENE_SOURCE_ZONE_RE = /\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
-const ENTERED_ZONE_RE = /You have entered ([^.\r\n]+)\./i;
-const LEVEL_UP_CHAR_RE = /:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
+const LOADING_SCREEN_ZONE_RE = /^\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
+const SCENE_SOURCE_ZONE_RE = /^\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
+const ENTERED_ZONE_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
+const LEVEL_UP_CHAR_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
 
 const IGNORED_SCENE_NAMES = new Set([
   '(null)',
@@ -63,13 +63,13 @@ const AREA_CODE_MAP = {
 };
 const GEN_AREA_RE = /Generating level\s+(\d+)\s+area\s+"([^"]+)"/i;
 
-const WHISPER_FROM_RE = /@From\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
-const WHISPER_TO_RE = /@To\s+(?:<[^>]+>\s+)?([^:]+?):\s*(.+)$/i;
-const TRADE_TELEPORT_RE = /You have entered [^\r\n]*Hideout\b/i;
+const WHISPER_FROM_RE = /^@From\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
+const WHISPER_TO_RE = /^@To\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
+const TRADE_TELEPORT_RE = /^:\s*You have entered [^\r\n]*Hideout\b/i;
 const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
 
 // System & authentic NPC/Boss dialogue quest & permanent-buff detectors (strictly ignores player chat #, $, %, &, @)
-const CLIENT_LOG_HEADER_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+[0-9a-f]+\s+\[INFO Client \d+\]\s*(.+)$/i;
+const CLIENT_LOG_HEADER_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+(?:\s+[0-9a-f]+)?\s+\[INFO Client \d+\]\s*(.+)$/i;
 const PASSIVE_BOOK_GRANT_RE = /^:\s*You have received\s+2\s+(?:Weapon Set\s+)?Passive Skill Points\.?$/i;
 
 // Only combat quest zones where the +2 book drops directly (town turn-in books prompt the user to confirm so using a saved book in town never mischecks the wrong quest!)
@@ -188,19 +188,24 @@ function findClientLogPath(customPath = '', runningExePath = '') {
 }
 
 function parseZoneFromLine(line) {
-  const ls = String(line || '').match(LOADING_SCREEN_ZONE_RE);
+  const payload = extractClientLogPayload(line);
+  if (!payload) return null;
+  // Strictly ignore player chat channels so nobody in global/trade/whisper chat can spoof a town or zone!
+  if (/^[#$%&@]/.test(payload)) return null;
+
+  const ls = payload.match(LOADING_SCREEN_ZONE_RE);
   if (ls) {
     const z = ls[1].trim();
     if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
   }
 
-  const sc = String(line || '').match(SCENE_SOURCE_ZONE_RE);
+  const sc = payload.match(SCENE_SOURCE_ZONE_RE);
   if (sc) {
     const z = sc[1].trim();
     if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
   }
 
-  const ent = String(line || '').match(ENTERED_ZONE_RE);
+  const ent = payload.match(ENTERED_ZONE_RE);
   if (ent) {
     const z = ent[1].trim();
     if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
@@ -213,7 +218,9 @@ function parseZoneFromLine(line) {
 }
 
 function parseCharacterLevelLine(line) {
-  const m = String(line || '').match(LEVEL_UP_CHAR_RE);
+  const payload = extractClientLogPayload(line);
+  if (!payload || /^[#$%&@]/.test(payload)) return null;
+  const m = payload.match(LEVEL_UP_CHAR_RE);
   if (!m) return null;
   return {
     name: m[1].trim(),
@@ -223,9 +230,12 @@ function parseCharacterLevelLine(line) {
 }
 
 function parseWhisperLine(line) {
-  const m = String(line || '').match(WHISPER_FROM_RE);
+  const payload = extractClientLogPayload(line);
+  if (!payload) return null;
+  const m = payload.match(WHISPER_FROM_RE);
   if (!m) return null;
   const sender = m[1].trim();
+  if (!sender || sender.length > 32 || /[\r\n\s/\\]/.test(sender)) return null;
   const message = m[2].trim();
   const tradeMatch = message.match(TRADE_WHISPER_RE);
   return {
@@ -242,16 +252,17 @@ function parseWhisperLine(line) {
 }
 
 function parseOutgoingTradeActionLine(line) {
-  const s = String(line || '');
-  const toMatch = s.match(WHISPER_TO_RE);
+  const payload = extractClientLogPayload(line);
+  if (!payload) return null;
+  const toMatch = payload.match(WHISPER_TO_RE);
   if (toMatch) {
     const msg = toMatch[2].trim();
     if (TRADE_WHISPER_RE.test(msg) || /would like to buy/i.test(msg)) {
       return { type: 'whisper-sent', target: toMatch[1].trim(), message: msg };
     }
   }
-  if (TRADE_TELEPORT_RE.test(s)) {
-    return { type: 'hideout-teleport', line: s.trim() };
+  if (TRADE_TELEPORT_RE.test(payload)) {
+    return { type: 'hideout-teleport', line: payload };
   }
   return null;
 }

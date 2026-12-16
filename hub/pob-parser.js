@@ -599,19 +599,56 @@ const POB_SHARE_ALLOWED_HOSTS = new Set([
   'www.poe.ninja',
 ]);
 
+const TARGET_BUILD_GUIDE_ALLOWED_HOSTS = new Set([
+  'maxroll.gg',
+  'www.maxroll.gg',
+  'mobalytics.gg',
+  'www.mobalytics.gg',
+  'pobb.in',
+  'www.pobb.in',
+  'pob.codes',
+  'www.pob.codes',
+  'api.pob.codes',
+  'poe.ninja',
+  'www.poe.ninja',
+  'poe2.ninja',
+  'www.poe2.ninja',
+  'poe2db.tw',
+  'www.poe2db.tw',
+  'poe-vault.com',
+  'www.poe-vault.com',
+  'icy-veins.com',
+  'www.icy-veins.com',
+  'pastebin.com',
+  'gist.githubusercontent.com',
+  'raw.githubusercontent.com',
+]);
+
 function isPrivateOrBlockedHost(hostname = '') {
   const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;
-  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
-  if (/^(?:fe80|fc|fd)[0-9a-f:]*$/i.test(h)) return true;
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '0:0:0:0:0:0:0:1' || h === '::') return true;
+  if (/^(?:fe[89ab][0-9a-f]|fc|fd|::ffff:)/i.test(h)) return true;
   const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
     const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    if (a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
       return true;
     }
   }
   return false;
+}
+
+async function assertHostResolvesPublic(hostname) {
+  if (isPrivateOrBlockedHost(hostname)) throw new Error('Blocked private/local URL host');
+  const dns = require('dns');
+  const addrs = await dns.promises.lookup(hostname, { all: true });
+  if (!Array.isArray(addrs) || !addrs.length) throw new Error('Could not resolve host');
+  for (const a of addrs) {
+    if (isPrivateOrBlockedHost(a.address)) {
+      throw new Error('Blocked private/internal resolved IP address');
+    }
+  }
 }
 
 function tryInflatePobCodeToXml(raw = '') {
@@ -695,6 +732,7 @@ async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024
     if (allowedHosts && !allowedHosts.has(u.hostname.toLowerCase())) {
       throw new Error(`Host not allowed: ${u.hostname}`);
     }
+    await assertHostResolvesPublic(u.hostname);
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1209,6 +1247,18 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     }
   }
   const passiveSet = new Set(passiveNodes);
+  // Populate jewels socketed directly in the passive tree (<Tree><Spec><Sockets><Socket nodeId=... itemId=.../>)
+  const seenJewelItemIds = new Set(jewels.map((j) => String(j.id || '')).filter(Boolean));
+  for (const sock of jewelSocketMap) {
+    if (!sock.itemId || sock.itemId === '0') continue;
+    if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId)) continue;
+    if (seenJewelItemIds.has(String(sock.itemId))) continue;
+    const jItem = itemsById.get(String(sock.itemId));
+    if (jItem) {
+      seenJewelItemIds.add(String(sock.itemId));
+      jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...jItem });
+    }
+  }
   const emptyJewelSockets = jewelSocketMap
     .filter((s) => passiveSet.has(s.nodeId) && (!s.itemId || s.itemId === '0'))
     .map((s) => s.nodeId);
@@ -1955,12 +2005,24 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120) {
     return { label: '20+ div', currency: 'divine', maxAmount: 50, maxExalted: 50 * rate, saveUpCurrency: 'divine', saveUpMin: 51, saveUpMax: 120 };
   }
 
-  // Custom user budgets like "150 ex", "3 div", "1.5 divines"
-  const numMatch = s.match(/(\d+(?:\.\d+)?)\s*(div|divine|divines|d|ex|exalt|exalted|e)?/i);
+  // Custom user budgets supporting Mirror, Divine, Exalted, Chaos, Annul, Vaal, Regal, Alchemy!
+  const numMatch = s.match(/(\d+(?:\.\d+)?)\s*(mirror|mirrors|mir|div|divine|divines|d|chaos|c|annul|annulment|vaal|regal|alchemy|alch|ex|exalt|exalted|e)?/i);
   if (numMatch) {
-    const val = Math.max(1, Number(numMatch[1]));
-    const isDiv = /^d/i.test(numMatch[2] || '');
-    if (isDiv) {
+    const val = Math.max(0.1, Number(numMatch[1]));
+    const unit = String(numMatch[2] || 'ex').toLowerCase();
+    if (/^mir/.test(unit)) {
+      const divEq = Math.max(1, Math.round(val * 450));
+      return {
+        label: `${val} mirror${val === 1 ? '' : 's'}`,
+        currency: 'divine',
+        maxAmount: divEq,
+        maxExalted: Math.round(divEq * rate),
+        saveUpCurrency: 'divine',
+        saveUpMin: Math.round(divEq * 1.1),
+        saveUpMax: Math.round(divEq * 1.5),
+      };
+    }
+    if (/^d/.test(unit)) {
       return {
         label: `${val} div`,
         currency: 'divine',
@@ -1971,14 +2033,24 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120) {
         saveUpMax: Number((val * 2.25).toFixed(1)),
       };
     }
+    // Convert secondary PoE 2 currencies into honest Exalted-Orb equivalents (never 1:1 with Exalted!)
+    const exMultiplier =
+      /^c/.test(unit) ? 2.5 : // PoE 2 Chaos Orbs typically trade above Exalted (~2–4 ex each)
+      /^annul/.test(unit) ? 8 :
+      /^vaal/.test(unit) ? 0.5 :
+      /^regal/.test(unit) ? 0.15 :
+      /^alch/.test(unit) ? 0.25 : 1;
+    const exEq = Math.max(1, Math.round(val * exMultiplier));
+    const displayUnit = /^c/.test(unit) ? 'chaos' : /^annul/.test(unit) ? 'annul' : /^vaal/.test(unit) ? 'vaal' : /^regal/.test(unit) ? 'regal' : /^alch/.test(unit) ? 'alch' : 'ex';
+    const labelStr = displayUnit === 'ex' ? `${val} ex` : `${val} ${displayUnit} (~${exEq} ex)`;
     return {
-      label: `${val} ex`,
+      label: labelStr,
       currency: 'exalted',
-      maxAmount: val,
-      maxExalted: Math.round(val),
-      saveUpCurrency: val * 2 >= rate ? 'divine' : 'exalted',
-      saveUpMin: val * 2 >= rate ? 1 : Math.round(val * 1.25),
-      saveUpMax: val * 2 >= rate ? Math.max(2, Math.ceil((val * 2.5) / rate)) : Math.round(val * 2.4),
+      maxAmount: exEq,
+      maxExalted: exEq,
+      saveUpCurrency: exEq * 2 >= rate ? 'divine' : 'exalted',
+      saveUpMin: exEq * 2 >= rate ? 1 : Math.round(exEq * 1.25),
+      saveUpMax: exEq * 2 >= rate ? Math.max(2, Math.ceil((exEq * 2.5) / rate)) : Math.round(exEq * 2.4),
     };
   }
 
@@ -2020,7 +2092,11 @@ async function parseTargetBuildInput(rawInput = '') {
     let title = '';
     let excerpt = '';
     try {
-      const html = await fetchTextWithTimeout(input, { timeoutMs: 7000, maxBytes: 1024 * 1024 });
+      const html = await fetchTextWithTimeout(input, {
+        timeoutMs: 7000,
+        maxBytes: 1024 * 1024,
+        allowedHosts: TARGET_BUILD_GUIDE_ALLOWED_HOSTS,
+      });
       if (html) {
         const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
         title = tMatch ? decodeXmlEntities(tMatch[1]).replace(/\s+/g, ' ').trim().slice(0, 120) : '';
@@ -2167,10 +2243,13 @@ function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
   const recKey = shopperPlan.recommendedOption || '';
   const metaParts = [];
   if (recKey) metaParts.push(`AI Recommended: Option ${recKey}`);
-  if (shopperPlan.budget) metaParts.push(`Budget: ${shopperPlan.budget}`);
-  if (shopperPlan.focusLabel) metaParts.push(`Focus: ${shopperPlan.focusLabel}`);
-  if (shopperPlan.tradeMode) metaParts.push(`Trade Filter: ${shopperPlan.tradeMode}`);
-  if (shopperPlan.staleAfterBuildUpdate) metaParts.push('NOTE: Character was updated since this plan was generated');
+  const budgetDisp = shopperPlan.budget || shopperPlan.budgetCap?.label || '';
+  const focusDisp = shopperPlan.focusLabel || (shopperPlan.focusTick != null ? `Tick ${shopperPlan.focusTick}/7` : '');
+  const tradeDisp = shopperPlan.tradeMode || shopperPlan.tradeBuyoutFilter || '';
+  if (budgetDisp) metaParts.push(`Budget: ${budgetDisp}`);
+  if (focusDisp) metaParts.push(`Focus: ${focusDisp}`);
+  if (tradeDisp) metaParts.push(`Trade Filter: ${tradeDisp}`);
+  if (shopperPlan.staleAfterBuildUpdate) metaParts.push('NOTE: Character was updated since this plan was generated (TREAT AS REFERENCE ONLY — re-simulate before trusting old numbers)');
   if (metaParts.length) lines.push(metaParts.join(' | '));
   if (shopperPlan.recommendedReason) lines.push(`Recommended Reason: ${String(shopperPlan.recommendedReason).slice(0, 320)}`);
   if (shopperPlan.summary) lines.push(`Shopper Summary: ${String(shopperPlan.summary).slice(0, 320)}`);
@@ -2191,10 +2270,12 @@ function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
   for (const k of ['A', 'B', 'C', 'D']) {
     const opt = shopperPlan.shoppingOptions[k];
     if (!opt || typeof opt !== 'object') continue;
-    lines.push(`Option ${k}${k === recKey ? ' [RECOMMENDED]' : ''}: ${opt.title || opt.label || 'Upgrade Option'}${opt.totalEstimate ? ` (~${opt.totalEstimate})` : ''}`);
+    const totalCostLabel = opt.totalEstimatedCost || opt.totalEstimate || '';
+    lines.push(`Option ${k}${k === recKey ? ' [RECOMMENDED]' : ''}: ${opt.title || opt.label || 'Upgrade Option'}${totalCostLabel ? ` (~${totalCostLabel})` : ''}`);
     if (opt.why) lines.push(`  Why: ${String(opt.why).slice(0, 220)}`);
     for (const it of (Array.isArray(opt.items) ? opt.items.slice(0, 4) : [])) {
-      const targetMods = (Array.isArray(it.targetMods) ? it.targetMods : []).slice(0, 5).map((m) => (typeof m === 'string' ? m : `${m.text || m.mod || ''}${m.min ? ` (min ${m.min})` : ''}`)).filter(Boolean).join(', ');
+      const rawTargets = Array.isArray(it.targetMods) && it.targetMods.length ? it.targetMods : (Array.isArray(it.targetStats) ? it.targetStats : []);
+      const targetMods = rawTargets.slice(0, 5).map((m) => (typeof m === 'string' ? m : `${m.text || m.mod || m.template || ''}${m.min ? ` (min ${m.min})` : ''}`)).filter(Boolean).join(', ');
       lines.push(`  - [${it.slot || 'Slot'}] ${it.title || it.itemName || 'Upgrade'}${it.estimatedCost ? ` (~${it.estimatedCost})` : ''}${targetMods ? ` | Target: ${targetMods}` : ''}`);
       const liveList = Array.isArray(it.liveListings) ? it.liveListings.slice(0, 4) : [];
       for (const l of liveList) {

@@ -272,8 +272,8 @@ namespace Poe2WinHelper
 
         public static string RecognizeFile(string filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return "";
-            if (!EnsureReady()) return "";
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return "OCR_ERROR";
+            if (!EnsureReady()) return "OCR_UNAVAILABLE";
 
             IDisposable streamDisp = null;
             IDisposable sbmpDisp = null;
@@ -320,12 +320,16 @@ namespace Poe2WinHelper
                     var textProp = _ocrResultType.GetProperty("Text");
                     fullText = ((textProp != null ? textProp.GetValue(res, null) as string : null) ?? "").Trim();
                 }
-                if (string.IsNullOrEmpty(fullText)) return "";
+                if (string.IsNullOrEmpty(fullText)) return "OCR_EMPTY";
                 return "B64:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(fullText));
+            }
+            catch (TimeoutException)
+            {
+                return "OCR_TIMEOUT";
             }
             catch
             {
-                return "";
+                return "OCR_ERROR";
             }
             finally
             {
@@ -998,19 +1002,10 @@ namespace Poe2WinHelper
             }
 
             // 3. Snapshot Win32 clipboard sequence counter — increments on EVERY PoE2 copy even if text is identical!
+            // Strictly ONE Ctrl+C copy per user press (no hidden 2nd retry!).
             uint seqBefore = Native.GetClipboardSequenceNumber();
             if (!DispatchCopyChord(false)) return "DISPATCH_FAILED";
-            bool changed = WaitForClipboardSequenceChange(seqBefore, 260);
-
-            // 4. Optional single Ctrl+Alt+C fallback ONLY if Ctrl+C didn't update clipboard
-            if (!changed && !string.Equals(mode, "basic", StringComparison.OrdinalIgnoreCase) && IsPoe2ForegroundWindow())
-            {
-                uint seqBeforeAdv = Native.GetClipboardSequenceNumber();
-                if (DispatchCopyChord(true))
-                {
-                    changed = WaitForClipboardSequenceChange(seqBeforeAdv, 180);
-                }
-            }
+            bool changed = WaitForClipboardSequenceChange(seqBefore, 280);
 
             if (!changed) return "EMPTY";
             var copiedText = ReadClipboardTextWithRetry();

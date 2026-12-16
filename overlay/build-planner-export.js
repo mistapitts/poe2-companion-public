@@ -4,7 +4,8 @@ const path = require('path');
 
 function getBuildPlannerDir(customDir = '') {
   if (customDir && String(customDir).trim()) return path.resolve(String(customDir).trim());
-  return path.join(os.homedir(), 'Documents', 'My Games', 'Path of Exile 2', 'BuildPlanner');
+  // Strictly outside Path of Exile 2 game directories (100% read-only on all PoE 2 folders!)
+  return path.join(os.homedir(), 'Documents', 'PoE2 Companion Exports');
 }
 
 function sanitizeBuildFileBase(name = '') {

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-15T12:47:42.354Z",
+  "updatedAt": "2026-12-15T15:43:22.893Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -247,7 +247,8 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
-      ]
+      ],
+      "noWaypoint": true
     },
     {
       "name": "The Grelwood",
@@ -575,7 +576,7 @@
     {
       "name": "Tomb of the Consort",
       "act": 1,
-      "areaLevel": 9,
+      "areaLevel": 8,
       "stepOrder": 7,
       "questName": "Sorrow Among Stones",
       "requiredObjective": "Defeat Asinia, the Praetor's Consort for her Memorial Gate key piece (scales to Lvl 8 if entered first, Lvl 9 if entered second).",
@@ -1415,7 +1416,7 @@
     {
       "name": "Lightless Passage",
       "act": 2,
-      "areaLevel": 21,
+      "areaLevel": 22,
       "stepOrder": 15.6,
       "questName": "Optional — The Well of Souls",
       "requiredObjective": "Optional side passage off Mastodon Badlands leading to The Well of Souls (Desecrated crafting unlock).",
@@ -2256,7 +2257,7 @@
         {
           "id": "a3_ignagduk_spirit",
           "target": "Ignagduk, the Bog Witch",
-          "reward": "+30 Permanent Maximum Spirit (Gembloom Skull)",
+          "reward": "+30 Permanent Maximum Spirit (Gemrot Skull)",
           "permanent": true,
           "priority": "must-grab"
         }
@@ -2580,15 +2581,7 @@
       "requiredObjective": "Entered from Ziggurat Encampment after draining the canal. Push to Apex of Filth (also branches to The Molten Vault for the Reforging Bench!).",
       "nextZone": "Apex of Filth",
       "exitTip": "Layout rotates (exit positions vary by seed) — grab the waypoint near the entrance, hug the outer ruined walls opposite your entry for The Apex of Filth, and check side plazas for The Molten Vault.",
-      "rewards": [
-        {
-          "id": "a3_molten_reforge",
-          "target": "The Molten Vault (Side Zone · Mektul)",
-          "reward": "Unlocks Reforging Bench (Optional — skippable if already unlocked)",
-          "permanent": false,
-          "priority": "optional"
-        }
-      ],
+      "rewards": [],
       "connectedZones": [
         "Ziggurat Encampment",
         "Apex of Filth",
@@ -3896,8 +3889,7 @@
       "rewards": [],
       "connectedZones": [
         "The Hideaway",
-        "The Cisterns",
-        "Plaza of Patrons"
+        "The Cisterns"
       ],
       "bossName": "Ursea, Matron of the Slumborn",
       "sources": [
@@ -4006,7 +3998,7 @@
       },
       "rewards": [],
       "connectedZones": [
-        "Slums of Theopolis",
+        "The Cisterns",
         "Eternal Pantheon",
         "The Grand Arena"
       ],
@@ -4075,7 +4067,8 @@
         "maxroll",
         "mobalytics",
         "reddit"
-      ]
+      ],
+      "optionalBranch": true
     },
     {
       "name": "Eternal Pantheon",
@@ -4115,7 +4108,7 @@
       },
       "rewards": [],
       "connectedZones": [
-        "The Grand Arena",
+        "Plaza of Patrons",
         "The Hallowed Tombs"
       ],
       "bossName": "Phanos, Last Disciple of Auria",
@@ -4196,9 +4189,9 @@
         "Fallen Estates"
       ],
       "bossTips": {
-        "id": "paintress-act5",
+        "id": "anatolia-dawn-artist-act5",
         "familyId": "paintress",
-        "boss": "The Paintress",
+        "boss": "Anatolia, the Dawn Artist",
         "damageType": "Elemental / Chaos / Physical",
         "watchOut": "Painted floor hazard zones, sweeping brush waves & animated creations — keep moving off painted floor patterns and clear summons promptly.",
         "special": "Act 5 boss in Gardens of Cecilia (Lv 56).",
@@ -4221,7 +4214,7 @@
           }
         ]
       },
-      "bossName": "The Paintress",
+      "bossName": "Anatolia, the Dawn Artist",
       "sources": [
         "pathofexilegg",
         "poe2db",
@@ -4372,7 +4365,7 @@
       "stepOrder": 47,
       "infoPending": false,
       "questName": "Act 5 — The Undercroft (Makeshift Prison)",
-      "requiredObjective": "Find Rafe in the Makeshift Prison (Rat Eater quest) inside The Undercroft and branch to Den of Pleasure (+2 Skill Points) before Cradle of the Nine.",
+      "requiredObjective": "Navigate the Undercroft, free the prisoner Rafe (friendly NPC — not a boss fight!), and continue to Cradle of the Nine (or branch into Den of Pleasure for +2 Weapon Set Points).",
       "nextZone": "Den of Pleasure",
       "exitTip": "Indoor dungeon tileset — sweep the perimeter walls systematically; exits to Cradle of the Nine (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the Makeshift Prison!",
       "rewards": [],
@@ -4381,33 +4374,8 @@
         "Den of Pleasure",
         "Cradle of the Nine"
       ],
-      "bossTips": {
-        "id": "rafe-act5",
-        "familyId": "rafe",
-        "boss": "Rafe, the Rat Eater",
-        "damageType": "Physical / Chaos",
-        "watchOut": "Fast lunging attacks, rat/pest swarms & toxic sewer pools in tight undercroft chambers — clear adds quickly and keep clean kiting space.",
-        "special": "Act 5 boss in The Undercroft (Lv 59).",
-        "attacks": [
-          {
-            "id": "feral-lunge",
-            "name": "Feral Lunge & Frenzy Swipes",
-            "risk": "danger",
-            "cue": "Crouches and pounces aggressively across the undercroft.",
-            "response": "Dodge perpendicular to his pounce and punish recovery.",
-            "effect": "Physical + Bleed/Chaos."
-          },
-          {
-            "id": "sewer-swarms",
-            "name": "Rat Swarms & Toxic Floor Pools",
-            "risk": "normal",
-            "cue": "Calls sewer swarms while contaminating patches of floor.",
-            "response": "AoE down rats so they don't body-block you.",
-            "effect": "Chaos DoT + add pressure."
-          }
-        ]
-      },
-      "bossName": "Rafe, the Rat Eater",
+      "bossTips": null,
+      "bossName": null,
       "sources": [
         "pathofexilegg",
         "poe2db",
@@ -4473,7 +4441,8 @@
         "maxroll",
         "mobalytics",
         "reddit"
-      ]
+      ],
+      "optionalBranch": true
     },
     {
       "name": "Cradle of the Nine",
@@ -5165,7 +5134,7 @@
       "name": "Sacred Reservoir",
       "act": "Endgame Anomaly",
       "isEndgameBossMap": true,
-      "bossName": "Sacred Reservoir Anomaly Boss",
+      "bossName": "Zahmir, the Blade Sovereign",
       "questName": "Endgame Anomaly Chase Map",
       "bossTips": {
         "boss": "Zahmir, the Blade Sovereign",
@@ -5206,7 +5175,7 @@
         "boss": "Count Geonor (Endgame Citadel)",
         "damageType": "Cold / Physical (75% Cold Res Mandatory)",
         "watchOut": "Endgame Citadel Geonor hits MUCH harder! Watch wall-impale charge in P1, stay inside the safe fog ring during Wolf Poem lunges, and avoid red Corrupted Blood moonbeams!",
-        "special": "Stack Waystone Drop Chance % on your Waystone before entering to drop 2–3 Weathered Crisis Fragments at once!",
+        "special": "Stack Waystone Drop Chance % on your Waystone before entering to drop 2–3 Ancient Crisis Fragments at once!",
         "id": "geonor-citadel",
         "familyId": "geonor",
         "attacks": [
@@ -5316,7 +5285,7 @@
         "boss": "Doryani (Endgame Citadel)",
         "damageType": "Fire / Lightning / Cold / Physical",
         "watchOut": "P1: WALK WITH his rotating laser cross (never roll across it!). P2 (Vaal Mech): dodge red-flash rocket jump slams, twin sweeping lasers, and burning/frozen floor quadrants!",
-        "special": "Stack Waystone Drop Chance % on your Waystone to multiply Ancient Crisis Fragment drops!",
+        "special": "Stack Waystone Drop Chance % on your Waystone to multiply Weathered Crisis Fragment drops!",
         "id": "doryani-citadel",
         "familyId": "doryani",
         "attacks": [
@@ -5792,7 +5761,7 @@
         "The Mystic Refuge"
       ],
       "act": 3,
-      "areaLevel": 40,
+      "areaLevel": 35,
       "questName": "The Runeseeker — Act 3 Runic Vault",
       "requiredObjective": "Clear the Act 3 Runic Vault with Farrow (requires all 3 Act 3 Runestones: Jungle Ruins, The Venom Crypts, The Azak Bog) to unlock Unique & Kalguuran gear Runic Ward upgrades.",
       "nextZone": "Infested Barrens",
@@ -5818,7 +5787,8 @@
         "poevault",
         "ggg",
         "reddit"
-      ]
+      ],
+      "noWaypoint": true
     },
     {
       "name": "Mournful Cliffside",
@@ -6420,7 +6390,25 @@
         "boss": "Sevira, Sovereign of Silas",
         "damageType": "Physical / Blood / Elemental",
         "watchOut": "Multi-phase blood-magic waves, crimson arena beams & heavy guard reinforcements — clear guards promptly and watch phase transition bursts.",
-        "special": "Unlocked via Warlord Vault Keys & Signets from Laukoto, Rithva, and Eldra. Drops Bloodvial of Sevira & Conqueror League Uniques."
+        "special": "Unlocked via Warlord Vault Keys & Signets from Laukoto, Rithva, and Eldra. Drops Bloodvial of Sevira & Conqueror League Uniques.",
+        "attacks": [
+          {
+            "id": "sevira-blood-waves",
+            "name": "Crimson Blood Projectile Barrage & Dash",
+            "risk": "lethal_risk",
+            "cue": "Blinks rapidly and releases fanning crimson waves across the sanctuary.",
+            "response": "Stay mobile, cap elemental & chaos resists, and roll through thin gaps during dashes.",
+            "effect": "High Physical/Chaos/Bleed burst."
+          },
+          {
+            "id": "sevira-pools",
+            "name": "Sanguine Ground Pools & Channeled Reinforcements",
+            "risk": "danger",
+            "cue": "Spawns persistent blood degen pools and summons reinforcements during channeled phases.",
+            "response": "Avoid standing in crimson pools and burst reinforcements/channel windows promptly.",
+            "effect": "Heavy Blood DoT + arena denial."
+          }
+        ]
       },
       "chaseDrops": [
         "Bloodvial of Sevira",
@@ -6448,7 +6436,25 @@
         "boss": "Warlord Laukoto",
         "damageType": "Cold / Physical / Blood",
         "watchOut": "Faction guard swarms + heavy sweeping cleaves and icy shockwaves — thin out guards quickly and dodge behind his slam arcs.",
-        "special": "Drops Morukoa Vault Key & one of Sevira's Signets."
+        "special": "Drops Morukoa Vault Key & one of Sevira's Signets.",
+        "attacks": [
+          {
+            "id": "laukoto-cleave",
+            "name": "Warlord Arena Cleave & Shockwave Slam",
+            "risk": "lethal_risk",
+            "cue": "Rears weapon back with heavy wind-up before crashing down across the courtyard.",
+            "response": "Roll laterally past his flank — never straight backward along the shockwave line.",
+            "effect": "Heavy Physical + Fire burst."
+          },
+          {
+            "id": "laukoto-adds",
+            "name": "Morukoa Vanguard Reinforcements",
+            "risk": "danger",
+            "cue": "Calls faction warriors and area denial totems/hazards during phase shifts.",
+            "response": "Clear ranged adds quickly so they cannot overlap his slam windows.",
+            "effect": "Sustained arena pressure."
+          }
+        ]
       },
       "chaseDrops": [
         "Morukoa Vault Key",
@@ -6476,7 +6482,25 @@
         "boss": "Warlord Rithva",
         "damageType": "Fire / Physical / Blood",
         "watchOut": "Aggressive warlord combos, fiery siege strikes & faction reinforcements — keep moving laterally and watch crimson floor telegraphs.",
-        "special": "Drops Lazarin Vault Key, Bloodvial of Rithva, and one of Sevira's Signets."
+        "special": "Drops Lazarin Vault Key, Bloodvial of Rithva, and one of Sevira's Signets.",
+        "attacks": [
+          {
+            "id": "rithva-barrage",
+            "name": "Arcane / Elemental Volley & Telegraph Sweeps",
+            "risk": "lethal_risk",
+            "cue": "Charges directional beams and volley lines across Lazarin stone halls.",
+            "response": "Use pillars/movement and dodge-roll cleanly across sweeping lines.",
+            "effect": "High Elemental burst."
+          },
+          {
+            "id": "rithva-zones",
+            "name": "Delayed Ground Detonations",
+            "risk": "danger",
+            "cue": "Marks glowing floor zones that erupt after a short delay.",
+            "response": "Reposition immediately before overlapping zones lock exits.",
+            "effect": "Heavy Elemental AoE."
+          }
+        ]
       },
       "chaseDrops": [
         "Lazarin Vault Key",
@@ -6505,7 +6529,25 @@
         "boss": "Warlord Eldra",
         "damageType": "Chaos / Elemental / Blood",
         "watchOut": "High-damage blood/chaos waves and summoned guards — save dodge roll for wide crimson cleaves.",
-        "special": "Drops Rathmire Vault Key, Bloodvial of Eldra, and one of Sevira's Signets."
+        "special": "Drops Rathmire Vault Key, Bloodvial of Eldra, and one of Sevira's Signets.",
+        "attacks": [
+          {
+            "id": "eldra-leap",
+            "name": "Heavy Warlord Leap & Ground Shatter",
+            "risk": "lethal_risk",
+            "cue": "Crouches with loud cue before leaping onto your position.",
+            "response": "Keep moving and roll perpendicular right as Eldra launches.",
+            "effect": "Extreme Physical impact."
+          },
+          {
+            "id": "eldra-degen",
+            "name": "Rathmire Mire & Corridor Hazards",
+            "risk": "danger",
+            "cue": "Spreads lingering ground hazards across choke points.",
+            "response": "Kite around the outer perimeter so the center remains navigable.",
+            "effect": "Chaos/Physical DoT."
+          }
+        ]
       },
       "chaseDrops": [
         "Rathmire Vault Key",
@@ -8666,10 +8708,10 @@
       "name": "Razed Fields",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Elvara, the Burning Witch",
+      "bossName": "Elvara and Rael",
       "questName": "Atlas Waystone Map",
       "bossTips": {
-        "boss": "Elvara, the Burning Witch",
+        "boss": "Elvara and Rael",
         "damageType": "Fire / Physical",
         "watchOut": "Stack Fire Resistance! Early broom dashes drop bone hazards; once dismounted she unleashes splitting fire corridors, tracking hand-flamethrowers, and bone walls.",
         "special": "Ignagduk Bog Witch Fire archetype (resolved from placeholder) — cap 75% Fire Res and watch splitting fire corridors & bone walls!",
@@ -9055,6 +9097,1029 @@
         "poe2db",
         "poe2wiki",
         "maxroll"
+      ]
+    },
+    {
+      "name": "Academy",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Academy Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "The Headmaster (Academy Boss)",
+      "bossTips": {
+        "boss": "The Headmaster (Academy Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-academy",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Amphitheatre",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Amphitheatre Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Arena Champion (Amphitheatre Boss)",
+      "bossTips": {
+        "boss": "Arena Champion (Amphitheatre Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-amphitheatre",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Archives",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Archives Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Archivist Construct (Archives Boss)",
+      "bossTips": {
+        "boss": "Archivist Construct (Archives Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-archives",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Ashlands",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Ashlands Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Ashlands Warlord",
+      "bossTips": {
+        "boss": "Ashlands Warlord",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-ashlands",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Asylum",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Asylum Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Warden of the Asylum",
+      "bossTips": {
+        "boss": "Warden of the Asylum",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-asylum",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Catacombs",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Catacombs Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Catacombs Lich",
+      "bossTips": {
+        "boss": "Catacombs Lich",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-catacombs",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Chasm",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Chasm Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Chasm Behemoth",
+      "bossTips": {
+        "boss": "Chasm Behemoth",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-chasm",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Circuit",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Circuit Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Circuit Construct",
+      "bossTips": {
+        "boss": "Circuit Construct",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-circuit",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Colony",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Colony Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Colony Hive Matron",
+      "bossTips": {
+        "boss": "Colony Hive Matron",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-colony",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Crossing",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Crossing Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Crossing Marauder",
+      "bossTips": {
+        "boss": "Crossing Marauder",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-crossing",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Divine Heights",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Divine Heights Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Templar Seraph (Divine Heights Boss)",
+      "bossTips": {
+        "boss": "Templar Seraph (Divine Heights Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-divine-heights",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Docks",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Docks Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Docks Reaver",
+      "bossTips": {
+        "boss": "Docks Reaver",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-docks",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Domes",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Domes Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Domes Arbiter",
+      "bossTips": {
+        "boss": "Domes Arbiter",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-domes",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Kingdom's Edge",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Kingdom's Edge Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Borderland Champion",
+      "bossTips": {
+        "boss": "Borderland Champion",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-kingdom-s-edge",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Lost Towers",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Lost Towers Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Tower Sentinel",
+      "bossTips": {
+        "boss": "Tower Sentinel",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-lost-towers",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Marooned",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Marooned Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Marooned Captain",
+      "bossTips": {
+        "boss": "Marooned Captain",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-marooned",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Marrow",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Marrow Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Bone Colossus (Marrow Boss)",
+      "bossTips": {
+        "boss": "Bone Colossus (Marrow Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-marrow",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Mesa",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Mesa Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Mesa Sun-Lord",
+      "bossTips": {
+        "boss": "Mesa Sun-Lord",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-mesa",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Molten Vault (Map)",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Molten Vault (Map) Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Mektul, the Forgemaster (Map Variant)",
+      "bossTips": {
+        "boss": "Mektul, the Forgemaster (Map Variant)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-molten-vault-map-",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Mortuary",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Mortuary Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Mortuary Necromancer",
+      "bossTips": {
+        "boss": "Mortuary Necromancer",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-mortuary",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Orbala's Crossing",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Orbala's Crossing Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Orbala Sentinel",
+      "bossTips": {
+        "boss": "Orbala Sentinel",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-orbala-s-crossing",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Overgrown",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Overgrown Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Overgrown Stalker",
+      "bossTips": {
+        "boss": "Overgrown Stalker",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-overgrown",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Overlook",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Overlook Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Overlook Watchmaster",
+      "bossTips": {
+        "boss": "Overlook Watchmaster",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-overlook",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Plantation",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Plantation Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Plantation Overseer",
+      "bossTips": {
+        "boss": "Plantation Overseer",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-plantation",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Precipice",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Precipice Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Precipice Harpy",
+      "bossTips": {
+        "boss": "Precipice Harpy",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-precipice",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Reservoir",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Reservoir Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Reservoir Leviathan",
+      "bossTips": {
+        "boss": "Reservoir Leviathan",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-reservoir",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Riverside",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Riverside Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Riverside Ravager",
+      "bossTips": {
+        "boss": "Riverside Ravager",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-riverside",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Snowfall",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Snowfall Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Frostbound Alpha (Snowfall Boss)",
+      "bossTips": {
+        "boss": "Frostbound Alpha (Snowfall Boss)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-snowfall",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Suburb",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Suburb Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Suburb Enforcer",
+      "bossTips": {
+        "boss": "Suburb Enforcer",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-suburb",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Swarm",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Swarm Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Swarm Broodmother",
+      "bossTips": {
+        "boss": "Swarm Broodmother",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-swarm",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Trail",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Trail Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Trail Hunter",
+      "bossTips": {
+        "boss": "Trail Hunter",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-trail",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Urban Park",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Urban Park Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Park Stalker",
+      "bossTips": {
+        "boss": "Park Stalker",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-urban-park",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
+      ]
+    },
+    {
+      "name": "The Pit Map",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear The Pit Map Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and watch telegraphed map-mod amplified boss slams.",
+      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
+      "bossName": "Pit Executioner",
+      "bossTips": {
+        "boss": "Pit Executioner",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every boss slam — respect red-flash wind-ups and ground hazards.",
+        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers).",
+        "id": "map-the-pit-map",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "poe2db",
+        "pathofexilegg"
       ]
     }
   ],

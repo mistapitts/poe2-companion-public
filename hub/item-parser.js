@@ -372,18 +372,28 @@ const DEFAULT_DANGER_MODS = [
 ];
 
 function isSafeWaystoneRegex(rule) {
-  if (!rule || rule.length > 80) return false;
-  // Block lookarounds, backreferences, and any nested/repeated group quantifiers that can cause catastrophic backtracking
+  if (!rule || rule.length > 64) return false;
+  // Block lookarounds, backreferences, and nested groups (prevents polynomial/exponential ReDoS)
   if (/\(\?[=!<]|\\[1-9]/.test(rule)) return false;
-  if (/\([^)]*[+*?{|][^)]*\)\s*[+*?{]/.test(rule)) return false;
+  // Reject any nested parentheses (depth > 1)
+  let depth = 0;
+  for (let i = 0; i < rule.length; i++) {
+    const ch = rule[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '(') { depth++; if (depth > 1) return false; }
+    else if (ch === ')') { depth--; if (depth < 0) return false; }
+  }
+  if (depth !== 0) return false;
+  // Reject any quantified group at all (e.g. (a|aa)+, (.+)*, (foo){2,})
+  if (/\([^)]*\)\s*[+*?{]/.test(rule)) return false;
   if (/([+*?}]|\{\d+,?\d*\})\s*[+*?{]/.test(rule)) return false;
-  // Reject excessive unbounded wildcards or large repetition counts
-  const wildcardCount = (rule.match(/\.\*|\.\+/g) || []).length;
-  if (wildcardCount > 4) return false;
+  // Reject excessive unbounded wildcards or repeated ambiguous character classes
+  const wildcardCount = (rule.match(/\.\*|\.\+|\\w\+|\\s\+|\\d\+|\[[^\]]+\][+*]/g) || []).length;
+  if (wildcardCount > 2) return false;
   const braces = rule.match(/\{(\d+)(?:,(\d*))?\}/g) || [];
   for (const b of braces) {
     const nums = b.match(/\d+/g) || [];
-    if (nums.some((n) => Number(n) > 8)) return false;
+    if (nums.some((n) => Number(n) > 6)) return false;
   }
   return true;
 }
@@ -527,6 +537,7 @@ function evaluateItemCraftAndValue(parsedItem) {
 module.exports = {
   parsePoe2Item,
   isLikelyPoeItem,
+  isSafeWaystoneRegex,
   normalizeRawPoeItemText,
   normalizeModTemplate,
   parseStackCount,

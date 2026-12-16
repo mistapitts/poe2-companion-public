@@ -3223,3 +3223,26 @@ kbd {
   border: 1px solid rgba(245, 212, 142, 0.55);
   color: #fde68a;
 }
+
+/* Big high-visibility Warning: Not Paused! banner (Randy 2026-12-15) */
+.not-paused-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.94), rgba(154, 52, 18, 0.94));
+  border-bottom: 2px solid #fca5a5;
+  color: #fff7ed;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 16px rgba(220, 38, 38, 0.35);
+}
+.not-paused-warning-banner strong {
+  color: #fef08a;
+  font-weight: 800;
+}
+.not-paused-warning-banner.hidden {
+  display: none !important;
+}

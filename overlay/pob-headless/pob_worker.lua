@@ -920,21 +920,46 @@ local function extractPassiveTreeOutline()
 end
 
 local function loadBuildXml(xmlText, name, opts)
-  if not xmlText or xmlText == "" then
+  if not xmlText or type(xmlText) ~= "string" or xmlText == "" then
+    currentRawXml = nil
     return { ok = false, error = "Empty PoB2 XML" }
+  end
+  if not xmlText:find("<PathOfBuilding", 1, true) then
+    currentRawXml = nil
+    return { ok = false, error = "Invalid build XML (missing <PathOfBuilding> root tag)" }
   end
   if GlobalCache and GlobalCache.cachedData then
     pcall(wipeGlobalCache)
   end
+  -- Clear prior build state BEFORE loading so a failed load can NEVER return ok=true with previous build stats!
+  local prevModeBuild = __mainObject__.main.modes and __mainObject__.main.modes["BUILD"]
+  currentRawXml = nil
+  build = nil
   local nextCharName = name or "Exile"
-  __mainObject__.main:SetMode("BUILD", false, nextCharName, xmlText, true)
-  -- PoB2 needs 2 frames to finish Init -> load xmlSectionList (Skills/Items/Tree) -> BuildOutput!
-  runCallback("OnFrame")
-  runCallback("OnFrame")
+  local okLoad, loadErr = pcall(function()
+    __mainObject__.main:SetMode("BUILD", false, nextCharName, xmlText, true)
+    -- PoB2 needs 2 frames to finish Init -> load xmlSectionList (Skills/Items/Tree) -> BuildOutput!
+    runCallback("OnFrame")
+    runCallback("OnFrame")
+  end)
+  if not okLoad then
+    currentRawXml = nil
+    build = nil
+    return { ok = false, error = "PoB2 failed to load build XML: " .. tostring(loadErr) }
+  end
   build = __mainObject__.main.modes["BUILD"]
   if not build or not build.calcsTab or not build.calcsTab.mainOutput then
     currentRawXml = nil
+    build = nil
     return { ok = false, error = "PoB2 failed to initialize build state" }
+  end
+  -- Verify a genuinely new build object or matching character loaded (reject silent fallback to stale build)
+  if prevModeBuild and build == prevModeBuild and build.dbFileName and build.dbFileName ~= nextCharName and xmlText:find("characterName=", 1, true) == nil then
+    -- Non-fatal if same table reused in-place; verify XML had at least <Build> section
+    if not xmlText:find("<Build", 1, true) then
+      currentRawXml = nil
+      return { ok = false, error = "Malformed PoB2 XML (missing <Build> section)" }
+    end
   end
   -- Commit active state ONLY after PoB2 validates & computes the build cleanly!
   currentRawXml = xmlText
@@ -2546,6 +2571,17 @@ local function simulateWhatIf(req)
             nVal = math.max(numBounds[k][1], math.min(numBounds[k][2], math.floor(nVal + 0.5)))
             cfg[k] = nVal
             table.insert(notes, "Config " .. tostring(k) .. "=" .. tostring(nVal))
+            -- Auto-toggle matching use*Charges flag so override*Charges actually activates in PoB2 (e.g. Lightning Spear Frenzy)!
+            local chargeToggleMap = {
+              overrideFrenzyCharges = "useFrenzyCharges",
+              overridePowerCharges = "usePowerCharges",
+              overrideEnduranceCharges = "useEnduranceCharges",
+            }
+            local toggleKey = chargeToggleMap[k]
+            if toggleKey and req.configOverrides[toggleKey] == nil then
+              cfg[toggleKey] = (nVal > 0)
+              table.insert(notes, "Config " .. toggleKey .. "=" .. tostring(nVal > 0))
+            end
           end
         elseif k == "enemyIsBoss" then
           local sVal = tostring(v or "")
