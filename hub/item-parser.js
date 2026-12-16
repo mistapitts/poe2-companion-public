@@ -169,7 +169,9 @@ function parsePoe2Item(rawText) {
   let aps = null;
   let critChance = null;
 
-  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Right click|Shift click|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
+  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
+  const magicPrefixes = [];
+  const magicSuffixes = [];
 
   for (let i = 1; i < sections.length; i++) {
     const lines = sections[i];
@@ -274,8 +276,8 @@ function parsePoe2Item(rawText) {
       lines.every((l) => !/\d/.test(l) && !/\((implicit|enchant|rune)\)/i.test(l) && l.length > 12);
     if (isLikelyFlavor) continue;
 
-    // Skip instructional tooltip text
-    if (lines.every((l) => /^(Right click|Shift click|Place into|Can only be|Combine|Applies to|Corrupted)/i.test(l))) {
+    // Skip instructional tooltip text (Relics, Tablets, Waystones, Jewels, Fragments, Currency)
+    if (lines.every((l) => /^(Right click|Shift click|Place into|Place this item|Place in\b|Insert into|Can only be|Can be used in\b|Travel to this\b|Use this item\b|Combine|Applies to|Corrupted)/i.test(l))) {
       continue;
     }
 
@@ -294,6 +296,11 @@ function parsePoe2Item(rawText) {
         const kind = advHeader[1].toLowerCase();
         const rest = advHeader[2] || '';
         const tierMatch = rest.match(/Tier:\s*(\d+)/i);
+        const affixNameMatch = rest.match(/"([^"]+)"/);
+        if (affixNameMatch && affixNameMatch[1]) {
+          if (kind === 'prefix') magicPrefixes.push(affixNameMatch[1].trim());
+          else if (kind === 'suffix') magicSuffixes.push(affixNameMatch[1].trim());
+        }
         pendingMeta = {
           affix: kind === 'prefix' || kind === 'suffix' ? kind : null,
           typeOverride:
@@ -347,6 +354,31 @@ function parsePoe2Item(rawText) {
       cDps,
       totalDps: Number((pDps + eDps + cDps).toFixed(1)),
     };
+  }
+
+  // Strip Magic prefix/suffix names (captured from Ctrl+Alt+C advanced mod headers) and leading "Superior "
+  // from item.baseType while keeping item.displayName as the full original item title.
+  if (item.baseType && (item.rarity === 'Magic' || item.rarity === 'Normal')) {
+    let cleanedBase = item.baseType.replace(/^Superior\s+/i, '').trim();
+    if (item.rarity === 'Magic') {
+      for (const prefix of magicPrefixes) {
+        const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stripped = cleanedBase.replace(new RegExp(`^${esc}\\s+`, 'i'), '').trim();
+        if (stripped && stripped !== cleanedBase) {
+          cleanedBase = stripped;
+          break;
+        }
+      }
+      for (const suffix of magicSuffixes) {
+        const esc = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stripped = cleanedBase.replace(new RegExp(`\\s+${esc}$`, 'i'), '').trim();
+        if (stripped && stripped !== cleanedBase) {
+          cleanedBase = stripped;
+          break;
+        }
+      }
+    }
+    if (cleanedBase) item.baseType = cleanedBase;
   }
 
   if (/^Waystone/i.test(item.itemClass) || /Waystone/i.test(item.baseType) || item.waystoneTier !== null) {

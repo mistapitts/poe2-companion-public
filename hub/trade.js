@@ -297,12 +297,67 @@ function scoreWhisperPriceFixRisk(
   return listings;
 }
 
+function itemClassToTradeGroup(itemClass = '') {
+  const cls = String(itemClass || '').toLowerCase();
+  if (!cls) return null;
+  if (/relic/.test(cls)) return 'sanctum';
+  if (/flask|charm/.test(cls)) return 'flask';
+  if (/jewel/.test(cls)) return 'jewel';
+  if (/waystone|tablet|map|fragment|barya|ultimatum|inscribed|logbook|pinnacle|contract/.test(cls)) return 'map';
+  if (/gem/.test(cls)) return 'gem';
+  if (/ring|amulet|belt/.test(cls)) return 'accessory';
+  if (/armour|helmet|glove|boot|shield|buckler|focus|quiver/.test(cls)) return 'armour';
+  if (/bow|crossbow|spear|staff|quarterstaff|wand|sceptre|mace|hammer|sword|axe|claw|dagger|flail|talisman/.test(cls)) return 'weapon';
+  if (/currency|omen|essence|rune|soul core|catalyst|splinter|oil|emotion|distilled/.test(cls)) return 'currency';
+  return null;
+}
+
+function itemClassToTradeCategory(itemClass = '') {
+  const cls = String(itemClass || '').toLowerCase();
+  if (!cls) return null;
+  if (/relic/.test(cls)) return 'sanctum.relic';
+  if (/waystone/.test(cls)) return 'map.waystone';
+  if (/tablet/.test(cls)) return 'map.tablet';
+  if (/jewel/.test(cls)) return 'jewel';
+  if (/life flask/.test(cls)) return 'flask.life';
+  if (/mana flask/.test(cls)) return 'flask.mana';
+  if (/charm/.test(cls)) return 'flask.charm';
+  if (/ring/.test(cls)) return 'accessory.ring';
+  if (/amulet/.test(cls)) return 'accessory.amulet';
+  if (/belt/.test(cls)) return 'accessory.belt';
+  if (/body armour/.test(cls)) return 'armour.chest';
+  if (/helmet/.test(cls)) return 'armour.helmet';
+  if (/glove/.test(cls)) return 'armour.gloves';
+  if (/boot/.test(cls)) return 'armour.boots';
+  if (/shield/.test(cls)) return 'armour.shield';
+  if (/buckler/.test(cls)) return 'armour.buckler';
+  if (/focus/.test(cls)) return 'armour.focus';
+  if (/quiver/.test(cls)) return 'armour.quiver';
+  return null;
+}
+
+function hasWordBoundaryMatch(haystackLower, needleLower) {
+  if (!haystackLower || !needleLower || needleLower.length > haystackLower.length) return false;
+  let pos = 0;
+  while (pos <= haystackLower.length - needleLower.length) {
+    const idx = haystackLower.indexOf(needleLower, pos);
+    if (idx === -1) return false;
+    const beforeOk = idx === 0 || /[\s\-–—]/.test(haystackLower[idx - 1]);
+    const end = idx + needleLower.length;
+    const afterOk = end === haystackLower.length || /[\s\-–—]/.test(haystackLower[end]);
+    if (beforeOk && afterOk) return true;
+    pos = idx + 1;
+  }
+  return false;
+}
+
 class Poe2TradeClient {
   constructor(cacheDir) {
     this.cacheDir = path.resolve(cacheDir);
     ensureDir(this.cacheDir);
     this.leaguesCache = null;
     this.statsIndex = null; // Map<normalizedTemplate, Array<{id, text, type}>>
+    this.itemsCatalog = null; // { exactMap: Map<lower, {type, groupId}>, entries: Array<{type, lower, groupId, len}> }
     this.cooldownUntil = 0; // Shared rate-limit cooldown so callers fail fast instead of hammering GGG 429s!
     this.pacingUntil = 0; // Proactive pacing timestamp derived from GGG X-Rate-Limit-* headers
   }
@@ -478,11 +533,94 @@ class Poe2TradeClient {
     return index;
   }
 
+  async _ensureItemsIndex() {
+    if (this.itemsCatalog) return this.itemsCatalog;
+    let rawGroups = this._readCache('items');
+    if (!rawGroups) {
+      try {
+        const data = await this._fetchJson(`${POE2_TRADE_API}/data/items`);
+        rawGroups = data?.result || [];
+        if (rawGroups.length) this._writeCache('items', rawGroups);
+      } catch {
+        rawGroups = [];
+      }
+    }
+
+    const exactMap = new Map();
+    const seenPairs = new Set();
+    const entries = [];
+    for (const group of rawGroups) {
+      const groupId = String(group.id || '').toLowerCase();
+      for (const entry of group.entries || []) {
+        const type = String(entry?.type || '').trim();
+        if (!type) continue;
+        const lower = type.toLowerCase();
+        if (!exactMap.has(lower)) {
+          exactMap.set(lower, { type, groupId });
+        }
+        const pairKey = `${groupId}|${lower}`;
+        if (!seenPairs.has(pairKey)) {
+          seenPairs.add(pairKey);
+          entries.push({ type, lower, groupId, len: lower.length });
+        }
+      }
+    }
+    // Longest base types first so e.g. "Amphora Relic" or "Expert Dualstring Bow" wins over shorter substrings
+    entries.sort((a, b) => b.len - a.len);
+    const catalog = { exactMap, entries };
+    if (entries.length > 0) {
+      this.itemsCatalog = catalog;
+    }
+    return catalog;
+  }
+
+  async resolveCanonicalBaseType(parsedItem) {
+    const rawBase = String(parsedItem?.baseType || '').trim();
+    if (!rawBase) {
+      return { baseType: '', matched: false, groupId: null, catalogLoaded: false };
+    }
+    const catalog = await this._ensureItemsIndex();
+    const catalogLoaded = catalog.entries.length > 0;
+    const strippedSuperior = rawBase.replace(/^(?:Superior|Synthesised|Blighted)\s+/i, '').trim() || rawBase;
+    if (!catalogLoaded) {
+      return { baseType: strippedSuperior, matched: false, groupId: null, catalogLoaded: false };
+    }
+
+    const exactHit = catalog.exactMap.get(rawBase.toLowerCase()) || catalog.exactMap.get(strippedSuperior.toLowerCase());
+    if (exactHit) {
+      return { baseType: exactHit.type, matched: true, groupId: exactHit.groupId, catalogLoaded: true };
+    }
+
+    // For Magic items (e.g. "Revitalising Amphora Relic", "Cruel Expert Dualstring Bow of the Lynx")
+    // or any affixed single-line item name, find the longest official GGG PoE2 base type at word boundaries.
+    const preferredGroup = itemClassToTradeGroup(parsedItem?.itemClass);
+    const hayLow = strippedSuperior.toLowerCase();
+    if (preferredGroup) {
+      for (const entry of catalog.entries) {
+        if (entry.groupId !== preferredGroup) continue;
+        if (hasWordBoundaryMatch(hayLow, entry.lower)) {
+          return { baseType: entry.type, matched: true, groupId: entry.groupId, catalogLoaded: true };
+        }
+      }
+    }
+    for (const entry of catalog.entries) {
+      if (hasWordBoundaryMatch(hayLow, entry.lower)) {
+        return { baseType: entry.type, matched: true, groupId: entry.groupId, catalogLoaded: true };
+      }
+    }
+
+    return { baseType: rawBase, matched: false, groupId: null, catalogLoaded: true };
+  }
+
   async matchItemMods(parsedItem) {
     if (!parsedItem || !Array.isArray(parsedItem.mods)) return parsedItem;
-    const index = await this._ensureStatsIndex();
+    const [index, resolvedBase] = await Promise.all([
+      this._ensureStatsIndex(),
+      this.resolveCanonicalBaseType(parsedItem),
+    ]);
 
     const cls = String(parsedItem.itemClass || '').toLowerCase();
+    const isRelic = /relic/.test(cls);
     const isWeapon = /bow|crossbow|spear|staff|quarterstaff|wand|sceptre|mace|hammer|sword|axe|claw|dagger|flail|talisman/.test(cls);
     const isArmour = /body armour|helmet|gloves|boots|shield|buckler|focus/.test(cls);
 
@@ -492,8 +630,13 @@ class Poe2TradeClient {
       let chosen = null;
 
       if (candidates.length) {
+        const sanctumMatches = isRelic ? candidates.filter((c) => c.type === 'sanctum') : [];
         const ofType = candidates.filter((c) => c.type === mod.type);
-        const pool = ofType.length ? ofType : (candidates.filter((c) => c.type === 'explicit').length ? candidates.filter((c) => c.type === 'explicit') : candidates);
+        const pool = sanctumMatches.length
+          ? sanctumMatches
+          : ofType.length
+            ? ofType
+            : (candidates.filter((c) => c.type === 'explicit').length ? candidates.filter((c) => c.type === 'explicit') : candidates);
         const tmplLow = String(mod.template || '').toLowerCase();
         const wantsLocal =
           (isWeapon && /attack speed|critical.*chance|physical damage|adds # to # .* damage|accuracy/.test(tmplLow)) ||
@@ -512,7 +655,11 @@ class Poe2TradeClient {
       };
     });
 
-    return { ...parsedItem, mods: matchedMods };
+    return {
+      ...parsedItem,
+      baseType: resolvedBase.matched ? resolvedBase.baseType : parsedItem.baseType,
+      mods: matchedMods,
+    };
   }
 
   buildTradeQuery({ parsedItem, selectedMods = [], options = {} }) {
@@ -534,6 +681,14 @@ class Poe2TradeClient {
       if (parsedItem.baseType) query.type = parsedItem.baseType;
     } else if (options.matchBaseType !== false && parsedItem.baseType) {
       query.type = parsedItem.baseType;
+    }
+
+    if (!query.type && options.fallbackCategory) {
+      query.filters.type_filters = {
+        filters: {
+          category: { option: options.fallbackCategory },
+        },
+      };
     }
 
     // Waystone / Map filters (Tier, Quantity, Rarity, Pack Size)
@@ -609,8 +764,22 @@ class Poe2TradeClient {
   }
 
   async search({ league = 'Standard', parsedItem, selectedMods = [], options = {} }) {
-    const payload = this.buildTradeQuery({ parsedItem, selectedMods, options });
-    const searchUrl = `${POE2_TRADE_API}/search/${encodeURIComponent(league)}`;
+    let effectiveItem = parsedItem;
+    let effectiveOptions = { ...options };
+    if (parsedItem?.baseType) {
+      const resolvedBase = await this.resolveCanonicalBaseType(parsedItem);
+      if (resolvedBase.matched) {
+        effectiveItem = { ...parsedItem, baseType: resolvedBase.baseType };
+      } else if (resolvedBase.catalogLoaded) {
+        // Never send an unrecognised baseType to GGG Trade API (avoids HTTP 400 "Unknown item base type")
+        effectiveOptions.matchBaseType = false;
+        const fallbackCat = itemClassToTradeCategory(parsedItem.itemClass);
+        if (fallbackCat) effectiveOptions.fallbackCategory = fallbackCat;
+      }
+    }
+
+    const payload = this.buildTradeQuery({ parsedItem: effectiveItem, selectedMods, options: effectiveOptions });
+    const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
     const searchRes = await this._fetchJson(searchUrl, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -632,7 +801,7 @@ class Poe2TradeClient {
       };
     }
 
-    const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}`;
+    const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
     const listings = (fetchRes.result || []).map((entry) => {
       const price = entry?.listing?.price || null;
