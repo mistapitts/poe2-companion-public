@@ -6,6 +6,7 @@ const fs = require('fs');
 const zlib = require('zlib');
 const { parsePoe2Item } = require('../hub/item-parser');
 const { Poe2TradeClient, buildSellerListingTradeUrl } = require('../hub/trade');
+const { analyzeBuild } = require('../hub/pob-parser');
 
 const MAGIC_RELIC_ADV = `Item Class: Relics
 Rarity: Magic
@@ -163,4 +164,43 @@ test('buildSellerListingTradeUrl encodes native PoE 2 Trade token filtered by Se
   assert.equal(decoded.status.option, 'any');
   assert.equal(decoded.type, 'Crimson Leather');
   assert.equal(decoded.filters.trade_filters.filters.account.input, 'aznelven#1747');
+});
+
+test('analyzeBuild excludes Withered/Poison/CastSpeed runes from Lightning Spear and includes Withered rune for Wither builds', () => {
+  const spearBuild = {
+    level: 22,
+    className: 'Huntress',
+    mainSkillName: 'Lightning Spear',
+    skills: [{ enabled: true, activeSkill: { name: 'Lightning Spear' }, supports: [{ name: 'Innervate' }] }],
+    equipped: {
+      'Weapon 1': { baseType: 'Winged Spear', mods: ['Adds 1 to 50 Lightning Damage'] },
+    },
+    stats: { life: 372, energyShield: 114, spirit: 1, fireRes: 11, coldRes: 47, lightningRes: 8, chaosRes: 0 },
+  };
+  const spearAnalysis = analyzeBuild(spearBuild, { focusTick: 1 });
+  const spearRuneNames = (spearAnalysis.recommendedExpeditionRunes || []).map((r) => r.name);
+  assert.ok(spearRuneNames.some((n) => n.includes('Rune of Spring')), 'Should recommend Lightning Spear shock rune');
+  assert.ok(!spearRuneNames.some((n) => n.includes('Rune of Draining')), 'Must NOT recommend Withered Magnitude to Lightning Spear');
+  assert.ok(!spearRuneNames.some((n) => n.includes('Rune of Cruelty')), 'Must NOT recommend DoT Cruelty to Lightning Spear');
+  assert.ok(!spearRuneNames.some((n) => n.includes('Rune of Spinning')), 'Must NOT recommend Cast Speed to Lightning Spear');
+  assert.ok(!spearRuneNames.some((n) => n.includes('Tacati')), 'Must NOT recommend Poison/ChaosRes Tacati to lvl 22 non-Poison Spear');
+  assert.ok((spearAnalysis.recommendedExpeditionRunes || []).every((r) => !/Compatible with your/i.test(r.matchReason || '')));
+
+  const witherBuild = {
+    level: 72,
+    className: 'Witch',
+    mainSkillName: 'Essence Drain',
+    skills: [
+      { enabled: true, activeSkill: { name: 'Essence Drain' }, supports: [] },
+      { enabled: true, activeSkill: { name: 'Withering Presence' }, supports: [] },
+    ],
+    equipped: {
+      'Weapon 1': { baseType: 'Withered Wand', mods: ['+2 to Level of all Chaos Spell Skills'] },
+    },
+    stats: { life: 1400, energyShield: 900, spirit: 100, fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 10 },
+  };
+  const witherAnalysis = analyzeBuild(witherBuild, { focusTick: 4 });
+  const draining = (witherAnalysis.recommendedExpeditionRunes || []).find((r) => r.name.includes('Rune of Draining'));
+  assert.ok(draining, 'Chaos/Wither build should receive Fenumus Rune of Draining');
+  assert.match(draining.matchReason, /Withered/i);
 });

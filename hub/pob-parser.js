@@ -200,7 +200,7 @@ const EXPEDITION_SPECIAL_RUNES = [
     source: 'Expedition / Endgame Socketables (Lvl 50+)',
     slot: 'Gloves',
     weaponTypes: ['any'],
-    tags: ['chaos', 'dot'],
+    tags: ['chaos', 'wither'],
     effect: '20% increased Withered Magnitude',
     bestFor: 'Chaos & Wither DoT builds',
   },
@@ -480,13 +480,16 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
   const wantsLightning = /lightning|shock|spark|arc\b|storm|galvanic|volt|tempest|electrocute/.test(fullText);
   const wantsFire = /fire|ignite|flame|burn|ember|incinerate|solar|magma|detonate/.test(fullText);
   const wantsCold = /cold|freeze|chill|frost|ice\b|glacial|comet|shatter/.test(fullText);
-  const wantsChaos = /chaos|poison|wither|contagion|essence drain|hexblast|despair/.test(fullText);
-  const wantsDot = /ignite|bleed|poison|wither|contagion|essence drain|damage over time/.test(fullText);
+  const wantsWither = /wither|withering presence|dark effigy|contagion|essence drain|despair|chaotic freeze/.test(fullText);
+  const wantsPoison = /\bpoison\b|toxic|gas arrow|gas grenade|plague|venom|viper/.test(fullText);
+  const wantsChaos = wantsWither || wantsPoison || /chaos|hexblast/.test(fullText);
+  const wantsDamagingAilment = wantsPoison || /ignite|bleed|haemorrhage|burning|damaging ailment/.test(fullText);
+  const wantsNonDamagingAilment = wantsLightning || wantsCold || /shock|freeze|chill|electrocute|non-damaging ailment/.test(fullText);
   const wantsSpell = wp.isCaster || /spell|cast speed|spark|arc|comet|fireball|essence drain|frostbolt|ember fusillade/.test(skillText);
   const wantsAttack = wp.isMartial || /spear|arrow|bolt|slam|strike|slash|attack|melee|bow|crossbow|quarterstaff/.test(skillText);
   const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
   const wantsEs = Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
-  const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter|mana/.test(skillText);
+  const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
   const uncappedEle = eff ? (eff.fireRes < eff.target || eff.coldRes < eff.target || eff.lightningRes < eff.target) : false;
   const lowChaosRes = level >= 55 && Number(s.chaosRes || 0) < 35;
   const tightSpirit = Number(s.spirit || 0) > 0 && Number(s.spirit || 0) < 120;
@@ -503,8 +506,15 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
         if (!compatible) continue;
       }
     }
-    // Also exclude pure Cast Speed gloves for pure Attack builds with no caster weapon
-    if (rune.tags?.includes('cast_speed') && wantsAttack && !wantsSpell) continue;
+    // Hard mechanic exclusions: never recommend mechanic-specific runes to builds that don't use that mechanic!
+    if (rune.tags?.includes('cast_speed') && !wantsSpell) continue;
+    if (rune.tags?.includes('wither') && !wantsWither) continue;
+    if (rune.name.includes('Cruelty') && !wantsDamagingAilment) continue;
+    if (rune.tags?.includes('ailment') && !wantsNonDamagingAilment) continue;
+    if (rune.tags?.includes('es') && !wantsEs) continue;
+    if (rune.tags?.includes('mana') && !wantsMana) continue;
+    if (rune.name.includes('Tacati') && !lowChaosRes && !wantsPoison) continue;
+    if (rune.name.includes('Retreat') && !wp.types.has('focus')) continue;
 
     let score = 10;
     const reasons = [];
@@ -518,15 +528,19 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
     if (rune.tags?.includes('lightning') && wantsLightning) { score += 30; reasons.push('Boosts Lightning / Shock damage'); }
     if (rune.tags?.includes('fire') && wantsFire) { score += 30; reasons.push('Boosts Fire / Ignite damage'); }
     if (rune.tags?.includes('cold') && wantsCold) { score += 30; reasons.push('Boosts Cold / Freeze damage'); }
-    if (rune.tags?.includes('chaos') && wantsChaos) { score += 28; reasons.push('Boosts Chaos / Wither scaling'); }
-    if (rune.tags?.includes('dot') && wantsDot) { score += 24; reasons.push('Boosts Damaging Ailments / DoT'); }
-    if (rune.tags?.includes('ailment') && (wantsLightning || wantsCold)) { score += 22; reasons.push('Amplifies Shock / Freeze magnitude'); }
+    if (rune.tags?.includes('wither') && wantsWither) { score += 32; reasons.push('Amplifies your Withered debuff'); }
+    if (rune.tags?.includes('poison') && wantsPoison) { score += 28; reasons.push('Boosts your Poison magnitude'); }
+    if (rune.tags?.includes('chaos') && !rune.tags?.includes('wither') && wantsChaos) { score += 28; reasons.push('Boosts Chaos scaling'); }
+    if (rune.name.includes('Agony') && wp.hasAnyWeapon && (wantsAttack || wantsSpell)) { score += 18; reasons.push('Adds 13% Extra Chaos Damage to hits'); }
+    if (rune.tags?.includes('dot') && !rune.tags?.includes('poison') && wantsDamagingAilment) { score += 24; reasons.push('Boosts Damaging Ailments / DoT'); }
+    if (rune.tags?.includes('ailment') && wantsNonDamagingAilment) { score += 22; reasons.push('Amplifies Shock / Freeze magnitude'); }
     if (rune.tags?.includes('spell') && wantsSpell) { score += 18; reasons.push('Scales Spellcasting'); }
     if (rune.tags?.includes('attack') && wantsAttack) { score += 14; }
     if (rune.tags?.includes('crit') && wantsCrit) { score += 22; reasons.push('Scales Critical Strike builds'); }
+    if (rune.tags?.includes('defense') && focusTick >= 5) { score += 16; reasons.push('Reduces incoming Critical Damage (Armour/Shield)'); }
     if (rune.tags?.includes('es') && wantsEs) { score += 22; reasons.push('Boosts Energy Shield recovery'); }
     if (rune.tags?.includes('mana') && wantsMana) { score += 20; reasons.push('Supports heavy Mana / MoM builds'); }
-    if (rune.tags?.includes('life') && !wantsEs && focusTick >= 4) { score += 14; reasons.push('Adds Max Life & sustain'); }
+    if (rune.tags?.includes('life') && !wantsEs) { score += (focusTick >= 4 ? 18 : 14); reasons.push('Adds +5% Max Life (Body Armour) & Life on Kill'); }
     if (rune.tags?.includes('ele_res') && uncappedEle) { score += 26; reasons.push('Helps cap Elemental Resistances'); }
     if (rune.tags?.includes('chaos_res') && lowChaosRes) { score += 28; reasons.push(`Fixes low Chaos Res (${s.chaosRes || 0}%)`); }
     if (rune.tags?.includes('spirit') && tightSpirit) { score += 18; reasons.push('Adds extra Spirit for Auras/Meta skills'); }
@@ -544,13 +558,13 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
       if (!matchedEle && (wantsLightning || wantsFire || wantsCold)) continue;
     }
 
-    // Exclude DoT-only Cruelty gloves when build has zero DoT signals
-    if (rune.name.includes('Cruelty') && !wantsDot) continue;
+    // Never include a rune that failed to match ANY real build signal (no bogus generic fallbacks!)
+    if (!reasons.length) continue;
 
     scored.push({
       ...rune,
       relevanceScore: score,
-      matchReason: reasons[0] || `Compatible with your ${wp.summary}`,
+      matchReason: reasons[0],
     });
   }
 
