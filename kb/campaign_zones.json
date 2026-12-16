@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-16T09:19:38.420Z",
+  "updatedAt": "2026-12-16T14:22:39.375Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -4850,12 +4850,12 @@
       "questName": "Act 6 — The Edge of Oblivion / Church of the Fractured (+2 Skill Points)",
       "requiredObjective": "Defeat Oriana, the Fractured for a Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and open the path into Domain of the Beast.",
       "nextZone": "Domain of the Beast",
-      "exitTip": "Area level 63 — verify capped elemental resistances and life pool before fighting Oriana, the Fractured!",
+      "exitTip": "Area level 63 — verify capped elemental resistances and life pool before fighting Oriana, the Fractured! DO NOT portal out immediately after she dies: wait 15–30 seconds for her post-fight speech/animation to finish so the Book of Specialisation (+2 Skill Points) actually drops!",
       "bossTips": {
         "boss": "Oriana, the Fractured",
         "damageType": "Elemental / Chaos",
         "watchOut": "Reality Tears paint delayed-detonation geometric grid lines across the church floor (move out IMMEDIATELY!) and she teleports frequently into fast sweeps.",
-        "special": "Awards Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and unlocks Domain of the Beast!",
+        "special": "Awards Book of Specialisation (★ +2 Weapon Set Passive Skill Points) and unlocks Domain of the Beast! WAIT 15–30s after the kill for her speech to finish — the Book drops delayed (if missed, re-enter & re-kill her to trigger it).",
         "id": "oriana-dream-act6",
         "familyId": "oriana-dream",
         "attacks": [
