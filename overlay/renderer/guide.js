@@ -1156,58 +1156,25 @@
       return;
     }
 
-    // SUB-TAB 5: VERISIUM RUNES, RUNESTONES & RUNIC VAULTS (AUTO-DETECT + TOME OCR + INTERACTIVE CHECKLIST!)
+    // SUB-TAB 5: VERISIUM RUNES & ANVIL (POE 2 1.0 ACT 4 THE RUNESEEKER + TOME OCR + INTERACTIVE CHECKLIST!)
     if (subTab === 'verisium') {
       const stages = [
         {
-          icon: '🌲',
-          title: 'Act 1 — 3 Runestones & Lost Catacombs Vault',
-          reward: 'Unlocks the Verisium Anvil & basic Armor Runic Ward recipes.',
-          items: [
-            { id: 'v_a1_grim_tangle', kind: 'runestone', zone: 'The Grim Tangle', label: 'The Grim Tangle (Runestone 1/3)', detail: 'Find & click the glowing Runestone here — Farrow calls it out when you get close.' },
-            { id: 'v_a1_hunting_grounds', kind: 'runestone', zone: 'Hunting Grounds', label: 'Hunting Grounds (Runestone 2/3)', detail: 'Find & click the Runestone in Hunting Grounds.' },
-            { id: 'v_a1_ogham_farmlands', kind: 'runestone', zone: 'Ogham Farmlands', label: 'Ogham Farmlands (Runestone 3/3)', detail: 'Final Act 1 Runestone — opens the Lost Catacombs vault door.' },
-            { id: 'v_a1_vault', kind: 'vault', zone: 'Lost Catacombs', label: '🏛️ Vault: Lost Catacombs (via The Grelwood)', detail: 'Enter & clear with Farrow once all 3 Act 1 Runestones are clicked. Unlocks the Verisium Anvil & Armor Runic Ward.' },
-          ],
-        },
-        {
-          icon: '🏜️',
-          title: 'Act 2 — 3 Runestones & Skull of the Titan Vault',
-          reward: 'Unlocks Alloy Currency recipes & Runic Inscriptions.',
-          items: [
-            { id: 'v_a2_bone_pits', kind: 'runestone', zone: 'The Bone Pits', label: 'The Bone Pits (Runestone 1/3 · Preserved Witness)', detail: 'Clear Act 1 Lost Catacombs first so recipes stay unlocked!' },
-            { id: 'v_a2_keth', kind: 'runestone', zone: 'Keth', label: 'Keth (Runestone 2/3 · Emerging Arm)', detail: 'Find & click the Runestone in Keth.' },
-            { id: 'v_a2_deshar', kind: 'runestone', zone: 'Deshar', label: 'Deshar (Runestone 3/3 · Warding Hand)', detail: 'Final Act 2 Runestone — opens the Act 2 Runic Vault.' },
-            { id: 'v_a2_vault', kind: 'vault', zone: 'Skull of the Titan', label: '🏛️ Vault: Skull of the Titan / Cave Mouth', detail: 'Clear with Farrow to unlock Alloy Currency recipes & Runic Inscriptions.' },
-          ],
-        },
-        {
-          icon: '🌿',
-          title: 'Act 3 — 3 Runestones & Mystic Refuge Vault',
-          reward: 'Unlocks Unique & Kalguuran gear upgrades at the Verisium Anvil.',
-          items: [
-            { id: 'v_a3_jungle_ruins', kind: 'runestone', zone: 'Jungle Ruins', label: 'Jungle Ruins (Runestone 1/3)', detail: 'Find & click the Runestone in Jungle Ruins.' },
-            { id: 'v_a3_venom_crypts', kind: 'runestone', zone: 'The Venom Crypts', label: 'The Venom Crypts (Runestone 2/3)', detail: 'Find & click the Runestone inside The Venom Crypts.' },
-            { id: 'v_a3_azak_bog', kind: 'runestone', zone: 'The Azak Bog', label: 'The Azak Bog (Runestone 3/3)', detail: 'Final Act 3 Runestone — opens the Mystic Refuge vault door.' },
-            { id: 'v_a3_vault', kind: 'vault', zone: 'Mystic Refuge', label: '🏛️ Vault: Mystic Refuge (via Infested Barrens)', detail: 'Clear with Farrow to unlock Unique & Kalguuran Verisium Anvil upgrades.' },
-          ],
-        },
-        {
           icon: '⛵',
-          title: "Act 4 — 4 Torn Map Pieces & Plunder's Point Vault",
-          reward: 'Unlocks Weapon Runeforging & the 13 Ancient Runes in your Runeshape Tome (B).',
+          title: "Act 4 — The Runeseeker (4 Map Pieces, Plunder's Point & Verisium Anvil)",
+          reward: 'Unlocks the Verisium Anvil (+300 Verisium), Armor & Weapon Runeforging, and the 13 Ancient Runes in your Runeshape Tome.',
           items: [
-            { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Map Piece 1/4)', detail: 'Loot the Torn Map Piece from the Flayed Sailor.' },
-            { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Map Piece 2/4)', detail: 'Loot the Torn Map Piece from the Petrified Pirate.' },
-            { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Map Piece 3/4)', detail: "Loot the Torn Map Piece from Dead Man's Chest." },
-            { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Map Piece 4/4)', detail: 'Loot the Torn Map Piece from the Corpse Nest.' },
-            { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Vault: Plunder's Point / Deserted Post", detail: 'Turn in all 4 Map Pieces in Kingsmarch & sail here with Farrow to unlock Weapon Runeforging & Ancient Runes!' },
+            { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Torn Map Piece 1/4)', detail: 'Search the Flayed Sailor by the wreck on Isle of Kin, then hand it to Dannig in Kingsmarch.' },
+            { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Frayed Map Piece 2/4)', detail: 'Search the Petrified Pirate on Whakapanu Island, then hand it to Dannig in Kingsmarch.' },
+            { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Ripped Map Piece 3/4)', detail: "Open Dead Man's Chest at Smuggler's Stash in Kedge Bay, then hand it to Dannig in Kingsmarch." },
+            { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Ragged Map Piece 4/4)', detail: 'Click the Impaled Karui at the Corpse Nest on Shrike Island, then hand it to Dannig in Kingsmarch.' },
+            { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Plunder's Point / Deserted Post → Kingsmarch Verisium Anvil", detail: "Turn in all 4 Map Pieces to Dannig in Kingsmarch, sail to Plunder's Point, clear the Expedition, enter Deserted Post & summon Farrow, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!" },
           ],
         },
         {
           icon: '🔮',
           title: 'Endgame — The 13 Ancient Runes (Check in Runeshape Tome · Press B)',
-          reward: 'Open underground caves in Endgame Expedition maps using explosives to uncover any recipes still marked "Undiscovered" in your Tome (B).',
+          reward: 'Open underground caves in Endgame Expedition maps using explosives to uncover any recipes still marked "Undiscovered" in your Tome.',
           collapsedByDefault: true,
           items: [
             { id: 'v_ar_splinters', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Splinters', detail: 'Weapon Runeforging recipe — click Scan Runeshape Tome (B) or check off manually.' },
@@ -1232,15 +1199,15 @@
         const rec = vMap[it.id];
         if (rec && rec.status) return rec;
         if (it.kind !== 'ancient_rune' && visited.has(norm(it.zone))) {
-          return { status: 'visited', evidence: 'You visited this zone — double-check if you clicked the Runestone!' };
+          return { status: 'visited', evidence: 'You visited this zone — double-check if you picked up the Map Piece / completed Plunder\'s Point!' };
         }
         return { status: 'missing', evidence: '' };
       };
       const isDoneStatus = (st) => st === 'manual' || st === 'verified' || st === 'auto';
 
-      const campaignItems = stages.slice(0, 4).flatMap((s) => s.items);
+      const campaignItems = stages[0].items;
       const campaignDone = campaignItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
-      const ancientItems = stages[4].items;
+      const ancientItems = stages[1].items;
       const ancientDone = ancientItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
       const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status)) || null;
       const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
@@ -1256,10 +1223,10 @@
           ? `<strong>⚠ Runeshape Tome keybind is Unbound in PoE 2</strong> (${esc((rk.inputMode || 'current').toUpperCase())} bindings): Go to <strong>PoE 2 Options → Input → Open Expedition / Runeshape Panel</strong> to bind a key (or open it from the bottom-right in-game menu), pull up the Tome first, then click <strong>Scan Runeshape Tome</strong>.`
           : `<strong>How to open Runeshape Tome:</strong> Default key is <strong>B</strong> (or check <strong>PoE 2 Options → Input → Open Expedition / Runeshape Panel</strong> if you rebound B). Open the Tome in-game first, then click Scan!`;
 
-      // Plain-English explanation banner (zero confusing dev/league jargon!)
+      // Plain-English explanation banner (PoE 2 1.0 Conquerors of Wraeclast — Runes of Aldur went core in Act 4!)
       const warn = document.createElement('div');
       warn.className = 'verisium-banner';
-      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work (Plain English):</strong> In Acts 1, 2, and 3, click <strong>3 Runestones per Act</strong> (Farrow calls them out &amp; they show on your minimap when close) to open each Act's <strong>Runic Vault</strong> (<em>Lost Catacombs → Skull of the Titan → Mystic Refuge</em>). <strong>Do these vaults in Act 1 → 2 → 3 order</strong> — skipping an earlier vault leaves those recipes locked in your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong> even in Endgame! In Act 4, grab <strong>4 Torn Map Pieces</strong> to unlock <strong>Plunder's Point</strong> (Weapon Runeforging). In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'ggg', 'reddit'], sourceDirectory)}`;
+      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work in PoE 2 1.0:</strong> In <strong>1.0 (Conquerors of Wraeclast)</strong>, Farrow and the Verisium Anvil moved to <strong>Act 4 (Kingsmarch)</strong> — <strong>the old 0.5 Act 1–3 Runestones &amp; Vaults no longer spawn</strong>, so you don't need to hunt Runestones in Acts 1–3! Talk to <strong>Farrow in Kingsmarch (Act 4)</strong>, collect the <strong>4 Treasure Map Pieces</strong> across the islands, turn them in to <strong>Dannig</strong>, and clear <strong>Plunder's Point / Deserted Post</strong> to unlock the <strong>Verisium Anvil (+300 Verisium)</strong> and your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong>. In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'ggg', 'reddit'], sourceDirectory)}`;
       containerEl.appendChild(warn);
 
       // PoE 2 "Output Dialogue to Chat" strictly read-only status banner (never modifies PoE 2 files!)

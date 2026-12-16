@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-16T02:21:26.054Z",
+  "updatedAt": "2026-12-16T09:19:38.420Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -405,7 +405,7 @@
         "boss": "The Rotten Druid",
         "damageType": "Chaos / Physical",
         "watchOut": "Exit his marked staff-raise circle (it relocates you into the central pool!), dodge successive root-mushrooms and his heavy rock throw.",
-        "special": "Optional boss — drops early gear only (no permanent buff). Note: Act 1 Runestone 1/3 is also in this zone!",
+        "special": "Optional boss — drops early gear only (no permanent buff).",
         "id": "rotten-druid-act1",
         "familyId": "fungus-druid",
         "attacks": [
@@ -440,7 +440,6 @@
         "The Grelwood",
         "Cemetery of the Eternals"
       ],
-      "verisiumNote": "🔮 Act 1 Verisium Runestone (1/3) — Inspect & clear the Runestone here for Farrow (The Runeseeker) to unlock Act 1's Lost Catacombs Runic Vault.",
       "bossName": "The Rotten Druid",
       "sources": [
         "poe2db",
@@ -698,7 +697,6 @@
         "Freythorn",
         "Ogham Farmlands"
       ],
-      "verisiumNote": "🔮 Act 1 Verisium Runestone (2/3) — Find & clear the Runestone here to progress Farrow's Verisium Anvil unlock.",
       "bossName": "The Crowbell",
       "sources": [
         "poe2db",
@@ -805,7 +803,6 @@
         "Hunting Grounds",
         "Ogham Village"
       ],
-      "verisiumNote": "🔮 Act 1 Verisium Runestone (3/3) — Final Act 1 Runestone before entering the Lost Catacombs Runic Vault (unlocks Verisium Anvil & basic Runeforging!).",
       "sources": [
         "poe2db",
         "poe2wiki",
@@ -1513,7 +1510,6 @@
         "Mastodon Badlands",
         "The Ardura Caravan"
       ],
-      "verisiumNote": "🔮 Act 2 Verisium Runestone (1/3 · Preserved Witness) — Clear this Runestone for Farrow (complete Act 1 Lost Catacombs Vault first so recipes do not lock!).",
       "bossName": "Ekbab, Ancient Steed & Iktab, the Deathlord",
       "sources": [
         "poe2db",
@@ -1588,7 +1584,6 @@
         "The Ardura Caravan",
         "The Lost City"
       ],
-      "verisiumNote": "🔮 Act 2 Verisium Runestone (2/3 · Emerging Arm) — Clear this Runestone in Keth for Farrow's Act 2 Runic Vault.",
       "bossName": "Kabala, Constrictor Queen",
       "sources": [
         "poe2db",
@@ -1786,7 +1781,6 @@
         "Path of Mourning",
         "The Spires of Deshar"
       ],
-      "verisiumNote": "🔮 Act 2 Verisium Runestone (3/3 · Warding Hand) — Final Act 2 Runestone before the Cave Mouth Runic Vault (unlocks Runic Inscriptions & advanced recipes!).",
       "sources": [
         "poe2db",
         "poe2wiki",
@@ -2130,7 +2124,6 @@
         "Infested Barrens",
         "The Matlan Waterways"
       ],
-      "verisiumNote": "🔮 Act 3 Verisium Runestone (1/3) — Clear this Runestone for Farrow's Act 3 Mystic Refuge Vault.",
       "bossName": "Mighty Silverfist",
       "sources": [
         "poe2db",
@@ -2164,7 +2157,6 @@
         "Jungle Ruins",
         "Ziggurat Encampment"
       ],
-      "verisiumNote": "🔮 Act 3 Verisium Runestone (2/3) — Clear the Runestone inside The Venom Crypts for Farrow.",
       "sources": [
         "poe2db",
         "poe2wiki",
@@ -2266,7 +2258,6 @@
         "The Matlan Waterways",
         "Ziggurat Encampment"
       ],
-      "verisiumNote": "🔮 Act 3 Verisium Runestone (3/3) — Final Act 3 Runestone before the Mystic Refuge Runic Vault (unlocks Runic Ward on Uniques & Verisium Anvil upgrades!).",
       "bossName": "Ignagduk, the Bog Witch",
       "sources": [
         "poe2db",
@@ -2955,7 +2946,8 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
-      ]
+      ],
+      "verisiumNote": "Act 4 Verisium Unlock (The Runeseeker): Talk to Farrow in Kingsmarch! Grab the 4 Treasure Map Pieces across Isle of Kin, Whakapanu Island, Kedge Bay & Shrike Island, turn them in to Dannig, and clear Plunder's Point to unlock the Verisium Anvil & Runeforging (+300 Verisium)."
     },
     {
       "name": "Isle of Kin",
@@ -3012,7 +3004,8 @@
         "maxroll",
         "mobalytics",
         "poevault"
-      ]
+      ],
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 1/4): Loot the Torn Map Piece from the Flayed Sailor by the wreck (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
     },
     {
       "name": "Volcanic Warrens",
@@ -3125,7 +3118,8 @@
         "maxroll",
         "mobalytics",
         "poevault"
-      ]
+      ],
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 2/4): Loot the Frayed Map Piece from the Petrified Pirate (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
     },
     {
       "name": "Singing Caverns",
@@ -3320,7 +3314,8 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
-      ]
+      ],
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 3/4): Loot the Ripped Map Piece from Dead Man's Chest at Smuggler's Stash (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
     },
     {
       "name": "Shrike Island",
@@ -3368,7 +3363,8 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
-      ]
+      ],
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 4/4): Loot the Ragged Map Piece from the Impaled Karui at the Corpse Nest (bring to Dannig in Kingsmarch to sail to Plunder's Point & unlock the Verisium Anvil)."
     },
     {
       "name": "Abandoned Prison",
@@ -3563,7 +3559,8 @@
         "mobalytics",
         "ggg",
         "reddit"
-      ]
+      ],
+      "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): Clear Dannig's Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!"
     },
     {
       "name": "Arastas",
@@ -5694,19 +5691,10 @@
       "act": 1,
       "areaLevel": 12,
       "questName": "The Runeseeker — Act 1 Runic Vault",
-      "requiredObjective": "Clear the Act 1 Runic Vault with Farrow (requires all 3 Act 1 Runestones: The Grim Tangle, Hunting Grounds, Ogham Farmlands) to unlock the Verisium Anvil & Armor Runic Ward.",
+      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 1 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Farrow & the Verisium Anvil unlock moved to Act 4 (Kingsmarch → 4 Island Map Pieces → Plunder's Point).",
       "nextZone": "The Grelwood",
-      "exitTip": "If the vault door will not open, double-check you clicked all 3 Act 1 Runestones (The Grim Tangle, Hunting Grounds, Ogham Farmlands)!",
-      "verisiumNote": "🔮 Act 1 Runic Vault — Completing this vault unlocks the Verisium Anvil & basic Runeforging recipes!",
-      "rewards": [
-        {
-          "id": "v_a1_vault_rew",
-          "target": "Lost Catacombs Vault",
-          "reward": "Unlocks Verisium Anvil & Armor Runic Ward recipes",
-          "permanent": true,
-          "priority": "must-grab"
-        }
-      ],
+      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "rewards": [],
       "connectedZones": [
         "The Grelwood"
       ],
@@ -5729,19 +5717,10 @@
       "act": 2,
       "areaLevel": 28,
       "questName": "The Runeseeker — Act 2 Runic Vault",
-      "requiredObjective": "Clear the Act 2 Runic Vault with Farrow (requires Act 1 Vault + all 3 Act 2 Runestones: The Bone Pits, Keth, Deshar) to unlock Alloy Currency recipes & Runic Inscriptions.",
+      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 2 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Verisium & Runeforging unlock in Act 4 Kingsmarch / Plunder's Point.",
       "nextZone": "The Ardura Caravan",
-      "exitTip": "Finish Act 1 Lost Catacombs BEFORE Act 2 so earlier recipes stay unlocked in your Runeshape Tome (B).",
-      "verisiumNote": "🔮 Act 2 Runic Vault — Unlocks Alloy Currency recipes & Runic Inscriptions!",
-      "rewards": [
-        {
-          "id": "v_a2_vault_rew",
-          "target": "Skull of the Titan Vault",
-          "reward": "Unlocks Alloy Currency recipes & Runic Inscriptions",
-          "permanent": true,
-          "priority": "must-grab"
-        }
-      ],
+      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "rewards": [],
       "connectedZones": [
         "Valley of the Titans"
       ],
@@ -5763,19 +5742,10 @@
       "act": 3,
       "areaLevel": 35,
       "questName": "The Runeseeker — Act 3 Runic Vault",
-      "requiredObjective": "Clear the Act 3 Runic Vault with Farrow (requires all 3 Act 3 Runestones: Jungle Ruins, The Venom Crypts, The Azak Bog) to unlock Unique & Kalguuran gear Runic Ward upgrades.",
+      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 3 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Verisium & Runeforging unlock in Act 4 Kingsmarch / Plunder's Point.",
       "nextZone": "Infested Barrens",
-      "exitTip": "Entered via Infested Barrens once all 3 Act 3 Runestones are clicked.",
-      "verisiumNote": "🔮 Act 3 Runic Vault — Unlocks Unique & Kalguuran gear upgrades at the Verisium Anvil!",
-      "rewards": [
-        {
-          "id": "v_a3_vault_rew",
-          "target": "Mystic Refuge Vault",
-          "reward": "Unlocks Unique & Kalguuran Verisium Anvil upgrades",
-          "permanent": true,
-          "priority": "must-grab"
-        }
-      ],
+      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "rewards": [],
       "connectedZones": [
         "Infested Barrens"
       ],
