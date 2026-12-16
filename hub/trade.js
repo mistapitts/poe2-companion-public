@@ -1,11 +1,57 @@
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { ensureDir, atomicWriteJson } = require('./config');
 
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
 const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
 const USER_AGENT = 'OAuth poe2-companion/0.1.0 (contact: local-squad-tool)';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function encodeTradeQueryToken(queryObj) {
+  return zlib
+    .gzipSync(Buffer.from(JSON.stringify(queryObj || {}), 'utf8'))
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/**
+ * Builds a native PoE 2 Trade search URL pre-filtered to a specific seller account
+ * so clicking "Open Trade" on an individual listing opens THAT exact seller's item.
+ */
+function buildSellerListingTradeUrl({
+  league = 'Conquerors of Wraeclast',
+  baseQuery = null,
+  accountName = '',
+  itemName = '',
+  itemType = '',
+  isUnique = false,
+  fallbackUrl = '',
+} = {}) {
+  const acct = String(accountName || '').trim();
+  if (!acct) return fallbackUrl || '';
+  const q = baseQuery && typeof baseQuery === 'object' ? JSON.parse(JSON.stringify(baseQuery)) : {};
+  // Use status "any" so the exact clicked seller's listing still appears even if they just went AFK/menu
+  q.status = { option: 'any' };
+  const cleanName = String(itemName || '').trim();
+  const cleanType = String(itemType || '').trim();
+  if (isUnique && cleanName) {
+    q.name = cleanName;
+    if (cleanType) q.type = cleanType;
+  } else if (!q.type && cleanType) {
+    q.type = cleanType;
+  }
+  q.filters = q.filters && typeof q.filters === 'object' ? q.filters : {};
+  q.filters.trade_filters = q.filters.trade_filters && typeof q.filters.trade_filters === 'object' ? q.filters.trade_filters : {};
+  q.filters.trade_filters.filters = {
+    ...(q.filters.trade_filters.filters || {}),
+    account: { input: acct },
+  };
+  const token = encodeTradeQueryToken(q);
+  return `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${token}`;
+}
 
 function normalizeKey(text) {
   return String(text || '')
@@ -809,6 +855,17 @@ class Poe2TradeClient {
       const isInstantBuyout = fee > 0 || Boolean(entry?.listing?.hideout_token);
       const onlineObj = entry?.listing?.account?.online;
       const onlineStatus = !onlineObj ? 'offline' : (onlineObj.status ? String(onlineObj.status).toLowerCase() : 'online');
+      const accountName = entry?.listing?.account?.name || '';
+      const entryItem = entry?.item || {};
+      const sellerTradeUrl = buildSellerListingTradeUrl({
+        league,
+        baseQuery: payload?.query || null,
+        accountName,
+        itemName: entryItem.name || '',
+        itemType: entryItem.baseType || entryItem.typeLine || effectiveItem?.baseType || '',
+        isUnique: entryItem.frameType === 3 || String(effectiveItem?.rarity || '').toLowerCase() === 'unique',
+        fallbackUrl: tradeUrl,
+      });
       return {
         id: entry.id,
         amount: price ? price.amount : null,
@@ -818,13 +875,14 @@ class Poe2TradeClient {
         goldFee: fee > 0 ? fee : null,
         indexed: entry?.listing?.indexed || null,
         age: formatAge(entry?.listing?.indexed),
-        accountName: entry?.listing?.account?.name || '',
+        accountName,
         onlineStatus,
-        seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Unknown',
+        seller: entry?.listing?.account?.lastCharacterName || accountName || 'Unknown',
         whisper: entry?.listing?.whisper || '',
-        ilvl: entry?.item?.ilvl || null,
-        corrupted: Boolean(entry?.item?.corrupted),
-        itemName: entry?.item?.name || entry?.item?.typeLine || '',
+        ilvl: entryItem.ilvl || null,
+        corrupted: Boolean(entryItem.corrupted),
+        itemName: entryItem.name || entryItem.typeLine || '',
+        sellerTradeUrl,
       };
     });
     scoreWhisperPriceFixRisk(listings, { divineExaltedRate: Number(options.divineExaltedRate || 120) });
@@ -864,7 +922,7 @@ class Poe2TradeClient {
     };
   }
 
-  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', usedRelaxedSearch = false } = {}) {
+  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', usedRelaxedSearch = false, league = 'Conquerors of Wraeclast' } = {}) {
     const cleanPoe2Markup = (s) =>
       String(s || '')
         .replace(/\[[^|\]]+\|([^\]]+)\]/g, '$1')
@@ -941,6 +999,16 @@ class Poe2TradeClient {
       if (itemObj.corrupted) rawBlocks.push('Corrupted');
       const rawItemText = rawBlocks.join('\n--------\n');
 
+      const accountName = entry?.listing?.account?.name || '';
+      const sellerTradeUrl = buildSellerListingTradeUrl({
+        league,
+        accountName,
+        itemName: cleanPoe2Markup(itemObj.name),
+        itemType: cleanPoe2Markup(itemObj.baseType || itemObj.typeLine),
+        isUnique: itemObj.frameType === 3,
+        fallbackUrl: actualSearchUrl,
+      });
+
       return {
         id: entry.id,
         itemName: [cleanPoe2Markup(itemObj.name), cleanPoe2Markup(itemObj.typeLine)].filter(Boolean).join(' ').trim() || 'PoE 2 Item',
@@ -954,15 +1022,16 @@ class Poe2TradeClient {
         isInstantBuyout,
         goldFee: fee > 0 ? fee : null,
         whisper: entry?.listing?.whisper || '',
-        accountName: entry?.listing?.account?.name || '',
+        accountName,
         onlineStatus,
         indexed: entry?.listing?.indexed || null,
-        seller: entry?.listing?.account?.lastCharacterName || entry?.listing?.account?.name || 'Seller',
+        seller: entry?.listing?.account?.lastCharacterName || accountName || 'Seller',
         age: formatAge(entry?.listing?.indexed),
         explicitMods: allDisplayedMods.slice(0, 7),
         implicitMods: implicitLines.slice(0, 2),
         rawItemText,
-        tradeUrl: actualSearchUrl,
+        tradeUrl: sellerTradeUrl || actualSearchUrl,
+        sellerTradeUrl,
         relaxed: usedRelaxedSearch,
       };
     });
@@ -1021,7 +1090,7 @@ class Poe2TradeClient {
     const actualSearchUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(effLeague)}/${encodeURIComponent(cleanQid)}`;
     const fetchUrl = `${POE2_TRADE_API}/fetch/${cleanIds.join(',')}?query=${encodeURIComponent(cleanQid)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
-    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch: false });
+    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch: false, league: effLeague });
     scoreWhisperPriceFixRisk(listings, {
       divineExaltedRate,
       currencyRatesMap,
@@ -1122,7 +1191,7 @@ class Poe2TradeClient {
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
-    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch });
+    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch, league });
     scoreWhisperPriceFixRisk(listings, { divineExaltedRate });
     const page1Anchor = listings.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
       || listings.map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate)).filter((v) => v !== null).sort((a, b) => a - b)[Math.floor(listings.length * 0.5)]
@@ -1138,4 +1207,4 @@ class Poe2TradeClient {
   }
 }
 
-module.exports = { Poe2TradeClient, normalizeKey, toExaltedEquivalent, scoreWhisperPriceFixRisk };
+module.exports = { Poe2TradeClient, normalizeKey, toExaltedEquivalent, scoreWhisperPriceFixRisk, buildSellerListingTradeUrl };

@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const { parsePoe2Item } = require('../hub/item-parser');
-const { Poe2TradeClient } = require('../hub/trade');
+const { Poe2TradeClient, buildSellerListingTradeUrl } = require('../hub/trade');
 
 const MAGIC_RELIC_ADV = `Item Class: Relics
 Rarity: Magic
@@ -132,4 +133,34 @@ test('Poe2TradeClient.search resolves unstripped Magic baseType from older clien
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('parsePoe2Item parses 1.0 Forgemark currency cleanly without fake EXP mod rows', () => {
+  const forgemark = `Item Class: Stackable Currency
+Rarity: Currency
+Crimson Leather
+--------
+Stack Size: 1/20
+Maximum Item Level: 35
+--------
+Apply an Upgrading Forgemark to a modifier of your choice on an Armour or Belt, allowing you to upgrade the tier of the modifier at the Reforging Bench`;
+  const parsed = parsePoe2Item(forgemark);
+  assert.ok(parsed);
+  assert.equal(parsed.baseType, 'Crimson Leather');
+  assert.equal(parsed.stackSize, '1/20');
+  assert.equal(parsed.mods.length, 0);
+});
+
+test('buildSellerListingTradeUrl encodes native PoE 2 Trade token filtered by Seller Account', () => {
+  const url = buildSellerListingTradeUrl({
+    league: 'Conquerors of Wraeclast',
+    baseQuery: { status: { option: 'online' }, type: 'Crimson Leather', filters: {} },
+    accountName: 'aznelven#1747',
+  });
+  assert.match(url, /^https:\/\/www\.pathofexile\.com\/trade2\/search\/poe2\/Conquerors%20of%20Wraeclast\/H4sI/);
+  const token = url.split('/').pop();
+  const decoded = JSON.parse(zlib.gunzipSync(Buffer.from(token.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString('utf8'));
+  assert.equal(decoded.status.option, 'any');
+  assert.equal(decoded.type, 'Crimson Leather');
+  assert.equal(decoded.filters.trade_filters.filters.account.input, 'aznelven#1747');
 });

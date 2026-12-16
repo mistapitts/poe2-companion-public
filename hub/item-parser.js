@@ -169,7 +169,7 @@ function parsePoe2Item(rawText) {
   let aps = null;
   let critChance = null;
 
-  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
+  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
   const magicPrefixes = [];
   const magicSuffixes = [];
 
@@ -276,8 +276,8 @@ function parsePoe2Item(rawText) {
       lines.every((l) => !/\d/.test(l) && !/\((implicit|enchant|rune)\)/i.test(l) && l.length > 12);
     if (isLikelyFlavor) continue;
 
-    // Skip instructional tooltip text (Relics, Tablets, Waystones, Jewels, Fragments, Currency)
-    if (lines.every((l) => /^(Right click|Shift click|Place into|Place this item|Place in\b|Insert into|Can only be|Can be used in\b|Travel to this\b|Use this item\b|Combine|Applies to|Corrupted)/i.test(l))) {
+    // Skip instructional tooltip text (Relics, Tablets, Waystones, Jewels, Fragments, Forgemarks, Currency)
+    if (lines.every((l) => /^(Right click|Shift click|Place into|Place this item|Place in\b|Insert into|Can only be|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Combine|Applies to|Corrupted)/i.test(l))) {
       continue;
     }
 

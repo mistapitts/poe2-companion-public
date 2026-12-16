@@ -3357,28 +3357,42 @@ async function runTradeSearch() {
     for (const l of res.listings || []) {
       const row = document.createElement('div');
       row.className = 'listing-row';
+      const hasWhisper = Boolean(!l.isInstantBuyout && l.whisper);
+      const targetListingUrl = l.sellerTradeUrl || state.lastTradeUrl || '';
       const purchasePill = l.isInstantBuyout
         ? `<span class="purchase-badge buyout" title="Instant Hideout Buyout — teleport directly to seller's merchant">${l.goldFee ? `⚡ Hideout · ${Number(l.goldFee).toLocaleString()}g` : '⚡ Hideout'}</span>`
-        : `<span class="purchase-badge whisper" title="Direct Whisper Only — seller must accept trade manually">💬 Whisper</span>`;
+        : hasWhisper
+          ? ''
+          : `<span class="purchase-badge muted" title="No in-game whisper available from GGG (seller may be offline or in menu) — click Open Trade to view this seller's listing">Trade Site</span>`;
       const pfr = !l.isInstantBuyout && l.priceFixRisk && Number.isFinite(l.priceFixRisk.score) ? l.priceFixRisk : null;
       const riskPill = pfr
         ? `<span class="pricefix-pill ${escapeHtml(pfr.level || 'low')}" title="${escapeHtml(`Estimated ${pfr.score}% chance this Whisper-Only listing is price fixing.\n${(pfr.reasons || []).map((r) => `• ${r}`).join('\n')}`)}">${pfr.score >= 45 ? '⚠' : '✓'} ${pfr.score}% ${pfr.score >= 70 ? 'Price-Fix Risk' : pfr.score >= 45 ? 'Fix Risk' : 'Risk'}</span>`
         : '';
-      const actionLabel = l.whisper ? 'Whisper' : 'Open Trade ↗';
+      const actionLabel = hasWhisper ? 'Whisper' : 'Open Trade ↗';
+      const ilvlHtml = l.ilvl ? `ilvl ${escapeHtml(String(l.ilvl))}` : '';
+      const sellerHtml = targetListingUrl
+        ? `<span class="listing-seller-link" style="cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.28);text-underline-offset:2px;" title="Open ${escapeHtml(l.seller)}'s listing on PoE 2 Trade">${escapeHtml(l.seller)}</span>`
+        : `<span>${escapeHtml(l.seller)}</span>`;
       row.innerHTML = `
         <span class="listing-price">${l.amount ?? '?'} ${escapeHtml(l.currency)}</span>
-        <span class="muted">ilvl ${l.ilvl ?? '-'}</span>
-        <span>${escapeHtml(l.seller)}</span>
+        <span class="muted">${ilvlHtml}</span>
+        ${sellerHtml}
         <span class="price-listing-badges">${purchasePill}${riskPill}</span>
         <span class="muted">${escapeHtml(l.age)}</span>
         <button class="btn btn-secondary btn-sm">${actionLabel}</button>
       `;
+      const sellerLink = row.querySelector('.listing-seller-link');
+      if (sellerLink && targetListingUrl) {
+        sellerLink.onclick = async () => {
+          await api.openTradeUrl(targetListingUrl);
+        };
+      }
       row.querySelector('button').onclick = async () => {
-        if (l.whisper) {
+        if (hasWhisper) {
           await api.copyClipboard(l.whisper);
           showToast('Whisper Copied', 'Paste into PoE2 chat (Ctrl+V)');
-        } else if (state.lastTradeUrl) {
-          await api.openTradeUrl(state.lastTradeUrl);
+        } else if (targetListingUrl) {
+          await api.openTradeUrl(targetListingUrl);
         }
       };
       listEl.appendChild(row);
