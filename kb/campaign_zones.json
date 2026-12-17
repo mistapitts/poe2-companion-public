@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-16T14:22:39.375Z",
+  "updatedAt": "2026-12-17T02:22:45.967Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -4938,7 +4938,7 @@
         "boss": "The Beast (Act 6 Final Campaign Boss)",
         "damageType": "Physical + Fire / Cold / Lightning (Cap 75% All Res!)",
         "watchOut": "3-PHASE CAMPAIGN FINALE! P1: sweeping 180° Fire/Cold breaths (circle to its rear flanks!) + falling embers. P2 (Aperture): lightning grids & sweeping elemental lines (roll THROUGH with i-frames!). P3 (Dread Abomination): tracking Death Beam (dash behind its turning radius!) & Cataclysm Wave.",
-        "special": "Final boss of the 6-Act PoE2 1.0 campaign! Speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Skill Points + Endgame Atlas unlock!",
+        "special": "Final boss of the 6-Act PoE2 1.0 campaign! Speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Skill Points + Endgame Atlas unlock! Note: Patch 1.0.0c increased The Beast's difficulty — bring strong Physical mitigation, capped elemental resists, and Corrupted Blood/Bleed mitigation!",
         "id": "the-beast-act6",
         "familyId": "the-beast",
         "attacks": [
@@ -6362,7 +6362,7 @@
         "boss": "Sevira, Sovereign of Silas",
         "damageType": "Heavy Physical / Blood / Elemental",
         "watchOut": "2-PHASE PINNACLE! P1 (Rooftop): massive unblockable physical auto-attacks + sweeping left/right bat swarms (kite backward!). P2 (Narrowed Cross Arena): horizontal/vertical bat sweeps + red-tiled debuff floor zones. POST-FIGHT TRAP: Walk PAST the exit portal to click the Crown before leaving!",
-        "special": "Unlocked via Sevira’s 3 Warlord Seals (Laukoto, Rithva, Eldra). Drops Cradle of Blood, Pale Sovereign’s Demand Diamond Jewel, Bloodvial of Sevira & Sanguine Treasury Key (reopen Sanctuary from Hideout to open Treasury!).",
+        "special": "Unlocked via Sevira’s 3 Warlord Seals (Laukoto, Rithva, Eldra). Drops Cradle of Blood, Pale Sovereign’s Demand Diamond Jewel, Bloodvial of Sevira & Sanguine Treasury Key (reopen Sanctuary from Hideout to open Treasury!). Patch 1.0.0c fixed \"The Reaper\" challenge credit (if already cleared, talk to Doryani or type /recheck_achievements).",
         "id": "sevira-sovereign-of-silas",
         "attacks": [
           {
@@ -6406,7 +6406,7 @@
       "isEndgameBossMap": true,
       "bossName": "Warlord Laukoto of Morukoa",
       "questName": "Conquerors of Wraeclast — Warlord Castle",
-      "requiredObjective": "Defeat the Castle Lord & Warlord Laukoto to earn the Morukoa Vault Key & Sevira's Signet.",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Laukoto to earn the Morukoa Vault Key & Sevira's Signet. Open the vault with the key to free the imprisoned commander for Sevira's Signet (talk to Varric if you ever misplace a Signet!).",
       "nextZone": "The Sanguar Sanctuary",
       "exitTip": "Bring Cold Resistance for Frozen Lake / Morukoa Castle.",
       "bossTips": {
@@ -6452,7 +6452,7 @@
       "isEndgameBossMap": true,
       "bossName": "Warlord Rithva of Lazarin",
       "questName": "Conquerors of Wraeclast — Warlord Castle",
-      "requiredObjective": "Defeat the Castle Lord & Warlord Rithva to earn the Lazarin Vault Key & Sevira's Signet.",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Rithva to earn the Lazarin Vault Key & Sevira's Signet. Open the vault with the key to free the imprisoned commander for Sevira's Signet (talk to Varric if you ever misplace a Signet!).",
       "nextZone": "The Sanguar Sanctuary",
       "exitTip": "Watch for high-burst guard ambushes inside castle courtyards.",
       "bossTips": {
@@ -6499,7 +6499,7 @@
       "isEndgameBossMap": true,
       "bossName": "Warlord Eldra of Rathmire",
       "questName": "Conquerors of Wraeclast — Warlord Castle",
-      "requiredObjective": "Defeat the Castle Lord & Warlord Eldra to earn the Rathmire Vault Key & Sevira's Signet.",
+      "requiredObjective": "Defeat the Castle Lord & Warlord Eldra to earn the Rathmire Vault Key & Sevira's Signet. Open the vault with the key to free the imprisoned commander for Sevira's Signet (talk to Varric if you ever misplace a Signet!).",
       "nextZone": "The Sanguar Sanctuary",
       "exitTip": "Bring Chaos & Elemental resistances for Rathmire's arena bursts.",
       "bossTips": {
@@ -10097,6 +10097,285 @@
       "sources": [
         "poe2db",
         "pathofexilegg"
+      ]
+    },
+    {
+      "name": "Ghetto",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Ghetto Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath slums tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Ghetto Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Ghetto Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-ghetto",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Mezzanine",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Mezzanine Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Mezzanine Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Mezzanine Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-mezzanine",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Septic",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Septic Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cistern/sewer tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Septic Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Septic Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-septic",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Cabaret",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Cabaret Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath entertainment-district tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Cabaret Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Cabaret Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-cabaret",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Cloister",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Cloister Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cathedral/cloister tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Cloister Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Cloister Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-cloister",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Domicile",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Domicile Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath estates tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Domicile Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Domicile Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-domicile",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Mausoleum",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Mausoleum Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tombs tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Mausoleum Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Mausoleum Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-mausoleum",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Wharf",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Wharf Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath harbour/wharf tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Wharf Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Wharf Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-wharf",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
+      ]
+    },
+    {
+      "name": "Plaza",
+      "act": "Endgame",
+      "mapCategory": "regular",
+      "areaLevel": 65,
+      "requiredObjective": "Clear Plaza Waystone objectives and defeat the map boss.",
+      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath plaza tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and watch Waystone-amplified boss slams.",
+      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "bossName": "Plaza Map Boss (Act 5 Tileset)",
+      "bossTips": {
+        "boss": "Plaza Map Boss (Act 5 Tileset)",
+        "damageType": "Map-Scaled Physical / Elemental",
+        "watchOut": "Waystone modifiers (extra elemental damage, crit, speed, reduced recovery) amplify every Act 5 boss slam — respect red-flash cues and ground hazards.",
+        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool).",
+        "id": "map-plaza",
+        "attacks": [
+          {
+            "id": "telegraphed-slam",
+            "name": "Telegraphed Heavy Slam / Map-Boosted Burst",
+            "risk": "lethal_risk",
+            "cue": "Watch for red-flash cues and heavy wind-ups amplified by Waystone mods.",
+            "response": "Dodge-roll laterally out of the impact zone and avoid stacking arena hazards.",
+            "effect": "High Waystone-scaled damage."
+          }
+        ]
+      },
+      "sources": [
+        "ggg",
+        "maxroll"
       ]
     }
   ],
