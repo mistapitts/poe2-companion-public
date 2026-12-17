@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-17T02:22:45.967Z",
+  "updatedAt": "2026-12-17T08:23:44.515Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -4076,7 +4076,7 @@
       "questName": "Act 5 — Oriath Campaign (Eternal Pantheon)",
       "requiredObjective": "Speak with Innocence, solve the Ring of Statues puzzle (unique jewelry cache), and defeat Phanos, Last Disciple of Auria to continue into The Hallowed Tombs.",
       "nextZone": "The Hallowed Tombs",
-      "exitTip": "Optional Ring of Statues puzzle: 8 statues around a chest — flipping one also flips its 2 adjacent neighbors; align all 8 to open the cache for unique jewelry!",
+      "exitTip": "Optional Ring of Statues puzzle (unique jewelry cache): 8 statues around a chest — clicking one flips itself + both neighbors. Quick solver: if 3 are down in a row, click the middle one; to flip a single statue (#1) alone, click 1, 3, 4, 6, 7 in order!",
       "bossTips": {
         "boss": "Phanos, Last Disciple of Auria",
         "damageType": "Fire / Lightning / Chaos / Physical",
@@ -4304,7 +4304,7 @@
       "questName": "Act 5 — Estate of the High Templar",
       "requiredObjective": "Collect & place the 4 Busts onto their plinths in the Dining Hall, then defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
       "nextZone": "The Undercroft",
-      "exitTip": "Place all 4 Busts in the Dining Hall to summon Siro and unlock the descent into The Undercroft (Spirit Walker builds can also tame Siro!).",
+      "exitTip": "Place all 4 Busts in the Dining Hall to summon Siro and unlock The Undercroft (Spirit Walker builds can tame Siro!). Secret room tip: click the Golden Bust on the desk to open the hidden bedchamber.",
       "bossTips": {
         "boss": "Siro, the Tortured Beast",
         "damageType": "Physical (Bleed) / Fire",
