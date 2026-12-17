@@ -101,6 +101,9 @@ test('v1.3.4: Pob2Bridge.getStatus shows Update Character Sheet when profile sav
   const fakePobDir = path.join(tmpDir, 'pob-portable');
   fs.mkdirSync(fakePobDir, { recursive: true });
   fs.writeFileSync(path.join(fakePobDir, 'Path of Building.exe'), 'stub');
+  fs.writeFileSync(path.join(fakePobDir, 'Path of Building-PoE2.exe'), 'stub');
+  fs.writeFileSync(path.join(fakePobDir, 'lua51.dll'), 'stub');
+  fs.writeFileSync(path.join(fakePobDir, 'Launch.lua'), '-- stub');
   fs.writeFileSync(
     path.join(fakePobDir, 'Settings.xml'),
     `<?xml version="1.0" encoding="UTF-8"?>\n<PathOfBuilding>\n  <Accounts>\n    <Account lastRefreshToken="rt_pub_token_999"/>\n  </Accounts>\n</PathOfBuilding>`
