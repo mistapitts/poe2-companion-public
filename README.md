@@ -2,7 +2,9 @@
 
 > *This product isn't affiliated with or endorsed by Grinding Gear Games in any way.*
 
-A sleek, **100% GGG-safe read-only desktop overlay** for **Path of Exile 2** — use your own local AI agent via a **Local Agent Inbox Folder (no API key needed!)** OR bring your own API key from any major AI platform.
+A sleek, **100% GGG-safe, strictly read-only desktop overlay** for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**.
+
+**Works 100% free with zero AI** (local Headless Path of Building 2, Live Upgrade Shopper, Price Check + Whisper Price-Fix Risk %, Acts 1–6 Zone/Boss Guide, Regex Creator, full PoE.Ninja Hub, and Trade Bar) — plus optional AI via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
 ## Two Ways to Power AI (API Key Is 100% Optional!)
 
@@ -33,23 +35,24 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 
 ## Core Features
 
-- **Auto-Pause PoE2 on Overlay Open:** Opening the overlay (`Ctrl+D`, `Alt+Q`, `Alt+S`, `Alt+A`, `Alt+H`) automatically sends 1 Pause key press (`Esc` or `P`, configurable or toggleable in Settings) *after* grabbing your hovered item or screenshot, so you never get hit mid-fight.
-- **Voice, Item & Screenshot AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Ask Path of Exile 2 questions with your hovered item stats, screen capture, voice clip, and auto-tracked character level/class/Act attached automatically. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
-- **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D`):** Press `Ctrl+D` on any item, chat-linked item, or Waystone to check live official PoE2 Trade API listings (with Weapon DPS / Waystone stats) and highlight dangerous Waystone mods in red right underneath. Press `Ctrl+D` without hovering an item anytime to open the overlay.
-- **Custom Regex Filter Creator:** Organized item-type dropdowns with live search, shortest safe phrasings, 250-character PoE2 search limit warning, and multiple saved Waystone Danger Filters.
-- **Smart 6-Act Quest & Zone Tracker + 📖 PoE2 Guide Tab:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus) so revisiting town shows your *current* quest step instead of reverting to step 1! Includes a searchable **📖 PoE2 Guide** tab (Zones & Quests, Boss Directory, and Permanent Buffs Checklist) that auto-syncs fresh 1.0 Act 5 & Act 6 updates from GitHub with **no reinstall required**.
+- **Build Advisor & Local Headless Path of Building 2 (Zero AI Required):** Imports your character via PoB2 and runs real local PoB2 calculations for top support gems (with gem tier tags), passive/anoint picks, and gear bottlenecks — plus build-filtered socketable runes & soul cores.
+- **Live Upgrade Shopper (A/B/C/D) & Whisper Price-Fix Risk %:** Scans the official PoE 2 Trade API for real gear upgrades with PoB2 DPS/EHP & resistance diffs, **Instant Hideout vs. Direct Whisper** filtering, seller-specific Trade links, and heuristic **Whisper Price-Fix Risk %** scoring (collapsing likely price-fixers automatically).
+- **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and live PoB2 + Upgrade Shopper context attached automatically. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
+- **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D`):** Press `Ctrl+D` on any item (including Magic items, Relics, Forgemarks, chat-linked items, or Waystones) to check live official PoE2 Trade listings with seller-specific Trade links, Weapon DPS / Waystone stats, and dangerous Waystone mods highlighted in red. Press `Ctrl+D` without hovering an item to reopen your last tab.
+- **Smart 6-Act Quest & Zone GPS + 📖 PoE2 1.0 Guide:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus + Endgame Atlas & Conquerors Castles). Includes collapsible boss attack tips (with lethal cues), Permanent Buffs checklist, Ascendancy Trials, and Act 4 Verisium guide — auto-syncs fresh 1.0 guide updates from GitHub with **no reinstall required**.
+- **Full PoE.Ninja Hub & Custom Regex Filter Creator:** Every PoE.Ninja PoE2 category with instant cross-tab search, plus a shortest-safe-phrasing Regex Filter Creator with 250-character warning and saved Waystone Danger presets.
 - **Customizable Trade Whisper Bar & `F5`–`F8` Chat Hotkeys:** 1-click `[Invite] [1 min] [Sold] [Ty]` replies and customizable `/hideout`, `/deaths`, `/remaining` hotkeys (only active while Path of Exile 2 is focused).
-- **Ascendancy Trials Cheat Sheets & Live Currency Rates:** Quick Sekhema & Chaos Trial boon/affliction cheat sheets + live `poe.ninja` PoE2 Currency Exchange rates.
-- **Auto-Hides Outside PoE2 & Drag/Resize HUD (`Alt+L`):** 100% frameless click-through HUD that hides whenever you alt-tab away from PoE2.
+- **Auto-Pause Safety & Movable HUD (`Alt+L`):** Optional 1-action auto-pause on overlay open + visible `"WARNING: GAME NOT PAUSED!"` banner when opened in combat without pausing. 100% frameless click-through HUD that auto-hides outside PoE2.
 
 ---
 
 ## Quick Start
 
-### Option 1: Windows Installer / Plain `.zip`
-1. Download the latest **`PoE2-Companion-Setup.exe`** or **`PoE2-Companion-win-x64.zip`** (unzip & run `PoE2 Companion.exe`) from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
+### Option 1: Windows Installer / Portable `.zip` (Microsoft Code-Signed)
+1. Download **`PoE2-Companion-Setup.exe`**, **`PoE2-Companion-Portable.exe`**, or **`PoE2-Companion-Portable-Win64.zip`** from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
+   *(Signed with a verified Microsoft Azure code-signing certificate for `Randall Pitts`. Windows SmartScreen requires ~50–200 downloads to build publisher reputation, so you may see a "More info → Run anyway" prompt on early builds — or build directly from source below.)*
 2. Set Path of Exile 2 to **Windowed Fullscreen** in Graphics Settings.
-3. Launch **PoE2 Companion**, open **🔑 AI Setup**, pick your AI platform, paste your API key, click **Fetch Available Models**, choose a model, and click **Save AI Settings**.
+3. Launch **PoE2 Companion** — every non-AI feature works immediately, or open **🔑 AI Setup** to connect a local agent, free API key, or local Ollama model.
 
 ### Option 2: Run From Source
 ```bash
@@ -82,7 +85,7 @@ npm run dist:win
 ---
 
 ## GGG Terms of Service Safety
-- **Zero game injection or memory reading:** Only reads PoE2's plain-text `Client.txt` log file and standard clipboard (`Ctrl+C`) text.
+- **100% strictly read-only (zero game injection, memory reading, or game-file writes):** Only reads PoE2's plain-text `Client.txt` log file, read-only config keybinds, and standard clipboard (`Ctrl+C`) text. Build exports save to `Documents\PoE2 Companion Exports` (never inside PoE 2's folders).
 - **1-action-per-keypress rule:** Auto-pause, `F5`–`F8` chat commands, and Trade Whisper buttons each send at most one single game action per user keypress/click and only fire while Path of Exile 2 is the active window.
 
 ## Credits & Acknowledgements
