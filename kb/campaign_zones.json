@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-17T08:23:44.515Z",
+  "updatedAt": "2026-12-18T14:22:27.811Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -5328,6 +5328,32 @@
       ]
     },
     {
+      "name": "Site of the Chosen",
+      "act": "Endgame",
+      "mapCategory": "special",
+      "areaLevel": 79,
+      "questName": "Martyr of the First Edict (+1 Permanent Passive Skill Point!)",
+      "requiredObjective": "After defeating The Arbiter of Ash and unlocking the Precursor Fortress, traverse to Site of the Chosen (behind the Origin Tower), climb the stairs, and click the floating Mote of the Martyr's Power for a free permanent +1 global Passive Skill Point (once the league's first Level 100 player makes the Martyr sacrifice).",
+      "summary": "Special 1.0 Endgame Atlas node behind the Origin Tower in the Precursor Fortress granting a free permanent +1 global Passive Skill Point via the Mote of the Martyr's Power.",
+      "nextZone": "Atlas Map",
+      "exitTip": "Click the floating Mote of the Martyr's Power up the stairs (NOT the empty sacrifice chamber itself, which throws an error). Grants +1 regular global Passive Skill Point (not a Weapon Set point).",
+      "rewards": [
+        {
+          "id": "eg_site_of_the_chosen_sp",
+          "target": "Mote of the Martyr's Power (behind Origin Tower)",
+          "reward": "+1 Permanent Global Passive Skill Point (unlocked league-wide once the first Lv 100 Martyr sacrifices)",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [],
+      "sources": [
+        "maxroll",
+        "mobalytics",
+        "reddit"
+      ]
+    },
+    {
       "name": "Hidden Grotto",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
@@ -10464,7 +10490,7 @@
       "location": "The Burning Monolith (3 Citadel Crisis Fragments)",
       "damageType": "Fire / Physical (75%+ Fire Res Mandatory)",
       "watchOut": "INSTANT-KILL Flame Corridor & rapid Falling Meteor safe-circle chains! Look ahead for the NEXT safe circle the instant it spawns and sprint/roll in immediately (30%+ Move Speed boots are huge!).",
-      "special": "Main PoE2 Atlas Pinnacle Boss; unlocked by slotting Weathered + Faded + Ancient Crisis Fragments.",
+      "special": "Main PoE2 Atlas Pinnacle Boss; unlocked by slotting Weathered + Faded + Ancient Crisis Fragments. Defeating him unlocks the Precursor Fortress & Site of the Chosen behind the Origin Tower (+1 permanent global Passive Skill Point via Mote of the Martyr's Power once the league has a Lv 100 Martyr).",
       "drops": [
         "Morior Invictus",
         "Sine Aequo",
