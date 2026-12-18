@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-18T14:22:27.811Z",
+  "updatedAt": "2026-12-18T20:21:09.101Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -10561,10 +10561,11 @@
       "category": "Conquerors of Wraeclast 1.0 Bosses",
       "location": "The Sanguar Sanctuary (Warlord Vault Keys → Signets → Bloodbound Guardians)",
       "damageType": "Physical / Blood / Elemental",
-      "watchOut": "Climax boss of the Conquerors of Wraeclast 1.0 endgame storyline — multi-phase Sanguar blood-magic arena with heavy burst patterns; keep moving around guards and watch phase transitions.",
+      "watchOut": "Climax boss of the Conquerors of Wraeclast 1.0 endgame storyline — multi-phase Sanguar blood-magic arena with heavy burst patterns; keep moving around guards and watch phase transitions. Brutal Physical burst hits — bring strong Armour/ES/Deflect and avoid Sprinting during tight telegraph phases.",
       "special": "Unlocked after defeating Warlords Laukoto (Morukoa), Rithva (Lazarin), and Eldra (Rathmire) for their Vault Keys & Sevira's Signets.",
       "drops": [
-        "Bloodvial of Sevira (Reforging Bench)",
+        "Pale Sovereign's Demand (Chase Unique Diamond Jewel — Lesser/Moderate/Greater gear-tag Affinity bonuses!)",
+        "Bloodvial of Sevira (Reforging Bench — exclusive Amulet & Belt modifiers)",
         "Sevira's Signets / League Uniques",
         "The Reaper Challenge"
       ],
@@ -10585,7 +10586,8 @@
       "watchOut": "Defeat each castle lord to engage its Warlord (Laukoto of Morukoa, Rithva of Lazarin, Eldra of Rathmire) — watch faction guard adds and heavy arena bursts.",
       "special": "Each Warlord drops their Castle Vault Key + one of Sevira's Signets required to unlock Sanguar Sanctuary!",
       "drops": [
-        "Bloodvial of Rithva / Eldra (Reforging Bench)",
+        "Bloodvial of Eldra (Rathmire Castle — Reforging Bench exclusive Armour modifiers)",
+        "Bloodvial of Rithva (Lazarin Castle — Reforging Bench exclusive Ring & Amulet modifiers)",
         "Castle Vault Keys & Sevira's Signets",
         "Conqueror League Uniques"
       ],
