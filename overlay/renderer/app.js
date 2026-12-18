@@ -4268,6 +4268,7 @@ async function init() {
       guide?.howToWatch ? `Agent-specific tip (${guide.name}): ${guide.howToWatch}` : '',
       guide?.searchTip ? `PoE2 Search tip: ${guide.searchTip}` : '',
       `4. Follow the PoE2 Web Search Playbook in /api/agent/instructions (target poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2 — NEVER PoE1!). If your built-in web search is limited, ask me if I want to install Tavily MCP or Exa MCP.`,
+      `5. For Build Coach / gear / skill / passive questions, DO NOT guess DPS or EHP — call the live local Path of Building 2 & Trade APIs documented in /api/agent/instructions (GET ${inst.apiBaseUrl}/api/agent/character, POST ${inst.apiBaseUrl}/api/agent/pob/whatif, /pob/simulate-item, /pob/simulate-bundle, /pob/query, /pob/lab, and /trade/search) to verify exact numbers before answering.`,
     ].filter(Boolean).join('\n');
   };
   document.querySelectorAll('.agent-feat-copy-btn').forEach((btn) => {

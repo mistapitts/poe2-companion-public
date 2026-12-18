@@ -304,10 +304,86 @@ function saveClientConfig(patch) {
   return next;
 }
 
+function createLocalPobService() {
+  const resolveXml = (payload = {}) => {
+    const raw = String(payload?.rawXml || '').trim();
+    if (raw) return raw;
+    if (!pobBridge) return '';
+    const charName = String(payload?.characterName || loadClientConfig()?.autoCharacter?.name || '').trim();
+    return pobBridge.loadSavedBuild(charName)?.rawXml || '';
+  };
+
+  return {
+    getAvailability: () => pobEngine.getAvailability(),
+    getCharacterSnapshot: (characterName = '') => {
+      const cfg = loadClientConfig();
+      const targetName = String(characterName || cfg?.autoCharacter?.name || '').trim();
+      const build = pobBridge ? pobBridge.loadSavedBuild(targetName) : null;
+      const analysis = build ? analyzeBuild(build) : null;
+      const memory = pobBridge ? pobBridge.loadCharacterMemory(build?.characterName || targetName) : null;
+      const pobStatus = pobBridge ? pobBridge.getStatus(build?.characterName || targetName) : null;
+      return {
+        ok: true,
+        hasBuild: Boolean(build),
+        rawXmlAvailable: Boolean(build?.rawXml),
+        pobEngine: pobEngine.getAvailability(),
+        pobStatus,
+        autoCharacter: cfg?.autoCharacter || null,
+        build: build
+          ? {
+              characterName: build.characterName,
+              className: build.className,
+              ascendClassName: build.ascendClassName,
+              level: build.level,
+              mainSkill: build.mainSkill,
+              stats: build.stats,
+              equipped: build.equipped,
+              skills: build.skills,
+              passivesCount: Array.isArray(build.passives) ? build.passives.length : 0,
+              updatedAt: build.updatedAt || null,
+            }
+          : null,
+        analysis,
+        memory,
+      };
+    },
+    runLabReport: async (payload = {}) => {
+      const xml = resolveXml(payload);
+      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+      return pobEngine.runLabReport(xml, payload);
+    },
+    simulateWhatIf: async (payload = {}) => {
+      const xml = resolveXml(payload);
+      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+      return pobEngine.simulateWhatIf(xml, payload);
+    },
+    simulateItem: async (payload = {}) => {
+      const xml = resolveXml(payload);
+      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+      return pobEngine.simulateItem(xml, payload);
+    },
+    simulateBundle: async (payload = {}) => {
+      const xml = resolveXml(payload);
+      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+      return pobEngine.simulateBundle(xml, payload);
+    },
+    queryPobData: async (payload = {}) => {
+      const xml = resolveXml(payload);
+      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+      return pobEngine.queryPobData(xml, payload);
+    },
+  };
+}
+
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   const kbDir = path.join(__dirname, '..', 'kb');
-  const { server, agentInbox } = createLocalHubServer({ dataDir, kbDir, localAuthToken: localApiToken });
+  const { server, agentInbox } = createLocalHubServer({
+    dataDir,
+    kbDir,
+    localAuthToken: localApiToken,
+    pobService: createLocalPobService(),
+  });
   localServer = server;
   await new Promise((resolve) => {
     const finish = () => {

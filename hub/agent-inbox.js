@@ -205,6 +205,43 @@ Write \`${displayAnswersDir}/<question_id>.json\`:
 - **Configure custom folders:** \`POST ${base}/api/agent/config\` with \`{ "agentInboxDir": "...", "agentAnswersDir": "...", "agentSingleInbox": true, "agentFeatureInboxes": { ... } }\`
 - **Read machine-readable instructions:** \`GET ${base}/api/agent/instructions\`
 
+## Live Build Coach & Path of Building 2 Tool APIs (No Plugin Needed!)
+When answering a \`buildCoach\` question (or any gear/passive/support question), **DO NOT guess DPS, EHP, or resistance numbers** — PoE2 Companion exposes its live local headless **Path of Building 2** calculation engine and **PoE 2 Trade** client right on \`${base}\` so any local subscription agent (Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor) can run exact calculations before replying!
+
+- **Live Character Snapshot & Memory:** \`GET ${base}/api/agent/character\` (optional \`?name=<CharacterName>\`)
+  - Returns the player's latest imported PoB2 stats, equipped gear, skill groups, saved memory notes, and PoB2 engine status.
+- **Run What-If PoB2 Calculation:** \`POST ${base}/api/agent/pob/whatif\`
+  \`\`\`json
+  {
+    "selectedSkillGroups": ["Lightning Spear"],
+    "addNodeNames": ["Heart of Thunder"],
+    "removeNodeNames": [],
+    "anointNotable": "",
+    "addSupportName": "Primal Armament",
+    "removeSupportName": "",
+    "gemChanges": [{ "action": "swap", "skillGroupName": "Lightning Spear", "gemName": "Old Support", "replaceGemName": "New Support" }],
+    "slot": "",
+    "itemText": "",
+    "configOverrides": {},
+    "exportCode": false
+  }
+  \`\`\`
+- **Simulate a Single Gear Upgrade:** \`POST ${base}/api/agent/pob/simulate-item\`
+  \`{ "slot": "Weapon 1", "itemText": "<PoE 2 item text>", "selectedSkillGroups": ["Lightning Spear"] }\`
+- **Simulate a Multi-Slot Upgrade Bundle:** \`POST ${base}/api/agent/pob/simulate-bundle\`
+  \`{ "items": [{ "slot": "Boots", "itemText": "..." }, { "slot": "Ring 1", "itemText": "..." }], "selectedSkillGroups": ["Lightning Spear"] }\`
+- **Query PoB2 Full Game Database:** \`POST ${base}/api/agent/pob/query\`
+  \`{ "queryType": "skills|gems|nodes|uniques|stats", "query": "Lightning", "limit": 15 }\`
+- **Run Full PoB2 Lab Report (top supports + next passives + diagnostics):** \`POST ${base}/api/agent/pob/lab\`
+- **Live PoE 2 Trade Price Search:** \`POST ${base}/api/agent/trade/search\`
+  \`{ "itemText": "<PoE 2 item text>", "league": "Conquerors of Wraeclast" }\`
+
+### Build Coach Coaching Checklist
+1. **Verify math in PoB2 first** using the endpoints above before recommending gem swaps, passives, anoints, or gear upgrades.
+2. **Recognize the player's real damage skills independently** from their full skill list (don't assume the Shopper checkbox selection is right; tell them if it looks wrong).
+3. **Catch PoB-warrior traps:** check charge/infusion sustain, Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus disabling ailments, Rakiata's Flow vs Penetration/Curses, 0% Penetration floor, Chaos 2x damage to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop-off, and Mana sustain.
+4. **Audit Upgrade Shopper recommendations:** Build Coach questions include the player's current Upgrade Shopper plan — verify or call out anything questionable with real PoB2 math.
+
 ## Important Rules for Answering
 1. **Path of Exile 2 ONLY:** Never mix in Path of Exile 1 mechanics (no armour skill gem sockets, no PoE1 Crafting Bench, no Scouring/Alteration orbs, no PoE1 Acts 1-10).
 2. **Keep answers overlay-friendly:** Start with a 1-line TL;DR followed by 2-5 crisp bullet points.
@@ -270,6 +307,13 @@ ${Object.values(agentGuides)
       config: `${base}/api/agent/config`,
       openQuestions: displayOpenUrl,
       submitAnswer: `${base}/api/agent/questions/:id/answer`,
+      character: `${base}/api/agent/character`,
+      pobWhatIf: `${base}/api/agent/pob/whatif`,
+      pobSimulateItem: `${base}/api/agent/pob/simulate-item`,
+      pobSimulateBundle: `${base}/api/agent/pob/simulate-bundle`,
+      pobQuery: `${base}/api/agent/pob/query`,
+      pobLab: `${base}/api/agent/pob/lab`,
+      tradeSearch: `${base}/api/agent/trade/search`,
     },
     answerSchema: {
       questionId: 'string (must match folder name, e.g. q_...)',

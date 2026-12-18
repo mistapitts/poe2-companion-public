@@ -42,6 +42,7 @@ function createLocalHubServer({
   dataDir = path.join(ROOT_DIR, 'data'),
   tradeClient = null,
   currencyClient = null,
+  pobService = null,
   fetchImpl = fetch,
   watchAnswers = true,
   localAuthToken = null,
@@ -330,6 +331,103 @@ function createLocalHubServer({
       res.json({ ok: true, answer: record });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  // Live Local Build Coach & PoB2 Tool Endpoints for Subscription Agents (Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor)
+  app.get('/api/agent/character', async (req, res) => {
+    if (!pobService || typeof pobService.getCharacterSnapshot !== 'function') {
+      return res.status(503).json({
+        ok: false,
+        error: 'Local PoB2 character service is unavailable in standalone mode. Run inside PoE2 Companion desktop app.',
+      });
+    }
+    try {
+      const charName = req.query.name ? String(req.query.name).trim() : '';
+      const snap = await pobService.getCharacterSnapshot(charName);
+      res.json(snap);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to load saved PoB2 character snapshot.' });
+    }
+  });
+
+  app.post('/api/agent/pob/whatif', async (req, res) => {
+    if (!pobService || typeof pobService.simulateWhatIf !== 'function') {
+      return res.status(503).json({ ok: false, error: 'Local PoB2 calculation engine is unavailable.' });
+    }
+    try {
+      const result = await pobService.simulateWhatIf(req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'PoB2 what-if calculation failed.' });
+    }
+  });
+
+  app.post('/api/agent/pob/simulate-item', async (req, res) => {
+    if (!pobService || typeof pobService.simulateItem !== 'function') {
+      return res.status(503).json({ ok: false, error: 'Local PoB2 calculation engine is unavailable.' });
+    }
+    try {
+      const result = await pobService.simulateItem(req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'PoB2 item simulation failed.' });
+    }
+  });
+
+  app.post('/api/agent/pob/simulate-bundle', async (req, res) => {
+    if (!pobService || typeof pobService.simulateBundle !== 'function') {
+      return res.status(503).json({ ok: false, error: 'Local PoB2 calculation engine is unavailable.' });
+    }
+    try {
+      const result = await pobService.simulateBundle(req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'PoB2 bundle simulation failed.' });
+    }
+  });
+
+  app.post('/api/agent/pob/query', async (req, res) => {
+    if (!pobService || typeof pobService.queryPobData !== 'function') {
+      return res.status(503).json({ ok: false, error: 'Local PoB2 calculation engine is unavailable.' });
+    }
+    try {
+      const result = await pobService.queryPobData(req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'PoB2 database query failed.' });
+    }
+  });
+
+  app.post('/api/agent/pob/lab', async (req, res) => {
+    if (!pobService || typeof pobService.runLabReport !== 'function') {
+      return res.status(503).json({ ok: false, error: 'Local PoB2 calculation engine is unavailable.' });
+    }
+    try {
+      const result = await pobService.runLabReport(req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'PoB2 Lab report failed.' });
+    }
+  });
+
+  app.post('/api/agent/trade/search', async (req, res) => {
+    try {
+      const cfg = loadConfig(settingsPath);
+      const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast').trim();
+      let parsedItem = req.body?.parsedItem || null;
+      if (!parsedItem && req.body?.itemText) {
+        parsedItem = parsePoe2Item(String(req.body.itemText));
+      }
+      if (!parsedItem || typeof parsedItem !== 'object') {
+        return res.status(400).json({ ok: false, error: 'Provide either itemText (raw PoE 2 Ctrl+C item) or parsedItem.' });
+      }
+      const selectedMods = Array.isArray(req.body?.selectedMods) ? req.body.selectedMods : undefined;
+      const options = req.body?.options && typeof req.body.options === 'object' ? req.body.options : {};
+      const result = await trade.search({ league, parsedItem, selectedMods, options });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err?.message || 'PoE2 Trade search failed.' });
     }
   });
 
@@ -1350,8 +1448,27 @@ function createLocalHubServer({
         labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
       }
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const localToolsAvailable = Boolean(pobService) && pobEngineAvailable !== false;
+      const agentBase = agentInbox.apiBaseUrl || 'http://127.0.0.1:4829';
+      const localCoachHarnessBlock = !hasKey
+        ? [
+            '[LOCAL BUILD COACH HARNESS — LIVE PoB2 & TRADE TOOLS]',
+            localToolsAvailable
+              ? `Live local Path of Building 2 calculation APIs are AVAILABLE on ${agentBase} — ALWAYS verify DPS/EHP/res math in PoB2 instead of guessing!`
+              : `Local PoB2 calculation engine is currently unavailable (answer from the supplied PoB2 snapshot, Lab & Shopper data and note what could not be simulated).`,
+            `- Live Character Snapshot & Memory: GET ${agentBase}/api/agent/character`,
+            `- Run What-If Calculation (gems/supports/passives/anoints/gear/config): POST ${agentBase}/api/agent/pob/whatif`,
+            `- Simulate Single Item Upgrade: POST ${agentBase}/api/agent/pob/simulate-item (body: { "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] })`,
+            `- Simulate Multi-Item Upgrade Bundle: POST ${agentBase}/api/agent/pob/simulate-bundle (body: { "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] })`,
+            `- Query PoB2 Full Database (skills/gems/nodes/uniques/stats): POST ${agentBase}/api/agent/pob/query (body: { "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 })`,
+            `- Live PoE 2 Trade Market Lookup: POST ${agentBase}/api/agent/trade/search (body: { "itemText": "...", "league": "${league}" })`,
+            `- Coaching Rules: (1) Path of Exile 2 (1.0) ONLY. (2) Identify their real damage skill(s) independently from their full skill list (don't blindly trust checked Shopper skills). (3) Verify DPS/EHP numbers with the PoB2 endpoints above before recommending swaps. (4) Check charge/infusion sustain & catch PoB-warrior traps (Ambrosia, Hit and Run, Elemental Focus, Rakiata's Flow, 0% pen floor, Chaos 2x to ES, ranged accuracy drop, mana sustain). (5) Audit the Upgrade Shopper plan below if anything looks off!`,
+            `- Full endpoint schemas: GET ${agentBase}/api/agent/instructions`,
+          ].join('\n')
+        : '';
       const fullPrompt = [
-        `League: ${league} | Budget: ${budget} | Mode: ${hasKey ? (pobEngineAvailable !== false ? 'Local PoB2 Engine AVAILABLE (use simRequests for verified math!)' : 'Local PoB2 Engine UNAVAILABLE') : 'Local Agent Inbox (snapshot-only — answer directly from the supplied PoB2 stats, Lab & Shopper data without requesting tool calls)'}${hasKey ? ` | Sim Round: ${safeRound}/2` : ''}`,
+        `League: ${league} | Budget: ${budget} | Mode: ${hasKey ? (pobEngineAvailable !== false ? 'Local PoB2 Engine AVAILABLE (use simRequests for verified math!)' : 'Local PoB2 Engine UNAVAILABLE') : (localToolsAvailable ? `Local Agent Inbox WITH LIVE PoB2 & Trade Tool APIs (${agentBase}/api/agent/pob/*)` : 'Local Agent Inbox (snapshot-only — PoB2 engine currently unavailable)')}${hasKey ? ` | Sim Round: ${safeRound}/2` : ''}`,
+        localCoachHarnessBlock,
         `User's Currently Checked Main Damage Skills (for Shopper/Lab): ${checkedSkillsText}`,
         playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
         dreamNotes?.length ? `Player Long-Term Memory Notes:\n- ${dreamNotes.join('\n- ')}` : '',
