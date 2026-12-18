@@ -3879,12 +3879,16 @@ async function init() {
   }
 
   async function closeTutorial(markSeen = true) {
-    await savePage1PrefsIfPresent();
     state.tutorialOpen = false;
     $('tutorial-shell').classList.add('hidden');
     api.setInteractive(false);
+    try {
+      await savePage1PrefsIfPresent();
+    } catch { /* ignore */ }
     if (markSeen && !state.clientConfig?.hasSeenTutorial) {
-      state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
+      try {
+        state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
+      } catch { /* ignore */ }
     }
   }
 
@@ -5003,14 +5007,28 @@ async function checkForPublicUpdates(manual = false) {
     api.openExternal?.(url);
   });
   checkForPublicUpdates(false);
+  // Defensive failsafe: never allow an invisible transparent overlay to trap desktop clicks
+  document.addEventListener('mousedown', (e) => {
+    const modalHidden = $('modal-shell')?.classList.contains('hidden');
+    const tutorialHidden = $('tutorial-shell')?.classList.contains('hidden');
+    if (modalHidden && tutorialHidden && !state.hudEditMode && !e.target?.closest?.('.hud-widget')) {
+      state.modalOpen = false;
+      state.tutorialOpen = false;
+      api.setInteractive(false);
+    }
+  });
+
   api.onHotkeyErrors?.((list) => {
     if (Array.isArray(list) && list.length) {
       showToast('⚠ Hotkey Already In Use', list.join(' '));
     }
   });
+  // Signal main process ONLY after all IPC listeners & DOM handlers are wired so first-run UI opens cleanly
+  api.notifyRendererReady?.();
 }
 
 init().catch((err) => {
   console.error('[PoE2 Companion] Startup init failed:', err);
+  try { api.setInteractive(false); } catch { /* ignore */ }
   try { showToast('Startup Error', err?.message || 'Overlay failed to initialize cleanly.'); } catch { /* ignore */ }
 });

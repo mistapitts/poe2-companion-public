@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('poe2Overlay', {
   setInteractive: (interactive) => ipcRenderer.send('overlay:set-interactive', Boolean(interactive)),
   setHoverPassthrough: (allowClick) => ipcRenderer.send('overlay:hover-passthrough', Boolean(allowClick)),
+  notifyRendererReady: () => ipcRenderer.send('overlay:renderer-ready'),
   getAppVersion: () => ipcRenderer.invoke('overlay:get-app-version'),
   getLocalApiUrl: () => ipcRenderer.invoke('overlay:get-local-api-url'),
   getLocalApiToken: () => ipcRenderer.invoke('overlay:get-local-api-token'),

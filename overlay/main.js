@@ -51,15 +51,39 @@ if (!gotSingleInstanceLock) {
 } else {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      setOverlayInteractive(true);
-      mainWindow.webContents.send('overlay:open-drawer', { tab: 'ask' });
+      dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
     }
   });
 }
 
+let rendererReady = false;
+let pendingRendererEvents = [];
+
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
     mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function dispatchToRenderer(channel, payload) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents) return;
+  if (!rendererReady) {
+    pendingRendererEvents.push({ channel, payload });
+    if (pendingRendererEvents.length > 20) pendingRendererEvents.shift();
+    return;
+  }
+  mainWindow.webContents.send(channel, payload);
+}
+
+function hideOverlayCompletely() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    mainWindow.setFocusable(false);
+    mainWindow.setAlwaysOnTop(false);
+    if (mainWindow.isVisible()) mainWindow.hide();
+  } catch {
+    // ignore
   }
 }
 let tray = null;
@@ -398,13 +422,17 @@ async function isExternalSnipToolFocused(title, { allowProcessProbe = false } = 
 }
 
 function setOverlayInteractive(interactive) {
-  modalOrEditInteractive = Boolean(interactive);
+  const nextInteractive = Boolean(interactive);
+  if (nextInteractive && !rendererReady) {
+    return;
+  }
+  modalOrEditInteractive = nextInteractive;
   lastHoverAllowClick = false;
   focusCheckGen += 1;
   const opGen = focusCheckGen;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
-  if (interactive) {
+  if (nextInteractive) {
     if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
     externalTradeHandoff = false;
     externalSnipActive = false;
@@ -430,6 +458,7 @@ function setOverlayInteractive(interactive) {
     if (shouldRefocusPoe2) {
       isFlushingFrame = true;
       try {
+        mainWindow.setAlwaysOnTop(false);
         if (mainWindow.isVisible()) mainWindow.hide();
       } finally {
         setTimeout(() => {
@@ -446,6 +475,8 @@ function setOverlayInteractive(interactive) {
             if (cfg.onlyShowInPoe2 === false && !mainWindow.isDestroyed()) {
               mainWindow.setAlwaysOnTop(true, 'screen-saver');
               mainWindow.showInactive();
+            } else {
+              hideOverlayCompletely();
             }
             return;
           }
@@ -458,7 +489,7 @@ function setOverlayInteractive(interactive) {
         }).catch(() => {});
       }, 60);
     } else if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
-      mainWindow.hide();
+      hideOverlayCompletely();
     } else {
       flushOverlayWindowFrame();
     }
@@ -560,8 +591,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
   if (includeScreenshot) screenshotBase64 = await captureScreenBase64();
 
   const pauseInfo = await maybePausePoe2BeforeOpening();
-  setOverlayInteractive(true);
-  mainWindow.webContents.send('overlay:open-ask', {
+  dispatchToRenderer('overlay:open-ask', {
     itemText,
     screenshotBase64,
     zone: logWatcher ? logWatcher.currentZone : null,
@@ -713,8 +743,7 @@ async function triggerPriceCheck() {
   const focused = await winInput.isPoe2Focused();
   const itemText = focused ? await captureItemFromCursor('price') : '';
   const pauseInfo = await maybePausePoe2BeforeOpening({ knownFocused: focused });
-  setOverlayInteractive(true);
-  mainWindow.webContents.send('overlay:open-price-check', {
+  dispatchToRenderer('overlay:open-price-check', {
     itemText,
     ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
@@ -760,12 +789,11 @@ function registerPrimaryHotkeys(cfg) {
   tryReg('Price Check', hk.priceCheck, () => triggerPriceCheck());
   tryReg('Open Overlay', hk.drawer, async () => {
     await maybePausePoe2BeforeOpening();
-    setOverlayInteractive(true);
-    mainWindow?.webContents.send('overlay:open-drawer', { tab: 'kb' });
+    dispatchToRenderer('overlay:open-drawer', { tab: 'kb' });
   });
-  tryReg('Connected Zones', hk.connectedZones, () => mainWindow?.webContents.send('overlay:toggle-connected-zones'));
-  tryReg('Minimize Zone HUD', hk.toggleZoneMinimize, () => mainWindow?.webContents.send('overlay:toggle-zone-minimize'));
-  tryReg('Edit HUD', hk.editHud, () => mainWindow?.webContents.send('overlay:toggle-hud-edit'));
+  tryReg('Connected Zones', hk.connectedZones, () => dispatchToRenderer('overlay:toggle-connected-zones'));
+  tryReg('Minimize Zone HUD', hk.toggleZoneMinimize, () => dispatchToRenderer('overlay:toggle-zone-minimize'));
+  tryReg('Edit HUD', hk.editHud, () => dispatchToRenderer('overlay:toggle-hud-edit'));
   if (hotkeyRegistrationErrors.length && mainWindow && !mainWindow.isDestroyed()) {
     setTimeout(() => {
       try {
@@ -844,7 +872,7 @@ async function syncPoe2FocusAndMacros() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const inPob = /path of building/i.test(title);
   if (inPob && !modalOrEditInteractive) {
-    if (mainWindow.isVisible()) mainWindow.hide();
+    hideOverlayCompletely();
     return;
   }
   if (snipInProgress) {
@@ -866,11 +894,14 @@ async function syncPoe2FocusAndMacros() {
     try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
   }
   if (cfg.onlyShowInPoe2 === false) {
-    if (!mainWindow.isVisible()) mainWindow.showInactive();
+    if (!mainWindow.isVisible()) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.showInactive();
+    }
     return;
   }
 
-  if (modalOrEditInteractive || inOverlay) {
+  if (modalOrEditInteractive) {
     if (externalTradeHandoff) {
       if (inPoe2 || inOverlay) {
         externalTradeHandoff = false;
@@ -909,11 +940,13 @@ async function syncPoe2FocusAndMacros() {
       mainWindow.showInactive();
     }
   } else if (mainWindow.isVisible()) {
-    mainWindow.hide();
+    hideOverlayCompletely();
   }
 }
 
 function createWindow() {
+  rendererReady = false;
+  pendingRendererEvents = [];
   const fullBounds = screen.getPrimaryDisplay().bounds;
 
   mainWindow = new BrowserWindow({
@@ -933,7 +966,7 @@ function createWindow() {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     skipTaskbar: true,
     hasShadow: false,
     backgroundMaterial: 'none',
@@ -947,7 +980,6 @@ function createWindow() {
 
   mainWindow.setMenu(null);
   mainWindow.setMenuBarVisibility(false);
-  mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
 
@@ -1017,20 +1049,14 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {
+    // NEVER turn interactive or fire IPC here before renderer init() registers its listeners
+    // (otherwise the fullscreen transparent window captures all desktop clicks with no UI shown!).
     const cfg = loadClientConfig();
-    if (!cfg.hasSeenTutorial && !launchedInAutostart) {
-      setOverlayInteractive(true);
-      mainWindow?.webContents.send('overlay:open-tutorial');
-    } else if (launchedInAutostart || cfg.onlyShowInPoe2 !== false) {
-      mainWindow?.hide();
+    if (launchedInAutostart || cfg.onlyShowInPoe2 !== false) {
+      hideOverlayCompletely();
     } else {
+      mainWindow?.setAlwaysOnTop(true, 'screen-saver');
       mainWindow?.showInactive();
-    }
-    if (logWatcher?.currentZone) {
-      mainWindow?.webContents.send('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
-    }
-    if (logWatcher?.character) {
-      mainWindow?.webContents.send('overlay:character-updated', logWatcher.character);
     }
   });
 }
@@ -1068,15 +1094,13 @@ function updateTrayStatusMenu() {
     {
       label: 'Open PoE2 Companion Window',
       click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'ask' });
+        dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
       },
     },
     {
       label: 'Build Advisor & PoB2 Lab',
       click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'build' });
+        dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
       },
     },
     {
@@ -1090,26 +1114,23 @@ function updateTrayStatusMenu() {
     {
       label: 'AI Provider & API Key Setup',
       click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'aiSetup' });
+        dispatchToRenderer('overlay:open-drawer', { tab: 'aiSetup' });
       },
     },
     {
       label: 'Move & Resize HUD (Alt+L)',
-      click: () => mainWindow?.webContents.send('overlay:toggle-hud-edit'),
+      click: () => dispatchToRenderer('overlay:toggle-hud-edit'),
     },
     {
       label: 'Starter Guide & Tutorial',
       click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-tutorial');
+        dispatchToRenderer('overlay:open-tutorial');
       },
     },
     {
       label: 'Settings',
       click: () => {
-        setOverlayInteractive(true);
-        mainWindow?.webContents.send('overlay:open-drawer', { tab: 'settings' });
+        dispatchToRenderer('overlay:open-drawer', { tab: 'settings' });
       },
     },
     { type: 'separator' },
@@ -1193,6 +1214,26 @@ app.whenReady().then(async () => {
 
   focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
 
+  ipcMain.on('overlay:renderer-ready', () => {
+    if (rendererReady) return;
+    rendererReady = true;
+    const cfg = loadClientConfig();
+    if (logWatcher?.currentZone) {
+      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
+    }
+    if (logWatcher?.character) {
+      sendToRenderer('overlay:character-updated', logWatcher.character);
+    }
+    const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
+    const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
+    for (const ev of queued) {
+      sendToRenderer(ev.channel, ev.payload);
+    }
+    if (!hasPendingUiOpen && !cfg.hasSeenTutorial && !launchedInAutostart) {
+      // Renderer opens #tutorial-shell FIRST and then calls api.setInteractive(true)
+      sendToRenderer('overlay:open-tutorial');
+    }
+  });
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
   ipcMain.on('overlay:log-action', (_e, payload) => {
@@ -1474,10 +1515,9 @@ app.whenReady().then(async () => {
     winInput,
     shouldAutoClosePob: () => Boolean(loadClientConfig().autoClosePobAfterImport),
     onBuildImported: (payload) => {
-      sendToRenderer('overlay:pob-imported', payload);
+      dispatchToRenderer('overlay:pob-imported', payload);
       if (payload?.autoClosedPob && mainWindow && !mainWindow.isDestroyed()) {
-        setOverlayInteractive(true);
-        sendToRenderer('overlay:open-drawer', { tab: 'build' });
+        dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
       }
     },
     onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
