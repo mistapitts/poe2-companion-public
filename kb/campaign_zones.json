@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-18T20:21:09.101Z",
+  "updatedAt": "2026-12-19T08:23:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -4076,7 +4076,7 @@
       "questName": "Act 5 — Oriath Campaign (Eternal Pantheon)",
       "requiredObjective": "Speak with Innocence, solve the Ring of Statues puzzle (unique jewelry cache), and defeat Phanos, Last Disciple of Auria to continue into The Hallowed Tombs.",
       "nextZone": "The Hallowed Tombs",
-      "exitTip": "Optional Ring of Statues puzzle (unique jewelry cache): 8 statues around a chest — clicking one flips itself + both neighbors. Quick solver: if 3 are down in a row, click the middle one; to flip a single statue (#1) alone, click 1, 3, 4, 6, 7 in order!",
+      "exitTip": "Optional Ring of Statues puzzle (unique jewelry cache): 8 statues around a chest — clicking one flips itself + both neighbors. Quick solver: if 3 are down in a row, click the middle one; to flip a single statue (#1) alone, click 1, 3, 4, 6, 7 in order! Optional Dark Descent POI: in the cathedral dead-end hall with a corrupted shrine, step on the hidden floor switch to lower the lift to Shrine of the Dark Brother (Severian, Cleric of Sin — extra loot/XP, no permanent stat).",
       "bossTips": {
         "boss": "Phanos, Last Disciple of Auria",
         "damageType": "Fire / Lightning / Chaos / Physical",
@@ -4767,7 +4767,7 @@
       "questName": "Act 6 — Dreamscapes (Save Doryani)",
       "requiredObjective": "Defeat the nightmare self, open its cocoon, speak to your ally, and return to Corrupted Expanse.",
       "nextZone": "Corrupted Expanse",
-      "exitTip": "Follow the dreamscape path to Doryani's encounter.",
+      "exitTip": "Follow the dreamscape path to Doryani's encounter. Optional POI: Discarded Prototype (rare demon-construct with lightning eye-beam/colossus shift) clears the map icon for extra loot/XP (no permanent stat — safe to skip on speedruns).",
       "bossTips": {
         "boss": "Doryani, the Prodigium",
         "damageType": "Lightning / Fire",
