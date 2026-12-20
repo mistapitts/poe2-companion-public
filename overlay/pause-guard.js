@@ -1,8 +1,8 @@
 /**
- * Smart Auto-Pause safety checks (100% read-only & GGG-safe):
- * 1) Recognizes safe Town & Hideout zones so Auto-Pause skips when you can't die.
+ * Local Auto-Pause heuristics:
+ * 1) Recognizes Town & Hideout zones to skip unnecessary pause attempts.
  * 2) Recognizes PoE2 pause screens (Escape menu, Passive Tree, Atlas Tree) from
- *    Windows built-in offline OCR text so Auto-Pause never accidentally unpauses!
+ *    Windows built-in offline OCR text to reduce accidental unpause risk.
  */
 
 const SAFE_TOWN_NAMES = new Set([

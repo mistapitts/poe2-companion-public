@@ -5,10 +5,11 @@ const { ensureDir, atomicWriteJson } = require('./config');
 const POE_NINJA_EXCHANGE = 'https://poe.ninja/poe2/api/economy/exchange/current/overview';
 const POE_NINJA_STASH = 'https://poe.ninja/poe2/api/economy/stash/current/item/overview';
 const POE_NINJA_SEARCH = 'https://poe.ninja/poe2/api/economy/exchange/current/search';
-const USER_AGENT = 'poe2-companion/1.0 (poe2-overlay)';
+const { version } = require('../package.json');
+const USER_AGENT = `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
-// Complete 1:1 mirror of ALL 24 PoE 2 categories live on poe.ninja (General Exchange + Equipment Uniques + Atlas Tablets)
+// PoE 2 economy overview categories from poe.ninja (General Exchange + Equipment Uniques + Atlas Tablets)
 const NINJA_CATEGORIES = [
   // Group: General (Currency Exchange API)
   { id: 'Currency', label: 'Currency', slug: 'currency', icon: '🪙', group: 'General', view: 'exchange' },
@@ -151,7 +152,8 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 }
 
 class CurrencyRatesClient {
-  constructor(cacheDir) {
+  constructor(cacheDir, { fetchImpl = fetch } = {}) {
+    this.fetchImpl = fetchImpl;
     this.cacheDir = path.resolve(cacheDir);
     ensureDir(this.cacheDir);
   }
@@ -186,23 +188,22 @@ class CurrencyRatesClient {
     const cat = NINJA_CATEGORIES.find((c) => c.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
     const p = this._cachePath(league, cat.id);
 
-    if (!forceRefresh && fs.existsSync(p)) {
-      try {
-        const cached = JSON.parse(fs.readFileSync(p, 'utf8'));
-        if (Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
-          return { ...cached.data, cached: true };
-        }
-      } catch {
-        // ignore bad cache
-      }
+    let cached = null;
+    try { cached = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* ignore bad/missing cache */ }
+    if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
+      return { ...cached.data, cached: true };
     }
 
     try {
       const endpoint = cat.view === 'stash' ? POE_NINJA_STASH : POE_NINJA_EXCHANGE;
       const url = `${endpoint}?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`;
-      const res = await fetch(url, {
-        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      const res = await this.fetchImpl(url, {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...(cached?.data && cached.etag ? { 'If-None-Match': cached.etag } : {}) },
       });
+      if (res.status === 304 && cached?.data) {
+        atomicWriteJson(p, { ...cached, savedAt: Date.now(), etag: res.headers?.get?.('ETag') || cached.etag });
+        return { ...cached.data, cached: true };
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
 
@@ -347,7 +348,7 @@ class CurrencyRatesClient {
         rates: enriched,
       };
       if (enriched.length) {
-        atomicWriteJson(p, { savedAt: Date.now(), data: payload });
+        atomicWriteJson(p, { savedAt: Date.now(), etag: res.headers?.get?.('ETag') || null, data: payload });
       }
       return { ...payload, cached: false };
     } catch (err) {
@@ -383,25 +384,24 @@ class CurrencyRatesClient {
 
   async getSearchIndex(league = 'Conquerors of Wraeclast', { forceRefresh = false } = {}) {
     const p = this._searchIndexCachePath(league);
-    if (!forceRefresh && fs.existsSync(p)) {
-      try {
-        const cached = JSON.parse(fs.readFileSync(p, 'utf8'));
-        if (Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS && cached.items) {
-          return cached.items;
-        }
-      } catch {
-        // ignore bad cache
-      }
+    let cached = null;
+    try { cached = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* ignore bad/missing cache */ }
+    if (!forceRefresh && cached?.items && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
+      return cached.items;
     }
     const url = `${POE_NINJA_SEARCH}?league=${encodeURIComponent(league)}`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+    const res = await this.fetchImpl(url, {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...(cached?.items && cached.etag ? { 'If-None-Match': cached.etag } : {}) },
     });
+    if (res.status === 304 && cached?.items) {
+      atomicWriteJson(p, { ...cached, savedAt: Date.now(), etag: res.headers?.get?.('ETag') || cached.etag });
+      return cached.items;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     const items = json?.items && typeof json.items === 'object' ? json.items : {};
     if (Object.keys(items).length) {
-      atomicWriteJson(p, { savedAt: Date.now(), items });
+      atomicWriteJson(p, { savedAt: Date.now(), etag: res.headers?.get?.('ETag') || null, items });
     }
     return items;
   }

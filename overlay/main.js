@@ -7,7 +7,6 @@ const {
   BrowserWindow,
   globalShortcut,
   clipboard,
-  desktopCapturer,
   ipcMain,
   screen,
   shell,
@@ -15,6 +14,7 @@ const {
   Menu,
   nativeImage,
   dialog,
+  safeStorage,
 } = require('electron');
 
 const { createLocalHubServer } = require('../hub/server');
@@ -30,6 +30,7 @@ const {
 const { resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');
 const { ClientLogWatcher } = require('./client-log');
 const { DiagnosticLogRecorder } = require('./diagnostic-log');
+const { defaultLegalAcceptance, hasCurrentLegalAcceptance, makeLegalAcceptance, legalStatus, readLegalDocument } = require('./legal-consent');
 const {
   scanClientLogForVerisium,
   matchRuneshapeTomeOcr,
@@ -51,7 +52,8 @@ if (!gotSingleInstanceLock) {
 } else {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
+      if (legalWelcomeActive) showLegalWelcomeWindow();
+      else if (acceptedServicesStarted) dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
     }
   });
 }
@@ -112,6 +114,10 @@ const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell })
 let pobBridge = null;
 let logWatcher = null;
 let diagLog = null;
+let acceptedServicesStarted = false;
+let acceptedServicesStart = null;
+let legalWelcomeActive = false;
+let legalAcceptedThisLaunch = false;
 
 function getClientConfigPath() {
   return path.join(app.getPath('userData'), 'overlay-config.json');
@@ -142,6 +148,9 @@ function getDefaultClientConfig() {
     skipPauseInTown: true,
     pauseKey: 'esc',
     hasSeenTutorial: false,
+    legalAcceptance: defaultLegalAcceptance(),
+    jitSeen: { screenCapture: false, voiceDictation: false },
+    autoCheckUpdatesAndGuides: true,
     hotkeys: {
       itemAsk: 'Alt+Q',
       screenAsk: 'Alt+S',
@@ -216,6 +225,8 @@ function loadClientConfig() {
       const merged = {
         ...defaults,
         ...saved,
+        legalAcceptance: { ...defaults.legalAcceptance, ...(saved.legalAcceptance || {}) },
+        jitSeen: { ...defaults.jitSeen, ...(saved.jitSeen || {}) },
         hotkeys: { ...defaults.hotkeys, ...(saved.hotkeys || {}) },
         quickChatHotkeys: Array.isArray(saved.quickChatHotkeys) && saved.quickChatHotkeys.length
           ? saved.quickChatHotkeys
@@ -383,21 +394,31 @@ async function startEmbeddedLocalApi() {
     kbDir,
     localAuthToken: localApiToken,
     pobService: createLocalPobService(),
+    safeStorage,
+    isLegalAccepted: () => hasCurrentLegalAcceptance(loadClientConfig()),
   });
   localServer = server;
-  await new Promise((resolve) => {
-    const finish = () => {
-      const addr = server.address();
-      localApiUrl = `http://127.0.0.1:${addr.port}`;
-      agentInbox.configure({ apiBaseUrl: localApiUrl });
+  const listen = (port) => new Promise((resolve, reject) => {
+    const onError = (error) => reject(error);
+    server.once('error', onError);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', onError);
       resolve();
-    };
-    server.once('error', () => {
-      // Fallback to any free port if 4829 is occupied
-      server.listen(0, '127.0.0.1', finish);
     });
-    server.listen(4829, '127.0.0.1', finish);
   });
+  try {
+    try { await listen(4829); }
+    catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      await listen(0);
+    }
+    localApiUrl = `http://127.0.0.1:${server.address().port}`;
+    agentInbox.configure({ apiBaseUrl: localApiUrl });
+  } catch (error) {
+    try { server.close(); } catch { /* ignore */ }
+    localServer = null;
+    throw error;
+  }
 }
 
 const { normalizeRawPoeItemText, isLikelyPoeItem } = require('../hub/item-parser');
@@ -440,18 +461,13 @@ async function captureItemFromCursor(mode = 'price') {
   return '';
 }
 
-async function captureScreenBase64() {
-  const primary = screen.getPrimaryDisplay();
-  const { width, height } = primary.size;
-  const targetWidth = Math.min(width, 1920);
-  const targetHeight = Math.min(height, 1080);
-
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width: targetWidth, height: targetHeight },
-  });
-  if (!sources.length) return null;
-  return sources[0].thumbnail.toDataURL();
+async function captureGameFrame() {
+  try {
+    const frame = await winInput.captureForegroundPoe2Frame();
+    return frame?.ok && frame.dataUrl ? frame : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
+  } catch {
+    return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
+  }
 }
 
 function flushOverlayWindowFrame() {
@@ -499,6 +515,7 @@ async function isExternalSnipToolFocused(title, { allowProcessProbe = false } = 
 
 function setOverlayInteractive(interactive) {
   const nextInteractive = Boolean(interactive);
+  if (legalWelcomeActive || !acceptedServicesStarted) return;
   if (nextInteractive && !rendererReady) {
     return;
   }
@@ -573,7 +590,7 @@ function setOverlayInteractive(interactive) {
 }
 
 function setHoverPassthrough(allowClick) {
-  if (modalOrEditInteractive) return;
+  if (legalWelcomeActive || !acceptedServicesStarted || modalOrEditInteractive) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const next = Boolean(allowClick);
   if (next === lastHoverAllowClick) return;
@@ -588,27 +605,23 @@ function setHoverPassthrough(allowClick) {
   }
 }
 
-async function isPoe2ScreenAlreadyPaused() {
+async function isPoe2ScreenAlreadyPaused(capturedFrame) {
   if (process.platform !== 'win32') return false;
   let tmpPath = null;
   try {
-    const pt = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(pt) || screen.getPrimaryDisplay();
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
-    });
-    if (!sources.length) return 'unknown';
-    const matched = sources.find((s) => String(s.display_id) === String(display?.id)) || sources[0];
-    const thumb = matched.thumbnail;
+    // The screenshot hotkeys reuse their single verified game frame for OCR.
+    // Other manual overlay hotkeys also require a window-only capture.
+    const dataUrl = capturedFrame === undefined ? (await captureGameFrame()).dataUrl : capturedFrame;
+    if (!dataUrl) return 'unknown';
+    const thumb = nativeImage.createFromDataURL(dataUrl);
     const size = thumb.getSize();
     if (!size.width || !size.height) return 'unknown';
 
     const cropRect = {
       x: Math.floor(size.width * 0.22),
       y: 0,
-      width: Math.max(120, Math.floor(size.width * 0.56)),
-      height: Math.max(120, Math.floor(size.height * 0.82)),
+      width: Math.max(1, Math.floor(size.width * 0.56)),
+      height: Math.max(1, Math.floor(size.height * 0.82)),
     };
     const croppedPng = thumb.crop(cropRect).toPNG();
     tmpPath = path.join(os.tmpdir(), `poe2-pause-check-${process.pid}-${Date.now()}.png`);
@@ -630,7 +643,7 @@ async function isPoe2ScreenAlreadyPaused() {
   }
 }
 
-async function maybePausePoe2BeforeOpening({ knownFocused = null } = {}) {
+async function maybePausePoe2BeforeOpening({ knownFocused = null, capturedFrame } = {}) {
   const cfg = loadClientConfig();
   const curZone = logWatcher ? logWatcher.currentZone : '';
   const inSafeZone = isSafeTownOrHideout(curZone);
@@ -642,7 +655,7 @@ async function maybePausePoe2BeforeOpening({ knownFocused = null } = {}) {
   const focused = knownFocused !== null ? Boolean(knownFocused) : await winInput.isPoe2Focused();
   if (!focused) return { paused: false, inSafeZone, reason: 'not-focused' };
 
-  const pauseState = await isPoe2ScreenAlreadyPaused();
+  const pauseState = await isPoe2ScreenAlreadyPaused(capturedFrame);
   if (pauseState === true) {
     return { paused: true, inSafeZone, reason: 'already-paused' };
   }
@@ -658,62 +671,37 @@ async function maybePausePoe2BeforeOpening({ knownFocused = null } = {}) {
   return { paused: false, inSafeZone, reason: 'pause-failed' };
 }
 
+let askScreenshotInFlight = false;
+
 async function triggerAskMode({ includeItem = false, includeScreenshot = false }) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  let itemText = '';
-  let screenshotBase64 = null;
-
-  if (includeItem) itemText = await captureItemFromCursor();
-  if (includeScreenshot) screenshotBase64 = await captureScreenBase64();
-
-  const pauseInfo = await maybePausePoe2BeforeOpening();
-  dispatchToRenderer('overlay:open-ask', {
-    itemText,
-    screenshotBase64,
-    zone: logWatcher ? logWatcher.currentZone : null,
-    gamePaused: pauseInfo.paused,
-    inSafeZone: pauseInfo.inSafeZone,
-    pauseReason: pauseInfo.reason,
-  });
+  if (!mainWindow || mainWindow.isDestroyed() || !acceptedServicesStarted) return;
+  if (includeScreenshot && askScreenshotInFlight) return;
+  if (includeScreenshot) askScreenshotInFlight = true;
+  try {
+    const frame = includeScreenshot ? await captureGameFrame() : null;
+    const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
+    const captureError = frame && !frame.ok ? frame.code : null;
+    const itemText = includeItem && !captureError ? await captureItemFromCursor() : '';
+    const pauseInfo = captureError
+      ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
+      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined });
+    dispatchToRenderer('overlay:open-ask', {
+      itemText,
+      screenshotBase64,
+      captureError,
+      zone: logWatcher ? logWatcher.currentZone : null,
+      gamePaused: pauseInfo.paused,
+      inSafeZone: pauseInfo.inSafeZone,
+      pauseReason: pauseInfo.reason,
+    });
+  } finally {
+    if (includeScreenshot) askScreenshotInFlight = false;
+  }
 }
 
 let snipInProgress = false;
 let snipGen = 0;
 let snipStartedAt = 0;
-
-async function captureCursorRegionOcr() {
-  try {
-    const pt = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(pt) || screen.getPrimaryDisplay();
-    const { width, height } = display.size;
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: Math.min(width, 1920), height: Math.min(height, 1080) },
-    });
-    const matched = sources.find((s) => String(s.display_id || '') === String(display.id)) || sources[0];
-    const img = matched?.thumbnail;
-    if (!img || img.isEmpty()) return '';
-    const sz = img.getSize();
-    const scaleX = sz.width / Math.max(1, width);
-    const scaleY = sz.height / Math.max(1, height);
-    const cx = Math.round((pt.x - display.bounds.x) * scaleX);
-    const cy = Math.round((pt.y - display.bounds.y) * scaleY);
-    const cropW = Math.min(sz.width, Math.round(760 * scaleX));
-    const cropH = Math.min(sz.height, Math.round(620 * scaleY));
-    const x = Math.max(0, Math.min(sz.width - cropW, cx - Math.round(cropW / 2)));
-    const y = Math.max(0, Math.min(sz.height - cropH, cy - Math.round(cropH / 2)));
-    const cropped = img.crop({ x, y, width: cropW, height: cropH });
-    const tmpPath = path.join(os.tmpdir(), `poe2_ritual_ocr_${Date.now()}.png`);
-    fs.writeFileSync(tmpPath, cropped.toPNG());
-    try {
-      return (await winInput.ocrImageFile(tmpPath, 1800)) || '';
-    } finally {
-      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    }
-  } catch {
-    return '';
-  }
-}
 
 async function captureScreenSnipFromUser() {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Overlay window unavailable.' };
@@ -1061,6 +1049,7 @@ function createWindow() {
 
   // Guard against Windows 11 DWM white caption bar on blur, AND auto-close overlay cleanly if user Alt+Tabs to another app!
   mainWindow.on('blur', () => {
+    if (legalWelcomeActive || !acceptedServicesStarted) return;
     if (isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
     if (!modalOrEditInteractive) {
       try {
@@ -1127,8 +1116,9 @@ function createWindow() {
   mainWindow.webContents.once('did-finish-load', () => {
     // NEVER turn interactive or fire IPC here before renderer init() registers its listeners
     // (otherwise the fullscreen transparent window captures all desktop clicks with no UI shown!).
+    if (legalWelcomeActive) return;
     const cfg = loadClientConfig();
-    if (launchedInAutostart || cfg.onlyShowInPoe2 !== false) {
+    if (!hasCurrentLegalAcceptance(cfg) || launchedInAutostart || cfg.onlyShowInPoe2 !== false) {
       hideOverlayCompletely();
     } else {
       mainWindow?.setAlwaysOnTop(true, 'screen-saver');
@@ -1153,6 +1143,14 @@ function applyAutoStartSetting(enabled) {
 
 function updateTrayStatusMenu() {
   if (!tray) return;
+  if (!acceptedServicesStarted) {
+    tray.setToolTip('PoE2 Companion - Review the welcome agreement');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Review Welcome Agreement', click: () => { if (legalWelcomeActive) showLegalWelcomeWindow(); } },
+      { label: 'Quit PoE2 Companion', click: () => app.quit() },
+    ]));
+    return;
+  }
   const cfg = loadClientConfig();
   const isRunning = Boolean(lastPoe2Running);
   const statusLabel = isRunning
@@ -1240,20 +1238,63 @@ function createTray() {
   });
 }
 
-app.whenReady().then(async () => {
-  diagLog = new DiagnosticLogRecorder({
-    persistPath: path.join(app.getPath('userData'), 'diagnostic-events.json'),
-  });
-  diagLog.record('main', 'app:ready', { version: app.getVersion(), packaged: app.isPackaged, autostart: launchedInAutostart });
+function showLegalWelcomeWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, error: 'Welcome window unavailable.' };
+  }
+  legalWelcomeActive = true;
+  mainWindow.setAlwaysOnTop(false);
+  mainWindow.setSkipTaskbar(false);
+  mainWindow.setFocusable(true);
+  mainWindow.setIgnoreMouseEvents(false);
+  mainWindow.show();
+  mainWindow.focus();
+  return { ok: true };
+}
+
+async function startAcceptedServices() {
+  const cfg = loadClientConfig();
+  if (!hasCurrentLegalAcceptance(cfg)) {
+    throw new Error('Accept the current Terms of Use before starting PoE2 Companion.');
+  }
+  if (acceptedServicesStart) return acceptedServicesStart;
+  acceptedServicesStart = initializeAcceptedServices(cfg);
+  try {
+    await acceptedServicesStart;
+  } catch (error) {
+    acceptedServicesStart = null;
+    logWatcher?.stop();
+    winInput.stop();
+    if (localServer) {
+      try { localServer.close(); } catch { /* ignore */ }
+      localServer = null;
+    }
+    throw error;
+  }
+}
+
+async function initializeAcceptedServices(cfg) {
+  if (cfg.pobCustomDir) pobEngine.setCustomDir(cfg.pobCustomDir);
+  // Path of Building 2 Bridge and its IPC are initialized only after acceptance.
+  if (!pobBridge) {
+    pobBridge = new Pob2Bridge({
+      userDataDir: app.getPath('userData'),
+      winInput,
+      shouldAutoClosePob: () => Boolean(loadClientConfig().autoClosePobAfterImport),
+      onBuildImported: (payload) => {
+        dispatchToRenderer('overlay:pob-imported', payload);
+        if (payload?.autoClosedPob && mainWindow && !mainWindow.isDestroyed()) {
+          dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
+        }
+      },
+      onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
+    });
+  }
+  if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
   await startEmbeddedLocalApi();
   winInput.start();
-  const cfg = loadClientConfig();
-  if (cfg.pobCustomDir) pobEngine.setCustomDir(cfg.pobCustomDir);
   warmPobDiscoveryCache();
   if (cfg.autoStartWithPoe2) applyAutoStartSetting(true);
-  createWindow();
-  createTray();
-  registerPrimaryHotkeys(cfg);
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath());
   logWatcher.on('zone', ({ zone, initial }) => {
@@ -1286,12 +1327,53 @@ app.whenReady().then(async () => {
       tradeBrowser.handleTradeActionDetected({ autoClose: true }).catch(() => {});
     }
   });
-  logWatcher.start();
+  await logWatcher.start();
+  registerAcceptedRuntimeIpc();
+  acceptedServicesStarted = true;
+  if (tray) updateTrayStatusMenu();
+}
 
-  focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
+function registerLegalIpc() {
+  ipcMain.handle('overlay:get-legal-status', () => legalStatus(loadClientConfig()));
+  ipcMain.handle('overlay:get-legal-document', (_e, kind) => readLegalDocument(kind));
+  ipcMain.handle('overlay:get-client-config', () => loadClientConfig());
+  ipcMain.handle('overlay:get-app-version', () => app.getVersion());
+  ipcMain.handle('overlay:show-legal-welcome', () => {
+    if (acceptedServicesStarted) return { ok: false, error: 'Welcome agreement already accepted.' };
+    return showLegalWelcomeWindow();
+  });
+  ipcMain.handle('overlay:accept-legal-terms', async (_e, confirmed) => {
+    if (confirmed !== true || !legalWelcomeActive) {
+      return { ok: false, error: 'Please review and check the agreement first.' };
+    }
+    try {
+      if (!readLegalDocument('terms').ok || !readLegalDocument('privacy').ok) {
+        throw new Error('The bundled agreement documents are unavailable. Please reinstall PoE2 Companion.');
+      }
+      if (!hasCurrentLegalAcceptance(loadClientConfig())) {
+        saveClientConfig({ legalAcceptance: makeLegalAcceptance(confirmed, app.getVersion()) });
+      }
+      await startAcceptedServices();
+      legalAcceptedThisLaunch = true;
+      legalWelcomeActive = false;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setSkipTaskbar(true);
+        hideOverlayCompletely();
+      }
+      return { ok: true, config: loadClientConfig() };
+    } catch (error) {
+      return { ok: false, error: error.message || 'Could not start PoE2 Companion.' };
+    }
+  });
+  ipcMain.handle('overlay:decline-legal-terms', () => {
+    app.quit();
+    return { ok: true };
+  });
+}
 
+function registerAcceptedRuntimeIpc() {
   ipcMain.on('overlay:renderer-ready', () => {
-    if (rendererReady) return;
+    if (rendererReady || !acceptedServicesStarted) return;
     rendererReady = true;
     const cfg = loadClientConfig();
     if (logWatcher?.currentZone) {
@@ -1305,10 +1387,12 @@ app.whenReady().then(async () => {
     for (const ev of queued) {
       sendToRenderer(ev.channel, ev.payload);
     }
-    if (!hasPendingUiOpen && !cfg.hasSeenTutorial && !launchedInAutostart) {
+    if (legalAcceptedThisLaunch || (!hasPendingUiOpen && !cfg.hasSeenTutorial && !launchedInAutostart)) {
       // Renderer opens #tutorial-shell FIRST and then calls api.setInteractive(true)
       sendToRenderer('overlay:open-tutorial');
     }
+    registerPrimaryHotkeys(cfg);
+    if (!focusPollTimer) focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
   });
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
@@ -1496,7 +1580,6 @@ app.whenReady().then(async () => {
       try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
     }
   });
-  ipcMain.handle('overlay:get-app-version', () => app.getVersion());
   ipcMain.handle('overlay:get-local-api-url', () => localApiUrl);
   ipcMain.handle('overlay:open-external', (_e, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
@@ -1554,10 +1637,22 @@ app.whenReady().then(async () => {
     clipboard.writeText(String(text || ''));
     return true;
   });
-  ipcMain.handle('overlay:get-client-config', () => loadClientConfig());
+  ipcMain.handle('overlay:acknowledge-legal-notice', (_e, kind) => {
+    if (!['screenCapture', 'voiceDictation'].includes(kind)) {
+      return { ok: false, error: 'Unknown notice.' };
+    }
+    const cfg = loadClientConfig();
+    const config = saveClientConfig({ jitSeen: { ...cfg.jitSeen, [kind]: true } });
+    return { ok: true, config };
+  });
   ipcMain.handle('overlay:save-client-config', (_e, patch) => {
     const safePatch = { ...(patch || {}) };
     delete safePatch.pobCustomDir;
+    delete safePatch.legalAcceptance;
+    delete safePatch.jitSeen;
+    if (safePatch.autoCheckUpdatesAndGuides !== undefined) {
+      safePatch.autoCheckUpdatesAndGuides = safePatch.autoCheckUpdatesAndGuides === true;
+    }
     const next = saveClientConfig(safePatch);
     if (safePatch.hotkeys !== undefined) {
       registerPrimaryHotkeys(next);
@@ -1580,25 +1675,11 @@ app.whenReady().then(async () => {
     return res;
   });
   ipcMain.handle('overlay:capture-now', async (_e, mode) => {
-    const itemText = mode === 'item' || mode === 'both' ? await captureItemFromCursor() : '';
-    const screenshotBase64 = mode === 'screen' || mode === 'both' ? await captureScreenBase64() : null;
-    return { itemText, screenshotBase64, zone: logWatcher ? logWatcher.currentZone : null };
+    const frame = mode === 'screen' || mode === 'both' ? await captureGameFrame() : null;
+    const captureError = frame && !frame.ok ? frame.code : null;
+    const itemText = !captureError && (mode === 'item' || mode === 'both') ? await captureItemFromCursor() : '';
+    return { itemText, screenshotBase64: frame?.ok ? frame.dataUrl : null, captureError, zone: logWatcher ? logWatcher.currentZone : null };
   });
-
-  // Path of Building 2 Bridge (4-state detection, auto-installer, guided PoB2 overlay, clipboard/file auto-capture)
-  pobBridge = new Pob2Bridge({
-    userDataDir: app.getPath('userData'),
-    winInput,
-    shouldAutoClosePob: () => Boolean(loadClientConfig().autoClosePobAfterImport),
-    onBuildImported: (payload) => {
-      dispatchToRenderer('overlay:pob-imported', payload);
-      if (payload?.autoClosedPob && mainWindow && !mainWindow.isDestroyed()) {
-        dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
-      }
-    },
-    onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
-  });
-  if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
 
   ipcMain.handle('pob:pick-custom-dir', async () => {
     dialogOpen = true;
@@ -1763,6 +1844,20 @@ app.whenReady().then(async () => {
       try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
     }
   });
+}
+
+app.whenReady().then(async () => {
+  diagLog = new DiagnosticLogRecorder({
+    persistPath: path.join(app.getPath('userData'), 'diagnostic-events.json'),
+  });
+  diagLog.record('main', 'app:ready', { version: app.getVersion(), packaged: app.isPackaged, autostart: launchedInAutostart });
+  registerLegalIpc();
+  if (hasCurrentLegalAcceptance(loadClientConfig())) await startAcceptedServices();
+  createWindow();
+  createTray();
+}).catch((error) => {
+  dialog.showErrorBox('PoE2 Companion could not start', error.message || 'Restart PoE2 Companion and try again.');
+  app.quit();
 });
 
 app.on('will-quit', () => {

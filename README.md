@@ -2,9 +2,9 @@
 
 > *This product isn't affiliated with or endorsed by Grinding Gear Games in any way.*
 
-A sleek, **100% GGG-safe, strictly read-only desktop overlay** for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**.
+A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**. It reads plain-text game logs, uses manual focused-window actions, and offers optional user-requested Build Planner exports.
 
-**Works 100% free with zero AI** (local Headless Path of Building 2, Live Upgrade Shopper, Price Check + Whisper Price-Fix Risk %, Acts 1–6 Zone/Boss Guide, Regex Creator, full PoE.Ninja Hub, and Trade Bar) — plus optional AI via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
+**Works 100% free with zero AI** (local Headless Path of Building 2, Live Upgrade Shopper, Price Check + Whisper Price-Fix Risk %, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
 ## Two Ways to Power AI (API Key Is 100% Optional!)
 
@@ -29,7 +29,7 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 | **OpenRouter** | ✅ | ✅ | — | ✅ | 100+ models with search filter |
 | **Ollama / Local AI** | ✅ | ✅ | — | ✅ | 100% free & offline (Ollama, LM Studio, vLLM) |
 
-> **Privacy:** Your API keys are saved strictly locally on your PC (`%APPDATA%\poe2-companion-public\data\settings.json`) and sent directly from your machine to your chosen AI provider.
+> **Privacy:** Your saved API keys are protected by OS-backed Electron safeStorage where available, with session-only key storage otherwise. Requests authenticate directly to your chosen AI provider. Review the [Privacy Notice](docs/PRIVACY_NOTICE.md) and the provider terms before configuring a service, especially Gemini.
 
 ---
 
@@ -37,10 +37,10 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 
 - **Build Advisor & Local Headless Path of Building 2 (Zero AI Required):** Imports your character via PoB2 and runs real local PoB2 calculations for top support gems (with gem tier tags), passive/anoint picks, and gear bottlenecks — plus build-filtered socketable runes & soul cores.
 - **Live Upgrade Shopper (A/B/C/D) & Whisper Price-Fix Risk %:** Scans the official PoE 2 Trade API for real gear upgrades with PoB2 DPS/EHP & resistance diffs, **Instant Hideout vs. Direct Whisper** filtering, seller-specific Trade links, and heuristic **Whisper Price-Fix Risk %** scoring (collapsing likely price-fixers automatically).
-- **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and live PoB2 + Upgrade Shopper context attached automatically. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
+- **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and PoB2 + Upgrade Shopper context. Review attached images before sending. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
 - **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D`):** Press `Ctrl+D` on any item (including Magic items, Relics, Forgemarks, chat-linked items, or Waystones) to check live official PoE2 Trade listings with seller-specific Trade links, Weapon DPS / Waystone stats, and dangerous Waystone mods highlighted in red. Press `Ctrl+D` without hovering an item to reopen your last tab.
 - **Smart 6-Act Quest & Zone GPS + 📖 PoE2 1.0 Guide:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus + Endgame Atlas & Conquerors Castles). Includes collapsible boss attack tips (with lethal cues), Permanent Buffs checklist, Ascendancy Trials, and Act 4 Verisium guide — auto-syncs fresh 1.0 guide updates from GitHub with **no reinstall required**.
-- **Full PoE.Ninja Hub & Custom Regex Filter Creator:** Every PoE.Ninja PoE2 category with instant cross-tab search, plus a shortest-safe-phrasing Regex Filter Creator with 250-character warning and saved Waystone Danger presets.
+- **Economy Overview (Data via poe.ninja) & Custom Regex Filter Creator:** PoE2 economy categories from poe.ninja with instant cross-tab search, plus a shortest-safe-phrasing Regex Filter Creator with 250-character warning and saved Waystone Danger presets.
 - **Customizable Trade Whisper Bar & `F5`–`F8` Chat Hotkeys:** 1-click `[Invite] [1 min] [Sold] [Ty]` replies and customizable `/hideout`, `/deaths`, `/remaining` hotkeys (only active while Path of Exile 2 is focused).
 - **Auto-Pause Safety & Movable HUD (`Alt+L`):** Optional 1-action auto-pause on overlay open + visible `"WARNING: GAME NOT PAUSED!"` banner when opened in combat without pausing. 100% frameless click-through HUD that auto-hides outside PoE2.
 
@@ -52,7 +52,7 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 1. Download **`PoE2-Companion-Setup.exe`**, **`PoE2-Companion-Portable.exe`**, or **`PoE2-Companion-Portable-Win64.zip`** from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
    *(Signed with a verified Microsoft Azure code-signing certificate for `Randall Pitts`. Windows SmartScreen requires ~50–200 downloads to build publisher reputation, so you may see a "More info → Run anyway" prompt on early builds — or build directly from source below.)*
 2. Set Path of Exile 2 to **Windowed Fullscreen** in Graphics Settings.
-3. Launch **PoE2 Companion** — every non-AI feature works immediately, or open **🔑 AI Setup** to connect a local agent, free API key, or local Ollama model.
+3. Launch **PoE2 Companion**, review and accept the Terms of Use and Privacy Notice, then start the Setup Guide. Open **🔑 AI Setup** if you want to connect a local agent, API key or local Ollama model.
 
 ### Option 2: Run From Source
 ```bash
@@ -84,14 +84,16 @@ npm run dist:win
 
 ---
 
-## GGG Terms of Service Safety
-- **100% strictly read-only (zero game injection, memory reading, or game-file writes):** Only reads PoE2's plain-text `Client.txt` log file, read-only config keybinds, and standard clipboard (`Ctrl+C`) text. Build exports save to `Documents\PoE2 Companion Exports` (never inside PoE 2's folders).
+## Game interaction and third-party terms
+- **Game data:** The overlay reads PoE2's plain-text `Client.txt` log file, relevant keybind settings and clipboard item text. It does not inject code into the game or read game process memory. Build exports default to `Documents\PoE2 Companion Exports`. You may deliberately choose a different folder, including the game's watched BuildPlanner folder.
 - **1-action-per-keypress rule:** Auto-pause, `F5`–`F8` chat commands, and Trade Whisper buttons each send at most one single game action per user keypress/click and only fire while Path of Exile 2 is the active window.
+
+Review the [GGG Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy) and [Developer Docs](https://www.pathofexile.com/developer/docs). GGG has not endorsed or certified this application, and users are responsible for their own use.
 
 ## Credits & Acknowledgements
 PoE2 Companion is written from scratch in Electron & Node.js, standing on the shoulders of the incredible Path of Exile open-source and community ecosystem:
 - **[Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)** — Local headless DPS/EHP calculation engine & open-source PoE 2 build planner (MIT License).
-- **[Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2)** (Kvan7) & **[Awakened PoE Trade](https://github.com/SnosMe/awakened-poe-trade)** (SnosMe) — Design inspiration for the `Ctrl+D` price-checking UX, mod filtering workflow, and GGG ToS-safe read-only overlay philosophy.
+- **[Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2)** (Kvan7) & **[Awakened PoE Trade](https://github.com/SnosMe/awakened-poe-trade)** (SnosMe) — Design inspiration for the `Ctrl+D` price-checking UX, mod filtering workflow, and passive overlay design.
 - **[poe.re](https://poe.re/)** (veiset) — Inspiration for the shortest-safe-phrasing vendor & stash Regex Filter Creator.
 - **[PoE2DB](https://poe2db.tw/)** (Chuanhsing), **[PoE2 Wiki](https://www.poe2wiki.net/)**, and **[PathOfExile.gg](https://pathofexile.gg/)** — Community-maintained Path of Exile 2 campaign, boss, and item databases.
 - **[poe.ninja](https://poe.ninja/poe2)** — Live Path of Exile 2 Currency Exchange rates API.
@@ -100,8 +102,8 @@ PoE2 Companion is written from scratch in Electron & Node.js, standing on the sh
 
 ## Contributing & Community
 Contributions, boss tip fixes, bug reports, and ideas are welcome!
-- Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup, testing (`npm test`), and our strict read-only / GGG-compliant rules.
+- Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup, testing (`npm test`), and our game-interaction guidelines.
 - Join **[GitHub Discussions](https://github.com/mistapitts/poe2-companion-public/discussions)** for questions, build tips, and feature ideas, or open a **[GitHub Issue](https://github.com/mistapitts/poe2-companion-public/issues)** to report a bug.
 
 ## License
-MIT License — see [LICENSE](LICENSE). This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
+MIT License — see [LICENSE](LICENSE) and [Third-Party Notices](THIRD_PARTY_NOTICES.txt). See the [Terms of Use](docs/TERMS_OF_USE.md) and [Privacy Notice](docs/PRIVACY_NOTICE.md). This product isn't affiliated with or endorsed by Grinding Gear Games in any way.

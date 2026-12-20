@@ -71,7 +71,7 @@
     return n >= 10 ? `${Math.round(n)} ex` : `${n.toFixed(1)} ex`;
   }
 
-  function createBuildAdvisor({ api, state, hubFetch, showToast, renderCleanMarkdown }) {
+  function createBuildAdvisor({ api, state, hubFetch, showToast, renderCleanMarkdown, renderGroundingHtml = () => "" }) {
     const $ = (id) => document.getElementById(id);
 
     function createDefaultPlaystyle() {
@@ -108,6 +108,7 @@
       aiPlan: null,
       aiModelLabel: '',
       aiSources: [],
+      aiSearchEntryPoint: null,
       bundleSimB: null,
       shopperSimActive: false,
       shopperSimProgress: null,
@@ -2371,6 +2372,7 @@
           </div>
         `);
 
+        shopperSections.push(renderGroundingHtml({ sources: bState.aiSources, searchEntryPoint: bState.aiSearchEntryPoint }));
         const opts = p.shoppingOptions && typeof p.shoppingOptions === 'object' ? p.shoppingOptions : {};
         // Always keep Options in fixed A -> B -> C -> D order; highlight Recommended open & prominent, non-recommended compact & muted!
         const orderedKeys = ['A', 'B', 'C', 'D'];
@@ -2988,6 +2990,7 @@
                 <span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span>
               </div>
               <div>${renderCleanMarkdown(m.text || '')}</div>
+              ${renderGroundingHtml(m)}
               ${verifiedHtml}
               ${skillFixHtml}
               ${codeHtml}
@@ -3271,6 +3274,7 @@
         </div>
       `;
 
+      box.insertAdjacentHTML('beforeend', renderGroundingHtml(res));
       $('build-goal-close-btn')?.addEventListener('click', () => box.classList.add('hidden'));
       box.querySelectorAll('.build-goal-jump-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -3647,6 +3651,7 @@
         bState.planOutdatedCharNotice = '';
         bState.aiModelLabel = res.modelLabel || '';
         bState.aiSources = res.sources || [];
+        bState.aiSearchEntryPoint = res.searchEntryPoint || null;
         logBuildAction('shop:received', {
           options: Object.keys(bState.aiPlan?.shoppingOptions || {}),
           recommendedOption: bState.aiPlan?.recommendedOption || null,
@@ -4170,6 +4175,8 @@
           forImportedAt: turnImportedAt,
           feedbackFiled: res.feedbackFiled || null,
           appFeedback: res.appFeedback || null,
+          searchEntryPoint: res.searchEntryPoint || null,
+          sources: res.sources || [],
           source,
           at: new Date().toISOString(),
         };
@@ -4213,6 +4220,8 @@
           forImportedAt: turnImportedAt,
           feedbackFiled: assistantEntry.feedbackFiled,
           appFeedback: assistantEntry.appFeedback,
+          searchEntryPoint: assistantEntry.searchEntryPoint,
+          sources: assistantEntry.sources,
           recommendationSummary: res.recommendationSummary || '',
           shouldAutoDream: freshMsgs.length >= 16,
         };

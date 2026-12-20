@@ -118,6 +118,7 @@ async function answerQuestion({
     answer: res.text || '(Empty response from model)',
     tldr,
     sources: res.sources || [],
+    searchEntryPoint: res.searchEntryPoint || null,
   };
 }
 

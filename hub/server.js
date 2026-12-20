@@ -4,7 +4,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, atomicWriteJson, loadConfig, saveConfig, resolveFeatureAi, toPublicConfig } = require('./config');
+const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
@@ -46,18 +46,21 @@ function createLocalHubServer({
   fetchImpl = fetch,
   watchAnswers = true,
   localAuthToken = null,
+  safeStorage,
+  isLegalAccepted = () => true,
 } = {}) {
   const settingsPath = path.join(dataDir, 'settings.json');
+  const configStore = createConfigStore(settingsPath, safeStorage);
   const personalNotesPath = path.join(dataDir, 'personal_notes.md');
   const liveCampaignZonesPath = path.join(dataDir, 'campaign_zones_live.json');
   const cacheDir = path.join(dataDir, 'cache');
 
   const kb = new KnowledgeBase(kbDir, personalNotesPath);
   const trade = tradeClient || new Poe2TradeClient(cacheDir);
-  const currency = currencyClient || new CurrencyRatesClient(cacheDir);
+  const currency = currencyClient || new CurrencyRatesClient(cacheDir, { fetchImpl });
   const bundledCampaignZonesPath = path.join(kbDir, 'campaign_zones.json');
 
-  const initialCfg = loadConfig(settingsPath);
+  const initialCfg = configStore.load();
   const agentInbox = new AgentInboxManager({
     inboxDir: initialCfg.agentInboxDir,
     answersDir: initialCfg.agentAnswersDir,
@@ -95,7 +98,7 @@ function createLocalHubServer({
     emitEvent('agent:answer', record);
   });
 
-  if (watchAnswers) {
+  if (watchAnswers && isLegalAccepted() === true) {
     agentInbox.startWatching(1200);
   }
 
@@ -233,10 +236,18 @@ function createLocalHubServer({
       return cb(null, false);
     },
   }));
+  // The desktop app starts the loopback service after clickwrap acceptance.
+  // This second gate protects direct API callers while acceptance is pending.
+  app.use((req, res, next) => {
+    if (isLegalAccepted() !== true) {
+      return res.status(403).json({ ok: false, error: 'Please accept the Terms of Use in the desktop app before using features.' });
+    }
+    return next();
+  });
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     res.json({
       ok: true,
       edition: 'public-byok-agent',
@@ -266,7 +277,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/agent/config', (_req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     res.json({
       ok: true,
       aiMode: cfg.aiMode,
@@ -309,7 +320,7 @@ function createLocalHubServer({
       }
     }
 
-    const next = saveConfig(patch, settingsPath);
+    const next = configStore.save(patch);
     const instructions = agentInbox.configure({
       inboxDir: next.agentInboxDir,
       answersDir: next.agentAnswersDir,
@@ -413,7 +424,7 @@ function createLocalHubServer({
 
   app.post('/api/agent/trade/search', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast').trim();
       let parsedItem = req.body?.parsedItem || null;
       if (!parsedItem && req.body?.itemText) {
@@ -439,7 +450,7 @@ function createLocalHubServer({
   });
 
   app.post('/api/providers/models', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
@@ -454,7 +465,7 @@ function createLocalHubServer({
   });
 
   app.post('/api/providers/test', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
@@ -479,7 +490,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/settings', (_req, res) => {
-    res.json({ ok: true, settings: toPublicConfig(loadConfig(settingsPath)) });
+    res.json({ ok: true, settings: toPublicConfig(configStore.load()) });
   });
 
   app.post('/api/settings', requireLocalTokenIfSet, (req, res) => {
@@ -498,7 +509,7 @@ function createLocalHubServer({
     } catch (err) {
       return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
     }
-    const next = saveConfig(body, settingsPath);
+    const next = configStore.save(body);
     if (
       body.agentInboxDir !== undefined ||
       body.agentAnswersDir !== undefined ||
@@ -573,7 +584,7 @@ function createLocalHubServer({
   // ASK AI (LOCAL KB FIRST -> LOCAL AGENT INBOX OR DIRECT API KEY)
   // ==========================================================
   app.post('/api/ask', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const {
       question = '',
       zone = null,
@@ -674,7 +685,7 @@ function createLocalHubServer({
     if (!parsed) {
       return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
     }
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const enriched = await trade.matchItemMods(parsed);
     const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
@@ -712,7 +723,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/currency/rates', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const data = await currency.getRates(league);
     res.json({ ok: true, ...data });
@@ -723,7 +734,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/ninja/overview', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const type = String(req.query.type || 'Currency');
     const forceRefresh = String(req.query.refresh || '') === '1';
@@ -732,7 +743,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/ninja/lookup', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const name = String(req.query.name || '');
     const itemClass = String(req.query.itemClass || '');
@@ -743,7 +754,7 @@ function createLocalHubServer({
   });
 
   app.get('/api/ninja/search', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     const q = String(req.query.q || '').trim().slice(0, 100);
     if (!q) return res.json({ ok: true, league, query: '', totalMatches: 0, matchedCategories: 0, rates: [] });
@@ -757,7 +768,7 @@ function createLocalHubServer({
 
   app.post('/api/trade/search', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const league = req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast';
       const parsedItem = req.body?.item;
       const selectedMods = Array.isArray(req.body?.selectedMods) ? req.body.selectedMods : [];
@@ -775,7 +786,7 @@ function createLocalHubServer({
   // Build Advisor: Decode PoB2 code / XML / pobb.in link + instant deterministic bottleneck analysis
   app.post('/api/build/parse', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const rawCode = String(req.body?.code || req.body?.xml || '').trim();
       const characterNameHint = String(req.body?.characterName || '').trim();
       const focusTick = Math.max(1, Math.min(7, Number(req.body?.focusTick || 4)));
@@ -808,7 +819,7 @@ function createLocalHubServer({
   // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
   app.post('/api/build/advise', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const {
         build = null,
         pobLab = null,
@@ -933,6 +944,8 @@ function createLocalHubServer({
         reasoningEffort: feat.reasoningEffort,
         systemPrompt,
         userPrompt,
+        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+        fetchImpl,
       });
       const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
       let plan = null;
@@ -1058,6 +1071,7 @@ function createLocalHubServer({
         targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
         plan,
         sources: raw.sources || [],
+        searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build Advisor failed' });
@@ -1066,7 +1080,7 @@ function createLocalHubServer({
 
   app.post('/api/trade/fetch-more', requireLocalTokenIfSet, async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const {
         queryId = '',
         ids = [],
@@ -1112,7 +1126,7 @@ function createLocalHubServer({
   // Build Advisor: "💬 Ask About This" contextual what-if question
   app.post('/api/build/ask', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
@@ -1151,8 +1165,10 @@ function createLocalHubServer({
         reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You are a Path of Exile 2 (PoE 2 1.0) Build Advisor. Use the exact Path of Building 2 stats provided (DPS, EHP, Phys/Fire/Cold/Lightning/Chaos Max Hit, Resistances, Skills) to answer the player clearly in plain English.',
         userPrompt: fullQ,
+        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+        fetchImpl,
       });
-      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [] });
+      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build question failed' });
     }
@@ -1160,7 +1176,7 @@ function createLocalHubServer({
 
   // Build Advisor: Live Liquid/Distilled Emotion prices from poe.ninja for Top 20 Anointments Tier List
   app.get('/api/build/emotion-prices', async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     try {
       const del = await currency.getCategory(league, 'Delirium');
@@ -1191,7 +1207,7 @@ function createLocalHubServer({
   // Goal-First Quick Actions (Public Edition: Instant PoB2 Math ($0) OR user's API key with goalTriage model/effort!)
   app.post('/api/build/goal-triage', async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const {
         goal: rawGoal = 'dying',
@@ -1304,6 +1320,8 @@ function createLocalHubServer({
         reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You triage Path of Exile 2 build goals using ONLY the player\'s existing PoB2 Lab and Upgrade Shopper options. Return STRICT JSON ONLY: { "headline": "1 short sentence", "recommendations": [ { "source": "PoB2 Lab ...", "title": "...", "detail": "...", "actionTab": "lab|shopper" } ], "coachPromptSuggestion": "..." }.',
         userPrompt: `Goal: ${g}${budgetText ? ` (${budgetText})` : ''}\n\n${snapshot}\n\nExisting Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+        fetchImpl,
       });
       const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
       let parsed = null;
@@ -1324,9 +1342,11 @@ function createLocalHubServer({
             actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
           })),
           coachPromptSuggestion: String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260),
+          sources: raw.sources || [],
+          searchEntryPoint: raw.searchEntryPoint || null,
         });
       }
-      return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback });
+      return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback, sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Goal triage failed' });
     }
@@ -1347,7 +1367,7 @@ function createLocalHubServer({
 
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
     try {
-      const cfg = loadConfig(settingsPath);
+      const cfg = configStore.load();
       const {
         build = null,
         pobLab = null,
@@ -1550,6 +1570,8 @@ Return STRICT JSON ONLY (no markdown fences):
         systemPrompt: publicCoachSystemPrompt,
         userPrompt: fullPrompt,
         screenshots: safeCoachShots,
+        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+        fetchImpl,
       });
       const parsed = safeParseCoachJson(raw.text);
       const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
@@ -1598,6 +1620,7 @@ Return STRICT JSON ONLY (no markdown fences):
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
         appFeedback: normalizedFeedback,
         sources: raw.sources || [],
+        searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Build Coach failed' });
@@ -1614,7 +1637,7 @@ Return STRICT JSON ONLY (no markdown fences):
 
   // BYOK GPT Live Streaming Dictation (uses the user's own OpenAI API key saved locally, 60s ephemeral TTL!)
   app.post('/api/transcribe/realtime-token', requireLocalTokenIfSet, async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const apiKey = String(cfg.apiKeys?.openai || '').trim();
     if (!apiKey) {
       return res.status(503).json({ error: 'Add an OpenAI API key in AI Setup to enable GPT Live streaming dictation.' });
@@ -1667,7 +1690,7 @@ Return STRICT JSON ONLY (no markdown fences):
   });
 
   app.post('/api/transcribe', requireLocalTokenIfSet, async (req, res) => {
-    const cfg = loadConfig(settingsPath);
+    const cfg = configStore.load();
     const apiKey = String(cfg.apiKeys?.openai || '').trim();
     if (!apiKey) {
       return res.status(503).json({ error: 'Add an OpenAI API key in AI Setup to transcribe dictation.' });

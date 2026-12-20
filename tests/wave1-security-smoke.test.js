@@ -100,6 +100,7 @@ test('Wave 1 APPA-01 & APPA-02 Smoke: Public renderer boots init() with zero Ref
     decodeURIComponent,
     poe2Overlay: new Proxy({}, {
       get(_t, prop) {
+        if (prop === 'getLegalStatus') return async () => ({ accepted: true, jitSeen: {} });
         if (prop === 'getClientConfig') return async () => ({ hotkeys: {}, zoneGuideOptions: {}, whisperOptions: {}, hudLayout: {} });
         if (prop === 'getLocalApiUrl') return async () => 'http://127.0.0.1:4829';
         if (prop === 'getLocalApiToken') return async () => 'tok_test';

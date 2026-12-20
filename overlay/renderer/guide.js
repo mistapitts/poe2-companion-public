@@ -1,6 +1,6 @@
 /**
  * Shared Smart Quest-State Zone Resolver & PoE2 Guide Tab (Zones/Quests + Boss Directory + Permanent Buffs Checklist).
- * Works cleanly in both the Squad Edition and the Public Open-Source Edition!
+ * Local guide and quest-state helpers for the Public Edition.
  */
 (function initPoE2GuideModule(globalObj) {
   function esc(str) {
@@ -1275,7 +1275,7 @@
           <div class="small muted" style="margin-top:4px;">${tomeHowToHtml}</div>
         </div>
         <div class="form-actions">
-          <button id="verisium-scan-log-btn" type="button" class="btn btn-primary btn-sm" title="Reads your PoE 2 Client.txt for Farrow's Runestone &amp; Vault dialogue lines (100% read-only &amp; GGG-safe!)">🔍 Auto-Detect from PoE2 Log</button>
+          <button id="verisium-scan-log-btn" type="button" class="btn btn-primary btn-sm" title="Reads your PoE 2 Client.txt for Farrow's Runestone &amp; Vault dialogue lines (reads the log only)">🔍 Auto-Detect from PoE2 Log</button>
           <button id="verisium-scan-tome-btn" type="button" class="btn btn-secondary btn-sm" title="${rk?.found && rk.bound && rk.keyLabel ? `Open your Runeshape Tome in PoE 2 (${esc(rk.keyLabel)}) first, then click here to snip & scan it!` : 'Open your Runeshape Tome in PoE 2 first (bind under Options → Input if unbound), then click here to snip & scan it!'}">📷 Scan Runeshape Tome ${esc(tomeKeyTag)}</button>
         </div>
       `;

@@ -23,7 +23,7 @@
       <button type="button" id="zone-dialogue-warn-toggle" class="zone-dialogue-warn-btn">⚠ Some quests may need to be manually completed with the check mark. <u>Click here to learn more.</u></button>
       <div id="zone-dialogue-warn-detail" class="zone-dialogue-warn-detail hidden">
         <div><strong>Why?</strong> PoE 2's <strong>Output Dialogue to Chat</strong> setting is currently OFF, so boss &amp; NPC quest completions aren't written to <code>Client.txt</code>.</div>
-        <div style="margin-top:3px;">For automatic quest &amp; Verisium Runestone tracking, turn it on in PoE 2: <strong>Options → UI → Chat → Output Dialogue to Chat (ON)</strong> and click <strong>Save</strong>. <span class="muted">(PoE2 Companion is 100% read-only and never edits your game files.)</span></div>
+        <div style="margin-top:3px;">For automatic quest &amp; Verisium Runestone tracking, turn it on in PoE 2: <strong>Options → UI → Chat → Output Dialogue to Chat (ON)</strong> and click <strong>Save</strong>. <span class="muted">(PoE2 Companion only reads this setting and your game log. Change the setting yourself inside PoE 2.)</span></div>
         <div class="form-actions" style="margin-top:5px;">
           <button type="button" id="zone-dialogue-recheck-btn" class="btn btn-primary btn-sm">↻ Re-check Setting</button>
           <button type="button" id="zone-dialogue-dismiss-btn" class="btn btn-secondary btn-sm">Hide</button>
@@ -149,7 +149,7 @@
           <button class="tab-btn" data-tab="price">Price Check</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
-          <button class="tab-btn" data-tab="ninja">💰 PoE Ninja</button>
+          <button class="tab-btn" data-tab="ninja">💰 Economy Overview (Data via poe.ninja)</button>
           <button class="tab-btn" data-tab="kb">Knowledge Base <span id="kb-count-badge" class="count-pill">0</span></button>
           <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
           <button class="tab-btn" data-tab="settings">Settings</button>
@@ -210,9 +210,20 @@
           </div>
           <div class="chips-row" id="ask-chips"></div>
           <div id="ask-snips-strip" class="idea-snips-strip hidden"></div>
+          <div id="screen-capture-notice" class="legal-inline hidden" role="status">
+            <span>Review screenshots locally before Send shares them with your configured AI provider or local agent. Only include content you have permission to share.</span>
+            <button type="button" id="dismiss-screen-capture-notice" class="btn btn-secondary btn-sm">Got it</button>
+          </div>
         </div>
 
         <!-- Live GPT Live Voice Dictation Status & Audio Level Meter -->
+        <div id="voice-dictation-notice" class="legal-inline hidden" role="group" aria-label="Microphone and voice privacy">
+          <span id="voice-dictation-notice-copy"></span>
+          <div class="form-actions">
+            <button type="button" id="accept-voice-dictation-notice" class="btn btn-primary btn-sm">Continue to microphone</button>
+            <button type="button" id="cancel-voice-dictation-notice" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </div>
         <div id="ask-live-dictation-bar" class="ask-live-dictation-bar hidden" role="status" aria-live="polite">
           <div class="ask-live-left">
             <span class="mic-live-dot"></span>
@@ -887,7 +898,7 @@
                 <summary>🆓 Where can I get free AI keys to use?</summary>
                 <div class="free-keys-body small">
                   <div class="free-keys-row">
-                    <div><strong>Google AI Studio (Gemini)</strong> — Free tier with no credit card needed (supports screenshots &amp; voice).</div>
+                    <div><strong>Google AI Studio (Gemini)</strong> — Free tier with no credit card needed (supports screenshots &amp; voice). Google requires users to be 18+. Free-tier use outside the EEA, UK and Switzerland may allow model improvement and human review of submitted content.</div>
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://aistudio.google.com/apikey">Get Free Gemini Key ↗</button>
                   </div>
                   <div class="free-keys-row">
@@ -895,7 +906,7 @@
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://openrouter.ai/keys">Get OpenRouter Key ↗</button>
                   </div>
                   <div class="free-keys-row">
-                    <div><strong>Ollama / LM Studio (Local AI)</strong> — 100% free &amp; private on your own PC (no API key needed; choose Ollama above).</div>
+                    <div><strong>Ollama / LM Studio (Local AI)</strong> — Local AI when using a loopback host on your own PC (no API key needed; choose Ollama above).</div>
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://ollama.com/download">Download Ollama ↗</button>
                   </div>
                 </div>
@@ -960,9 +971,13 @@
               </div>
             </details>
 
+            <div id="ai-gemini-age-notice" class="legal-inline hidden">
+              <span>Google's Gemini API requires users to be 18 or older and restricts use to eligible developer purposes. Free-tier AI Studio outside the EEA, UK and Switzerland can use prompts and screenshots for model improvement and human review. Review Google's terms and use an eligible paid Cloud Billing key for private content.</span>
+            </div>
+            <div id="ai-key-storage-notice" class="legal-inline hidden" role="status"></div>
             <label class="checkbox-inline" id="ai-gemini-search-wrap">
               <input type="checkbox" id="ai-gemini-search" checked />
-              Enable Google Search grounding (Gemini verifies latest PoE2 patches)
+              Enable Google Search grounding (Gemini can look up latest PoE2 patches)
             </label>
 
             <div class="form-actions" style="margin-top:6px;">
@@ -1042,6 +1057,15 @@
 
             <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
 
+            <h3 style="margin-top:10px;">Legal, Privacy &amp; Third-Party Licenses</h3>
+            <div class="legal-doc-links">
+              <button type="button" class="legal-doc-link" data-legal-doc="terms">Read Full Terms of Use</button>
+              <button type="button" class="legal-doc-link" data-legal-doc="privacy">Read Privacy &amp; Data Notice</button>
+              <button type="button" class="legal-doc-link" data-legal-doc="licenses">Read Third-Party Licenses</button>
+            </div>
+            <label class="checkbox-inline"><input type="checkbox" id="set-auto-check-updates-and-guides" /> Auto-check for updates &amp; live guide patches</label>
+            <button type="button" id="check-updates-now-btn" class="btn btn-secondary btn-sm">Check for Updates Now</button>
+
             <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
             <p class="muted small">Export a privacy-safe diagnostic log (saved settings, build summary &amp; recent actions — all API keys, passwords &amp; tokens stripped) to attach to a GitHub bug report.</p>
             <div class="diag-log-box">
@@ -1060,9 +1084,40 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.18</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.19</span>
       </div>
     </div>
+  </div>
+
+  <div id="legal-welcome-modal" class="modal-shell legal-shell hidden">
+    <section class="legal-card" role="dialog" aria-modal="true" aria-labelledby="legal-welcome-title">
+      <h2 id="legal-welcome-title">Welcome to PoE2 Companion</h2>
+      <p class="muted">Plain-English ground rules before your 60-second hotkey tour</p>
+      <ul class="legal-summary">
+        <li><strong>Unofficial community overlay.</strong> This product isn't affiliated with or endorsed by Grinding Gear Games in any way. It reads <code>Client.txt</code> locally, checks window focus, and uses manual hotkeys designed for one in-game action per keypress, without reading game memory or injecting code into the game.</li>
+        <li><strong>Local Path of Building 2.</strong> Build Guidance uses your separately installed Path of Building 2, an independent MIT-licensed project, for local background calculations.</li>
+        <li><strong>Local tools and optional connections.</strong> Zone guides and regex tools run on your PC. Market lookups, guide and update checks, and your chosen AI provider use the network. This app has no developer-hosted telemetry.</li>
+        <li><strong>Review what you share.</strong> Screenshots and dictation activate on your request. Get permission before sharing other people's private content, images or audio.</li>
+        <li><strong>Free beta, provided AS IS.</strong> Auto-pause can fail, prices and estimates can be wrong, and AI can make mistakes. Double-check in game, especially in Hardcore. You are responsible for charges from your own API keys.</li>
+      </ul>
+      <div class="legal-doc-links">
+        <button type="button" class="legal-doc-link" data-legal-doc="terms">Read Full Terms of Use</button>
+        <button type="button" class="legal-doc-link" data-legal-doc="privacy">Read Privacy &amp; Data Notice</button>
+      </div>
+      <label class="legal-checkbox"><input id="legal-accept-checkbox" type="checkbox" /> <span>I have read and agree to the PoE2 Companion Terms of Use and acknowledge the Privacy Notice.</span></label>
+      <p id="legal-welcome-status" class="status-line" role="status"></p>
+      <div class="legal-actions">
+        <button type="button" id="legal-accept-btn" class="btn btn-primary" disabled>Accept &amp; Start Setup Guide</button>
+        <button type="button" id="legal-decline-btn" class="btn btn-secondary">Decline &amp; Quit</button>
+      </div>
+    </section>
+  </div>
+  <div id="legal-document-modal" class="modal-shell legal-shell hidden">
+    <section class="legal-card legal-document-card" role="dialog" aria-modal="true" aria-labelledby="legal-document-title">
+      <h2 id="legal-document-title">Legal Document</h2>
+      <div id="legal-document-text" class="legal-document-text" tabindex="0"></div>
+      <div class="legal-actions"><button type="button" id="legal-document-close-btn" class="btn btn-secondary">Back</button></div>
+    </section>
   </div>
 
   <!-- INTERACTIVE STARTER GUIDE & TUTORIAL MODAL -->
@@ -1124,7 +1179,7 @@
                 <summary>🆓 Where can I get free AI keys to use?</summary>
                 <div class="free-keys-body small">
                   <div class="free-keys-row">
-                    <div><strong>Google AI Studio (Gemini)</strong> — Generous free tier, no credit card needed (supports screenshots &amp; voice).</div>
+                    <div><strong>Google AI Studio (Gemini)</strong> — Free tier with no credit card needed (supports screenshots &amp; voice). Google requires users to be 18+. Free-tier use outside the EEA, UK and Switzerland may allow model improvement and human review of submitted content.</div>
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://aistudio.google.com/apikey">Get Free Gemini Key ↗</button>
                   </div>
                   <div class="free-keys-row">
@@ -1132,7 +1187,7 @@
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://openrouter.ai/keys">Get OpenRouter Key ↗</button>
                   </div>
                   <div class="free-keys-row">
-                    <div><strong>Ollama / LM Studio (Local AI)</strong> — 100% free &amp; private on your own PC (no key required).</div>
+                    <div><strong>Ollama / LM Studio (Local AI)</strong> — Local AI when using a loopback host on your own PC (no key required).</div>
                     <button type="button" class="btn btn-secondary btn-sm free-ai-key-link" data-url="https://ollama.com/download">Download Ollama ↗</button>
                   </div>
                 </div>

@@ -106,8 +106,7 @@ function loadConfig(settingsPath) {
   return defaults;
 }
 
-function saveConfig(patch, settingsPath) {
-  const current = loadConfig(settingsPath);
+function applyConfigPatch(current, patch) {
   const next = {
     ...current,
     aiModels: { ...current.aiModels },
@@ -192,8 +191,93 @@ function saveConfig(patch, settingsPath) {
     }
   }
 
+  return next;
+}
+
+function saveConfig(patch, settingsPath) {
+  const next = applyConfigPatch(loadConfig(settingsPath), patch);
   atomicWriteJson(settingsPath, next);
   return next;
+}
+
+// The embedded Electron app supplies safeStorage. The standalone Node development
+// server retains the existing config contract without an Electron dependency.
+function createConfigStore(settingsPath, safeStorage) {
+  if (safeStorage === undefined) {
+    return {
+      load: () => ({ ...loadConfig(settingsPath), keyStorageMode: 'plaintext' }),
+      save: (patch) => ({ ...saveConfig(patch, settingsPath), keyStorageMode: 'plaintext' }),
+    };
+  }
+
+  const sessionKeys = {};
+  function canEncrypt() {
+    try {
+      return safeStorage?.isEncryptionAvailable() === true && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
+    } catch { return false; }
+  }
+  function readDisk() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  }
+  function persist(cfg, existingEncrypted = {}) {
+    const encryptedApiKeys = { ...existingEncrypted };
+    let mode = canEncrypt() ? 'encrypted' : 'session-only';
+    for (const [provider, key] of Object.entries(cfg.apiKeys || {})) {
+      if (!PROVIDERS[provider] || !key) continue;
+      if (mode === 'encrypted') {
+        try {
+          encryptedApiKeys[provider] = safeStorage.encryptString(key).toString('base64');
+          delete sessionKeys[provider];
+          continue;
+        } catch { mode = 'session-only'; }
+      }
+      sessionKeys[provider] = key;
+    }
+    const { apiKeys, keyStorageMode, ...diskConfig } = cfg;
+    atomicWriteJson(settingsPath, { ...diskConfig, encryptedApiKeys });
+    return { ...cfg, keyStorageMode: mode, encryptedApiKeys };
+  }
+  function load() {
+    const disk = readDisk();
+    const cfg = loadConfig(settingsPath);
+    const encrypted = disk.encryptedApiKeys || {};
+    const apiKeys = { ...cfg.apiKeys };
+    let mode = canEncrypt() ? 'encrypted' : 'session-only';
+    if (mode === 'encrypted') {
+      for (const [provider, ciphertext] of Object.entries(encrypted)) {
+        if (!PROVIDERS[provider] || typeof ciphertext !== 'string') continue;
+        try { apiKeys[provider] = safeStorage.decryptString(Buffer.from(ciphertext, 'base64')); }
+        catch { mode = 'session-only'; }
+      }
+    }
+    Object.assign(apiKeys, sessionKeys);
+    const loaded = { ...cfg, apiKeys, keyStorageMode: mode };
+    // Scrub legacy plaintext immediately, including keys present in older files.
+    // No write is necessary for ordinary encrypted reads.
+    if (Object.prototype.hasOwnProperty.call(disk, 'apiKeys') || (canEncrypt() && Object.keys(sessionKeys).length)) {
+      return persist(loaded, encrypted);
+    }
+    return loaded;
+  }
+  function save(patch) {
+    const current = load();
+    const next = applyConfigPatch(current, patch);
+    const encrypted = { ...(readDisk().encryptedApiKeys || {}) };
+    // Explicit changes (including a cleared key) discard obsolete ciphertext.
+    for (const provider of Object.keys(PROVIDERS)) {
+      const directlyChanged = next.aiProvider === provider && patch.apiKey !== undefined && patch.apiKey !== '__KEEP__';
+      const mapChanged = patch.apiKeys && patch.apiKeys[provider] !== undefined && patch.apiKeys[provider] !== '__KEEP__';
+      if (directlyChanged || mapChanged) {
+        delete encrypted[provider];
+        delete sessionKeys[provider];
+      }
+    }
+    return persist(next, encrypted);
+  }
+  return { load, save };
 }
 
 function maskKey(k) {
@@ -249,6 +333,7 @@ function toPublicConfig(cfg) {
     aiReady: cfg.aiMode === 'agent-inbox' ? true : isProviderReady(cfg),
     apiKeyReady: isProviderReady(cfg),
     keyStatus,
+    keyStorageMode: cfg.keyStorageMode || 'plaintext',
     ollamaBaseUrl: cfg.ollamaBaseUrl,
     geminiSearchGrounding: Boolean(cfg.geminiSearchGrounding),
     checkLocalKbFirst: cfg.checkLocalKbFirst !== false,
@@ -265,6 +350,7 @@ module.exports = {
   atomicWriteJson,
   loadConfig,
   saveConfig,
+  createConfigStore,
   isProviderReady,
   resolveFeatureAi,
   toPublicConfig,

@@ -32,7 +32,9 @@ test('renderer-ready handshake gates interactive mode and triggers first-run tut
   assert.match(mainSrc, /if\s*\(nextInteractive\s*&&\s*!rendererReady\)\s*\{\s*return;\s*\}/);
 
   const readyIdx = mainSrc.indexOf("ipcMain.on('overlay:renderer-ready'");
-  const readyBlock = mainSrc.slice(readyIdx, readyIdx + 900);
+  const readyEnd = mainSrc.indexOf("ipcMain.on('overlay:set-interactive'", readyIdx);
+  assert.ok(readyIdx >= 0 && readyEnd > readyIdx, 'renderer-ready handler should have a complete boundary');
+  const readyBlock = mainSrc.slice(readyIdx, readyEnd);
   assert.match(readyBlock, /!cfg\.hasSeenTutorial\s*&&\s*!launchedInAutostart/);
   assert.match(readyBlock, /sendToRenderer\('overlay:open-tutorial'\)/);
   assert.doesNotMatch(readyBlock, /setOverlayInteractive\(true\)/, 'renderer openTutorial must reveal UI before calling setInteractive(true)');

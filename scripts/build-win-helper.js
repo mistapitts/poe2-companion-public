@@ -34,6 +34,7 @@ async function buildWinHelper() {
     `/out:${outPath}`,
     '/r:System.dll',
     '/r:System.Core.dll',
+    '/r:System.Drawing.dll',
     '/r:System.Windows.Forms.dll',
     '/r:Microsoft.VisualBasic.dll',
     srcPath,

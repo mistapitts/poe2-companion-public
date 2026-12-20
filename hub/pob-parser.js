@@ -2368,7 +2368,7 @@ function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, ex
   const piiNames = [
     String(build?.characterName || '').trim(),
     ...(Array.isArray(extraPiiNames) ? extraPiiNames.map((n) => String(n || '').trim()) : []),
-  ].filter((n) => n.length >= 3 && !/^(exile|squad member|player)$/i.test(n));
+  ].filter((n) => n.length >= 3 && !/^(exile|player)$/i.test(n));
   const scrubPii = (str) => {
     let out = String(str || '').trim();
     for (const nm of piiNames) {

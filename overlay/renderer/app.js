@@ -19,6 +19,7 @@ const state = {
   showConnectedZones: false,
   autoCharacter: null,
   modalOpen: false,
+  legalStatus: null,
   tutorialOpen: false,
   tutorialSlideIdx: 0,
   hudEditMode: false,
@@ -282,6 +283,67 @@ function renderCleanMarkdown(md) {
   return escapeHtml(md || '')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function safeGroundingUrl(raw) {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
+// Reconstruct the search entry point from safe text, links and containers.
+// A detached template is inert. Never insert original elements, styles or attributes.
+function renderGroundingHtml({ searchEntryPoint, sources = [] } = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'grounding-attribution';
+  const addLink = (parent, rawUrl, label) => {
+    const url = safeGroundingUrl(rawUrl);
+    if (!url) return;
+    const link = document.createElement('a');
+    link.href = '#';
+    link.dataset.openExternal = url;
+    link.textContent = label || url;
+    parent.appendChild(link);
+  };
+  if (typeof searchEntryPoint?.renderedContent === 'string' && searchEntryPoint.renderedContent.trim()) {
+    const template = document.createElement('template');
+    template.innerHTML = searchEntryPoint.renderedContent;
+    const suggestions = document.createElement('div');
+    suggestions.className = 'grounding-suggestions';
+    const ignoredTags = new Set(['STYLE', 'SCRIPT', 'SVG', 'IMG', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'FORM', 'TEMPLATE', 'NOSCRIPT', 'META']);
+    function appendSafe(parent, node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        parent.append(document.createTextNode(node.textContent));
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || ignoredTags.has(node.tagName.toUpperCase())) return;
+      if (node.tagName === 'A') {
+        addLink(parent, node.getAttribute('href'), node.textContent.trim());
+        return;
+      }
+      const container = document.createElement(node.tagName === 'SPAN' ? 'span' : 'div');
+      node.childNodes.forEach((child) => appendSafe(container, child));
+      if (container.textContent.trim()) parent.appendChild(container);
+    }
+    template.content.childNodes.forEach((node) => appendSafe(suggestions, node));
+    if (suggestions.textContent.trim()) {
+      const label = document.createElement('strong');
+      label.textContent = 'Google Search suggestions';
+      wrap.append(label, suggestions);
+    }
+  }
+  if (Array.isArray(sources) && sources.length) {
+    const list = document.createElement('div');
+    list.className = 'grounding-source-list';
+    sources.forEach((source) => addLink(list, source?.uri, source?.title));
+    if (list.childElementCount) {
+      const label = document.createElement('strong');
+      label.textContent = 'Sources';
+      wrap.append(label, list);
+    }
+  }
+  return wrap.childElementCount ? wrap.outerHTML : '';
 }
 
 async function localFetch(endpoint, opts = {}) {
@@ -1416,6 +1478,8 @@ function openModal(tab = 'ask') {
 }
 
 function closeModal(keepInteractive = false) {
+  if (legalModalVisible('legal-document-modal')) closeLegalDocument();
+  $('voice-dictation-notice').classList.add('hidden');
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
   $('modal-shell').classList.add('hidden');
@@ -1431,7 +1495,10 @@ let buildAdvisor = null;
 
 function switchTab(tab) {
   if (tab !== 'build') buildAdvisor?.onHidden?.();
-  if (tab !== 'ask') cancelLiveDictation();
+  if (tab !== 'ask') {
+    $('voice-dictation-notice').classList.add('hidden');
+    cancelLiveDictation();
+  }
   state.activeTab = tab;
   logAction('renderer', 'tab:switch', { tab });
   if (state.modalOpen && aiReadyPopupTarget?.tab === tab && !aiReadyPopupTarget?.subTab) {
@@ -1698,6 +1765,7 @@ function renderAskChips({ flash = false } = {}) {
 
   const shots = getAskScreenshotsList();
   const strip = $('ask-snips-strip');
+  $('screen-capture-notice').classList.toggle('hidden', !shots.length || Boolean(state.legalStatus?.jitSeen?.screenCapture));
   $('screenshot-preview-wrap')?.classList.add('hidden');
   if (shots.length) {
     const c = document.createElement('span');
@@ -2181,6 +2249,13 @@ async function toggleRecording() {
     return;
   }
 
+  if (!state.legalStatus?.jitSeen?.voiceDictation) {
+    $('voice-dictation-notice-copy').textContent = 'Dictation may send microphone audio to OpenAI if configured (default API abuse-monitoring logs may be retained for up to 30 days), or attach a voice clip for your chosen AI provider or local agent. Only speak content you have permission to share.';
+    $('voice-dictation-notice').classList.remove('hidden');
+    $('accept-voice-dictation-notice').focus();
+    return;
+  }
+
   const sid = ++ld.seq;
   ld.active = true;
   ld.mode = 'webrtc';
@@ -2428,7 +2503,7 @@ function renderAskChatThread() {
       const fbHtml = m.appFeedback?.title && window.POE2_BUILD_COACH_BRIDGE?.buildPublicFeedbackIssueUrl
         ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-url="${escapeHtml(window.POE2_BUILD_COACH_BRIDGE.buildPublicFeedbackIssueUrl(m.appFeedback))}">🐛 Report to GitHub</button></div>`
         : '';
-      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${vSims}${recSkills}${codeBtn}${fbHtml}</div>`);
+      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}</div>`);
     }
   }
   el.innerHTML = blocks.join('');
@@ -2707,6 +2782,8 @@ async function submitAsk() {
         forImportedAt: res.forImportedAt || '',
         pobShareCode: res.pobShareCode || '',
         appFeedback: res.appFeedback || null,
+        searchEntryPoint: res.searchEntryPoint,
+        sources: res.sources,
       });
       notifyAiResponseReady({
         badge: '⚔️ Build Coach Replied',
@@ -2775,11 +2852,11 @@ async function submitAsk() {
     };
 
     $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
-    $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer);
+    $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
     $('ask-last-answer-box').classList.remove('hidden');
     const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
     appendAskChatMessage({ role: 'user', text: `${res.transcript || question || 'PoE 2 Question'}${userShotNote}` });
-    appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '' });
+    appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
     notifyAiResponseReady({
       badge: `✨ ${badge}`,
       meta: res.model || '',
@@ -2857,6 +2934,14 @@ function renderModelDropdown() {
   }
 }
 
+function updateKeyStorageNotice() {
+  const notice = $('ai-key-storage-notice');
+  const mode = state.hubSettings?.keyStorageMode;
+  notice.classList.toggle('hidden', mode !== 'session-only' && mode !== 'plaintext');
+  if (mode === 'session-only') notice.textContent = 'OS encryption is unavailable, so API keys are available only for this session and must be entered again after restarting.';
+  else if (mode === 'plaintext') notice.textContent = 'The local service is using unencrypted API key storage. Avoid saving private keys on a shared PC.';
+}
+
 async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   const provider = $('ai-provider-select').value;
   const rawKey = $('ai-api-key-input').value.trim();
@@ -2897,6 +2982,8 @@ function syncProviderUiFields() {
   $('ai-ollama-wrap').classList.toggle('hidden', providerId !== 'ollama');
   $('ai-key-wrap').classList.toggle('hidden', providerId === 'ollama');
   $('ai-gemini-search-wrap').classList.toggle('hidden', !meta.supportsSearchGrounding);
+  $('ai-gemini-age-notice').classList.toggle('hidden', providerId !== 'gemini');
+  updateKeyStorageNotice();
   if ($('ai-default-effort')) $('ai-default-effort').value = state.hubSettings?.aiDefaultEffort || 'medium';
   if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = state.hubSettings?.goalTriageMode || 'math';
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = state.hubSettings?.goalTriageMode || 'math';
@@ -3021,6 +3108,7 @@ async function saveAiSettings() {
     }),
   });
   state.hubSettings = res.settings;
+  updateKeyStorageNotice();
   syncAiModePanels('api');
   updateActiveProviderPill();
   const st = state.hubSettings.keyStatus?.[provider];
@@ -3671,6 +3759,7 @@ async function populateSettingsForm() {
     }
     sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'system';
   }
+  $('set-auto-check-updates-and-guides').checked = c.autoCheckUpdatesAndGuides !== false;
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
@@ -3688,7 +3777,118 @@ async function populateSettingsForm() {
 // ==========================================
 // INIT & EVENT WIRING
 // ==========================================
+function updateLegalState(response) {
+  if (response?.config) {
+    state.clientConfig = response.config;
+    state.legalStatus = {
+      ...state.legalStatus,
+      accepted: Boolean(response.config.legalAcceptance?.accepted),
+      acceptance: response.config.legalAcceptance,
+      jitSeen: response.config.jitSeen || {},
+    };
+  }
+}
+
+function legalModalVisible(id) {
+  const modal = $(id);
+  return Boolean(modal && !modal.classList.contains('hidden'));
+}
+
+let legalDocumentTrigger = null;
+let legalDocumentRequest = 0;
+function closeLegalDocument() {
+  legalDocumentRequest += 1;
+  $('legal-document-modal').classList.add('hidden');
+  legalDocumentTrigger?.focus();
+}
+function wireLegalDocuments() {
+  document.querySelectorAll('[data-legal-doc]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      legalDocumentTrigger = button;
+      const kind = button.dataset.legalDoc;
+      const request = ++legalDocumentRequest;
+      $('legal-document-title').textContent = button.textContent;
+      $('legal-document-text').textContent = 'Loading bundled document...';
+      $('legal-document-modal').classList.remove('hidden');
+      $('legal-document-close-btn').focus();
+      try {
+        const doc = await api.getLegalDocument(kind);
+        if (!doc?.ok) throw new Error('Bundled document unavailable.');
+        if (request !== legalDocumentRequest) return;
+        $('legal-document-title').textContent = doc.title;
+        $('legal-document-text').textContent = doc.text;
+      } catch {
+        if (request === legalDocumentRequest) $('legal-document-text').textContent = 'Could not read the bundled document. Please reinstall the current release.';
+      }
+    });
+  });
+  $('legal-document-close-btn').addEventListener('click', closeLegalDocument);
+
+  // The clickwrap is the only interactive surface before acceptance.
+  document.addEventListener('keydown', (event) => {
+    const active = legalModalVisible('legal-document-modal') ? $('legal-document-modal')
+      : legalModalVisible('legal-welcome-modal') ? $('legal-welcome-modal') : null;
+    if (!active) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (active.id === 'legal-document-modal') closeLegalDocument();
+      return;
+    }
+    if (event.key === 'Tab') {
+      const controls = [...active.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')];
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!controls.includes(document.activeElement) || (event.shiftKey && document.activeElement === first) ||
+          (!event.shiftKey && document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+  }, true);
+}
+
+async function requireLegalAcceptance() {
+  state.legalStatus = await api.getLegalStatus();
+  if (state.legalStatus.accepted) return;
+  const modal = $('legal-welcome-modal');
+  if (state.legalStatus.acceptance?.termsVersion) {
+    $('legal-welcome-title').textContent = 'Updated PoE2 Companion Terms';
+  }
+  const checkbox = $('legal-accept-checkbox');
+  const accept = $('legal-accept-btn');
+  const decline = $('legal-decline-btn');
+  const status = $('legal-welcome-status');
+  checkbox.checked = false;
+  accept.disabled = true;
+  const decision = new Promise((resolve) => {
+    checkbox.onchange = () => { accept.disabled = !checkbox.checked; };
+    accept.onclick = async () => {
+      if (!checkbox.checked) return;
+      checkbox.disabled = accept.disabled = decline.disabled = true;
+      status.textContent = 'Saving your acceptance...';
+      try {
+        const result = await api.acceptLegalTerms(true);
+        if (!result?.ok) throw new Error(result?.error || 'Acceptance could not be saved.');
+        updateLegalState(result);
+        modal.classList.add('hidden');
+        resolve();
+      } catch (error) {
+        status.textContent = error.message;
+        checkbox.disabled = decline.disabled = false;
+        accept.disabled = !checkbox.checked;
+      }
+    };
+    decline.onclick = () => api.declineLegalTerms();
+  });
+  modal.classList.remove('hidden');
+  await api.showLegalWelcome();
+  checkbox.focus();
+  await decision;
+}
+
 async function init() {
+  wireLegalDocuments();
+  await requireLegalAcceptance();
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
   state.clientConfig = await api.getClientConfig();
@@ -3717,6 +3917,7 @@ async function init() {
       hubFetch: localFetch,
       showToast,
       renderCleanMarkdown,
+      renderGroundingHtml,
     });
     buildAdvisor.init();
   }
@@ -3732,9 +3933,11 @@ async function init() {
   populatePreviewZonesDropdown();
   connectLocalEventStream();
   // Quietly check GitHub once on startup for fresh Act 5 & Act 6 guide updates (no reinstall needed!)
-  localFetch('/api/campaign/sync', { method: 'POST' })
-    .then(() => populatePreviewZonesDropdown())
-    .catch(() => {});
+  if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
+    localFetch('/api/campaign/sync', { method: 'POST' })
+      .then(() => populatePreviewZonesDropdown())
+      .catch(() => {});
+  }
 
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -4330,6 +4533,28 @@ async function init() {
     showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
   });
 
+  // Contextual capture and microphone notices
+  $('dismiss-screen-capture-notice').addEventListener('click', async () => {
+    try {
+      const result = await api.acknowledgeLegalNotice('screenCapture');
+      if (!result?.ok) throw new Error('Could not save this preference.');
+      updateLegalState(result);
+      renderAskChips();
+    } catch (error) { showToast('Notice', error.message); }
+  });
+  $('cancel-voice-dictation-notice').addEventListener('click', () => $('voice-dictation-notice').classList.add('hidden'));
+  $('accept-voice-dictation-notice').addEventListener('click', async () => {
+    const button = $('accept-voice-dictation-notice');
+    button.disabled = true;
+    try {
+      const result = await api.acknowledgeLegalNotice('voiceDictation');
+      if (!result?.ok) throw new Error('Could not save this preference.');
+      updateLegalState(result);
+      $('voice-dictation-notice').classList.add('hidden');
+      if (state.modalOpen && state.activeTab === 'ask') await toggleRecording();
+    } catch (error) { showToast('Voice dictation', error.message); }
+    finally { button.disabled = false; }
+  });
   // Direct BYOK AI Setup events
   $('ai-provider-select').addEventListener('change', syncProviderUiFields);
   $('ai-model-filter').addEventListener('input', renderModelDropdown);
@@ -4571,6 +4796,7 @@ async function init() {
       autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
       pobLabAutoMode: $('set-pob-lab-mode') ? $('set-pob-lab-mode').value : (state.clientConfig?.pobLabAutoMode || 'town'),
       autoClosePobAfterImport: $('set-autoclose-pob') ? $('set-autoclose-pob').checked : Boolean(state.clientConfig?.autoClosePobAfterImport),
+      autoCheckUpdatesAndGuides: $('set-auto-check-updates-and-guides').checked,
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
@@ -4669,13 +4895,19 @@ async function init() {
   });
 
   // Main-process IPC listeners
-  api.onOpenAsk(({ itemText, screenshotBase64, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenAsk(({ itemText, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
     state.askAttachments.itemText = itemText || '';
     state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
     state.askAttachments.screenshotBase64 = screenshotBase64 || null;
     renderAskChips();
     openModal('ask');
+    if (captureError) {
+      const detail = captureError === 'NOT_POE2_FOREGROUND'
+        ? 'Focus Path of Exile 2 and try the screenshot hotkey again.'
+        : 'The game window image was unavailable. Focus the game and try again, or use the manual Snip button and review the preview.';
+      showToast('Screenshot not captured', detail);
+    }
     updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
   api.onOpenPriceCheck(({ itemText, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
@@ -4917,6 +5149,7 @@ function isTrustedPublicReleaseUrl(url = '') {
 
 let lastPublicUpdateCheckAt = 0;
 async function checkForPublicUpdates(manual = false) {
+  if (!manual && state.clientConfig?.autoCheckUpdatesAndGuides === false) return;
   const now = Date.now();
   if (!manual && now - lastPublicUpdateCheckAt < 60000) return;
   lastPublicUpdateCheckAt = now;
@@ -5007,12 +5240,13 @@ async function checkForPublicUpdates(manual = false) {
     const url = state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest';
     api.openExternal?.(url);
   });
+  $('check-updates-now-btn').addEventListener('click', () => checkForPublicUpdates(true));
   checkForPublicUpdates(false);
   // Defensive failsafe: never allow an invisible transparent overlay to trap desktop clicks
   document.addEventListener('mousedown', (e) => {
     const modalHidden = $('modal-shell')?.classList.contains('hidden');
     const tutorialHidden = $('tutorial-shell')?.classList.contains('hidden');
-    if (modalHidden && tutorialHidden && !state.hudEditMode && !e.target?.closest?.('.hud-widget')) {
+    if (modalHidden && tutorialHidden && !state.hudEditMode && !legalModalVisible('legal-welcome-modal') && !legalModalVisible('legal-document-modal') && !e.target?.closest?.('.hud-widget')) {
       state.modalOpen = false;
       state.tutorialOpen = false;
       api.setInteractive(false);

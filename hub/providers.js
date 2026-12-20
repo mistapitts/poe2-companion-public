@@ -391,11 +391,19 @@ async function callAiProvider({
     const data = await res.json();
     const candidate = data?.candidates?.[0];
     const text = (candidate?.content?.parts || []).map((p) => p.text || '').join('\n').trim();
-    const sources = (candidate?.groundingMetadata?.groundingChunks || [])
-      .map((c) => c?.web?.uri && { title: c.web.title || c.web.uri, uri: c.web.uri })
-      .filter(Boolean)
-      .slice(0, 5);
-    return { text, sources, provider, model: chosenModel, transcript: '' };
+    const metadata = candidate?.groundingMetadata;
+    const sources = (metadata?.groundingChunks || []).flatMap((chunk) => {
+      try {
+        const url = new URL(chunk?.web?.uri);
+        if (url.protocol !== 'https:' || url.username || url.password) return [];
+        return [{ title: String(chunk.web.title || url.href), uri: url.href }];
+      } catch { return []; }
+    });
+    const renderedContent = metadata?.searchEntryPoint?.renderedContent;
+    const searchEntryPoint = typeof renderedContent === 'string' && renderedContent
+      ? { renderedContent }
+      : null;
+    return { text, sources, searchEntryPoint, provider, model: chosenModel, transcript: '' };
   }
 
   // 2. ANTHROPIC CLAUDE
@@ -476,6 +484,7 @@ async function callAiProvider({
   const effort = String(reasoningEffort || '').toLowerCase();
   const body = {
     model: chosenModel,
+    ...(provider === 'openai' ? { store: false } : {}),
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },

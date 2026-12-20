@@ -115,6 +115,9 @@ namespace Poe2WinHelper
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
+        public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint flags);
+
+        [DllImport("user32.dll")]
         public static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
@@ -572,6 +575,100 @@ namespace Poe2WinHelper
             return false;
         }
 
+        private static bool IsPoe2SteamInstall(string exePath)
+        {
+            // Verify the Steam app ID and install directory adjacent to this
+            // executable. PoE 1 and PoE 2 can have the same executable names.
+            try
+            {
+                var gameDir = new DirectoryInfo(Path.GetDirectoryName(exePath));
+                var common = gameDir.Parent;
+                var steamapps = common == null ? null : common.Parent;
+                if (steamapps == null || !string.Equals(common.Name, "common", StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(steamapps.Name, "steamapps", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                var manifest = new FileInfo(Path.Combine(steamapps.FullName, "appmanifest_2694490.acf"));
+                if (!manifest.Exists || manifest.Length > 128 * 1024) return false;
+                var content = File.ReadAllText(manifest.FullName);
+                var appId = Regex.Match(content, "\"appid\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                var installDir = Regex.Match(content, "\"installdir\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                return appId.Success && appId.Groups[1].Value == "2694490" && installDir.Success &&
+                    string.Equals(installDir.Groups[1].Value, gameDir.Name, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        // Window screenshots must use the actual foreground game process and its
+        // main HWND. The Steam executable names are shared with other clients, so
+        // also require the precise PoE 2 title and the owning executable image.
+        private static IntPtr GetVerifiedPoe2ForegroundWindow()
+        {
+            var hwnd = Native.GetForegroundWindow();
+            if (hwnd == IntPtr.Zero || Native.IsIconic(hwnd) || !Native.IsWindowVisible(hwnd))
+                return IntPtr.Zero;
+            try
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return IntPtr.Zero;
+                using (var proc = Process.GetProcessById((int)pid))
+                {
+                    var exePath = proc.MainModule.FileName;
+                    var exeName = Path.GetFileName(exePath);
+                    if (!Regex.IsMatch(exeName, @"^(PathOfExile2|PathOfExileSteam|PathOfExile_x64Steam)\.exe$", RegexOptions.IgnoreCase))
+                        return IntPtr.Zero;
+                    if (!string.Equals(exeName, "PathOfExile2.exe", StringComparison.OrdinalIgnoreCase) &&
+                        !IsPoe2SteamInstall(exePath)) return IntPtr.Zero;
+                    if (proc.MainWindowHandle != hwnd || !string.Equals(GetWindowTitle(hwnd), "Path of Exile 2", StringComparison.OrdinalIgnoreCase))
+                        return IntPtr.Zero;
+                    return hwnd;
+                }
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private static string CapturePoe2ForegroundFrame()
+        {
+            var hwnd = GetVerifiedPoe2ForegroundWindow();
+            if (hwnd == IntPtr.Zero) return "NOT_POE2_FOREGROUND";
+            Native.RECT rect;
+            if (!Native.GetWindowRect(hwnd, out rect)) return "CAPTURE_UNAVAILABLE";
+            int width = rect.Right - rect.Left;
+            int height = rect.Bottom - rect.Top;
+            if (width < 64 || height < 64 || width > 7680 || height > 4320 ||
+                (long)width * height > 16777216L)
+                return "CAPTURE_UNAVAILABLE";
+            using (var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+            {
+                if (GetVerifiedPoe2ForegroundWindow() != hwnd) return "NOT_POE2_FOREGROUND";
+                bool captured;
+                var hdc = graphics.GetHdc();
+                try { captured = Native.PrintWindow(hwnd, hdc, 2); }
+                finally { graphics.ReleaseHdc(hdc); }
+                if (!captured || GetVerifiedPoe2ForegroundWindow() != hwnd) return "CAPTURE_UNAVAILABLE";
+
+                // Some accelerated drivers report success but draw a uniformly
+                // blank frame. Fail closed instead of capturing the desktop.
+                var first = bitmap.GetPixel(0, 0).ToArgb();
+                bool hasContent = false;
+                for (int y = 1; y < 8 && !hasContent; y++)
+                    for (int x = 1; x < 8 && !hasContent; x++)
+                        hasContent = bitmap.GetPixel(x * (width - 1) / 8, y * (height - 1) / 8).ToArgb() != first;
+                if (!hasContent) return "CAPTURE_UNAVAILABLE";
+
+                double scale = Math.Min(1.0, Math.Min(1920.0 / width, 1080.0 / height));
+                using (var resized = new System.Drawing.Bitmap(bitmap, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale))))
+                using (var output = new MemoryStream())
+                {
+                    resized.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+                    if (GetVerifiedPoe2ForegroundWindow() != hwnd) return "NOT_POE2_FOREGROUND";
+                    if (output.Length > 8 * 1024 * 1024) return "CAPTURE_UNAVAILABLE";
+                    return Convert.ToBase64String(output.ToArray());
+                }
+            }
+        }
+
         private static bool DispatchCopyChord(bool includeAlt)
         {
             // Refuse to dispatch if non-allowed modifiers are physically held (never release user-held keys!)
@@ -1018,6 +1115,15 @@ namespace Poe2WinHelper
         {
             Console.InputEncoding = Encoding.UTF8;
             Console.OutputEncoding = Encoding.UTF8;
+
+            // Dedicated one-shot process: a stuck GPU window cannot stall the
+            // persistent focus/helper bridge, and no caller supplies a target HWND.
+            if (args.Length == 1 && args[0] == "--capture-poe2-frame-once")
+            {
+                try { Console.Out.WriteLine(CapturePoe2ForegroundFrame()); }
+                catch { Console.Out.WriteLine("CAPTURE_UNAVAILABLE"); }
+                return;
+            }
 
             string line;
             while ((line = Console.In.ReadLine()) != null)

@@ -5,7 +5,8 @@ const { ensureDir, atomicWriteJson } = require('./config');
 
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
 const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
-const USER_AGENT = 'OAuth poe2-companion/0.1.0 (contact: local-squad-tool)';
+const { version } = require('../package.json');
+const USER_AGENT = `OAuth poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 function encodeTradeQueryToken(queryObj) {

@@ -4,7 +4,7 @@ const path = require('path');
 const readline = require('readline');
 
 /**
- * 100% GGG-safe, read-only Verisium Runestones, Runic Vaults & Ancient Runes catalog +
+ * Read-only Verisium Runestones, Runic Vaults & Ancient Runes catalog +
  * Client.txt Farrow-dialogue auto-detector + Runeshape Tome (B) local OCR matcher.
  *
  * Verified against live Path of Exile 2 1.0 ("Conquerors of Wraeclast") Client.txt logs!

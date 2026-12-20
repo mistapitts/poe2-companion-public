@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 
 function isVirtualAsarPath(targetPath) {
@@ -373,6 +373,37 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async isPoe2Focused() {
     const title = await this.getActiveWindowTitle();
     return /^path of exile 2$/i.test(String(title || '').trim());
+  }
+
+  async captureForegroundPoe2Frame() {
+    const helper = this.nativeFailed ? null : resolveNativeHelperPath();
+    if (!helper) return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
+    // One native, HWND-bound frame. PrintWindow may stall, so time out only
+    // this child without blocking the persistent input/OCR helper.
+    return new Promise((resolve) => {
+      const child = execFile(helper, ['--capture-poe2-frame-once'], {
+        windowsHide: true,
+        shell: false,
+        timeout: 2500,
+        maxBuffer: 12 * 1024 * 1024,
+        encoding: 'utf8',
+      }, (error, stdout) => {
+        const result = String(stdout || '').replace(/^\uFEFF/, '').trim();
+        if (!error && result === 'NOT_POE2_FOREGROUND') {
+          return resolve({ ok: false, code: 'NOT_POE2_FOREGROUND' });
+        }
+        const buffer = !error && /^[A-Za-z0-9+/]+={0,2}$/.test(result) && result.length % 4 === 0
+          ? Buffer.from(result, 'base64') : null;
+        const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+        if (!buffer || buffer.length < 24 || buffer.length > 8 * 1024 * 1024 ||
+            !buffer.subarray(0, 8).equals(pngSignature)) {
+          return resolve({ ok: false, code: 'CAPTURE_UNAVAILABLE' });
+        }
+        return resolve({ ok: true, dataUrl: 'data:image/png;base64,' + result });
+      });
+      child.stdin?.on('error', () => {});
+      child.stdin?.end();
+    });
   }
 
   async isPoe2Running() {
