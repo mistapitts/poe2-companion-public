@@ -5,11 +5,18 @@
 arg = {}
 local pobDir = os.getenv("POE2_POB_DIR") or "."
 local headlessDir = os.getenv("POE2_HEADLESS_DIR") or "."
+local workerProfile = assert(os.getenv("POE2_WORKER_PROFILE"), "Headless worker profile is required")
+workerProfile = workerProfile:gsub("\\", "/")
 
 package.path = pobDir .. "\\lua\\?.lua;" .. pobDir .. "\\lua\\?\\init.lua;" .. pobDir .. "\\?.lua;" .. package.path
 package.cpath = pobDir .. "\\?.dll;" .. package.cpath
 
 dofile(headlessDir .. "\\_SimpleGraphic.def.lua")
+
+-- Both installed and portable PoB2 profile paths must point to private scratch.
+function GetUserPath() return workerProfile end
+function GetScriptPath() return workerProfile end
+function GetRuntimePath() return workerProfile end
 
 function GetVirtualScreenSize()
   return 1920, 1080
@@ -43,8 +50,17 @@ end
 print = function() end
 ConPrintf = function() end
 
+-- Launch.lua consumes first.run and may initiate an update.
+local firstRunFile = io.open("first.run", "r")
+if firstRunFile then
+  firstRunFile:close()
+  emitJson({ ok = false, event = "boot_error", error = "Complete the official PoB2 installation first." })
+  return
+end
+
 dofile("Launch.lua")
 __mainObject__.continuousIntegrationMode = true
+__mainObject__.CheckForUpdate = function() end
 runCallback("OnInit")
 runCallback("OnFrame")
 

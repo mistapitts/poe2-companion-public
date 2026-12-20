@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const { ensureDir, atomicWriteJson } = require('./config');
 
 const POE_NINJA_EXCHANGE = 'https://poe.ninja/poe2/api/economy/exchange/current/overview';
@@ -8,6 +9,34 @@ const POE_NINJA_SEARCH = 'https://poe.ninja/poe2/api/economy/exchange/current/se
 const { version } = require('../package.json');
 const USER_AGENT = `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+function readCache(filePath) {
+  try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; }
+}
+
+function categoryUrl(league, category) {
+  const endpoint = category.view === 'stash' ? POE_NINJA_STASH : POE_NINJA_EXCHANGE;
+  return `${endpoint}?league=${encodeURIComponent(league)}&type=${encodeURIComponent(category.id)}`;
+}
+
+function requestHeaders(etag) {
+  return {
+    'User-Agent': USER_AGENT,
+    Accept: 'application/json',
+    ...(typeof etag === 'string' && etag ? { 'If-None-Match': etag } : {}),
+  };
+}
+
+function refreshCacheTimestamp(filePath, cached, response) {
+  const current = readCache(filePath);
+  // The validator belongs to the exact request URL and payload generation.
+  // Preserve a newer 200 response even when the older 304 arrives afterwards.
+  if (current?.url !== cached.url) return cached;
+  if (current.generation !== cached.generation || current.etag !== cached.etag) return current;
+  const refreshed = { ...current, savedAt: Date.now(), etag: response.headers?.get?.('etag') || cached.etag };
+  atomicWriteJson(filePath, refreshed);
+  return refreshed;
+}
 
 // PoE 2 economy overview categories from poe.ninja (General Exchange + Equipment Uniques + Atlas Tablets)
 const NINJA_CATEGORIES = [
@@ -173,36 +202,30 @@ class CurrencyRatesClient {
 
   async _getDivineExaltedRate(league) {
     const p = this._cachePath(league, 'Currency');
-    if (fs.existsSync(p)) {
-      try {
-        const cached = JSON.parse(fs.readFileSync(p, 'utf8'));
-        if (cached?.data?.divineExaltedRate > 0) return cached.data.divineExaltedRate;
-      } catch {
-        // ignore
-      }
-    }
+    const url = categoryUrl(league, { id: 'Currency', view: 'exchange' });
+    const cached = readCache(p);
+    if (cached?.url === url && cached.data?.divineExaltedRate > 0) return cached.data.divineExaltedRate;
     return null;
   }
 
   async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', { forceRefresh = false } = {}) {
     const cat = NINJA_CATEGORIES.find((c) => c.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
     const p = this._cachePath(league, cat.id);
+    const url = categoryUrl(league, cat);
 
-    let cached = null;
-    try { cached = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* ignore bad/missing cache */ }
+    const record = readCache(p);
+    const cached = record?.url === url ? record : null;
     if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
       return { ...cached.data, cached: true };
     }
 
     try {
-      const endpoint = cat.view === 'stash' ? POE_NINJA_STASH : POE_NINJA_EXCHANGE;
-      const url = `${endpoint}?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`;
+      const etag = typeof cached?.etag === 'string' && cached.data ? cached.etag : null;
       const res = await this.fetchImpl(url, {
-        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...(cached?.data && cached.etag ? { 'If-None-Match': cached.etag } : {}) },
+        headers: requestHeaders(etag),
       });
-      if (res.status === 304 && cached?.data) {
-        atomicWriteJson(p, { ...cached, savedAt: Date.now(), etag: res.headers?.get?.('ETag') || cached.etag });
-        return { ...cached.data, cached: true };
+      if (res.status === 304 && etag) {
+        return { ...refreshCacheTimestamp(p, cached, res).data, cached: true };
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
@@ -348,7 +371,7 @@ class CurrencyRatesClient {
         rates: enriched,
       };
       if (enriched.length) {
-        atomicWriteJson(p, { savedAt: Date.now(), etag: res.headers?.get?.('ETag') || null, data: payload });
+        atomicWriteJson(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, data: payload });
       }
       return { ...payload, cached: false };
     } catch (err) {
@@ -384,24 +407,24 @@ class CurrencyRatesClient {
 
   async getSearchIndex(league = 'Conquerors of Wraeclast', { forceRefresh = false } = {}) {
     const p = this._searchIndexCachePath(league);
-    let cached = null;
-    try { cached = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* ignore bad/missing cache */ }
+    const url = `${POE_NINJA_SEARCH}?league=${encodeURIComponent(league)}`;
+    const record = readCache(p);
+    const cached = record?.url === url ? record : null;
     if (!forceRefresh && cached?.items && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
       return cached.items;
     }
-    const url = `${POE_NINJA_SEARCH}?league=${encodeURIComponent(league)}`;
+    const etag = typeof cached?.etag === 'string' && cached.items ? cached.etag : null;
     const res = await this.fetchImpl(url, {
-      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...(cached?.items && cached.etag ? { 'If-None-Match': cached.etag } : {}) },
+      headers: requestHeaders(etag),
     });
-    if (res.status === 304 && cached?.items) {
-      atomicWriteJson(p, { ...cached, savedAt: Date.now(), etag: res.headers?.get?.('ETag') || cached.etag });
-      return cached.items;
+    if (res.status === 304 && etag) {
+      return refreshCacheTimestamp(p, cached, res).items;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     const items = json?.items && typeof json.items === 'object' ? json.items : {};
     if (Object.keys(items).length) {
-      atomicWriteJson(p, { savedAt: Date.now(), etag: res.headers?.get?.('ETag') || null, items });
+      atomicWriteJson(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, items });
     }
     return items;
   }

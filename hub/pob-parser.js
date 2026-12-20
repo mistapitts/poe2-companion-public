@@ -1,4 +1,12 @@
 const zlib = require('zlib');
+const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
+
+function isPob2BuildXml(xmlText) {
+  return typeof xmlText === 'string' && Buffer.byteLength(xmlText, 'utf8') <= MAX_POB_XML_BYTES &&
+    /^(?:<\?xml[^>]*\?>\s*)?<PathOfBuilding2(?:\s[^>]*)?>[\s\S]*<\/PathOfBuilding2>\s*$/.test(xmlText.trim()) &&
+    !/<!DOCTYPE\b|<!ENTITY\b|<Accounts\b|\b(?:accessToken|refreshToken|lastToken|lastRefreshToken|sessionId|poesessid|clientSecret|password)\s*=/i.test(xmlText) &&
+    /<Build\b[^>]*>/i.test(xmlText);
+}
 
 const FOCUS_LABELS = {
   1: 'Max Damage (Glass Cannon)',
@@ -673,15 +681,15 @@ function tryInflatePobCodeToXml(raw = '') {
   const buf = Buffer.from(cleanB64, 'base64');
   let xml = '';
   try {
-    xml = zlib.inflateSync(buf, { maxOutputLength: 4 * 1024 * 1024 }).toString('utf8');
+    xml = zlib.inflateSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
   } catch {
     try {
-      xml = zlib.inflateRawSync(buf, { maxOutputLength: 4 * 1024 * 1024 }).toString('utf8');
+      xml = zlib.inflateRawSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
     } catch {
       return null;
     }
   }
-  return xml.includes('<PathOfBuilding') ? xml : null;
+  return isPob2BuildXml(xml) ? xml : null;
 }
 
 function parsePobShareUrl(rawUrl = '') {
@@ -819,7 +827,7 @@ async function resolvePobInputToXml(rawInput = '') {
   }
 
   if (trimmed.includes('<PathOfBuilding')) {
-    return trimmed;
+    return isPob2BuildXml(trimmed) ? trimmed : null;
   }
   return tryInflatePobCodeToXml(trimmed);
 }
@@ -1041,7 +1049,7 @@ function getEffectiveActResistances(build, overrideStats = null) {
 }
 
 function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
-  if (!xmlText || !xmlText.includes('<PathOfBuilding')) return null;
+  if (!isPob2BuildXml(xmlText)) return null;
 
   // 1. <Build ...> attributes
   const buildMatch = xmlText.match(/<Build\b([^>]*)>/i);
@@ -2423,6 +2431,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 }
 
 module.exports = {
+  isPob2BuildXml,
   FOCUS_LABELS,
   BUDGET_TIERS,
   PERMANENT_SWAPPABLE_BUFFS,

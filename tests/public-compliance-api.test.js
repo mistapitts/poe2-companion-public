@@ -9,6 +9,8 @@ const { createLocalHubServer } = require('../hub/server');
 const { callAiProvider } = require('../hub/providers');
 const { CurrencyRatesClient } = require('../hub/currency');
 const { Poe2TradeClient } = require('../hub/trade');
+const { searchEntryPointFromMetadata } = require('../hub/grounding-search');
+const { validatedLink } = require('../overlay/renderer/grounding-links');
 const { parsePobXml } = require('../hub/pob-parser');
 const { version } = require('../package.json');
 
@@ -126,6 +128,55 @@ test('currency overview and search cache revalidate ETags and preserve fresh cac
   await assert.rejects(reloaded.getSearchIndex(undefined, { forceRefresh: true }), /offline fixture/);
 });
 
+test('late 304s preserve the latest economy payloads and validators, keyed by the requested URL', async (t) => {
+  const dataDir = fixture(t);
+  const makeResponse = (index, name, etag) => jsonResponse(index
+    ? { items: { Currency: [{ name }] } }
+    : { lines: [{ id: 'fixture', primaryValue: 1 }], core: { primary: 'exalted', items: [{ id: 'fixture', name }] } }, { ETag: etag });
+
+  for (const index of [false, true]) {
+    let pending;
+    let calls = 0;
+    const client = new CurrencyRatesClient(dataDir, { fetchImpl: async (url, options) => {
+      assert.equal(url.includes('/search?'), index);
+      calls += 1;
+      if (calls === 1) return makeResponse(index, 'Old', '"v1"');
+      if (calls === 2) {
+        assert.equal(options.headers['If-None-Match'], '"v1"');
+        return new Promise((resolve) => { pending = resolve; });
+      }
+      if (calls === 3) {
+        assert.equal(options.headers['If-None-Match'], '"v1"');
+        return makeResponse(index, 'New', '"v2"');
+      }
+      assert.equal(options.headers['If-None-Match'], undefined, 'a different league URL must not send another league’s validator');
+      return makeResponse(index, 'Other League', '"v3"');
+    } });
+    const query = (league = 'Fixture League', forceRefresh = false) => index
+      ? client.getSearchIndex(league, { forceRefresh })
+      : client.getCategory(league, 'Currency', { forceRefresh });
+    const name = (result) => index ? result.Currency[0].name : result.rates[0].name;
+    assert.equal(name(await query()), 'Old');
+    const stale = query('Fixture League', true);
+    assert.equal(name(await query('Fixture League', true)), 'New');
+    pending(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    assert.equal(name(await stale), 'New');
+    assert.equal(name(await query()), 'New');
+    assert.equal(name(await query('Fixture_League')), 'Other League');
+  }
+});
+
+test('grounding metadata is reduced to bounded Google Search suggestions, with consistent renderer validation', () => {
+  const google = 'https://www.google.com/search?q=PoE+2';
+  const entryPoint = { searchEntryPoint: { renderedContent: `<a href="${google}">PoE &amp; 2</a><a href="https://example.com/search?q=PoE">Other Site</a><a href="${google}">Duplicate</a>` } };
+  assert.deepEqual(searchEntryPointFromMetadata(entryPoint), { suggestions: [{ title: 'PoE & 2', uri: google }] });
+  assert.equal(validatedLink(google, true), google);
+  assert.equal(validatedLink('https://example.com/search?q=PoE', true), null);
+  assert.equal(validatedLink('https://www.google.com/maps?q=PoE', true), null);
+  assert.equal(validatedLink('https://example.com/reference'), 'https://example.com/reference');
+  assert.equal(searchEntryPointFromMetadata({ searchEntryPoint: { renderedContent: ' '.repeat(256 * 1024 + 1) } }), null);
+});
+
 test('trade requests use the live app version and public contact URL', async (t) => {
   const dataDir = fixture(t);
   const oldFetch = global.fetch;
@@ -138,6 +189,52 @@ test('trade requests use the live app version and public contact URL', async (t)
   };
   await new Poe2TradeClient(dataDir).getLeagues();
   assert.equal(called, true);
+});
+
+test('trade continuation reserves a page while loading, restores failures and preserves broadened search provenance', async (t) => {
+  const client = new Poe2TradeClient(fixture(t));
+  const params = { queryId: 'fixture1', ids: ['listing123'] };
+  assert.equal(client._registerContinuation(params.queryId, {
+    allowedIds: params.ids, usedRelaxedSearch: true, usedStatlessFallback: true,
+  }), true);
+  let rejectFetch;
+  client._fetchJson = () => new Promise((_resolve, reject) => { rejectFetch = reject; });
+  const inFlight = client.fetchMoreUpgradeListings(params);
+  assert.equal((await client.fetchMoreUpgradeListings(params)).ok, false);
+  rejectFetch(new Error('fixture offline'));
+  await assert.rejects(inFlight, /fixture offline/);
+  client._fetchJson = async () => ({});
+  await assert.rejects(client.fetchMoreUpgradeListings(params), /invalid listing response/i);
+  client._fetchJson = async () => ({ result: [{ id: 'listing123', item: { typeLine: 'Fixture Ring' }, listing: {} }] });
+  const result = await client.fetchMoreUpgradeListings(params);
+  assert.equal(result.ok, true);
+  assert.equal(result.listings[0].relaxed, true);
+  assert.equal(result.listings[0].statlessFallback, true);
+  assert.equal((await client.fetchMoreUpgradeListings(params)).listings.length, 0);
+});
+
+test('trade pacing observes full server deadlines and checks for freshly extended waits', async (t) => {
+  const client = new Poe2TradeClient(fixture(t));
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  client._updateRateLimitsFromHeaders(new Headers({
+    'x-rate-limit-rules': 'ip', 'x-rate-limit-ip': '5:600:700', 'x-rate-limit-ip-state': '5:600:700',
+  }));
+  assert.equal(client.pacingUntil, now + 700_000);
+  client.pacingUntil = now + 12_000;
+  const waits = [];
+  t.mock.method(global, 'setTimeout', (callback, delay) => {
+    waits.push(delay);
+    now += delay;
+    if (waits.length === 1) client.pacingUntil = now + 8_000;
+    queueMicrotask(callback);
+  });
+  await client._waitForRateLimit();
+  assert.deepEqual(waits, [12_000, 8_000]);
+  t.mock.method(global, 'fetch', async () => new Response(null, { status: 429, headers: { 'Retry-After': '600' } }));
+  await assert.rejects(client._fetchJson('https://www.pathofexile.com/api/trade2/data/leagues'), {
+    status: 429, retryAfterMs: 600_000,
+  });
 });
 
 test('OpenAI chat turns off response storage and does not add store to other providers', async () => {
@@ -155,7 +252,8 @@ test('legal callback blocks pre-acceptance API activity; encrypted Gemini BYOK w
   const settingsPath = writeConfig(dataDir, {});
   let accepted = false;
   let providerCalls = 0;
-  const entryPoint = '<div class="fixture">Search suggestions</div>';
+  const suggestion = { title: 'Search suggestions', uri: 'https://www.google.com/search?q=PoE2' };
+  const entryPoint = `<div class="fixture"><a href="${suggestion.uri}">${suggestion.title}</a></div>`;
   const source = { title: 'Reference', uri: 'https://example.com/reference' };
   const { server } = createLocalHubServer({
     dataDir,
@@ -199,19 +297,19 @@ test('legal callback blocks pre-acceptance API activity; encrypted Gemini BYOK w
   const ask = await post('/api/ask', { question: 'Fixture question' }).then(r => r.json());
   assert.equal(ask.ok, true);
   assert.deepEqual(ask.sources, [source]);
-  assert.deepEqual(ask.searchEntryPoint, { renderedContent: entryPoint });
+  assert.deepEqual(ask.searchEntryPoint, { suggestions: [suggestion] });
   const build = parsePobXml('<PathOfBuilding2><Build level="60" className="Huntress" ascendClassName="Amazon"><PlayerStat stat="Life" value="1200"/></Build><Tree/><Skills/><Items/></PathOfBuilding2>', { characterNameHint: 'Fixture' });
   const buildAsk = await post('/api/build/ask', { build, question: 'Fixture' }).then(r => r.json());
   assert.equal(buildAsk.ok, true);
-  assert.deepEqual(buildAsk.searchEntryPoint, { renderedContent: entryPoint });
+  assert.deepEqual(buildAsk.searchEntryPoint, { suggestions: [suggestion] });
   const triage = await post('/api/build/goal-triage', { build }).then(r => r.json());
   assert.equal(triage.ok, true);
-  assert.deepEqual(triage.searchEntryPoint, { renderedContent: entryPoint });
+  assert.deepEqual(triage.searchEntryPoint, { suggestions: [suggestion] });
   const coach = await post('/api/build/chat', { build, question: 'Fixture coaching question' }).then(r => r.json());
   assert.equal(coach.ok, true);
-  assert.deepEqual(coach.searchEntryPoint, { renderedContent: entryPoint });
+  assert.deepEqual(coach.searchEntryPoint, { suggestions: [suggestion] });
   const advise = await post('/api/build/advise', { build }).then(r => r.json());
   assert.equal(advise.ok, true);
-  assert.deepEqual(advise.searchEntryPoint, { renderedContent: entryPoint });
+  assert.deepEqual(advise.searchEntryPoint, { suggestions: [suggestion] });
   assert.equal(providerCalls, 5);
 });

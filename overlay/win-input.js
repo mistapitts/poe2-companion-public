@@ -243,87 +243,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
     } elseif ($cmd -eq 'CLIP_SEQ') {
       & $reply 'OK' ([WinUser32]::GetClipboardSequenceNumber().ToString())
-    } elseif ($cmd -eq 'COPY_ITEM') {
-      $h = [WinUser32]::GetForegroundWindow()
-      $sb = New-Object System.Text.StringBuilder 256
-      [void][WinUser32]::GetWindowText($h, $sb, 256)
-      if ($sb.ToString() -notmatch 'Path of Exile 2') {
-        & $reply 'OK' 'NOT_FOCUSED'
-      } else {
-        $seqBefore = [WinUser32]::GetClipboardSequenceNumber()
-        Start-Sleep -Milliseconds 60
-        [System.Windows.Forms.SendKeys]::SendWait('^c')
-        $waited = 0
-        while ($waited -lt 450 -and ([WinUser32]::GetClipboardSequenceNumber() -eq $seqBefore)) {
-          Start-Sleep -Milliseconds 20
-          $waited += 20
-        }
-        if ([WinUser32]::GetClipboardSequenceNumber() -eq $seqBefore) {
-          & $reply 'OK' 'EMPTY'
-        } else {
-          $txt = [System.Windows.Forms.Clipboard]::GetText()
-          if ([string]::IsNullOrEmpty($txt)) {
-            & $reply 'OK' 'EMPTY'
-          } else {
-            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($txt))
-            & $reply 'OK' ('ITEM:' + $b64)
-          }
-        }
-      }
-    } elseif ($cmd -eq 'COPY') {
-      Start-Sleep -Milliseconds 40
-      [System.Windows.Forms.SendKeys]::SendWait('^c')
-      Start-Sleep -Milliseconds 60
-      & $reply 'OK' 'copied'
-    } elseif ($cmd -eq 'PAUSE') {
-      $waited = 0
-      while ($waited -lt 360 -and ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None)) {
-        Start-Sleep -Milliseconds 15
-        $waited += 15
-      }
-      $h = [WinUser32]::GetForegroundWindow()
-      $sb = New-Object System.Text.StringBuilder 256
-      [void][WinUser32]::GetWindowText($h, $sb, 256)
-      if ($sb.ToString() -notmatch 'Path of Exile 2') {
-        & $reply 'OK' 'not-focused'
-      } elseif ([System.Windows.Forms.Control]::ModifierKeys -ne [System.Windows.Forms.Keys]::None) {
-        & $reply 'OK' 'modifiers-held'
-      } else {
-        $keySeq = if ($arg -eq 'p') { 'p' } else { '{ESC}' }
-        [System.Windows.Forms.SendKeys]::SendWait($keySeq)
-        Start-Sleep -Milliseconds 35
-        & $reply 'OK' 'paused'
-      }
     } elseif ($cmd -eq 'IS_SNIP_ACTIVE') {
       $snip = Get-Process -Name 'ScreenClippingHost' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
       & $reply 'OK' $(if ($snip) { '1' } else { '0' })
-    } elseif ($cmd -eq 'CHAT') {
-      $cleanCmd = (($arg -replace '[\r\n]+', ' ').Trim())
-      if ([string]::IsNullOrEmpty($cleanCmd)) {
-        & $reply 'OK' 'empty'
-      } else {
-        $fg = [WinUser32]::GetForegroundWindow()
-        $sbFg = New-Object System.Text.StringBuilder 256
-        [void][WinUser32]::GetWindowText($fg, $sbFg, $sbFg.Capacity)
-        if ($sbFg.ToString() -notmatch 'Path of Exile 2') {
-          & $reply 'OK' 'not-focused'
-        } else {
-          $hadText = [System.Windows.Forms.Clipboard]::ContainsText()
-          $prevText = if ($hadText) { [System.Windows.Forms.Clipboard]::GetText() } else { $null }
-          [System.Windows.Forms.Clipboard]::SetText($cleanCmd)
-          $seqW = [WinUser32]::GetClipboardSequenceNumber()
-          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-          Start-Sleep -Milliseconds 20
-          [System.Windows.Forms.SendKeys]::SendWait('^a^v')
-          Start-Sleep -Milliseconds 18
-          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-          if ($hadText -and $null -ne $prevText) {
-            Start-Sleep -Milliseconds 450
-            if ([WinUser32]::GetClipboardSequenceNumber() -eq $seqW) { [System.Windows.Forms.Clipboard]::SetText($prevText) }
-          }
-          & $reply 'OK' 'sent'
-        }
-      }
+    } elseif ($cmd -in @('POE_FOREGROUND_ID', 'COPY_ITEM', 'COPY', 'PAUSE', 'CHAT')) {
+      # Native-only: the fallback cannot verify and bind the exact PoE2 HWND.
+      & $reply 'ERR' 'verified-native-helper-required'
     } else {
       & $reply 'ERR' 'unknown'
     }
@@ -370,18 +295,24 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return res.ok ? res.value : '';
   }
 
-  async isPoe2Focused() {
-    const title = await this.getActiveWindowTitle();
-    return /^path of exile 2$/i.test(String(title || '').trim());
+  async getForegroundPoe2Identity() {
+    const res = await this._send('POE_FOREGROUND_ID');
+    return res.ok && /^\d+:\d+$/.test(res.value) ? res.value : null;
   }
 
-  async captureForegroundPoe2Frame() {
+  async isPoe2Focused() {
+    return Boolean(await this.getForegroundPoe2Identity());
+  }
+
+  async captureForegroundPoe2Frame(expectedIdentity = null) {
+    const identity = expectedIdentity || await this.getForegroundPoe2Identity();
+    if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
     const helper = this.nativeFailed ? null : resolveNativeHelperPath();
     if (!helper) return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
     // One native, HWND-bound frame. PrintWindow may stall, so time out only
     // this child without blocking the persistent input/OCR helper.
     return new Promise((resolve) => {
-      const child = execFile(helper, ['--capture-poe2-frame-once'], {
+      const child = execFile(helper, ['--capture-poe2-frame-once', identity], {
         windowsHide: true,
         shell: false,
         timeout: 2500,
@@ -498,8 +429,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Boolean(res.ok && String(res.value || '').trim() === '1');
   }
 
-  async copyHoveredItem(mode = 'price') {
-    const res = await this._send('COPY_ITEM', mode, 1600);
+  async copyHoveredItem(mode = 'price', expectedIdentity = null) {
+    const identity = expectedIdentity || await this.getForegroundPoe2Identity();
+    if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, status: 'not-focused', text: '' };
+    const res = await this._send('COPY_ITEM', identity, 1600);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
     const val = String(res.value || '');
     if (val.startsWith('ITEM:')) {
@@ -514,14 +447,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async sendCopy() {
-    return this._send('COPY');
+    const identity = await this.getForegroundPoe2Identity();
+    if (!identity) return { ok: false, value: 'not-focused' };
+    return this._send('COPY', identity);
   }
 
-  async sendPauseKey(pauseKey = 'esc') {
-    const focused = await this.isPoe2Focused();
-    if (!focused) return { ok: false, value: 'Path of Exile 2 is not focused' };
+  async sendPauseKey(pauseKey = 'esc', expectedIdentity = null) {
+    const identity = expectedIdentity || await this.getForegroundPoe2Identity();
+    if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, value: 'not-focused' };
     const normalized = String(pauseKey || 'esc').toLowerCase() === 'p' ? 'p' : 'esc';
-    return this._send('PAUSE', normalized);
+    return this._send('PAUSE', identity + '|' + normalized);
   }
 
   async sendChatCommand(command) {
@@ -530,9 +465,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     this._chatInFlight = true;
     try {
       // Safety: only fire chat commands when Path of Exile 2 is focused
-      const focused = await this.isPoe2Focused();
-      if (!focused) return { ok: false, value: 'Path of Exile 2 is not focused' };
-      const res = await this._send('CHAT', command);
+      const identity = await this.getForegroundPoe2Identity();
+      if (!identity) return { ok: false, value: 'Path of Exile 2 is not focused' };
+      const res = await this._send('CHAT', identity + '|' + command);
       return {
         ok: Boolean(res?.ok && res?.value === 'sent'),
         value: res?.value || 'failed',

@@ -40,6 +40,7 @@ function makeMockEl() {
     querySelectorAll() { return []; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 300, height: 200 }; },
     setAttribute() {},
+    removeAttribute() {},
     getAttribute() { return ''; },
   };
 }
@@ -124,6 +125,7 @@ test('Wave 1 APPA-01 & APPA-02 Smoke: Public renderer boots init() with zero Ref
     'overlay/renderer/guide.js',
     'overlay/renderer/tutorial.js',
     'overlay/renderer/build-advisor.js',
+    'overlay/renderer/grounding-links.js',
     'overlay/renderer/app.js',
   ]) {
     const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');

@@ -19,7 +19,7 @@ test('v1.3.13 F5/F6/F7 instant clipboard chat macro uses native Ctrl+V paste (ze
   const winInputSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'win-input.js'), 'utf8');
   assert.ok(winInputSrc.includes('isSnipToolActive'), 'win-input.js must expose isSnipToolActive()');
   assert.ok(winInputSrc.includes('IS_SNIP_ACTIVE'), 'win-input.js must support IS_SNIP_ACTIVE');
-  assert.ok(winInputSrc.includes('SetText($cleanCmd)') && winInputSrc.includes("SendWait('^a^v')"), 'PowerShell fallback CHAT must also use instant clipboard Ctrl+V');
+  assert.ok(winInputSrc.includes("verified-native-helper-required"), "PowerShell fallback must fail closed for native gameplay input");
 });
 
 test('v1.3.13 Runeshape Tome snip cancel lock fix, read-only keybind detection & UI copy fix', () => {

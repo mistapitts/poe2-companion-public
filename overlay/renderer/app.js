@@ -16,6 +16,8 @@ const state = {
   currentZone: null,
   currentZoneGuide: null,
   currentZoneKbEntries: [],
+  previewZone: null,
+  previewZoneReqSeq: 0,
   showConnectedZones: false,
   autoCharacter: null,
   modalOpen: false,
@@ -125,19 +127,18 @@ function getRendererDiagState() {
   };
 }
 
-function getActiveVerisiumScopeKey() {
+function getActiveVerisiumScopeKey(characterName = '') {
   const lg = String(state.hubSettings?.poe2League || 'Conquerors of Wraeclast').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'default';
-  const chName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || 'all';
+  const chName = characterName || state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || 'all';
   const ch = String(chName).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'all';
   return `${lg}|${ch}`;
 }
 
-function getVerisiumProgress() {
-  const scopeKey = getActiveVerisiumScopeKey();
+function getVerisiumProgress(scopeKey = getActiveVerisiumScopeKey()) {
   const scoped = state.clientConfig?.verisiumProgressByScope?.[scopeKey];
   if (scoped && typeof scoped === 'object') return { ...scoped };
   const legacy = state.clientConfig?.verisiumProgress;
-  return legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  return Object.keys(state.clientConfig?.verisiumProgressByScope || {}).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
 }
 
 async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
@@ -145,9 +146,9 @@ async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
   if (api.mergeVerisiumProgress) {
     const res = await api.mergeVerisiumProgress({ scopeKey, incoming });
     if (res?.clientConfig) state.clientConfig = res.clientConfig;
-    return res?.progress || getVerisiumProgress();
+    return res?.progress || getVerisiumProgress(scopeKey);
   }
-  const merged = mergeVerisiumRecords(getVerisiumProgress(), incoming);
+  const merged = mergeVerisiumRecords(getVerisiumProgress(scopeKey), incoming);
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: merged };
   state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
   return merged;
@@ -285,65 +286,8 @@ function renderCleanMarkdown(md) {
     .replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
-function safeGroundingUrl(raw) {
-  try {
-    const url = new URL(raw);
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
-  } catch { return ''; }
-}
-
-// Reconstruct the search entry point from safe text, links and containers.
-// A detached template is inert. Never insert original elements, styles or attributes.
-function renderGroundingHtml({ searchEntryPoint, sources = [] } = {}) {
-  const wrap = document.createElement('div');
-  wrap.className = 'grounding-attribution';
-  const addLink = (parent, rawUrl, label) => {
-    const url = safeGroundingUrl(rawUrl);
-    if (!url) return;
-    const link = document.createElement('a');
-    link.href = '#';
-    link.dataset.openExternal = url;
-    link.textContent = label || url;
-    parent.appendChild(link);
-  };
-  if (typeof searchEntryPoint?.renderedContent === 'string' && searchEntryPoint.renderedContent.trim()) {
-    const template = document.createElement('template');
-    template.innerHTML = searchEntryPoint.renderedContent;
-    const suggestions = document.createElement('div');
-    suggestions.className = 'grounding-suggestions';
-    const ignoredTags = new Set(['STYLE', 'SCRIPT', 'SVG', 'IMG', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'FORM', 'TEMPLATE', 'NOSCRIPT', 'META']);
-    function appendSafe(parent, node) {
-      if (node.nodeType === Node.TEXT_NODE) {
-        parent.append(document.createTextNode(node.textContent));
-        return;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE || ignoredTags.has(node.tagName.toUpperCase())) return;
-      if (node.tagName === 'A') {
-        addLink(parent, node.getAttribute('href'), node.textContent.trim());
-        return;
-      }
-      const container = document.createElement(node.tagName === 'SPAN' ? 'span' : 'div');
-      node.childNodes.forEach((child) => appendSafe(container, child));
-      if (container.textContent.trim()) parent.appendChild(container);
-    }
-    template.content.childNodes.forEach((node) => appendSafe(suggestions, node));
-    if (suggestions.textContent.trim()) {
-      const label = document.createElement('strong');
-      label.textContent = 'Google Search suggestions';
-      wrap.append(label, suggestions);
-    }
-  }
-  if (Array.isArray(sources) && sources.length) {
-    const list = document.createElement('div');
-    list.className = 'grounding-source-list';
-    sources.forEach((source) => addLink(list, source?.uri, source?.title));
-    if (list.childElementCount) {
-      const label = document.createElement('strong');
-      label.textContent = 'Sources';
-      wrap.append(label, list);
-    }
-  }
-  return wrap.childElementCount ? wrap.outerHTML : '';
+function renderGroundingHtml(answer = {}) {
+  return window.POE2_GROUNDING_LINKS.renderHtml(document, answer);
 }
 
 async function localFetch(endpoint, opts = {}) {
@@ -371,6 +315,7 @@ function showToast(title, detail = '') {
     stack.lastElementChild?.remove();
   }
   setTimeout(() => el.remove(), 5500);
+  return el;
 }
 
 function flashButtonFeedback(btn, label, { isError = false, durationMs = 1800, restoreLabel = '' } = {}) {
@@ -632,7 +577,7 @@ function setHudEditMode(enabled) {
     closeModal(true);
     api.setInteractive(true);
     $('widget-zoneGuide').classList.remove('hidden');
-    if (!state.currentZoneGuide) loadZoneGuide('Clearfell');
+    if (!state.currentZoneGuide) loadZoneGuide('Clearfell', { recordVisit: false });
     $('widget-answerCard').classList.remove('hidden');
     if (!$('answer-body').textContent.trim()) {
       $('answer-badge').textContent = 'AI Answer Preview';
@@ -643,6 +588,8 @@ function setHudEditMode(enabled) {
       renderWhisperBar({ sender: 'ExileBuyer', isTrade: true, item: 'Expert Dualstring Bow', price: '15 exalted', stashTab: 'Sell 1' });
     }
   } else {
+    state.previewZone = null;
+    ++state.previewZoneReqSeq;
     if (!state.activeWhisper) $('widget-whisperBar').classList.add('hidden');
     renderZoneGuideWidget();
     if ($('answer-badge').textContent === 'AI Answer Preview') $('widget-answerCard').classList.add('hidden');
@@ -656,6 +603,47 @@ function setHudEditMode(enabled) {
 function getActiveCharKey() {
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
   return (ch?.name || 'default').trim().toLowerCase() || 'default';
+}
+
+function normalizeZoneKey(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
+}
+
+function findCampaignZoneByName(value, zones = state.allCampaignZones || []) {
+  const exact = String(value || '').trim().toLowerCase();
+  if (!exact) return null;
+  const key = normalizeZoneKey(value);
+  const names = (zone) => [zone.name, ...(zone.aliases || [])];
+  return zones.find((zone) => names(zone).some((name) => String(name || '').trim().toLowerCase() === exact))
+    || zones.find((zone) => names(zone).some((name) => normalizeZoneKey(name) === key)) || null;
+}
+
+function actRank(value) {
+  const act = String(value ?? '').trim();
+  if (/^Endgame\b/i.test(act)) return 99;
+  const numeric = act.match(/^(?:Act\s*)?(\d+)$/i);
+  return numeric ? Number(numeric[1]) : 0;
+}
+
+function applyCharacterUpdate(ch) {
+  const previous = state.autoCharacter;
+  const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch?.name || '').trim().toLowerCase();
+  if (!sameCharacter) {
+    cancelPendingQuestDwell();
+    ++state.zoneReqSeq;
+    ++state.previewZoneReqSeq;
+    state.lastRecordedZoneKey = null;
+    state.previewZone = null;
+    state.currentZone = null;
+    state.currentZoneGuide = null;
+    state.currentZoneKbEntries = [];
+    state.autoCharacter = ch ? { ...ch, furthestAct: null } : null;
+    renderZoneGuideWidget();
+  } else {
+    state.autoCharacter = ch ? { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct } : null;
+  }
+  renderAutoCharacterStrip();
+  buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
 }
 
 function getActiveCharProgress() {
@@ -706,22 +694,22 @@ function cancelPendingQuestDwell() {
   }
 }
 
-async function recordVisitedZone(zoneName) {
+async function recordVisitedZone(zoneName, matchedZone = null) {
   if (!zoneName) return;
-  cancelPendingQuestDwell();
-
+  const zoneObj = matchedZone || findCampaignZoneByName(zoneName);
+  zoneName = zoneObj?.name || zoneName;
   const ownerCharKey = getActiveCharKey();
   const dwellGen = state.questDwellGen;
   const cur = getActiveCharProgress();
-  const exists = (cur.visitedZones || []).some((z) => z.toLowerCase() === zoneName.toLowerCase());
-  const nextVisited = exists ? cur.visitedZones : [...(cur.visitedZones || []), zoneName];
-  const zoneObj = (state.allCampaignZones || []).find((z) => z.name.toLowerCase() === zoneName.toLowerCase());
+  const canonicalVisited = (cur.visitedZones || []).map((z) => findCampaignZoneByName(z)?.name || z);
+  const nextVisited = [...new Set([...canonicalVisited, zoneName])];
+  const changed = JSON.stringify(nextVisited) !== JSON.stringify(cur.visitedZones || []);
   const isOptionalBranch = Boolean(zoneObj && OPTIONAL_BRANCH_ZONE_KEYS.has(zoneObj.name.toLowerCase()));
 
   let currentQuestOrder = typeof cur.questProgressOrder === 'number' ? cur.questProgressOrder : 0;
   if (currentQuestOrder === 0 && (cur.visitedZones || []).length > 0) {
     for (const vName of cur.visitedZones) {
-      const z = (state.allCampaignZones || []).find((c) => c.name.toLowerCase() === vName.toLowerCase());
+      const z = findCampaignZoneByName(vName);
       if (z && typeof z.stepOrder === 'number' && !z.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(z.name.toLowerCase()) && z.stepOrder > currentQuestOrder) {
         currentQuestOrder = z.stepOrder;
       }
@@ -738,11 +726,11 @@ async function recordVisitedZone(zoneName) {
     patch.questProgressOrder = currentQuestOrder;
   }
 
-  if (!exists || patch.questProgressOrder !== undefined) {
+  if (changed || patch.questProgressOrder !== undefined) {
     await saveActiveCharProgress(patch, { charKey: ownerCharKey });
   }
 
-  if (isNewForwardZone && currentQuestOrder > 0) {
+  if (isNewForwardZone && currentQuestOrder > 0 && state.questDwellGen === dwellGen && getActiveCharKey() === ownerCharKey) {
     const targetZoneName = zoneObj.name;
     const targetOrder = zoneObj.stepOrder;
     state.questAdvanceTimer = setTimeout(async () => {
@@ -969,32 +957,35 @@ function renderPoE2GuideView() {
 function renderZoneGuideWidget() {
   const opts = state.clientConfig?.zoneGuideOptions || {};
   const widget = $('widget-zoneGuide');
-  const g = state.currentZoneGuide;
+  const preview = state.previewZone;
+  const g = preview ? preview.guide : state.currentZoneGuide;
+  const zoneName = preview ? preview.name : state.currentZone;
+  const zoneKbEntries = preview ? preview.entries : state.currentZoneKbEntries;
 
-  if (opts.enabled === false || (!g && !state.currentZoneKbEntries.length && !state.currentZone)) {
+  if (opts.enabled === false || (!g && !zoneKbEntries.length && !zoneName)) {
     if (!state.hudEditMode) widget.classList.add('hidden');
     return;
   }
 
   widget.classList.remove('hidden');
   widget.classList.toggle('chase-boss', Boolean(g?.isEndgameBossMap));
-  const isHideoutZone = !g && /\bhideout\b/i.test(state.currentZone || '');
+  const isHideoutZone = !g && /\bhideout\b/i.test(zoneName || '');
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
   const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
-  $('zone-widget-act').textContent = g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
-  $('zone-widget-name').textContent = g?.name || state.currentZone || 'Unknown Zone';
+  $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
+  $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
 
   const smart = window.POE2_GUIDE
     ? window.POE2_GUIDE.resolveSmartZoneView({
         guide: g,
         allZones: state.allCampaignZones,
-        charProgress: getActiveCharProgress(),
+        charProgress: preview ? null : getActiveCharProgress(),
       })
     : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
 
   const parts = [];
-  if (!g && state.currentZone) {
+  if (!g && zoneName) {
     if (isHideoutZone) {
       parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>Ctrl+D</strong> to check danger mods against your saved Regex before running it.</div></div>`);
     } else if (isLikelyEndgameFallback) {
@@ -1096,7 +1087,7 @@ function renderZoneGuideWidget() {
   }
 
   if (g && opts.showBossTips !== false && g.bossTips) {
-    parts.push(renderBossHudDrawerHtml(g.bossTips, g.name || state.currentZone || ''));
+    parts.push(renderBossHudDrawerHtml(g.bossTips, g.name || zoneName || ''));
   } else if (state.bossHudDrawer.encounterKey) {
     state.bossHudDrawer = { encounterKey: '', open: false, openAttackId: '' };
   }
@@ -1118,8 +1109,8 @@ function renderZoneGuideWidget() {
     parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (Alt+C to hide)</div>${connHtml}</div>`);
   }
 
-  if (state.currentZoneKbEntries.length) {
-    const notes = state.currentZoneKbEntries.slice(0, 2).map((e) => `<div class="reward-item"><strong>KB · ${escapeHtml(e.heading)}</strong></div>`).join('');
+  if (zoneKbEntries.length) {
+    const notes = zoneKbEntries.slice(0, 2).map((e) => `<div class="reward-item"><strong>KB · ${escapeHtml(e.heading)}</strong></div>`).join('');
     parts.push(`<div class="zone-section"><div class="zone-section-label">Personal Notes</div>${notes}</div>`);
   }
 
@@ -1207,15 +1198,39 @@ function renderBossHudDrawerHtml(bt, zoneName = '') {
 
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
+  zoneName = findCampaignZoneByName(zoneName)?.name || zoneName;
+  if (!recordVisit) {
+    const previewSeq = ++state.previewZoneReqSeq;
+    try {
+      const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
+      if (previewSeq !== state.previewZoneReqSeq) return;
+      state.previewZone = { name: data.campaignGuide?.name || zoneName, guide: data.campaignGuide || null, entries: data.entries || [] };
+      renderZoneGuideWidget();
+    } catch { /* leave the live guide intact */ }
+    return;
+  }
+  ++state.previewZoneReqSeq;
+  state.previewZone = null;
   const reqSeq = ++state.zoneReqSeq;
+  const ownerCharKey = getActiveCharKey();
+  if (normalizeZoneKey(state.currentZone) !== normalizeZoneKey(zoneName)) {
+    cancelPendingQuestDwell();
+    state.lastRecordedZoneKey = null;
+  }
   state.currentZone = zoneName;
-  if (recordVisit) await recordVisitedZone(zoneName);
-  if (reqSeq !== state.zoneReqSeq) return;
   try {
     const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
-    if (reqSeq !== state.zoneReqSeq) return;
+    if (reqSeq !== state.zoneReqSeq || getActiveCharKey() !== ownerCharKey) return;
+    zoneName = data.campaignGuide?.name || zoneName;
+    state.currentZone = zoneName;
     state.currentZoneGuide = data.campaignGuide || null;
     state.currentZoneKbEntries = data.entries || [];
+    const visitKey = `${ownerCharKey}|${normalizeZoneKey(zoneName)}`;
+    if (state.lastRecordedZoneKey !== visitKey) {
+      state.lastRecordedZoneKey = visitKey;
+      await recordVisitedZone(zoneName, state.currentZoneGuide);
+      if (reqSeq !== state.zoneReqSeq || getActiveCharKey() !== ownerCharKey) return;
+    }
     const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
     if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
       state.zoneHudAutoMinimized = inTownOrHideout;
@@ -1225,14 +1240,10 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
     }
     applyHudLayout();
     if (data.campaignGuide?.act !== undefined) {
-      const actStr = typeof data.campaignGuide.act === 'number' ? `Act ${data.campaignGuide.act}` : String(data.campaignGuide.act);
-      const rank = (a) => {
-        if (/Endgame/i.test(a)) return 99;
-        const m = String(a).match(/Act\s*(\d+)/i);
-        return m ? Number(m[1]) : 0;
-      };
-      const cur = state.autoCharacter || {};
-      if (rank(actStr) >= rank(cur.furthestAct || '')) {
+      const rank = actRank(data.campaignGuide.act);
+      const actStr = rank === 99 ? 'Endgame' : `Act ${rank}`;
+      const cur = state.autoCharacter;
+      if (cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
         state.autoCharacter = { ...cur, furthestAct: actStr };
         api.saveClientConfig({ autoCharacter: state.autoCharacter });
         renderAutoCharacterStrip();
@@ -1429,26 +1440,16 @@ function wireAiReadyPopup() {
 // ==========================================
 // ANSWER CARD
 // ==========================================
-function showAnswerCard({ badge, meta, body, sources = [], tldr = '' }) {
+function showAnswerCard({ badge, meta, body, searchEntryPoint, sources = [], tldr = '' }) {
   const card = $('widget-answerCard');
   $('answer-badge').textContent = badge || 'AI Answer';
   $('answer-meta').textContent = meta || '';
   $('answer-body').innerHTML = renderCleanMarkdown(body);
 
   const srcWrap = $('answer-sources');
-  srcWrap.innerHTML = '';
-  if (sources && sources.length) {
-    srcWrap.classList.remove('hidden');
-    for (const s of sources) {
-      const a = document.createElement('a');
-      a.textContent = s.title || s.uri;
-      a.href = '#';
-      a.onclick = (e) => { e.preventDefault(); api.openExternal(s.uri); };
-      srcWrap.appendChild(a);
-    }
-  } else {
-    srcWrap.classList.add('hidden');
-  }
+  const groundingHtml = renderGroundingHtml({ searchEntryPoint, sources });
+  srcWrap.innerHTML = groundingHtml;
+  srcWrap.classList.toggle('hidden', !groundingHtml);
 
   card.classList.remove('hidden');
   if (state.answerHideTimer) clearTimeout(state.answerHideTimer);
@@ -1765,7 +1766,6 @@ function renderAskChips({ flash = false } = {}) {
 
   const shots = getAskScreenshotsList();
   const strip = $('ask-snips-strip');
-  $('screen-capture-notice').classList.toggle('hidden', !shots.length || Boolean(state.legalStatus?.jitSeen?.screenCapture));
   $('screenshot-preview-wrap')?.classList.add('hidden');
   if (shots.length) {
     const c = document.createElement('span');
@@ -4534,14 +4534,6 @@ async function init() {
   });
 
   // Contextual capture and microphone notices
-  $('dismiss-screen-capture-notice').addEventListener('click', async () => {
-    try {
-      const result = await api.acknowledgeLegalNotice('screenCapture');
-      if (!result?.ok) throw new Error('Could not save this preference.');
-      updateLegalState(result);
-      renderAskChips();
-    } catch (error) { showToast('Notice', error.message); }
-  });
   $('cancel-voice-dictation-notice').addEventListener('click', () => $('voice-dictation-notice').classList.add('hidden'));
   $('accept-voice-dictation-notice').addEventListener('click', async () => {
     const button = $('accept-voice-dictation-notice');
@@ -4877,16 +4869,17 @@ async function init() {
     const banner = $('not-paused-warning-banner');
     const txtEl = $('not-paused-warning-text');
     if (!banner) return;
-    const shouldWarn = gamePaused === false && !inSafeZone && pauseReason !== 'safe-town';
+    const uncertain = pauseReason === 'ocr-uncertain' || pauseReason === 'pause-dispatched-unconfirmed';
+    const shouldWarn = (gamePaused === false || uncertain) && !inSafeZone && pauseReason !== 'safe-town';
     if (!shouldWarn) {
       banner.classList.add('hidden');
       return;
     }
     if (txtEl) {
-      const detail = pauseReason === 'ocr-uncertain'
-        ? 'Auto-pause could not confirm pause state — press Esc in PoE 2 if you are in a combat zone!'
+      const detail = uncertain
+        ? 'Auto-pause could not confirm pause state. Check that PoE 2 is paused before continuing.'
         : 'Press Esc in PoE 2 if you are in a combat zone!';
-      txtEl.innerHTML = `⚠️ <strong>WARNING: GAME NOT PAUSED!</strong> — ${escapeHtml(detail)}`;
+      txtEl.innerHTML = `⚠️ <strong>${uncertain ? 'PAUSE NOT CONFIRMED' : 'WARNING: GAME NOT PAUSED!'}</strong> — ${escapeHtml(detail)}`;
     }
     banner.classList.remove('hidden');
   }
@@ -4903,7 +4896,9 @@ async function init() {
     renderAskChips();
     openModal('ask');
     if (captureError) {
-      const detail = captureError === 'NOT_POE2_FOREGROUND'
+      const detail = captureError === 'CAPTURE_NOTICE_CANCELLED'
+        ? 'You declined the screenshot notice. No screenshot was captured.'
+        : captureError === 'NOT_POE2_FOREGROUND'
         ? 'Focus Path of Exile 2 and try the screenshot hotkey again.'
         : 'The game window image was unavailable. Focus the game and try again, or use the manual Snip button and review the preview.';
       showToast('Screenshot not captured', detail);
@@ -4989,7 +4984,7 @@ async function init() {
   renderAskChatThread();
   api.onOpenDrawer(({ tab, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
-    if (gamePaused === false) updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    if (typeof gamePaused === 'boolean' || pauseReason) updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
   api.onForceCloseModal?.(() => {
     if (state.modalOpen) closeModal();
@@ -5004,7 +4999,6 @@ async function init() {
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone }) => {
     loadZoneGuide(zone);
-    buildAdvisor?.onZoneChanged?.(zone);
   });
   if (api.onPanelState) {
     api.onPanelState(({ open }) => {
@@ -5028,7 +5022,7 @@ async function init() {
       }
     });
   }
-  api.onCharacterUpdated((ch) => { cancelPendingQuestDwell(); state.autoCharacter = ch; renderAutoCharacterStrip(); buildAdvisor?.onCharacterChanged?.(ch); });
+  api.onCharacterUpdated(applyCharacterUpdate);
   api.onWhisper((whisper) => showWhisperBar(whisper));
   refreshVerisiumDialogueStatus({ rerender: true });
   api.onVerisiumEvent?.(async (ev) => {
@@ -5051,9 +5045,7 @@ async function init() {
         incoming[rid] = { status: 'auto', source: 'clientlog', evidence: `Act ${ev.act} complete (${ev.evidence})`, updatedAt: new Date().toISOString() };
       }
     }
-    const evScopeKey = (ev.characterName && isRealCharacterName(ev.characterName))
-      ? `char:${String(ev.characterName).trim().toLowerCase()}`
-      : '';
+    const evScopeKey = getActiveVerisiumScopeKey(isRealCharacterName(ev.characterName) ? ev.characterName : '');
     await mergeVerisiumProgressAtomic(incoming, evScopeKey);
     if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
     renderZoneGuideWidget();
@@ -5088,12 +5080,11 @@ async function init() {
     }
     if (ev.kind === 'quest-complete' && ev.completedZone) {
       const allZ = state.allCampaignZones || [];
-      const doneZ = allZ.find((z) => String(z.name || '').toLowerCase() === String(ev.completedZone || '').toLowerCase());
+      const doneZ = findCampaignZoneByName(ev.completedZone, allZ);
       if (!doneZ || typeof doneZ.stepOrder !== 'number') return;
 
-      let targetZ = ev.nextZone
-        ? allZ.find((z) => String(z.name || '').toLowerCase() === String(ev.nextZone || '').toLowerCase() && typeof z.stepOrder === 'number')
-        : null;
+      let targetZ = findCampaignZoneByName(ev.nextZone, allZ);
+      if (targetZ && typeof targetZ.stepOrder !== 'number') targetZ = null;
       if (!targetZ) {
         const ordered = allZ
           .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
@@ -5254,8 +5245,9 @@ async function checkForPublicUpdates(manual = false) {
   });
 
   api.onHotkeyErrors?.((list) => {
-    if (Array.isArray(list) && list.length) {
-      showToast('⚠ Hotkey Already In Use', list.join(' '));
+    if (Array.isArray(list)) {
+      state.hotkeyConflictToast?.remove();
+      state.hotkeyConflictToast = list.length ? showToast('⚠ Hotkey Already In Use', list.join(' ')) : null;
     }
   });
   // Signal main process ONLY after all IPC listeners & DOM handlers are wired so first-run UI opens cleanly

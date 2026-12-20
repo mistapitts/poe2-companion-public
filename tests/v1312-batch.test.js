@@ -78,7 +78,9 @@ test('v1.3.12: Cross-model audit fixes (single finishPromise, 12s token deadline
 
   assert.match(buildJs, /shopperAbortCtrl\.abort\(\)/);
   assert.match(buildJs, /\$\('build-advisor-status'\)\?\.classList\.add\('hidden'\)/);
-  assert.match(buildJs, /onCharacterChanged\(ch\)[\s\S]{0,300}cancelActiveShopperUi\(\)/);
+  assert.match(buildJs, /onCharacterChanged\(ch\)[\s\S]{0,400}if \(!bState\.build \|\| String\(bState\.build\.characterName \|\| ''\)\.toLowerCase\(\) !== nextName\.toLowerCase\(\)\) \{\s*clearCurrentBuild\(\);\s*loadSavedBuildIfAny\(\);/);
+  assert.match(buildJs, /function clearCurrentBuild\(\) \{\s*cancelActiveShopperUi\(\);\s*bState\.build = null;/);
+  assert.match(buildJs, /function cancelActiveShopperUi\(\) \{\s*shopperRunGen \+= 1;/);
   assert.match(buildJs, /if \(myPlanGen !== shopperRunGen \|\| err\?\.name === 'AbortError'\) return;/);
 
   assert.match(guideHtml, /callout\.style\.maxWidth = `\$\{Math\.max\(180, Math\.min\(310, window\.innerWidth - 28\)\)\}px`;/);

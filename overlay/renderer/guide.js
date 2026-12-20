@@ -612,7 +612,7 @@
       else if (z.act === 'Endgame Expedition') byId.expedition.items.push(entry);
       else if (z.act === 'Endgame Conqueror') byId.conqueror.items.push(entry);
       else if (z.act === 'Endgame Pinnacle') byId.pinnacle.items.push(entry);
-      else if (z.act === 'Endgame Map') byId['atlas-maps'].items.push(entry);
+      else if (z.act === 'Endgame Map' || z.act === 'Endgame') byId['atlas-maps'].items.push(entry);
       else if (typeof z.act === 'number' && z.act >= 5) byId['campaign-5-6'].items.push(entry);
       else byId['campaign-1-4'].items.push(entry);
     }
@@ -698,7 +698,7 @@
       // Include any extra act categories dynamically so no zone is ever hidden
       const knownBucketKeys = new Set(actBuckets.map((b) => b.key));
       for (const z of allZones || []) {
-        const ak = String(z.act ?? '');
+        const ak = z.act === 'Endgame' ? 'Endgame Map' : String(z.act ?? '');
         if (ak && !knownBucketKeys.has(ak)) {
           knownBucketKeys.add(ak);
           actBuckets.push({ key: ak, icon: '🗺️', label: ak });
@@ -707,7 +707,7 @@
 
       let anyShown = false;
       for (const bucket of actBuckets) {
-        const zonesInAct = (allZones || []).filter((z) => String(z.act) === bucket.key);
+        const zonesInAct = (allZones || []).filter((z) => (z.act === 'Endgame' ? 'Endgame Map' : String(z.act)) === bucket.key);
         const matching = zonesInAct.filter((z) => {
           if (!q) return true;
           const hay = [

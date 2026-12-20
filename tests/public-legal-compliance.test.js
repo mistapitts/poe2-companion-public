@@ -28,6 +28,13 @@ async function mockMain(t, initialConfig = null) {
   const handles = new Map(), events = new Map(), hotkeys = new Map(), messages = [];
   const calls = { api: 0, watch: 0, helper: 0, poll: 0, quit: 0, frames: 0, ocr: 0, itemCopy: 0 };
   let mockFrame = { ok: false, code: 'NOT_POE2_FOREGROUND' };
+  let foregroundIdentity = '100:200';
+  let dialogResponse = 0;
+  let changeFocusDuringNotice = false;
+  let noticeCount = 0;
+  let pausedText = 'GAME PAUSED';
+  let trustedEvent;
+  let finishPobClose;
   let serverOptions;
   const app = new EventEmitter();
   Object.assign(app, {
@@ -49,6 +56,9 @@ async function mockMain(t, initialConfig = null) {
     constructor() {
       super();
       this.webContents = new EventEmitter();
+      this.webContents.mainFrame = {};
+      this.webContents.setWindowOpenHandler = () => {};
+      trustedEvent = { sender: this.webContents, senderFrame: this.webContents.mainFrame };
       this.webContents.send = (channel, payload) => messages.push({ channel, payload });
       this.visible = false;
     }
@@ -79,10 +89,16 @@ async function mockMain(t, initialConfig = null) {
   class WindowsInputBridge {
     start() { calls.helper++; }
     stop() {}
-    async captureForegroundPoe2Frame() { calls.frames++; return mockFrame; }
-    async isPoe2Focused() { return true; }
+    async captureForegroundPoe2Frame(expected) {
+      assert.equal(expected, foregroundIdentity);
+      calls.frames++;
+      return mockFrame;
+    }
+    async getForegroundPoe2Identity() { return foregroundIdentity; }
+    async isPoe2Focused() { return Boolean(foregroundIdentity); }
     async copyHoveredItem() { calls.itemCopy++; return { ok: false }; }
-    async ocrImageFile() { calls.ocr++; return 'GAME PAUSED'; }
+    async ocrImageFile() { calls.ocr++; return pausedText; }
+    async sendPauseKey(_key, expected) { assert.equal(expected, foregroundIdentity); return { ok: true, value: 'dispatched' }; }
   }
   const nativeImage = {
     createFromDataURL: () => ({
@@ -100,12 +116,20 @@ async function mockMain(t, initialConfig = null) {
       unregisterAll: () => hotkeys.clear(),
       register: (key, cb) => { hotkeys.set(key, cb); return true; },
     },
-    dialog: { showErrorBox: (_title, message) => assert.fail(message) },
+    dialog: {
+      showErrorBox: (_title, message) => assert.fail(message),
+      showMessageBox: async () => {
+        noticeCount++;
+        assert.equal(calls.frames, 0, 'notice occurs before the first capture');
+        if (changeFocusDuringNotice) foregroundIdentity = '101:202';
+        return { response: dialogResponse };
+      },
+    },
     clipboard: {},
     shell: {},
   };
   const DiagnosticLogRecorder = class { record() {} flush() {} };
-  const Pob2HeadlessEngine = class { stop() {} };
+  const Pob2HeadlessEngine = class { stop() {} close() { return new Promise(resolve => { finishPobClose = resolve; }); } };
   const Pob2Bridge = class { dispose() {} };
   const TradeBrowserManager = class { dispose() {} };
   function createLocalHubServer(options) {
@@ -149,9 +173,17 @@ async function mockMain(t, initialConfig = null) {
     handles, events, hotkeys, messages, calls, configPath, safeStorage,
     serverOptions: () => serverOptions,
     setFrame: (frame) => { mockFrame = frame; },
+    setFocus: (identity) => { foregroundIdentity = identity; },
+    setNotice: (response, changeFocus = false) => { dialogResponse = response; changeFocusDuringNotice = changeFocus; },
+    setPausedText: (text) => { pausedText = text; },
+    noticeCount: () => noticeCount,
+    ready: () => events.get('overlay:renderer-ready')(trustedEvent),
+    trustedEvent: () => trustedEvent,
+    beginQuit: (event) => app.emit('before-quit', event),
+    finishQuitDrain: (result) => finishPobClose(result),
     invoke: (name, value) => {
       assert.ok(handles.has(name), name + ' unavailable');
-      return handles.get(name)({}, value);
+      return handles.get(name)(trustedEvent, value);
     },
   };
 }
@@ -184,7 +216,7 @@ test('first launch starts no API, log watcher, helper, hotkeys, or gameplay IPC 
   assert.equal(m.serverOptions().safeStorage, m.safeStorage);
   assert.equal(m.serverOptions().isLegalAccepted(), true);
   assert.equal(m.hotkeys.size, 0, 'hotkeys wait for normal renderer readiness');
-  m.events.get('overlay:renderer-ready')();
+  m.ready();
   assert.ok(m.hotkeys.has('Alt+S') && m.hotkeys.has('Alt+A'));
   assert.ok(m.messages.some(({ channel }) => channel === 'overlay:open-tutorial'));
   assert.equal(m.calls.poll, 1);
@@ -212,27 +244,30 @@ test('current acceptance starts the normal returning-user runtime without a welc
   assert.equal(m.calls.api, 1);
   assert.equal(m.calls.watch, 1);
   assert.equal(m.invoke('overlay:show-legal-welcome').ok, false);
-  m.events.get('overlay:renderer-ready')();
+  m.ready();
   assert.equal(m.messages.some(({ channel }) => channel === 'overlay:open-tutorial'), false);
 });
 
 test('Alt+S and Alt+A reject an unverified foreground and reuse a single game frame for pause OCR', async (t) => {
   const m = await mockMain(t, { legalAcceptance: makeLegalAcceptance(true, pkg.version), hasSeenTutorial: true });
-  m.events.get('overlay:renderer-ready')();
+  m.ready();
+  m.setFocus(null);
   await m.hotkeys.get('Alt+A')();
   let last = m.messages.filter(({ channel }) => channel === 'overlay:open-ask').at(-1).payload;
   assert.equal(last.screenshotBase64, null);
   assert.equal(last.captureError, 'NOT_POE2_FOREGROUND');
   assert.equal(m.calls.itemCopy, 0);
-  assert.equal(m.calls.frames, 1);
+  assert.equal(m.calls.frames, 0);
   assert.equal(m.calls.ocr, 0);
+  assert.equal(m.noticeCount(), 0);
+  m.setFocus('100:200');
   const fixture = 'data:image/png;base64,c3ludGhldGlj';
   m.setFrame({ ok: true, dataUrl: fixture });
   await m.hotkeys.get('Alt+S')();
   last = m.messages.filter(({ channel }) => channel === 'overlay:open-ask').at(-1).payload;
   assert.equal(last.screenshotBase64, fixture);
   assert.equal(last.captureError, null);
-  assert.equal(m.calls.frames, 2, 'one native frame per hotkey even with pause OCR');
+  assert.equal(m.calls.frames, 1, 'one native frame per hotkey even with pause OCR');
   assert.equal(m.calls.ocr, 1);
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /GetWindowThreadProcessId\(hwnd, out pid\)/);
@@ -247,6 +282,58 @@ test('Alt+S and Alt+A reject an unverified foreground and reuse a single game fr
   const openAsk = renderer.slice(renderer.indexOf('api.onOpenAsk('), renderer.indexOf('api.onOpenPriceCheck('));
   assert.match(openAsk, /renderAskChips\(\)/);
   assert.doesNotMatch(openAsk, /submitAsk\(/);
+});
+
+test('first screenshot notice is affirmative, pre-acquisition, and preserves the focused game identity', async (t) => {
+  const m = await mockMain(t, { legalAcceptance: makeLegalAcceptance(true, pkg.version), hasSeenTutorial: true });
+  m.ready();
+  m.setNotice(1);
+  await m.hotkeys.get('Alt+S')();
+  assert.equal(m.calls.frames, 0);
+  assert.equal(m.invoke('overlay:get-legal-status').jitSeen.screenCapture, false);
+  assert.equal(m.invoke('overlay:acknowledge-legal-notice', 'screenCapture').ok, false);
+  m.setNotice(0, true);
+  await m.hotkeys.get('Alt+A')();
+  assert.equal(m.calls.frames, 0);
+  assert.equal(m.calls.itemCopy, 0);
+  assert.equal(m.invoke('overlay:get-legal-status').jitSeen.screenCapture, true);
+  m.setNotice(0);
+  m.setFrame({ ok: true, dataUrl: 'data:image/png;base64,c3ludGhldGlj' });
+  m.setPausedText('ordinary zone text');
+  await m.hotkeys.get('Alt+S')();
+  assert.equal(m.calls.frames, 1);
+  assert.equal(m.noticeCount(), 2, 'notice persists after affirmative continuation');
+  const last = m.messages.filter(({ channel }) => channel === 'overlay:open-ask').at(-1).payload;
+  assert.equal(last.gamePaused, false);
+  assert.equal(last.pauseReason, 'pause-dispatched-unconfirmed');
+});
+
+test('privileged IPC and legal acceptance reject both foreign webContents and subframes', async (t) => {
+  const m = await mockMain(t);
+  const trusted = m.trustedEvent();
+  assert.throws(() => m.handles.get('overlay:accept-legal-terms')({ sender: {}, senderFrame: trusted.senderFrame }, true), /Untrusted/);
+  assert.throws(() => m.handles.get('overlay:accept-legal-terms')({ sender: trusted.sender, senderFrame: {} }, true), /Untrusted/);
+  assert.equal(m.calls.api, 0);
+  m.invoke('overlay:show-legal-welcome');
+  assert.equal((await m.invoke('overlay:accept-legal-terms', true)).ok, true);
+  assert.throws(() => m.handles.get('overlay:get-local-api-token')({ sender: trusted.sender, senderFrame: {} }), /Untrusted/);
+  assert.throws(() => m.handles.get('overlay:capture-now')({ sender: {}, senderFrame: trusted.senderFrame }, 'screen'), /Untrusted/);
+  m.events.get('overlay:renderer-ready')({});
+  assert.equal(m.hotkeys.size, 0);
+  m.ready();
+  assert.ok(m.hotkeys.size > 0);
+});
+
+test('Quit waits until the headless calculation worker confirms exit', async (t) => {
+  const m = await mockMain(t, { legalAcceptance: makeLegalAcceptance(true, pkg.version), hasSeenTutorial: true });
+  let prevented = false;
+  m.beginQuit({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(m.calls.quit, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  m.finishQuitDrain({ ok: true, workerExited: true, profileRemoved: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(m.calls.quit, 1);
 });
 
 test('clickwrap documents are fixed offline bundle paths, with versioned affirmative acceptance', () => {
@@ -291,7 +378,7 @@ test('renderer clickwrap precedes normal startup and optional checks are control
   assert.match(html, /model improvement and human review/);
   assert.doesNotMatch(renderer + html + main, /aiAge18Confirmed|confirmGeminiAge/);
   assert.match(renderer, /acknowledgeLegalNotice\('voiceDictation'\)/);
-  assert.match(renderer, /acknowledgeLegalNotice\('screenCapture'\)/);
+  assert.match(main, /async function confirmScreenCaptureNotice\(/);
 });
 
 test('public-facing product wording has no private edition or remote-service references or blanket safety promises', () => {

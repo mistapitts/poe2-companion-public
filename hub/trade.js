@@ -411,28 +411,30 @@ class Poe2TradeClient {
 
   _updateRateLimitsFromHeaders(headers) {
     if (!headers || typeof headers.get !== 'function') return;
-    const pairs = [
-      [headers.get('x-rate-limit-ip'), headers.get('x-rate-limit-ip-state')],
-      [headers.get('x-rate-limit-account'), headers.get('x-rate-limit-account-state')],
-    ];
+    const ruleNames = new Set([
+      'ip',
+      'account',
+      ...String(headers.get('x-rate-limit-rules') || '').toLowerCase().split(',').map((name) => name.trim()).filter((name) => /^[a-z0-9-]+$/.test(name)),
+    ]);
     let nextWaitMs = 0;
-    for (const [limitHdr, stateHdr] of pairs) {
+    for (const ruleName of ruleNames) {
+      const limitHdr = headers.get(`x-rate-limit-${ruleName}`);
+      const stateHdr = headers.get(`x-rate-limit-${ruleName}-state`);
       if (!limitHdr || !stateHdr) continue;
       const rules = String(limitHdr).split(',').map((s) => s.trim().split(':').map(Number));
       const states = String(stateHdr).split(',').map((s) => s.trim().split(':').map(Number));
-      for (let i = 0; i < Math.min(rules.length, states.length); i += 1) {
-        const [maxHits, periodSec] = rules[i];
-        const [curHits, , penaltySec] = states[i];
+      for (const [curHits, statePeriodSec, penaltySec] of states) {
         if (Number.isFinite(penaltySec) && penaltySec > 0) {
-          nextWaitMs = Math.max(nextWaitMs, Math.min(120000, penaltySec * 1000));
+          nextWaitMs = Math.max(nextWaitMs, penaltySec * 1000);
           continue;
         }
+        const [maxHits, periodSec] = rules.find(([, period]) => period === statePeriodSec) || [];
         if (Number.isFinite(maxHits) && Number.isFinite(periodSec) && Number.isFinite(curHits) && maxHits > 0 && periodSec > 0) {
           // Proactively pace BEFORE hitting the ceiling so Shopper batches don't trip 429s!
           if (curHits >= maxHits) {
-            nextWaitMs = Math.max(nextWaitMs, Math.min(15000, periodSec * 1000));
+            nextWaitMs = Math.max(nextWaitMs, periodSec * 1000);
           } else if (curHits >= maxHits - 1) {
-            nextWaitMs = Math.max(nextWaitMs, Math.min(4000, Math.ceil((periodSec * 1000) / Math.max(1, maxHits))));
+            nextWaitMs = Math.max(nextWaitMs, Math.ceil((periodSec * 1000) / maxHits));
           }
         }
       }
@@ -452,20 +454,28 @@ class Poe2TradeClient {
     return 0;
   }
 
-  async _fetchJson(url, options = {}) {
-    if (Date.now() < this.cooldownUntil) {
-      const remainSec = Math.max(1, Math.ceil((this.cooldownUntil - Date.now()) / 1000));
-      const err = new Error(`PoE2 Trade API HTTP 429: rate limit cooldown active (${remainSec}s remaining)`);
-      err.status = 429;
-      err.retryAfterMs = this.cooldownUntil - Date.now();
-      throw err;
-    }
-    if (Date.now() < this.pacingUntil) {
-      const paceMs = Math.min(5000, this.pacingUntil - Date.now());
-      if (paceMs > 50) await new Promise((r) => setTimeout(r, paceMs));
-    }
+  _rateLimitError() {
+    const retryAfterMs = Math.max(0, this.cooldownUntil - Date.now());
+    const err = new Error(`PoE2 Trade API HTTP 429: rate limit cooldown active (${Math.ceil(retryAfterMs / 1000)}s remaining)`);
+    err.status = 429;
+    err.retryAfterMs = retryAfterMs;
+    return err;
+  }
 
+  async _waitForRateLimit() {
+    // Another in-flight response may extend either deadline during a wait.
+    for (;;) {
+      const now = Date.now();
+      if (now < this.cooldownUntil) throw this._rateLimitError();
+      const paceMs = this.pacingUntil - now;
+      if (paceMs <= 0) return;
+      await new Promise((r) => setTimeout(r, Math.min(paceMs, 2147483647)));
+    }
+  }
+
+  async _fetchJson(url, options = {}) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      await this._waitForRateLimit();
       const res = await fetch(url, {
         ...options,
         headers: {
@@ -476,20 +486,18 @@ class Poe2TradeClient {
         },
       });
       this._updateRateLimitsFromHeaders(res.headers);
+      const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after'));
       if (res.status === 429) {
-        const retryMs = this._parseRetryAfterMs(res.headers.get('retry-after')) || 3000;
-        const clampedCooldown = Math.max(1500, Math.min(120000, retryMs));
-        this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + clampedCooldown);
+        this.cooldownUntil = Math.max(this.cooldownUntil, this.pacingUntil, Date.now() + Math.max(1500, retryMs || 3000));
+        const remainingMs = this.cooldownUntil - Date.now();
         // Only auto-retry once if GGG asked for a short wait (<= 5s); never retry on long 60s+ rate-limit blocks!
-        if (attempt === 0 && retryMs <= 5000) {
-          await new Promise((r) => setTimeout(r, Math.max(1000, retryMs)));
+        if (attempt === 0 && remainingMs <= 5000) {
+          await new Promise((r) => setTimeout(r, Math.max(0, remainingMs)));
           continue;
         }
-        const err = new Error(`PoE2 Trade API HTTP 429: rate limited (retry after ${Math.ceil(clampedCooldown / 1000)}s)`);
-        err.status = 429;
-        err.retryAfterMs = clampedCooldown;
-        throw err;
+        throw this._rateLimitError();
       }
+      if (retryMs > 0) this.pacingUntil = Math.max(this.pacingUntil, Date.now() + retryMs);
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
         const err = new Error(`PoE2 Trade API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -923,7 +931,7 @@ class Poe2TradeClient {
     };
   }
 
-  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', usedRelaxedSearch = false, league = 'Conquerors of Wraeclast' } = {}) {
+  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', usedRelaxedSearch = false, usedStatlessFallback = false, league = 'Conquerors of Wraeclast' } = {}) {
     const cleanPoe2Markup = (s) =>
       String(s || '')
         .replace(/\[[^|\]]+\|([^\]]+)\]/g, '$1')
@@ -1034,28 +1042,36 @@ class Poe2TradeClient {
         tradeUrl: sellerTradeUrl || actualSearchUrl,
         sellerTradeUrl,
         relaxed: usedRelaxedSearch,
+        statlessFallback: usedStatlessFallback,
       };
     });
   }
 
-  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null } = {}) {
-    if (!queryId || !allowedIds.length) return;
+  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, usedRelaxedSearch = false, usedStatlessFallback = false } = {}) {
+    if (!queryId || !allowedIds.length) return false;
     if (!this._continuationCache) this._continuationCache = new Map();
     const now = Date.now();
     for (const [k, v] of this._continuationCache.entries()) {
-      if (now - v.createdAt > 30 * 60 * 1000) this._continuationCache.delete(k);
+      if (now - v.createdAt > 30 * 60 * 1000 && !v.pendingIds.size) this._continuationCache.delete(k);
     }
-    if (this._continuationCache.size >= 200) {
-      const oldestKey = this._continuationCache.keys().next().value;
+    const existing = this._continuationCache.get(queryId);
+    if (!existing && this._continuationCache.size >= 200) {
+      const oldestKey = [...this._continuationCache].find(([, value]) => !value.pendingIds.size)?.[0];
       if (oldestKey) this._continuationCache.delete(oldestKey);
+      else return false;
     }
-    this._continuationCache.set(queryId, {
+    const continuation = existing || { pendingIds: new Set() };
+    Object.assign(continuation, {
       allowedIds: new Set(allowedIds),
       league,
       tradeMode: String(tradeMode || 'both').toLowerCase(),
       anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
+      usedRelaxedSearch,
+      usedStatlessFallback,
       createdAt: now,
     });
+    this._continuationCache.set(queryId, continuation);
+    return true;
   }
 
   async fetchMoreUpgradeListings({
@@ -1068,39 +1084,54 @@ class Poe2TradeClient {
     ninjaAnchorEx = null,
   } = {}) {
     const cleanQid = String(queryId || '').trim();
-    const rawIds = (Array.isArray(ids) ? ids : [])
+    const rawIds = [...new Set((Array.isArray(ids) ? ids : [])
       .map((x) => String(x || '').trim())
-      .filter((x) => /^[a-z0-9]{8,128}$/i.test(x))
+      .filter((x) => /^[a-z0-9]{8,128}$/i.test(x)))]
       .slice(0, 10);
     if (!cleanQid || !/^[a-z0-9_-]{4,64}$/i.test(cleanQid) || !rawIds.length) {
       return { ok: false, error: 'Invalid Trade pagination parameters.', listings: [] };
     }
     const cont = this._continuationCache?.get(cleanQid) || null;
     if (!cont || Date.now() - cont.createdAt > 30 * 60 * 1000) {
-      this._continuationCache?.delete(cleanQid);
+      if (!cont?.pendingIds.size) this._continuationCache?.delete(cleanQid);
       return { ok: false, expired: true, error: 'This Trade search expired — click Shop & Generate Plan for fresh live listings.', listings: [] };
+    }
+    if (rawIds.some((id) => cont.pendingIds.has(id))) {
+      return { ok: false, error: 'These Trade listings are already loading. Retry when the current request finishes.', listings: [] };
     }
     const cleanIds = rawIds.filter((id) => cont.allowedIds.has(id));
     if (!cleanIds.length) {
-      return { ok: true, listings: [] };
+      return { ok: true, relaxed: cont.usedRelaxedSearch, statlessFallback: cont.usedStatlessFallback, listings: [] };
     }
-    for (const id of cleanIds) cont.allowedIds.delete(id);
-
+    // Reserve IDs during the fetch. A failed request releases the reservation and leaves IDs retryable.
+    for (const id of cleanIds) cont.pendingIds.add(id);
     const effLeague = cont.league || league;
     const effMode = cont.tradeMode || String(tradeMode || 'both').toLowerCase();
+    const { usedRelaxedSearch, usedStatlessFallback, anchorEx } = cont;
     const actualSearchUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(effLeague)}/${encodeURIComponent(cleanQid)}`;
     const fetchUrl = `${POE2_TRADE_API}/fetch/${cleanIds.join(',')}?query=${encodeURIComponent(cleanQid)}&realm=poe2`;
-    const fetchRes = await this._fetchJson(fetchUrl);
-    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch: false, league: effLeague });
-    scoreWhisperPriceFixRisk(listings, {
-      divineExaltedRate,
-      currencyRatesMap,
-      ninjaAnchorEx,
-      marketAnchorEx: cont.anchorEx,
-    });
-    if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
-    else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
-    return { ok: true, listings };
+    try {
+      const fetchRes = await this._fetchJson(fetchUrl);
+      if (!Array.isArray(fetchRes?.result)) throw new Error('PoE2 Trade API returned an invalid listing response.');
+      let listings = this._mapFetchedUpgradeEntries(fetchRes.result, {
+        actualSearchUrl,
+        usedRelaxedSearch,
+        usedStatlessFallback,
+        league: effLeague,
+      });
+      scoreWhisperPriceFixRisk(listings, {
+        divineExaltedRate,
+        currencyRatesMap,
+        ninjaAnchorEx,
+        marketAnchorEx: anchorEx,
+      });
+      if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
+      else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
+      for (const id of cleanIds) cont.allowedIds.delete(id);
+      return { ok: true, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, listings };
+    } finally {
+      for (const id of cleanIds) cont.pendingIds.delete(id);
+    }
   }
 
   /**
@@ -1180,31 +1211,31 @@ class Poe2TradeClient {
     // Fetch up to 10 in one single /fetch/ call (zero extra rate-limit cost!) for accurate price-fix clustering + "next listings" dropdown!
     const fetchCount = Math.max(1, Math.min(10, Math.max(Number(limit || 10), 10)));
     const ids = allIds.slice(0, fetchCount);
-    const extraListingIds = allIds.slice(fetchCount, fetchCount + 20);
+    let extraListingIds = allIds.slice(fetchCount, fetchCount + 20);
     const actualSearchUrl = queryId
       ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
       : fullFilterUrl;
     const tradeUrl = queryId && !usedStatlessFallback ? actualSearchUrl : fullFilterUrl;
 
     if (!ids.length) {
-      return { league, queryId, total: 0, tradeUrl: fullFilterUrl, relaxed: false, listings: [], extraListingIds: [] };
+      return { league, queryId, total: 0, tradeUrl: fullFilterUrl, relaxed: false, statlessFallback: false, listings: [], extraListingIds: [] };
     }
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
-    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch, league });
+    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], { actualSearchUrl, usedRelaxedSearch, usedStatlessFallback, league });
     scoreWhisperPriceFixRisk(listings, { divineExaltedRate });
     const page1Anchor = listings.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
       || listings.map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate)).filter((v) => v !== null).sort((a, b) => a - b)[Math.floor(listings.length * 0.5)]
       || null;
-    if (queryId && extraListingIds.length) {
-      this._registerContinuation(queryId, { allowedIds: extraListingIds, league, tradeMode, anchorEx: page1Anchor });
+    if (extraListingIds.length && !this._registerContinuation(queryId, { allowedIds: extraListingIds, league, tradeMode, anchorEx: page1Anchor, usedRelaxedSearch, usedStatlessFallback })) {
+      extraListingIds = [];
     }
     const mode = String(tradeMode || 'both').toLowerCase();
     if (mode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
     else if (mode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
 
-    return { league, queryId, total, tradeUrl, relaxed: usedRelaxedSearch, listings, extraListingIds };
+    return { league, queryId, total, tradeUrl, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, listings, extraListingIds };
   }
 }
 

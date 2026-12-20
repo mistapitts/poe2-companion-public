@@ -10,6 +10,8 @@
  *  - ollama     : Ollama / Local OpenAI-Compatible (LM Studio, vLLM, llama.cpp) — local & free
  */
 
+const { safeHttpUrl, searchEntryPointFromMetadata } = require('./grounding-search');
+
 const PROVIDERS = {
   gemini: {
     id: 'gemini',
@@ -392,17 +394,17 @@ async function callAiProvider({
     const candidate = data?.candidates?.[0];
     const text = (candidate?.content?.parts || []).map((p) => p.text || '').join('\n').trim();
     const metadata = candidate?.groundingMetadata;
-    const sources = (metadata?.groundingChunks || []).flatMap((chunk) => {
-      try {
-        const url = new URL(chunk?.web?.uri);
-        if (url.protocol !== 'https:' || url.username || url.password) return [];
-        return [{ title: String(chunk.web.title || url.href), uri: url.href }];
-      } catch { return []; }
-    });
-    const renderedContent = metadata?.searchEntryPoint?.renderedContent;
-    const searchEntryPoint = typeof renderedContent === 'string' && renderedContent
-      ? { renderedContent }
-      : null;
+    const sources = [];
+    const seenUris = new Set();
+    for (const chunk of Array.isArray(metadata?.groundingChunks) ? metadata.groundingChunks : []) {
+      const url = safeHttpUrl(chunk?.web?.uri);
+      if (!url || url.protocol !== 'https:' || seenUris.has(url.href)) continue;
+      const title = typeof chunk.web.title === 'string' ? chunk.web.title.trim().slice(0, 300) : '';
+      sources.push({ title: title || url.href, uri: url.href });
+      seenUris.add(url.href);
+      if (sources.length >= 5) break;
+    }
+    const searchEntryPoint = enableGeminiSearch ? searchEntryPointFromMetadata(metadata) : null;
     return { text, sources, searchEntryPoint, provider, model: chosenModel, transcript: '' };
   }
 

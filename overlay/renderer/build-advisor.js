@@ -153,6 +153,7 @@
     };
 
     let statusReqSeq = 0;
+    let savedBuildLoadSeq = 0;
     let calcRev = 0;
     let adviceRev = 0;
     let shopperSimRunId = 0;
@@ -1226,11 +1227,55 @@
       }
     }
 
+    function clearCurrentBuild() {
+      cancelActiveShopperUi();
+      bState.build = null;
+      bState.analysis = null;
+      bState.memory = null;
+      bState.pobLab = null;
+      bState.scenarios = null;
+      bState.bundleSimB = null;
+      bState.activeLabSkillGroup = null;
+      bState.lastLabCharLevel = null;
+      bState.labDeferredUntilTown = false;
+      bState.labLastRefreshedAt = null;
+      bState.pendingLabRescan = false;
+      bState.aiPlan = null;
+      bState.planOutdatedCharNotice = '';
+      bState.planSkillMismatchNotice = '';
+      bState.shopperPlanStale = false;
+      bState.goalResult = null;
+      bState.attachments = [];
+      bState.freshnessConfirmedAt = 0;
+      bState.playstyle = createDefaultPlaystyle();
+      bState.targetBuildInput = '';
+      bState.targetBuildLabel = '';
+      if ($('build-target-input')) $('build-target-input').value = '';
+      bumpCalcRev();
+      clearExportSelections();
+      $('build-export-drawer')?.classList.add('hidden');
+      $('build-goal-result')?.classList.add('hidden');
+      syncPlaystyleControlsFromState();
+      syncTargetUi();
+      renderAll();
+    }
+
     async function loadSavedBuildIfAny() {
       if (!api.pobLoadBuild) return;
+      const request = ++savedBuildLoadSeq;
+      const charHint = getActiveCharHint();
+      const isCurrent = () => request === savedBuildLoadSeq && getActiveCharHint() === charHint;
       try {
-        const res = await api.pobLoadBuild(getActiveCharHint());
+        const res = await api.pobLoadBuild(charHint);
+        if (!isCurrent()) return;
+        if (!res?.build || (charHint && String(res.build.characterName || '').trim().toLowerCase() !== String(charHint).trim().toLowerCase())) {
+          clearCurrentBuild();
+          await refreshStatus();
+          return;
+        }
         if (res?.build) {
+          const memory = api.pobLoadMemory ? await api.pobLoadMemory(res.build.characterName) : null;
+          if (!isCurrent()) return;
           cancelActiveShopperUi();
           bState.build = res.build;
           bState.analysis = res.analysis;
@@ -1241,11 +1286,9 @@
           bState.playstyle = createDefaultPlaystyle();
           bState.targetBuildInput = res.build.targetBuildInput || '';
           bState.targetBuildLabel = res.build.targetBuildLabel || '';
-          if (api.pobLoadMemory) {
-            bState.memory = await api.pobLoadMemory(res.build.characterName);
-            if (bState.memory?.playstyle) {
-              bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
-            }
+          bState.memory = memory;
+          if (bState.memory?.playstyle) {
+            bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
           }
           bumpCalcRev();
           prunePlaystyleSkillSelectionForCurrentBuild();
@@ -1253,12 +1296,12 @@
           syncTargetUi();
           renderAll();
           await refreshStatus();
-          if (bState.build.rawXml && bState.engineStatus?.available) {
+          if (isCurrent() && bState.build?.rawXml && bState.engineStatus?.available) {
             runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
           }
         }
       } catch {
-        // ignore
+        if (isCurrent()) clearCurrentBuild();
       }
     }
 
@@ -4327,6 +4370,7 @@
           res.build.targetBuildLabel = bState.targetBuildLabel;
         }
         await api.pobSaveBuild(res.build);
+        savedBuildLoadSeq += 1;
         cancelActiveShopperUi();
         const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
         const nextCharName = String(res.build?.characterName || '').trim().toLowerCase();
@@ -4849,6 +4893,7 @@
 
       api.onPobImported?.(async (data) => {
         if (data?.build) {
+          savedBuildLoadSeq += 1;
           if (bState.targetBuildInput) {
             data.build.targetBuildInput = bState.targetBuildInput;
             data.build.targetBuildLabel = bState.targetBuildLabel;
@@ -4938,16 +4983,8 @@
         const nextName = String(ch?.name || '').trim();
         if (!nextName) return;
         syncPlaystyleControlsFromState();
-        if (bState.build && bState.build.characterName.toLowerCase() !== nextName.toLowerCase()) {
-          cancelActiveShopperUi();
-          bState.aiPlan = null;
-          bState.planOutdatedCharNotice = '';
-          bState.pobLab = null;
-          bState.scenarios = null;
-          bState.lastLabCharLevel = null;
-          bState.attachments = [];
-          bState.freshnessConfirmedAt = 0;
-          clearExportSelections();
+        if (!bState.build || String(bState.build.characterName || '').toLowerCase() !== nextName.toLowerCase()) {
+          clearCurrentBuild();
           loadSavedBuildIfAny();
         } else {
           renderCoachFreshnessBanner();

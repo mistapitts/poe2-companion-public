@@ -7,7 +7,7 @@ const {
   BrowserWindow,
   globalShortcut,
   clipboard,
-  ipcMain,
+  ipcMain: electronIpcMain,
   screen,
   shell,
   Tray,
@@ -45,6 +45,30 @@ const {
 
 const pobEngine = new Pob2HeadlessEngine();
 let mainWindow = null;
+// All overlay IPC is restricted to the actual top-level local overlay frame.
+function assertTrustedOverlaySender(event) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents ||
+      event?.sender !== mainWindow.webContents || !event.senderFrame ||
+      event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted overlay IPC sender.');
+  }
+}
+
+const ipcMain = {
+  handle(channel, listener) {
+    electronIpcMain.handle(channel, (event, ...args) => {
+      assertTrustedOverlaySender(event);
+      return listener(event, ...args);
+    });
+  },
+  on(channel, listener) {
+    electronIpcMain.on(channel, (event, ...args) => {
+      try { assertTrustedOverlaySender(event); }
+      catch { return; }
+      return listener(event, ...args);
+    });
+  },
+};
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -427,47 +451,63 @@ function isLikelyPoeItemText(txt) {
   return isLikelyPoeItem(txt);
 }
 
-async function captureItemFromCursor(mode = 'price') {
-  const focused = await winInput.isPoe2Focused();
-  if (!focused) return '';
-
-  let copied = '';
-  if (typeof winInput.copyHoveredItem === 'function') {
-    const res = await winInput.copyHoveredItem(mode);
-    if (res?.ok && res.text) {
-      copied = res.text;
-    }
-  } else {
-    const prevClip = clipboard.readText();
-    if (isLikelyPoeItem(prevClip)) {
-      try { clipboard.writeText(''); } catch { /* ignore */ }
-    }
-    await winInput.sendCopy();
-    const deadline = Date.now() + 420;
-    while (Date.now() < deadline) {
-      const cur = clipboard.readText();
-      if (cur && isLikelyPoeItem(cur)) {
-        copied = cur;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 35));
-    }
-  }
-
-  const normalized = normalizeRawPoeItemText(copied);
-  if (normalized && isLikelyPoeItem(normalized)) {
-    return normalized;
-  }
-  return '';
+async function captureItemFromCursor(mode = 'price', expectedIdentity = null) {
+  const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
+  if (!identity) return '';
+  const res = await winInput.copyHoveredItem(mode, identity);
+  const normalized = normalizeRawPoeItemText(res?.ok ? res.text : '');
+  return normalized && isLikelyPoeItem(normalized) ? normalized : '';
 }
 
-async function captureGameFrame() {
+async function captureGameFrame(expectedIdentity = null) {
   try {
-    const frame = await winInput.captureForegroundPoe2Frame();
-    return frame?.ok && frame.dataUrl ? frame : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
+    const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
+    if (!identity) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
+    const frame = await winInput.captureForegroundPoe2Frame(identity);
+    return frame?.ok && frame.dataUrl ? { ...frame, identity } : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
   } catch {
     return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
   }
+}
+
+let screenCaptureNoticeInFlight = false;
+async function confirmScreenCaptureNotice() {
+  if (loadClientConfig().jitSeen?.screenCapture) return { ok: true };
+  if (screenCaptureNoticeInFlight) return { ok: false, code: 'CAPTURE_NOTICE_CANCELLED' };
+  screenCaptureNoticeInFlight = true;
+  dialogOpen = true;
+  try {
+    const choice = await dialog.showMessageBox({
+      type: 'info',
+      title: 'Screenshot privacy',
+      message: 'Allow your first screenshot?',
+      detail: 'Screenshot hotkeys capture a single image of the focused Path of Exile 2 window. The manual Snip tool captures the region you select. Review your preview: if you send an image with a question, your selected AI provider receives it. Only share content you have permission to send.',
+      buttons: ['Continue', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (choice.response !== 0) return { ok: false, code: 'CAPTURE_NOTICE_CANCELLED' };
+    saveClientConfig({ jitSeen: { ...loadClientConfig().jitSeen, screenCapture: true } });
+    return { ok: true };
+  } catch {
+    return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
+  } finally {
+    screenCaptureNoticeInFlight = false;
+    dialogOpen = false;
+  }
+}
+
+async function captureGameFrameWithNotice(identity) {
+  if (!identity || await winInput.getForegroundPoe2Identity() !== identity) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
+  const notice = await confirmScreenCaptureNotice();
+  if (!notice.ok) return notice;
+  // The notice can change foreground focus. Require the same original
+  // verified window again; never activate or switch windows automatically.
+  if (await winInput.getForegroundPoe2Identity() !== identity) {
+    return { ok: false, code: 'NOT_POE2_FOREGROUND' };
+  }
+  return captureGameFrame(identity);
 }
 
 function flushOverlayWindowFrame() {
@@ -611,7 +651,7 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
   try {
     // The screenshot hotkeys reuse their single verified game frame for OCR.
     // Other manual overlay hotkeys also require a window-only capture.
-    const dataUrl = capturedFrame === undefined ? (await captureGameFrame()).dataUrl : capturedFrame;
+    const dataUrl = capturedFrame;
     if (!dataUrl) return 'unknown';
     const thumb = nativeImage.createFromDataURL(dataUrl);
     const size = thumb.getSize();
@@ -643,30 +683,33 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
   }
 }
 
-async function maybePausePoe2BeforeOpening({ knownFocused = null, capturedFrame } = {}) {
+async function maybePausePoe2BeforeOpening({ capturedFrame, expectedIdentity } = {}) {
   const cfg = loadClientConfig();
-  const curZone = logWatcher ? logWatcher.currentZone : '';
-  const inSafeZone = isSafeTownOrHideout(curZone);
+  const inSafeZone = isSafeTownOrHideout(logWatcher?.currentZone);
   if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
   if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
   if (cfg.skipPauseInTown !== false && inSafeZone) {
     return { paused: false, inSafeZone: true, reason: 'safe-town' };
   }
-  const focused = knownFocused !== null ? Boolean(knownFocused) : await winInput.isPoe2Focused();
-  if (!focused) return { paused: false, inSafeZone, reason: 'not-focused' };
-
+  const identity = expectedIdentity === undefined ? await winInput.getForegroundPoe2Identity() : expectedIdentity;
+  if (!identity || await winInput.getForegroundPoe2Identity() !== identity) {
+    return { paused: false, inSafeZone, reason: 'not-focused' };
+  }
+  // Avoid an undisclosed initial screenshot even for local-only pause OCR.
+  // A screen hotkey already provides its single explicitly authorized frame.
+  if (capturedFrame === undefined && cfg.jitSeen?.screenCapture) {
+    capturedFrame = (await captureGameFrame(identity)).dataUrl;
+  }
   const pauseState = await isPoe2ScreenAlreadyPaused(capturedFrame);
-  if (pauseState === true) {
+  if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
+    overlayPausedGame = true;
     return { paused: true, inSafeZone, reason: 'already-paused' };
   }
-  if (pauseState === 'unknown') {
-    return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
-  }
+  if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
-  const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc');
-  if (res && res.ok && res.value === 'paused') {
-    overlayPausedGame = true;
-    return { paused: true, inSafeZone, reason: 'auto-paused' };
+  const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
+  if (res?.ok && res.value === 'dispatched') {
+    return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
   }
   return { paused: false, inSafeZone, reason: 'pause-failed' };
 }
@@ -678,13 +721,14 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
   if (includeScreenshot && askScreenshotInFlight) return;
   if (includeScreenshot) askScreenshotInFlight = true;
   try {
-    const frame = includeScreenshot ? await captureGameFrame() : null;
+    const identity = await winInput.getForegroundPoe2Identity();
+    const frame = includeScreenshot ? await captureGameFrameWithNotice(identity) : null;
     const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemText = includeItem && !captureError ? await captureItemFromCursor() : '';
+    const itemText = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity) : '';
     const pauseInfo = captureError
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
-      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined });
+      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, expectedIdentity: frame?.identity || identity });
     dispatchToRenderer('overlay:open-ask', {
       itemText,
       screenshotBase64,
@@ -714,6 +758,9 @@ async function captureScreenSnipFromUser() {
     snipGen += 1;
     snipInProgress = false;
   }
+  const notice = await confirmScreenCaptureNotice();
+  if (!notice.ok) return { ok: false, canceled: true, error: 'Screenshot not captured.' };
+  if (snipInProgress) return { ok: false, error: 'A screen snip is already starting.' };
   const myGen = ++snipGen;
   snipInProgress = true;
   snipStartedAt = Date.now();
@@ -804,9 +851,9 @@ async function captureScreenSnipFromUser() {
 
 async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const focused = await winInput.isPoe2Focused();
-  const itemText = focused ? await captureItemFromCursor('price') : '';
-  const pauseInfo = await maybePausePoe2BeforeOpening({ knownFocused: focused });
+  const identity = await winInput.getForegroundPoe2Identity();
+  const itemText = identity ? await captureItemFromCursor('price', identity) : '';
+  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     ocrRitualText: '',
@@ -852,13 +899,13 @@ function registerPrimaryHotkeys(cfg) {
   tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
   tryReg('Price Check', hk.priceCheck, () => triggerPriceCheck());
   tryReg('Open Overlay', hk.drawer, async () => {
-    await maybePausePoe2BeforeOpening();
-    dispatchToRenderer('overlay:open-drawer', { tab: 'kb' });
+    const pauseInfo = await maybePausePoe2BeforeOpening();
+    dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
   });
   tryReg('Connected Zones', hk.connectedZones, () => dispatchToRenderer('overlay:toggle-connected-zones'));
   tryReg('Minimize Zone HUD', hk.toggleZoneMinimize, () => dispatchToRenderer('overlay:toggle-zone-minimize'));
   tryReg('Edit HUD', hk.editHud, () => dispatchToRenderer('overlay:toggle-hud-edit'));
-  if (hotkeyRegistrationErrors.length && mainWindow && !mainWindow.isDestroyed()) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
     setTimeout(() => {
       try {
         mainWindow?.webContents.send('overlay:hotkey-errors', [...hotkeyRegistrationErrors]);
@@ -1112,6 +1159,8 @@ function createWindow() {
     }
   });
 
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {
     // NEVER turn interactive or fire IPC here before renderer init() registers its listeners
@@ -1274,7 +1323,7 @@ async function startAcceptedServices() {
 }
 
 async function initializeAcceptedServices(cfg) {
-  if (cfg.pobCustomDir) pobEngine.setCustomDir(cfg.pobCustomDir);
+  if (cfg.pobCustomDir) await pobEngine.setCustomDir(cfg.pobCustomDir);
   // Path of Building 2 Bridge and its IPC are initialized only after acceptance.
   if (!pobBridge) {
     pobBridge = new Pob2Bridge({
@@ -1304,7 +1353,9 @@ async function initializeAcceptedServices(cfg) {
   logWatcher.on('character', (ch) => {
     diagLog?.record('log', 'char:updated', { name: ch?.name, className: ch?.className, level: ch?.level });
     const cur = loadClientConfig();
-    const merged = { ...(cur.autoCharacter || {}), ...ch };
+    const previous = cur.autoCharacter || {};
+    const sameCharacter = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
+    const merged = { ...(sameCharacter ? previous : {}), ...ch };
     saveClientConfig({ autoCharacter: merged });
     mainWindow?.webContents.send('overlay:character-updated', merged);
   });
@@ -1376,11 +1427,11 @@ function registerAcceptedRuntimeIpc() {
     if (rendererReady || !acceptedServicesStarted) return;
     rendererReady = true;
     const cfg = loadClientConfig();
-    if (logWatcher?.currentZone) {
-      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
-    }
     if (logWatcher?.character) {
       sendToRenderer('overlay:character-updated', logWatcher.character);
+    }
+    if (logWatcher?.currentZone) {
+      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
@@ -1460,7 +1511,7 @@ function registerAcceptedRuntimeIpc() {
     const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
     const existing = hasScoped
       ? byScope[safeKey]
-      : (curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
+      : (Object.keys(byScope).length === 0 && curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
     const merged = mergeVerisiumMaps(existing, incoming);
     byScope[safeKey] = merged;
     const saved = saveClientConfig({ verisiumProgressByScope: byScope });
@@ -1551,7 +1602,7 @@ function registerAcceptedRuntimeIpc() {
     const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
     const cur = hasScoped
       ? { ...byScope[safeKey] }
-      : (curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
+      : (Object.keys(byScope).length === 0 && curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
     if (reset || checked === null) {
       delete cur[entryId];
     } else {
@@ -1642,6 +1693,9 @@ function registerAcceptedRuntimeIpc() {
       return { ok: false, error: 'Unknown notice.' };
     }
     const cfg = loadClientConfig();
+    if (kind === 'screenCapture' && !cfg.jitSeen?.screenCapture) {
+      return { ok: false, error: 'Review the screenshot notice before capturing.' };
+    }
     const config = saveClientConfig({ jitSeen: { ...cfg.jitSeen, [kind]: true } });
     return { ok: true, config };
   });
@@ -1675,9 +1729,10 @@ function registerAcceptedRuntimeIpc() {
     return res;
   });
   ipcMain.handle('overlay:capture-now', async (_e, mode) => {
-    const frame = mode === 'screen' || mode === 'both' ? await captureGameFrame() : null;
+    const identity = await winInput.getForegroundPoe2Identity();
+    const frame = mode === 'screen' || mode === 'both' ? await captureGameFrameWithNotice(identity) : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemText = !captureError && (mode === 'item' || mode === 'both') ? await captureItemFromCursor() : '';
+    const itemText = !captureError && identity && (mode === 'item' || mode === 'both') ? await captureItemFromCursor('price', identity) : '';
     return { itemText, screenshotBase64: frame?.ok ? frame.dataUrl : null, captureError, zone: logWatcher ? logWatcher.currentZone : null };
   });
 
@@ -1702,11 +1757,11 @@ function registerAcceptedRuntimeIpc() {
       return { ok: false, error: 'That folder does not look like a Path of Building Community (PoE2) install (must be the PoE2 edition, not PoE1).' };
     }
     saveClientConfig({ pobCustomDir: chosen });
-    pobEngine.setCustomDir(chosen);
+    await pobEngine.setCustomDir(chosen);
     pobBridge.setCustomDir(chosen);
     return { ok: true, dir: chosen, availability: pobEngine.getAvailability() };
   });
-  ipcMain.handle('pob:engine-cancel', () => pobEngine.cancelActive());
+  ipcMain.handle('pob:engine-cancel', () => pobEngine.cancelActiveAndWait());
 
   ipcMain.handle('pob:status', (_e, currentCharName) => pobBridge.getStatus(currentCharName || ''));
   ipcMain.handle('pob:load-build', (_e, charName) => {
@@ -1860,13 +1915,34 @@ app.whenReady().then(async () => {
   app.quit();
 });
 
+let quitAfterPobDrain = false;
+let pobDrainInFlight = false;
+app.on('before-quit', (event) => {
+  if (quitAfterPobDrain || !acceptedServicesStarted) return;
+  event.preventDefault();
+  if (pobDrainInFlight) return;
+  pobDrainInFlight = true;
+  Promise.resolve().then(() => pobEngine.close()).then((result) => {
+    if (!result?.workerExited) throw new Error('Worker exit unconfirmed.');
+    if (!result.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');
+    quitAfterPobDrain = true;
+    app.quit();
+  }).catch(() => {
+    // Keep ownership of a worker whose exit is unconfirmed. A further Quit
+    // request can retry the drain instead of orphaning the local worker.
+    pobDrainInFlight = false;
+    diagLog?.record('main', 'pob:shutdown-unconfirmed');
+    dialog.showErrorBox('PoE2 Companion', 'Could not confirm the local Path of Building 2 worker has exited. Please try Quit again.');
+  });
+});
+
 app.on('will-quit', () => {
   if (diagLog) diagLog.flush();
   if (focusPollTimer) clearInterval(focusPollTimer);
   if (logWatcher) logWatcher.stop();
   if (tradeBrowser) tradeBrowser.dispose();
   if (pobBridge) pobBridge.dispose();
-  if (pobEngine) pobEngine.stop();
+  if (pobEngine && !quitAfterPobDrain) pobEngine.stop();
   winInput.stop();
   globalShortcut.unregisterAll();
   if (localServer) {

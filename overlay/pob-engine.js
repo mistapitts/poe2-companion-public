@@ -1,7 +1,9 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
+const { isPob2BuildXml } = require('../hub/pob-parser');
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -18,9 +20,13 @@ const { spawn, execFile } = require('child_process');
  */
 
 const IDLE_SHUTDOWN_MS = 5 * 60 * 1000;
+const NEGATIVE_DISCOVERY_TTL_MS = 5000;
+const WORKER_EXIT_GRACE_MS = 2000;
+const MAX_JOB_BYTES = 2 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function encodeXmlToPobCode(xmlText = '') {
-  if (!xmlText || !String(xmlText).includes('<PathOfBuilding')) return '';
+  if (!isPob2BuildXml(xmlText)) return '';
   const deflated = zlib.deflateSync(Buffer.from(String(xmlText), 'utf8'));
   return deflated.toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
 }
@@ -78,12 +84,12 @@ function isValidPob2Dir(dir) {
   }
 }
 
-let cachedPob2DirResult = { initialized: false, dir: null, customDir: '' };
+let cachedPob2DirResult = { initialized: false, dir: null, customDir: '', expiresAt: 0 };
 let cachedRegistryPob2Dirs = [];
 let registryScanInFlight = false;
 
 function invalidatePobDiscoveryCache() {
-  cachedPob2DirResult = { initialized: false, dir: null, customDir: '' };
+  cachedPob2DirResult = { initialized: false, dir: null, customDir: '', expiresAt: 0 };
   cachedRegistryPob2Dirs = [];
 }
 
@@ -138,7 +144,7 @@ function findPobInstallDir(customDir = '') {
   const cleanCustom = String(customDir || '').trim();
   if (cleanCustom && isValidPob2Dir(cleanCustom)) return cleanCustom;
   if (cachedPob2DirResult.initialized && cachedPob2DirResult.customDir === cleanCustom) {
-    if (!cachedPob2DirResult.dir || isValidPob2Dir(cachedPob2DirResult.dir)) {
+    if (cachedPob2DirResult.dir ? isValidPob2Dir(cachedPob2DirResult.dir) : Date.now() < cachedPob2DirResult.expiresAt) {
       return cachedPob2DirResult.dir;
     }
   }
@@ -174,7 +180,7 @@ function findPobInstallDir(customDir = '') {
     }
   }
   warmPobDiscoveryCache();
-  cachedPob2DirResult = { initialized: true, dir: null, customDir: cleanCustom };
+  cachedPob2DirResult = { initialized: true, dir: null, customDir: cleanCustom, expiresAt: Date.now() + NEGATIVE_DISCOVERY_TTL_MS };
   return null;
 }
 
@@ -212,6 +218,8 @@ class Pob2HeadlessEngine {
     this.customDir = '';
     this._serialChain = Promise.resolve();
     this._cancelGen = 0;
+    this.workerRecord = null;
+    this.closing = false;
   }
 
   setCustomDir(dir = '') {
@@ -219,8 +227,9 @@ class Pob2HeadlessEngine {
     invalidatePobDiscoveryCache();
     if (next !== this.customDir) {
       this.customDir = next;
-      this.stop();
+      return this.stop();
     }
+    return Promise.resolve({ ok: true });
   }
 
   cancelActive() {
@@ -238,14 +247,47 @@ class Pob2HeadlessEngine {
       this._cancelBoot = null;
       cancelBoot();
     }
-    if (this.proc) {
-      const oldProc = this.proc;
-      this.proc = null;
-      try { oldProc.kill(); } catch { /* ignore */ }
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    const record = this.workerRecord;
+    if (record && !record.closed && !record.stopping) {
+      record.stopping = true;
+      hadPending = true;
+      try { record.child.stdin.end('{"id":0,"cmd":"QUIT"}\n'); } catch { /* already closed */ }
+      const killTimer = setTimeout(() => {
+        if (!record.closed) {
+          try { record.child.kill(); } catch { /* exit remains unconfirmed until close */ }
+        }
+      }, 300);
+      record.finished.finally(() => clearTimeout(killTimer));
     }
+    this.proc = null;
     this.ready = false;
     this.readyPromise = null;
     return { ok: true, cancelled: hadPending };
+  }
+
+  async _waitForWorkerClose(record = this.workerRecord) {
+    if (!record) return { ok: true, workerExited: true, profileRemoved: true };
+    let timer;
+    try {
+      const result = await Promise.race([
+        record.finished,
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve({ ok: false, workerExited: false, profileRemoved: false,
+            error: 'Could not confirm that the local PoB2 worker exited.' }), WORKER_EXIT_GRACE_MS);
+        }),
+      ]);
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async cancelActiveAndWait() {
+    const record = this.workerRecord;
+    const result = this.cancelActive();
+    return { ...result, ...await this._waitForWorkerClose(record) };
   }
 
   getAvailability() {
@@ -255,6 +297,9 @@ class Pob2HeadlessEngine {
     const pobDir = findPobInstallDir(this.customDir);
     if (!pobDir) {
       return { available: false, reason: 'Path of Building 2 not installed', customDir: this.customDir };
+    }
+    if (fs.existsSync(path.join(pobDir, 'first.run'))) {
+      return { available: false, reason: 'Complete the official PoB2 installation first. Its initial update is not run by the headless worker.', pobDir };
     }
     const headlessDir = resolveHeadlessAssetsDir();
     if (!headlessDir) {
@@ -271,11 +316,18 @@ class Pob2HeadlessEngine {
   }
 
   async ensureStarted() {
+    if (this.closing) return { ok: false, cancelled: true, error: 'Local PoB2 engine is closing.' };
     if (this.proc && this.ready) {
       this._resetIdleTimer();
       return { ok: true, pobVersion: this.pobVersion };
     }
     if (this.readyPromise) return this.readyPromise;
+    const generation = this._cancelGen;
+    if (this.workerRecord && !this.workerRecord.closed) {
+      const drained = await this._waitForWorkerClose();
+      if (!drained.ok) return drained;
+      if (generation !== this._cancelGen || this.closing) return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+    }
 
     const avail = this.getAvailability();
     if (!avail.available) {
@@ -285,6 +337,29 @@ class Pob2HeadlessEngine {
     const bootPromise = new Promise((resolve) => {
       const { pobDir, headlessDir } = avail;
       const workerLua = path.join(headlessDir, 'pob_worker.lua');
+      const env = {};
+      for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+        'HOMEDRIVE', 'HOMEPATH', 'ProgramFiles', 'ProgramFiles(x86)']) {
+        if (typeof process.env[key] === 'string') env[key] = process.env[key];
+      }
+      let profile;
+      try {
+        profile = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-companion-pob-profile-'));
+        fs.mkdirSync(path.join(profile, 'Builds'));
+        fs.mkdirSync(path.join(profile, 'Path of Building (PoE2)', 'Builds'), { recursive: true });
+      } catch {
+        if (profile) {
+          try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* private scratch only */ }
+        }
+        resolve({ ok: false, error: 'Could not create the disposable PoB2 profile.' });
+        return;
+      }
+      const removeProfile = () => {
+        try {
+          fs.rmSync(profile, { recursive: true, force: true });
+          return !fs.existsSync(profile);
+        } catch { return false; }
+      };
 
       const psHost = `
 $ErrorActionPreference = 'Stop'
@@ -338,7 +413,6 @@ if ($rc -ne 0) {
         settled = true;
         clearTimeout(bootTimer);
         if (this._cancelBoot === cancelThisBoot) this._cancelBoot = null;
-        if (this.readyPromise === bootPromise) this.readyPromise = null;
         resolve(res);
       };
       const cancelThisBoot = () => {
@@ -349,24 +423,41 @@ if ($rc -ne 0) {
       const bootTimer = setTimeout(() => {
         if (this.proc && child && this.proc !== child) return;
         this.lastError = 'Path of Building 2 headless engine timed out starting';
-        if (this.proc === child) this.stop();
         finishBoot({ ok: false, error: this.lastError });
+        if (this.proc === child) this.stop();
       }, 25000);
 
-      child = spawn(
+      try {
+        child = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', psHost],
         {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           env: {
-            ...process.env,
+            ...env,
             POE2_POB_DIR: pobDir,
             POE2_HEADLESS_DIR: headlessDir,
             POE2_WORKER_LUA: workerLua,
+            POE2_WORKER_PROFILE: profile,
           },
         }
-      );
+        );
+      } catch {
+        removeProfile();
+        finishBoot({ ok: false, error: 'Could not start local PoB2 worker.' });
+        return;
+      }
+      let resolveClose;
+      const record = { child, stopping: false, closed: false,
+        finished: new Promise(resolve => { resolveClose = resolve; }) };
+      this.workerRecord = record;
+      child.once('close', () => {
+        record.closed = true;
+        const profileRemoved = removeProfile();
+        resolveClose({ ok: profileRemoved, workerExited: true, profileRemoved,
+          ...(profileRemoved ? {} : { error: 'The temporary PoB2 profile could not be removed.' }) });
+      });
       this.proc = child;
       const decoder = new StringDecoder('utf8');
       let childBuffer = '';
@@ -386,6 +477,11 @@ if ($rc -ne 0) {
       child.stdout.on('data', (chunk) => {
         if (this.proc !== child) return;
         childBuffer += decoder.write(chunk);
+        if (Buffer.byteLength(childBuffer, 'utf8') > MAX_RESPONSE_BYTES) {
+          this.lastError = 'PoB2 worker result exceeded the response limit.';
+          this.stop();
+          return;
+        }
         let nl;
         while ((nl = childBuffer.indexOf('\n')) !== -1) {
           const line = childBuffer.slice(0, nl).trim();
@@ -407,6 +503,7 @@ if ($rc -ne 0) {
           if (msg.event === 'boot_error') {
             this.lastError = msg.error || 'PoB2 boot failed';
             finishBoot({ ok: false, error: this.lastError });
+            this.stop();
             continue;
           }
           if (msg.id != null && this.pending.has(msg.id)) {
@@ -419,6 +516,7 @@ if ($rc -ne 0) {
       });
 
       child.stderr.on('data', (chunk) => {
+        if (this.proc !== child) return;
         const s = chunk.toString('utf8').trim();
         if (s) this.lastError = s.slice(0, 300);
       });
@@ -430,6 +528,8 @@ if ($rc -ne 0) {
         }
         this.proc = null;
         this.ready = false;
+        if (this.idleTimer) clearTimeout(this.idleTimer);
+        this.idleTimer = null;
         for (const [reqId, entry] of this.pending) {
           if (entry.child === child) {
             this.pending.delete(reqId);
@@ -441,10 +541,19 @@ if ($rc -ne 0) {
       });
     });
     this.readyPromise = bootPromise;
-    return bootPromise;
+    const result = await bootPromise;
+    if (this.readyPromise === bootPromise) this.readyPromise = null;
+    return result;
   }
 
   sendCommand(payload, timeoutMs = 25000) {
+    if (this.closing) return Promise.resolve({ ok: false, cancelled: true, error: 'Local PoB2 engine is closing.' });
+    if (payload.cmd !== 'PING' && !isPob2BuildXml(payload.xml)) {
+      return Promise.resolve({ ok: false, error: 'A valid PoE2 build XML is required for this calculation.' });
+    }
+    if (Buffer.byteLength(JSON.stringify({ ...payload, id: Number.MAX_SAFE_INTEGER }) + '\n', 'utf8') > MAX_JOB_BYTES) {
+      return Promise.resolve({ ok: false, error: 'The PoB2 calculation exceeds the 2 MiB request limit.' });
+    }
     // Queue commands serially so a 20s SIMULATE_ITEM timeout NEVER starts ticking while queued behind a 45s LAB_REPORT,
     // AND stamp _cancelGen so cancelActive() cancels queued commands cleanly without spawning a fresh PoB2 worker!
     const queuedGen = this._cancelGen;
@@ -478,8 +587,8 @@ if ($rc -ne 0) {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        if (this.proc === childRef) this.stop();
-        resolve({ ok: false, error: `PoB2 calculation timed out (${payload.cmd})` });
+        const stopping = this.proc === childRef ? this.stop() : Promise.resolve({ ok: true });
+        stopping.then(drained => resolve({ ...drained, ok: false, error: `PoB2 calculation timed out (${payload.cmd})` }));
       }, timeoutMs);
       this.pending.set(id, { resolve, timer, child: childRef });
       try {
@@ -599,7 +708,7 @@ if ($rc -ne 0) {
       farmingGoal: req.farmingGoal || 'balanced',
     }, 45000);
     if (res?.needsRestart) {
-      this.stop();
+      await this.stop();
     }
     if (res?.ok && res.exportedXml) {
       res.pobShareCode = encodeXmlToPobCode(res.exportedXml);
@@ -641,25 +750,12 @@ if ($rc -ne 0) {
   }
 
   stop() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-    if (this.proc) {
-      try {
-        if (this.proc.stdin.writable) {
-          this.proc.stdin.write('{"id":0,"cmd":"QUIT"}\n');
-        }
-      } catch {
-        // ignore
-      }
-      const p = this.proc;
-      setTimeout(() => {
-        try { p.kill(); } catch { /* ignore */ }
-      }, 300);
-      this.proc = null;
-    }
-    this.ready = false;
+    return this.cancelActiveAndWait();
+  }
+
+  close() {
+    this.closing = true;
+    return this.cancelActiveAndWait();
   }
 }
 

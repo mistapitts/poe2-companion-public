@@ -30,9 +30,14 @@ test('v1.3.8 Perf: Ctrl+D skips blocking 1080p Ritual OCR, timeout-safe pause ch
   const priceCheckFn = mainJs.match(/async function triggerPriceCheck\(\)[\s\S]*?\n\}/);
   assert.ok(priceCheckFn, 'Expected triggerPriceCheck function');
   assert.doesNotMatch(priceCheckFn[0], /captureCursorRegionOcr\(/, 'triggerPriceCheck must not block empty Ctrl+D with 1080p OCR');
-  assert.match(priceCheckFn[0], /maybePausePoe2BeforeOpening\(\{\s*knownFocused:\s*focused\s*\}\)/);
+  assert.match(priceCheckFn[0], /const identity = await winInput\.getForegroundPoe2Identity\(\)/);
+  assert.match(priceCheckFn[0], /identity \? await captureItemFromCursor\('price', identity\) : ''/);
+  assert.match(priceCheckFn[0], /maybePausePoe2BeforeOpening\(\{\s*expectedIdentity:\s*identity\s*\}\)/);
+  assert.match(mainJs, /if \(!identity \|\| await winInput\.getForegroundPoe2Identity\(\) !== identity\)/);
   assert.match(mainJs, /if \(ocrText === null \|\| !String\(ocrText\)\.trim\(\)\) return 'unknown';/);
-  assert.match(mainJs, /pauseState === 'unknown'/);
+  assert.match(mainJs, /if \(pauseState !== false\) return \{ paused: false, inSafeZone, reason: 'ocr-uncertain' \}/);
+  assert.match(mainJs, /winInput\.sendPauseKey\(cfg\.pauseKey \|\| 'esc', identity\)/);
+  assert.match(mainJs, /paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed'/);
 
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /extern IntPtr FindWindow\(/);

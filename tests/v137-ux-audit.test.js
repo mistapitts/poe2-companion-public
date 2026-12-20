@@ -35,10 +35,17 @@ test('v1.3.7 UX: Ask AI attachment tray sits directly above composer with Paste 
 
 test('v1.3.7 UX: Alt+Tab focus fix uses exact Path of Exile 2 title & disarms focus return on blur/switch', () => {
   const winInput = read('overlay/win-input.js');
-  assert.match(winInput, /\/\^path of exile 2\$\/i\.test/);
+  assert.match(winInput, /async isPoe2Focused\(\) \{\s*return Boolean\(await this\.getForegroundPoe2Identity\(\)\);/);
+  assert.match(winInput, /_send\('POE_FOREGROUND_ID'\)/);
+  const cs = read('overlay/win-helper/Poe2WinHelper.cs');
+  assert.match(cs, /Native\.GetForegroundWindow\(\)/);
+  assert.match(cs, /Native\.GetWindowThreadProcessId\(hwnd, out pid\)/);
+  assert.match(cs, /PathOfExile2\|PathOfExileSteam\|PathOfExile_x64Steam/);
+  assert.match(cs, /!IsPoe2SteamInstall\(exePath\)/);
+  assert.match(cs, /proc\.MainWindowHandle != hwnd \|\| !string\.Equals\(GetWindowTitle\(hwnd\), "Path of Exile 2", StringComparison\.OrdinalIgnoreCase\)/);
 
   const mainJs = read('overlay/main.js');
-  assert.match(mainJs, /function isPoe2GameTitle\(title\)/);
+  assert.match(mainJs, /function isPoe2GameTitle\(title\) \{\s*return \/\^path of exile 2\$\/i\.test/);
   assert.match(mainJs, /returnFocusToPoe2OnClose = false;/);
   assert.match(mainJs, /inTransientShell/);
   assert.match(mainJs, /isSnipWindow/);

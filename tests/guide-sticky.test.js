@@ -164,3 +164,73 @@ test('Waypoint-Dip Protection: stepping into Freythorn for <30s keeps Current Qu
   assert.equal(view.activeCampaignStep.name, 'Hunting Grounds');
   assert.equal(view.isRevisitingEarlier, false);
 });
+
+test('Atlas directory includes legacy Endgame records and current Atlas catalog labels', () => {
+  const groups = sandbox.window.POE2_GUIDE.buildBossDirectory([
+    { name: 'Legacy Atlas Map', act: 'Endgame', bossTips: { boss: 'Legacy Boss' } },
+    ...allZones,
+  ]);
+  const atlas = groups.find((group) => group.id === 'atlas-maps');
+  assert.ok(atlas.items.some((entry) => entry.zoneName === 'Legacy Atlas Map'));
+  assert.equal(atlas.items.find((entry) => entry.zoneName === 'Academy').boss, 'Mortin, the Sworn Guardian');
+  assert.equal(atlas.items.find((entry) => entry.zoneName === 'Amphitheatre').boss, 'Incarnation of Death');
+  assert.equal(atlas.items.find((entry) => entry.zoneName === 'Colony').boss, 'Chetza, the Feathered Plague');
+  assert.equal(allZones.filter((zone) => zone.act === 'Endgame').length, 0);
+});
+
+test('Renderer keeps previews isolated, dwell through level-up, and character/league-scoped progression', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'app.js'), 'utf8');
+  const timers = new Map();
+  let timerId = 0;
+  const zoneA = { name: 'First Zone', aliases: ['Zone One'], stepOrder: 1, act: 1 };
+  const zoneB = { name: 'Second Zone', aliases: ['Zone Two'], stepOrder: 2, act: 'Act 2' };
+  const atlasZone = { name: 'Atlas Zone', act: 'Endgame Map' };
+  const saves = [];
+  const renderer = vm.createContext({
+    window: { addEventListener() {}, poe2Overlay: { saveClientConfig(patch) { saves.push(patch); } } },
+    setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    zones: [zoneA, zoneB, atlasZone],
+    mockFetch: async (url) => ({ campaignGuide: [zoneA, zoneB, atlasZone].find((z) => z.name === new URL('http://localhost' + url).searchParams.get('name')), entries: [] }),
+  });
+  vm.runInContext(src.slice(0, src.lastIndexOf('init().catch(')), renderer);
+  const evaluate = (code) => vm.runInContext(code, renderer);
+  evaluate(`
+    localFetch = mockFetch;
+    renderZoneGuideWidget = () => {};
+    renderAutoCharacterStrip = () => {};
+    applyHudLayout = () => {};
+    state.allCampaignZones = zones;
+    state.autoCharacter = { name: 'FirstHero', level: 10, furthestAct: 1 };
+    state.hubSettings = { poe2League: 'Test League' };
+    state.clientConfig = { characterProgress: { firsthero: { visitedZones: ['First Zone'], questProgressOrder: 1 } } };
+    saveActiveCharProgress = async (patch, { charKey } = {}) => Object.assign(state.clientConfig.characterProgress[charKey], patch);
+  `);
+  assert.equal(evaluate('getActiveVerisiumScopeKey()'), 'test_league|firsthero');
+  assert.equal(evaluate('getActiveVerisiumScopeKey("Other Hero")'), 'test_league|other_hero');
+  await evaluate('loadZoneGuide("Zone Two")');
+  assert.equal(evaluate('state.currentZone'), 'Second Zone');
+  assert.equal(evaluate('state.clientConfig.characterProgress.firsthero.visitedZones.at(-1)'), 'Second Zone');
+  assert.equal(evaluate('state.autoCharacter.furthestAct'), 'Act 2');
+  const dwell = evaluate('state.questAdvanceTimer');
+  assert.ok(timers.has(dwell));
+
+  await evaluate('loadZoneGuide("Atlas Zone", { recordVisit: false })');
+  assert.equal(evaluate('state.currentZone'), 'Second Zone');
+  assert.equal(evaluate('state.previewZone.name'), 'Atlas Zone');
+  assert.equal(evaluate('state.autoCharacter.furthestAct'), 'Act 2');
+  assert.equal(evaluate('state.questAdvanceTimer'), dwell);
+  evaluate('applyCharacterUpdate({ name: "FirstHero", level: 11 })');
+  assert.equal(evaluate('state.questAdvanceTimer'), dwell);
+  assert.ok(timers.has(dwell));
+  assert.equal(evaluate('state.autoCharacter.furthestAct'), 'Act 2');
+  await evaluate('loadZoneGuide("Zone Two")');
+  assert.equal(evaluate('state.questAdvanceTimer'), dwell);
+  assert.equal(evaluate('state.previewZone'), null);
+  assert.equal(evaluate('actRank("6")'), 6);
+  assert.ok(evaluate('actRank("Endgame Map") > actRank("Act 6")'));
+  evaluate('applyCharacterUpdate({ name: "OtherHero", level: 1, furthestAct: "Endgame" })');
+  assert.equal(evaluate('state.autoCharacter.furthestAct'), null);
+  assert.equal(evaluate('state.currentZone'), null);
+  assert.equal(timers.has(dwell), false);
+});

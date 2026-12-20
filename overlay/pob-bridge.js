@@ -445,14 +445,15 @@ class Pob2Bridge {
   }
 
   loadSavedBuild(characterName = '') {
-    if (characterName) {
-      const target = path.join(this.buildsDir, `${safeFileSlug(characterName)}.json`);
-      if (fs.existsSync(target)) {
-        try {
-          return this._upgradeSavedBuildIfStale(JSON.parse(fs.readFileSync(target, 'utf8')));
-        } catch {
-          // fall through
-        }
+    const requested = String(characterName || '').trim();
+    if (requested) {
+      try {
+        const target = path.join(this.buildsDir, `${safeFileSlug(requested)}.json`);
+        const saved = JSON.parse(fs.readFileSync(target, 'utf8'));
+        if (String(saved?.characterName || '').trim().toLowerCase() !== requested.toLowerCase()) return null;
+        return this._upgradeSavedBuildIfStale(saved);
+      } catch {
+        return null;
       }
     }
     const list = this.listSavedBuilds();

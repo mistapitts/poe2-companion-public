@@ -555,26 +555,6 @@ namespace Poe2WinHelper
             return Native.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
         }
 
-        private static bool IsPoe2ForegroundWindow()
-        {
-            IntPtr fg = Native.GetForegroundWindow();
-            if (fg == IntPtr.Zero) return false;
-            uint pid;
-            Native.GetWindowThreadProcessId(fg, out pid);
-            if (pid == 0) return false;
-            try
-            {
-                var proc = Process.GetProcessById((int)pid);
-                if (Regex.IsMatch(proc.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase))
-                {
-                    var title = GetWindowTitle(fg);
-                    if (Regex.IsMatch(title, @"Path of Exile 2", RegexOptions.IgnoreCase)) return true;
-                }
-            }
-            catch { }
-            return false;
-        }
-
         private static bool IsPoe2SteamInstall(string exePath)
         {
             // Verify the Steam app ID and install directory adjacent to this
@@ -627,10 +607,25 @@ namespace Poe2WinHelper
             catch { return IntPtr.Zero; }
         }
 
-        private static string CapturePoe2ForegroundFrame()
+        private static string GetVerifiedPoe2ForegroundIdentity()
         {
             var hwnd = GetVerifiedPoe2ForegroundWindow();
-            if (hwnd == IntPtr.Zero) return "NOT_POE2_FOREGROUND";
+            if (hwnd == IntPtr.Zero) return "";
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0 || GetVerifiedPoe2ForegroundWindow() != hwnd) return "";
+            return hwnd.ToInt64().ToString() + ":" + pid.ToString();
+        }
+
+        private static bool IsExpectedPoe2Foreground(string identity)
+        {
+            return !string.IsNullOrEmpty(identity) && identity == GetVerifiedPoe2ForegroundIdentity();
+        }
+
+        private static string CapturePoe2ForegroundFrame(string identity)
+        {
+            var hwnd = GetVerifiedPoe2ForegroundWindow();
+            if (hwnd == IntPtr.Zero || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
             Native.RECT rect;
             if (!Native.GetWindowRect(hwnd, out rect)) return "CAPTURE_UNAVAILABLE";
             int width = rect.Right - rect.Left;
@@ -641,12 +636,12 @@ namespace Poe2WinHelper
             using (var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
             using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
             {
-                if (GetVerifiedPoe2ForegroundWindow() != hwnd) return "NOT_POE2_FOREGROUND";
+                if (GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
                 bool captured;
                 var hdc = graphics.GetHdc();
                 try { captured = Native.PrintWindow(hwnd, hdc, 2); }
                 finally { graphics.ReleaseHdc(hdc); }
-                if (!captured || GetVerifiedPoe2ForegroundWindow() != hwnd) return "CAPTURE_UNAVAILABLE";
+                if (!captured || GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "CAPTURE_UNAVAILABLE";
 
                 // Some accelerated drivers report success but draw a uniformly
                 // blank frame. Fail closed instead of capturing the desktop.
@@ -662,15 +657,16 @@ namespace Poe2WinHelper
                 using (var output = new MemoryStream())
                 {
                     resized.Save(output, System.Drawing.Imaging.ImageFormat.Png);
-                    if (GetVerifiedPoe2ForegroundWindow() != hwnd) return "NOT_POE2_FOREGROUND";
+                    if (GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
                     if (output.Length > 8 * 1024 * 1024) return "CAPTURE_UNAVAILABLE";
                     return Convert.ToBase64String(output.ToArray());
                 }
             }
         }
 
-        private static bool DispatchCopyChord(bool includeAlt)
+        private static bool DispatchCopyChord(bool includeAlt, string identity)
         {
+            if (!IsExpectedPoe2Foreground(identity)) return false;
             // Refuse to dispatch if non-allowed modifiers are physically held (never release user-held keys!)
             if (!includeAlt && (IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU))) return false;
             if (IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT)) return false;
@@ -693,6 +689,7 @@ namespace Poe2WinHelper
                     Thread.Sleep(12);
                 }
 
+                if (!IsExpectedPoe2Foreground(identity)) return false;
                 if (!SendKeyEvent(Native.VK_C, false)) return false;
                 Thread.Sleep(18);
                 SendKeyEvent(Native.VK_C, true);
@@ -975,8 +972,12 @@ namespace Poe2WinHelper
             return false;
         }
 
-        private static string SendInstantChatCommand(string rawCommand)
+        private static string SendInstantChatCommand(string payload)
         {
+            var separator = payload.IndexOf('|');
+            if (separator <= 0) return "not-focused";
+            var identity = payload.Substring(0, separator);
+            var rawCommand = payload.Substring(separator + 1);
             var cmd = Regex.Replace(rawCommand ?? "", @"[\r\n]+", " ").Trim();
             if (string.IsNullOrEmpty(cmd)) return "empty";
             if (cmd.Length > 256) cmd = cmd.Substring(0, 256);
@@ -998,7 +999,7 @@ namespace Poe2WinHelper
                 return "modifiers-held";
             }
 
-            if (!IsPoe2ForegroundWindow()) return "not-focused";
+            if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
 
             // Same GGG-compliant 1-server-action method used by Awakened PoE Trade / Exiled Exchange 2:
             // instant Enter -> Ctrl+A -> Ctrl+V -> Enter via native SendInput (preserving ALL HGLOBAL clipboard formats)
@@ -1010,19 +1011,21 @@ namespace Poe2WinHelper
             bool dispatched = false;
             try
             {
-                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
                 if (!SendKeyEvent(Native.VK_RETURN, false)) return "input-blocked";
                 Thread.Sleep(8);
                 SendKeyEvent(Native.VK_RETURN, true);
                 Thread.Sleep(20);
 
-                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
                 if (!SendKeyEvent(Native.VK_LCONTROL, false)) return "input-blocked";
                 ctrlDown = true;
                 Thread.Sleep(8);
+                if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
                 if (!SendKeyEvent(Native.VK_A, false)) return "input-blocked";
                 SendKeyEvent(Native.VK_A, true);
                 Thread.Sleep(6);
+                if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
                 if (!SendKeyEvent(Native.VK_V, false)) return "input-blocked";
                 SendKeyEvent(Native.VK_V, true);
                 Thread.Sleep(8);
@@ -1030,7 +1033,7 @@ namespace Poe2WinHelper
                 ctrlDown = false;
 
                 Thread.Sleep(18);
-                if (!IsPoe2ForegroundWindow()) return "not-focused";
+                if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
                 if (!SendKeyEvent(Native.VK_RETURN, false)) return "input-blocked";
                 Thread.Sleep(8);
                 SendKeyEvent(Native.VK_RETURN, true);
@@ -1061,7 +1064,7 @@ namespace Poe2WinHelper
             return Native.GetClipboardSequenceNumber() != seqBefore;
         }
 
-        private static string CopyHoveredPoe2Item(string mode)
+        private static string CopyHoveredPoe2Item(string identity)
         {
             // 1. Wait cleanly for trigger keys (D/Q/A + Alt/Shift) to release; abort cleanly if still physically held
             int waited = 0;
@@ -1093,7 +1096,7 @@ namespace Poe2WinHelper
             }
 
             // 2. Strictly verify Path of Exile 2 process + HWND is foreground before dispatching SendInput
-            if (!IsPoe2ForegroundWindow())
+            if (!IsExpectedPoe2Foreground(identity))
             {
                 return "NOT_FOCUSED";
             }
@@ -1101,10 +1104,10 @@ namespace Poe2WinHelper
             // 3. Snapshot Win32 clipboard sequence counter — increments on EVERY PoE2 copy even if text is identical!
             // Strictly ONE Ctrl+C copy per user press (no hidden 2nd retry!).
             uint seqBefore = Native.GetClipboardSequenceNumber();
-            if (!DispatchCopyChord(false)) return "DISPATCH_FAILED";
+            if (!DispatchCopyChord(false, identity)) return "DISPATCH_FAILED";
             bool changed = WaitForClipboardSequenceChange(seqBefore, 280);
 
-            if (!changed) return "EMPTY";
+            if (!changed || !IsExpectedPoe2Foreground(identity)) return "EMPTY";
             var copiedText = ReadClipboardTextWithRetry();
             if (string.IsNullOrEmpty(copiedText)) return "EMPTY";
             return "ITEM:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(copiedText));
@@ -1118,9 +1121,9 @@ namespace Poe2WinHelper
 
             // Dedicated one-shot process: a stuck GPU window cannot stall the
             // persistent focus/helper bridge, and no caller supplies a target HWND.
-            if (args.Length == 1 && args[0] == "--capture-poe2-frame-once")
+            if (args.Length == 2 && args[0] == "--capture-poe2-frame-once")
             {
-                try { Console.Out.WriteLine(CapturePoe2ForegroundFrame()); }
+                try { Console.Out.WriteLine(CapturePoe2ForegroundFrame(args[1])); }
                 catch { Console.Out.WriteLine("CAPTURE_UNAVAILABLE"); }
                 return;
             }
@@ -1144,6 +1147,10 @@ namespace Poe2WinHelper
 
                         case "TITLE":
                             val = GetWindowTitle(Native.GetForegroundWindow());
+                            break;
+
+                        case "POE_FOREGROUND_ID":
+                            val = GetVerifiedPoe2ForegroundIdentity();
                             break;
 
                         case "POE_RUNNING":
@@ -1243,20 +1250,22 @@ namespace Poe2WinHelper
 
                         case "COPY":
                             Thread.Sleep(40);
-                            DispatchCopyChord(false);
+                            val = DispatchCopyChord(false, arg) ? "copied" : "not-focused";
                             Thread.Sleep(60);
-                            val = "copied";
                             break;
 
                         case "PAUSE":
                         {
+                            var separator = arg.IndexOf('|');
+                            var identity = separator > 0 ? arg.Substring(0, separator) : "";
+                            var pauseKey = separator > 0 ? arg.Substring(separator + 1) : "";
                             var waited = 0;
                             while (waited < 280 && Control.ModifierKeys != Keys.None)
                             {
                                 Thread.Sleep(12);
                                 waited += 12;
                             }
-                            if (!IsPoe2ForegroundWindow())
+                            if (!IsExpectedPoe2Foreground(identity))
                             {
                                 val = "not-focused";
                             }
@@ -1266,10 +1275,10 @@ namespace Poe2WinHelper
                             }
                             else
                             {
-                                var keySeq = string.Equals(arg, "p", StringComparison.OrdinalIgnoreCase) ? "p" : "{ESC}";
+                                var keySeq = string.Equals(pauseKey, "p", StringComparison.OrdinalIgnoreCase) ? "p" : "{ESC}";
                                 SendKeys.SendWait(keySeq);
                                 Thread.Sleep(35);
-                                val = "paused";
+                                val = "dispatched";
                             }
                             break;
                         }

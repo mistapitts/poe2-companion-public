@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { parsePobXml, buildUpgradeTradeQuery } = require('../hub/pob-parser');
+const { parsePobXml, resolvePobInputToXml, buildUpgradeTradeQuery } = require('../hub/pob-parser');
 const { Pob2Bridge, isPobAuthenticated } = require('../overlay/pob-bridge');
-const { Pob2HeadlessEngine, findPobInstallDir } = require('../overlay/pob-engine');
+const { Pob2HeadlessEngine, findPobInstallDir, encodeXmlToPobCode } = require('../overlay/pob-engine');
 
 const STORMWEAVER_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <PathOfBuilding2>
@@ -122,6 +122,156 @@ test('v1.3.4: Pob2Bridge.getStatus shows Update Character Sheet when profile sav
   }
 });
 
+test('Wave 4: explicitly named saved-build lookup cannot load another character', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-named-build-'));
+  try {
+    const bridge = new Pob2Bridge({ userDataDir: directory });
+    bridge.saveBuild({ characterName: 'SavedExile', importedAt: '2026-12-20T00:00:00.000Z' });
+    assert.equal(bridge.loadSavedBuild().characterName, 'SavedExile');
+    assert.equal(bridge.loadSavedBuild('SavedExile').characterName, 'SavedExile');
+    assert.equal(bridge.loadSavedBuild('MissingExile'), null);
+    fs.writeFileSync(path.join(bridge.buildsDir, 'WrongName.json'), JSON.stringify({ characterName: 'SavedExile' }));
+    assert.equal(bridge.loadSavedBuild('WrongName'), null);
+    fs.writeFileSync(path.join(bridge.buildsDir, 'Bad.json'), '{');
+    assert.equal(bridge.loadSavedBuild('Bad'), null);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Wave 4: strict PoE2 root and serialized job size reject invalid build data before starting a worker', async () => {
+  const engine = new Pob2HeadlessEngine();
+  for (const invalid of [
+    '<PathOfBuilding><Build level="4"/></PathOfBuilding>',
+    '<PathOfBuilding2><Build level="4"/>',
+    '<PathOfBuilding2><Items/></PathOfBuilding2>',
+    '<PathOfBuilding2><Build level="4"/><Accounts/></PathOfBuilding2>',
+  ]) {
+    assert.equal(parsePobXml(invalid), null);
+    assert.equal(await resolvePobInputToXml(invalid), null);
+    assert.equal(encodeXmlToPobCode(invalid), '');
+    assert.equal((await engine.loadBuildXml(invalid)).ok, false);
+  }
+  const oversizedEnvelope = `<PathOfBuilding2><Build level="4"/><Notes>${'\n'.repeat(1100000)}</Notes></PathOfBuilding2>`;
+  assert.ok(parsePobXml(oversizedEnvelope));
+  assert.match((await engine.loadBuildXml(oversizedEnvelope)).error, /2 MiB request limit/);
+  assert.equal(engine.proc, null);
+  assert.equal((await engine.close()).workerExited, true);
+});
+
+test('Wave 4: scratch profile survives until worker close; queued cancellation and shutdown drain are verified', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const vm = require('node:vm');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-profile-fixture-'));
+  const enginePath = path.join(__dirname, '..', 'overlay', 'pob-engine.js');
+  const children = [];
+  const fakeSpawn = (_program, _args, options) => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.profile = options.env.POE2_WORKER_PROFILE;
+    child.kill = () => { child.killed = true; };
+    children.push(child);
+    queueMicrotask(() => child.stdout.write('POB_JSON:{"event":"ready"}\n'));
+    return child;
+  };
+  const fixtureModule = { exports: {} };
+  const req = require('node:module').createRequire(enginePath);
+  vm.runInNewContext(fs.readFileSync(enginePath, 'utf8'), {
+    require(id) {
+      if (id === 'child_process') return { spawn: fakeSpawn, execFile: () => {} };
+      if (id === 'os') return { tmpdir: () => directory };
+      return req(id);
+    },
+    module: fixtureModule, __dirname: path.dirname(enginePath), process, Buffer, setTimeout, clearTimeout,
+  });
+  const engine = new fixtureModule.exports.Pob2HeadlessEngine();
+  engine.getAvailability = () => ({ available: true, pobDir: directory, headlessDir: directory });
+  try {
+    assert.equal((await engine.ensureStarted()).ok, true);
+    assert.equal(children.length, 1);
+    const child = children[0];
+    assert.equal(fs.existsSync(path.join(child.profile, 'Builds')), true);
+    assert.equal(fs.existsSync(child.profile), true);
+    assert.notEqual(child.profile, directory);
+    const job = engine.loadBuildXml(STORMWEAVER_XML);
+    const queued = engine.runLabReport(STORMWEAVER_XML);
+    await new Promise(resolve => setImmediate(resolve));
+    const drained = engine.cancelActiveAndWait();
+    assert.equal((await job).cancelled, true);
+    assert.equal((await queued).cancelled, true);
+    assert.equal(fs.existsSync(child.profile), true);
+    child.emit('exit');
+    assert.equal(fs.existsSync(child.profile), true);
+    child.emit('close');
+    assert.equal((await drained).workerExited, true);
+    assert.equal(fs.existsSync(child.profile), false);
+    assert.equal(children.length, 1);
+    assert.equal((await engine.close()).ok, true);
+    assert.equal((await engine.loadBuildXml(STORMWEAVER_XML)).cancelled, true);
+  } finally {
+    for (const child of children) child.emit('close');
+    await engine.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Wave 4: first-run PoB2 installation is refused before launching a worker', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-first-run-'));
+  try {
+    for (const file of ['Launch.lua', 'lua51.dll', 'Path of Building-PoE2.exe', 'first.run']) {
+      fs.writeFileSync(path.join(directory, file), 'synthetic fixture');
+    }
+    const engine = new Pob2HeadlessEngine();
+    await engine.setCustomDir(directory);
+    assert.equal(engine.getAvailability().available, false);
+    assert.match(engine.getAvailability().reason, /Complete the official PoB2 installation first/);
+    assert.equal((await engine.loadBuildXml(STORMWEAVER_XML)).available, false);
+    assert.equal(engine.proc, null);
+    assert.equal((await engine.close()).workerExited, true);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Wave 4: Build Advisor clears an old named build immediately and ignores late lookup responses', async () => {
+  const vm = require('node:vm');
+  const code = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'build-advisor.js'), 'utf8');
+  const window = {};
+  const state = { autoCharacter: { name: 'Saved' }, clientConfig: {} };
+  const requests = new Map();
+  const summary = { innerHTML: '' };
+  vm.runInNewContext(code, {
+    window, document: { getElementById: id => id === 'build-char-summary' ? summary : null, querySelectorAll: () => [], addEventListener: () => {} },
+    localStorage: { getItem: () => null }, setTimeout, clearTimeout, URL,
+  });
+  const advisor = window.createBuildAdvisor({
+    state, api: { pobLoadBuild: name => new Promise(resolve => requests.set(name, resolve)) },
+  });
+  advisor.init();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  requests.get('Saved')({ build: { characterName: 'Saved' } });
+  await flush();
+  assert.equal(window.POE2_BUILD_COACH_BRIDGE.getBuildInfo().characterName, 'Saved');
+  state.autoCharacter = { name: 'Missing' };
+  advisor.onCharacterChanged(state.autoCharacter);
+  assert.equal(window.POE2_BUILD_COACH_BRIDGE.hasBuild(), false);
+  state.autoCharacter = { name: 'New' };
+  advisor.onCharacterChanged(state.autoCharacter);
+  requests.get('New')({ build: { characterName: 'New' } });
+  await flush();
+  requests.get('Missing')({ build: null });
+  await flush();
+  assert.equal(window.POE2_BUILD_COACH_BRIDGE.getBuildInfo().characterName, 'New');
+  state.autoCharacter = { name: 'Missing' };
+  advisor.onCharacterChanged(state.autoCharacter);
+  requests.get('Missing')({ build: { characterName: 'New' } });
+  await flush();
+  assert.equal(window.POE2_BUILD_COACH_BRIDGE.hasBuild(), false);
+});
+
 test('v1.3.4: Public UI Main-Skill Gate, Trade normalization & Live PoB2 multi-skill simulation', async (t) => {
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'build-advisor.js'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'styles.css'), 'utf8');
@@ -153,6 +303,8 @@ test('v1.3.4: Public UI Main-Skill Gate, Trade normalization & Live PoB2 multi-s
     assert.equal(staffSim.perSkill.length, 3);
     assert.ok(staffSim.perSkill.every((sk) => sk.dpsDeltaPct > 20));
   } finally {
-    engine.stop();
+    const closed = await engine.close();
+    assert.equal(closed.workerExited, true);
+    assert.equal(closed.profileRemoved, true);
   }
 });
