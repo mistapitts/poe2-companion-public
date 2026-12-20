@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-19T08:23:00.000Z",
+  "updatedAt": "2026-12-20T08:23:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -4304,7 +4304,7 @@
       "questName": "Act 5 — Estate of the High Templar",
       "requiredObjective": "Collect & place the 4 Busts onto their plinths in the Dining Hall, then defeat Siro, the Tortured Beast to open the way down into The Undercroft.",
       "nextZone": "The Undercroft",
-      "exitTip": "Place all 4 Busts in the Dining Hall to summon Siro and unlock The Undercroft (Spirit Walker builds can tame Siro!). Secret room tip: click the Golden Bust on the desk to open the hidden bedchamber.",
+      "exitTip": "Place all 4 Busts in the Dining Hall to summon Siro and unlock The Undercroft (Spirit Walker builds can tame Siro!). Secret room tip: go upstairs to Dominus' Bedchamber and click the Golden Bust on the desk by the golden wardrobe ('Something slides open elsewhere in the house') to open the hidden Map Device / lore room by the upper grand staircase.",
       "bossTips": {
         "boss": "Siro, the Tortured Beast",
         "damageType": "Physical (Bleed) / Fire",
