@@ -181,10 +181,11 @@
               <button id="ask-coach-open-lab-btn" class="btn btn-secondary btn-sm">🧪 Open PoB2 Lab</button>
             </div>
             <div class="form-actions">
-              <button id="ask-coach-dream-btn" class="btn btn-secondary btn-sm">✨ Save Memory</button>
+              <button id="ask-coach-dream-btn" class="btn btn-secondary btn-sm" title="Manual memory consolidation may use your configured Memory/Rollover AI provider.">✨ Save Memory</button>
               <button id="ask-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
             </div>
           </div>
+          <div class="muted small build-dream-disclosure">Manual Save Memory may send recent chat and saved goals to your configured Memory/Rollover AI provider and incur BYOK charges. Automatic consolidation stays on your PC.</div>
           <div id="ask-coach-freshness-wrap" class="build-freshness-box hidden"></div>
           <div class="build-coach-starters">
             <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid?">💎 Best Support Gems</button>
@@ -536,12 +537,55 @@
                   <button id="build-coach-history-toggle-btn" class="btn btn-secondary btn-sm">📜 History (<span id="build-history-count">0</span>)</button>
                 </div>
                 <div class="form-actions">
-                  <button id="build-coach-dream-btn" class="btn btn-secondary btn-sm" title="Distill this chat into compact player memory notes & start fresh">✨ Save Memory &amp; Fresh Chat</button>
+                  <button id="build-coach-dream-btn" class="btn btn-secondary btn-sm" title="Save your coaching decisions and start fresh. Manual memory consolidation may use your configured Memory/Rollover AI provider.">✨ Save Memory &amp; Fresh Chat</button>
                   <button id="build-coach-clear-btn" class="btn btn-secondary btn-sm">Clear Chat</button>
                 </div>
               </div>
+              <div class="muted small build-dream-disclosure">Manual Save Memory may send recent chat and saved goals to your configured Memory/Rollover AI provider and incur BYOK charges. Automatic consolidation stays on your PC.</div>
               <div id="build-history-panel" class="build-history-panel hidden"></div>
               <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
+              <section id="build-coach-intake-card" class="build-coach-intake-card hidden" aria-labelledby="build-intake-title">
+                <div class="build-intake-heading">
+                  <strong id="build-intake-title" class="gold-text">Character Coaching Setup ($0 · Instant · Saved per Character)</strong>
+                  <button type="button" id="build-intake-skip-btn" class="btn btn-secondary btn-sm">Skip — Start Chatting Now</button>
+                </div>
+                <p class="small muted">Save your goals locally for future Build Coach questions. When you ask AI, these goals become part of its coaching context.</p>
+                <div class="build-intake-fields">
+                  <label>Target Content
+                    <select id="build-intake-goal">
+                      <option value="all-rounder">All-Rounder</option>
+                      <option value="leveling">Leveling to Maps</option>
+                      <option value="mapping">Fast Mapping</option>
+                      <option value="bossing">Pinnacle Bossing</option>
+                      <option value="tanky">Tanky &amp; Hardcore</option>
+                    </select>
+                  </label>
+                  <label>What are you planning for this character?<input id="build-intake-planned" maxlength="400" type="text" placeholder="Level to maps, then fast T15 mapping" /></label>
+                  <label>Build Approach
+                    <select id="build-intake-style">
+                      <option value="guided">Following a Guide</option>
+                      <option value="diy">DIY Custom Build</option>
+                      <option value="hybrid">Hybrid</option>
+                    </select>
+                  </label>
+                  <label>Economy
+                    <select id="build-intake-economy">
+                      <option value="trade-budget">Budget Trade</option>
+                      <option value="trade-high">High-Budget Trade</option>
+                      <option value="ssf">SSF</option>
+                    </select>
+                  </label>
+                  <label>Playstyle / Feel<input id="build-intake-feel" maxlength="400" type="text" placeholder="Chill 1–2 buttons, hate piano combos" /></label>
+                  <label>Special Skills, Uniques or Mechanics to Keep<input id="build-intake-must-keep" maxlength="400" type="text" placeholder="Keep Lightning Spear + Choir of the Storm" /></label>
+                </div>
+                <div class="form-actions">
+                  <button type="button" id="build-intake-save-btn" class="btn btn-primary btn-sm">Save Character Goals ($0)</button>
+                </div>
+              </section>
+              <div id="build-coach-intake-summary" class="build-coach-intake-summary hidden">
+                <span id="build-intake-summary-text" class="small"></span>
+                <button type="button" id="build-intake-edit-btn" class="btn btn-secondary btn-sm">Edit Goals</button>
+              </div>
               <div id="build-coach-thread" class="build-coach-thread"></div>
               <div id="build-coach-live-trace" class="status-line hidden"></div>
               <div class="build-coach-starters">
@@ -1024,6 +1068,15 @@
               </select>
             </label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-autoclose-pob" /> Automatically close Path of Building 2 after importing my character (only closes PoB2 if PoE2 Companion opened it)</label>
+            <label class="checkbox-inline"><input type="checkbox" id="set-slim-mode" /> ⚡ Slim Mode — For older / 16 GB PCs: disables blur/animations, sets Build Lab to Manual Only, skips Auto-Pause OCR</label>
+            <details id="settings-spec-sheet" class="pc-spec-sheet">
+              <summary>💻 PC Requirements &amp; Slim Mode Spec Sheet</summary>
+              <dl>
+                <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
+                <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+              </dl>
+            </details>
             <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (auto-skips if already paused!)</label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-skip-pause-town" /> Skip Auto-Pause while safely in Town or Hideout</label>
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
@@ -1080,7 +1133,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.20</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.21</span>
       </div>
     </div>
   </div>
@@ -1132,6 +1185,17 @@
           <p id="tut-subtitle" class="muted"></p>
         </div>
         <div id="tut-page1-prefs-wrap" class="card-form hidden">
+          <div id="tut-page1-name-wrap" class="slim-mode-setup">
+            <label class="checkbox-inline small"><input type="checkbox" id="tut-slim-mode" /> ⚡ Slim Mode — For older / 16 GB PCs: disables blur/animations, sets Build Lab to Manual Only, skips Auto-Pause OCR</label>
+            <details id="tut-spec-sheet" class="pc-spec-sheet">
+              <summary>💻 PC Requirements &amp; Slim Mode Spec Sheet</summary>
+              <dl>
+                <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
+                <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+              </dl>
+            </details>
+          </div>
           <div class="form-row" style="align-items:center;gap:10px;flex-wrap:wrap;">
             <label class="checkbox-inline small" style="margin:0;flex:1;min-width:250px;">
               <input type="checkbox" id="tut-autostart-poe2" />

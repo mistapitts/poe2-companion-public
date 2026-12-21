@@ -87,35 +87,209 @@ const PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD = {
   'nexus of nightmare': 'a6_the_beast_sp',
 };
 
+// Canonical zone names in these rules are the names used by campaign_zones.json.
+// These two legacy Client.txt aliases are retained for existing integrations.
+const QUEST_ZONE_ALIASES = new Map([
+  ['dreadnought vanguard', 'dreadnought'],
+  ['black chambers', 'the black chambers'],
+]);
+
+const ACT1_CEMETERY_PREREQUISITES = [
+  'The Riverbank', 'Clearfell', 'The Grelwood', 'The Red Vale', 'The Grim Tangle',
+  'Mausoleum of the Praetor', 'Tomb of the Consort',
+];
+const ACT1_VILLAGE_PREREQUISITES = [
+  ...ACT1_CEMETERY_PREREQUISITES, 'Cemetery of the Eternals', 'Hunting Grounds', 'Ogham Farmlands',
+];
+const ACT1_MANOR_PREREQUISITES = [...ACT1_VILLAGE_PREREQUISITES, 'Ogham Village', 'The Manor Ramparts'];
+
+const ACT2_HALANI_PREREQUISITES = ['Vastiri Outskirts', 'Mawdun Quarry', 'Mawdun Mine', "Traitor's Passage"];
+// The three ingredient branches can be completed in any order. Only use this
+// combined chain once the rebuilt horn or a later progression gate proves all three.
+const ACT2_HORN_PREREQUISITES = [
+  ...ACT2_HALANI_PREREQUISITES, 'The Halani Gates',
+  'Mastodon Badlands', 'The Bone Pits', 'Keth', 'The Lost City', 'Buried Shrines',
+  'Valley of the Titans', 'The Titan Grotto',
+];
+const ACT2_DREADNOUGHT_PREREQUISITES = [...ACT2_HORN_PREREQUISITES, 'Deshar', 'Path of Mourning', 'The Spires of Deshar'];
+
+const ACT3_MACHINARIUM_PREREQUISITES = ['Sandswept Marsh', 'Jungle Ruins', 'Infested Barrens', 'Chimeral Wetlands'];
+const ACT3_WATERWAYS_PREREQUISITES = [...ACT3_MACHINARIUM_PREREQUISITES, "Jiquani's Machinarium", "Jiquani's Sanctum"];
+const ACT3_KOPEC_PREREQUISITES = [...ACT3_WATERWAYS_PREREQUISITES, 'The Matlan Waterways', 'The Drowned City', 'Apex of Filth'];
+const ACT3_CHAMBERS_PREREQUISITES = [...ACT3_KOPEC_PREREQUISITES, 'Temple of Kopec', 'Utzaal', 'Aggorat'];
+const ACT5_MAIN_PATH = [
+  'Oriath Harbour', 'The Hideaway', 'Slums of Theopolis', 'The Cisterns', 'Plaza of Patrons',
+  'Eternal Pantheon', 'The Hallowed Tombs', 'Gardens of Cecilia', 'Fallen Estates',
+  'Estate of the High Templar', 'The Undercroft', 'Cradle of the Nine', 'The Procession Hall',
+  'Noble Terraces', 'Square of the Saviour',
+];
+const before = (chain, zone) => chain.slice(0, chain.indexOf(zone));
+const ACT6_DREAM_PREREQUISITES = ['All That Remains', "Asala's Dream", "Doryani's Dream", "Tavakai's Dream"];
+const ACT6_BEAST_PREREQUISITES = ['All That Remains', 'Corrupted Expanse', ...ACT6_DREAM_PREREQUISITES.slice(1), "Oriana's Dream", 'Domain of the Beast'];
+
+// A source-backed fragment is deliberately short; the exact speaker, current
+// canonical zone, and phase-specific record are what disambiguate it. A line
+// during an encounter may confirm only the gates already behind the player.
+function dialogueRule(speaker, fragment, allowedZones, completedZone, nextZone, completedPrerequisites, phase, source, optional = false) {
+  return { speaker, fragment, allowedZones, completedZone, nextZone, completedPrerequisites, phase, source, optional,
+    reason: phase === 'encounter' ? `Encounter dialogue confirms prior progression through ${completedZone}` : `Quest dialogue confirms ${completedZone}` };
+}
+
 const QUEST_DIALOGUE_RULES = [
   {
     re: /^(?:Jamanra,\s*the Risen King:\s*We will finish this,\s*but not today\.|Sekhema Asala:\s*(?:This is no natural sandstorm!.*|.*return to the caravan and entreat Zarka.*))/i,
-    allowedZones: ['the halani gates'],
+    allowedZones: ['The Halani Gates'],
     completedZone: 'The Halani Gates',
     nextZone: 'Keth',
     reason: 'Jamanra retreated at The Halani Gates',
+    phase: 'complete', completedPrerequisites: ACT2_HALANI_PREREQUISITES,
   },
   {
     re: /^(?:Count Geonor|The Hooded One):\s*(?:.*(?:the wolf is slain|Geonor is dead|Count is dead|travel east to the Vastiri|to the Vastiri Desert).*)/i,
-    allowedZones: ['ogham manor'],
+    allowedZones: ['Ogham Manor'],
     completedZone: 'Ogham Manor',
     nextZone: 'The Ardura Caravan',
     reason: 'Defeated Count Geonor in Ogham Manor',
+    phase: 'complete', completedPrerequisites: ACT1_MANOR_PREREQUISITES,
   },
   {
     re: /^(?:Sekhema Asala|The Hooded One):\s*(?:.*(?:Jamanra is no more|Risen King has fallen|the Dreadnought is).*)/i,
-    allowedZones: ['dreadnought', 'dreadnought vanguard'],
+    allowedZones: ['Dreadnought'],
     completedZone: 'Dreadnought',
     nextZone: 'Ziggurat Encampment',
     reason: 'Defeated Jamanra, the Abomination',
+    phase: 'complete', completedPrerequisites: ACT2_DREADNOUGHT_PREREQUISITES,
   },
   {
     re: /^Doryani:\s*(?:.*(?:I yield|Stay your hand|enough,\s*exile).*)/i,
-    allowedZones: ['the black chambers', 'black chambers'],
+    allowedZones: ['The Black Chambers'],
     completedZone: 'The Black Chambers',
     nextZone: 'Kingsmarch',
     reason: 'Defeated Doryani in The Black Chambers',
+    phase: 'complete', completedPrerequisites: ACT3_CHAMBERS_PREREQUISITES,
   },
+
+  // Act 1: Tree of Souls / Cemetery keys / Ogham progression. Current PoE2DB
+  // Text Audio IDs provide the phase; the zone gates follow the campaign KB.
+  dialogueRule('Una', /\bstab them into\b/i, ['The Grelwood'], 'The Red Vale', 'The Grelwood',
+    ['The Riverbank', 'Clearfell'], 'complete', 'https://poe2db.tw/us/Una#The-Tree-of-Souls'),
+  dialogueRule('Una', /\bthe way is open\b/i, ['The Grelwood'], 'The Grelwood', 'The Grim Tangle',
+    ['The Riverbank', 'Clearfell', 'The Red Vale'], 'complete', 'https://poe2db.tw/us/Una — Fey Spirits'),
+  dialogueRule('Lachlann of Endless Lament', /^My rage burns[!.]?$/i, ['Cemetery of the Eternals'], 'Tomb of the Consort', 'Cemetery of the Eternals',
+    ACT1_CEMETERY_PREREQUISITES.filter(name => name !== 'Tomb of the Consort'), 'encounter', 'https://poe2db.tw/us/Lachlann_of_Endless_Lament — LachlannSlamRandom'),
+  dialogueRule('Lachlann of Endless Lament', /^Together[.…\s]+at last[!.…]*$/i, ['Cemetery of the Eternals'], 'Cemetery of the Eternals', 'Hunting Grounds',
+    ACT1_CEMETERY_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Lachlann_of_Endless_Lament — BitterGuyDeath'),
+  dialogueRule('Una', /^You found the ring[!.]/i, ['Clearfell Encampment'], 'Cemetery of the Eternals', 'Hunting Grounds',
+    ACT1_CEMETERY_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Una — Count Lachlann’s Ring'),
+  dialogueRule('The Executioner', /^Justice will be served[!.]?$/i, ['Ogham Village'], 'Ogham Farmlands', 'Ogham Village',
+    ACT1_VILLAGE_PREREQUISITES.filter(name => name !== 'Ogham Farmlands'), 'encounter', 'https://poe2db.tw/us/The_Executioner — Executioner_ChargedSlam_4'),
+  dialogueRule('Leitis', /\bClearfell is safe\b/i, ['Ogham Village'], 'Ogham Village', 'The Manor Ramparts',
+    ACT1_VILLAGE_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Leitis — Return to Clearfell'),
+  dialogueRule('Count Geonor', /^Ogham is mine[!.]?$/i, ['Ogham Manor'], 'The Manor Ramparts', 'Ogham Manor',
+    ACT1_MANOR_PREREQUISITES.filter(name => name !== 'The Manor Ramparts'), 'encounter', 'https://poe2db.tw/us/Count_Geonor — Count_Skill_AttackLine_2'),
+  dialogueRule('The Hooded One', /\breturn to Clearfell\b/i, ['Ogham Manor'], 'Ogham Manor', 'The Ardura Caravan',
+    ACT1_MANOR_PREREQUISITES, 'complete', 'https://poe2db.tw/us/The_Hooded_One — HoodedOneGeonorDeathSequenceFifth'),
+
+  // Act 2: the three horn ingredients are independent before their convergence.
+  dialogueRule('Risu, Faridun Defector', /\bShe['’]s coming\b/i, ['Mawdun Mine'], 'Mawdun Quarry', 'Mawdun Mine',
+    ['Vastiri Outskirts'], 'encounter', 'https://poe2db.tw/us/Risu%2C_Faridun_Defector — RisuA2WildBossShout_2'),
+  dialogueRule('Risu, Faridun Defector', /\bWinds praise you\b/i, ['Mawdun Mine'], 'Mawdun Mine', "Traitor's Passage",
+    ['Vastiri Outskirts', 'Mawdun Quarry'], 'complete', 'https://poe2db.tw/us/Risu%2C_Faridun_Defector — RisuA2WildUnlockCage'),
+  dialogueRule('Jamanra, the Risen King', /^Face oblivion[!.]?$/i, ['The Halani Gates'], "Traitor's Passage", 'The Halani Gates',
+    before(ACT2_HALANI_PREREQUISITES, "Traitor's Passage"), 'encounter', 'https://poe2db.tw/us/Jamanra%2C_the_Risen_King — FaridunKingG2_3AttackOneRandom'),
+  dialogueRule('Azarian, the Forsaken Son', /\bSins of the mother\b/i, ['Buried Shrines'], 'The Lost City', 'Buried Shrines',
+    [...ACT2_HALANI_PREREQUISITES, 'The Halani Gates', 'Keth'], 'encounter', 'https://poe2db.tw/us/Azarian%2C_the_Forsaken_Son — ForsakenSonSinsOfTheMother'),
+  dialogueRule('Zarka', /\bwe have everything\b/i, ['The Ardura Caravan'], 'The Titan Grotto', 'Deshar',
+    ACT2_HORN_PREREQUISITES.filter(name => name !== 'The Titan Grotto'), 'complete', 'https://poe2db.tw/us/Zarka — The Recreated Horn'),
+  dialogueRule('Jamanra, the Abomination', /\bthis ends here\b/i, ['Dreadnought'], 'The Spires of Deshar', 'Dreadnought',
+    ACT2_DREADNOUGHT_PREREQUISITES.filter(name => name !== 'The Spires of Deshar'), 'encounter', 'https://poe2db.tw/us/Jamanra%2C_the_Abomination — PerennialKing_Dreadnought_Intro_ThisEnds_Random'),
+  dialogueRule('Sekhema Asala', /\breturns to his grave\b/i, ['Dreadnought'], 'Dreadnought', 'Ziggurat Encampment',
+    ACT2_DREADNOUGHT_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Sekhema_Asala — AsalaA2SpeechOne'),
+
+  // Act 3: confirming the passage through a zone does not claim its optional
+  // boss reward. The soul core and the historical temple are distinct gates.
+  dialogueRule('BlackJaw', /^You dare disturb me[!.?]?$/i, ["Jiquani's Machinarium"], 'Chimeral Wetlands', "Jiquani's Machinarium",
+    ACT3_MACHINARIUM_PREREQUISITES.filter(name => name !== 'Chimeral Wetlands'), 'encounter', 'https://poe2db.tw/us/BlackJaw — BlackJaw_EmergeRandom'),
+  dialogueRule('Alva', /\b(?:largest Soul Core|giant construct)\b/i, ["Jiquani's Sanctum"], "Jiquani's Machinarium", "Jiquani's Sanctum",
+    ACT3_MACHINARIUM_PREREQUISITES, 'encounter', 'https://poe2db.tw/Alva — Alva_G3_Machinarium_2_Out_Loud / Boss_Exclamation'),
+  dialogueRule('Alva', /\bGood job with that construct\b/i, ['Jungle Ruins'], "Jiquani's Sanctum", 'The Matlan Waterways',
+    [...ACT3_MACHINARIUM_PREREQUISITES, "Jiquani's Machinarium"], 'complete', 'https://poe2db.tw/Alva — Large Soul Core'),
+  dialogueRule('Ketzuli, High Priest of the Sun', /\bXibaqua['’]s embrace\b/i, ['Temple of Kopec'], 'Apex of Filth', 'Temple of Kopec',
+    ACT3_KOPEC_PREREQUISITES.filter(name => name !== 'Apex of Filth'), 'encounter', 'https://poe2db.tw/us/Ketzuli%2C_High_Priest_of_the_Sun — SunWorshipper_CrissCross_5'),
+  dialogueRule('Ketzuli, High Priest of the Sun', /^The light shall[.…\s]+remain[!.…]*$/i, ['Temple of Kopec'], 'Temple of Kopec', 'Ziggurat Encampment',
+    ACT3_KOPEC_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Ketzuli%2C_High_Priest_of_the_Sun — SunWorshipper_Death_3'),
+  dialogueRule('Alva', /^The platform! It['’]s rising[!]/i, ['Temple of Kopec'], 'Temple of Kopec', 'Ziggurat Encampment',
+    ACT3_KOPEC_PREREQUISITES, 'complete', 'https://poe2db.tw/Alva — Alva_G3_SunGod_TimeChamber_Six'),
+  dialogueRule('Alva', /^Stop it! Why are you fighting[?!]/i, ['The Black Chambers'], 'Aggorat', 'The Black Chambers',
+    ACT3_CHAMBERS_PREREQUISITES.filter(name => name !== 'Aggorat'), 'encounter', 'https://poe2db.tw/Alva — Alva_G3_Sanctum_two'),
+
+  // Act 4: each independent island contributes only its own proven steps.
+  dialogueRule('Krutog, Lord of Kin', /\bbring sulphite\b/i, ['Volcanic Warrens'], 'Isle of Kin', 'Volcanic Warrens',
+    [], 'encounter', 'https://poe2db.tw/us/Krutog%2C_Lord_of_Kin — GoblinGiantBossApproachRandom'),
+  dialogueRule('Matiki', /\bmy thanks to you\b/i, ['Volcanic Warrens'], 'Volcanic Warrens', 'Kingsmarch',
+    ['Isle of Kin'], 'complete', 'https://poe2db.tw/us/Matiki — Matiki_Wild_Krutog_Thanks'),
+  dialogueRule('Diamora, the Song of Death', /\bAnother weak suitor\b/i, ['Singing Caverns'], 'Whakapanu Island', 'Singing Caverns',
+    [], 'encounter', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Standalone_Emerge_Random'),
+  dialogueRule('Diamora, the Song of Death', /\bso much more\b/i, ['Singing Caverns'], 'Singing Caverns', 'Kingsmarch',
+    ['Whakapanu Island'], 'complete', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Death_01'),
+  dialogueRule('The Prisoner', /^You traitor[.…\s]+Where are you[?!]*$/i, ['Solitary Confinement'], 'Abandoned Prison', 'Solitary Confinement',
+    ['Shrike Island'], 'encounter', 'https://poe2db.tw/us/The_Prisoner — PrisonerBoss_Emerge_Random'),
+  dialogueRule('Matiki', /\bkilled the unkillable\b/i, ['Solitary Confinement'], 'Solitary Confinement', 'Kingsmarch',
+    ['Shrike Island', 'Abandoned Prison'], 'complete', 'https://poe2db.tw/us/Matiki — Matiki_Wild_Prison_OpenCage_Random'),
+  dialogueRule('Benedictus, First Herald of Utopia', /\b(?:way of Hope|Utopia awaits)\b/i, ['The Excavation'], 'Arastas', 'The Excavation',
+    [], 'encounter', 'https://poe2db.tw/us/Benedictus%2C_First_Herald_of_Utopia — TwilightOverlordBoss_PillarSlam_Random / _5'),
+  dialogueRule('Tavakai', /\breforge this Weapon\b/i, ['The Excavation'], 'The Excavation', 'Ngakanu',
+    ['Arastas'], 'complete', 'https://poe2db.tw/us/Tavakai — Tavakai_Wild_ReforgeWeapon'),
+  dialogueRule('The Hooded One', /\bover, Tavakai\b/i, ['Heart of the Tribe'], 'Heart of the Tribe', 'Kingsmarch',
+    ['Arastas', 'The Excavation', 'Ngakanu'], 'complete', 'https://poe2db.tw/us/The_Hooded_One — SinA4_Wild_AfterTavakaiFight_One'),
+
+  // Act 5: optional arenas, crypts and reward bosses are absent from this main
+  // path. A boss's combat line proves earlier progression only.
+  dialogueRule('Phanos, Last Disciple of Auria', /^Another intruder[!.]?$/i, ['Eternal Pantheon'], 'Plaza of Patrons', 'Eternal Pantheon',
+    before(ACT5_MAIN_PATH, 'Plaza of Patrons'), 'encounter', 'https://poe2db.tw/us/Phanos%2C_Last_Disciple_of_Auria — Phanos_FallenGodBoss_Emerge'),
+  dialogueRule('Cedrus', /\bThis complicates matters\b/i, ['Fallen Estates'], 'Gardens of Cecilia', 'Fallen Estates',
+    before(ACT5_MAIN_PATH, 'Gardens of Cecilia'), 'encounter', 'https://poe2db.tw/Cedrus — Another Way In'),
+  dialogueRule('Elwynian', /\byou woke him up\b/i, ['Estate of the High Templar'], 'Fallen Estates', 'Estate of the High Templar',
+    before(ACT5_MAIN_PATH, 'Fallen Estates'), 'encounter', 'https://poe2db.tw/us/Elwynian — Elwynian_EstatePlacedAllBustsSiroWake'),
+  dialogueRule('Cedrus', /\bthe Cradle[.…\s]+it['’]s been a while\b/i, ['Cradle of the Nine'], 'The Undercroft', 'Cradle of the Nine',
+    before(ACT5_MAIN_PATH, 'The Undercroft'), 'encounter', 'https://poe2db.tw/Cedrus — Cedrus_OnWhatIsTheCradle_A1_Wild'),
+  dialogueRule('Nero, Pontifex of Utopia', /\bWitness the chosen Saviour\b/i, ['The Procession Hall'], 'Cradle of the Nine', 'The Procession Hall',
+    before(ACT5_MAIN_PATH, 'Cradle of the Nine'), 'encounter', 'https://poe2db.tw/us/NPCs — Nero_Sermon_1/2'),
+  dialogueRule('Cedrus', /\bdrop that bloody thing\b/i, ['Noble Terraces'], 'The Procession Hall', 'Noble Terraces',
+    before(ACT5_MAIN_PATH, 'The Procession Hall'), 'encounter', 'https://poe2db.tw/Cedrus — Cedrus_SummonNobleTerracesGate'),
+  dialogueRule('Cedrus', /\bTime to join our allies\b/i, ['Noble Terraces'], 'Noble Terraces', 'Square of the Saviour',
+    before(ACT5_MAIN_PATH, 'Noble Terraces'), 'complete', 'https://poe2db.tw/Cedrus — Cedrus_AfterSeaGate'),
+  dialogueRule('Elwynian', /\bWe['’]re here to do our part\b/i, ['Square of the Saviour'], 'Noble Terraces', 'Square of the Saviour',
+    before(ACT5_MAIN_PATH, 'Noble Terraces'), 'encounter', 'https://poe2db.tw/us/Elwynian — Elwynian_SquareOfTheSaviour_A1'),
+  dialogueRule('Lumerius, the Saviour', /\bThis is my birthright\b/i, ['Square of the Saviour'], 'Noble Terraces', 'Square of the Saviour',
+    before(ACT5_MAIN_PATH, 'Noble Terraces'), 'encounter', 'https://poe2db.tw/us/Lumerius — LumeriusBoss_Phase1_BannerSlam_Random'),
+  dialogueRule('Lumerius, the Saviour', /\bI have failed you[.…\s]+mother\b/i, ['Square of the Saviour'], 'Square of the Saviour', 'All That Remains',
+    before(ACT5_MAIN_PATH, 'Square of the Saviour'), 'complete', 'https://poe2db.tw/us/Lumerius — LumeriusBoss_Phase2_Death_1'),
+  // Also independently observed in a published 1.0 log study on December 13.
+  dialogueRule('The Countess', /\bRELEASE THE BEAST\b/i, ['Square of the Saviour'], 'Square of the Saviour', 'All That Remains',
+    before(ACT5_MAIN_PATH, 'Square of the Saviour'), 'complete', 'https://poe2db.tw/us/Lumerius — LumeriusDefeated_5_Oriana'),
+  dialogueRule('Elwynian', /\bnot tell Cedrus about\b/i, ['Blighted Crypt'], 'Blighted Crypt', 'The Hallowed Tombs',
+    [], 'complete', 'https://poe2db.tw/us/Elwynian — Elwynian_OnBlightDestroyed_D1_Wild', true),
+
+  // Act 6: no individual dream establishes completion of either other dream.
+  // These wild dialogue records were observed in the published 1.0 log study:
+  // https://github.com/S-Borkowski/ExilePact2/blob/main/docs/quest-tracker/quest-tracker-research.md#acts-5-and-6-on-client-100
+  dialogueRule('The Hooded One', /\bfree her\b/i, ["Asala's Dream"], "Asala's Dream", 'Corrupted Expanse',
+    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterAsala_B1_Wild'),
+  dialogueRule('The Hooded One', /\buntether him\b/i, ["Doryani's Dream"], "Doryani's Dream", 'Corrupted Expanse',
+    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterDoryani_B1_Wild'),
+  dialogueRule('The Hooded One', /\bfree him\b/i, ["Tavakai's Dream"], "Tavakai's Dream", 'Corrupted Expanse',
+    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterTavakai_B1_Wild'),
+  dialogueRule('The Hooded One', /\bFace her nightmare\b/i, ['Corrupted Expanse'], 'Corrupted Expanse', "Oriana's Dream",
+    ACT6_DREAM_PREREQUISITES, 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_OrianaDreamEntrance2_D1_Wild'),
+  dialogueRule('The Hooded One', /\bwhat cost, Oriana\b/i, ["Oriana's Dream"], "Oriana's Dream", 'Domain of the Beast',
+    ['All That Remains', 'Corrupted Expanse', ...ACT6_DREAM_PREREQUISITES.slice(1)], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterOrianaFight_C1_Wild'),
+  dialogueRule('The Hooded One', /\bresist us\b/i, ['Nexus of Nightmare'], 'Domain of the Beast', 'Nexus of Nightmare',
+    before(ACT6_BEAST_PREREQUISITES, 'Domain of the Beast'), 'encounter', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_BeastPreFight_A1_Wild'),
+  dialogueRule('The Hooded One', /\bat last[.…\s]+it is done\b/i, ['Nexus of Nightmare'], 'Nexus of Nightmare', 'The Ziggurat Refuge',
+    ACT6_BEAST_PREREQUISITES, 'complete', 'https://poe2db.tw/The_Hooded_One — HoodedMentor_GV_Beast'),
+  dialogueRule('Doryani', /\bthrough his sacrifice\b/i, ['Nexus of Nightmare'], 'Nexus of Nightmare', 'The Ziggurat Refuge',
+    ACT6_BEAST_PREREQUISITES, 'complete', 'https://poe2db.tw/Doryani — Doryani_Prologue_OverBlack'),
 ];
 
 function extractClientLogPayload(line) {
@@ -158,17 +332,25 @@ function parseQuestAndBuffEventLine(line, currentZone = '') {
 
   // Authentic NPC/Boss dialogue never starts with ':'
   if (payload.startsWith(':')) return null;
+  const zoneKey = QUEST_ZONE_ALIASES.get(zKey) || zKey;
+  const separator = payload.indexOf(':');
+  if (separator < 1) return null;
+  const speaker = payload.slice(0, separator).trim();
+  const dialogue = payload.slice(separator + 1).trim();
   for (const rule of QUEST_DIALOGUE_RULES) {
-    if (rule.re.test(payload)) {
-      if (Array.isArray(rule.allowedZones) && rule.allowedZones.length) {
-        if (!zKey || !rule.allowedZones.includes(zKey)) continue;
-      }
+    if (!rule.allowedZones.some(zone => zone.toLowerCase() === zoneKey)) continue;
+    const matches = rule.re ? rule.re.test(payload) : speaker === rule.speaker && rule.fragment.test(dialogue);
+    if (matches) {
       return {
         kind: 'quest-complete',
         completedZone: rule.completedZone,
         nextZone: rule.nextZone,
+        completedPrerequisites: [...rule.completedPrerequisites],
+        phase: rule.phase,
+        optional: Boolean(rule.optional),
         zone: currentZone || rule.completedZone,
         reason: rule.reason,
+        speaker,
       };
     }
   }
@@ -455,4 +637,5 @@ module.exports = {
   parseWhisperLine,
   parseOutgoingTradeActionLine,
   parseQuestAndBuffEventLine,
+  QUEST_DIALOGUE_RULES,
 };

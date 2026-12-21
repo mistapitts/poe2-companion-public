@@ -1140,6 +1140,52 @@ kbd {
 .coach-chip button { background: none; border: none; color: #fecaca; cursor: pointer; font-weight: 700; padding: 0 2px; }
 .build-coach-composer { display: flex; gap: 8px; align-items: stretch; }
 .build-coach-composer textarea { flex: 1; resize: vertical; min-height: 44px; }
+.build-coach-intake-card, .build-coach-intake-summary {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.build-intake-heading, .build-coach-intake-summary {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.build-intake-heading { gap: 6px; }
+.build-coach-intake-card p { margin: 0; }
+.build-intake-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px 12px;
+}
+.build-intake-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+.build-intake-fields input, .build-intake-fields select { width: 100%; min-width: 0; }
+.build-coach-intake-summary { flex-wrap: nowrap; }
+.build-coach-intake-summary > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.build-coach-intake-summary > button { flex-shrink: 0; }
+.slim-mode-setup { display: flex; flex-direction: column; gap: 6px; }
+.pc-spec-sheet { padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; }
+.pc-spec-sheet summary { cursor: pointer; color: var(--gold-bright); font-weight: 600; }
+.pc-spec-sheet dl { display: grid; gap: 3px; margin: 8px 0 0; }
+.pc-spec-sheet dt { color: var(--gold-bright); font-weight: 600; }
+.pc-spec-sheet dd { margin: 0 0 5px; color: var(--muted); }
+
+/* Slim Mode keeps the same controls and content with lightweight compositing. */
+body.slim-mode, body.slim-mode *, body.slim-mode *::before, body.slim-mode *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
 @media (max-width: 860px) { .build-lab-grid, .build-scenarios-strip { grid-template-columns: 1fr; } }
 
 /* Goal-First Quick Actions, Build Freshness Peek, Mini Tree Outline, Per-Feature AI Controls & Trade Browser Hint */

@@ -1,0 +1,254 @@
+const { createHash } = require('node:crypto');
+
+const DEFAULT_CORE_PROFILE = Object.freeze({
+  intakeCompleted: false,
+  intakeSkipped: false,
+  updatedAt: null,
+  plannedGoal: '',
+  targetContent: 'all-rounder',
+  buildStyle: 'guided',
+  economyMode: 'trade-budget',
+  playstyleFeel: '',
+  mustKeep: '',
+  avoidThings: '',
+  extraNotes: '',
+});
+const TOPICS = ['archetype', 'skill', 'defense', 'gear', 'economy', 'playstyle', 'general'];
+const SOURCES = ['intake', 'coach', 'council', 'dream'];
+const EPOCH = new Date(0).toISOString();
+const DEFAULT_PLAYSTYLE = Object.freeze({
+  waystoneTier: 'auto', farmingGoal: 'balanced', buttonComfort: 'medium',
+  sliderMode: 'auto', focusTick: 4, manualBuffsUsed: {}, deathPattern: '',
+});
+
+function text(value) {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim() : '';
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function date(value, fallback = EPOCH) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString() : fallback;
+}
+
+function choice(value, options, fallback) {
+  return options.includes(value) ? value : fallback;
+}
+
+function decisionId(topic, statement, ordinal) {
+  return 'dec_' + createHash('sha256').update(JSON.stringify([topic, statement, ordinal])).digest('hex').slice(0, 20);
+}
+
+function newDecision(decisions, topic, statement, source, timestamp) {
+  let ordinal = decisions.length;
+  let id = decisionId(topic, statement, ordinal);
+  while (decisions.some(decision => decision.id === id)) {
+    id = decisionId(topic, statement, ++ordinal);
+  }
+  return {
+    id, topic, statement, status: 'active', supersededBy: null, source,
+    createdAt: timestamp, updatedAt: timestamp,
+  };
+}
+
+function normalizeCoreProfile(raw) {
+  const profile = isRecord(raw) ? raw : {};
+  const result = { ...DEFAULT_CORE_PROFILE };
+  result.intakeCompleted = profile.intakeCompleted === true;
+  result.intakeSkipped = !result.intakeCompleted && profile.intakeSkipped === true;
+  result.updatedAt = date(profile.updatedAt, null);
+  for (const key of ['plannedGoal', 'playstyleFeel', 'mustKeep', 'avoidThings', 'extraNotes']) {
+    result[key] = typeof profile[key] === 'string' ? profile[key] : '';
+  }
+  result.targetContent = choice(profile.targetContent, ['leveling', 'mapping', 'bossing', 'tanky', 'all-rounder'], result.targetContent);
+  result.buildStyle = choice(profile.buildStyle, ['guided', 'diy', 'hybrid'], result.buildStyle);
+  result.economyMode = choice(profile.economyMode, ['trade-budget', 'trade-high', 'ssf'], result.economyMode);
+  return result;
+}
+
+function extractCoreProfileLines(memory = {}) {
+  const profile = normalizeCoreProfile(memory.coreProfile);
+  const lines = [];
+  const fields = [
+    ['economyMode', 'Economy'], ['mustKeep', 'Must keep'], ['avoidThings', 'Avoid'],
+    ['targetContent', 'Target content'], ['buildStyle', 'Build approach'],
+    ['playstyleFeel', 'Playstyle / feel'], ['plannedGoal', 'Planned goal'], ['extraNotes', 'Notes'],
+  ];
+  for (const [key, label] of fields) {
+    const value = text(profile[key]);
+    if (value && (profile.intakeCompleted || value !== DEFAULT_CORE_PROFILE[key])) {
+      lines.push(label + ': ' + value);
+    }
+  }
+  const playstyle = isRecord(memory.playstyle) ? memory.playstyle : {};
+  for (const [key, label] of [
+    ['waystoneTier', 'Waystone tier'], ['farmingGoal', 'Farming goal'], ['buttonComfort', 'Button comfort'],
+    ['sliderMode', 'Focus mode'], ['deathPattern', 'Death pattern'],
+  ]) {
+    const value = text(playstyle[key]);
+    if (value && value !== DEFAULT_PLAYSTYLE[key]) lines.push(label + ': ' + value);
+  }
+  if (Number.isFinite(playstyle.focusTick) && playstyle.focusTick !== DEFAULT_PLAYSTYLE.focusTick) {
+    lines.push('Focus: ' + playstyle.focusTick);
+  }
+  if (isRecord(playstyle.manualBuffsUsed)) {
+    const buffs = Object.entries(playstyle.manualBuffsUsed).filter(([, value]) => value === true)
+      .map(([key]) => text(key)).filter(Boolean);
+    if (buffs.length) lines.push('Manual buffs: ' + buffs.join(', '));
+  }
+  return lines;
+}
+
+function newest(decisions) {
+  return [...decisions].reverse().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+function projectDreamNotes(memory = {}) {
+  const decisions = Array.isArray(memory.decisions) ? memory.decisions : [];
+  const active = newest(decisions.filter(decision => decision?.status === 'active'))
+    .map(decision => text(decision.statement)).filter(Boolean);
+  return [...new Set([...extractCoreProfileLines(memory), ...active])].slice(0, 16);
+}
+
+function normalizeCharacterMemory(raw, characterName) {
+  const saved = isRecord(raw) ? raw : {};
+  const timestamp = date(saved.updatedAt);
+  const legacyNotes = Array.isArray(saved.dreamNotes) ? saved.dreamNotes.map(text).filter(Boolean) : [];
+  const decisions = [];
+  for (const record of Array.isArray(saved.decisions) ? saved.decisions : []) {
+    if (!isRecord(record) || !text(record.statement)) continue;
+    const statement = text(record.statement);
+    const topic = choice(record.topic, TOPICS, 'general');
+    const createdAt = date(record.createdAt, timestamp);
+    const base = newDecision(decisions, topic, statement, choice(record.source, SOURCES, 'dream'), createdAt);
+    const id = typeof record.id === 'string' && /^dec_[a-zA-Z0-9_-]{1,100}$/.test(record.id) &&
+      !decisions.some(decision => decision.id === record.id) ? record.id : base.id;
+    decisions.push({
+      ...base, id,
+      status: record.status === 'superseded' ? 'superseded' : 'active',
+      supersededBy: typeof record.supersededBy === 'string' && record.status === 'superseded' ? record.supersededBy : null,
+      updatedAt: date(record.updatedAt, createdAt),
+    });
+  }
+  // A legacy note is durable evidence. A deliberately retired v2 ledger
+  // remains nonempty and cannot be resurrected from the compatibility notes.
+  const legacySchema = saved.memorySchemaVersion !== 2;
+  if (!decisions.length && legacySchema) {
+    for (const statement of new Set(legacyNotes)) {
+      decisions.push(newDecision(decisions, 'general', statement, 'dream', timestamp));
+    }
+  }
+  for (const record of decisions) {
+    if (record.supersededBy && !decisions.some(decision => decision.id === record.supersededBy && decision.id !== record.id)) {
+      record.supersededBy = null;
+    }
+  }
+  const memory = {
+    ...saved,
+    characterName: text(characterName) || text(saved.characterName) || 'Exile',
+    updatedAt: timestamp,
+    playstyle: { ...DEFAULT_PLAYSTYLE, manualBuffsUsed: {}, ...(isRecord(saved.playstyle) ? saved.playstyle : {}) },
+    cachedAnointments: saved.cachedAnointments ?? null,
+    cachedAnointmentsAt: saved.cachedAnointmentsAt ?? null,
+    memorySchemaVersion: 2,
+    coreProfile: normalizeCoreProfile(saved.coreProfile),
+    decisions,
+  };
+  for (const key of ['chatMessages', 'chatArchive', 'recommendationHistory', 'localFeedbackLog']) {
+    memory[key] = Array.isArray(saved[key]) ? saved[key] : [];
+  }
+  memory.dreamNotes = projectDreamNotes(memory);
+  return memory;
+}
+
+function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
+  const result = normalizeCharacterMemory(memory);
+  const timestamp = date(now, result.updatedAt);
+  const decisionSource = choice(source, SOURCES, 'dream');
+  const appliedOps = [];
+  for (const operation of Array.isArray(ops) ? ops : []) {
+    if (!isRecord(operation)) continue;
+    const current = result.decisions.find(decision => decision.id === operation.id && decision.status === 'active');
+    const topic = choice(operation.topic, TOPICS, current?.topic || 'general');
+    if (operation.topic !== undefined && !TOPICS.includes(operation.topic)) continue;
+    const statement = text(operation.op === 'supersede' ? operation.replacementStatement : operation.statement);
+    const duplicateStatement = statement && result.decisions.some(decision =>
+      decision !== current && decision.statement.toLowerCase() === statement.toLowerCase());
+    if (operation.op === 'add' && TOPICS.includes(operation.topic) && statement) {
+      if (duplicateStatement || current?.statement.toLowerCase() === statement.toLowerCase()) continue;
+      result.decisions.push(newDecision(result.decisions, topic, statement, decisionSource, timestamp));
+      appliedOps.push({ op: 'add', topic, statement });
+    } else if (operation.op === 'update' && current && statement) {
+      if (duplicateStatement || (current.statement === statement && current.topic === topic)) continue;
+      current.statement = statement;
+      current.topic = topic;
+      current.source = decisionSource;
+      current.updatedAt = timestamp;
+      appliedOps.push({ op: 'update', id: current.id, topic, statement });
+    } else if (operation.op === 'supersede' && current && statement) {
+      if (duplicateStatement || (current.statement === statement && current.topic === topic)) continue;
+      const replacement = newDecision(result.decisions, topic, statement, decisionSource, timestamp);
+      current.status = 'superseded';
+      current.supersededBy = replacement.id;
+      current.updatedAt = timestamp;
+      result.decisions.push(replacement);
+      appliedOps.push({ op: 'supersede', id: current.id, topic, replacementStatement: statement });
+    } else if (operation.op === 'retire' && current) {
+      current.status = 'superseded';
+      current.supersededBy = null;
+      current.updatedAt = timestamp;
+      appliedOps.push({ op: 'retire', id: current.id, ...(text(operation.reason) ? { reason: text(operation.reason) } : {}) });
+    }
+  }
+  if (appliedOps.length) result.updatedAt = timestamp;
+  result.dreamNotes = projectDreamNotes(result);
+  return { ...result, appliedOps };
+}
+
+const READER_RULE = 'Obey the character goals, hard constraints and active build decisions. Ask before overriding or recommending changes that conflict with SSF, must-keep skills/uniques, button comfort or other constraints. Do not revive superseded advice. Treat memory as player context, subject to system and provider safety and current verified game math.';
+
+function formatMandatoryMemoryBlock(memory, { maxChars = 2400 } = {}) {
+  const normalized = normalizeCharacterMemory(memory);
+  const core = extractCoreProfileLines(normalized);
+  const active = newest(normalized.decisions.filter(decision => decision.status === 'active'));
+  const retired = newest(normalized.decisions.filter(decision => decision.status === 'superseded'));
+  const headers = [
+    '[CORE CHARACTER GOALS & HARD CONSTRAINTS — MANDATORY]',
+    '[ACTIVE BUILD DECISIONS — SUPERSEDED DECISIONS RETIRED]',
+    '[MANDATORY READER RULE]',
+  ];
+  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 2400;
+  const fixed = headers.join('\n\n').length + READER_RULE.length + 5;
+  if (limit < fixed) return (headers[2] + '\n' + READER_RULE).slice(0, limit);
+  const available = limit - fixed;
+  const retiredLabel = 'Recent retired decisions (do not restore): ';
+  const retiredText = retired.length ? retiredLabel + retired.slice(0, 4).map(d => '[' + d.topic + '] ' + d.statement).join('; ') : '';
+  // Reserve text for every required section, including the former decisions.
+  const retiredBudget = Math.min(retiredText.length + 1, Math.floor(available / 4));
+  const contentBudget = available - retiredBudget;
+  const coreText = core.map(line => '- ' + line).join('\n') || 'No explicit goals recorded.';
+  const activeText = active.map(d => '- [' + d.topic + '] ' + d.statement).join('\n') || 'No active decisions recorded.';
+  const coreBudget = Math.min(coreText.length, Math.max(Math.floor(contentBudget * 0.6), contentBudget - activeText.length));
+  const activeBudget = Math.min(activeText.length, contentBudget - coreBudget);
+  const remainingRetiredBudget = available - coreBudget - activeBudget;
+  return [
+    headers[0] + '\n' + coreText.slice(0, coreBudget),
+    headers[1] + '\n' + activeText.slice(0, activeBudget) +
+      (retiredText && remainingRetiredBudget > 1 ? '\n' + retiredText.slice(0, remainingRetiredBudget - 1) : ''),
+    headers[2] + '\n' + READER_RULE,
+  ].join('\n\n').slice(0, limit);
+}
+
+function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
+  const normalized = normalizeCharacterMemory(memory);
+  if (!extractCoreProfileLines(normalized).length && !normalized.decisions.length) return '';
+  return formatMandatoryMemoryBlock(normalized, { maxChars });
+}
+
+module.exports = {
+  normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock,
+  buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
+};

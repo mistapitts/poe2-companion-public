@@ -8,7 +8,8 @@ const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeature
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion } = require('./ai');
+const { answerQuestion, consolidateBuildMemory } = require('./ai');
+const { formatMandatoryMemoryBlock } = require('./coach-memory');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
@@ -1376,6 +1377,7 @@ function createLocalHubServer({
         selectedMainSkills = [],
         playstyle = null,
         dreamNotes = [],
+        characterMemory = null,
         recommendationHistory = [],
         attachments = [],
         screenshots = [],
@@ -1395,6 +1397,7 @@ function createLocalHubServer({
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
       const simText = formatSimulationResultsForCoach(simulationResults);
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
@@ -1491,8 +1494,8 @@ function createLocalHubServer({
         localCoachHarnessBlock,
         `User's Currently Checked Main Damage Skills (for Shopper/Lab): ${checkedSkillsText}`,
         playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
-        dreamNotes?.length ? `Player Long-Term Memory Notes:\n- ${dreamNotes.join('\n- ')}` : '',
         recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
+        mandatoryMemory,
         `[Exact PoB2 Stats]\n${snapshot}`,
         labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
         shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
@@ -1549,6 +1552,7 @@ function createLocalHubServer({
 3. INDEPENDENT DAMAGE SKILL RECOGNITION: Inspect all imported skills/supports (or queryType:"skills") to identify their real damage skill(s) regardless of what's checked. If their checked Shopper/Lab Main Skill selection is missing or includes non-damage buffs/curses/triggers, point it out and set "recommendedMainSkills": ["Exact Skill Name", ...].
 4. WEIGH CHARGE/INFUSION SUSTAIN & CATCH PoB-WARRIOR TRAPS (Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus, Inhibitor, Rakiata's Flow vs Curses/Pen, Penetration 0% floor, Chaos 2x to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop, Mana sustain).
 5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).
+6. SHARED CHARACTER MEMORY: Respect the supplied core character goals, hard constraints, and active decisions before recommending changes. Do not revive superseded decisions. Explicitly call out any conflict and ask the player before overriding a constraint.
 
 Return STRICT JSON ONLY (no markdown fences):
 {
@@ -1723,10 +1727,20 @@ Return STRICT JSON ONLY (no markdown fences):
     }
   });
 
-  app.post('/api/build/dream', async (req, res) => {
-    const { existingNotes = [], chatMessages = [] } = req.body || {};
-    const recentUser = (chatMessages || []).filter((m) => m.role === 'user').slice(-4).map((m) => `Asked: ${String(m.text || '').slice(0, 95)}`);
-    res.json({ ok: true, dreamNotes: [...(existingNotes || []), ...recentUser].slice(-12) });
+  app.post('/api/build/dream', requireLocalTokenIfSet, async (req, res) => {
+    try {
+      const { characterName = '', existingNotes = [], existingMemory = null, chatMessages = [], playstyle, allowProvider = false } = req.body || {};
+      const safeMessages = (Array.isArray(chatMessages) ? chatMessages : []).slice(-30)
+        .filter((m) => m && typeof m.text === 'string' && ['user', 'assistant'].includes(m.role))
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 2400) }));
+      const result = await consolidateBuildMemory({
+        characterName, existingNotes, existingMemory, chatMessages: safeMessages, playstyle,
+        cfg: configStore.load(), allowProvider: allowProvider === true, fetchImpl,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Could not consolidate build memory.' });
+    }
   });
 
   const server = http.createServer(app);

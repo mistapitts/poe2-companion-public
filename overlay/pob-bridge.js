@@ -4,6 +4,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const { looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild } = require('../hub/pob-parser');
+const { normalizeCharacterMemory } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 
 const POB_LATEST_INSTALLER_URL =
@@ -476,26 +477,9 @@ class Pob2Bridge {
   }
 
   getDefaultMemory(characterName = '') {
-    return {
-      characterName: characterName || 'Exile',
+    return normalizeCharacterMemory({
       updatedAt: new Date().toISOString(),
-      playstyle: {
-        waystoneTier: 'auto',
-        farmingGoal: 'balanced',
-        buttonComfort: 'medium',
-        sliderMode: 'auto',
-        focusTick: 4,
-        manualBuffsUsed: {},
-        deathPattern: '',
-      },
-      dreamNotes: [],
-      cachedAnointments: null,
-      cachedAnointmentsAt: null,
-      chatMessages: [],
-      chatArchive: [],
-      recommendationHistory: [],
-      localFeedbackLog: [],
-    };
+    }, characterName);
   }
 
   loadCharacterMemory(characterName = '') {
@@ -506,16 +490,8 @@ class Pob2Bridge {
     if (!fs.existsSync(memPath)) return defaults;
     try {
       const saved = JSON.parse(fs.readFileSync(memPath, 'utf8').replace(/^\uFEFF/, ''));
-      return {
-        ...defaults,
-        ...saved,
-        playstyle: { ...defaults.playstyle, ...(saved.playstyle || {}) },
-        dreamNotes: Array.isArray(saved.dreamNotes) ? saved.dreamNotes : [],
-        chatMessages: Array.isArray(saved.chatMessages) ? saved.chatMessages : [],
-        chatArchive: Array.isArray(saved.chatArchive) ? saved.chatArchive : [],
-        recommendationHistory: Array.isArray(saved.recommendationHistory) ? saved.recommendationHistory : [],
-        localFeedbackLog: Array.isArray(saved.localFeedbackLog) ? saved.localFeedbackLog : [],
-      };
+      if (saved.characterName && String(saved.characterName).trim().toLowerCase() !== String(characterName).trim().toLowerCase()) return defaults;
+      return normalizeCharacterMemory(saved, characterName);
     } catch {
       return defaults;
     }
@@ -534,39 +510,48 @@ class Pob2Bridge {
         nextMsgs = patch.chatMessages;
       }
     }
-    // Deduplicate chatArchive by (at + role + text prefix) and keep up to 200 entries
+    // Deduplicate by the stored message text, not just its possibly shared prefix.
     const seenArc = new Set();
     const dedupedArchive = [];
     for (const m of nextArchive) {
       if (!m || !m.text) continue;
-      const k = `${m.at || ''}|${m.role || ''}|${String(m.text).slice(0, 60)}`;
+      const k = JSON.stringify([m.at || '', m.role || '', String(m.text).slice(0, 4000)]);
       if (seenArc.has(k)) continue;
       seenArc.add(k);
       dedupedArchive.push({
         role: m.role === 'user' ? 'user' : 'assistant',
-        text: String(m.text || '').slice(0, 1400),
+        text: String(m.text || '').slice(0, 4000),
         at: m.at || '',
         source: m.source || 'coach',
       });
     }
-    const next = {
+    const next = normalizeCharacterMemory({
       ...cur,
       ...patch,
       characterName: characterName || cur.characterName || 'Exile',
       updatedAt: new Date().toISOString(),
       playstyle: { ...cur.playstyle, ...(patch.playstyle || {}) },
-      dreamNotes: Array.isArray(patch.dreamNotes) ? patch.dreamNotes.slice(-30) : cur.dreamNotes,
+      coreProfile: { ...cur.coreProfile, ...(patch.coreProfile || {}) },
+      decisions: Array.isArray(patch.decisions) ? patch.decisions : cur.decisions,
+      memorySchemaVersion: 2,
       chatMessages: nextMsgs,
-      chatArchive: dedupedArchive.slice(-200),
+      chatArchive: dedupedArchive.slice(-400),
       recommendationHistory: Array.isArray(patch.recommendationHistory)
         ? patch.recommendationHistory.slice(0, 40)
         : cur.recommendationHistory,
       localFeedbackLog: Array.isArray(patch.localFeedbackLog)
         ? patch.localFeedbackLog.slice(-40)
         : cur.localFeedbackLog,
-    };
+    }, characterName || cur.characterName);
     const slug = safeFileSlug(next.characterName);
     const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
+    if (fs.existsSync(memPath)) {
+      let existing;
+      try { existing = JSON.parse(fs.readFileSync(memPath, 'utf8').replace(/^\uFEFF/, '')); } catch { /* preserve prior recovery behavior */ }
+      if (existing?.characterName && String(existing.characterName).trim().toLowerCase() !== String(next.characterName).trim().toLowerCase()) {
+        throw new Error('Cannot save this character’s memory because its file name conflicts with a different character.');
+      }
+    }
     const tmp = `${memPath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
     fs.renameSync(tmp, memPath);

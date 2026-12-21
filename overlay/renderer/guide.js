@@ -148,6 +148,21 @@
     return typeof act === 'number' ? `Act ${act}` : String(act || 'PoE2');
   }
 
+  function actBucketKey(act) {
+    const label = String(act ?? '').trim();
+    const numeric = label.match(/^(?:act\s+)?([1-6])$/i);
+    if (numeric) return numeric[1];
+    return /^endgame(?: map)?$/i.test(label) ? 'Endgame Map' : label;
+  }
+
+  function findCampaignZone(zoneName, allZones = []) {
+    const key = norm(zoneName);
+    if (!key) return null;
+    return allZones.find(z => norm(z.name) === key)
+      || allZones.find(z => (z.aliases || []).some(alias => norm(alias) === key))
+      || null;
+  }
+
   const NO_WAYPOINT_ZONES = new Set([
     'mud burrow',
     'the riverbank',
@@ -158,6 +173,12 @@
   ]);
 
   const OPTIONAL_BRANCH_ZONES = new Set([
+    'mud burrow',
+    'freythorn',
+    'trial of the sekhemas',
+    'lightless passage',
+    'the well of souls',
+    'the temple of chaos',
     'the venom crypts',
     'the azak bog',
     'the molten vault',
@@ -169,6 +190,50 @@
     'skull of the titan',
     'mystic refuge',
   ]);
+
+  // Dialogue rules list only proven storyline prerequisites. Never infer a side
+  // branch or any reward checkbox, even if a malformed event supplies it.
+  function applyPrerequisiteQuestCompletions(allZones, charProgress, completedZone, completedPrerequisites = []) {
+    const visited = new Map();
+    const completed = new Map();
+    const addNames = (map, names) => {
+      for (const name of Array.isArray(names) ? names : []) {
+        if (typeof name !== 'string' || !name.trim()) continue;
+        const canonical = findCampaignZone(name, allZones)?.name || name;
+        map.set(norm(canonical), canonical);
+      }
+    };
+    addNames(visited, charProgress?.visitedZones);
+    addNames(completed, charProgress?.completedDialogueZones);
+    let questProgressOrder = Number(charProgress?.questProgressOrder || 0);
+    if (!Number.isFinite(questProgressOrder)) questProgressOrder = 0;
+
+    const direct = findCampaignZone(completedZone, allZones);
+    // Cross-act prerequisites and optional branches are never implied by a local
+    // dialogue event. The explicit direct completion may still be a side quest.
+    const candidates = [];
+    if (direct && typeof direct.stepOrder === 'number') {
+      for (const name of Array.isArray(completedPrerequisites) ? completedPrerequisites : []) {
+        const zone = findCampaignZone(name, allZones);
+        if (zone && typeof zone.stepOrder === 'number' && actBucketKey(zone.act) === actBucketKey(direct.act)
+          && !OPTIONAL_BRANCH_ZONES.has(norm(zone.name))) candidates.push(zone);
+      }
+      candidates.push(direct);
+    }
+    for (const zone of candidates) {
+      visited.set(norm(zone.name), zone.name);
+      completed.set(norm(zone.name), zone.name);
+      if (!OPTIONAL_BRANCH_ZONES.has(norm(zone.name))) {
+        questProgressOrder = Math.max(questProgressOrder, zone.stepOrder);
+      }
+    }
+
+    return {
+      visitedZones: Array.from(visited.values()),
+      completedDialogueZones: Array.from(completed.values()),
+      questProgressOrder,
+    };
+  }
 
   const ACT6_DREAM_NAMES = ["Asala's Dream", "Doryani's Dream", "Tavakai's Dream"];
 
@@ -1370,6 +1435,8 @@
 
   globalObj.POE2_GUIDE = {
     findZoneRoute,
+    findCampaignZone,
+    applyPrerequisiteQuestCompletions,
     resolveSmartZoneView,
     buildBossDirectory,
     renderPoE2GuideTab,

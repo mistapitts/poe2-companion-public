@@ -674,6 +674,12 @@ async function saveActiveCharProgress(patch, { charKey = null } = {}) {
 
 const QUEST_DWELL_MS = 30_000;
 const OPTIONAL_BRANCH_ZONE_KEYS = new Set([
+  'mud burrow',
+  'freythorn',
+  'trial of the sekhemas',
+  'lightless passage',
+  'the well of souls',
+  'the temple of chaos',
   'the venom crypts',
   'the azak bog',
   'the molten vault',
@@ -3721,6 +3727,23 @@ function renderSettingsEditors(c) {
   });
 }
 
+function syncSlimModeControls(prefix, enabled) {
+  const checkbox = $(`${prefix}-slim-mode`);
+  if (checkbox) checkbox.checked = enabled;
+  const labMode = $(`${prefix}-pob-lab-mode`);
+  if (labMode) {
+    labMode.disabled = enabled;
+    if (enabled) labMode.value = 'manual';
+  }
+}
+
+function applySlimModeConfig() {
+  const enabled = Boolean(state.clientConfig?.slimMode);
+  document.body.classList.toggle('slim-mode', enabled);
+  for (const prefix of ['tut', 'set']) syncSlimModeControls(prefix, enabled);
+  buildAdvisor?.onSlimModeChanged?.();
+}
+
 async function populateSettingsForm() {
   const c = state.clientConfig || (await api.getClientConfig());
   renderAutoCharacterStrip();
@@ -3733,6 +3756,7 @@ async function populateSettingsForm() {
   if ($('set-autostart-poe2')) $('set-autostart-poe2').checked = Boolean(c.autoStartWithPoe2);
   if ($('set-trade-autoclose')) $('set-trade-autoclose').checked = c.autoCloseTradePopup !== false;
   if ($('set-pob-lab-mode')) $('set-pob-lab-mode').value = c.pobLabAutoMode || 'town';
+  syncSlimModeControls('set', Boolean(c.slimMode));
   if ($('set-autoclose-pob')) $('set-autoclose-pob').checked = Boolean(c.autoClosePobAfterImport);
   if ($('set-trade-browser')) {
     const sel = $('set-trade-browser');
@@ -3892,6 +3916,7 @@ async function init() {
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
   state.clientConfig = await api.getClientConfig();
+  applySlimModeConfig();
   let liveVer = '';
   if (api.getAppVersion) {
     try {
@@ -3929,8 +3954,8 @@ async function init() {
     updateActiveProviderPill();
   } catch { /* ignore */ }
 
-  loadKbList();
-  populatePreviewZonesDropdown();
+  if (!state.clientConfig?.slimMode) loadKbList();
+  await populatePreviewZonesDropdown();
   connectLocalEventStream();
   // Quietly check GitHub once on startup for fresh Act 5 & Act 6 guide updates (no reinstall needed!)
   if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
@@ -4011,6 +4036,7 @@ async function init() {
       if (isP1) {
         if ($('tut-autostart-poe2')) $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
         if ($('tut-pob-lab-mode')) $('tut-pob-lab-mode').value = state.clientConfig?.pobLabAutoMode || 'town';
+        syncSlimModeControls('tut', Boolean(state.clientConfig?.slimMode));
         const curAiMode = state.hubSettings?.aiMode === 'api' ? 'api' : 'agent-inbox';
         if ($('tut-ai-mode-agent')) $('tut-ai-mode-agent').checked = curAiMode !== 'api';
         if ($('tut-ai-mode-api')) $('tut-ai-mode-api').checked = curAiMode === 'api';
@@ -4064,8 +4090,10 @@ async function init() {
     if (!p1Prefs || p1Prefs.classList.contains('hidden')) return;
     state.clientConfig = await api.saveClientConfig({
       autoStartWithPoe2: Boolean($('tut-autostart-poe2')?.checked),
-      pobLabAutoMode: $('tut-pob-lab-mode')?.value || 'town',
+      slimMode: Boolean($('tut-slim-mode')?.checked),
+      pobLabAutoMode: $('tut-slim-mode')?.checked ? 'manual' : ($('tut-pob-lab-mode')?.value || 'town'),
     });
+    applySlimModeConfig();
     const chosenAiMode = $('tut-ai-mode-api')?.checked ? 'api' : 'agent-inbox';
     if (state.hubSettings && state.hubSettings.aiMode !== chosenAiMode) {
       try {
@@ -4149,6 +4177,17 @@ async function init() {
       }
     } catch { /* ignore */ }
   };
+  $('tut-slim-mode')?.addEventListener('change', async (event) => {
+    const enabled = event.currentTarget.checked;
+    syncSlimModeControls('tut', enabled);
+    try {
+      state.clientConfig = await api.saveClientConfig({ slimMode: enabled, ...(enabled ? { pobLabAutoMode: 'manual' } : {}) });
+    } catch (error) {
+      showToast('Slim Mode setting not saved', String(error?.message || error));
+    }
+    applySlimModeConfig();
+  });
+  $('set-slim-mode')?.addEventListener('change', (event) => syncSlimModeControls('set', event.currentTarget.checked));
   $('tut-ai-mode-agent')?.addEventListener('change', syncTutAiModePanels);
   $('tut-ai-mode-api')?.addEventListener('change', syncTutAiModePanels);
   $('tut-copy-agent-prompt-btn')?.addEventListener('click', async () => {
@@ -4786,7 +4825,8 @@ async function init() {
       autoStartWithPoe2: $('set-autostart-poe2') ? $('set-autostart-poe2').checked : Boolean(state.clientConfig?.autoStartWithPoe2),
       tradeBrowser: $('set-trade-browser') ? $('set-trade-browser').value : (state.clientConfig?.tradeBrowser || 'auto-popup'),
       autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
-      pobLabAutoMode: $('set-pob-lab-mode') ? $('set-pob-lab-mode').value : (state.clientConfig?.pobLabAutoMode || 'town'),
+      slimMode: Boolean($('set-slim-mode')?.checked),
+      pobLabAutoMode: $('set-slim-mode')?.checked ? 'manual' : ($('set-pob-lab-mode')?.value || state.clientConfig?.pobLabAutoMode || 'town'),
       autoClosePobAfterImport: $('set-autoclose-pob') ? $('set-autoclose-pob').checked : Boolean(state.clientConfig?.autoClosePobAfterImport),
       autoCheckUpdatesAndGuides: $('set-auto-check-updates-and-guides').checked,
       autoPauseOnOpen: $('set-auto-pause').checked,
@@ -4809,6 +4849,7 @@ async function init() {
       },
     });
 
+    applySlimModeConfig();
     const league = $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast';
     let leagueErr = '';
     try {
@@ -5082,32 +5123,36 @@ async function init() {
       const allZ = state.allCampaignZones || [];
       const doneZ = findCampaignZoneByName(ev.completedZone, allZ);
       if (!doneZ || typeof doneZ.stepOrder !== 'number') return;
+      const isOptional = ev.optional === true || OPTIONAL_BRANCH_ZONE_KEYS.has(doneZ.name.toLowerCase());
+      const questPatch = window.POE2_GUIDE?.applyPrerequisiteQuestCompletions?.(
+        allZ, cur, doneZ.name, isOptional ? [] : (ev.completedPrerequisites || []),
+      );
+      if (!questPatch) return;
 
-      let targetZ = findCampaignZoneByName(ev.nextZone, allZ);
-      if (targetZ && typeof targetZ.stepOrder !== 'number') targetZ = null;
-      if (!targetZ) {
-        const ordered = allZ
-          .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
-          .sort((a, b) => a.stepOrder - b.stepOrder);
-        targetZ = ordered.find((z) => z.stepOrder > doneZ.stepOrder) || null;
+      let targetZ = isOptional ? null : findCampaignZoneByName(ev.nextZone, allZ);
+      if (targetZ && (typeof targetZ.stepOrder !== 'number' || OPTIONAL_BRANCH_ZONE_KEYS.has(targetZ.name.toLowerCase()))) targetZ = null;
+      if (!isOptional && !targetZ) {
+        targetZ = allZ
+          .filter((z) => typeof z.stepOrder === 'number' && z.stepOrder > doneZ.stepOrder && !z.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(z.name.toLowerCase()))
+          .sort((a, b) => a.stepOrder - b.stepOrder)[0] || null;
       }
-      if (!targetZ || typeof targetZ.stepOrder !== 'number') return;
 
-      const view = window.POE2_GUIDE?.resolveSmartZoneView?.({
-        guide: state.currentZoneGuide,
-        allZones: allZ,
-        charProgress: cur,
-      });
-      const currentOrder = Number(view?.effectiveOrder || cur.questProgressOrder || 0);
-      if (currentOrder > doneZ.stepOrder) return;
-
-      const questPatch = { questProgressOrder: targetZ.stepOrder };
-      if (!cur.manualStepOrder || (cur.manualStepOrder >= doneZ.stepOrder && cur.manualStepOrder <= targetZ.stepOrder)) {
-        questPatch.manualStepOrder = null;
+      const view = window.POE2_GUIDE?.resolveSmartZoneView?.({ guide: state.currentZoneGuide, allZones: allZ, charProgress: cur });
+      const currentOrder = Math.max(Number(view?.effectiveOrder || 0), Number(cur.questProgressOrder || 0));
+      if (targetZ && currentOrder <= doneZ.stepOrder) {
+        questPatch.questProgressOrder = Math.max(questPatch.questProgressOrder || 0, targetZ.stepOrder);
+        if (cur.manualStepOrder && cur.manualStepOrder >= doneZ.stepOrder && cur.manualStepOrder <= targetZ.stepOrder) {
+          questPatch.manualStepOrder = null;
+        }
       }
+      // Even when the player has already advanced, retain the newly verified completion evidence.
       await patchCharProgressAtomic(evCharKey, questPatch);
-      renderZoneGuideWidget();
-      showToast('✓ Quest Auto-Completed', `${ev.reason || ev.completedZone} → Next: ${targetZ.name}`);
+      if (evCharKey === getActiveCharKey()) {
+        renderZoneGuideWidget();
+        if (state.activeTab === 'guide' && state.guideSubTab === 'zones') renderPoE2GuideView();
+        if (targetZ && currentOrder <= doneZ.stepOrder) showToast('✓ Quest Auto-Completed', `${ev.reason || ev.completedZone} → Next: ${targetZ.name}`);
+        else if (!(cur.completedDialogueZones || []).includes(doneZ.name)) showToast('✓ Quest Auto-Completed', ev.reason || ev.completedZone);
+      }
     }
   });
 function compareSemverPublic(a = '0.0.0', b = '0.0.0') {

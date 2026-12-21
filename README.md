@@ -46,6 +46,16 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 
 ---
 
+## PC Requirements & Slim Mode
+
+These are suggested tiers for running the overlay alongside PoE 2 1.0. Enable Slim Mode on the Starter Guide or in Settings to disable blur and animations, make Build Lab manual-only, and skip Auto-Pause OCR.
+
+| Tier | CPU | RAM | GPU | Storage |
+|---|---|---|---|---|
+| Slim Mode Minimum (Older / 16 GB PCs) | 4-core CPU | 16 GB RAM | Any PoE 2 1.0-capable GPU | SSD |
+| Standard Mode Minimum | 6-core CPU | 16 GB RAM (close heavy browser tabs) | 6–8 GB VRAM GPU | SSD |
+| Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping) | 8-core+ CPU | 32 GB RAM | 8–12 GB+ VRAM GPU | NVMe SSD |
+
 ## Quick Start
 
 ### Option 1: Windows Installer / Portable `.zip` (Microsoft Code-Signed)

@@ -165,6 +165,7 @@ function getDefaultClientConfig() {
     tradeBrowserDefaultMigrated: true,
     autoCloseTradePopup: true,
     pobLabAutoMode: 'town',
+    slimMode: false,
     pobCustomDir: '',
     pobLastRunMs: 7000,
     autoClosePobAfterImport: false,
@@ -297,6 +298,8 @@ function loadClientConfig() {
           // ignore
         }
       }
+      merged.slimMode = merged.slimMode === true;
+      if (merged.slimMode) merged.pobLabAutoMode = 'manual';
       return merged;
     } catch {
       return defaults;
@@ -331,11 +334,14 @@ function saveClientConfig(patch) {
         }
       : current.hudLayout,
   };
+  next.slimMode = next.slimMode === true;
+  if (next.slimMode) next.pobLabAutoMode = 'manual';
   const p = getClientConfigPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
   fs.renameSync(tmp, p);
+  if (focusPollTimer && current.slimMode !== next.slimMode) armFocusPoll(next);
   return next;
 }
 
@@ -687,6 +693,7 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, expectedIdentity } =
   const cfg = loadClientConfig();
   const inSafeZone = isSafeTownOrHideout(logWatcher?.currentZone);
   if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
+  if (cfg.slimMode) return { paused: false, inSafeZone, reason: 'slim-mode' };
   if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
   if (cfg.skipPauseInTown !== false && inSafeZone) {
     return { paused: false, inSafeZone: true, reason: 'safe-town' };
@@ -932,6 +939,11 @@ function buildDialogueStatusPayload() {
     noticeDismissed: Boolean(curCfg.verisiumDialogueNoticeDismissed),
     checkedAt: Date.now(),
   };
+}
+
+function armFocusPoll(cfg) {
+  if (focusPollTimer) clearInterval(focusPollTimer);
+  focusPollTimer = setInterval(syncPoe2FocusAndMacros, cfg.slimMode ? 650 : 350);
 }
 
 async function syncPoe2FocusAndMacros() {
@@ -1443,7 +1455,7 @@ function registerAcceptedRuntimeIpc() {
       sendToRenderer('overlay:open-tutorial');
     }
     registerPrimaryHotkeys(cfg);
-    if (!focusPollTimer) focusPollTimer = setInterval(syncPoe2FocusAndMacros, 350);
+    if (!focusPollTimer) armFocusPoll(cfg);
   });
   ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
@@ -1574,8 +1586,13 @@ function registerAcceptedRuntimeIpc() {
       }
     }
 
+    const completedDialogueZones = new Set([
+      ...(Array.isArray(prev.completedDialogueZones) ? prev.completedDialogueZones : []),
+      ...(Array.isArray(patch.completedDialogueZones) ? patch.completedDialogueZones : []),
+    ].filter((name) => typeof name === 'string' && name.trim()));
     const nextEntry = {
       ...prev,
+      completedDialogueZones: Array.from(completedDialogueZones),
       visitedZones: Array.from(visitedMap.values()),
       checkedRewards: Array.from(checkedSet),
       uncheckedRewards: Array.from(uncheckedSet),

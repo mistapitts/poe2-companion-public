@@ -161,6 +161,19 @@
     let shopperElapsedTimer = null;
     let shopperAbortCtrl = null;
     let labFinishWaiters = [];
+    let memorySaveSeq = 0;
+    let memorySaveAppliedSeq = 0;
+    let intakeFormCharacter = null;
+    let intakeEditing = false;
+    let intakeSavingCharacter = null;
+    let dreamSaveInFlight = false;
+    let activeLabExplicitRefresh = false;
+    let pendingLabExplicitRefresh = false;
+    let buildTabOpened = false;
+
+    const slimModeEnabled = () => Boolean(state.clientConfig?.slimMode);
+    const shopperPrimaryBatchSize = () => slimModeEnabled() ? 1 : 3;
+    const shopperMoreBatchSize = () => slimModeEnabled() ? 3 : 10;
 
     function stopShopperElapsedTimer() {
       if (shopperElapsedTimer) {
@@ -783,6 +796,7 @@
         $(`build-sub-${id}`)?.classList.toggle('hidden', id !== next);
       });
       if (next === 'coach') {
+        renderCoachIntake();
         renderCoachFreshnessBanner();
         renderCoachChips();
         renderCoachThread();
@@ -823,14 +837,111 @@
       }
     }
 
-    async function persistMemoryPatch(patch = {}) {
-      if (!bState.build?.characterName || !api.pobSaveMemory) return false;
+    async function persistMemoryPatch(patch = {}, expectedCharacter = bState.build?.characterName) {
+      if (!expectedCharacter || bState.build?.characterName !== expectedCharacter || !api.pobSaveMemory) return false;
+      const loadSeq = savedBuildLoadSeq;
+      const saveSeq = ++memorySaveSeq;
       try {
-        bState.memory = await api.pobSaveMemory(bState.build.characterName, patch);
-        renderHistoryPanel();
+        const saved = await api.pobSaveMemory(expectedCharacter, patch);
+        if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
+        if (saveSeq > memorySaveAppliedSeq) {
+          memorySaveAppliedSeq = saveSeq;
+          bState.memory = saved;
+          renderHistoryPanel();
+        }
         return true;
       } catch {
         return false;
+      }
+    }
+
+    function coachingMemoryContext() {
+      // Send the declared coaching goals and decision ledger, never the full local chat archive.
+      return {
+        coreProfile: bState.memory?.coreProfile ? { ...bState.memory.coreProfile } : undefined,
+        decisions: (bState.memory?.decisions || []).map((decision) => ({ ...decision })),
+        dreamNotes: [...(bState.memory?.dreamNotes || [])],
+        playstyle: { ...bState.playstyle },
+      };
+    }
+
+    function populateCoachIntake(profile = {}) {
+      const defaults = {
+        'build-intake-goal': profile.targetContent || 'all-rounder',
+        'build-intake-planned': profile.plannedGoal || '',
+        'build-intake-style': profile.buildStyle || 'guided',
+        'build-intake-economy': profile.economyMode || 'trade-budget',
+        'build-intake-feel': profile.playstyleFeel || '',
+        'build-intake-must-keep': profile.mustKeep || '',
+      };
+      for (const [id, value] of Object.entries(defaults)) {
+        const field = $(id);
+        if (field) field.value = value;
+      }
+    }
+
+    function renderCoachIntake() {
+      const character = bState.build?.characterName || null;
+      const memoryReady = Boolean(character && bState.memory);
+      const profile = bState.memory?.coreProfile || {};
+      if (intakeFormCharacter !== character) {
+        intakeFormCharacter = memoryReady ? character : null;
+        intakeEditing = false;
+        populateCoachIntake(profile);
+      }
+      const finished = Boolean(profile.intakeCompleted || profile.intakeSkipped);
+      const showForm = memoryReady && (!finished || intakeEditing);
+      $('build-coach-intake-card')?.classList.toggle('hidden', !showForm);
+      $('build-coach-intake-summary')?.classList.toggle('hidden', !memoryReady || showForm);
+      const summary = $('build-intake-summary-text');
+      if (summary) {
+        const goal = { leveling: 'Leveling to Maps', mapping: 'Fast Mapping', bossing: 'Pinnacle Bossing', tanky: 'Tanky & Hardcore', 'all-rounder': 'All-Rounder' }[profile.targetContent];
+        const economy = { 'trade-budget': 'Budget Trade', 'trade-high': 'High-Budget Trade', ssf: 'SSF' }[profile.economyMode];
+        summary.textContent = profile.intakeCompleted
+          ? ['Character goals saved', goal, economy, profile.plannedGoal, profile.playstyleFeel, profile.mustKeep && `Keep: ${profile.mustKeep}`].filter(Boolean).join(' · ')
+          : 'Intake skipped';
+        summary.title = summary.textContent;
+      }
+      const saving = intakeSavingCharacter === character && Boolean(character);
+      for (const id of ['build-intake-save-btn', 'build-intake-skip-btn', 'build-intake-edit-btn']) {
+        if ($(id)) $(id).disabled = saving;
+      }
+    }
+
+    async function saveCoachIntake({ skip = false } = {}) {
+      const character = bState.build?.characterName;
+      if (!character || !bState.memory || intakeSavingCharacter === character) return;
+      const existing = bState.memory.coreProfile || {};
+      if (skip && existing.intakeCompleted) {
+        intakeEditing = false;
+        renderCoachIntake();
+        return;
+      }
+      const value = (id, fallback = '') => $(id)?.value?.trim() || fallback;
+      const coreProfile = skip ? {
+        ...existing, intakeCompleted: false, intakeSkipped: true, updatedAt: new Date().toISOString(),
+      } : {
+        ...existing,
+        intakeCompleted: true,
+        intakeSkipped: false,
+        updatedAt: new Date().toISOString(),
+        plannedGoal: value('build-intake-planned'),
+        targetContent: value('build-intake-goal', 'all-rounder'),
+        buildStyle: value('build-intake-style', 'guided'),
+        economyMode: value('build-intake-economy', 'trade-budget'),
+        playstyleFeel: value('build-intake-feel'),
+        mustKeep: value('build-intake-must-keep'),
+      };
+      intakeSavingCharacter = character;
+      renderCoachIntake();
+      try {
+        const saved = await persistMemoryPatch({ coreProfile }, character);
+        if (bState.build?.characterName !== character) return;
+        if (saved) intakeEditing = false;
+        else showToast('Character Goals', 'Could not save your goals. Please try again.');
+      } finally {
+        if (intakeSavingCharacter === character) intakeSavingCharacter = null;
+        renderCoachIntake();
       }
     }
 
@@ -901,7 +1012,8 @@
         const lastTxt = lastIso ? `Last refreshed: ${formatShortTimeAgo(lastIso)}` : 'Not calculated yet';
         const etaTxt = `Est. refresh time: ${formatEtaSeconds()}`;
         const deferredTxt = bState.labDeferredUntilTown ? ' · Paused until Town/Hideout (or click Refresh)' : '';
-        meta.textContent = `${lastTxt} · ${etaTxt}${deferredTxt}`;
+        const slimTxt = slimModeEnabled() ? ' · Slim Mode: manual refresh only' : '';
+        meta.textContent = `${lastTxt} · ${etaTxt}${deferredTxt}${slimTxt}`;
       }
 
       if (!pill) return;
@@ -1065,7 +1177,12 @@
       });
     }
 
-    async function runLocalPobLab({ forceRefreshAnoints = false, isAuto = false } = {}) {
+    async function runLocalPobLab({ forceRefreshAnoints = false, isAuto = false, explicitRefresh = false } = {}) {
+      if (slimModeEnabled() && !explicitRefresh) {
+        bState.labDeferredUntilTown = false;
+        renderLabEnginePill();
+        return;
+      }
       if (!bState.build || !api.pobEngineLabReport || !bState.engineStatus?.available) {
         renderLabEnginePill();
         renderLabView();
@@ -1093,6 +1210,7 @@
 
       if (bState.loadingLab) {
         bState.pendingLabRescan = true;
+        pendingLabExplicitRefresh ||= explicitRefresh;
         return;
       }
       const selectedGroups = getResolvedSelectedSkillGroups();
@@ -1101,6 +1219,7 @@
         return;
       }
       bState.pendingLabRescan = false;
+      pendingLabExplicitRefresh = false;
       const runChar = bState.build.characterName;
       const runImportedAt = bState.build.importedAt;
       const runCalcRev = calcRev;
@@ -1108,6 +1227,7 @@
       const startedAt = Date.now();
       bState.labDeferredUntilTown = false;
       bState.loadingLab = true;
+      activeLabExplicitRefresh = explicitRefresh;
       renderLabEnginePill();
       renderLabView();
 
@@ -1208,6 +1328,7 @@
         // non-fatal
       } finally {
         bState.loadingLab = false;
+        activeLabExplicitRefresh = false;
         logBuildAction('lab:done', { hasLab: Boolean(bState.pobLab), mainSkill: bState.pobLab?.supportGems?.mainSkill || null });
         renderLabEnginePill();
         renderCharacterSummary();
@@ -1216,8 +1337,10 @@
         updateMainSkillGate();
         if (bState.pendingLabRescan) {
           bState.pendingLabRescan = false;
-          if (bState.build && bState.build.rawXml && bState.engineStatus?.available && getResolvedSelectedSkillGroups().length > 0) {
-            runLocalPobLab({ forceRefreshAnoints: false, isAuto: false });
+          const wasExplicit = pendingLabExplicitRefresh;
+          pendingLabExplicitRefresh = false;
+          if ((!slimModeEnabled() || wasExplicit) && bState.build && bState.build.rawXml && bState.engineStatus?.available && getResolvedSelectedSkillGroups().length > 0) {
+            runLocalPobLab({ forceRefreshAnoints: false, isAuto: false, explicitRefresh: wasExplicit });
           } else {
             resolveLabFinishWaiters({ status: 'cancelled' });
           }
@@ -1240,6 +1363,7 @@
       bState.labDeferredUntilTown = false;
       bState.labLastRefreshedAt = null;
       bState.pendingLabRescan = false;
+      pendingLabExplicitRefresh = false;
       bState.aiPlan = null;
       bState.planOutdatedCharNotice = '';
       bState.planSkillMismatchNotice = '';
@@ -1270,7 +1394,7 @@
         if (!isCurrent()) return;
         if (!res?.build || (charHint && String(res.build.characterName || '').trim().toLowerCase() !== String(charHint).trim().toLowerCase())) {
           clearCurrentBuild();
-          await refreshStatus();
+          if (!slimModeEnabled() || buildTabOpened) await refreshStatus();
           return;
         }
         if (res?.build) {
@@ -1295,7 +1419,7 @@
           syncPlaystyleControlsFromState();
           syncTargetUi();
           renderAll();
-          await refreshStatus();
+          if (!slimModeEnabled() || buildTabOpened) await refreshStatus();
           if (isCurrent() && bState.build?.rawXml && bState.engineStatus?.available) {
             runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
           }
@@ -1499,7 +1623,7 @@
                 renderInstantAnalysisAndPlan();
               }
               await persistMemoryPatch({ playstyle: bState.playstyle });
-              if (checkedGroups.length > 0 && calcRev === revNow && bState.aiPlan && !bState.loadingPlan && bState.build?.rawXml && bState.engineStatus?.available) {
+              if (!slimModeEnabled() && checkedGroups.length > 0 && calcRev === revNow && bState.aiPlan && !bState.loadingPlan && bState.build?.rawXml && bState.engineStatus?.available) {
                 const pinned = {
                   charName: bState.build.characterName,
                   importedAt: bState.build.importedAt,
@@ -2285,7 +2409,7 @@
 
     function renderShoppingItemCard(g, optKey = 'A', itemIdx = 0, { defaultOpen = true } = {}) {
       const activeMode = bState.playstyle.tradeMode || 'both';
-      const { filtered, primaryEntries, moreEntries } = partitionItemListings(g.liveListings || [], activeMode, 3);
+      const { filtered, primaryEntries, moreEntries } = partitionItemListings(g.liveListings || [], activeMode, shopperPrimaryBatchSize());
       const live = filtered.map((e) => e.l);
       const instantCount = live.filter((l) => Boolean(l?.isInstantBuyout)).length;
       const whisperCount = live.length - instantCount;
@@ -2315,7 +2439,7 @@
             ${moreEntries.map((ent) => renderLiveListingRow(ent.l, g.slot || '', `${optKey}_${itemIdx}_${ent.origIdx}`, { collapsedPriceFix: ent.collapsedPriceFix })).join('')}
             ${extraIdsCount > 0 && g.liveQueryId ? `
               <div style="margin-top:6px;">
-                <button type="button" class="btn btn-secondary btn-sm build-load-more-listings-btn" data-opt-key="${esc(optKey)}" data-item-idx="${itemIdx}"${isLoadingMore ? ' disabled' : ''}>${isLoadingMore ? '⏳ Loading next listings from PoE 2 Trade...' : `⬇ Load Next ${Math.min(10, extraIdsCount)} Live Listings from PoE 2 Trade`}</button>
+                <button type="button" class="btn btn-secondary btn-sm build-load-more-listings-btn" data-opt-key="${esc(optKey)}" data-item-idx="${itemIdx}"${isLoadingMore ? ' disabled' : ''}>${isLoadingMore ? '⏳ Loading next listings from PoE 2 Trade...' : `⬇ Load Next ${Math.min(shopperMoreBatchSize(), extraIdsCount)} Live Listings from PoE 2 Trade`}</button>
               </div>
             ` : ''}
           </div>
@@ -2494,7 +2618,7 @@
             <div class="small muted" style="max-width:600px;margin:8px auto 14px;line-height:1.5;">
               Pick your <strong>Budget</strong> &amp; <strong>Upgrade Focus</strong> on the left, then generate a live shopping plan comparing:
               <br/><strong>Option A</strong> (1 Big Item) · <strong>Option B</strong> (Multi-Item Bundle) · <strong>Option C</strong> (Worth Saving Up For) · <strong>Option D</strong> (Off-Guide Value Pick)
-              <br/>Every live listing is automatically checked with your local Path of Building 2 math!
+              <br/>${slimModeEnabled() ? 'Slim Mode: local PoB2 automatically checks a smaller selection of listings.' : 'Every live listing is automatically checked with your local Path of Building 2 math!'}
             </div>
             <button id="build-shopper-launch-btn" class="btn btn-primary">✨ Shop &amp; Generate Plan (${esc(getEffectiveBudget())})</button>
           </div>
@@ -2534,7 +2658,7 @@
           if (!itemObj || itemObj._loadingMore || !itemObj.liveQueryId || !Array.isArray(itemObj.extraListingIds) || !itemObj.extraListingIds.length) return;
           const myPlanGen = shopperRunGen;
           const turnChar = bState.build?.characterName || '';
-          const batchIds = itemObj.extraListingIds.slice(0, 10);
+          const batchIds = itemObj.extraListingIds.slice(0, shopperMoreBatchSize());
           itemObj._loadingMore = true;
           btn.disabled = true;
           btn.textContent = '⏳ Loading next listings from PoE 2 Trade...';
@@ -2561,7 +2685,7 @@
             });
             const startOrigIdx = (itemObj.liveListings || []).length;
             itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
-            itemObj.extraListingIds = itemObj.extraListingIds.slice(10);
+            itemObj.extraListingIds = itemObj.extraListingIds.slice(batchIds.length);
             itemObj._moreListingsOpen = true;
             itemObj._expanded = true;
             if (bState.aiPlan?.shoppingOptions?.[optKey]) bState.aiPlan.shoppingOptions[optKey]._expanded = true;
@@ -3356,6 +3480,7 @@
       renderCoachFreshnessBanner();
       renderCoachChips();
       renderHistoryPanel();
+      renderCoachIntake();
       renderCoachThread();
       updateMainSkillGate();
     }
@@ -3459,7 +3584,7 @@
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items.forEach((item, itemIdx) => {
           const { primaryEntries } = partitionItemListings(item?.liveListings || [], activeMode, 3);
-          const cleanPrimary = primaryEntries.filter((e) => !e.collapsedPriceFix);
+          const cleanPrimary = primaryEntries.filter((e) => !e.collapsedPriceFix).slice(0, shopperPrimaryBatchSize());
           simTargetsByKey.set(`${k}_${itemIdx}`, cleanPrimary);
           totalListings += cleanPrimary.length;
         });
@@ -3776,18 +3901,18 @@
       }
     }
 
-    function sanitizeOutboundHistory(list = []) {
+    function sanitizeOutboundHistory(list = [], maxChars = 1200) {
       return (Array.isArray(list) ? list : []).map((m) => ({
         role: m?.role === 'user' ? 'user' : 'assistant',
-        text: String(m?.text || '').slice(0, 1200),
+        text: String(m?.text || '').slice(0, maxChars),
         attachedLabels: Array.isArray(m?.attachedLabels) ? m.attachedLabels.slice(0, 8) : undefined,
         at: m?.at || undefined,
       }));
     }
 
-    async function runDreamConsolidation({ clearAfter = true } = {}) {
-      if (bState.loadingChat) {
-        if (clearAfter) showToast('Build Coach Busy', 'Wait for Build Coach to finish replying before saving memory.');
+    async function runDreamConsolidation({ clearAfter = true, allowProvider = clearAfter } = {}) {
+      if (bState.loadingChat || dreamSaveInFlight) {
+        if (allowProvider) showToast('Build Coach Busy', 'Wait for Build Coach to finish replying before saving memory.');
         return;
       }
       if (!bState.build) {
@@ -3795,6 +3920,7 @@
         return;
       }
       const origChar = bState.build.characterName;
+      const startLoadSeq = savedBuildLoadSeq;
       const startClearGen = coachChatClearGen;
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (!msgs.length) {
@@ -3804,18 +3930,22 @@
       const lastSavedMarker = msgs[msgs.length - 1];
       const lastMarkerAt = lastSavedMarker?.at || '';
       const lastMarkerText = lastSavedMarker?.text || '';
-      if (clearAfter) showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
+      const existingMemory = coachingMemoryContext();
+      if (allowProvider) showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
+      dreamSaveInFlight = true;
       try {
         const res = await hubFetch('/api/build/dream', {
           method: 'POST',
           body: JSON.stringify({
             characterName: origChar,
-            existingNotes: bState.memory?.dreamNotes || [],
-            chatMessages: sanitizeOutboundHistory(msgs),
-            playstyle: bState.playstyle,
+            existingNotes: existingMemory.dreamNotes,
+            existingMemory,
+            chatMessages: sanitizeOutboundHistory(msgs.slice(-30), 2400),
+            playstyle: existingMemory.playstyle,
+            allowProvider,
           }),
         });
-        if (bState.build?.characterName !== origChar || coachChatClearGen !== startClearGen) return;
+        if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq || coachChatClearGen !== startClearGen) return;
         if (res?.ok) {
           const curMsgs = bState.memory?.chatMessages || [];
           let cutIdx = -1;
@@ -3830,9 +3960,14 @@
           const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive];
           const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
+            ...(Array.isArray(res.decisions) ? { decisions: res.decisions } : {}),
+            // Dream consolidation leaves coreProfile untouched. A newer local goals edit must win.
+            ...(!bState.memory?.coreProfile && intakeSavingCharacter !== origChar && res.coreProfile ? { coreProfile: res.coreProfile } : {}),
             chatMessages: clearAfter ? newerMsgs : [...msgs.slice(-6), ...newerMsgs],
             chatArchive: archivedMsgs,
-          });
+          }, origChar);
+          if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq) return;
+          renderCoachIntake();
           renderCoachThread();
           if (savedOk) {
             showToast('Player Memory Saved!', 'Remembered your preferences & build decisions for future chats.');
@@ -3843,7 +3978,9 @@
           showToast('Memory Save Failed', res?.error || 'Could not consolidate memory right now.');
         }
       } catch (err) {
-        showToast('Memory Save Failed', err?.message || 'Could not reach server.');
+        if (bState.build?.characterName === origChar && savedBuildLoadSeq === startLoadSeq) showToast('Memory Save Failed', err?.message || 'Could not reach server.');
+      } finally {
+        dreamSaveInFlight = false;
       }
     }
 
@@ -3938,6 +4075,14 @@
         };
       }
       if (!q) return { ok: false, reply: 'Type a question first.', modelLabel: 'Build Coach' };
+      if (api.pobLoadMemory && !bState.memory) {
+        return { ok: false, busy: true, reply: 'Loading this character’s saved coaching goals. Please try again shortly.', modelLabel: 'Build Coach' };
+      }
+      if (slimModeEnabled() && !bState.engineStatus) {
+        const loadSeq = savedBuildLoadSeq;
+        await refreshStatus();
+        if (loadSeq !== savedBuildLoadSeq || !bState.build) return { ok: false, stale: true, reply: '', modelLabel: 'Build Coach' };
+      }
       if (bState.loadingChat) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
       }
@@ -3947,12 +4092,14 @@
       const turnBuild = bState.build;
       const turnChar = turnBuild.characterName;
       const turnImportedAt = turnBuild.importedAt;
+      const turnLoadSeq = savedBuildLoadSeq;
       const turnClearGen = coachChatClearGen;
       const campCtx = detectCampaignContext();
       const liveLevel = Number(state.autoCharacter?.level || turnBuild.level || 0) || undefined;
       const turnPlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
       const turnPobLab = bState.pobLab;
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
+      const turnCharacterMemory = coachingMemoryContext();
       const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
       const turnSelectedSkillGroups = getResolvedSelectedSkillGroups();
       const turnSelectedSkillNames = getResolvedSelectedSkillLabels();
@@ -4015,6 +4162,7 @@
           selectedMainSkills: turnSelectedSkillNames,
           playstyle: turnPlaystyle,
           dreamNotes: turnDreamNotes,
+          characterMemory: turnCharacterMemory,
           recommendationHistory: turnRecHistory,
           attachments: attachedNow,
           screenshots: Array.isArray(screenshots) ? screenshots.slice(0, 4) : [],
@@ -4032,7 +4180,7 @@
           method: 'POST',
           body: JSON.stringify(basePayload),
         });
-        if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+        if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
           return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
         }
 
@@ -4162,7 +4310,7 @@
             });
           }
 
-          if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
             return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
           simRound += 1;
@@ -4178,7 +4326,7 @@
               simFollowupToken: res.simFollowupToken || '',
             }),
           });
-          if (bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
             return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
         }
@@ -4237,7 +4385,11 @@
           playstyle: bState.playstyle,
           chatMessages: freshMsgs,
           localFeedbackLog,
-        });
+        }, turnChar);
+
+        if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
+        }
 
         if (res.recommendationSummary) {
           await addRecommendationHistory({
@@ -4245,6 +4397,10 @@
             summary: res.recommendationSummary,
             detail: q.slice(0, 140),
           });
+        }
+
+        if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+          return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
         }
 
         renderCoachThread();
@@ -4269,7 +4425,7 @@
           shouldAutoDream: freshMsgs.length >= 16,
         };
       } catch (err) {
-        if (source === 'coach' && userEntry && bState.memory?.chatMessages) {
+        if (savedBuildLoadSeq === turnLoadSeq && bState.build?.characterName === turnChar && source === 'coach' && userEntry && bState.memory?.chatMessages) {
           bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
           renderCoachThread();
         }
@@ -4370,13 +4526,16 @@
           res.build.targetBuildLabel = bState.targetBuildLabel;
         }
         await api.pobSaveBuild(res.build);
-        savedBuildLoadSeq += 1;
+        const importSeq = ++savedBuildLoadSeq;
         cancelActiveShopperUi();
         const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
         const nextCharName = String(res.build?.characterName || '').trim().toLowerCase();
         const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
         bState.build = res.build;
         bState.analysis = res.analysis;
+        bState.memory = null;
+        intakeFormCharacter = null;
+        renderCoachIntake();
         if (isSameCharUpdate && bState.aiPlan) {
           const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
           bState.shopperPlanStale = true;
@@ -4394,7 +4553,9 @@
         bState.playstyle = createDefaultPlaystyle();
         clearExportSelections();
         if (api.pobLoadMemory) {
-          bState.memory = await api.pobLoadMemory(res.build.characterName);
+          const memory = await api.pobLoadMemory(res.build.characterName);
+          if (savedBuildLoadSeq !== importSeq || bState.build !== res.build) return;
+          bState.memory = memory;
           if (bState.memory?.playstyle) {
             bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
           }
@@ -4404,7 +4565,7 @@
         syncPlaystyleControlsFromState();
         $('build-paste-input').value = '';
         $('build-paste-box').classList.add('hidden');
-        st.textContent = `✅ Loaded ${res.build.characterName}! ${hasSelectedMainSkills() ? 'Running local PoB2 Lab...' : 'Select your Main Damage Skill(s) on the left panel to begin!'}`;
+        st.textContent = `✅ Loaded ${res.build.characterName}! ${hasSelectedMainSkills() ? (slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Running local PoB2 Lab...') : 'Select your Main Damage Skill(s) on the left panel to begin!'}`;
         renderAll();
         await refreshStatus();
         runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
@@ -4794,11 +4955,11 @@
         });
       })();
 
-      $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false, isAuto: false }));
+      $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false, isAuto: false, explicitRefresh: true }));
       $('build-lab-cancel-btn')?.addEventListener('click', async () => {
         if (api.pobEngineCancel) await api.pobEngineCancel();
       });
-      $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true, isAuto: false }));
+      $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true, isAuto: false, explicitRefresh: true }));
       const handleLocatePobFolder = async () => {
         if (!api.pobPickCustomDir) return;
         const res = await api.pobPickCustomDir();
@@ -4883,6 +5044,15 @@
 
       $('build-coach-dream-btn')?.addEventListener('click', () => runDreamConsolidation({ clearAfter: true }));
       $('build-coach-clear-btn')?.addEventListener('click', () => clearActiveCoachChat({ silent: false }));
+      $('build-intake-save-btn')?.addEventListener('click', () => saveCoachIntake());
+      $('build-intake-skip-btn')?.addEventListener('click', () => saveCoachIntake({ skip: true }));
+      $('build-intake-edit-btn')?.addEventListener('click', () => {
+        if (!bState.build?.characterName || !bState.memory) return;
+        populateCoachIntake(bState.memory.coreProfile);
+        intakeEditing = true;
+        renderCoachIntake();
+        $('build-intake-goal')?.focus();
+      });
 
       api.onPobInstallProgress?.((data) => {
         const st = $('build-pob-progress');
@@ -4893,18 +5063,22 @@
 
       api.onPobImported?.(async (data) => {
         if (data?.build) {
-          savedBuildLoadSeq += 1;
+          const importSeq = ++savedBuildLoadSeq;
           if (bState.targetBuildInput) {
             data.build.targetBuildInput = bState.targetBuildInput;
             data.build.targetBuildLabel = bState.targetBuildLabel;
             await api.pobSaveBuild(data.build);
           }
+          if (savedBuildLoadSeq !== importSeq) return;
           cancelActiveShopperUi();
           const prevCharName = String(bState.build?.characterName || '').trim().toLowerCase();
           const nextCharName = String(data.build?.characterName || '').trim().toLowerCase();
           const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
           bState.build = data.build;
           bState.analysis = data.analysis || null;
+          bState.memory = null;
+          intakeFormCharacter = null;
+          renderCoachIntake();
           window.POE2_SYNC_POB_QUEST_BUFFS?.(data.build);
           if (isSameCharUpdate && bState.aiPlan) {
             const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -4927,7 +5101,9 @@
           $('build-export-drawer')?.classList.add('hidden');
           $('build-goal-result')?.classList.add('hidden');
           if (api.pobLoadMemory) {
-            bState.memory = await api.pobLoadMemory(data.build.characterName);
+            const memory = await api.pobLoadMemory(data.build.characterName);
+            if (savedBuildLoadSeq !== importSeq || bState.build !== data.build) return;
+            bState.memory = memory;
             if (bState.memory?.playstyle) {
               bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
             }
@@ -4945,7 +5121,7 @@
           showToast(
             'Character Imported from PoB2!',
             hasSelectedMainSkills()
-              ? `${data.build.characterName} · Syncing local PoB2 Lab...`
+              ? `${data.build.characterName} · ${slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Syncing local PoB2 Lab...'}`
               : `${data.build.characterName} · Select your Main Damage Skill(s) on the left panel!`
           );
           runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
@@ -4957,11 +5133,14 @@
       init() {
         wireEvents();
         if ($('build-autoclose-pob-chk')) $('build-autoclose-pob-chk').checked = Boolean(state.clientConfig?.autoClosePobAfterImport);
-        refreshTradeBrowserLabel();
-        refreshStatus();
+        if (!slimModeEnabled()) {
+          refreshTradeBrowserLabel();
+          refreshStatus();
+        }
         loadSavedBuildIfAny();
       },
       onTabOpened() {
+        buildTabOpened = true;
         if ($('build-autoclose-pob-chk')) $('build-autoclose-pob-chk').checked = Boolean(state.clientConfig?.autoClosePobAfterImport);
         refreshTradeBrowserLabel();
         refreshStatus();
@@ -4977,7 +5156,19 @@
         }
       },
       onHidden() {
+        buildTabOpened = false;
         hideActiveGemTooltip();
+      },
+      onSlimModeChanged() {
+        if (slimModeEnabled()) {
+          bState.labDeferredUntilTown = false;
+          if (!pendingLabExplicitRefresh) bState.pendingLabRescan = false;
+          // Discard stale work after any in-flight automatic native calculation returns.
+          if ((bState.loadingLab && !activeLabExplicitRefresh) || bState.shopperSimActive) bumpCalcRev();
+          updateShopperProgressDom();
+        }
+        renderLabEnginePill();
+        if (bState.build && bState.aiPlan) renderInstantAnalysisAndPlan();
       },
       onCharacterChanged(ch) {
         const nextName = String(ch?.name || '').trim();
@@ -4994,7 +5185,7 @@
           if (!doesLevelChangeAffectPob(prevLvl, nextLvl, bState.playstyle)) {
             return;
           }
-          if ((state.clientConfig?.pobLabAutoMode || 'town') !== 'manual' && bState.build?.rawXml && bState.engineStatus?.available) {
+          if (!slimModeEnabled() && (state.clientConfig?.pobLabAutoMode || 'town') !== 'manual' && bState.build?.rawXml && bState.engineStatus?.available) {
             if (state.currentZone && !isTownZoneName(state.currentZone)) {
               bState.labDeferredUntilTown = true;
               renderLabEnginePill();
@@ -5037,7 +5228,7 @@
       triggerUpdatePob: () => {
         $('build-smart-pob-btn')?.click();
       },
-      runDream: () => runDreamConsolidation({ clearAfter: false }),
+      runDream: () => runDreamConsolidation({ clearAfter: false, allowProvider: true }),
       clearActiveChat: (opts) => clearActiveCoachChat(opts),
       applyRecommendedMainSkills: (skillNames, opts) => applyRecommendedMainSkills(skillNames, opts),
       buildPublicFeedbackIssueUrl: (fb) => buildPublicFeedbackIssueUrl(fb),
