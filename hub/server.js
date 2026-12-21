@@ -9,7 +9,7 @@ const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
 const { answerQuestion, consolidateBuildMemory } = require('./ai');
-const { formatMandatoryMemoryBlock } = require('./coach-memory');
+const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
@@ -1536,6 +1536,7 @@ function createLocalHubServer({
           clarifyingQuestions: [],
           simRequests: [],
           recommendedMainSkills: null,
+          coreProfilePatch: null,
           appFeedback: null,
           sources: [],
         });
@@ -1553,6 +1554,8 @@ function createLocalHubServer({
 4. WEIGH CHARGE/INFUSION SUSTAIN & CATCH PoB-WARRIOR TRAPS (Ambrosia/Concoct, Hit and Run/Volt/Close Combat, Elemental Focus, Inhibitor, Rakiata's Flow vs Curses/Pen, Penetration 0% floor, Chaos 2x to ES, Stun/Ailment threshold on ES, Ranged Accuracy drop, Mana sustain).
 5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).
 6. SHARED CHARACTER MEMORY: Respect the supplied core character goals, hard constraints, and active decisions before recommending changes. Do not revive superseded decisions. Explicitly call out any conflict and ask the player before overriding a constraint.
+7. Distinguish confirmed player choices from your suggestions and hypothetical build advice.
+8. CHARACTER GOAL CORRECTIONS: ONLY when the player explicitly says their initial goals are wrong or explicitly chooses a new build path or preference, return a "coreProfilePatch" containing only the changed fields plus a brief plain-English "reason". Do not invent or infer a new goal from gear, recommendations, ordinary optimization, or an exploratory question. Otherwise return null. Allowed fields are targetContent (balanced|mapping|bossing), buttonComfort (chill|medium|combo), buildStyle (guided|diy|hybrid), economyMode (trade-budget|trade-high|ssf), plannedGoal, mustKeep, avoidThings and extraNotes. An explicitly requested removal can use an empty string for a text field. Keep plannedGoal and mustKeep at most 400 characters, avoidThings and extraNotes at most 300, and reason at most 200.
 
 Return STRICT JSON ONLY (no markdown fences):
 {
@@ -1561,6 +1564,7 @@ Return STRICT JSON ONLY (no markdown fences):
   "simRequests": [],
   "recommendedMainSkills": null,
   "playstylePatch": null,
+  "coreProfilePatch": null,
   "recommendationSummary": "",
   "appFeedback": null
 }`;
@@ -1619,6 +1623,7 @@ Return STRICT JSON ONLY (no markdown fences):
         simRound: safeRound,
         recommendedMainSkills: normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
+        coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
         recommendationSummary: typeof parsed?.recommendationSummary === 'string' && parsed.recommendationSummary.trim()
           ? parsed.recommendationSummary.trim().slice(0, 220)
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),

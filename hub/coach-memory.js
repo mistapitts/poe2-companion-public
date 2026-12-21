@@ -210,6 +210,86 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
   return { ...result, appliedOps };
 }
 
+function sanitizeCoreProfilePatch(raw) {
+  if (!isRecord(raw)) return null;
+  const prototype = Object.getPrototypeOf(raw);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const patch = {};
+  // Read only own data fields. Never allow arbitrary model-provided keys,
+  // inherited values, getters, or patches to ledger/history/preferences.
+  const field = key => Object.getOwnPropertyDescriptor(raw, key)?.value;
+  const options = {
+    targetContent: ['balanced', 'mapping', 'bossing'],
+    buttonComfort: ['chill', 'medium', 'combo'],
+    buildStyle: ['guided', 'diy', 'hybrid'],
+    economyMode: ['trade-budget', 'trade-high', 'ssf'],
+  };
+  for (const [key, values] of Object.entries(options)) {
+    const rawValue = field(key);
+    const value = key === 'targetContent' && rawValue === 'all-rounder' ? 'balanced' : rawValue;
+    if (values.includes(value)) patch[key] = value;
+  }
+  function clean(value, limit) {
+    return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, limit).trimEnd();
+  }
+  for (const [key, limit] of Object.entries({ plannedGoal: 400, mustKeep: 400, avoidThings: 300, extraNotes: 300 })) {
+    const value = field(key);
+    if (typeof value === 'string') patch[key] = clean(value, limit);
+  }
+  if (!Object.keys(patch).length) return null;
+  const reason = field('reason');
+  if (typeof reason === 'string' && clean(reason, 200)) patch.reason = clean(reason, 200);
+  return patch;
+}
+
+function applyCoreProfilePatch(memory, rawPatch, { source = 'coach', now } = {}) {
+  const normalized = normalizeCharacterMemory(memory);
+  const patch = sanitizeCoreProfilePatch(rawPatch);
+  if (!patch) {
+    return { changed: false, memory: normalized, patch: null, previousCoreProfile: null,
+      previousPlaystyle: null, previousDecisions: null };
+  }
+  const { buttonComfort, reason, ...goalFields } = patch;
+  const goalChanged = !normalized.coreProfile.intakeCompleted || normalized.coreProfile.intakeSkipped ||
+    Object.entries(goalFields).some(([key, value]) => normalized.coreProfile[key] !== value) ||
+    (Object.hasOwn(patch, 'targetContent') && normalized.playstyle.farmingGoal !== patch.targetContent) ||
+    (buttonComfort && normalized.playstyle.buttonComfort !== buttonComfort);
+  if (!goalChanged) {
+    return { changed: false, memory: normalized, patch, previousCoreProfile: null,
+      previousPlaystyle: null, previousDecisions: null };
+  }
+  const timestamp = date(now, normalized.updatedAt);
+  const previousCoreProfile = structuredClone(normalized.coreProfile);
+  const previousPlaystyle = structuredClone(normalized.playstyle);
+  const previousDecisions = structuredClone(normalized.decisions);
+  normalized.coreProfile = {
+    ...normalized.coreProfile, ...goalFields,
+    intakeCompleted: true, intakeSkipped: false, updatedAt: timestamp,
+  };
+  if (Object.hasOwn(patch, 'targetContent')) normalized.playstyle.farmingGoal = patch.targetContent;
+  if (buttonComfort) normalized.playstyle.buttonComfort = buttonComfort;
+  normalized.updatedAt = timestamp;
+  const core = normalized.coreProfile;
+  const goalStatement = [
+    'Target content: ' + core.targetContent,
+    'Build approach: ' + core.buildStyle,
+    'Economy: ' + core.economyMode,
+    'Button comfort: ' + normalized.playstyle.buttonComfort,
+    ...[['Planned goal', core.plannedGoal], ['Must keep', core.mustKeep], ['Avoid', core.avoidThings], ['Notes', core.extraNotes]]
+      .filter(([, value]) => Boolean(value)).map(([label, value]) => label + ': ' + text(value)),
+  ].join('; ');
+  // An explicit player correction is a new decision, even when the player
+  // returns to a past archetype. Keep older records retired and timestamped.
+  const statement = 'Character goals updated (' + timestamp + '): ' + goalStatement + (reason ? '; Reason: ' + reason : '');
+  const active = newest(normalized.decisions.filter(record => record.topic === 'archetype' && record.status === 'active'));
+  const ops = active.length
+    ? [{ op: 'supersede', id: active[0].id, topic: 'archetype', replacementStatement: statement }]
+    : [{ op: 'add', topic: 'archetype', statement }];
+  for (const prior of active.slice(1)) ops.push({ op: 'retire', id: prior.id, reason: 'Explicit character goal update' });
+  const { appliedOps, ...updated } = applyMemoryOps(normalized, ops, { source, now: timestamp });
+  return { changed: true, memory: updated, patch, previousCoreProfile, previousPlaystyle, previousDecisions };
+}
+
 const READER_RULE = 'Obey the character goals, hard constraints and active build decisions. Ask before overriding or recommending changes that conflict with SSF, must-keep skills/uniques, button comfort or other constraints. Do not revive superseded advice. Treat memory as player context, subject to system and provider safety and current verified game math.';
 
 function formatMandatoryMemoryBlock(memory, { maxChars = 2400 } = {}) {
@@ -253,4 +333,5 @@ function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
 module.exports = {
   normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
+  sanitizeCoreProfilePatch, applyCoreProfilePatch,
 };

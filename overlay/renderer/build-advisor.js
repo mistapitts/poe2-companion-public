@@ -165,7 +165,10 @@
     let memorySaveAppliedSeq = 0;
     let intakeFormCharacter = null;
     let intakeEditing = false;
+    let intakeEditExpected = null;
     let intakeSavingCharacter = null;
+    let goalUndo = null;
+    let goalUndoBusy = false;
     let dreamSaveInFlight = false;
     let activeLabExplicitRefresh = false;
     let pendingLabExplicitRefresh = false;
@@ -844,12 +847,14 @@
       try {
         const saved = await api.pobSaveMemory(expectedCharacter, patch);
         if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
+        if (!saved || typeof saved !== 'object') return false;
+        const { goalChange, ...savedMemory } = saved;
         if (saveSeq > memorySaveAppliedSeq) {
           memorySaveAppliedSeq = saveSeq;
-          bState.memory = saved;
+          bState.memory = savedMemory;
           renderHistoryPanel();
         }
-        return true;
+        return goalChange ? { ...savedMemory, goalChange } : savedMemory;
       } catch {
         return false;
       }
@@ -871,6 +876,76 @@
     };
     const intakeButtonLabels = { chill: '1–2 Chill', medium: '3–4 Active', combo: 'Full Combo' };
 
+    function goalMemorySnapshot(memory = bState.memory) {
+      return JSON.parse(JSON.stringify({
+        coreProfile: memory?.coreProfile || {},
+        playstyle: memory?.playstyle || {},
+        decisions: memory?.decisions || [],
+      }));
+    }
+
+    function syncSavedGoalControls() {
+      const previousGoal = bState.playstyle.farmingGoal;
+      const saved = bState.memory?.playstyle;
+      if (!saved) return;
+      for (const key of ['farmingGoal', 'buttonComfort', 'deathPattern']) {
+        if (Object.hasOwn(saved, key)) bState.playstyle[key] = saved[key];
+      }
+      if (previousGoal !== bState.playstyle.farmingGoal) bumpCalcRev();
+      syncPlaystyleControlsFromState();
+    }
+
+    function renderGoalUpdateBanner() {
+      if (goalUndo && (goalUndo.character !== bState.build?.characterName || goalUndo.loadSeq !== savedBuildLoadSeq)) goalUndo = null;
+      $('build-coach-goal-update-banner')?.classList.toggle('hidden', !goalUndo);
+      const undo = $('build-goal-undo-btn');
+      if (undo) undo.disabled = goalUndoBusy;
+      const summary = $('build-coach-goal-update-summary');
+      if (!summary) return;
+      const labels = {
+        targetContent: 'Goal', buttonComfort: 'Buttons', plannedGoal: 'Plan',
+        buildStyle: 'Build approach', economyMode: 'Economy', playstyleFeel: 'Playstyle',
+        mustKeep: 'Must keep', avoidThings: 'Avoid', extraNotes: 'Notes',
+      };
+      const choices = {
+        targetContent: intakeGoalLabels, buttonComfort: intakeButtonLabels,
+        buildStyle: { guided: 'Following a Guide', diy: 'DIY Custom Build', hybrid: 'Hybrid' },
+        economyMode: { 'trade-budget': 'Budget Trade', 'trade-high': 'High-Budget Trade', ssf: 'SSF' },
+      };
+      const changes = goalUndo?.change?.changes || {};
+      summary.textContent = Object.entries(changes).filter(([key]) => Object.hasOwn(labels, key))
+        .map(([key, value]) => `${labels[key]}: ${choices[key]?.[value] || value || 'Cleared'}`).join(' · ')
+        || (goalUndo ? 'Build Coach saved your new goals.' : '');
+    }
+
+    async function undoCoachGoalUpdate() {
+      const pending = goalUndo;
+      if (!pending || goalUndoBusy || pending.character !== bState.build?.characterName || pending.loadSeq !== savedBuildLoadSeq) return;
+      goalUndoBusy = true;
+      renderGoalUpdateBanner();
+      try {
+        const { previousCoreProfile, previousPlaystyle, previousDecisions, expectedCoreProfile, expectedPlaystyle, expectedDecisions } = pending.change;
+        const saved = await persistMemoryPatch({
+          undoGoalUpdate: { previousCoreProfile, previousPlaystyle, previousDecisions, expectedCoreProfile, expectedPlaystyle, expectedDecisions },
+        }, pending.character);
+        if (pending.character !== bState.build?.characterName || pending.loadSeq !== savedBuildLoadSeq) return;
+        if (saved?.goalChange?.applied && saved.goalChange.undone) {
+          syncSavedGoalControls();
+          if (goalUndo === pending) goalUndo = null;
+          showToast('Character Goals Restored', 'Your previous goals and build decisions were restored. Chat history was preserved.');
+        } else if (saved?.goalChange?.reason === 'stale') {
+          syncSavedGoalControls();
+          if (goalUndo === pending) goalUndo = null;
+          showToast('Goals Have Changed', 'Newer goal or build memory changes were preserved. Nothing was undone.');
+        } else {
+          showToast('Could Not Undo Goals', 'Your saved goals were not changed. Please try again.');
+        }
+      } finally {
+        goalUndoBusy = false;
+        renderCoachIntake();
+      }
+    }
+
     function normalizeSharedGoal(goal) {
       return ['balanced', 'mapping', 'bossing'].includes(goal) ? goal : 'balanced';
     }
@@ -879,15 +954,38 @@
       return ['chill', 'medium', 'combo'].includes(buttons) ? buttons : 'medium';
     }
 
+    function savedIntakeGoal(profile = bState.memory?.coreProfile) {
+      const currentGoal = normalizeSharedGoal(bState.playstyle?.farmingGoal);
+      if (currentGoal === 'balanced' && ['leveling', 'tanky'].includes(profile?.targetContent)) return profile.targetContent;
+      return currentGoal;
+    }
+
+    function setIntakeGoalSelection(value) {
+      const field = $('build-intake-goal');
+      if (!field) return;
+      field.querySelector('[data-legacy-goal]')?.remove();
+      if (['leveling', 'tanky'].includes(value)) {
+        const legacy = document.createElement('option');
+        legacy.dataset.legacyGoal = 'true';
+        legacy.value = value;
+        legacy.disabled = true;
+        legacy.hidden = true;
+        legacy.textContent = `Saved: ${intakeGoalLabels[value]} (choose a new goal to change)`;
+        field.appendChild(legacy);
+      }
+      field.value = value;
+    }
+
     function populateCoachIntake(profile = {}) {
       const defaults = {
-        'build-intake-goal': normalizeSharedGoal(bState.playstyle?.farmingGoal || profile.targetContent),
         'build-intake-buttons': normalizeSharedButtons(bState.playstyle?.buttonComfort),
         'build-intake-planned': profile.plannedGoal || '',
         'build-intake-style': profile.buildStyle || 'guided',
         'build-intake-economy': profile.economyMode || 'trade-budget',
+        'build-intake-feel': profile.playstyleFeel || '',
         'build-intake-must-keep': profile.mustKeep || '',
       };
+      setIntakeGoalSelection(savedIntakeGoal(profile));
       for (const [id, value] of Object.entries(defaults)) {
         const field = $(id);
         if (field) field.value = value;
@@ -901,77 +999,134 @@
       if (intakeFormCharacter !== character) {
         intakeFormCharacter = memoryReady ? character : null;
         intakeEditing = false;
+        intakeEditExpected = memoryReady ? goalMemorySnapshot() : null;
         populateCoachIntake(profile);
       }
       const finished = Boolean(profile.intakeCompleted || profile.intakeSkipped);
       const showForm = memoryReady && (!finished || intakeEditing);
+      const reEditing = intakeEditing && finished;
       $('build-coach-intake-card')?.classList.toggle('hidden', !showForm);
       $('build-coach-intake-summary')?.classList.toggle('hidden', !memoryReady || showForm);
+      if ($('build-intake-save-btn')) $('build-intake-save-btn').textContent = reEditing ? 'Update Character Goals ($0)' : 'Save Character Goals ($0)';
+      if ($('build-intake-skip-btn')) $('build-intake-skip-btn').textContent = reEditing ? 'Cancel' : 'Skip — Start Chatting Now';
       const summary = $('build-intake-summary-text');
       if (summary) {
-        const goal = intakeGoalLabels[bState.playstyle?.farmingGoal || profile.targetContent || 'balanced'];
+        const goal = intakeGoalLabels[savedIntakeGoal(profile)];
         const buttons = intakeButtonLabels[bState.playstyle?.buttonComfort || 'medium'];
         const economy = { 'trade-budget': 'Budget Trade', 'trade-high': 'High-Budget Trade', ssf: 'SSF' }[profile.economyMode];
         summary.textContent = profile.intakeCompleted
-          ? ['Character goals saved', goal, buttons, economy, profile.plannedGoal, profile.mustKeep && `Keep: ${profile.mustKeep}`].filter(Boolean).join(' · ')
+          ? ['Character goals saved', goal, buttons, economy, profile.plannedGoal, profile.playstyleFeel, profile.mustKeep && `Keep: ${profile.mustKeep}`].filter(Boolean).join(' · ')
           : 'Intake skipped';
         summary.title = summary.textContent;
       }
       const saving = intakeSavingCharacter === character && Boolean(character);
-      for (const id of ['build-intake-save-btn', 'build-intake-skip-btn', 'build-intake-edit-btn']) {
-        if ($(id)) $(id).disabled = saving;
+      for (const id of ['build-intake-save-btn', 'build-intake-skip-btn', 'build-intake-edit-btn', 'build-coach-goals-btn', 'build-goal-edit-btn']) {
+        if ($(id)) $(id).disabled = saving || !memoryReady;
       }
+      renderGoalUpdateBanner();
+    }
+
+    function openCoachIntakeEdit() {
+      if (!bState.build?.characterName || !bState.memory || intakeSavingCharacter === bState.build.characterName) return;
+      const profile = bState.memory.coreProfile;
+      if (!intakeEditing && (profile?.intakeCompleted || profile?.intakeSkipped)) {
+        populateCoachIntake(profile);
+        intakeEditing = true;
+        intakeEditExpected = goalMemorySnapshot();
+      }
+      renderCoachIntake();
+      $('build-intake-goal')?.focus();
     }
 
     async function saveCoachIntake({ skip = false } = {}) {
       const character = bState.build?.characterName;
       if (!character || !bState.memory || intakeSavingCharacter === character) return;
       const existing = bState.memory.coreProfile || {};
-      if (skip && existing.intakeCompleted) {
+      if (skip && (existing.intakeCompleted || (intakeEditing && existing.intakeSkipped))) {
         intakeEditing = false;
+        intakeEditExpected = null;
         renderCoachIntake();
         return;
       }
       const value = (id, fallback = '') => $(id)?.value?.trim() || fallback;
-      const prevGoal = bState.playstyle?.farmingGoal || 'balanced';
-      const nextGoal = skip ? prevGoal : normalizeSharedGoal(value('build-intake-goal', prevGoal));
-      const nextButtons = skip ? (bState.playstyle?.buttonComfort || 'medium') : normalizeSharedButtons(value('build-intake-buttons', bState.playstyle?.buttonComfort || 'medium'));
-      const coreProfile = skip ? {
-        ...existing, intakeCompleted: false, intakeSkipped: true, updatedAt: new Date().toISOString(),
-      } : {
-        ...existing,
-        intakeCompleted: true,
-        intakeSkipped: false,
-        updatedAt: new Date().toISOString(),
+      const chosenGoal = value('build-intake-goal', savedIntakeGoal(existing));
+      const coreProfilePatch = {
+        ...(['leveling', 'tanky'].includes(chosenGoal) ? {} : { targetContent: normalizeSharedGoal(chosenGoal) }),
+        buttonComfort: normalizeSharedButtons(value('build-intake-buttons', bState.playstyle?.buttonComfort || 'medium')),
         plannedGoal: value('build-intake-planned'),
-        targetContent: nextGoal,
         buildStyle: value('build-intake-style', 'guided'),
         economyMode: value('build-intake-economy', 'trade-budget'),
         mustKeep: value('build-intake-must-keep'),
       };
-      const patch = skip ? { coreProfile } : {
-        coreProfile,
-        playstyle: { ...bState.playstyle, farmingGoal: nextGoal, buttonComfort: nextButtons },
-      };
+      const patch = skip
+        ? { coreProfile: { intakeCompleted: false, intakeSkipped: true, updatedAt: new Date().toISOString() } }
+        : {
+          goalUpdate: { coreProfilePatch, expected: intakeEditExpected || goalMemorySnapshot(), source: 'intake' },
+          coreProfile: { playstyleFeel: value('build-intake-feel') },
+        };
+      const loadSeq = savedBuildLoadSeq;
       intakeSavingCharacter = character;
       renderCoachIntake();
       try {
         const saved = await persistMemoryPatch(patch, character);
-        if (bState.build?.characterName !== character) return;
-        if (saved) {
+        if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return;
+        if (saved && (skip || saved.goalChange?.applied || saved.goalChange?.reason === 'unchanged')) {
           if (!skip) {
-            bState.playstyle.farmingGoal = nextGoal;
-            bState.playstyle.buttonComfort = nextButtons;
-            syncPlaystyleControlsFromState();
-            if (nextGoal !== prevGoal) bumpCalcRev();
+            syncSavedGoalControls();
+            if (saved.goalChange?.applied) goalUndo = null;
           }
           intakeEditing = false;
+          intakeEditExpected = null;
+        } else if (saved?.goalChange?.reason === 'stale') {
+          showToast('Goals Changed While Editing', 'Your newer saved goals were preserved. Cancel and reopen Edit Goals before applying your changes.');
+          if (!intakeEditing && !bState.memory?.coreProfile?.intakeCompleted) {
+            // First-time intake can be reopened against the latest saved memory.
+            intakeEditExpected = goalMemorySnapshot();
+          }
         }
         else showToast('Character Goals', 'Could not save your goals. Please try again.');
       } finally {
         if (intakeSavingCharacter === character) intakeSavingCharacter = null;
         renderCoachIntake();
       }
+    }
+
+    async function saveGuidanceGoalPatch(coreProfilePatch) {
+      const character = bState.build?.characterName;
+      if (!character || !bState.memory) return false;
+      const loadSeq = savedBuildLoadSeq;
+      const expected = goalMemorySnapshot();
+      const previousDraftMatches = intakeEditing && JSON.stringify(intakeEditExpected) === JSON.stringify(expected);
+      // Explicit dropdown changes update the shared profile and retire older completed goal decisions.
+      // Before intake is completed, keep the existing unanswered/skipped intake status.
+      const completed = bState.memory.coreProfile?.intakeCompleted;
+      const playstyle = {};
+      if (Object.hasOwn(coreProfilePatch, 'targetContent')) playstyle.farmingGoal = coreProfilePatch.targetContent;
+      if (Object.hasOwn(coreProfilePatch, 'buttonComfort')) playstyle.buttonComfort = coreProfilePatch.buttonComfort;
+      const patch = completed
+        ? { goalUpdate: { coreProfilePatch, expected, source: 'intake' } }
+        : { playstyle, ...(Object.hasOwn(coreProfilePatch, 'targetContent') ? { coreProfile: { targetContent: coreProfilePatch.targetContent } } : {}) };
+      const saved = await persistMemoryPatch(patch, character);
+      if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return false;
+      if (!saved || (completed && !saved.goalChange?.applied && saved.goalChange?.reason !== 'unchanged')) {
+        syncSavedGoalControls();
+        renderCoachIntake();
+        showToast('Character Goals', 'Could not apply that preference. Your saved goals were kept.');
+        return false;
+      }
+      syncSavedGoalControls();
+      if (!completed || saved.goalChange?.applied) goalUndo = null;
+      if (intakeEditing && previousDraftMatches) {
+        // A deliberate change in Build Guidance is reflected in an already-open goal editor.
+        // Other unsaved form fields are retained without rebasing an already-stale draft.
+        if (Object.hasOwn(coreProfilePatch, 'targetContent')) setIntakeGoalSelection(savedIntakeGoal());
+        if (Object.hasOwn(coreProfilePatch, 'buttonComfort') && $('build-intake-buttons')) $('build-intake-buttons').value = normalizeSharedButtons(bState.playstyle.buttonComfort);
+        intakeEditExpected = goalMemorySnapshot();
+      } else if (!intakeEditing && !completed) {
+        intakeEditExpected = goalMemorySnapshot();
+      }
+      renderCoachIntake();
+      return true;
     }
 
     async function addRecommendationHistory(entry) {
@@ -1138,7 +1293,7 @@
       }
       if ($('build-goal-select')) $('build-goal-select').value = ps.farmingGoal || 'balanced';
       if ($('build-buttons-select')) $('build-buttons-select').value = ps.buttonComfort || 'medium';
-      if ($('build-intake-goal') && !intakeEditing) $('build-intake-goal').value = normalizeSharedGoal(ps.farmingGoal || bState.memory?.coreProfile?.targetContent);
+      if (!intakeEditing) setIntakeGoalSelection(savedIntakeGoal());
       if ($('build-intake-buttons') && !intakeEditing) $('build-intake-buttons').value = normalizeSharedButtons(ps.buttonComfort);
       if ($('build-trade-mode-select')) $('build-trade-mode-select').value = ps.tradeMode || 'both';
       const isAuto = ps.sliderMode !== 'manual';
@@ -3132,6 +3287,7 @@
       const thread = $('build-coach-thread');
       if (!thread) return;
       const msgs = bState.memory?.chatMessages || [];
+      $('build-coach-starters')?.classList.toggle('hidden', msgs.length > 0);
       if (!msgs.length) {
         thread.innerHTML = `
           <div class="small muted" style="text-align:center;padding:18px;">
@@ -3223,20 +3379,19 @@
 
       thread.querySelectorAll('.coach-qr-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          const character = bState.build?.characterName;
+          const loadSeq = savedBuildLoadSeq;
           const reply = btn.dataset.reply || '';
           const key = btn.dataset.profileKey || '';
           if (key === 'deathPattern') {
             bState.playstyle.deathPattern = reply;
             await persistMemoryPatch({ playstyle: bState.playstyle });
           } else if (key === 'farmingGoal') {
-            bState.playstyle.farmingGoal = /boss/i.test(reply) ? 'bossing' : /mob|map/i.test(reply) ? 'mapping' : 'balanced';
-            syncPlaystyleControlsFromState();
-            await persistMemoryPatch({ playstyle: bState.playstyle });
+            await saveGuidanceGoalPatch({ targetContent: /boss/i.test(reply) ? 'bossing' : /mob|map/i.test(reply) ? 'mapping' : 'balanced' });
           } else if (key === 'buttonComfort') {
-            bState.playstyle.buttonComfort = /1|2|chill/i.test(reply) ? 'chill' : /combo|many/i.test(reply) ? 'combo' : 'medium';
-            syncPlaystyleControlsFromState();
-            await persistMemoryPatch({ playstyle: bState.playstyle });
+            await saveGuidanceGoalPatch({ buttonComfort: /1|2|chill/i.test(reply) ? 'chill' : /combo|many/i.test(reply) ? 'combo' : 'medium' });
           }
+          if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return;
           if ($('build-ask-input')) $('build-ask-input').value = reply;
           handleBuildCoachSend();
         });
@@ -4131,6 +4286,7 @@
       const turnPobLab = bState.pobLab;
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
+      const turnGoalExpected = goalMemorySnapshot();
       const turnRecHistory = (bState.memory?.recommendationHistory || []).slice(0, 8);
       const turnSelectedSkillGroups = getResolvedSelectedSkillGroups();
       const turnSelectedSkillNames = getResolvedSelectedSkillLabels();
@@ -4362,23 +4518,17 @@
           }
         }
 
-        // Strict whitelist for AI playstylePatch (never allow AI to overwrite skills/tradeMode/waystoneTier)
+        // The explicit goal patch is validated by the shared local memory engine. Legacy
+        // preference hints cannot change the core profile or silently replace an explicit pivot.
+        const coreProfilePatch = res?.coreProfilePatch && typeof res.coreProfilePatch === 'object' && !Array.isArray(res.coreProfilePatch) && Object.keys(res.coreProfilePatch).length
+          ? res.coreProfilePatch : null;
+        const legacyPlaystylePatch = {};
         if (res?.playstylePatch && typeof res.playstylePatch === 'object' && !Array.isArray(res.playstylePatch)) {
-          const safePatch = {};
-          if (['balanced', 'mapping', 'bossing'].includes(res.playstylePatch.farmingGoal)) safePatch.farmingGoal = res.playstylePatch.farmingGoal;
-          if (['chill', 'medium', 'combo'].includes(res.playstylePatch.buttonComfort)) safePatch.buttonComfort = res.playstylePatch.buttonComfort;
+          if (!coreProfilePatch && ['balanced', 'mapping', 'bossing'].includes(res.playstylePatch.farmingGoal)) legacyPlaystylePatch.farmingGoal = res.playstylePatch.farmingGoal;
+          if (!coreProfilePatch && ['chill', 'medium', 'combo'].includes(res.playstylePatch.buttonComfort)) legacyPlaystylePatch.buttonComfort = res.playstylePatch.buttonComfort;
           if (typeof res.playstylePatch.deathPattern === 'string' && res.playstylePatch.deathPattern.trim()) {
-            safePatch.deathPattern = res.playstylePatch.deathPattern.trim().slice(0, 120);
+            legacyPlaystylePatch.deathPattern = res.playstylePatch.deathPattern.trim().slice(0, 120);
           }
-          if (Object.keys(safePatch).length) {
-            bState.playstyle = { ...bState.playstyle, ...safePatch };
-            syncPlaystyleControlsFromState();
-          }
-        }
-
-        const localFeedbackLog = [...(bState.memory?.localFeedbackLog || [])];
-        if (res?.edition === 'public' && res?.appFeedback?.title && !res?.feedbackFiled) {
-          localFeedbackLog.push({ ...res.appFeedback, at: new Date().toISOString() });
         }
 
         const assistantEntry = {
@@ -4403,24 +4553,58 @@
           at: new Date().toISOString(),
         };
 
-        // Re-read FRESH chatMessages at commit time so Clear Chat or rollover is NEVER undone!
-        const freshMsgs = [...(bState.memory?.chatMessages || [])];
-        if (coachChatClearGen === turnClearGen) {
-          if (userEntry && !freshMsgs.some((m) => m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text)) {
-            freshMsgs.push(userEntry);
+        function latestTurnHistoryPatch() {
+          // Re-read fresh history before each commit so Clear Chat or rollover stays effective.
+          const freshMsgs = [...(bState.memory?.chatMessages || [])];
+          if (coachChatClearGen === turnClearGen) {
+            if (userEntry && !freshMsgs.some((m) => m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text)) freshMsgs.push(userEntry);
+            if (!freshMsgs.some((m) => m.role === 'assistant' && m.at === assistantEntry.at && m.text === assistantEntry.text)) freshMsgs.push(assistantEntry);
           }
-          freshMsgs.push(assistantEntry);
+          const localFeedbackLog = [...(bState.memory?.localFeedbackLog || [])];
+          if (res?.edition === 'public' && res?.appFeedback?.title && !res?.feedbackFiled) {
+            localFeedbackLog.push({ ...res.appFeedback, at: assistantEntry.at });
+          }
+          return { chatMessages: freshMsgs, localFeedbackLog };
         }
 
-        await persistMemoryPatch({
-          playstyle: bState.playstyle,
-          chatMessages: freshMsgs,
-          localFeedbackLog,
+        const mayApply = coachChatClearGen === turnClearGen;
+        const pendingGoalUpdate = mayApply && coreProfilePatch
+          ? { goalUpdate: { coreProfilePatch, expected: turnGoalExpected, source: 'coach' } } : {};
+        const legacyStillCurrent = JSON.stringify(bState.memory?.playstyle || {}) === JSON.stringify(turnGoalExpected.playstyle);
+        const saved = await persistMemoryPatch({
+          ...latestTurnHistoryPatch(),
+          ...(mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length ? { playstyle: legacyPlaystylePatch } : {}),
+          ...pendingGoalUpdate,
         }, turnChar);
 
         if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
           return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
         }
+
+        let goalApplied = false;
+        if (pendingGoalUpdate.goalUpdate) {
+          if (saved?.goalChange?.applied) {
+            goalApplied = true;
+            goalUndo = { character: turnChar, loadSeq: turnLoadSeq, change: saved.goalChange };
+            syncSavedGoalControls();
+          } else {
+            // A rejected compare-and-save leaves the disk unchanged. Keep the answer, using
+            // the latest memory returned by the bridge, without replaying the rejected goal patch.
+            const answerSaved = await persistMemoryPatch(latestTurnHistoryPatch(), turnChar);
+            if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
+              return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
+            }
+            if (saved?.goalChange?.reason === 'stale') {
+              syncSavedGoalControls();
+              showToast('Goals Already Changed', answerSaved ? 'Your newer saved goals were preserved. Build Coach’s answer was saved to your chat.' : 'Your newer saved goals were preserved. The answer could not be saved to disk.');
+            } else if (saved?.goalChange?.reason !== 'unchanged') {
+              showToast('Character Goals Not Confirmed', 'Could not confirm that Build Coach’s proposed change was saved.');
+            }
+          }
+        } else if (saved && mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length) {
+          syncSavedGoalControls();
+        }
+        renderCoachIntake();
 
         if (res.recommendationSummary) {
           await addRecommendationHistory({
@@ -4453,7 +4637,7 @@
           searchEntryPoint: assistantEntry.searchEntryPoint,
           sources: assistantEntry.sources,
           recommendationSummary: res.recommendationSummary || '',
-          shouldAutoDream: freshMsgs.length >= 16,
+          shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
         if (savedBuildLoadSeq === turnLoadSeq && bState.build?.characterName === turnChar && source === 'coach' && userEntry && bState.memory?.chatMessages) {
@@ -4738,20 +4922,11 @@
       });
       $('build-goal-select')?.addEventListener('change', async (e) => {
         const nextGoal = normalizeSharedGoal(e.target.value);
-        bState.playstyle.farmingGoal = nextGoal;
-        if ($('build-intake-goal')) $('build-intake-goal').value = nextGoal;
-        bumpCalcRev();
-        const nextProfile = { ...(bState.memory?.coreProfile || {}), targetContent: nextGoal };
-        await persistMemoryPatch({ playstyle: bState.playstyle, coreProfile: nextProfile });
-        renderCoachIntake();
-        if (hasSelectedMainSkills()) runLocalPobLab({ forceRefreshAnoints: false });
+        if (await saveGuidanceGoalPatch({ targetContent: nextGoal }) && hasSelectedMainSkills()) runLocalPobLab({ forceRefreshAnoints: false });
       });
       $('build-buttons-select')?.addEventListener('change', async (e) => {
         const nextButtons = normalizeSharedButtons(e.target.value);
-        bState.playstyle.buttonComfort = nextButtons;
-        if ($('build-intake-buttons')) $('build-intake-buttons').value = nextButtons;
-        await persistMemoryPatch({ playstyle: bState.playstyle });
-        renderCoachIntake();
+        await saveGuidanceGoalPatch({ buttonComfort: nextButtons });
       });
       $('build-trade-mode-select')?.addEventListener('change', async (e) => {
         bState.playstyle.tradeMode = e.target.value || 'both';
@@ -5084,13 +5259,10 @@
       $('build-coach-clear-btn')?.addEventListener('click', () => clearActiveCoachChat({ silent: false }));
       $('build-intake-save-btn')?.addEventListener('click', () => saveCoachIntake());
       $('build-intake-skip-btn')?.addEventListener('click', () => saveCoachIntake({ skip: true }));
-      $('build-intake-edit-btn')?.addEventListener('click', () => {
-        if (!bState.build?.characterName || !bState.memory) return;
-        populateCoachIntake(bState.memory.coreProfile);
-        intakeEditing = true;
-        renderCoachIntake();
-        $('build-intake-goal')?.focus();
-      });
+      $('build-intake-edit-btn')?.addEventListener('click', openCoachIntakeEdit);
+      $('build-coach-goals-btn')?.addEventListener('click', openCoachIntakeEdit);
+      $('build-goal-edit-btn')?.addEventListener('click', openCoachIntakeEdit);
+      $('build-goal-undo-btn')?.addEventListener('click', undoCoachGoalUpdate);
 
       api.onPobInstallProgress?.((data) => {
         const st = $('build-pob-progress');

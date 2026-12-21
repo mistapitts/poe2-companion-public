@@ -533,6 +533,7 @@
             <div id="build-sub-coach" class="build-sub-pane build-coach-pane hidden">
               <div class="build-coach-topbar">
                 <div class="form-actions">
+                  <button type="button" id="build-coach-goals-btn" class="btn btn-secondary btn-sm">🎯 Edit Goals</button>
                   <button id="build-coach-attach-clip-btn" class="btn btn-secondary btn-sm" title="Copy any item in PoE 2 (Ctrl+C) and attach it here with live PoB2 stats">📎 Attach Copied Item</button>
                   <button id="build-coach-history-toggle-btn" class="btn btn-secondary btn-sm">📜 History (<span id="build-history-count">0</span>)</button>
                 </div>
@@ -544,6 +545,13 @@
               <div class="muted small build-dream-disclosure">Manual Save Memory may send recent chat and saved goals to your configured Memory/Rollover AI provider and incur BYOK charges. Automatic consolidation stays on your PC.</div>
               <div id="build-history-panel" class="build-history-panel hidden"></div>
               <div id="build-coach-freshness-wrap" class="build-freshness-box hidden"></div>
+              <div id="build-coach-goal-update-banner" class="build-coach-goal-update-banner hidden" role="status">
+                <div><strong class="gold-text">Character goals updated</strong><span id="build-coach-goal-update-summary" class="small"></span></div>
+                <div class="form-actions">
+                  <button type="button" id="build-goal-undo-btn" class="btn btn-secondary btn-sm">↩ Undo</button>
+                  <button type="button" id="build-goal-edit-btn" class="btn btn-secondary btn-sm">🎯 Edit Goals</button>
+                </div>
+              </div>
               <section id="build-coach-intake-card" class="build-coach-intake-card hidden" aria-labelledby="build-intake-title">
                 <div class="build-intake-heading">
                   <strong id="build-intake-title" class="gold-text">Character Coaching Setup ($0 · Instant · Saved per Character)</strong>
@@ -580,6 +588,7 @@
                       <option value="ssf">SSF</option>
                     </select>
                   </label>
+                  <label>Playstyle / Feel<input id="build-intake-feel" maxlength="400" type="text" placeholder="Chill mapping, prefer short skill rotations" /></label>
                   <label>Special Skills, Uniques or Mechanics to Keep<input id="build-intake-must-keep" maxlength="400" type="text" placeholder="Keep Lightning Spear + Choir of the Storm" /></label>
                 </div>
                 <div class="form-actions">
@@ -592,7 +601,7 @@
               </div>
               <div id="build-coach-thread" class="build-coach-thread"></div>
               <div id="build-coach-live-trace" class="status-line hidden"></div>
-              <div class="build-coach-starters">
+              <div id="build-coach-starters" class="build-coach-starters">
                 <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Based on my real PoB2 calculations, what are the best support gems for my main skill right now — including any traps to avoid or utility/CC options?">💎 Best Support Gems</button>
                 <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Which next passive skill nodes should I path to first, and are there any weak nodes I should respec?">🌳 Next Passives &amp; Respecs</button>
                 <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="What is the best affordable Amulet Anointment I can grab right now vs my endgame Best-in-Slot anoint?">📿 Best Anoints</button>
@@ -1137,7 +1146,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.22</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.23</span>
       </div>
     </div>
   </div>

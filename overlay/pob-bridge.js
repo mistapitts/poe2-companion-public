@@ -2,9 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
+const { isDeepStrictEqual } = require('node:util');
 const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const { looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild } = require('../hub/pob-parser');
-const { normalizeCharacterMemory } = require('../hub/coach-memory');
+const { normalizeCharacterMemory, applyCoreProfilePatch } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
 
 const POB_LATEST_INSTALLER_URL =
@@ -226,6 +227,13 @@ function buildGuideSteps({ needsAuth }) {
     }
   );
   return steps;
+}
+
+function goalStateMatches(memory, snapshot) {
+  return snapshot !== null && typeof snapshot === 'object' &&
+    isDeepStrictEqual(memory.coreProfile, snapshot.coreProfile) &&
+    isDeepStrictEqual(memory.playstyle, snapshot.playstyle) &&
+    isDeepStrictEqual(memory.decisions, snapshot.decisions);
 }
 
 class Pob2Bridge {
@@ -499,6 +507,65 @@ class Pob2Bridge {
 
   saveCharacterMemory(characterName = '', patch = {}) {
     const cur = this.loadCharacterMemory(characterName);
+    const hasGoalUpdate = Object.hasOwn(patch, 'goalUpdate');
+    const hasGoalUndo = Object.hasOwn(patch, 'undoGoalUpdate');
+    const { goalUpdate, undoGoalUpdate, goalChange: _priorGoalChange, ...ordinaryPatch } = patch;
+    patch = ordinaryPatch;
+    let exactGoalState = null;
+    let goalChange = null;
+    if (hasGoalUpdate || hasGoalUndo) {
+      const reject = (reason) => ({ ...cur, goalChange: { applied: false, reason } });
+      if (!String(characterName).trim() || (hasGoalUpdate && hasGoalUndo)) return reject('invalid');
+      if (hasGoalUpdate) {
+        if (!goalUpdate || typeof goalUpdate !== 'object') return reject('invalid');
+        if (!goalStateMatches(cur, goalUpdate.expected)) return reject('stale');
+        const source = goalUpdate.source || 'coach';
+        if (!['coach', 'council', 'intake'].includes(source)) return reject('invalid');
+        const now = new Date().toISOString();
+        const result = applyCoreProfilePatch(cur, goalUpdate.coreProfilePatch, { source, now });
+        if (!result.patch) return reject('invalid');
+        // Preserve the local intake's editable free-text preference, including a feel-only change.
+        // This is a manual input, never an AI-patch field.
+        const manualFeel = source === 'intake' ? patch.coreProfile?.playstyleFeel : undefined;
+        const manualFeelChanged = typeof manualFeel === 'string' && manualFeel !== cur.coreProfile.playstyleFeel;
+        if (!result.changed && !manualFeelChanged) return reject('unchanged');
+        exactGoalState = {
+          coreProfile: result.memory.coreProfile,
+          playstyle: result.memory.playstyle,
+          decisions: result.memory.decisions,
+        };
+        if (manualFeelChanged) {
+          exactGoalState.coreProfile = { ...exactGoalState.coreProfile, playstyleFeel: manualFeel, updatedAt: now };
+        }
+        // Legacy coach death-pattern advice is independent of the two synchronized goal controls.
+        if (typeof patch.playstyle?.deathPattern === 'string') {
+          exactGoalState.playstyle = { ...exactGoalState.playstyle, deathPattern: patch.playstyle.deathPattern };
+        }
+        goalChange = {
+          applied: true, changes: result.patch,
+          previousCoreProfile: result.previousCoreProfile || structuredClone(cur.coreProfile),
+          previousPlaystyle: result.previousPlaystyle || structuredClone(cur.playstyle),
+          previousDecisions: result.previousDecisions || structuredClone(cur.decisions),
+        };
+      } else {
+        if (!undoGoalUpdate || typeof undoGoalUpdate !== 'object') return reject('invalid');
+        const expected = {
+          coreProfile: undoGoalUpdate.expectedCoreProfile,
+          playstyle: undoGoalUpdate.expectedPlaystyle,
+          decisions: undoGoalUpdate.expectedDecisions,
+        };
+        if (!goalStateMatches(cur, expected)) return reject('stale');
+        const previous = {
+          coreProfile: undoGoalUpdate.previousCoreProfile,
+          playstyle: undoGoalUpdate.previousPlaystyle,
+          decisions: undoGoalUpdate.previousDecisions,
+        };
+        const restored = normalizeCharacterMemory({ ...cur, ...previous, memorySchemaVersion: 2 }, characterName);
+        if (!goalStateMatches(restored, previous)) return reject('invalid');
+        exactGoalState = previous;
+        goalChange = { applied: true, undone: true };
+      }
+    }
     let nextMsgs = cur.chatMessages;
     let nextArchive = Array.isArray(patch.chatArchive) ? patch.chatArchive : cur.chatArchive;
     if (Array.isArray(patch.chatMessages)) {
@@ -530,9 +597,9 @@ class Pob2Bridge {
       ...patch,
       characterName: characterName || cur.characterName || 'Exile',
       updatedAt: new Date().toISOString(),
-      playstyle: { ...cur.playstyle, ...(patch.playstyle || {}) },
-      coreProfile: { ...cur.coreProfile, ...(patch.coreProfile || {}) },
-      decisions: Array.isArray(patch.decisions) ? patch.decisions : cur.decisions,
+      playstyle: exactGoalState ? exactGoalState.playstyle : { ...cur.playstyle, ...(patch.playstyle || {}) },
+      coreProfile: exactGoalState ? exactGoalState.coreProfile : { ...cur.coreProfile, ...(patch.coreProfile || {}) },
+      decisions: exactGoalState ? exactGoalState.decisions : (Array.isArray(patch.decisions) ? patch.decisions : cur.decisions),
       memorySchemaVersion: 2,
       chatMessages: nextMsgs,
       chatArchive: dedupedArchive.slice(-400),
@@ -543,6 +610,10 @@ class Pob2Bridge {
         ? patch.localFeedbackLog.slice(-40)
         : cur.localFeedbackLog,
     }, characterName || cur.characterName);
+    // Transport-only commands and undo snapshots must not become part of durable character memory.
+    delete next.goalUpdate;
+    delete next.undoGoalUpdate;
+    delete next.goalChange;
     const slug = safeFileSlug(next.characterName);
     const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
     if (fs.existsSync(memPath)) {
@@ -555,7 +626,13 @@ class Pob2Bridge {
     const tmp = `${memPath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
     fs.renameSync(tmp, memPath);
-    return next;
+    if (!goalChange) return next;
+    if (!goalChange.undone) {
+      goalChange.expectedCoreProfile = structuredClone(next.coreProfile);
+      goalChange.expectedPlaystyle = structuredClone(next.playstyle);
+      goalChange.expectedDecisions = structuredClone(next.decisions);
+    }
+    return { ...next, goalChange };
   }
 
   getStatus(currentCharName = '') {
