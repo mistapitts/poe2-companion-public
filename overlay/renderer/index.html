@@ -661,6 +661,30 @@
           <div id="price-ninja-banner" class="ninja-instant-banner hidden"></div>
           <div id="price-craft-banner" class="craft-hint-banner hidden"></div>
 
+          <section id="price-auto-card" class="price-auto-card hidden" aria-labelledby="price-auto-title" aria-live="polite">
+            <div class="price-auto-header">
+              <strong id="price-auto-title">Automatic Trade Estimate</strong>
+              <span id="price-auto-confidence" class="price-auto-confidence"></span>
+              <span id="price-auto-mode" class="price-auto-mode hidden"></span>
+            </div>
+            <div id="price-auto-status" class="small muted"></div>
+            <div id="price-auto-bands" class="price-auto-bands hidden">
+              <div class="price-auto-band"><span>Fast Sell</span><strong><span id="price-auto-fast-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fast-divine">—</span> Div</small></div>
+              <div class="price-auto-band price-auto-fair"><span>Fair Market</span><strong><span id="price-auto-fair-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fair-divine">—</span> Div</small></div>
+              <div class="price-auto-band"><span>Patient Ask</span><strong><span id="price-auto-patient-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-patient-divine">—</span> Div</small></div>
+            </div>
+            <div id="price-auto-chassis" class="price-auto-alerts hidden"></div>
+            <div id="price-auto-unique-ceiling" class="price-auto-alert hidden"></div>
+            <div id="price-auto-drivers" class="price-auto-drivers hidden"></div>
+            <div class="form-actions"><button type="button" id="price-auto-open-btn" class="btn btn-secondary btn-sm hidden">Open Comparable Search ↗</button></div>
+          </section>
+          <details id="price-auto-comps-wrap" class="price-auto-comps-wrap hidden" open>
+            <summary>Comparable listings &amp; differences</summary>
+            <div id="price-auto-comps" class="price-auto-comps"></div>
+          </details>
+
+          <details id="price-manual-details" class="price-manual-details" open>
+            <summary id="price-manual-summary">Manual Trade Filters &amp; Search</summary>
           <div class="price-controls">
             <label>League <select id="price-league-select"></select></label>
             <label class="checkbox-inline"><input type="checkbox" id="price-online-only" checked /> Online only</label>
@@ -683,6 +707,7 @@
             <div id="price-summary-bar" class="price-summary-bar"></div>
             <div id="price-listings" class="price-listings"></div>
           </div>
+          </details>
 
           <div id="waystone-banner" class="waystone-banner hidden">
             <div class="waystone-banner-row">
@@ -1146,7 +1171,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.24</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.25</span>
       </div>
     </div>
   </div>

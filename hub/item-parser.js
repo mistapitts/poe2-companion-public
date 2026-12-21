@@ -4,19 +4,28 @@
  */
 
 function parseNumberList(str) {
-  const matches = String(str || '').match(/-?\d+(?:\.\d+)?/g);
-  return matches ? matches.map(Number) : [];
+  const matches = String(str || '').match(/-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g);
+  return matches ? matches.map(value => Number(value.replace(/,/g, ''))) : [];
+}
+
+function stripInlineRollRanges(text) {
+  return String(text || '').replace(/\(\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*-\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*\)/g, '');
+}
+
+function firstNumber(text) {
+  const value = parseNumberList(stripInlineRollRanges(text))[0];
+  return Number.isFinite(value) ? value : null;
 }
 
 function parseDamageRange(line) {
   // e.g. "Physical Damage: 52-98 (augmented)" or "Elemental Damage: 12-24 (augmented), 18-36 (augmented)"
-  const ranges = [...String(line).matchAll(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/g)];
+  const ranges = [...stripInlineRollRanges(line).matchAll(/((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*-\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)/g)];
   if (!ranges.length) return null;
   let minSum = 0;
   let maxSum = 0;
   for (const m of ranges) {
-    minSum += Number(m[1]);
-    maxSum += Number(m[2]);
+    minSum += Number(m[1].replace(/,/g, ''));
+    maxSum += Number(m[2].replace(/,/g, ''));
   }
   return { min: minSum, max: maxSum, avg: (minSum + maxSum) / 2 };
 }
@@ -24,15 +33,14 @@ function parseDamageRange(line) {
 function normalizeModTemplate(rawLine) {
   // Strip trailing tags like "(implicit)", "(enchant)", "(rune)", "(fractured)", "(desecrated)"
   // AND strip PoE2 Advanced Mod Description inline roll ranges like "+28(20-30)%" or "+74(60-79)"!
-  const clean = rawLine
-    .replace(/\(\s*[+-]?\d+(?:\.\d+)?\s*-\s*[+-]?\d+(?:\.\d+)?\s*\)/g, '')
-    .replace(/\s*\((implicit|enchant|rune|crafted|fractured|desecrated|scourge|unscalable|augmented)\)\s*/gi, ' ')
+  const clean = stripInlineRollRanges(rawLine)
+    .replace(/\s*\((implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|scourge|unscalable|augmented)\)\s*/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
   const numbers = parseNumberList(clean);
   const template = clean
-    .replace(/[+-]?\d+(?:\.\d+)?/g, (match) => (match.startsWith('+') ? '+#' : '#'))
+    .replace(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g, (match) => (match.startsWith('+') ? '+#' : '#'))
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -53,9 +61,46 @@ function detectModType(rawLine) {
   const lower = rawLine.toLowerCase();
   if (lower.includes('(implicit)')) return 'implicit';
   if (lower.includes('(enchant)')) return 'enchant';
-  if (lower.includes('(rune)')) return 'rune';
+  if (/\((?:rune|bonded|soul core|talisman)\)/i.test(lower)) return 'rune';
   if (lower.includes('(fractured)')) return 'fractured';
   return 'explicit';
+}
+
+// Only explicit clipboard status labels establish origin. Tier is a ranking
+// within a modifier family; it is never the item's required modifier level.
+function parseAdvancedModifierHeader(line, craftGroup) {
+  const header = line.match(/^\{\s*([^{}]*?)\s+Modifier\b([^}]*)\}\s*$/i);
+  if (!header) return null;
+  const headerKind = header[1].toLowerCase().trim().replace(/\s+/g, ' ');
+  const rest = header[2] || '';
+  const words = headerKind.split(' ');
+  const side = words.includes('prefix') !== words.includes('suffix')
+    ? (words.includes('prefix') ? 'prefix' : 'suffix')
+    : null;
+  const modName = rest.match(/"([^"]+)"/)?.[1]?.trim() || null;
+  const tierText = rest.match(/\bTier:\s*(\d+)\b/i)?.[1];
+  const modLevelText = rest.match(/\b(?:Required Item Level|Minimum Item Level|Mod(?:ifier)? (?:Item )?Level|Required Mod(?:ifier)? Level|Item Level):\s*(\d+)\b/i)?.[1];
+  const tier = tierText == null ? null : Number(tierText);
+  const modIlvlHint = modLevelText == null ? null : Number(modLevelText);
+  const fractured = words.includes('fractured') || /\(fractured\)/i.test(rest);
+  const desecrated = words.includes('desecrated') || /\(desecrated\)/i.test(rest);
+  const sanctified = words.includes('sanctified') || /\(sanctified\)/i.test(rest);
+  const crafted = words.includes('crafted') || /\((?:master )?crafted\)/i.test(rest);
+  const rune = words.includes('rune') || words.includes('bonded') || /\b(?:soul core|talisman)\b/.test(headerKind)
+    || /\((?:rune|bonded|soul core|talisman)\)/i.test(rest);
+  const unknownHeader = !words.every(word => ['prefix', 'suffix', 'implicit', 'enchant', 'rune', 'bonded', 'fractured', 'desecrated', 'sanctified', 'crafted', 'master'].includes(word))
+    || (words.includes('prefix') && words.includes('suffix'));
+  return {
+    craftGroup, rawHeader: line, affix: side, affixName: modName, modName,
+    tier: Number.isSafeInteger(tier) ? tier : null,
+    modIlvlHint: Number.isSafeInteger(modIlvlHint) && modIlvlHint > 0 ? modIlvlHint : null,
+    fractured, desecrated, sanctified, crafted, rune, unknownHeader,
+    typeOverride: words.includes('implicit') ? 'implicit'
+      : words.includes('enchant') ? 'enchant'
+        : rune ? 'rune'
+          : fractured ? 'fractured'
+            : null,
+  };
 }
 
 const LEADING_RITUAL_UI_RE = /^(?:Cost:\s*[\d,]+\s*Tribute|Tribute(?:\s+Cost)?:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Ritual\b|You cannot use this item\b|-{5,})/i;
@@ -85,14 +130,14 @@ function isLikelyPoeItem(rawText) {
   return /^Item Class:/i.test(normalized) || /^Rarity:/i.test(normalized);
 }
 
-function parsePoe2Item(rawText) {
+function parsePoe2Item(rawText, { craftDetails = false } = {}) {
   const normalized = normalizeRawPoeItemText(rawText);
   if (!isLikelyPoeItem(normalized)) {
     return null;
   }
 
   const sections = normalized
-    .split(/\n-{5,}\n/)
+    .split(/(?:^|\n)[ \t]*-{5,}[ \t]*(?=\n|$)/)
     .map((s) => s.split('\n').map((l) => l.trim()).filter(Boolean))
     .filter((lines) => lines.length > 0);
 
@@ -122,6 +167,10 @@ function parsePoe2Item(rawText) {
     itemLevel: null,
     quality: null,
     sockets: null,
+    runeSockets: null,
+    filledRuneSockets: null,
+    runeSocketOccupancyKnown: false,
+    runeModCount: 0,
     stackSize: null,
     gemLevel: null,
     waystoneTier: null,
@@ -131,11 +180,29 @@ function parsePoe2Item(rawText) {
     mapPackSize: null,
     isWaystone: false,
     corrupted: false,
+    mirrored: false,
+    sanctified: false,
+    desecrated: false,
+    fractured: false,
+    crafted: false,
     unidentified: false,
     requirements: {},
     defences: {},
     weapon: null,
+    dps: null,
+    pdps: null,
+    edps: null,
+    aps: null,
+    crit: null,
+    armour: null,
+    evasion: null,
+    energyShield: null,
+    spirit: null,
+    block: null,
+    ward: null,
+    reloadTime: null,
     mods: [],
+    fracturedMods: [],
   };
 
   // Section 0: Header (Item Class, Rarity, Name, BaseType)
@@ -165,34 +232,35 @@ function parsePoe2Item(rawText) {
   // Track weapon stats for DPS calculation
   let physDmg = null;
   let elemDmg = null;
+  let componentElemDmg = null;
   let chaosDmg = null;
   let aps = null;
   let critChance = null;
 
-  const metadataStartRe = /^(Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Block Chance|Requirements|Requires:|Level|Str|Dex|Int|Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Recovers|Lasts|Consumes|Note|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
+  let reportedRuneSockets = null;
+  let reportedFilledSockets = null;
+  let hasRuneOrigin = false;
+  let unknownOriginHeaderSeen = false;
+  const statusFlags = {
+    corrupted: 'corrupted', mirrored: 'mirrored', sanctified: 'sanctified',
+    desecrated: 'desecrated', 'desecrated item': 'desecrated',
+    fractured: 'fractured', 'fractured item': 'fractured', crafted: 'crafted',
+    unidentified: 'unidentified',
+  };
+  const consumeStatus = line => {
+    const flag = statusFlags[line.toLowerCase()];
+    if (!Object.hasOwn(statusFlags, line.toLowerCase())) return false;
+    item[flag] = true;
+    return true;
+  };
+  const metadataStartRe = /^(?:(?:Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Ward|Block Chance|Level|Str|Dex|Int|Sockets|Rune Sockets|Total Augment Sockets|Filled Rune Sockets|Occupied Rune Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Note):|Requirements\b|Requires:|Recovers\b|Lasts\b|Consumes\b|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
   const magicPrefixes = [];
   const magicSuffixes = [];
+  let craftGroup = 0;
 
   for (let i = 1; i < sections.length; i++) {
-    const lines = sections[i];
-
-    // Check single-line status sections
-    if (lines.length === 1 && /^Corrupted$/i.test(lines[0])) {
-      item.corrupted = true;
-      continue;
-    }
-    if (lines.length === 1 && /^Unidentified$/i.test(lines[0])) {
-      item.unidentified = true;
-      continue;
-    }
-    if (lines.length === 1 && /^Item Level:\s*(\d+)/i.test(lines[0])) {
-      item.itemLevel = Number(lines[0].match(/(\d+)/)[1]);
-      continue;
-    }
-    if (lines.length === 1 && /^Sockets:/i.test(lines[0])) {
-      item.sockets = lines[0].replace(/^Sockets:\s*/i, '').trim();
-      continue;
-    }
+    const lines = sections[i].filter(line => !consumeStatus(line));
+    if (!lines.length) continue;
 
     // Requirements block
     if (/^Requirements:/i.test(lines[0])) {
@@ -208,8 +276,7 @@ function parsePoe2Item(rawText) {
     if (isMetaBlock) {
       for (const line of lines) {
         if (/^Quality:/i.test(line)) {
-          const m = line.match(/([+-]?\d+)/);
-          if (m) item.quality = Number(m[1]);
+          item.quality = firstNumber(line);
         } else if (/^Stack Size:/i.test(line)) {
           item.stackSize = line.replace(/^Stack Size:\s*/i, '').trim();
         } else if (/^Waystone Tier:/i.test(line)) {
@@ -231,39 +298,51 @@ function parsePoe2Item(rawText) {
           const m = line.match(/(\d+)/);
           if (m) item.gemLevel = Number(m[1]);
         } else if (/^Armour:/i.test(line)) {
-          const m = line.match(/(\d+)/);
-          if (m) item.defences.armour = Number(m[1]);
+          item.armour = firstNumber(line);
+          if (item.armour !== null) item.defences.armour = item.armour;
         } else if (/^Evasion Rating:/i.test(line)) {
-          const m = line.match(/(\d+)/);
-          if (m) item.defences.evasion = Number(m[1]);
+          item.evasion = firstNumber(line);
+          if (item.evasion !== null) item.defences.evasion = item.evasion;
         } else if (/^Energy Shield:/i.test(line)) {
-          const m = line.match(/(\d+)/);
-          if (m) item.defences.energyShield = Number(m[1]);
+          item.energyShield = firstNumber(line);
+          if (item.energyShield !== null) item.defences.energyShield = item.energyShield;
+        } else if (/^Ward:/i.test(line)) {
+          item.ward = firstNumber(line);
+          if (item.ward !== null) item.defences.ward = item.ward;
         } else if (/^Block Chance:/i.test(line)) {
-          const m = line.match(/(\d+)/);
-          if (m) item.defences.block = Number(m[1]);
+          item.block = firstNumber(line);
+          if (item.block !== null) item.defences.block = item.block;
+        } else if (/^Spirit:/i.test(line)) {
+          item.spirit = firstNumber(line);
+        } else if (/^Reload Time:/i.test(line)) {
+          item.reloadTime = firstNumber(line);
         } else if (/^Physical Damage:/i.test(line)) {
           physDmg = parseDamageRange(line);
-        } else if (/^(Elemental|Fire|Cold|Lightning) Damage:/i.test(line)) {
+        } else if (/^Elemental Damage:/i.test(line)) {
+          elemDmg = parseDamageRange(line);
+        } else if (/^(Fire|Cold|Lightning) Damage:/i.test(line)) {
           const d = parseDamageRange(line);
           if (d) {
-            elemDmg = elemDmg
-              ? { min: elemDmg.min + d.min, max: elemDmg.max + d.max, avg: elemDmg.avg + d.avg }
+            componentElemDmg = componentElemDmg
+              ? { min: componentElemDmg.min + d.min, max: componentElemDmg.max + d.max, avg: componentElemDmg.avg + d.avg }
               : d;
           }
         } else if (/^Chaos Damage:/i.test(line)) {
           chaosDmg = parseDamageRange(line);
         } else if (/^Attacks per Second:/i.test(line)) {
-          const m = line.match(/(\d+(?:\.\d+)?)/);
-          if (m) aps = Number(m[1]);
+          aps = firstNumber(line);
         } else if (/^Critical Hit Chance:/i.test(line)) {
-          const m = line.match(/(\d+(?:\.\d+)?)/);
-          if (m) critChance = Number(m[1]);
+          critChance = firstNumber(line);
         } else if (/^Item Level:/i.test(line)) {
-          const m = line.match(/(\d+)/);
-          if (m) item.itemLevel = Number(m[1]);
+          item.itemLevel = firstNumber(line);
         } else if (/^Sockets:/i.test(line)) {
           item.sockets = line.replace(/^Sockets:\s*/i, '').trim();
+        } else if (/^(?:Rune Sockets|Total Augment Sockets):/i.test(line)) {
+          reportedRuneSockets = firstNumber(line);
+          const filled = line.match(/\b(\d+)\s+(?:filled|occupied)\b/i)?.[1];
+          if (filled !== undefined) reportedFilledSockets = Number(filled);
+        } else if (/^(?:Filled|Occupied) Rune Sockets:/i.test(line)) {
+          reportedFilledSockets = firstNumber(line);
         }
       }
       continue;
@@ -289,44 +368,44 @@ function parsePoe2Item(rawText) {
         if (/^Corrupted$/i.test(line)) item.corrupted = true;
         continue;
       }
-      const advHeader = line.match(
-        /^\{\s*(Implicit|Prefix|Suffix|Enchant|Rune|Fractured|Desecrated|Crafted|Master Crafted)\s+Modifier\b([^}]*)\}\s*$/i
-      );
-      if (advHeader) {
-        const kind = advHeader[1].toLowerCase();
-        const rest = advHeader[2] || '';
-        const tierMatch = rest.match(/Tier:\s*(\d+)/i);
-        const affixNameMatch = rest.match(/"([^"]+)"/);
-        if (affixNameMatch && affixNameMatch[1]) {
-          if (kind === 'prefix') magicPrefixes.push(affixNameMatch[1].trim());
-          else if (kind === 'suffix') magicSuffixes.push(affixNameMatch[1].trim());
+      const detailedHeader = parseAdvancedModifierHeader(line, craftGroup + 1);
+      if (detailedHeader) {
+        craftGroup++;
+        pendingMeta = detailedHeader;
+        if (detailedHeader.fractured) item.fractured = true;
+        if (detailedHeader.desecrated) item.desecrated = true;
+        if (detailedHeader.sanctified) item.sanctified = true;
+        if (detailedHeader.crafted) item.crafted = true;
+        if (detailedHeader.rune) hasRuneOrigin = true;
+        if (detailedHeader.unknownHeader) unknownOriginHeaderSeen = true;
+        if (pendingMeta.modName && !pendingMeta.unknownHeader) {
+          if (pendingMeta.affix === 'prefix') magicPrefixes.push(pendingMeta.modName);
+          else if (pendingMeta.affix === 'suffix') magicSuffixes.push(pendingMeta.modName);
         }
-        pendingMeta = {
-          affix: kind === 'prefix' || kind === 'suffix' ? kind : null,
-          typeOverride:
-            kind === 'implicit'
-              ? 'implicit'
-              : kind === 'enchant'
-                ? 'enchant'
-                : kind === 'rune'
-                  ? 'rune'
-                  : kind === 'fractured'
-                    ? 'fractured'
-                    : null,
-          tier: tierMatch ? Number(tierMatch[1]) : null,
-        };
         continue;
       }
       // Skip any other brace-wrapped metadata lines (e.g. "{ ... }")
-      if (/^\{.*\}$/.test(line)) continue;
+      if (/^\{.*\}$/.test(line)) {
+        pendingMeta = { craftGroup: ++craftGroup, rawHeader: line, unknownHeader: true };
+        unknownOriginHeaderSeen = true;
+        continue;
+      }
 
       const modType = pendingMeta?.typeOverride || detectModType(line);
       const parsedMod = normalizeModTemplate(line);
       if (!parsedMod.text) continue;
-      item.mods.push({
+      const fractured = !!pendingMeta?.fractured || /\(fractured\)/i.test(line);
+      const desecrated = !!pendingMeta?.desecrated || /\(desecrated\)/i.test(line);
+      const sanctified = !!pendingMeta?.sanctified || /\(sanctified\)/i.test(line);
+      const crafted = !!pendingMeta?.crafted || /\((?:master )?crafted\)/i.test(line);
+      const rune = modType === 'rune' || !!pendingMeta?.rune || /\((?:rune|bonded|soul core|talisman)\)/i.test(line);
+      const mod = {
         type: modType,
         affix: pendingMeta?.affix || null,
+        affixKind: pendingMeta?.affix || null,
         tier: pendingMeta?.tier ?? null,
+        modName: pendingMeta?.modName || null,
+        modIlvlHint: pendingMeta?.modIlvlHint ?? null,
         text: parsedMod.text,
         template: parsedMod.template,
         numbers: parsedMod.numbers,
@@ -337,11 +416,32 @@ function parsePoe2Item(rawText) {
             : null,
         tradeStatId: null,
         tradeStatText: null,
-      });
+        rawHeader: pendingMeta?.rawHeader || null,
+        craftGroup: pendingMeta?.craftGroup ?? null,
+        affixName: pendingMeta?.affixName || null,
+        fractured, desecrated, sanctified, crafted, rune,
+        unknownHeader: !!pendingMeta?.unknownHeader,
+        ...(craftDetails ? { rawText: line } : {}),
+      };
+      item.mods.push(mod);
+      if (fractured) {
+        item.fractured = true;
+        item.fracturedMods.push(mod.text);
+      }
+      if (desecrated) item.desecrated = true;
+      if (sanctified) item.sanctified = true;
+      if (crafted) item.crafted = true;
+      if (rune) {
+        item.runeModCount++;
+        hasRuneOrigin = true;
+      }
     }
   }
 
   // Compute Weapon DPS if applicable
+  elemDmg = elemDmg || componentElemDmg;
+  item.aps = aps;
+  item.crit = critChance;
   if (aps && (physDmg || elemDmg || chaosDmg)) {
     const pDps = physDmg ? Number((physDmg.avg * aps).toFixed(1)) : 0;
     const eDps = elemDmg ? Number((elemDmg.avg * aps).toFixed(1)) : 0;
@@ -354,7 +454,36 @@ function parsePoe2Item(rawText) {
       cDps,
       totalDps: Number((pDps + eDps + cDps).toFixed(1)),
     };
+    item.pdps = pDps;
+    item.edps = eDps;
+    item.dps = item.weapon.totalDps;
   }
+
+  const socketTokens = item.sockets ? item.sockets.split(/\s+/) : [];
+  const tokenCount = socketTokens.length && socketTokens.every(token => /^S$/i.test(token))
+    ? socketTokens.length : null;
+  if (Number.isSafeInteger(reportedRuneSockets) && reportedRuneSockets >= 0) {
+    // Conflicting representations do not establish a safe empty slot.
+    if (tokenCount === null || tokenCount === reportedRuneSockets) item.runeSockets = reportedRuneSockets;
+  } else if (tokenCount !== null) {
+    item.runeSockets = tokenCount;
+  } else if (item.sockets !== null && /^\d+$/.test(item.sockets) && Number.isSafeInteger(Number(item.sockets))) {
+    item.runeSockets = Number(item.sockets);
+  }
+  const consistentOccupancy = item.runeSockets !== null
+    && Number.isSafeInteger(reportedFilledSockets)
+    && reportedFilledSockets >= 0 && reportedFilledSockets <= item.runeSockets
+    && (reportedFilledSockets > 0 || !hasRuneOrigin);
+  if (consistentOccupancy) {
+    item.filledRuneSockets = reportedFilledSockets;
+  } else if (reportedFilledSockets === null && item.runeSockets !== null) {
+    // Several modifier lines may come from one augment, or identical effects
+    // from two augments may be combined. Their line count does not prove how
+    // many multi-socket slots are occupied.
+    if (hasRuneOrigin && item.runeSockets === 1) item.filledRuneSockets = 1;
+    else if (!hasRuneOrigin && !item.unidentified && !unknownOriginHeaderSeen) item.filledRuneSockets = 0;
+  }
+  item.runeSocketOccupancyKnown = item.filledRuneSockets !== null;
 
   // Strip Magic prefix/suffix names (captured from Ctrl+Alt+C advanced mod headers) and leading "Superior "
   // from item.baseType while keeping item.displayName as the full original item title.

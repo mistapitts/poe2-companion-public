@@ -208,13 +208,14 @@ class CurrencyRatesClient {
     return null;
   }
 
-  async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', { forceRefresh = false } = {}) {
+  async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', { forceRefresh = false, requireConversionEvidence = false } = {}) {
     const cat = NINJA_CATEGORIES.find((c) => c.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
     const p = this._cachePath(league, cat.id);
     const url = categoryUrl(league, cat);
 
     const record = readCache(p);
-    const cached = record?.url === url ? record : null;
+    // A pre-evidence cached payload cannot gain conversion proof from a 304.
+    const cached = record?.url === url && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
     if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
       return { ...cached.data, cached: true };
     }
@@ -238,6 +239,10 @@ class CurrencyRatesClient {
       const lSlug = leagueToSlug(league);
       const primaryUnit = String(json?.core?.primary || 'exalted').toLowerCase();
       const coreRates = json?.core?.rates || {};
+      // Auto-pricing can decline a quote when this response does not establish
+      // its conversion to Exalted Orbs. Keep the legacy display fallback.
+      const pricePrimaryCurrency = typeof json?.core?.primary === 'string' ? json.core.primary.trim().toLowerCase() || null : null;
+      const directExaltedRate = Number(coreRates.exalted);
 
       // poe.ninja flips core.primary between "exalted" (early league) and "divine" (mid/late league)!
       let primaryToExalted = 1;
@@ -256,6 +261,9 @@ class CurrencyRatesClient {
         primaryToExalted = 1;
         divineInEx = Number(coreRates.divine) > 0 ? roundPrice(1 / Number(coreRates.divine)) : null;
       }
+      const exaltedConversionVerified = primaryUnit === 'exalted' && pricePrimaryCurrency === 'exalted' ||
+        primaryUnit === 'divine' && pricePrimaryCurrency === 'divine' && roundPrice(directExaltedRate) > 0 && primaryToExalted === roundPrice(directExaltedRate) ||
+        primaryUnit === 'chaos' && pricePrimaryCurrency === 'chaos' && Number.isFinite(directExaltedRate) && directExaltedRate > 0 && primaryToExalted === directExaltedRate;
 
       const rawItems = [];
       const byLower = new Map();
@@ -366,6 +374,8 @@ class CurrencyRatesClient {
         browseUrl: `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}`,
         source: 'poe.ninja (PoE2)',
         updatedAt: new Date().toISOString(),
+        pricePrimaryCurrency,
+        exaltedConversionVerified,
         divineExaltedRate: divineInEx,
         totalItems: enriched.length,
         rates: enriched,
@@ -392,8 +402,8 @@ class CurrencyRatesClient {
     }
   }
 
-  async getRates(league = 'Conquerors of Wraeclast') {
-    const res = await this.getCategory(league, 'Currency');
+  async getRates(league = 'Conquerors of Wraeclast', options = {}) {
+    const res = await this.getCategory(league, 'Currency', options);
     return {
       ...res,
       rates: (res.rates || []).slice(0, 20),

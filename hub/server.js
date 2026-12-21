@@ -715,7 +715,8 @@ function createLocalHubServer({
       // non-fatal
     }
 
-    res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch });
+    const { isAutoPriceEligible } = require('./rare-auto-pricer');
+    res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch, autoPriceEligible: isAutoPriceEligible(enriched) });
   });
 
   app.get('/api/trade/leagues', async (_req, res) => {
@@ -781,6 +782,53 @@ function createLocalHubServer({
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(502).json({ error: err.message || 'PoE2 Trade API search failed' });
+    }
+  });
+
+  app.post('/api/trade/auto-price', requireLocalTokenIfSet, async (req, res) => {
+    const { isAutoPriceEligible, normalizeProspectiveItem } = require('./rare-auto-pricer');
+    try {
+      const cfg = configStore.load();
+      const raw = req.body?.rawText ?? req.body?.item?.raw;
+      const league = req.body?.league ?? cfg.poe2League ?? 'Conquerors of Wraeclast';
+      if (typeof raw !== 'string' || !raw.trim() || Buffer.byteLength(raw, 'utf8') > 32768 ||
+          raw.split(/\r\n|\r|\n/).length > 256 || typeof league !== 'string' ||
+          !league.trim() || league.length > 100 || /[\x00-\x1f\x7f]/.test(league)) {
+        return res.status(400).json({ ok: false, error: 'A valid, bounded Path of Exile 2 item clipboard and league are required.', rateLimit: trade.getAutoPriceRateLimit() });
+      }
+      // Re-parse clipboard text on the Hub. Renderer-controlled stat IDs,
+      // eligibility flags and computed item stats are never search authority.
+      const item = parsePoe2Item(raw, { craftDetails: true });
+      if (!isAutoPriceEligible(item)) {
+        return res.status(400).json({ ok: false, error: 'Automatic price checking is available for identified rare equipment and uncorrupted, unmirrored normal or magic equipment at item level 65+.', rateLimit: trade.getAutoPriceRateLimit() });
+      }
+      const selectedLeague = league.trim();
+      const lookup = async (category) => {
+        try {
+          const quote = await currency.getCategory(selectedLeague, category, { requireConversionEvidence: true });
+          return quote?.exaltedConversionVerified === true ? quote : null;
+        } catch { return null; }
+      };
+      const needsRuneQuote = normalizeProspectiveItem(item).runesAdded > 0;
+      const [currencyQuote, runeQuote] = await Promise.all([
+        lookup('Currency'),
+        needsRuneQuote ? lookup('Runes') : null,
+      ]);
+      const currencyRates = {
+        divineExaltedRate: currencyQuote?.divineExaltedRate ?? null,
+        exaltedConversionVerified: Boolean(currencyQuote),
+        rates: [...(currencyQuote?.rates || []), ...(runeQuote?.rates || [])],
+      };
+      const autoPrice = await trade.autoPriceItem(item, { league: selectedLeague, currencyRates });
+      res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
+    } catch (error) {
+      const rateLimit = trade.getAutoPriceRateLimit();
+      const status = error.status === 400 ? 400 : error.status === 429 ? 429 : 502;
+      if (status === 429) {
+        rateLimit.retryAfterMs = Math.max(rateLimit.retryAfterMs, Number(error.retryAfterMs) || 0);
+        if (rateLimit.retryAfterMs > 0) res.setHeader('Retry-After', String(Math.ceil(rateLimit.retryAfterMs / 1000)));
+      }
+      res.status(status).json({ ok: false, error: error.message || 'Automatic PoE2 price lookup failed.', rateLimit });
     }
   });
 
