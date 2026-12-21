@@ -5,7 +5,7 @@ const DEFAULT_CORE_PROFILE = Object.freeze({
   intakeSkipped: false,
   updatedAt: null,
   plannedGoal: '',
-  targetContent: 'all-rounder',
+  targetContent: 'balanced',
   buildStyle: 'guided',
   economyMode: 'trade-budget',
   playstyleFeel: '',
@@ -63,7 +63,8 @@ function normalizeCoreProfile(raw) {
   for (const key of ['plannedGoal', 'playstyleFeel', 'mustKeep', 'avoidThings', 'extraNotes']) {
     result[key] = typeof profile[key] === 'string' ? profile[key] : '';
   }
-  result.targetContent = choice(profile.targetContent, ['leveling', 'mapping', 'bossing', 'tanky', 'all-rounder'], result.targetContent);
+  const rawGoal = profile.targetContent === 'all-rounder' ? 'balanced' : profile.targetContent;
+  result.targetContent = choice(rawGoal, ['balanced', 'mapping', 'bossing', 'leveling', 'tanky'], result.targetContent);
   result.buildStyle = choice(profile.buildStyle, ['guided', 'diy', 'hybrid'], result.buildStyle);
   result.economyMode = choice(profile.economyMode, ['trade-budget', 'trade-high', 'ssf'], result.economyMode);
   return result;
@@ -89,6 +90,7 @@ function extractCoreProfileLines(memory = {}) {
     ['sliderMode', 'Focus mode'], ['deathPattern', 'Death pattern'],
   ]) {
     const value = text(playstyle[key]);
+    if (key === 'farmingGoal' && value === profile.targetContent && (profile.intakeCompleted || value !== DEFAULT_CORE_PROFILE.targetContent)) continue;
     if (value && value !== DEFAULT_PLAYSTYLE[key]) lines.push(label + ': ' + value);
   }
   if (Number.isFinite(playstyle.focusTick) && playstyle.focusTick !== DEFAULT_PLAYSTYLE.focusTick) {

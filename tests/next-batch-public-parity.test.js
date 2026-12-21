@@ -125,11 +125,20 @@ test('per-character storage retains 400 unclipped archive entries, intake, decis
   assert.equal(fs.readdirSync(path.join(root, 'builds')).some((name) => name.endsWith('.tmp')), false);
 });
 
-test('Public intake controls are unique, local and connected to character memory', () => {
-  for (const id of ['build-coach-intake-card', 'build-intake-skip-btn', 'build-intake-goal', 'build-intake-planned', 'build-intake-style', 'build-intake-economy', 'build-intake-feel', 'build-intake-must-keep', 'build-intake-save-btn', 'build-coach-intake-summary', 'build-intake-edit-btn']) {
+test('Public intake controls are unique, local, connected to character memory, and match Build Guidance dropdowns', () => {
+  for (const id of ['build-coach-intake-card', 'build-intake-skip-btn', 'build-intake-goal', 'build-intake-buttons', 'build-intake-planned', 'build-intake-style', 'build-intake-economy', 'build-intake-must-keep', 'build-intake-save-btn', 'build-coach-intake-summary', 'build-intake-edit-btn']) {
     assert.equal(html.match(new RegExp(`id="${id}"`, 'g'))?.length, 1, id);
     assert.ok(advisor.includes(id), `${id} renderer wiring`);
   }
+  const extractOptions = (selectId) => {
+    const start = html.indexOf(`id="${selectId}"`);
+    assert.ok(start >= 0, selectId);
+    const end = html.indexOf('</select>', start);
+    return [...html.slice(start, end).matchAll(/<option value="([^"]+)"[^>]*>([^<]+)<\/option>/g)]
+      .map(([, val, label]) => `${val}:${label.trim()}`);
+  };
+  assert.deepEqual(extractOptions('build-intake-buttons'), extractOptions('build-buttons-select'));
+  assert.deepEqual(extractOptions('build-intake-goal'), extractOptions('build-goal-select'));
   assert.match(html, /Character Coaching Setup \(\$0/);
   assert.match(advisor, /persistMemoryPatch/);
   assert.match(advisor, /existingMemory/);

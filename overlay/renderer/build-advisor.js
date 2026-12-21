@@ -865,13 +865,27 @@
       };
     }
 
+    const intakeGoalLabels = {
+      balanced: 'Balanced', mapping: 'Farming Mobs', bossing: 'Bossing',
+      leveling: 'Leveling to Maps', tanky: 'Tanky & Hardcore', 'all-rounder': 'Balanced',
+    };
+    const intakeButtonLabels = { chill: '1–2 Chill', medium: '3–4 Active', combo: 'Full Combo' };
+
+    function normalizeSharedGoal(goal) {
+      return ['balanced', 'mapping', 'bossing'].includes(goal) ? goal : 'balanced';
+    }
+
+    function normalizeSharedButtons(buttons) {
+      return ['chill', 'medium', 'combo'].includes(buttons) ? buttons : 'medium';
+    }
+
     function populateCoachIntake(profile = {}) {
       const defaults = {
-        'build-intake-goal': profile.targetContent || 'all-rounder',
+        'build-intake-goal': normalizeSharedGoal(bState.playstyle?.farmingGoal || profile.targetContent),
+        'build-intake-buttons': normalizeSharedButtons(bState.playstyle?.buttonComfort),
         'build-intake-planned': profile.plannedGoal || '',
         'build-intake-style': profile.buildStyle || 'guided',
         'build-intake-economy': profile.economyMode || 'trade-budget',
-        'build-intake-feel': profile.playstyleFeel || '',
         'build-intake-must-keep': profile.mustKeep || '',
       };
       for (const [id, value] of Object.entries(defaults)) {
@@ -895,10 +909,11 @@
       $('build-coach-intake-summary')?.classList.toggle('hidden', !memoryReady || showForm);
       const summary = $('build-intake-summary-text');
       if (summary) {
-        const goal = { leveling: 'Leveling to Maps', mapping: 'Fast Mapping', bossing: 'Pinnacle Bossing', tanky: 'Tanky & Hardcore', 'all-rounder': 'All-Rounder' }[profile.targetContent];
+        const goal = intakeGoalLabels[bState.playstyle?.farmingGoal || profile.targetContent || 'balanced'];
+        const buttons = intakeButtonLabels[bState.playstyle?.buttonComfort || 'medium'];
         const economy = { 'trade-budget': 'Budget Trade', 'trade-high': 'High-Budget Trade', ssf: 'SSF' }[profile.economyMode];
         summary.textContent = profile.intakeCompleted
-          ? ['Character goals saved', goal, economy, profile.plannedGoal, profile.playstyleFeel, profile.mustKeep && `Keep: ${profile.mustKeep}`].filter(Boolean).join(' · ')
+          ? ['Character goals saved', goal, buttons, economy, profile.plannedGoal, profile.mustKeep && `Keep: ${profile.mustKeep}`].filter(Boolean).join(' · ')
           : 'Intake skipped';
         summary.title = summary.textContent;
       }
@@ -918,6 +933,9 @@
         return;
       }
       const value = (id, fallback = '') => $(id)?.value?.trim() || fallback;
+      const prevGoal = bState.playstyle?.farmingGoal || 'balanced';
+      const nextGoal = skip ? prevGoal : normalizeSharedGoal(value('build-intake-goal', prevGoal));
+      const nextButtons = skip ? (bState.playstyle?.buttonComfort || 'medium') : normalizeSharedButtons(value('build-intake-buttons', bState.playstyle?.buttonComfort || 'medium'));
       const coreProfile = skip ? {
         ...existing, intakeCompleted: false, intakeSkipped: true, updatedAt: new Date().toISOString(),
       } : {
@@ -926,18 +944,29 @@
         intakeSkipped: false,
         updatedAt: new Date().toISOString(),
         plannedGoal: value('build-intake-planned'),
-        targetContent: value('build-intake-goal', 'all-rounder'),
+        targetContent: nextGoal,
         buildStyle: value('build-intake-style', 'guided'),
         economyMode: value('build-intake-economy', 'trade-budget'),
-        playstyleFeel: value('build-intake-feel'),
         mustKeep: value('build-intake-must-keep'),
+      };
+      const patch = skip ? { coreProfile } : {
+        coreProfile,
+        playstyle: { ...bState.playstyle, farmingGoal: nextGoal, buttonComfort: nextButtons },
       };
       intakeSavingCharacter = character;
       renderCoachIntake();
       try {
-        const saved = await persistMemoryPatch({ coreProfile }, character);
+        const saved = await persistMemoryPatch(patch, character);
         if (bState.build?.characterName !== character) return;
-        if (saved) intakeEditing = false;
+        if (saved) {
+          if (!skip) {
+            bState.playstyle.farmingGoal = nextGoal;
+            bState.playstyle.buttonComfort = nextButtons;
+            syncPlaystyleControlsFromState();
+            if (nextGoal !== prevGoal) bumpCalcRev();
+          }
+          intakeEditing = false;
+        }
         else showToast('Character Goals', 'Could not save your goals. Please try again.');
       } finally {
         if (intakeSavingCharacter === character) intakeSavingCharacter = null;
@@ -1109,6 +1138,8 @@
       }
       if ($('build-goal-select')) $('build-goal-select').value = ps.farmingGoal || 'balanced';
       if ($('build-buttons-select')) $('build-buttons-select').value = ps.buttonComfort || 'medium';
+      if ($('build-intake-goal') && !intakeEditing) $('build-intake-goal').value = normalizeSharedGoal(ps.farmingGoal || bState.memory?.coreProfile?.targetContent);
+      if ($('build-intake-buttons') && !intakeEditing) $('build-intake-buttons').value = normalizeSharedButtons(ps.buttonComfort);
       if ($('build-trade-mode-select')) $('build-trade-mode-select').value = ps.tradeMode || 'both';
       const isAuto = ps.sliderMode !== 'manual';
       if ($('build-slider-auto-chk')) $('build-slider-auto-chk').checked = isAuto;
@@ -4706,14 +4737,21 @@
         if (hasSelectedMainSkills()) runLocalPobLab({ forceRefreshAnoints: false });
       });
       $('build-goal-select')?.addEventListener('change', async (e) => {
-        bState.playstyle.farmingGoal = e.target.value || 'balanced';
+        const nextGoal = normalizeSharedGoal(e.target.value);
+        bState.playstyle.farmingGoal = nextGoal;
+        if ($('build-intake-goal')) $('build-intake-goal').value = nextGoal;
         bumpCalcRev();
-        await persistMemoryPatch({ playstyle: bState.playstyle });
+        const nextProfile = { ...(bState.memory?.coreProfile || {}), targetContent: nextGoal };
+        await persistMemoryPatch({ playstyle: bState.playstyle, coreProfile: nextProfile });
+        renderCoachIntake();
         if (hasSelectedMainSkills()) runLocalPobLab({ forceRefreshAnoints: false });
       });
       $('build-buttons-select')?.addEventListener('change', async (e) => {
-        bState.playstyle.buttonComfort = e.target.value || 'medium';
+        const nextButtons = normalizeSharedButtons(e.target.value);
+        bState.playstyle.buttonComfort = nextButtons;
+        if ($('build-intake-buttons')) $('build-intake-buttons').value = nextButtons;
         await persistMemoryPatch({ playstyle: bState.playstyle });
+        renderCoachIntake();
       });
       $('build-trade-mode-select')?.addEventListener('change', async (e) => {
         bState.playstyle.tradeMode = e.target.value || 'both';
