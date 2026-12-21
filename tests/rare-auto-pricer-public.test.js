@@ -430,7 +430,7 @@ test('real Public Trade client uses one dense Instant Buyout probe and a ten-min
   assert.equal(result.queryMeta.probesUsed, 1);
   assert.equal(result.queryMeta.fromCache, false);
   assert.equal(result.queryMeta.usedCoreFallback, false);
-  assert.ok(searches[0].query.stats.some((group) => group.type === 'weight'));
+  assert.ok(searches[0].query.stats.some((group) => group.type === 'and' && group.filters.length > 0));
   assert.ok(result.comparables.length <= 5);
   const cached = await client.autoPriceItem(parsePoe2Item(ringText()), { league, currencyRates: verifiedRates });
   assert.equal(cached.queryMeta.fromCache, true);
@@ -574,15 +574,18 @@ test('pure query preserves rarity, item level, collapsed buyouts and only resolv
   assert.equal(payload.query.filters.trade_filters.filters.collapse.option, 'true');
   assert.equal(payload.query.filters.type_filters.filters.rarity.option, 'rare');
   assert.ok(payload.query.filters.type_filters.filters.ilvl.min > 0);
-  const weight = payload.query.stats.find((group) => group.type === 'weight');
-  assert.ok(weight?.filters.length > 0);
-  assert.ok(weight.filters.every((filter) => ids.includes(filter.id)));
-  assert.ok(weight.filters.every((filter) => filter.value.weight > 0));
+  const liveGroup = payload.query.stats.find((group) => group.type === 'and');
+  assert.ok(liveGroup?.filters.length > 0);
+  assert.ok(liveGroup.filters.every((filter) => ids.includes(filter.id)));
+  assert.ok(liveGroup.filters.every((filter) => filter.value.min > 0));
   assert.equal(core.buildFallbackAutoPriceQuery(payload, { totalFound: 5 }), null);
   assert.equal(core.buildFallbackAutoPriceQuery(payload, { totalFound: 3 }).query.status.option, 'onlineleague');
   const zero = core.buildFallbackAutoPriceQuery(payload, { totalFound: 0 });
   assert.equal(zero.query.status.option, 'securable');
-  assert.ok(zero.query.stats[0].value.min < payload.query.stats[0].value.min);
+  assert.ok(zero.query.stats[0].filters[0].value.min < payload.query.stats[0].filters[0].value.min);
+  const weighted = core.buildAutoPriceQuery(item, { category: 'accessory.ring', currencyRates: verifiedRates, resolvedStatIds: new Map(), weightSupported: true });
+  const weight = weighted.query.stats.find((group) => group.type === 'weight');
+  assert.ok(weight?.filters.length > 0 && weight.filters.every((filter) => filter.value.weight > 0));
   for (const rarity of ['Normal', 'Magic']) {
     const base = parsePoe2Item(ringText(rarity, 82));
     assert.equal(core.buildAutoPriceQuery(base, { category: 'accessory.ring' }).query.filters.type_filters.filters.rarity.option, rarity.toLowerCase());

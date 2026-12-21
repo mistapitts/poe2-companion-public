@@ -292,7 +292,7 @@ function livePseudo(feature, index) {
   return null;
 }
 
-function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, weightSupported = true } = {}) {
+function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, weightSupported = false } = {}) {
   const rarity = lower(item?.rarity);
   if (!isAutoPriceEligible(item)) return null;
   const normalized = normalizeProspectiveItem(item, { currencyRates });
@@ -316,7 +316,8 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   const misc = {};
   for (const [field, key] of [['corrupted', 'corrupted'], ['mirrored', 'mirrored'], ['sanctified', 'sanctified'], ['desecrated', 'desecrated'], ['fractured', 'fractured_item'], ['crafted', 'crafted']]) {
     if (item[field] === true) misc[key] = { option: 'true' };
-    else if (['corrupted', 'mirrored', 'sanctified', 'fractured', 'desecrated'].includes(field) && item[field] === false) misc[key] = { option: 'false' };
+    else if (['corrupted', 'mirrored'].includes(field) && item[field] === false) misc[key] = { option: 'false' };
+    else if (rarity !== 'rare' && field === 'fractured' && item[field] === false) misc[key] = { option: 'false' };
   }
   const resolved = new Map();
   const priority = [...features].sort((a, b) => b.weight - a.weight).slice(0, 12);
@@ -335,7 +336,7 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   const stats = rarity === 'normal' ? [{ type: 'and', filters: [] }] : weightSupported && entries.length
     ? [{ type: 'weight', value: { min: round(entries.reduce((sum, entry) => sum + entry.value * entry.weight, 0) * 0.9, 2) },
       filters: entries.map(entry => ({ id: entry.id, value: { weight: entry.weight } })) }]
-    : [{ type: 'and', filters: entries.slice(0, 4).map(entry => ({ id: entry.id, value: { min: round(entry.value * 0.8, 2) } })) }];
+    : [{ type: 'and', filters: entries.slice(0, 4).map(entry => ({ id: entry.id, value: { min: round(entry.value * 0.82, 2) } })) }];
   return {
     query: {
       status: { option: 'securable' },
@@ -359,16 +360,21 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     fallback.query.status.option = 'onlineleague';
     return fallback;
   }
-  // Keep the base, actual rarity, and modification states. Relax only the
-  // numeric comparison threshold; exactly one follow-up probe is permitted.
+  // Keep actual rarity and modification states. Relax numeric comparison
+  // thresholds (and broaden strict rare base lock to equipment category when
+  // available) so exactly one follow-up probe can locate live comparables.
   for (const group of fallback.query.stats || []) {
     if (group.type === 'weight' && positive(group.value?.min)) group.value.min = round(group.value.min * 0.85);
-    if (group.type === 'and') for (const filter of group.filters || []) {
-      if (positive(filter.value?.min)) filter.value.min = round(filter.value.min * 0.85);
+    if (group.type === 'and' || group.type === 'count') for (const filter of group.filters || []) {
+      if (positive(filter.value?.min)) filter.value.min = round(filter.value.min * 0.82);
     }
   }
   for (const filter of Object.values(fallback.query.filters?.equipment_filters?.filters || {})) {
     if (positive(filter.min)) filter.min = round(filter.min * 0.85, 1);
+  }
+  if (fallback.query.filters?.type_filters?.filters?.rarity?.option === 'rare' &&
+      fallback.query.type && fallback.query.filters?.type_filters?.filters?.category?.option) {
+    delete fallback.query.type;
   }
   return JSON.stringify(fallback) === JSON.stringify(primary) ? null : fallback;
 }

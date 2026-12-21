@@ -1114,10 +1114,11 @@ class Poe2TradeClient {
     let usedOnlineFallback = false;
     let usedRelaxedFallback = false;
     const usedCoreFallback = String(matchedItem.rarity).toLowerCase() !== 'normal' &&
-      !primary.query.stats?.some(group => group.type === 'weight');
-    let rateLimitNote = usedCoreFallback ? 'No verified weighted stat filters; compared the available core equipment and base filters.' : '';
+      !primary.query.stats?.some(group => Array.isArray(group.filters) && group.filters.length > 0);
+    let rateLimitNote = usedCoreFallback ? 'No verified stat filters matched; compared the available core equipment and base filters.' : '';
     let cacheable = true;
     const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
+    const safeQueryId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,4096}$/.test(value);
     const safeId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
     const probe = async (payload) => {
       // Automatic evaluation never retries a POST. A short 429 still updates
@@ -1125,7 +1126,7 @@ class Poe2TradeClient {
       const result = await this._fetchJson(searchUrl, {
         method: 'POST', body: JSON.stringify(payload),
       }, { maxAttempts: 1, onAttempt: () => { probesUsed += 1; } });
-      if (!safeId(result?.id) || !Array.isArray(result?.result)) throw new Error('Unexpected PoE2 trade search response.');
+      if (!safeQueryId(result?.id) || !Array.isArray(result?.result)) throw new Error('Unexpected PoE2 trade search response.');
       const ids = [...new Set(result.result.filter(safeId))].slice(0, 10);
       const totalFound = Number.isSafeInteger(result.total) && result.total >= 0 ? Math.max(result.total, ids.length) : ids.length;
       const tradeUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(result.id)}`;
