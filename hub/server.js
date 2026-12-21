@@ -1559,7 +1559,7 @@ function createLocalHubServer({
 
 Return STRICT JSON ONLY (no markdown fences):
 {
-  "answer": "Plain-English coaching answer citing verified PoB2 numbers.",
+  "answer": "Scannable plain-English Markdown coaching answer formatted for fast in-game reading: start with a 1-2 sentence TL;DR, then use short ### section headings, numbered steps (1. 2. 3.), and concise bullet points (- ) separated by blank lines — never a single dense wall of text. Cite verified PoB2 numbers.",
   "clarifyingQuestions": [],
   "simRequests": [],
   "recommendedMainSkills": null,

@@ -281,9 +281,71 @@ function escapeHtml(str) {
 }
 
 function renderCleanMarkdown(md) {
-  return escapeHtml(md || '')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const formatInline = (text) => escapeHtml(text)
+    .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+  const normalized = String(md || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/([.!?—])\s+(\d+\.\s+\*\*[^*\n]+\*\*)/g, '$1\n\n$2')
+    .replace(/([.!?:—])\s+(-\s+\*\*[^*\n]+\*\*)/g, '$1\n$2');
+  const lines = normalized.split('\n');
+  const blocks = [];
+  let para = [];
+  let listType = null;
+  let listItems = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    blocks.push(`<p class="md-p">${para.map(formatInline).join('<br/>')}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (!listItems.length) return;
+    const tag = listType === 'ol' ? 'ol' : 'ul';
+    const cls = listType === 'ol' ? 'md-list md-ol' : 'md-list';
+    blocks.push(`<${tag} class="${cls}">${listItems.map((it) => `<li>${formatInline(it)}</li>`).join('')}</${tag}>`);
+    listType = null;
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushPara();
+      flushList();
+      blocks.push(`<div class="md-heading">${formatInline(headingMatch[1])}</div>`);
+      continue;
+    }
+    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listType && listType !== 'ul') flushList();
+      listType = 'ul';
+      listItems.push(ulMatch[1]);
+      continue;
+    }
+    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listType && listType !== 'ol') flushList();
+      listType = 'ol';
+      listItems.push(olMatch[1]);
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return blocks.join('');
 }
 
 function renderGroundingHtml(answer = {}) {

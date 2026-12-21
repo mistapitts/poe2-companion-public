@@ -1,4 +1,4 @@
-PoE2 Companion Public Edition 1.3.23 — Third-Party License Notices
+PoE2 Companion Public Edition 1.3.24 — Third-Party License Notices
 Generated from installed production npm packages and the installed Electron runtime.
 Individual components remain subject to their own license terms.
 
