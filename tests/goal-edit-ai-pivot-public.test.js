@@ -335,5 +335,5 @@ test('editable Public goals, Undo banner and dominant Coach chat are wired witho
   assert.ok(js.includes('syncSavedGoalControls'));
   assert.ok(js.includes('build-coach-starters'));
   assert.ok(js.includes('savedBuildLoadSeq'));
-  assert.doesNotMatch(html, /Model Council|\.onrender\.com|\bSquad\b/i);
+  assert.doesNotMatch(html, /\.onrender\.com|\bSquad\b/i);
 });

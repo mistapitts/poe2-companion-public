@@ -2,7 +2,7 @@
 
 ## Spirit & Reservations (PoE2 Only)
 - Auras, persistent buffs, minions, and meta-gems (like Cast on Freeze/Shock) reserve **Spirit**, NOT Mana.
-- You gain base Spirit from campaign bosses (King in the Mists in Act 1, Ignagduk in Act 3) and from Sceptres, Body Armours, and Amulets.
+- You gain base Spirit from campaign bosses (**King in the Mists** in Act 1 = +30, **Ignagduk** in Act 3 = +30, and **Blighted Crypt Gemcrust Skull** in Act 5 = +40, totaling **100 permanent campaign Spirit**) and from Sceptres, Body Armours, and Amulets.
 
 ## Skill Gems & Support Gems (PoE2 Only)
 - Skill gems are NOT socketed into gear—they live in the dedicated **Skills panel (`G`)**.
@@ -19,7 +19,7 @@
 
 ## Crafting Differences (PoE2 Only)
 - **No Crafting Bench** and **no Scouring / Alteration Orbs** in PoE2.
-- Crafting relies on **Transmutation → Augmentation → Regal → Exalted → Chaos** (Chaos replaces 1 random mod instead of rerolling the whole item), **Essences**, **Omens** (from Ritual), and **Runes/Soul Cores**.
+- Crafting relies on **Transmutation → Augmentation → Regal → Exalted → Chaos** (Chaos replaces 1 random mod instead of rerolling the whole item), **Essences**, **Omens** (from Ritual/Abyss), **Forgemarks & Varric's Reforging Bench** (1.0 Conquerors Reforging + Sanguar +1 tier upgrades), **Abyssal Desecration (Well of Souls)**, **Fracturing / Sanctification**, and **Runes/Soul Cores**.
 - Use the **Salvage Bench** on quality/socketed drops and **Disenchant** unwanted rares at town vendors for Regal Shards.
 
 ## Waystones & Atlas Endgame

@@ -4339,6 +4339,10 @@
           ? '🧠 Escalating to deeper reasoning model with your live PoB2 math...'
           : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
 
+        const useCouncilNow = Boolean($('build-council-enabled-chk')?.checked);
+        const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
+        const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
+
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
@@ -4361,6 +4365,9 @@
           budget: turnBudget,
           league: turnLeague,
           forceSmarter,
+          useCouncil: useCouncilNow,
+          councilSlotCount: councilSlotCountNow,
+          councilArbiterSlotIndex: councilArbiterNow,
         };
 
         let res = await hubFetch('/api/build/chat', {
@@ -5192,6 +5199,25 @@
 
       // Build Coach Controls
       $('build-ask-send-btn')?.addEventListener('click', () => handleBuildCoachSend());
+      $('build-council-count-select')?.addEventListener('change', () => {
+        if ($('build-council-count-select')) $('build-council-count-select').dataset.inlineEdited = '1';
+        if (typeof syncInlineBuildCouncilControls === 'function') syncInlineBuildCouncilControls();
+      });
+      $('build-council-arbiter-select')?.addEventListener('change', () => {
+        if ($('build-council-arbiter-select')) $('build-council-arbiter-select').dataset.inlineEdited = '1';
+      });
+      $('build-council-customize-btn')?.addEventListener('click', () => {
+        if (typeof switchTab === 'function') switchTab('aiSetup');
+        const det = $('ai-council-settings-details');
+        if (det) det.open = true;
+      });
+      $('ai-council-slot-count')?.addEventListener('change', () => {
+        if ($('ai-council-slot-count')) $('ai-council-slot-count').dataset.userEdited = '1';
+        if (typeof renderPublicCouncilSettingsEditor === 'function') renderPublicCouncilSettingsEditor();
+      });
+      $('ai-council-arbiter-slot')?.addEventListener('change', () => {
+        if ($('ai-council-arbiter-slot')) $('ai-council-arbiter-slot').dataset.userEdited = '1';
+      });
       $('build-ask-input')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();

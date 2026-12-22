@@ -15,9 +15,23 @@ const STOP_WORDS = new Set([
   'poe', 'poe2', 'path', 'exile', 'game', 'any', 'all', 'not', 'but', 'out',
 ]);
 
+function extractActNumbers(text) {
+  const acts = new Set();
+  const str = String(text || '').toLowerCase();
+  for (const m of str.matchAll(/\bact\s*([1-6])\b/g)) {
+    acts.add(m[1]);
+  }
+  return acts;
+}
+
 function tokenize(text) {
-  const raw = String(text || '').toLowerCase().match(/[a-z0-9]{3,}/g) || [];
-  return new Set(raw.filter((tok) => !STOP_WORDS.has(tok)));
+  const str = String(text || '').toLowerCase();
+  const raw = str.match(/[a-z0-9]{3,}/g) || [];
+  const tokens = new Set(raw.filter((tok) => !STOP_WORDS.has(tok)));
+  for (const act of extractActNumbers(str)) {
+    tokens.add(`act${act}`);
+  }
+  return tokens;
 }
 
 function atomicWriteText(filePath, content) {
@@ -120,12 +134,20 @@ class KnowledgeBase {
       return this.sections.slice(0, maxSections);
     }
 
+    const queryActs = extractActNumbers(query);
     const zoneLower = zone ? String(zone).trim().toLowerCase() : '';
     const scored = [];
 
     for (let idx = 0; idx < this.sections.length; idx++) {
       const sec = this.sections[idx];
       const headingLower = sec.heading.toLowerCase();
+      const secActs = extractActNumbers(`${sec.heading} ${(sec.tags || []).join(' ')}`);
+      let actBoost = 0;
+      if (queryActs.size > 0 && secActs.size > 0) {
+        const sharesAct = [...queryActs].some((a) => secActs.has(a));
+        if (!sharesAct) continue;
+        actBoost = 4;
+      }
       const secTokens = tokenize(`${sec.heading} ${sec.body} ${(sec.tags || []).join(' ')}`);
 
       let overlap = 0;
@@ -142,7 +164,7 @@ class KnowledgeBase {
         }
       }
 
-      const score = overlap + zoneBoost;
+      const score = overlap + zoneBoost + actBoost;
       if (score > 0) scored.push({ score, idx, sec });
     }
 
@@ -194,4 +216,4 @@ class KnowledgeBase {
   }
 }
 
-module.exports = { KnowledgeBase, atomicWriteText, sha256 };
+module.exports = { KnowledgeBase, atomicWriteText, sha256, extractActNumbers };

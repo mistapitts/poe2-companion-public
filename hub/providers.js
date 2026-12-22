@@ -363,12 +363,13 @@ async function callAiProvider({
 
     const genCfg = { temperature: 0.25 };
     const effort = String(reasoningEffort || '').toLowerCase();
-    if (['low', 'medium', 'high'].includes(effort)) {
+    if (['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
       if (/gemini-2\.5/i.test(chosenModel)) {
-        const budgetMap = { low: 1024, medium: 4096, high: 12288 };
+        const budgetMap = { low: 1024, medium: 4096, high: 12288, xhigh: 20480, max: 24576 };
         genCfg.thinkingConfig = { thinkingBudget: budgetMap[effort] };
       } else if (/gemini-(?:[3-9]|\d{2})/i.test(chosenModel)) {
-        genCfg.thinkingConfig = { thinkingLevel: effort.toUpperCase() };
+        const levelMap = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', xhigh: 'HIGH', max: 'HIGH' };
+        genCfg.thinkingConfig = { thinkingLevel: levelMap[effort] };
       }
     }
     const body = {
@@ -423,6 +424,17 @@ async function callAiProvider({
     }
     content.push({ type: 'text', text: userPrompt });
 
+    const effort = String(reasoningEffort || '').toLowerCase();
+    const anthropicBody = {
+      model: chosenModel,
+      max_tokens: 4096,
+      system: systemPrompt,
+      messages: [{ role: 'user', content }],
+    };
+    if (['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) && /claude-(?:opus|sonnet)-(?:4|5)/i.test(chosenModel)) {
+      const anthropicEffortMap = { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'max' };
+      anthropicBody.output_config = { effort: anthropicEffortMap[effort] };
+    }
     const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -430,12 +442,7 @@ async function callAiProvider({
         'x-api-key': key,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({
-        model: chosenModel,
-        max_tokens: 4096,
-        system: systemPrompt,
-        messages: [{ role: 'user', content }],
-      }),
+      body: JSON.stringify(anthropicBody),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -484,6 +491,11 @@ async function callAiProvider({
 
   const isReasoningModel = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(chosenModel);
   const effort = String(reasoningEffort || '').toLowerCase();
+  const mappedOpenAiEffort = ['low', 'medium', 'high'].includes(effort)
+    ? effort
+    : (effort === 'xhigh' || effort === 'max')
+      ? (/^(?:gpt-5|gpt-6)/i.test(chosenModel) ? 'xhigh' : 'high')
+      : '';
   const body = {
     model: chosenModel,
     ...(provider === 'openai' ? { store: false } : {}),
@@ -492,7 +504,7 @@ async function callAiProvider({
       { role: 'user', content: userContent },
     ],
     ...(isReasoningModel
-      ? (['low', 'medium', 'high'].includes(effort) ? { reasoning_effort: effort } : {})
+      ? (mappedOpenAiEffort ? { reasoning_effort: mappedOpenAiEffort } : {})
       : { temperature: 0.25 }),
   };
 

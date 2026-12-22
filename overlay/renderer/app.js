@@ -2761,10 +2761,23 @@ async function lookupRitualItemByName(rawInput = '') {
 
   if (priceSeq !== state.priceParseSeq) return;
 
+  const isSpecialVariantRow = (m) => /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(`${m.baseType || ''} ${m.variant || ''} ${m.detailsId || ''}`);
+  const wantsSpecialQuery = /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(bestQuery);
   const seen = new Set();
   const uniqueMatches = matches
-    .filter((m) => { const k = String(m.name || '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
-    .sort((a, b) => a._score - b._score || Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length))
+    .sort((a, b) =>
+      a._score - b._score ||
+      (!wantsSpecialQuery ? (Number(isSpecialVariantRow(a)) - Number(isSpecialVariantRow(b))) : 0) ||
+      Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
+      Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length) ||
+      Number(b.volume || 0) - Number(a.volume || 0)
+    )
+    .filter((m) => {
+      const k = `${String(m.name || '').toLowerCase()}|${String(m.baseType || '').toLowerCase()}|${String(m.variant || '').toLowerCase()}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
     .slice(0, 5);
 
   if (uniqueMatches.length) {
@@ -2774,7 +2787,9 @@ async function lookupRitualItemByName(rawInput = '') {
         ? Number(m.divineValue)
         : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
       const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
-      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong> <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
+      const variantMeta = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase()).join(' · ');
+      const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
     }).join('');
     box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${rows}</div>`;
   } else if (succeededCount === 0) {
@@ -3079,6 +3094,8 @@ function syncProviderUiFields() {
     if ($(`ai-ov-${fk}-model`)) $(`ai-ov-${fk}-model`).value = ov[fk]?.model || '';
     if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = ov[fk]?.effort || '';
   }
+  renderPublicCouncilSettingsEditor();
+  syncInlineBuildCouncilControls();
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
@@ -3164,6 +3181,117 @@ async function populateAiSetupTab() {
   }
 }
 
+function renderPublicCouncilSettingsEditor() {
+  const editor = $('ai-council-slots-editor');
+  const countSel = $('ai-council-slot-count');
+  const arbSel = $('ai-council-arbiter-slot');
+  if (!editor || !countSel || !arbSel) return;
+  const mc = state.hubSettings?.modelCouncil || {
+    slotCount: 2,
+    arbiterSlotIndex: 0,
+    slots: [
+      { provider: 'gemini', model: 'gemini-2.5-flash', effort: 'high' },
+      { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
+      { provider: 'anthropic', model: 'claude-sonnet-4-5-20250929', effort: 'high' },
+      { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
+      { provider: 'openrouter', model: 'google/gemini-2.5-flash', effort: 'medium' },
+    ],
+  };
+  const slotCount = Math.max(1, Math.min(5, Number(countSel.dataset.userEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  countSel.value = String(slotCount);
+  const prevArb = Math.max(0, Math.min(slotCount - 1, Number(arbSel.dataset.userEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+
+  const providersList = state.providers.length
+    ? state.providers
+    : [
+        { id: 'gemini', name: 'Google Gemini' },
+        { id: 'openai', name: 'OpenAI' },
+        { id: 'anthropic', name: 'Anthropic Claude' },
+        { id: 'xai', name: 'xAI Grok' },
+        { id: 'openrouter', name: 'OpenRouter' },
+        { id: 'ollama', name: 'Ollama Local' },
+      ];
+
+  const currentDomSlots = [];
+  for (let i = 0; i < 5; i += 1) {
+    const pEl = $(`ai-council-slot-${i}-provider`);
+    const mEl = $(`ai-council-slot-${i}-model`);
+    const eEl = $(`ai-council-slot-${i}-effort`);
+    const base = mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    currentDomSlots.push({
+      provider: pEl ? pEl.value : base.provider,
+      model: mEl ? mEl.value.trim() : base.model,
+      effort: eEl ? eEl.value : base.effort,
+    });
+  }
+
+  editor.innerHTML = '';
+  arbSel.innerHTML = '';
+  for (let i = 0; i < slotCount; i += 1) {
+    const slot = currentDomSlots[i];
+    const row = document.createElement('div');
+    row.style.cssText = 'display:grid;grid-template-columns:52px 115px 1fr 82px;gap:5px;align-items:center;';
+    const provOpts = providersList.map((p) => `<option value="${escapeHtml(p.id)}"${p.id === slot.provider ? ' selected' : ''}>${escapeHtml(p.badge || p.name)}</option>`).join('');
+    row.innerHTML = `
+      <strong>Slot ${i + 1}</strong>
+      <select id="ai-council-slot-${i}-provider">${provOpts}</select>
+      <input id="ai-council-slot-${i}-model" type="text" value="${escapeHtml(slot.model || '')}" placeholder="Model ID" />
+      <select id="ai-council-slot-${i}-effort">
+        <option value="">Default</option>
+        <option value="low"${slot.effort === 'low' ? ' selected' : ''}>Low</option>
+        <option value="medium"${slot.effort === 'medium' ? ' selected' : ''}>Medium</option>
+        <option value="high"${slot.effort === 'high' ? ' selected' : ''}>High</option>
+        <option value="xhigh"${slot.effort === 'xhigh' ? ' selected' : ''}>XHigh</option>
+        <option value="max"${slot.effort === 'max' ? ' selected' : ''}>Max</option>
+      </select>
+    `;
+    editor.appendChild(row);
+
+    const aOpt = document.createElement('option');
+    aOpt.value = String(i);
+    aOpt.textContent = `Slot ${i + 1} (${slot.provider} · ${slot.model || 'default'})`;
+    if (i === prevArb) aOpt.selected = true;
+    arbSel.appendChild(aOpt);
+  }
+  arbSel.value = String(prevArb);
+}
+
+function syncInlineBuildCouncilControls() {
+  const countSel = $('build-council-count-select');
+  const arbSel = $('build-council-arbiter-select');
+  if (!countSel || !arbSel) return;
+  const mc = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
+  const slotCount = Math.max(1, Math.min(5, Number(countSel.dataset.inlineEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  countSel.value = String(slotCount);
+  const currentArb = Math.max(0, Math.min(slotCount - 1, Number(arbSel.dataset.inlineEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+  arbSel.innerHTML = '';
+  for (let i = 0; i < slotCount; i += 1) {
+    const s = mc.slots?.[i] || { provider: 'gemini', model: '' };
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `Slot ${i + 1}: ${s.provider} · ${(s.model || 'default').slice(0, 22)}`;
+    if (i === currentArb) opt.selected = true;
+    arbSel.appendChild(opt);
+  }
+  arbSel.value = String(currentArb);
+}
+
+function collectModelCouncilFromEditor() {
+  const prev = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
+  const slotCount = Math.max(1, Math.min(5, Number($('ai-council-slot-count')?.value || prev.slotCount || 2)));
+  const arbiterSlotIndex = Math.max(0, Math.min(slotCount - 1, Number($('ai-council-arbiter-slot')?.value ?? prev.arbiterSlotIndex ?? 0)));
+  const slots = [];
+  for (let i = 0; i < 5; i += 1) {
+    const base = prev.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    slots.push({
+      provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
+      model: $(`ai-council-slot-${i}-model`) ? $(`ai-council-slot-${i}-model`).value.trim() : base.model,
+      effort: $(`ai-council-slot-${i}-effort`) ? $(`ai-council-slot-${i}-effort`).value : base.effort,
+    });
+  }
+  return { enabled: true, slotCount, arbiterSlotIndex, slots };
+}
+
 async function saveAiSettings() {
   const provider = $('ai-provider-select').value;
   const rawKey = $('ai-api-key-input').value.trim();
@@ -3178,6 +3306,7 @@ async function saveAiSettings() {
   }
   const goalTriageMode = $('ai-goal-triage-mode') ? $('ai-goal-triage-mode').value : 'math';
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = goalTriageMode;
+  const modelCouncil = collectModelCouncilFromEditor();
 
   const res = await localFetch('/api/settings', {
     method: 'POST',
@@ -3192,9 +3321,16 @@ async function saveAiSettings() {
       aiDefaultEffort: $('ai-default-effort') ? $('ai-default-effort').value : 'medium',
       goalTriageMode,
       aiFeatureOverrides,
+      modelCouncil,
     }),
   });
   state.hubSettings = res.settings;
+  if ($('ai-council-slot-count')) $('ai-council-slot-count').dataset.userEdited = '0';
+  if ($('ai-council-arbiter-slot')) $('ai-council-arbiter-slot').dataset.userEdited = '0';
+  if ($('build-council-count-select')) $('build-council-count-select').dataset.inlineEdited = '0';
+  if ($('build-council-arbiter-select')) $('build-council-arbiter-select').dataset.inlineEdited = '0';
+  renderPublicCouncilSettingsEditor();
+  syncInlineBuildCouncilControls();
   updateKeyStorageNotice();
   syncAiModePanels('api');
   updateActiveProviderPill();

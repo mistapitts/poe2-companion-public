@@ -8,7 +8,7 @@ const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeature
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, runPublicModelCouncil } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const {
   parsePoe2Item,
@@ -32,6 +32,9 @@ const {
   normalizeShoppingItemPrice,
   parseTargetBuildInput,
   diffCurrentVsTargetBuild,
+  normalizeUniqueName,
+  isUniqueItemCard,
+  isChaosInoculationBuild,
   FOCUS_LABELS,
 } = require('./pob-parser');
 
@@ -695,7 +698,7 @@ function createLocalHubServer({
     let ninjaMatch = null;
     try {
       const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
-      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity);
+      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, enriched.baseType);
       if (hit) {
         const stackCount = craftEval.stackCount || 1;
         const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
@@ -751,7 +754,8 @@ function createLocalHubServer({
     const itemClass = String(req.query.itemClass || '');
     const gemLevel = req.query.gemLevel ? Number(req.query.gemLevel) : null;
     const rarity = String(req.query.rarity || '');
-    const match = await currency.lookupItem(league, name, itemClass, gemLevel, rarity);
+    const baseType = String(req.query.baseType || '');
+    const match = await currency.lookupItem(league, name, itemClass, gemLevel, rarity, baseType);
     res.json({ ok: true, match });
   });
 
@@ -878,8 +882,36 @@ function createLocalHubServer({
         league = cfg.poe2League || 'Conquerors of Wraeclast',
         targetBuildInput = '',
       } = req.body || {};
-      if (!build || typeof build !== 'object') return res.status(400).json({ error: 'Import your character first.' });
+      if (!build || typeof build !== 'object' || Array.isArray(build)) return res.status(400).json({ error: 'Import your character first.' });
+      if ((budget !== undefined && typeof budget !== 'string') || (league !== undefined && typeof league !== 'string') || (targetBuildInput !== undefined && typeof targetBuildInput !== 'string')) {
+        return res.status(400).json({ error: 'Invalid budget, league, or targetBuildInput format.' });
+      }
 
+      const equippedItems = Array.isArray(build.equippedItems) ? build.equippedItems : (Array.isArray(build.items) ? build.items : null);
+      if (Number(build.level || 0) >= 5 && Array.isArray(equippedItems) && equippedItems.length === 0) {
+        return res.json({
+          ok: true,
+          mode: 'import-incomplete',
+          importIncomplete: true,
+          modelLabel: 'Import Check ($0)',
+          analysis: analyzeBuild(build, { focusTick: Math.max(1, Math.min(7, Number(focusTick || 4))), budget, league }),
+          targetBuildInfo: null,
+          plan: {
+            summary: 'Your imported character shows 0 equipped gear items — re-import from Path of Building 2 before shopping so upgrades are accurate.',
+            parseWarning: 'Zero equipped items detected on this character import. Re-import your build first.',
+            recommendedOption: 'A',
+            recommendedReason: 'Re-import your character with equipped gear first.',
+            shoppingOptions: {},
+            easyCrafts: [],
+            skillAndSupportUpgrades: [],
+            passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: '' },
+            buffsAndTattoos: '',
+          },
+          sources: [],
+        });
+      }
+
+      const isCiBuild = isChaosInoculationBuild(build);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
@@ -909,6 +941,43 @@ function createLocalHubServer({
           agentQuestionId = queued.id;
           emitEvent('agent:question', queued);
         }
+        const offlinePlan = {
+          summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
+          recommendedOption: analysis.bottlenecks.length >= 2 ? 'B' : 'A',
+          recommendedReason: 'Connect your AI key in Settings for live 4-option PoE 2 Trade shopping & exact target-guide diffing.',
+          shoppingOptions: {
+            A: {
+              title: `High-DPS ${build.mainSkillName} Weapon`,
+              why: 'Weapon DPS multiplies every skill damage scaling bucket.',
+              totalEstimatedCost: budgetCap.label,
+              items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon', title: `Higher DPS ${build.mainSkillName} Weapon`, maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
+            },
+            B: {
+              title: 'Multi-Slot Resist & Speed Bundle',
+              why: 'Fixes multiple bottlenecks together inside your budget.',
+              totalEstimatedCost: budgetCap.label,
+              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
+            },
+            C: {
+              title: 'Save Up for an Endgame Core Breakpoint',
+              extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
+              why: 'Skipping an intermediate piece saves currency long-term.',
+              totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
+              items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['High Energy Shield', '+Spirit'] : ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['+250 Maximum Energy Shield', '+Spirit'] : ['+100 Life', '+Spirit'], maxPrice: budgetCap.saveUpMax, minPrice: budgetCap.saveUpMin, priceCurrency: budgetCap.saveUpCurrency }), liveListings: [] }],
+            },
+            D: {
+              title: 'Smart Off-Guide / Value Pick',
+              why: 'High power-per-exalted without paying streamer-Unique markup.',
+              totalEstimatedCost: budgetCap.label,
+              items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: isCiBuild ? '+Skill Levels + Spirit / ES Amulet' : '+Skill Levels + Spirit / Life Amulet', targetStats: isCiBuild ? ['+Skill Levels', '+Energy Shield / Spirit'] : ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet', title: isCiBuild ? '+Skill Levels + Spirit / ES Amulet' : '+Skill Levels + Spirit / Life Amulet', targetStats: ['+1 to Level of all Skill Gems', '+Spirit'], maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
+            },
+          },
+          easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
+          skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
+          passiveAndAnoint: { nextNodes: [isCiBuild ? 'Path toward nearest Energy Shield + Main Damage Cluster' : 'Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
+          buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
+        };
+        if (isCiBuild) filterCiShoppingPlan(offlinePlan);
         return res.json({
           ok: true,
           mode: 'local-math',
@@ -918,42 +987,7 @@ function createLocalHubServer({
             : 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
           analysis,
           targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
-          plan: {
-            summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
-            recommendedOption: analysis.bottlenecks.length >= 2 ? 'B' : 'A',
-            recommendedReason: 'Connect your AI key in Settings for live 4-option PoE 2 Trade shopping & exact target-guide diffing.',
-            shoppingOptions: {
-              A: {
-                title: `High-DPS ${build.mainSkillName} Weapon`,
-                why: 'Weapon DPS multiplies every skill damage scaling bucket.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon', title: `Higher DPS ${build.mainSkillName} Weapon`, maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-              B: {
-                title: 'Multi-Slot Resist & Speed Bundle',
-                why: 'Fixes multiple bottlenecks together inside your budget.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: '30% Movement Speed + Life + Res Boots', targetStats: ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-              C: {
-                title: 'Save Up for an Endgame Core Breakpoint',
-                extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-                why: 'Skipping an intermediate piece saves currency long-term.',
-                totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-                items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['+100 Life', '+Spirit'], maxPrice: budgetCap.saveUpMax, minPrice: budgetCap.saveUpMin, priceCurrency: budgetCap.saveUpCurrency }), liveListings: [] }],
-              },
-              D: {
-                title: 'Smart Off-Guide / Value Pick',
-                why: 'High power-per-exalted without paying streamer-Unique markup.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+1 to Level of all Skill Gems', '+Spirit'], maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-            },
-            easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
-            skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
-            passiveAndAnoint: { nextNodes: ['Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
-            buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
-          },
+          plan: offlinePlan,
           sources: [],
         });
       }
@@ -982,8 +1016,11 @@ function createLocalHubServer({
       }
       const labSection = labLines.length ? `\n\n=== LOCAL PATH OF BUILDING 2 LAB MATH ===\n${labLines.join('\n')}` : '';
 
+      const ciRule = isCiBuild
+        ? ' CRITICAL CHAOS INOCULATION RULE: This character uses Chaos Inoculation (Maximum Life is locked to 1). NEVER recommend Maximum Life, Life Regen, Life Leech, or Life Flasks on any gear, craft, passive, or trade filter; prioritize Energy Shield, Spirit, resistances, and damage.'
+        : '';
       const systemPrompt =
-        'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
+        `You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!${ciRule}`;
       const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
       const raw = await callAiProvider({
         provider: activeProvider,
@@ -1008,7 +1045,18 @@ function createLocalHubServer({
         for (const k of ['A', 'B', 'C', 'D']) {
           const opt = rawOpts[k];
           if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue;
-          const items = Array.isArray(opt.items) ? opt.items.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : [];
+          const items = Array.isArray(opt.items)
+            ? opt.items
+                .filter((it) => it && typeof it === 'object' && !Array.isArray(it))
+                .map((it) => {
+                  const uniqueName = normalizeUniqueName(it.uniqueName);
+                  return {
+                    ...it,
+                    uniqueName,
+                    kind: isUniqueItemCard({ ...it, uniqueName }) ? 'Unique' : (it.kind || 'Rare Blueprint'),
+                  };
+                })
+            : [];
           clean[k] = { ...opt, items };
         }
         return clean;
@@ -1027,6 +1075,7 @@ function createLocalHubServer({
         };
       } else {
         plan.shoppingOptions = normalizeShoppingOptions(plan.shoppingOptions);
+        if (isCiBuild) filterCiShoppingPlan(plan);
         if (!Object.keys(plan.shoppingOptions).some((k) => plan.shoppingOptions[k].items.length > 0)) {
           plan.parseWarning = 'The AI returned a partial summary without A/B/C/D gear cards. Click Retry Plan to try again.';
         }
@@ -1050,11 +1099,13 @@ function createLocalHubServer({
           });
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
+          const cleanUnique = normalizeUniqueName(item.uniqueName);
+          const itemIsUnique = isUniqueItemCard(item);
 
           item.tradeUrl = buildTradeSearchUrl({
             league,
-            itemName: item.kind === 'Unique' && item.uniqueName ? item.uniqueName : null,
-            category: item.kind !== 'Unique' ? (item.tradeCategory || null) : null,
+            itemName: itemIsUnique && cleanUnique ? cleanUnique : null,
+            category: !itemIsUnique ? (item.tradeCategory || null) : null,
             title: item.title || '',
             targetMods,
             targetStats,
@@ -1080,8 +1131,8 @@ function createLocalHubServer({
           try {
             const res = await trade.searchUpgradeListing({
               league,
-              uniqueName: item.kind === 'Unique' ? (item.uniqueName || '') : '',
-              category: item.kind !== 'Unique' ? (item.tradeCategory || '') : '',
+              uniqueName: itemIsUnique ? cleanUnique : '',
+              category: !itemIsUnique ? (item.tradeCategory || '') : '',
               title: item.title || '',
               targetMods,
               targetStats,
@@ -1437,6 +1488,9 @@ function createLocalHubServer({
         focusTick = 4,
         budget = '1-5 div',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
+        useCouncil = false,
+        councilSlotCount = null,
+        councilArbiterSlotIndex = null,
       } = req.body || {};
       if (!build || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
@@ -1617,18 +1671,37 @@ Return STRICT JSON ONLY (no markdown fences):
   "appFeedback": null
 }`;
 
-      const raw = await callAiProvider({
-        provider: activeProvider,
-        apiKey: activeApiKey,
-        model: activeModel,
-        baseUrl: activeBaseUrl,
-        reasoningEffort: feat.reasoningEffort,
-        systemPrompt: publicCoachSystemPrompt,
-        userPrompt: fullPrompt,
-        screenshots: safeCoachShots,
-        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
-        fetchImpl,
-      });
+      let raw;
+      let councilMeta = null;
+      if (useCouncil === true) {
+        councilMeta = await runPublicModelCouncil({
+          cfg,
+          systemPrompt: publicCoachSystemPrompt,
+          userPrompt: fullPrompt,
+          screenshots: safeCoachShots,
+          slotCount: councilSlotCount,
+          arbiterSlotIndex: councilArbiterSlotIndex,
+          fetchImpl,
+        });
+        raw = {
+          text: councilMeta.text,
+          sources: councilMeta.sources,
+          searchEntryPoint: councilMeta.searchEntryPoint,
+        };
+      } else {
+        raw = await callAiProvider({
+          provider: activeProvider,
+          apiKey: activeApiKey,
+          model: activeModel,
+          baseUrl: activeBaseUrl,
+          reasoningEffort: feat.reasoningEffort,
+          systemPrompt: publicCoachSystemPrompt,
+          userPrompt: fullPrompt,
+          screenshots: safeCoachShots,
+          enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+          fetchImpl,
+        });
+      }
       const parsed = safeParseCoachJson(raw.text);
       const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
         ? parsed.answer.trim()
@@ -1664,7 +1737,12 @@ Return STRICT JSON ONLY (no markdown fences):
       res.json({
         ok: true,
         edition: 'public',
-        modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
+        modelLabel: councilMeta ? councilMeta.modelLabel : `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
+        councilUsed: Boolean(councilMeta?.councilUsed),
+        councilStages: councilMeta?.stages || [],
+        arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : null,
+        arbiterLabel: councilMeta?.arbiterLabel || null,
+        arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
         answer,
         clarifyingQuestions: safeClarifying,
         simRequests: rawSims,

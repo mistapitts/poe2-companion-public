@@ -22,8 +22,7 @@ Tags: act 2, charm, lightning resistance, passive points, ancient vows, respec
 ## Act 3 - The Venom Crypts (Servi's Venom Draught)
 Zone: The Venom Crypts
 Tags: act 3, venom draught, stun threshold, ailment threshold, mana regeneration, respec
-- **Servi's Venom Draught (The Venom Crypts → turn in to Servi):** Choose one permanent bonus: **+25% Stun Threshold**, **+30% Elemental Ailment Threshold**, or **+25% Mana Regeneration Rate**.
-- **1.0 Bonus Respec (GGG Confirmed):** Multiple-choice campaign bonuses are no longer permanently locked — you can change your Venom Draught choice directly from your Passive Skill / Character Bonus screen!
+- **Servi's Venom Draught (The Venom Crypts → turn in to Servi):** Choose one permanent bonus: **+25% Stun Threshold**, **+30% Elemental Ailment Threshold**, or **+25% Mana Regeneration Rate**. Check your in-game quest reward / Character Bonus screen before locking your choice (respec availability for Venom Draught varies by patch and should be verified in-game).
 
 ## Act 3 - Azak Bog, Machinarium, Molten Vault & Aggorat Buffs
 Zone: Jungle Ruins, The Azak Bog, Jiquani's Machinarium, The Molten Vault, Aggorat
@@ -31,14 +30,14 @@ Tags: act 3, spirit, gemrot skull, fire resistance, reforging bench, passive poi
 - **Mighty Silverfist (Jungle Ruins):** +2 Weapon Set Passive Skill Points.
 - **Ignagduk, the Bog Witch (The Azak Bog):** **Gemrot Skull** → **+30 Permanent Maximum Spirit**.
 - **Blackjaw, the Remnant (Jiquani's Machinarium):** +10% Fire Resistance (Permanent).
-- **Mektul, the Forgemaster (The Molten Vault):** Unlocks the **Reforging Bench**.
+- **Mektul, the Forgemaster (The Molten Vault):** Unlocks the **Forgemaster's Bench** (renamed in Patch 1.0; **Varric's Reforging Bench** unlocks earlier in Act 1).
 - **Sacrificial Heart (Utzaal / Aggorat Altar):** +2 Weapon Set Passive Skill Points.
 
 ## Act 4 - Karui Archipelago Permanent Buffs & Tattoos
 Zone: Isle of Kin, Whakapanu Island, Halls of the Dead, Trial of the Ancestors, Eye of Hinekora, Abandoned Prison, Journey's End
 Tags: act 4, tattoos, mana, flask recovery, passive points, respec
 - **Blind Beast (Isle of Kin):** Optional side boss reward (check live in-game quest reward text).
-- **Shark Fin / Whakapanu Lesson (Whakapanu Island):** +2 Weapon Set Passive Skill Points.
+- **Shark Fin / Whakapanu Lesson (Whakapanu Island):** Turn in to choose **Kaom's Lesson** or **Rakiata's Lesson** (permanent defensive/combat choice — does **not** grant +2 passive points; total campaign Weapon Set Passive Skill Points across Acts 1–6 is **24**).
 - **Karui Tattoo Shrines (Halls of the Dead):** Choose 3 paired tattoos (**Tawhoa** Dex/Lightning, **Tasalio** Int/Cold, **Ngamahu** Str/Fire — respeccable in 1.0!).
 - **Trial of the Ancestors / Hinekora (Trial of the Ancestors):** +2 Weapon Set Passive Skill Points.
 - **Navali's Blessing (Eye of Hinekora):** +5% Increased Maximum Mana (Permanent).

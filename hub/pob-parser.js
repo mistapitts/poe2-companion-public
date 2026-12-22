@@ -1446,18 +1446,72 @@ const POE2_FALLBACK_STAT_IDS = {
   '#% increased rarity of items found': 'explicit.stat_3917489142',
 };
 
+const PLACEHOLDER_UNIQUE_NAME_RE = /^(?:tbd|todo|to\s+be\s+determined|pending|placeholder|n\/a|na|none|null|unknown|any|various|\?+|-+|\.+)$/i;
+
+function normalizeUniqueName(raw) {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean || PLACEHOLDER_UNIQUE_NAME_RE.test(clean)) return '';
+  return clean;
+}
+
+function isUniqueItemCard(item) {
+  if (!item || typeof item !== 'object') return false;
+  if (normalizeUniqueName(item.uniqueName)) return true;
+  return /^unique(?:\b|$)/i.test(String(item.kind || '').trim());
+}
+
+function isChaosInoculationBuild(build) {
+  if (!build || typeof build !== 'object') return false;
+  const s = build.stats || {};
+  const life = Number(s.life ?? s.maxLife ?? NaN);
+  const es = Number(s.energyShield ?? s.es ?? NaN);
+  const chaosRes = Number(s.chaosRes ?? NaN);
+  if (life === 1 && ((Number.isFinite(es) && es >= 50) || (Number.isFinite(chaosRes) && chaosRes >= 100))) {
+    return true;
+  }
+  const checkNodeList = (list) => Array.isArray(list) && list.some((n) => {
+    const label = typeof n === 'string' ? n : (n?.name || n?.label || '');
+    return /^\s*chaos\s+inoculation\s*$/i.test(String(label));
+  });
+  if (checkNodeList(build.keystones) || checkNodeList(build.notables) || checkNodeList(build.allocatedNodes) || checkNodeList(build.passiveNodes)) {
+    return true;
+  }
+  if (typeof build.rawXml === 'string' && /Chaos Inoculation/i.test(build.rawXml)) {
+    return true;
+  }
+  return false;
+}
+
+const KNOWN_LIFE_STAT_IDS = new Set([
+  'explicit.stat_3299347043',
+  'pseudo.pseudo_total_life',
+]);
+
+function isLifeCentricTradeStat(entry) {
+  const rawId = typeof entry === 'object' ? String(entry?.id || '').trim().toLowerCase() : '';
+  if (rawId && KNOWN_LIFE_STAT_IDS.has(rawId)) return true;
+  const value = typeof entry === 'object' ? entry?.template || entry?.text || entry?.matchedText || '' : entry;
+  const text = String(value || '').toLowerCase();
+  if (/\b(?:energy shield|es)\b/.test(text) || /\bminions?\s+(?:have|gain|recover|regenerate)\b/.test(text)) return false;
+  if (/\blife\b.*\bas\s+(?:extra\s+)?chaos\s+damage\b/.test(text)) return false;
+  return /\b(?:max(?:imum)?\s+life|life\s+(?:regen\w*|leech\w*|flasks?|recovery|recoup|recovered|on kill|on hit|per enemy|cost))\b/.test(text) ||
+    /\b(?:regenerate|regenerates|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|gain(?:s|ed)?|grant(?:s|ed)?)\b[^.!;\n]*\blife\b/.test(text) ||
+    /^\s*[+\-#%\d.\s]*(?:to\s+)?life\s*(?:\([^)]*\))?\s*$/.test(text);
+}
+
 function parseTargetModEntry(entry) {
   if (!entry) return null;
   if (typeof entry === 'object') {
     const template = String(entry.template || entry.text || '').trim();
-    if (!template) return null;
+    const rawId = typeof entry.id === 'string' && /^[a-z]+\.[a-z0-9_]+$/i.test(entry.id.trim()) ? entry.id.trim() : null;
+    if (!template && !rawId) return null;
     const min = entry.min !== undefined && entry.min !== null && entry.min !== '' && Number.isFinite(Number(entry.min))
       ? Number(entry.min)
       : null;
     const max = entry.max !== undefined && entry.max !== null && entry.max !== '' && Number.isFinite(Number(entry.max))
       ? Number(entry.max)
       : null;
-    return { template, min, max };
+    return { template, id: rawId, min, max };
   }
   const raw = String(entry || '').trim();
   if (!raw) return null;
@@ -1472,25 +1526,33 @@ function parseTargetModEntry(entry) {
     if (inlineNum) min = Number(inlineNum[1]);
   }
   const template = text.replace(/[+-]?\d+(?:\.\d+)?\+?/g, '#').replace(/\s+/g, ' ').trim();
-  return { template, min: Number.isFinite(min) && min > 0 ? min : null, max: null };
+  return { template, id: null, min: Number.isFinite(min) && min > 0 ? min : null, max: null };
 }
 
 function resolveTradeStatFilter(entry, statsIndex = null) {
   const parsed = parseTargetModEntry(entry);
   if (!parsed) return null;
-  const key = normalizeTradeStatKey(parsed.template.replace(/\d+(?:\.\d+)?/g, '#'));
-  if (!key) return null;
+  const key = normalizeTradeStatKey((parsed.template || '').replace(/\d+(?:\.\d+)?/g, '#'));
+  if (!key && !parsed.id) return null;
 
   let statId = null;
   if (statsIndex && typeof statsIndex.get === 'function') {
-    const candidates = statsIndex.get(key) || [];
-    const chosen = candidates.find((c) => c.type === 'explicit') || candidates.find((c) => c.type === 'pseudo') || candidates[0];
-    if (chosen?.id) statId = chosen.id;
+    const candidates = key ? (statsIndex.get(key) || []) : [];
+    if (parsed.id && candidates.some((c) => c.id === parsed.id)) {
+      statId = parsed.id;
+    } else if (parsed.id && !key) {
+      statId = parsed.id;
+    } else {
+      const chosen = candidates.find((c) => c.type === 'explicit') || candidates.find((c) => c.type === 'pseudo') || candidates[0];
+      if (chosen?.id) statId = chosen.id;
+    }
+  } else if (parsed.id) {
+    statId = parsed.id;
   }
-  if (!statId) {
+  if (!statId && key) {
     statId = POE2_FALLBACK_STAT_IDS[key] || null;
   }
-  if (!statId) {
+  if (!statId && key) {
     // Handle shorthand phrases like "+60 Maximum Life", "25% Movement Speed", "+30% Elemental Res"
     if (/movement speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
     else if (/maximum life|\blife\b/i.test(key) && !/minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
@@ -2452,6 +2514,10 @@ module.exports = {
   normalizeCoachAppFeedback,
   normalizeRecommendedMainSkills,
   POE2_FALLBACK_STAT_IDS,
+  normalizeUniqueName,
+  isUniqueItemCard,
+  isChaosInoculationBuild,
+  isLifeCentricTradeStat,
   resolveTradeStatusOption,
   resolveTradeStatFilter,
   buildUpgradeTradeQuery,

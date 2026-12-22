@@ -1,6 +1,7 @@
 const { PROVIDERS, callAiProvider } = require('./providers');
-const { isProviderReady, resolveFeatureAi } = require('./config');
+const { isProviderReady, resolveFeatureAi, normalizeModelCouncil } = require('./config');
 const { normalizeCharacterMemory, applyMemoryOps } = require('./coach-memory');
+const { isLifeCentricTradeStat, resolveTradeStatFilter, isUniqueItemCard } = require('./pob-parser');
 
 const POE2_SYSTEM_PROMPT = `You are a concise, expert Path of Exile 2 (PoE2) in-game companion assistant.
 STRICT RULES:
@@ -197,4 +198,317 @@ async function consolidateBuildMemory({
   };
 }
 
-module.exports = { answerQuestion, consolidateBuildMemory, POE2_SYSTEM_PROMPT };
+const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|drop\w*|strip\w*|scour\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
+const CI_MINION_LIFE_PHRASE_RE = /\bminions?(?:['’]s?|['’])?(?:\s+have)?\s+(?:(?:\+?\d+%?\s+)?(?:increased|more|reduced|less|to)\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:regen(?:eration)?|leech\w*|recovery))?\b|\b(?:max(?:imum)?\s+)?life\s+(?:of|for)\s+(?:your\s+)?minions?\b/gi;
+const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+)\s*(?:es|energy shield|spirit|resist\w*)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
+const CI_LIFE_GAIN_RE = /\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip|ignore|forget|neglect|drop|avoid))\w*\b[^.!;\n]{0,60}\blife\b/i;
+
+function isForbiddenCiLife(entry, allowHybrid = false) {
+  if (isLifeCentricTradeStat(entry)) return true;
+  if (entry && typeof entry === 'object' && entry.id && isLifeCentricTradeStat(resolveTradeStatFilter(entry))) return true;
+  const text = String(typeof entry === 'object' ? entry?.template || entry?.text || entry?.matchedText || entry?.label || '' : entry || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  if (allowHybrid && /\b(?:energy shield|es|chaos)\b/i.test(text)) return false;
+  const scrubbed = text.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
+  return CI_LIFE_RECOMMENDATION_RE.test(scrubbed) || CI_LIFE_GAIN_RE.test(scrubbed);
+}
+
+function isForbiddenCiLifeProse(text) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  if (!raw) return false;
+  const scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
+  if (CI_LIFE_RECOMMENDATION_RE.test(scrubbed) || CI_LIFE_GAIN_RE.test(scrubbed)) return true;
+  return /\b(?:prioriti[sz]\w*|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|buy|scale|boost|add(?:s|ed)?|aim(?:\s+for)?|look(?:\s+for)?|pick(?:\s+up)?|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\b(?:[ \t]+(?:as\s+much|more|extra|flat|high|good|some|your|the|any|all)){0,3}[ \t]*\n[ \t]*(?:(?:more|extra|flat|high|good)\s+)?(?:max(?:imum)?\s+)?life\b(?!\s*(?:cost|:))/i.test(scrubbed);
+}
+
+function filterCiShoppingPlan(plan) {
+  if (!plan || typeof plan !== 'object') return plan;
+  let removed = false;
+  const safeStat = (value) => !isForbiddenCiLife(value);
+  const safeProse = (value) => !isForbiddenCiLifeProse(value);
+  const filterStats = (values, allowHybrid = false) => {
+    if (!Array.isArray(values)) return values;
+    const kept = [];
+    for (const value of values) {
+      if (isForbiddenCiLife(value, allowHybrid)) {
+        removed = true;
+        if (value && typeof value === 'object' && value.required === true) {
+          kept.push({ ...value, ciIncompatible: true });
+        }
+      } else {
+        kept.push(value);
+      }
+    }
+    return kept;
+  };
+  for (const option of Object.values(plan.shoppingOptions || {})) {
+    if (option && typeof option === 'object') {
+      if (typeof option.title === 'string' && !safeProse(option.title)) {
+        option.title = 'Energy Shield Upgrade Option';
+        removed = true;
+      }
+      if (typeof option.why === 'string' && !safeProse(option.why)) {
+        option.why = 'Prioritize Energy Shield, resistances, and functional damage for Chaos Inoculation.';
+        removed = true;
+      }
+      if (typeof option.description === 'string' && !safeProse(option.description)) {
+        option.description = 'Prioritize Energy Shield, resistances, and functional damage for Chaos Inoculation.';
+        removed = true;
+      }
+      if (typeof option.extraNeeded === 'string' && !safeProse(option.extraNeeded)) {
+        option.extraNeeded = 'Save up for a CI-compatible Energy Shield or damage upgrade.';
+        removed = true;
+      }
+    }
+    if (!Array.isArray(option?.items)) continue;
+    option.items = option.items.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const hadAnyTarget = [item.targetStats, item.targetMods, item.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.length);
+      for (const field of ['targetStats', 'tradeStatFilters', 'targetMods']) {
+        if (Array.isArray(item[field])) item[field] = filterStats(item[field], true);
+      }
+      if (/\bflasks?\.life\b/i.test(String(item.tradeCategory || '')) || /\blife\s+flask\b/i.test(String(item.slot || ''))) {
+        removed = true;
+        return false;
+      }
+      const uniqueOrSlotBad = [item.slot, item.uniqueName].some((value) => value && !safeStat(value));
+      const allStatsRemoved = hadAnyTarget && ![item.targetStats, item.targetMods, item.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.length);
+      if (uniqueOrSlotBad || (!isUniqueItemCard(item) && allStatsRemoved)) {
+        removed = true;
+        return false;
+      }
+      if (typeof item.title === 'string' && !safeProse(item.title)) {
+        item.title = `${String(item.slot || 'Energy Shield').trim().slice(0, 40)} Upgrade (CI-Safe)`;
+        removed = true;
+      }
+      if (typeof item.why === 'string' && !safeProse(item.why)) {
+        item.why = 'Prioritize Energy Shield, resistances, and functional damage for Chaos Inoculation.';
+        removed = true;
+      }
+      return true;
+    });
+  }
+  for (const [field, coreKeys] of [['easyCrafts', ['action']], ['skillAndSupportUpgrades', ['skill', 'change']]]) {
+    if (Array.isArray(plan[field])) {
+      const kept = [];
+      for (const row of plan[field]) {
+        if (!row || typeof row !== 'object') continue;
+        if (!coreKeys.every((key) => safeProse(row[key]))) {
+          removed = true;
+          continue;
+        }
+        if (typeof row.why === 'string' && !safeProse(row.why)) {
+          kept.push({ ...row, why: 'Prioritize Energy Shield, resistances, and functional damage for Chaos Inoculation.' });
+          removed = true;
+        } else {
+          kept.push(row);
+        }
+      }
+      plan[field] = kept;
+    }
+  }
+  if (plan.passiveAndAnoint) {
+    plan.passiveAndAnoint.nextNodes = filterStats(plan.passiveAndAnoint.nextNodes);
+    if (!safeStat(plan.passiveAndAnoint.bestAnoint)) { plan.passiveAndAnoint.bestAnoint = ''; removed = true; }
+    if (!safeProse(plan.passiveAndAnoint.why)) { plan.passiveAndAnoint.why = 'Evaluate remaining passives using Energy Shield and actual damage.'; removed = true; }
+  }
+  if (typeof plan.buffsAndTattoos === 'string') {
+    const parts = plan.buffsAndTattoos.split(/\r?\n|;/);
+    const keptParts = parts.filter((part) => safeProse(part));
+    if (keptParts.length !== parts.length) removed = true;
+    let joined = keptParts.join('\n');
+    if (joined && !safeProse(joined)) {
+      removed = true;
+      joined = 'Focus on Energy Shield, elemental resistances, and Spirit runes/tattoos for Chaos Inoculation.';
+    }
+    plan.buffsAndTattoos = joined;
+  }
+  if (!safeProse(plan.summary)) {
+    plan.summary = 'Prioritize Energy Shield, functional damage, and resistances on this Chaos Inoculation character.';
+    removed = true;
+  }
+  const hasCiCompatibleItem = (opt) => Array.isArray(opt?.items) && opt.items.length > 0 && opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)));
+  if (removed && !hasCiCompatibleItem(plan.shoppingOptions?.[plan.recommendedOption])) {
+    const fallbackKey = ['A', 'B', 'C', 'D'].find((key) => hasCiCompatibleItem(plan.shoppingOptions?.[key]));
+    if (fallbackKey) plan.recommendedOption = fallbackKey;
+  }
+  if (removed) {
+    plan.ciFilterNotice = 'Life-focused recommendations were removed because this character uses Chaos Inoculation (Maximum Life is locked to 1).';
+  }
+  return plan;
+}
+
+function formatSlotLabel(slot, idx) {
+  const meta = PROVIDERS[slot.provider];
+  const provName = meta?.badge || slot.provider;
+  const eff = slot.effort ? ` (${slot.effort})` : '';
+  return `Slot ${idx + 1}: ${provName} · ${slot.model}${eff}`;
+}
+
+async function runPublicModelCouncil({
+  cfg,
+  systemPrompt,
+  userPrompt,
+  screenshots = [],
+  slotCount = null,
+  arbiterSlotIndex = null,
+  slots = null,
+  fetchImpl = fetch,
+}) {
+  const baseCouncil = normalizeModelCouncil(cfg?.modelCouncil, cfg);
+  const effectiveCouncil = normalizeModelCouncil({
+    ...baseCouncil,
+    ...(slotCount !== null && slotCount !== undefined ? { slotCount } : {}),
+    ...(arbiterSlotIndex !== null && arbiterSlotIndex !== undefined ? { arbiterSlotIndex } : {}),
+    ...(Array.isArray(slots) ? { slots } : {}),
+  }, cfg);
+
+  const activeSlots = effectiveCouncil.slots
+    .slice(0, effectiveCouncil.slotCount)
+    .map((slot, index) => ({
+      ...slot,
+      index,
+      label: formatSlotLabel(slot, index),
+      ready: isProviderReady(cfg, slot.provider),
+    }));
+
+  const readySlots = activeSlots.filter((s) => s.ready);
+  if (!readySlots.length) {
+    throw new Error('No configured Model Council slots have an API key yet. Open AI Setup -> Model Council to configure keys or select Ollama.');
+  }
+
+  let arbiterSlot = activeSlots[effectiveCouncil.arbiterSlotIndex];
+  let arbiterFallbackNotice = '';
+  if (!arbiterSlot || !arbiterSlot.ready) {
+    arbiterSlot = readySlots[0];
+    arbiterFallbackNotice = `Selected Arbiter (Slot ${effectiveCouncil.arbiterSlotIndex + 1}) had no API key configured; fell back to ${arbiterSlot.label}.`;
+  }
+
+  const callSlot = async (slot, sPrompt, uPrompt) => {
+    const apiKey = cfg?.apiKeys?.[slot.provider] || '';
+    const baseUrl = slot.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
+    return callAiProvider({
+      provider: slot.provider,
+      apiKey,
+      model: slot.model,
+      baseUrl,
+      reasoningEffort: slot.effort,
+      systemPrompt: sPrompt,
+      userPrompt: uPrompt,
+      screenshots,
+      enableGeminiSearch: cfg?.geminiSearchGrounding !== false,
+      fetchImpl,
+    });
+  };
+
+  // Single-model path (slotCount === 1 or only 1 ready provider configured)
+  if (readySlots.length === 1) {
+    const raw = await callSlot(arbiterSlot, systemPrompt, userPrompt);
+    return {
+      councilUsed: false,
+      slotCount: effectiveCouncil.slotCount,
+      readyCount: 1,
+      arbiterSlotIndex: arbiterSlot.index,
+      arbiterLabel: arbiterSlot.label,
+      arbiterFallbackNotice,
+      modelLabel: `${arbiterSlot.label}`,
+      text: raw.text,
+      sources: raw.sources || [],
+      searchEntryPoint: raw.searchEntryPoint || null,
+      stages: [{ slotIndex: arbiterSlot.index, role: 'arbiter', label: arbiterSlot.label, provider: arbiterSlot.provider, model: arbiterSlot.model, effort: arbiterSlot.effort, ok: true }],
+    };
+  }
+
+  // Multi-model Council: run all non-arbiter ready specialists in parallel, then synthesize via the chosen Arbiter!
+  const specialists = readySlots.filter((s) => s.index !== arbiterSlot.index);
+  const specialistSystemPrompt = `${systemPrompt}\n\n[COUNCIL SPECIALIST BRIEFING]\nYou are one of ${readySlots.length} specialists on the player's Path of Exile 2 Model Council. Provide your sharpest, independent PoE 2 (1.0) analysis, surface hidden traps or edge cases, and cite exact numbers from the provided build data. Another model will serve as Arbiter with final say.`;
+
+  const settled = await Promise.allSettled(
+    specialists.map(async (slot) => {
+      const out = await callSlot(slot, specialistSystemPrompt, userPrompt);
+      return { slot, out };
+    })
+  );
+
+  const stages = [];
+  const specialistDrafts = [];
+  const allSources = [];
+  const seenUris = new Set();
+  const mergeSources = (srcs) => {
+    for (const s of Array.isArray(srcs) ? srcs : []) {
+      if (s?.uri && !seenUris.has(s.uri)) {
+        seenUris.add(s.uri);
+        allSources.push(s);
+      }
+    }
+  };
+
+  settled.forEach((res, idx) => {
+    const slot = specialists[idx];
+    if (res.status === 'fulfilled' && res.value?.out?.text) {
+      mergeSources(res.value.out.sources);
+      specialistDrafts.push({
+        label: slot.label,
+        text: String(res.value.out.text || '').slice(0, 6000),
+      });
+      stages.push({
+        slotIndex: slot.index,
+        role: 'specialist',
+        label: slot.label,
+        provider: slot.provider,
+        model: slot.model,
+        effort: slot.effort,
+        ok: true,
+      });
+    } else {
+      stages.push({
+        slotIndex: slot.index,
+        role: 'specialist',
+        label: slot.label,
+        provider: slot.provider,
+        model: slot.model,
+        effort: slot.effort,
+        ok: false,
+        error: res.status === 'rejected' ? String(res.reason?.message || res.reason || 'Failed') : 'Empty response',
+      });
+    }
+  });
+
+  const draftsBlock = specialistDrafts.length
+    ? `\n\n[COUNCIL SPECIALIST DRAFTS — REVIEW, CHALLENGE ERRORS, AND DELIVER THE FINAL AUTHORITATIVE ANSWER]\n${specialistDrafts.map((d, i) => `--- Specialist ${i + 1} (${d.label}) ---\n${d.text}`).join('\n\n')}`
+    : '';
+  const arbiterSystemPrompt = `${systemPrompt}\n\n[COUNCIL ARBITER ROLE — FINAL SAY]\nYou are the user-selected Arbiter for this ${readySlots.length}-model Path of Exile 2 Council. Review every specialist draft below, catch contradictions or PoE 1 hallucinations, keep the strongest verified insights, and return ONLY the final response in the exact required schema.`;
+
+  const arbiterOut = await callSlot(arbiterSlot, arbiterSystemPrompt, `${userPrompt}${draftsBlock}`);
+  mergeSources(arbiterOut.sources);
+  stages.push({
+    slotIndex: arbiterSlot.index,
+    role: 'arbiter',
+    label: arbiterSlot.label,
+    provider: arbiterSlot.provider,
+    model: arbiterSlot.model,
+    effort: arbiterSlot.effort,
+    ok: true,
+  });
+
+  return {
+    councilUsed: true,
+    slotCount: effectiveCouncil.slotCount,
+    readyCount: readySlots.length,
+    arbiterSlotIndex: arbiterSlot.index,
+    arbiterLabel: arbiterSlot.label,
+    arbiterFallbackNotice,
+    modelLabel: `Model Council (${readySlots.length} models · Arbiter: ${PROVIDERS[arbiterSlot.provider]?.badge || arbiterSlot.provider} ${arbiterSlot.model})`,
+    text: arbiterOut.text,
+    sources: allSources.slice(0, 8),
+    searchEntryPoint: arbiterOut.searchEntryPoint || null,
+    stages,
+  };
+}
+
+module.exports = {
+  answerQuestion,
+  consolidateBuildMemory,
+  filterCiShoppingPlan,
+  runPublicModelCouncil,
+  POE2_SYSTEM_PROMPT,
+};

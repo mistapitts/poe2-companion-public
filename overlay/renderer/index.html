@@ -609,6 +609,27 @@
                 <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Compare the attached items/options using my exact PoB2 stats and tell me which one is actually best for my build and why.">⚖️ Compare Attached</button>
               </div>
               <div id="build-coach-chips" class="build-coach-chips hidden"></div>
+              <div class="build-coach-council-bar" id="build-coach-council-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;font-size:11.5px;">
+                <label class="checkbox-inline small" style="margin:0;">
+                  <input type="checkbox" id="build-council-enabled-chk" />
+                  <span>Model Council</span>
+                </label>
+                <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+                  <span>Models:</span>
+                  <select id="build-council-count-select" style="width:auto;padding:2px 6px;font-size:11px;">
+                    <option value="1">1</option>
+                    <option value="2" selected>2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                  </select>
+                </label>
+                <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+                  <span>Arbiter:</span>
+                  <select id="build-council-arbiter-select" style="width:auto;padding:2px 6px;font-size:11px;"></select>
+                </label>
+                <button type="button" id="build-council-customize-btn" class="btn btn-secondary btn-sm" title="Configure Model Council slots, providers, models, and effort in AI Setup">⚙ Customize</button>
+              </div>
               <div class="build-coach-composer">
                 <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
                 <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
@@ -1049,6 +1070,29 @@
               </div>
             </details>
 
+            <details id="ai-council-settings-details" style="margin-top:8px;">
+              <summary class="small gold-text" style="cursor:pointer;">🏛️ Model Council (1–5 Models &amp; Selectable Arbiter) ▾</summary>
+              <div class="muted" style="font-size:10.5px;margin-top:3px;">Run 1 to 5 configured models on your Build Coach questions, then let your chosen <strong>Arbiter</strong> reconcile disagreements and give the final answer.</div>
+              <div class="form-row" style="gap:8px;margin-top:6px;">
+                <label style="flex:1;">Council Size (1–5 Models)
+                  <select id="ai-council-slot-count">
+                    <option value="1">1 Model (Direct)</option>
+                    <option value="2" selected>2 Models</option>
+                    <option value="3">3 Models</option>
+                    <option value="4">4 Models</option>
+                    <option value="5">5 Models</option>
+                  </select>
+                </label>
+                <label style="flex:1;">Arbiter (Final Say)
+                  <select id="ai-council-arbiter-slot">
+                    <option value="0">Slot 1</option>
+                    <option value="1">Slot 2</option>
+                  </select>
+                </label>
+              </div>
+              <div id="ai-council-slots-editor" class="small" style="display:flex;flex-direction:column;gap:5px;margin-top:6px;"></div>
+            </details>
+
             <div id="ai-gemini-age-notice" class="legal-inline hidden">
               <span>Google's Gemini API requires users to be 18 or older and restricts use to eligible developer purposes. Free-tier AI Studio outside the EEA, UK and Switzerland can use prompts and screenshots for model improvement and human review. Review Google's terms and use an eligible paid Cloud Billing key for private content.</span>
             </div>
@@ -1119,8 +1163,9 @@
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-skip-pause-town" /> Skip Auto-Pause while safely in Town or Hideout</label>
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
               <select id="set-pause-key">
-                <option value="esc">Esc — Pause Menu (default)</option>
-                <option value="p">P — Passive Tree (pauses without closing Inventory)</option>
+                <option value="p">P — Passive Tree (pauses cleanly without closing Inventory)</option>
+                <option value="u">U — World Map (full-screen solo pause)</option>
+                <option value="esc">Esc — Pause Menu</option>
               </select>
             </label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>

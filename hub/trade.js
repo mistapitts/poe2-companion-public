@@ -765,7 +765,7 @@ class Poe2TradeClient {
     const rarity = (parsedItem.rarity || '').toLowerCase();
     if (rarity === 'unique' && parsedItem.name) {
       query.name = parsedItem.name;
-      if (parsedItem.baseType) query.type = parsedItem.baseType;
+      if (options.matchBaseType !== false && parsedItem.baseType) query.type = parsedItem.baseType;
     } else if (parsedItem.isWaystone) {
       if (options.matchBaseType !== false && parsedItem.baseType) {
         query.type = parsedItem.baseType;

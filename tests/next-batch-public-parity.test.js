@@ -144,7 +144,7 @@ test('Public intake controls are unique, local, connected to character memory, a
   assert.match(advisor, /existingMemory/);
   assert.match(advisor, /characterMemory/);
   assert.match(advisor, /allowProvider/);
-  assert.doesNotMatch(html, /Model Council|\bSquad\b|\.onrender\.com/i);
+  assert.doesNotMatch(html, /\bSquad\b|\.onrender\.com/i);
 });
 
 test('Slim Mode retains Auto-Pause default and skips all automatic OCR and native input', async () => {

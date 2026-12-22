@@ -1,8 +1,8 @@
 /**
  * Local Auto-Pause heuristics:
  * 1) Recognizes Town & Hideout zones to skip unnecessary pause attempts.
- * 2) Recognizes PoE2 pause screens (Escape menu, Passive Tree, Atlas Tree) from
- *    Windows built-in offline OCR text to reduce accidental unpause risk.
+ * 2) Recognizes PoE2 pause screens (Escape menu, Passive Tree, Atlas Tree, World Map)
+ *    from Windows built-in offline OCR text to reduce accidental unpause risk.
  */
 
 const SAFE_TOWN_NAMES = new Set([
@@ -11,7 +11,10 @@ const SAFE_TOWN_NAMES = new Set([
   'ardura caravan',
   'ziggurat encampment',
   'the ziggurat encampment',
+  'ziggurat encampment (past)',
   'kingsmarch',
+  'ruins of kingsmarch',
+  'the ruins of kingsmarch',
   'oriath harbour',
   'the hideaway',
   'all that remains',
@@ -27,6 +30,16 @@ function isSafeTownOrHideout(zoneName) {
   return SAFE_TOWN_NAMES.has(norm);
 }
 
+function normalizePauseKey(raw = 'p') {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean || clean === 'p' || clean === 'passive') return 'p';
+  if (clean === 'u' || clean === 'map' || clean === 'world-map') return 'u';
+  if (clean === 'esc' || clean === 'escape') return 'esc';
+  if (/^[a-z]$/.test(clean)) return clean;
+  if (/^f(?:[1-9]|1[0-2])$/.test(clean)) return clean;
+  return 'p';
+}
+
 const ESCAPE_MENU_MARKERS = [
   /\bRESUME\b/,
   /\bOPTIONS\b/,
@@ -37,38 +50,250 @@ const ESCAPE_MENU_MARKERS = [
   /\bMICROTRANSACTIONS\b/,
 ];
 
-function detectPoe2PausedFromOcrText(ocrText) {
-  if (!ocrText || typeof ocrText !== 'string') {
+const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME|OPTIONS|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b)/i;
+
+const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME|OPTIONS|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?\s*$/i;
+
+const STRONG_CHAT_STARTER_RE = /^(?:\[(?:Global|Trade|Party|Guild|Whisper|Local)\b|(?:C|I|l|\()\s*(?:Global|Trade|Party|Guild|Whisper|Local)\s*[\])]|<[\p{L}\p{M}0-9_ -]{1,16}>\s*[^:]+:|(?:From|To)\s+[^:]+:|\d{1,2}:\d{2}(?::\d{2})?\s+|:?\s*(?:YOU\s+HAVE\s+RECEIVED|QUEST\s+(?:UPDATED|COMPLETE))\b)/iu;
+const PREFIX_OR_SPEAKER_CHAT_STARTER_RE = /^(?:[@#$%&]|[\p{L}][\p{L}\p{M}0-9_ -]{1,28}:\s+)/iu;
+
+function normalizeLexicalOcrLine(line) {
+  return String(line || '').normalize('NFC').trim();
+}
+
+function isChatStarterLine(line) {
+  const t = normalizeLexicalOcrLine(line);
+  if (!t) return false;
+  if (STRONG_CHAT_STARTER_RE.test(t)) return true;
+  if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(t)) && !isLikelyProseSentence(t)) return false;
+  return PREFIX_OR_SPEAKER_CHAT_STARTER_RE.test(t);
+}
+
+const CONVERSATIONAL_PROSE_RE = /\b(?:WTS|WTB|LFG|QUEST\s+UPDATED|COMPLETE\s+THE\s+TRIAL|EARN\s+ASCENDANCY|YOU\s+HAVE\s+RECEIVED|AFTER\s+THAT|LAST\s+TIME|FROM\s+THE|DOES\s+ANYONE|HOW\s+TO|HEADING\s+LAST|AND\s+GET|TRY\s+CLICKING|LOOK\s+UNDER|I\s+(?:CHECKED|THINK|WANT|FINISHED|AM|WAS|JUST))\b/i;
+
+function isMenuControlClusterLine(line) {
+  const t = normalizeLexicalOcrLine(line);
+  if (!t || CONVERSATIONAL_PROSE_RE.test(t)) return false;
+  const upper = t.toUpperCase();
+  let escHits = 0;
+  for (const re of ESCAPE_MENU_MARKERS) {
+    if (re.test(upper)) escHits += 1;
+  }
+  if ((/\bGAME\s+PAUSED\b/.test(upper) && escHits >= 1) || escHits >= 2) {
+    const stripped = upper
+      .replace(/\b(?:GAME\s+PAUSED|PAUSED|RESUME|OPTIONS|CHARACTER\s+SELECT(?:ION)?|EXIT\s+TO\s+LOG\s*IN|EXIT\s+PATH\s+OF\s+EXILE|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS)\b/g, ' ')
+      .replace(/[^A-Z0-9]+/g, ' ').trim();
+    return stripped.length === 0;
+  }
+  return false;
+}
+
+function isLikelyProseSentence(line) {
+  const t = normalizeLexicalOcrLine(line);
+  if (!t) return false;
+  if (EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || isMenuControlClusterLine(t)) return false;
+  if (CONVERSATIONAL_PROSE_RE.test(t)) return true;
+  const words = t.split(/\s+/).filter(Boolean);
+  const lowercaseWords = words.filter((w) => /^[a-z]{2,}[.,!?]?$/.test(w));
+  return lowercaseWords.length >= 3;
+}
+
+function isPauseUiCandidateLine(line) {
+  const t = normalizeLexicalOcrLine(line);
+  if (!t) return false;
+  if (EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || isMenuControlClusterLine(t)) return true;
+  if (isLikelyProseSentence(t)) return false;
+  if (PAUSE_UI_LABEL_PREFIX_RE.test(t)) return true;
+  const upper = t.toUpperCase();
+  let escHits = 0;
+  for (const re of ESCAPE_MENU_MARKERS) {
+    if (re.test(upper)) escHits += 1;
+  }
+  if (escHits >= 2) return true;
+  if (/^ACT\s+[1-6]\s+[A-Z][A-Z'\s-]{2,32}$/.test(t)) return true;
+  return /\b(?:GAME\s+PAUSED|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+PASSIVE|SHOW\s+POINTS\s+OF\s+INTEREST|REFUND\s+PASSIVES?|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE)\b/i.test(upper);
+}
+
+function normalizePauseOcrRows(ocrInput, options = {}) {
+  const imageSize = options?.imageSize || ocrInput?.imageSize || null;
+  const rawRows = [];
+  if (ocrInput && typeof ocrInput === 'object' && Array.isArray(ocrInput.lines) && ocrInput.lines.length) {
+    for (const row of ocrInput.lines) {
+      if (!row || typeof row.text !== 'string') continue;
+      rawRows.push({ text: row.text, bounds: row.bounds || null });
+    }
+  } else {
+    const text = typeof ocrInput === 'string' ? ocrInput : String(ocrInput?.text || '');
+    for (const line of text.split(/\r?\n/)) {
+      rawRows.push({ text: line, bounds: null });
+    }
+  }
+
+  const kept = [];
+  const chatColumns = [];
+  let unlocatedChatActive = false;
+  let ambiguousChatOverlap = false;
+  const hasGeometry = Boolean(imageSize && Number(imageSize.width) > 0 && Number(imageSize.height) > 0);
+  const isInBottomLeftChatRegion = (bounds) => Boolean(
+    hasGeometry && bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) &&
+    bounds.x < imageSize.width * 0.42 && bounds.y > imageSize.height * 0.45
+  );
+  const isAdjacentToChatColumn = (bounds, col) => {
+    if (!col || !col.lastBounds || !bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) return false;
+    const last = col.lastBounds;
+    const lastH = Number(last.height) || 18;
+    const lastW = Number(last.width) || 0;
+    const dy = bounds.y - last.y;
+    const sameRowCont = Math.abs(dy) <= Math.max(14, lastH * 0.8) &&
+      bounds.x >= last.x - 10 &&
+      bounds.x <= last.x + lastW + 100;
+    const alignedToColumn = Math.abs(bounds.x - last.x) < 120 || Math.abs(bounds.x - col.anchorX) < 120;
+    const belowCont = alignedToColumn && dy >= -6 && dy <= Math.max(55, lastH * 3);
+    return sameRowCont || belowCont;
+  };
+  const findMatchingChatColumn = (bounds) => {
+    for (let i = chatColumns.length - 1; i >= 0; i -= 1) {
+      if (isAdjacentToChatColumn(bounds, chatColumns[i])) return chatColumns[i];
+    }
+    return null;
+  };
+  const recordBoundedChatStarter = (bounds) => {
+    const existing = findMatchingChatColumn(bounds);
+    if (existing) {
+      existing.lastBounds = bounds;
+      return;
+    }
+    chatColumns.push({ anchorX: bounds.x, lastBounds: bounds });
+  };
+
+  for (const row of rawRows) {
+    const rawTrimmed = String(row.text || '').trim();
+    const t = normalizeLexicalOcrLine(row.text);
+    if (!t) continue;
+    const rowHasBounds = Boolean(row.bounds && Number.isFinite(row.bounds.x) && Number.isFinite(row.bounds.y));
+    const inChatRegion = isInBottomLeftChatRegion(row.bounds);
+    const starter = isChatStarterLine(t);
+
+    if (inChatRegion) {
+      if (!starter && isPauseUiCandidateLine(t)) {
+        ambiguousChatOverlap = true;
+      }
+      if (starter) {
+        recordBoundedChatStarter(row.bounds);
+      } else {
+        const col = findMatchingChatColumn(row.bounds);
+        if (col) col.lastBounds = row.bounds;
+      }
+      continue;
+    }
+
+    if (starter) {
+      if (hasGeometry && rowHasBounds) {
+        recordBoundedChatStarter(row.bounds);
+      } else {
+        unlocatedChatActive = true;
+      }
+      continue;
+    }
+
+    if (hasGeometry && rowHasBounds) {
+      const matchedCol = findMatchingChatColumn(row.bounds);
+      if (matchedCol) {
+        matchedCol.lastBounds = row.bounds;
+        if (isPauseUiCandidateLine(t)) ambiguousChatOverlap = true;
+        continue;
+      }
+      if (unlocatedChatActive) {
+        if (isPauseUiCandidateLine(t)) ambiguousChatOverlap = true;
+        continue;
+      }
+    } else if (unlocatedChatActive || chatColumns.length > 0) {
+      unlocatedChatActive = true;
+      if (isPauseUiCandidateLine(t)) ambiguousChatOverlap = true;
+      continue;
+    }
+
+    if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(t)) && !isLikelyProseSentence(t)) {
+      kept.push(rawTrimmed);
+      continue;
+    }
+
+    if (isLikelyProseSentence(t)) {
+      continue;
+    }
+    kept.push(rawTrimmed);
+  }
+  return { kept, ambiguousChatOverlap };
+}
+
+function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
+  if (!ocrInput || (typeof ocrInput !== 'string' && typeof ocrInput !== 'object')) {
     return { paused: false, reason: null };
   }
-  const norm = ocrText.replace(/\s+/g, ' ').trim().toUpperCase();
-  if (!norm) return { paused: false, reason: null };
+  const { kept: uiLines, ambiguousChatOverlap } = normalizePauseOcrRows(ocrInput, options);
+  const nonChatNorm = uiLines.join(' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!nonChatNorm) {
+    return ambiguousChatOverlap ? { paused: false, uncertain: true, reason: 'chat-overlap-ambiguous' } : { paused: false, reason: null };
+  }
 
-  // 1. Explicit PoE2 pause banner
-  if (/\bGAME\s+PAUSED\b/.test(norm)) {
+  if (/\bGAME\s+PAUSED\b/.test(nonChatNorm)) {
     return { paused: true, reason: 'game-paused-banner' };
   }
 
-  // 2. Escape menu button cluster (require 2+ distinct menu items to avoid item-tooltip false positives)
   let escMatches = 0;
   for (const re of ESCAPE_MENU_MARKERS) {
-    if (re.test(norm)) escMatches += 1;
+    if (re.test(nonChatNorm)) escMatches += 1;
   }
   if (escMatches >= 2) {
     return { paused: true, reason: 'escape-menu' };
   }
 
-  // 3. Explicit PAUSED word paired with at least one Escape menu button
-  if (/\bPAUSED\b/.test(norm) && escMatches >= 1) {
+  if (/\bPAUSED\b/.test(nonChatNorm) && escMatches >= 1) {
     return { paused: true, reason: 'paused-with-menu' };
   }
 
-  // 4. Full-screen solo pause trees (pressing Esc or P while these are open would CLOSE them and unpause!)
-  if (/\bPASSIVE\s+SKILLS?\b/.test(norm) || /\bREFUND\s+PASSIVES?\b/.test(norm) || /\bWEAPON\s+SET\s+PASSIVE/.test(norm)) {
+  if (
+    /\bATLAS\s+(?:PASSIVE|SKILL)\s+TREE\b|\bATLAS\s+PASSIVE\b/.test(nonChatNorm) ||
+    (/\bATLAS\s+TREE\b/.test(nonChatNorm) && /\b(?:POINTS?|PASSIVE|SEARCH)\b|\b\d+\s*\/\s*\d+\b/.test(nonChatNorm))
+  ) {
+    return { paused: true, reason: 'atlas-tree' };
+  }
+
+  const hasPassiveHeader = /\bPASSI?[A-Z0-9]{1,4}\s+SKILLS?\b(?!\s+(?:POINTS?|IN\s+RADIUS)\b)|(?<!\bATLAS\s+)\bPASSIVE\s+TREE\b/.test(nonChatNorm);
+  const hasSkillPointsPanel = /\bSKILL\s+POI\S{0,3}TS?\b/.test(nonChatNorm);
+  const hasAscendancyPointsPanel = /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(nonChatNorm);
+  const hasWeaponSetPanel = /\bWEAPON\s+SET\s*(?::|\b(?:1|2|I|II)\b)/.test(nonChatNorm);
+  const hasRefundPassives = /\bREFUND\s+PASSIVES?\b/.test(nonChatNorm);
+  const hasPointsAvailable = /\bPOINTS?\s+AVAILABLE\b/.test(nonChatNorm);
+  const hasSearchHere = /\bSEARCH\s+HERE\b/.test(nonChatNorm);
+
+  const distinctPanelHits =
+    Number(hasSkillPointsPanel) +
+    Number(hasAscendancyPointsPanel) +
+    Number(hasWeaponSetPanel) +
+    Number(hasRefundPassives);
+  const totalPanelHits = distinctPanelHits + Number(hasPointsAvailable) + Number(hasSearchHere);
+
+  if (
+    (hasPassiveHeader && totalPanelHits >= 1) ||
+    (distinctPanelHits >= 2 && (hasWeaponSetPanel || hasRefundPassives || hasSearchHere))
+  ) {
     return { paused: true, reason: 'passive-tree' };
   }
-  if (/\bATLAS\s+(?:PASSIVE|SKILL)\b/.test(norm)) {
-    return { paused: true, reason: 'atlas-tree' };
+  if (hasPassiveHeader || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
+    return { paused: false, uncertain: true, reason: 'passive-tree-partial' };
+  }
+
+  if (
+    (/\bWORLD\b/.test(nonChatNorm) && /\bQUESTS\b/.test(nonChatNorm)) ||
+    /\bSHOW\s+POINTS\s+OF\s+INTEREST\b/.test(nonChatNorm) ||
+    (/\bACT\s+1\b/.test(nonChatNorm) && /\bACT\s+2\b/.test(nonChatNorm) && /\b(?:WORLD|QUESTS|ACT\s+3|WAYPOINT)\b/.test(nonChatNorm))
+  ) {
+    return { paused: true, reason: 'world-map' };
+  }
+
+  if (ambiguousChatOverlap) {
+    return { paused: false, uncertain: true, reason: 'chat-overlap-ambiguous' };
   }
 
   return { paused: false, reason: null };
@@ -83,12 +308,6 @@ const CHAR_DEF_MARKERS = [
   /\bRESISTANCES\b/,
 ];
 
-/**
- * Detects whether Path of Exile 2 currently has a left-side or full-screen UI panel open
- * (Stash, Vendor/Merchant, Salvage, Reforge, Currency Exchange, Trade, World Map,
- * Character Sheet, Skills, Passive/Atlas Tree, Social, Cosmetics) so the top-left
- * Zone Guide can automatically collapse into a slim single-row bar out of the way!
- */
 function detectPoe2LeftPanelFromOcrText(ocrText) {
   if (!ocrText || typeof ocrText !== 'string') {
     return { open: false, panel: null };
@@ -96,19 +315,16 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
   const norm = ocrText.replace(/\s+/g, ' ').trim().toUpperCase();
   if (!norm) return { open: false, panel: null };
 
-  // 1. Inventory panel on the right opens automatically with Stash, Guild Stash, Vendors,
-  //    Salvage Bench, Reforging Bench, Currency Exchange, and Player Trade!
-  if (/\bINVENTORY\b/.test(norm)) {
-    return { open: true, panel: 'stash-or-inventory' };
-  }
   if (/\b(?:GUILD\s+)?STASH\b/.test(norm)) {
     return { open: true, panel: 'stash' };
   }
   if (/\b(?:PURCHASE\s+ITEMS|SELL\s+ITEMS|CURRENCY\s+EXCHANGE|REFORGING\s+BENCH|SALVAGE\s+BENCH)\b/.test(norm)) {
     return { open: true, panel: 'vendor-or-bench' };
   }
+  if (/\bINVENTORY\b/.test(norm)) {
+    return { open: true, panel: 'stash-or-inventory' };
+  }
 
-  // 2. World Map (U)
   if (
     (/\bWORLD\b/.test(norm) && /\bQUESTS\b/.test(norm)) ||
     /\bSHOW\s+POINTS\s+OF\s+INTEREST\b/.test(norm)
@@ -116,19 +332,16 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
     return { open: true, panel: 'world-map' };
   }
 
-  // 3. Passive Tree / Atlas Tree
   if (/\bPASSIVE\s+SKILLS?\b/.test(norm) || /\bATLAS\s+(?:PASSIVE|SKILL)\b/.test(norm)) {
     return { open: true, panel: 'passive-tree' };
   }
 
-  // 4. Character Sheet (C) — require 2+ attributes + 1+ defence stat (zero combat/guide false positives)
   const attrCount = CHAR_ATTR_MARKERS.filter((re) => re.test(norm)).length;
   const defCount = CHAR_DEF_MARKERS.filter((re) => re.test(norm)).length;
   if (attrCount >= 2 && defCount >= 1) {
     return { open: true, panel: 'character-sheet' };
   }
 
-  // 5. Skills Panel (G)
   if (
     /\bSKILL\s+GEMS\b/.test(norm) ||
     /\bEQUIPPED\s+SKILLS\b/.test(norm) ||
@@ -137,7 +350,6 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
     return { open: true, panel: 'skills' };
   }
 
-  // 6. Social (S) / Cosmetics (K)
   if (/\bSOCIAL\b/.test(norm) && (/\bFRIENDS\b/.test(norm) || /\bPARTY\b/.test(norm) || /\bGUILD\b/.test(norm))) {
     return { open: true, panel: 'social' };
   }
@@ -150,6 +362,7 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
 
 module.exports = {
   isSafeTownOrHideout,
+  normalizePauseKey,
   detectPoe2PausedFromOcrText,
   detectPoe2LeftPanelFromOcrText,
 };

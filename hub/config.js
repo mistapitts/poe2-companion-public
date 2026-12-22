@@ -18,6 +18,55 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
+const VALID_EFFORTS = new Set(['', 'default', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function getDefaultModelCouncil() {
+  return {
+    enabled: true,
+    slotCount: 2,
+    arbiterSlotIndex: 0,
+    slots: [
+      { provider: 'gemini', model: PROVIDERS.gemini.defaultModel, effort: 'high' },
+      { provider: 'openai', model: PROVIDERS.openai.defaultModel, effort: 'high' },
+      { provider: 'anthropic', model: PROVIDERS.anthropic.defaultModel, effort: 'high' },
+      { provider: 'xai', model: PROVIDERS.xai.defaultModel, effort: 'medium' },
+      { provider: 'openrouter', model: PROVIDERS.openrouter.defaultModel, effort: 'medium' },
+    ],
+  };
+}
+
+function normalizeModelCouncil(raw, fallbackCfg = null) {
+  const defaults = getDefaultModelCouncil();
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawCount = Number(src.slotCount);
+  const slotCount = Number.isInteger(rawCount) ? Math.max(1, Math.min(5, rawCount)) : defaults.slotCount;
+  const rawArb = Number(src.arbiterSlotIndex);
+  const arbiterSlotIndex = Number.isInteger(rawArb)
+    ? Math.max(0, Math.min(slotCount - 1, rawArb))
+    : Math.min(slotCount - 1, defaults.arbiterSlotIndex);
+
+  const rawSlots = Array.isArray(src.slots) ? src.slots : [];
+  const slots = [];
+  for (let i = 0; i < 5; i += 1) {
+    const base = defaults.slots[i];
+    const incoming = rawSlots[i] && typeof rawSlots[i] === 'object' ? rawSlots[i] : {};
+    const provider = PROVIDERS[incoming.provider] ? incoming.provider : base.provider;
+    const defaultModelForProvider = fallbackCfg?.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || base.model;
+    const model = typeof incoming.model === 'string' && incoming.model.trim()
+      ? incoming.model.trim().slice(0, 120)
+      : (incoming.provider && incoming.provider !== base.provider ? defaultModelForProvider : (base.model || defaultModelForProvider));
+    const effortRaw = typeof incoming.effort === 'string' ? incoming.effort.trim().toLowerCase() : base.effort;
+    const effort = VALID_EFFORTS.has(effortRaw) ? (effortRaw === 'default' ? '' : effortRaw) : base.effort;
+    slots.push({ provider, model, effort });
+  }
+  return {
+    enabled: src.enabled !== false,
+    slotCount,
+    arbiterSlotIndex,
+    slots,
+  };
+}
+
 function getDefaultConfig() {
   // Never auto-adopt host environment API keys or switch out of Local Agent Inbox without explicit opt-in!
   const allowEnvKeys = process.env.POE2_ALLOW_ENV_KEYS === '1';
@@ -71,6 +120,7 @@ function getDefaultConfig() {
       buildCoach: { model: '', effort: 'high' },
       memoryRollover: { model: '', effort: 'low' },
     },
+    modelCouncil: getDefaultModelCouncil(),
     poe2League: process.env.POE2_LEAGUE || 'Conquerors of Wraeclast',
     poe2PatchTag: 'poe2-1.0-conquerors',
   };
@@ -98,6 +148,7 @@ function loadConfig(settingsPath) {
           buildCoach: { ...defaults.aiFeatureOverrides.buildCoach, ...(saved.aiFeatureOverrides?.buildCoach || {}) },
           memoryRollover: { ...defaults.aiFeatureOverrides.memoryRollover, ...(saved.aiFeatureOverrides?.memoryRollover || {}) },
         },
+        modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) } }),
       };
     } catch {
       return defaults;
@@ -174,7 +225,7 @@ function applyConfigPatch(current, patch) {
   if (patch.goalTriageMode === 'math' || patch.goalTriageMode === 'api') {
     next.goalTriageMode = patch.goalTriageMode;
   }
-  if (['default', 'low', 'medium', 'high'].includes(String(patch.aiDefaultEffort || ''))) {
+  if (['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(patch.aiDefaultEffort || ''))) {
     next.aiDefaultEffort = patch.aiDefaultEffort;
   }
   if (patch.aiFeatureOverrides && typeof patch.aiFeatureOverrides === 'object') {
@@ -189,6 +240,21 @@ function applyConfigPatch(current, patch) {
         };
       }
     }
+  }
+  if (patch.modelCouncil && typeof patch.modelCouncil === 'object') {
+    const mergedSlots = Array.isArray(patch.modelCouncil.slots)
+      ? patch.modelCouncil.slots
+      : (current.modelCouncil?.slots || getDefaultModelCouncil().slots);
+    next.modelCouncil = normalizeModelCouncil(
+      {
+        ...(current.modelCouncil || getDefaultModelCouncil()),
+        ...patch.modelCouncil,
+        slots: mergedSlots,
+      },
+      next
+    );
+  } else {
+    next.modelCouncil = normalizeModelCouncil(current.modelCouncil, next);
   }
 
   return next;
@@ -301,7 +367,7 @@ function resolveFeatureAi(cfg, featureKey = 'askAi') {
   const override = cfg.aiFeatureOverrides?.[featureKey] || {};
   const model = String(override.model || '').trim() || defaultModel;
   const effortRaw = String(override.effort || '').trim() || String(cfg.aiDefaultEffort || 'medium').trim();
-  const reasoningEffort = ['low', 'medium', 'high'].includes(effortRaw) ? effortRaw : '';
+  const reasoningEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effortRaw) ? effortRaw : '';
   const baseUrl = provider === 'ollama' ? (cfg.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
   return { provider, apiKey, model, reasoningEffort, baseUrl };
 }
@@ -340,6 +406,7 @@ function toPublicConfig(cfg) {
     goalTriageMode: cfg.goalTriageMode === 'api' ? 'api' : 'math',
     aiDefaultEffort: cfg.aiDefaultEffort || 'medium',
     aiFeatureOverrides: cfg.aiFeatureOverrides || {},
+    modelCouncil: normalizeModelCouncil(cfg.modelCouncil, cfg),
     poe2League: cfg.poe2League,
   };
 }
@@ -353,5 +420,6 @@ module.exports = {
   createConfigStore,
   isProviderReady,
   resolveFeatureAi,
+  normalizeModelCouncil,
   toPublicConfig,
 };

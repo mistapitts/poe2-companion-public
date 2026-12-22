@@ -527,11 +527,17 @@ class CurrencyRatesClient {
     };
   }
 
-  async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '') {
+  async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '', baseType = '') {
     const cleanName = String(itemName || '').trim();
     if (!cleanName) return null;
     const candidates = guessNinjaCategories(cleanName, itemClass, rarity);
     if (!candidates.length) return null;
+
+    const rawBase = String(baseType || '').trim().toLowerCase();
+    const cleanBase = rawBase && rawBase !== cleanName.toLowerCase() ? rawBase : '';
+    const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i;
+    const isSpecialRow = (it) => specialVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
+    const wantsSpecialBase = Boolean(cleanBase && specialVariantRe.test(cleanBase));
 
     const targets = [cleanName.toLowerCase()];
     if (gemLevel && /uncut/i.test(cleanName)) {
@@ -541,8 +547,45 @@ class CurrencyRatesClient {
     for (const catId of candidates) {
       const catData = await this.getCategory(league, catId);
       const list = catData?.rates || [];
+      const isUniqueCategory = /^Unique/i.test(catId) || /^unique$/i.test(String(rarity || '').trim());
       for (const target of targets) {
-        const hit = list.find((it) => String(it.name || '').toLowerCase() === target);
+        const matches = list.filter((it) => String(it.name || '').toLowerCase() === target);
+        if (!matches.length) continue;
+        let hit = null;
+        if (cleanBase) {
+          const exactMatches = matches.filter((it) => String(it.baseType || '').trim().toLowerCase() === cleanBase);
+          if (exactMatches.length) {
+            const scoped = wantsSpecialBase ? exactMatches : exactMatches.filter((it) => !isSpecialRow(it));
+            const hasNamedVariantsOrSpecials = exactMatches.some((it) => Boolean(String(it.variant || '').trim()) || isSpecialRow(it));
+            if (wantsSpecialBase) {
+              if (scoped.length === 1) hit = scoped[0];
+              else if (scoped.length > 1) {
+                const plain = scoped.filter((it) => !String(it.variant || '').trim());
+                if (plain.length === 1) hit = plain[0];
+              }
+            } else if (scoped.length === 1 && (!hasNamedVariantsOrSpecials || !String(scoped[0].variant || '').trim())) {
+              hit = scoped[0];
+            } else if (scoped.length > 1) {
+              const plain = scoped.filter((it) => !String(it.variant || '').trim());
+              if (plain.length === 1) hit = plain[0];
+            }
+          } else if (!isUniqueCategory && !wantsSpecialBase && matches.every((it) => !String(it.baseType || '').trim())) {
+            const scoped = matches.filter((it) => !isSpecialRow(it));
+            if (scoped.length === 1) hit = scoped[0];
+            else if (scoped.length > 1) {
+              const plain = scoped.filter((it) => !String(it.variant || '').trim());
+              if (plain.length === 1) hit = plain[0];
+            }
+          }
+        } else {
+          const pool = matches.filter((it) => !isSpecialRow(it));
+          const preferred = pool.length ? pool : matches;
+          if (preferred.length) {
+            preferred.sort((a, b) => Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
+              Number(b.volume || 0) - Number(a.volume || 0));
+            hit = preferred[0];
+          }
+        }
         if (hit) {
           return {
             ...hit,
