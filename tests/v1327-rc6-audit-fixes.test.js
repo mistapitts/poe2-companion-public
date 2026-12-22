@@ -287,12 +287,12 @@ test('RC6 Server & Council: final-round empty answer rejected, Council truncatio
       return {
         ok: true,
         json: async () => ({
-          choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'stats' }] }) }, finish_reason: 'stop' }],
+          choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'query', queryType: 'stats' }] }) }, finish_reason: 'stop' }],
         }),
       };
     }
     if (mode === 'sim-only-r2') {
-      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'whatif', label: 'Extra' }] }) }, finish_reason: 'stop' }] }) };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'whatif', label: 'Extra', addSupportName: 'Elemental Focus' }] }) }, finish_reason: 'stop' }] }) };
     }
     if (mode === 'prose-array') {
       return { ok: true, json: async () => ({ choices: [{ message: { content: 'Here is the response: [{"answer":"wrapped"}]' }, finish_reason: 'stop' }] }) };
@@ -524,33 +524,32 @@ test('RC6 ClientLogWatcher: switching log files while a stat call is pending nev
   const watcher = new ClientLogWatcher(oldLog);
   const whispers = [];
   watcher.on('whisper', (w) => whispers.push(w));
-  const origStat = fs.promises.stat;
-  let releaseOldStat;
+  const origOpen = fs.promises.open;
+  let releaseOldOpen;
   try {
     await watcher.start();
     const oldPollPromise = (async () => {
-      fs.promises.stat = async (p) => {
+      fs.promises.open = async (p, flags) => {
         if (p === oldLog) {
-          await new Promise((r) => { releaseOldStat = r; });
-          return { size: 46 };
+          await new Promise((r) => { releaseOldOpen = r; });
         }
-        return origStat(p);
+        return origOpen(p, flags);
       };
       return watcher._poll();
     })();
-    // Wait a tick for old _poll to pause inside fs.promises.stat(oldLog)
+    // Wait a tick for old _poll to pause inside fs.promises.open(oldLog)
     await new Promise((r) => setTimeout(r, 20));
     watcher.setPath(newLog);
     await new Promise((r) => setTimeout(r, 30));
     const expectedNewOffset = fs.statSync(newLog).size;
     assert.equal(watcher.offset, expectedNewOffset);
-    releaseOldStat();
+    releaseOldOpen();
     await oldPollPromise;
-    assert.equal(watcher.offset, expectedNewOffset, 'Stale stat from old log must NOT rewind new log offset');
+    assert.equal(watcher.offset, expectedNewOffset, 'Stale open/stat from old log must NOT rewind new log offset');
     assert.equal(whispers.length, 0, 'Historical whisper from new log must NOT replay');
   } finally {
     watcher.stop();
-    fs.promises.stat = origStat;
+    fs.promises.open = origOpen;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -239,11 +239,13 @@ const CI_COMPOUND_NAMED_RELOCATE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*bo
 // Strict direct-object removal / negation guard: allows "Replace the Body Rune in your Helmet with an Iron Rune",
 // "Sell your Life Flask", "Unsocket Body Runes", "You no longer need a Life Flask", "Do not use Body Runes in armour",
 // while NEVER matching negated removals or affirmative placement into gear/toolbar!
-const CI_SAFE_NAMED_REMOVAL_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:replace|remove|swap\s+out|strip|ditch|sell|unsocket|avoid|skip)\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:(?:your|the|any|all|existing|old|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:even|ever|really)\s+)?(?:use|need|want|socket|equip|run|keep|put|slot)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?\b/gi;
+const CI_SAFE_NAMED_REMOVAL_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:replace|remove|swap\s+out|strip|ditch|sell|unsocket|avoid|skip|stop\s+(?:using|running|wearing|equipping|carrying|keeping))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:(?:your|the|any|all|existing|old|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:even|ever|really)\s+)?(?:use|need|want|socket|equip|run|keep|put|slot)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?\b/gi;
+const CI_NEGATED_NON_STACKING_LIFE_RE = /\b(?:not|never)\s+(?:stacking|taking|using|rolling|buying|getting|having|building|scaling)\s+(?:(?:your|any|more|extra|high|flat)\s+)?(?:max(?:imum)?\s+)?life\s+(?:is\s+(?:a\s+)?(?:mistake|bad\s+idea|wrong|risky|fatal)|will\s+(?:get\s+you\s+killed|hurt\s+your\s+build))\b/i;
 
-function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
-  const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+function isForbiddenCiLifeClause(clause, { slotContext = '' } = {}) {
+  const raw = String(clause || '').trim();
   if (!raw) return false;
+  if (CI_NEGATED_NON_STACKING_LIFE_RE.test(raw)) return true;
   const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext);
   if (CI_NEGATED_NAMED_REMOVAL_RE.test(raw)) {
     // Only allow keeping Body Runes if explicitly talking exclusively about a Wand/Staff slot with no armour/Life Flask/Jiquani mention
@@ -268,6 +270,20 @@ function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
   if (CI_NAMED_LIFE_UPGRADE_RE.test(scrubbed)) return true;
   if (CI_LIFE_RECOMMENDATION_RE.test(scrubbed) || CI_LIFE_GAIN_RE.test(scrubbed)) return true;
   return /\b(?:prioriti[sz]\w*|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|buy|scale|boost|add(?:s|ed)?|aim(?:\s+for)?|look(?:\s+for)?|pick(?:\s+up)?|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\b(?:[ \t]+(?:as\s+much|more|extra|flat|high|good|some|your|the|any|all)){0,3}[ \t]*\n[ \t]*(?:(?:more|extra|flat|high|good)\s+)?(?:max(?:imum)?\s+)?life\b(?!\s*(?:cost|:))/i.test(scrubbed);
+}
+
+function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  if (!raw) return false;
+  // Evaluate each sentence/clause independently so a valid Wand Body Rune sentence NEVER exempts a separate Helmet Body Rune sentence!
+  const sentences = raw.split(/(?<=[.!?])\s+|;\s*/).filter(Boolean);
+  if (sentences.length > 1) {
+    for (const sent of sentences) {
+      if (isForbiddenCiLifeClause(sent, { slotContext })) return true;
+    }
+    return false;
+  }
+  return isForbiddenCiLifeClause(raw, { slotContext });
 }
 
 function filterCiShoppingPlan(plan) {
@@ -443,35 +459,115 @@ function scanBalancedJson(str, startIdx) {
   return -1;
 }
 
-function hasDisallowedStructuredJsonArray(rawText = '') {
+function isValidCoachSimRequest(sr) {
+  if (!sr || typeof sr !== 'object' || Array.isArray(sr)) return false;
+  const kind = String(sr.kind || '').trim().toLowerCase();
+  if (!['history', 'query', 'bundle', 'item', 'whatif'].includes(kind)) return false;
+  if (kind === 'history') {
+    return typeof sr.query === 'string' && sr.query.trim().length > 0;
+  }
+  if (kind === 'query') {
+    return typeof sr.queryType === 'string' && sr.queryType.trim().length > 0;
+  }
+  if (kind === 'bundle') {
+    return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.some((it) =>
+      it && typeof it === 'object' && (
+        (typeof it.itemText === 'string' && it.itemText.trim().length > 0) ||
+        (typeof it.listingId === 'string' && it.listingId.trim().length > 0)
+      )
+    );
+  }
+  if (kind === 'item') {
+    return (typeof sr.itemText === 'string' && sr.itemText.trim().length > 0) ||
+      (typeof sr.listingId === 'string' && sr.listingId.trim().length > 0);
+  }
+  // whatif requires at least one concrete simulation mutation or exportCode
+  return Boolean(
+    (Array.isArray(sr.addNodeNames) && sr.addNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
+    (Array.isArray(sr.removeNodeNames) && sr.removeNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
+    (typeof sr.anointNotable === 'string' && sr.anointNotable.trim()) ||
+    (typeof sr.addSupportName === 'string' && sr.addSupportName.trim()) ||
+    (typeof sr.removeSupportName === 'string' && sr.removeSupportName.trim()) ||
+    (Array.isArray(sr.gemChanges) && sr.gemChanges.length > 0) ||
+    (sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) && Object.keys(sr.configOverrides).length > 0) ||
+    (typeof sr.itemText === 'string' && sr.itemText.trim()) ||
+    (typeof sr.listingId === 'string' && sr.listingId.trim()) ||
+    (Array.isArray(sr.items) && sr.items.length > 0) ||
+    sr.exportCode === true
+  );
+}
+
+function scanOuterJsonEnvelope(rawText = '') {
   const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  if (!cleaned) return false;
-  if (cleaned.startsWith('[')) return true;
-  const firstObj = cleaned.indexOf('{');
-  if (firstObj > 0 && /\[\s*$/.test(cleaned.slice(0, firstObj))) return true;
-  for (let i = 0; i < cleaned.length; i += 1) {
-    if (cleaned[i] !== '[') continue;
-    const arrEnd = scanBalancedJson(cleaned, i);
-    if (arrEnd > i) {
-      try {
-        const parsedArr = JSON.parse(cleaned.slice(i, arrEnd + 1));
-        if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
-          return true;
+  if (!cleaned) return { kind: 'empty', parsed: null, malformed: true };
+  // Scan top-level JSON candidates only — NEVER mistake nested arrays inside a valid outer `{...}` object for outer array wrappers!
+  let i = 0;
+  let sawTruncatedJson = false;
+  while (i < cleaned.length) {
+    const ch = cleaned[i];
+    if (ch !== '{' && ch !== '[') {
+      i += 1;
+      continue;
+    }
+    const end = scanBalancedJson(cleaned, i);
+    if (ch === '[') {
+      if (end > i) {
+        try {
+          const parsedArr = JSON.parse(cleaned.slice(i, end + 1));
+          if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
+            return { kind: 'disallowed-array', parsed: null, malformed: true };
+          }
+          i = end + 1;
+          continue;
+        } catch {
+          // Ordinary bracketed prose like [1] or [NOTE]
+          i += 1;
+          continue;
         }
-      } catch { /* ordinary bracketed text like [1] or - [ ] */ }
-    } else if (firstObj > i && /^\[\s*(?:(?:\{[^{}]*\}|\d+|"[^"]*"|true|false|null)\s*,\s*)*$/.test(cleaned.slice(i, firstObj))) {
-      // Truncated JSON array wrapper opened before firstObj without a closing `]`
-      return true;
+      } else {
+        // Unclosed `[` — check if it opens a truncated JSON array containing an object or JSON literals
+        const rest = cleaned.slice(i);
+        if (/^\[\s*(?:\{|"(?:[^"\\]|\\.)*"\s*,|\d+\s*,)/.test(rest)) {
+          return { kind: 'disallowed-array', parsed: null, malformed: true };
+        }
+        i += 1;
+        continue;
+      }
+    }
+    // ch === '{'
+    if (end > i) {
+      try {
+        const parsedObj = JSON.parse(cleaned.slice(i, end + 1));
+        if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
+          return { kind: 'object', parsed: parsedObj, malformed: false };
+        }
+      } catch {
+        sawTruncatedJson = true;
+      }
+      i = end + 1;
+      continue;
+    } else {
+      // Unclosed `{` that looks like truncated JSON object (e.g. prose followed by `{"answer": "cut off...`)
+      if (/^\{\s*"[^"]+"\s*:/.test(cleaned.slice(i))) {
+        sawTruncatedJson = true;
+      }
+      i += 1;
     }
   }
-  return false;
+  return { kind: sawTruncatedJson ? 'truncated-object' : 'prose', parsed: null, malformed: sawTruncatedJson };
+}
+
+function hasDisallowedStructuredJsonArray(rawText = '') {
+  const scan = scanOuterJsonEnvelope(rawText);
+  return scan.kind === 'disallowed-array';
 }
 
 function looksLikeMalformedStructuredJson(rawText = '') {
   const cleaned = String(rawText || '').trim();
   if (!cleaned) return true;
   if (/^[\[{]/.test(cleaned) || /^```(?:json)?\s*[\[{]/i.test(cleaned)) return true;
-  return hasDisallowedStructuredJsonArray(cleaned);
+  const scan = scanOuterJsonEnvelope(cleaned);
+  return scan.malformed || scan.kind === 'disallowed-array' || scan.kind === 'truncated-object';
 }
 
 function parseStructuredCoachJson(rawText = '') {
@@ -480,37 +576,20 @@ function parseStructuredCoachJson(rawText = '') {
   const hasStructuredPayload = (obj) => {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
     if (typeof obj.answer === 'string' && obj.answer.trim()) return true;
-    if (Array.isArray(obj.simRequests) && obj.simRequests.some((sr) => sr && typeof sr === 'object')) return true;
+    if (Array.isArray(obj.simRequests) && obj.simRequests.some(isValidCoachSimRequest)) return true;
     if (Array.isArray(obj.clarifyingQuestions) && obj.clarifyingQuestions.some((cq) => cq && typeof cq.question === 'string' && cq.question.trim())) return true;
     return false;
   };
-  const validateObj = (obj) => (hasStructuredPayload(obj) ? obj : null);
-  try {
-    const direct = JSON.parse(cleaned);
-    if (Array.isArray(direct)) return null;
-    const valid = validateObj(direct);
-    if (valid) return valid;
-  } catch { /* try fenced/embedded object extraction below */ }
-  // Reject ANY prose-prefixed balanced OR truncated JSON array wrapping objects (never extract inner object from array)!
-  if (hasDisallowedStructuredJsonArray(cleaned)) return null;
-  const firstObj = cleaned.indexOf('{');
-  if (firstObj >= 0) {
-    const objEnd = scanBalancedJson(cleaned, firstObj);
-    if (objEnd > firstObj) {
-      try {
-        const parsedObj = JSON.parse(cleaned.slice(firstObj, objEnd + 1));
-        const valid = validateObj(parsedObj);
-        if (valid) return valid;
-      } catch { /* fallback to lastIndexOf */ }
+  const validateObj = (obj) => {
+    if (!hasStructuredPayload(obj)) return null;
+    if (Array.isArray(obj.simRequests)) {
+      return { ...obj, simRequests: obj.simRequests.filter(isValidCoachSimRequest) };
     }
-    const end = cleaned.lastIndexOf('}');
-    if (end > firstObj) {
-      try {
-        return validateObj(JSON.parse(cleaned.slice(firstObj, end + 1)));
-      } catch {
-        return null;
-      }
-    }
+    return obj;
+  };
+  const scan = scanOuterJsonEnvelope(cleaned);
+  if (scan.kind === 'object' && scan.parsed) {
+    return validateObj(scan.parsed);
   }
   return null;
 }

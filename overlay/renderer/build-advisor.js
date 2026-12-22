@@ -380,6 +380,7 @@
 
     function getResolvedSelectedSkillGroups() {
       return getResolvedSelectedSkillEntries()
+        .filter((sk) => !sk.pendingNoteOnly)
         .map((sk) => Number(sk.index))
         .filter((n) => Number.isInteger(n) && n > 0);
     }
@@ -537,6 +538,9 @@
               nodeId: chk.dataset.expNodeId ? Number(chk.dataset.expNodeId) : undefined,
               slot: chk.dataset.expSlot || '',
               targetSkill: chk.dataset.expTargetSkill || '',
+              targetSkillGroupIndex: chk.dataset.expTargetGroupIndex && Number.isInteger(Number(chk.dataset.expTargetGroupIndex))
+                ? Number(chk.dataset.expTargetGroupIndex)
+                : undefined,
               note: chk.dataset.expNote || '',
             });
           } else {
@@ -590,25 +594,44 @@
         }
       }
 
-      const activeSkillNames = (bState.build?.skills || [])
-        .filter((sk) => sk.enabled && sk.activeSkill)
-        .map((sk) => sk.activeSkill.name);
-      const primaryDefaultSkill = (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0])
+      const activeSkillGroups = (bState.build?.skills || [])
+        .filter((sk) => sk && sk.enabled !== false && sk.activeSkill && !sk.pendingNoteOnly)
+        .map((sk) => ({
+          index: Number.isInteger(Number(sk.index)) && Number(sk.index) > 0 ? Number(sk.index) : null,
+          name: sk.activeSkill.name,
+          label: sk.displayLabel || sk.activeSkill.name,
+        }));
+      const primaryDefaultGroup = activeSkillGroups.find((g) => g.index === Number(bState.build?.mainSocketGroup))
+        || activeSkillGroups.find((g) => g.label === (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0]) || g.name === (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0]))
+        || activeSkillGroups[0]
+        || null;
+      const primaryDefaultSkill = primaryDefaultGroup?.label
+        || (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0])
         || bState.build?.mainSkillName
-        || activeSkillNames[0]
         || 'Main Skill';
-      const supportMapHtml = s.supports.size > 0 && activeSkillNames.length > 0
+      const supportMapHtml = s.supports.size > 0 && activeSkillGroups.length > 0
         ? `
           <div class="build-exp-support-map">
             <div class="small gold-text"><strong>Choose which active skill each selected Support Gem applies to:</strong></div>
             ${Array.from(s.supports.entries()).map(([k, sup]) => {
-              const curTarget = sup.targetSkill || primaryDefaultSkill;
-              sup.targetSkill = curTarget;
+              const matchedGrp = (Number.isInteger(Number(sup.targetSkillGroupIndex))
+                ? activeSkillGroups.find((g) => g.index === Number(sup.targetSkillGroupIndex))
+                : null)
+                || activeSkillGroups.find((g) => g.label === sup.targetSkill || g.name === sup.targetSkill)
+                || primaryDefaultGroup;
+              const curTargetLabel = matchedGrp ? matchedGrp.label : (sup.targetSkill || primaryDefaultSkill);
+              const curTargetIdx = matchedGrp?.index ?? (Number.isInteger(Number(sup.targetSkillGroupIndex)) ? Number(sup.targetSkillGroupIndex) : undefined);
+              sup.targetSkill = curTargetLabel;
+              sup.targetSkillGroupIndex = curTargetIdx;
               return `
                 <div class="build-exp-support-row">
                   <span>💎 <strong>${esc(sup.name)}</strong> →</span>
                   <select class="build-exp-sup-target-select" data-sup-key="${esc(k)}">
-                    ${activeSkillNames.map((nm) => `<option value="${esc(nm)}" ${nm === curTarget ? 'selected' : ''}>${esc(nm)}</option>`).join('')}
+                    ${activeSkillGroups.map((grp) => {
+                      const val = grp.index != null ? `${grp.index}::${grp.label}` : `::${grp.label}`;
+                      const isSel = (curTargetIdx != null && grp.index === curTargetIdx) || (curTargetIdx == null && grp.label === curTargetLabel);
+                      return `<option value="${esc(val)}" ${isSel ? 'selected' : ''}>${esc(grp.label)}</option>`;
+                    }).join('')}
                   </select>
                 </div>
               `;
@@ -661,7 +684,18 @@
       drawer.querySelectorAll('.build-exp-sup-target-select').forEach((sel) => {
         sel.addEventListener('change', () => {
           const sup = s.supports.get(sel.dataset.supKey || '');
-          if (sup) sup.targetSkill = sel.value || primaryDefaultSkill;
+          if (sup) {
+            const rawVal = String(sel.value || '');
+            const sepIdx = rawVal.indexOf('::');
+            if (sepIdx >= 0) {
+              const idxPart = Number(rawVal.slice(0, sepIdx));
+              const lblPart = rawVal.slice(sepIdx + 2);
+              sup.targetSkillGroupIndex = Number.isInteger(idxPart) && idxPart > 0 ? idxPart : undefined;
+              sup.targetSkill = lblPart || primaryDefaultSkill;
+            } else {
+              sup.targetSkill = rawVal || primaryDefaultSkill;
+            }
+          }
         });
       });
       drawer.querySelectorAll('input[name="build-exp-mode"]').forEach((r) => {
@@ -1268,8 +1302,8 @@
       }
       const lo = Math.min(prev, next);
       const hi = Math.max(prev, next);
-      // Lua inferCampaignActFromLevel resistance penalty thresholds (Acts 2..6 + Endgame: 17, 33, 46, 56, 65)
-      for (const actLvl of [17, 33, 46, 56, 65]) {
+      // Canonical Lua inferCampaignActFromLevel resistance penalty thresholds (Acts 2..6 + Endgame: 17, 32, 45, 55, 61, 66)
+      for (const actLvl of [17, 32, 45, 55, 61, 66]) {
         if (lo < actLvl && hi >= actLvl) return true;
       }
       // Support gem tier unlock levels (T2=22, T3=41, T4/5=52) matter only when Max Gem Tier is Auto (0)
@@ -1362,9 +1396,16 @@
     }
 
     function priceAnointments(list = []) {
-      const conversionOk = bState.emotionPrices?.exaltedConversionVerified !== false;
-      const ep = conversionOk ? (bState.emotionPrices?.emotions || {}) : {};
-      const divRate = bState.emotionPrices?.divineExaltedRate || 100;
+      const league = getCurrentLeague();
+      const cacheValid = Boolean(
+        bState.emotionPrices &&
+        bState.emotionPrices.league === league &&
+        bState.emotionPrices.exaltedConversionVerified !== false &&
+        Number(bState.emotionPrices.fetchedAt || 0) > 0 &&
+        (Date.now() - Number(bState.emotionPrices.fetchedAt)) < EMOTION_PRICES_TTL_MS
+      );
+      const ep = cacheValid ? (bState.emotionPrices?.emotions || {}) : {};
+      const divRate = cacheValid ? (bState.emotionPrices?.divineExaltedRate || 100) : 100;
       return (list || []).map((a) => {
         const emotions = Array.isArray(a.emotions) ? a.emotions : [];
         let totalEx = 0;
@@ -1520,8 +1561,12 @@
           bState.scenarios = labRes.scenarios;
         }
         if (labRes?.ok) {
+          const runActKey = campCtx.inCampaign ? `act:${campCtx.actNum || campCtx.actNumber || campCtx.actLabel || 'campaign'}` : 'endgame';
           bState.lastLabCharLevel = runCharLevel || postAwaitLevel || bState.lastLabCharLevel;
           bState.lastLabWaystoneTier = effWaystone;
+          bState.lastLabCampaignActKey = runActKey;
+          bState.lastLabCalculatedScenarioKey = `${runActKey}|${effWaystone}`;
+          bState.labDeferredUntilTown = false;
           // Measure local PoB2 Lab calculation duration BEFORE external poe.ninja price fetch!
           const elapsedMs = Math.max(1500, Math.min(60000, Date.now() - startedAt));
           await fetchEmotionPricesIfNeeded();
@@ -2103,8 +2148,15 @@
         return '';
       };
 
-      const renderSuppRow = (g, isLineage = false, skillLabelOverride = '') => {
+      const primaryGroupIdxForExport = Number.isInteger(Number(sg.socketGroupIndex)) && Number(sg.socketGroupIndex) > 0
+        ? Number(sg.socketGroupIndex)
+        : (Number.isInteger(Number(lab.socketGroupIndex)) && Number(lab.socketGroupIndex) > 0 ? Number(lab.socketGroupIndex) : undefined);
+
+      const renderSuppRow = (g, isLineage = false, skillLabelOverride = '', groupIndexOverride = undefined) => {
         const targetSkillLabel = skillLabelOverride || activeSkillName;
+        const targetGroupIdx = Number.isInteger(Number(groupIndexOverride)) && Number(groupIndexOverride) > 0
+          ? Number(groupIndexOverride)
+          : (skillLabelOverride ? undefined : primaryGroupIdxForExport);
         const gKey = String(g.name || '').toLowerCase();
         const key = `${targetSkillLabel.toLowerCase()}::${gKey}`;
         const checked = bState.exportSelections.supports.has(key) ? 'checked' : '';
@@ -2118,7 +2170,7 @@
         <div class="build-lab-row-compact">
           <div class="build-supp-row-grid">
             <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
-              <input type="checkbox" class="export-select-chk" style="margin-top:2px;" data-exp-kind="supports" data-exp-key="${esc(key)}" data-exp-name="${esc(g.name)}" data-exp-target-skill="${esc(targetSkillLabel)}" data-exp-note="${esc(note)}" ${checked} title="Check to Ask Build Coach or Export to Build" />
+              <input type="checkbox" class="export-select-chk" style="margin-top:2px;" data-exp-kind="supports" data-exp-key="${esc(key)}" data-exp-name="${esc(g.name)}" data-exp-target-skill="${esc(targetSkillLabel)}" data-exp-target-group-index="${esc(targetGroupIdx || '')}" data-exp-note="${esc(note)}" ${checked} title="Check to Ask Build Coach or Export to Build" />
               <div style="display:flex;flex-direction:column;min-width:0;line-height:1.22;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                   <strong class="gem-name-tip" data-gem-key="${esc(key)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
@@ -2225,8 +2277,8 @@
                 <details style="margin-top:7px;">
                   <summary class="small gold-text" style="cursor:pointer;">🎯 Also Checked: ${esc(sub.mainSkill)} Top Supports (${subAvail.length})</summary>
                   <div class="small muted" style="margin:3px 0;">Equipped: ${esc((sub.currentSupports || []).join(', ') || 'None')}</div>
-                  ${subAvail.length ? subAvail.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} supports found for ${esc(sub.mainSkill)}.` : `No compatible support upgrades found for ${esc(sub.mainSkill)}.`}</div>`}
-                  ${subSyn.map((g) => renderSuppRow(g, false, sub.mainSkill)).join('')}
+                  ${subAvail.length ? subAvail.map((g) => renderSuppRow(g, false, sub.mainSkill, sub.socketGroupIndex)).join('') : `<div class="small muted">${maxTier > 0 ? `No Tier 1–${maxTier} supports found for ${esc(sub.mainSkill)}.` : `No compatible support upgrades found for ${esc(sub.mainSkill)}.`}</div>`}
+                  ${subSyn.map((g) => renderSuppRow(g, false, sub.mainSkill, sub.socketGroupIndex)).join('')}
                 </details>
               `;
               }).join('') : ''}
@@ -3910,12 +3962,16 @@
                 continue;
               }
               try {
+                const shopCampCtx = detectCampaignContext();
+                const shopLiveLvl = Number(state.autoCharacter?.level || 0) || undefined;
                 const sim = await api.pobEngineSimulateItem({
                   characterName: charName,
                   rawXml,
                   slot: item.slot || '',
                   itemText: l.rawItemText,
                   waystoneTier: getEffectiveWaystoneTier(ps),
+                  campaignAct: shopCampCtx.inCampaign ? shopCampCtx.actNum : undefined,
+                  liveCharLevel: shopLiveLvl,
                   farmingGoal: ps.farmingGoal || 'balanced',
                   selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
                 });
@@ -3945,11 +4001,15 @@
 
         if (!isStale() && optionBItemsForBundle.length >= 2 && api.pobEngineSimulateBundle) {
           try {
+            const shopCampCtx = detectCampaignContext();
+            const shopLiveLvl = Number(state.autoCharacter?.level || 0) || undefined;
             const bSim = await api.pobEngineSimulateBundle({
               characterName: charName,
               rawXml,
               items: optionBItemsForBundle,
               waystoneTier: getEffectiveWaystoneTier(ps),
+              campaignAct: shopCampCtx.inCampaign ? shopCampCtx.actNum : undefined,
+              liveCharLevel: shopLiveLvl,
               farmingGoal: ps.farmingGoal || 'balanced',
               selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
             });
@@ -3976,16 +4036,31 @@
       }
     }
 
+    let targetBuildSaveSeq = 0;
     async function handleSaveTargetBuild() {
       const raw = $('build-target-input')?.value.trim() || '';
       const st = $('build-advisor-status');
+      const origBuild = bState.build;
+      const origChar = origBuild?.characterName || '';
+      const origImportedAt = origBuild?.importedAt || '';
+      const origLoadSeq = savedBuildLoadSeq;
+      const opSeq = ++targetBuildSaveSeq;
+      const isSameOrigBuild = () => (
+        opSeq === targetBuildSaveSeq &&
+        savedBuildLoadSeq === origLoadSeq &&
+        (bState.build?.characterName || '') === origChar &&
+        (bState.build?.importedAt || '') === origImportedAt
+      );
       if (!raw) {
         bState.targetBuildInput = '';
         bState.targetBuildLabel = '';
-        if (bState.build) {
-          bState.build.targetBuildInput = '';
-          bState.build.targetBuildLabel = '';
-          await api.pobSaveBuild(bState.build);
+        if (origBuild) {
+          const nextBuild = { ...origBuild, targetBuildInput: '', targetBuildLabel: '' };
+          const saved = await api.pobSaveBuild(nextBuild);
+          if (!isSameOrigBuild()) return;
+          if (saved?.ok !== false) {
+            bState.build = saved?.build || nextBuild;
+          }
         }
         syncTargetUi();
         return;
@@ -3997,16 +4072,30 @@
           method: 'POST',
           body: JSON.stringify({ input: raw }),
         });
-        bState.targetBuildInput = raw;
-        bState.targetBuildLabel = res?.target?.label || raw.slice(0, 60);
-        if (bState.build) {
-          bState.build.targetBuildInput = bState.targetBuildInput;
-          bState.build.targetBuildLabel = bState.targetBuildLabel;
-          await api.pobSaveBuild(bState.build);
+        if (!isSameOrigBuild()) {
+          showToast('Target Build Cancelled', 'Active build changed while reading the target guide — no other character was overwritten.');
+          return;
         }
+        const nextLabel = res?.target?.label || raw.slice(0, 60);
+        if (origBuild) {
+          const nextBuild = { ...origBuild, targetBuildInput: raw, targetBuildLabel: nextLabel };
+          const saved = await api.pobSaveBuild(nextBuild);
+          if (!isSameOrigBuild()) {
+            showToast('Target Build Cancelled', 'Active build changed while saving the target guide.');
+            return;
+          }
+          if (saved?.ok === false) {
+            st.textContent = `Could not save target guide/PoB: ${saved?.error || 'Save failed'}`;
+            return;
+          }
+          bState.build = saved?.build || nextBuild;
+        }
+        bState.targetBuildInput = raw;
+        bState.targetBuildLabel = nextLabel;
         syncTargetUi();
         st.textContent = `✓ Linked Target Build: ${bState.targetBuildLabel}`;
       } catch (err) {
+        if (!isSameOrigBuild()) return;
         st.textContent = `Could not read target guide/PoB: ${err.message}`;
       }
     }
@@ -4285,12 +4374,21 @@
             ? []
             : upgradedOldMsgs.filter((up) => up?.questionId && !recentKeepQids.has(String(up.questionId)));
           const trimmedToArchive = clearAfter
-            ? resolvedMsgs
+            ? resolvedMsgs.filter((m) => !(m?.questionId && upgradedQids.has(String(m.questionId))))
             : resolvedMsgs.slice(0, Math.max(0, resolvedMsgs.length - 6)).filter((m) => !(m?.questionId && upgradedQids.has(String(m.questionId))));
-          const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive];
           const nextChatMsgs = clearAfter
             ? mergedNewer
             : [...baseRecentSlice, ...extraVisibleUpgraded, ...newerMsgs];
+          const activeFinalQidSet = new Set(
+            nextChatMsgs
+              .filter((m) => m && m.role === 'assistant' && m.questionId && !m.pendingLocalAgent)
+              .map((m) => String(m.questionId).trim())
+              .filter(Boolean)
+          );
+          const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive].filter((m) => {
+            const mq = m && m.role === 'assistant' && m.questionId ? String(m.questionId).trim() : '';
+            return !(mq && activeFinalQidSet.has(mq));
+          });
           const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
             ...(Array.isArray(res.decisions) ? { decisions: res.decisions } : {}),
@@ -4474,6 +4572,31 @@
         if (typeof onStatus === 'function') onStatus(msg);
       };
 
+      const submittedCoachAttachments = source === 'coach' ? bState.attachments.map((a) => ({ ...a })) : [];
+      const rollbackOptimisticCoachTurn = () => {
+        if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || source !== 'coach') return;
+        if (userEntry && Array.isArray(bState.memory?.chatMessages)) {
+          bState.memory.chatMessages = bState.memory.chatMessages.filter(
+            (m) => !(m === userEntry || (m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text))
+          );
+          renderCoachThread();
+        }
+        if (submittedCoachAttachments.length) {
+          const existingKeys = new Set(
+            bState.attachments.map((c) => `${c.type || ''}|${c.label || ''}|${c.itemText || ''}`)
+          );
+          const restored = [];
+          for (const prev of submittedCoachAttachments) {
+            const k = `${prev.type || ''}|${prev.label || ''}|${prev.itemText || ''}`;
+            if (!existingKeys.has(k)) restored.push(prev);
+          }
+          if (restored.length) {
+            bState.attachments = [...restored, ...bState.attachments];
+            renderCoachChips();
+          }
+        }
+      };
+
       try {
         bState.loadingChat = true;
         if (sendBtn) sendBtn.disabled = true;
@@ -4556,9 +4679,33 @@
         const verifiedSims = [];
         let simRound = 0;
 
+        const isValidClientSimRequest = (sr) => {
+          if (!sr || typeof sr !== 'object' || Array.isArray(sr)) return false;
+          const kind = String(sr.kind || 'whatif').trim().toLowerCase();
+          if (!['history', 'query', 'bundle', 'item', 'whatif'].includes(kind)) return false;
+          if (kind === 'history') return typeof sr.query === 'string' && sr.query.trim().length > 0;
+          if (kind === 'query') return typeof sr.queryType === 'string' && sr.queryType.trim().length > 0;
+          if (kind === 'bundle') return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.some((it) => it && typeof it === 'object' && ((typeof it.itemText === 'string' && it.itemText.trim()) || (typeof it.listingId === 'string' && it.listingId.trim())));
+          if (kind === 'item') return (typeof sr.itemText === 'string' && sr.itemText.trim().length > 0) || (typeof sr.listingId === 'string' && sr.listingId.trim().length > 0);
+          // whatif requires at least one concrete change or exportCode
+          return Boolean(
+            (Array.isArray(sr.addNodeNames) && sr.addNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
+            (Array.isArray(sr.removeNodeNames) && sr.removeNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
+            (typeof sr.anointNotable === 'string' && sr.anointNotable.trim()) ||
+            (typeof sr.addSupportName === 'string' && sr.addSupportName.trim()) ||
+            (typeof sr.removeSupportName === 'string' && sr.removeSupportName.trim()) ||
+            (Array.isArray(sr.gemChanges) && sr.gemChanges.length > 0) ||
+            (sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) && Object.keys(sr.configOverrides).length > 0) ||
+            (typeof sr.itemText === 'string' && sr.itemText.trim()) ||
+            (typeof sr.listingId === 'string' && sr.listingId.trim()) ||
+            (Array.isArray(sr.items) && sr.items.length > 0) ||
+            sr.exportCode === true
+          );
+        };
+
         // Run up to 2 rounds of on-demand local PoB2 simulations / lookups / archive searches (up to 6 per round)!
         while (simRound < 2 && Array.isArray(res?.simRequests) && res.simRequests.length) {
-          const validSims = res.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6);
+          const validSims = res.simRequests.filter(isValidClientSimRequest).slice(0, 6);
           if (!validSims.length) break;
           setStatus(`⚙️ Running ${validSims.length} local Path of Building 2 calculation${validSims.length > 1 ? 's' : ''} (pass ${simRound + 1})...`);
 
@@ -4659,6 +4806,7 @@
             }
 
             if (simRes?.cancelled) {
+              rollbackOptimisticCoachTurn();
               return { ok: false, cancelled: true, reply: 'Build Coach calculation was cancelled.', modelLabel: 'Build Coach' };
             }
 
@@ -4681,10 +4829,7 @@
             return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
           if (getCurrentProviderSnap() !== turnProviderSnap) {
-            if (savedBuildLoadSeq === turnLoadSeq && bState.build?.characterName === turnChar && source === 'coach' && userEntry && bState.memory?.chatMessages) {
-              bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
-              renderCoachThread();
-            }
+            rollbackOptimisticCoachTurn();
             return {
               ok: false,
               error: 'AI provider settings changed mid-turn; simulation follow-up was cancelled so screenshots are never sent to a different provider.',
@@ -4871,10 +5016,7 @@
           shouldAutoDream: !goalApplied && (bState.memory?.chatMessages || []).length >= 16,
         };
       } catch (err) {
-        if (savedBuildLoadSeq === turnLoadSeq && bState.build?.characterName === turnChar && source === 'coach' && userEntry && bState.memory?.chatMessages) {
-          bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
-          renderCoachThread();
-        }
+        rollbackOptimisticCoachTurn();
         if (err?.status === 409 || err?.code === 'PROVIDER_CHANGED') {
           return {
             ok: false,
@@ -5170,7 +5312,11 @@
           showToast('Quick Update Cancelled', 'Active build changed while saving this slot.');
           return;
         }
-        bState.build = saved?.build || nextBuild;
+        if (saved?.ok !== true || !saved.build) {
+          showToast('Gear Slot Save Failed', saved?.error || 'Could not save the updated build. Your original build and draft were kept.');
+          return;
+        }
+        bState.build = saved.build;
         if (saved?.analysis) bState.analysis = saved.analysis;
         bState.pobLab = null;
         bState.pobLabCalcRev = -1;
@@ -5192,6 +5338,7 @@
         renderAll();
       });
 
+      let quickSkillSaveSeq = 0;
       $('build-quick-skill-apply-btn')?.addEventListener('click', async () => {
         if (!bState.build) {
           showToast('Build Advisor', 'Import your character first before adding a skill.');
@@ -5200,39 +5347,80 @@
         const skillName = $('build-quick-skill-name').value.trim();
         const supportsRaw = $('build-quick-skill-supports').value.trim();
         if (!skillName) return;
+        const origBuild = bState.build;
+        const origChar = origBuild.characterName;
+        const origImportedAt = origBuild.importedAt;
+        const origLoadSeq = savedBuildLoadSeq;
+        const opSeq = ++quickSkillSaveSeq;
+        const isSameOrigBuild = () => (
+          opSeq === quickSkillSaveSeq &&
+          savedBuildLoadSeq === origLoadSeq &&
+          bState.build?.characterName === origChar &&
+          bState.build?.importedAt === origImportedAt
+        );
         const supports = supportsRaw
           ? supportsRaw.split(',').map((s) => s.trim()).filter(Boolean).map((name) => ({
               name, level: 1, quality: 0, enabled: true, isSupport: true,
             }))
           : [];
-        bState.build.skills = bState.build.skills || [];
-        const existingIdx = bState.build.skills.findIndex(
-          (sk) => sk.activeSkill?.name?.toLowerCase() === skillName.toLowerCase()
+        const origSkills = Array.isArray(origBuild.skills) ? [...origBuild.skills] : [];
+        const existingIdx = origSkills.findIndex(
+          (sk) => sk?.activeSkill?.name?.toLowerCase() === skillName.toLowerCase()
         );
-        const group = {
-          index: existingIdx >= 0 ? existingIdx + 1 : bState.build.skills.length + 1,
-          label: skillName,
-          slot: '',
-          enabled: true,
-          activeSkill: { name: skillName, level: bState.build.level ? Math.min(20, Math.max(1, Math.floor(bState.build.level / 4))) : 1, quality: 0, enabled: true, isSupport: false },
-          supports,
-          gems: [{ name: skillName, enabled: true }, ...supports],
-        };
-        if (existingIdx >= 0) bState.build.skills[existingIdx] = group;
-        else bState.build.skills.unshift(group);
-        const prevPendingSk = (bState.build.pendingQuickEdits && typeof bState.build.pendingQuickEdits === 'object')
-          ? bState.build.pendingQuickEdits
+        const existingGroup = existingIdx >= 0 ? origSkills[existingIdx] : null;
+        // Preserve stable XML socket-group indices for existing groups; mark brand-new Quick Skill notes as pendingNoteOnly with no numeric XML index!
+        const group = existingGroup
+          ? {
+              ...existingGroup,
+              label: existingGroup.label || skillName,
+              enabled: true,
+              activeSkill: {
+                ...(existingGroup.activeSkill || {}),
+                name: skillName,
+                level: existingGroup.activeSkill?.level || (origBuild.level ? Math.min(20, Math.max(1, Math.floor(origBuild.level / 4))) : 1),
+                quality: existingGroup.activeSkill?.quality || 0,
+                enabled: true,
+                isSupport: false,
+              },
+              supports,
+              gems: [{ name: skillName, enabled: true }, ...supports],
+            }
+          : {
+              index: null,
+              pendingId: `pending_skill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              pendingNoteOnly: true,
+              label: skillName,
+              slot: '',
+              enabled: true,
+              activeSkill: { name: skillName, level: origBuild.level ? Math.min(20, Math.max(1, Math.floor(origBuild.level / 4))) : 1, quality: 0, enabled: true, isSupport: false },
+              supports,
+              gems: [{ name: skillName, enabled: true }, ...supports],
+            };
+        if (existingIdx >= 0) origSkills[existingIdx] = group;
+        else origSkills.unshift(group);
+        const prevPendingSk = (origBuild.pendingQuickEdits && typeof origBuild.pendingQuickEdits === 'object')
+          ? origBuild.pendingQuickEdits
           : { gear: {}, skills: [] };
         const nextPendingSkills = (Array.isArray(prevPendingSk.skills) ? prevPendingSk.skills : [])
           .filter((sk) => String(sk?.activeSkill?.name || sk?.label || '').toLowerCase() !== skillName.toLowerCase());
         nextPendingSkills.unshift(group);
-        bState.build.pendingQuickEdits = { gear: { ...(prevPendingSk.gear || {}) }, skills: nextPendingSkills };
-        if (bState.build.rawXml) {
-          bState.build.quickSwapPendingReimport = true;
+        const nextBuild = {
+          ...origBuild,
+          skills: origSkills,
+          pendingQuickEdits: { gear: { ...(prevPendingSk.gear || {}) }, skills: nextPendingSkills },
+          ...(origBuild.rawXml ? { quickSwapPendingReimport: true } : {}),
+          importedAt: new Date().toISOString(),
+        };
+        const saved = await api.pobSaveBuild(nextBuild);
+        if (!isSameOrigBuild()) {
+          showToast('Quick Update Cancelled', 'Active build changed while saving this skill — no other character was overwritten.');
+          return;
         }
-        bState.build.importedAt = new Date().toISOString();
-        const saved = await api.pobSaveBuild(bState.build);
-        if (saved?.build) bState.build = saved.build;
+        if (saved?.ok !== true || !saved.build) {
+          showToast('Skill Save Failed', saved?.error || 'Could not save the updated skill. Your original build and draft were kept.');
+          return;
+        }
+        bState.build = saved.build;
         if (saved?.analysis) bState.analysis = saved.analysis;
         bState.pobLab = null;
         bState.pobLabCalcRev = -1;
@@ -5721,16 +5909,20 @@
       onZoneChanged(zoneName) {
         syncPlaystyleControlsFromState();
         const campNow = detectCampaignContext();
-        const actKeyNow = campNow.inCampaign ? `act:${campNow.actNumber || campNow.actLabel || 'campaign'}` : 'endgame';
-        const actSwitched = Boolean(bState.lastLabCampaignActKey && bState.lastLabCampaignActKey !== actKeyNow);
-        bState.lastLabCampaignActKey = actKeyNow;
+        const actKeyNow = campNow.inCampaign ? `act:${campNow.actNum || campNow.actNumber || campNow.actLabel || 'campaign'}` : 'endgame';
         const effTierNow = getEffectiveWaystoneTier();
-        const tierSwitched = Boolean(bState.lastLabWaystoneTier && bState.lastLabWaystoneTier !== effTierNow);
-        if (actSwitched || tierSwitched) {
+        const scenarioKeyNow = `${actKeyNow}|${effTierNow}`;
+        const baselineScenarioKey = bState.lastLabCalculatedScenarioKey
+          || (bState.lastLabCampaignActKey && bState.lastLabWaystoneTier ? `${bState.lastLabCampaignActKey}|${bState.lastLabWaystoneTier}` : null);
+        const scenarioSwitched = Boolean(baselineScenarioKey && baselineScenarioKey !== scenarioKeyNow);
+        if (scenarioSwitched) {
           bumpCalcRev();
           bState.pobLabCalcRev = -1;
+          if (!isTownZoneName(zoneName)) {
+            bState.labDeferredUntilTown = true;
+          }
         }
-        if ((bState.labDeferredUntilTown || tierSwitched || actSwitched) && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
+        if ((bState.labDeferredUntilTown || scenarioSwitched) && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
           runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
         }
       },
@@ -5934,13 +6126,10 @@
                 : hasMatchingPendingInLoaded)
             );
             if (matchesLoaded) {
-              if (qid && isAlreadyDurablyDelivered(bState.memory, qid, msg.text, { isReplay })) {
-                return true;
-              }
               if (api.pobSaveMemory) {
                 const saveSeq = ++memorySaveSeq;
                 try {
-                  // Submit ONLY a narrow atomic upsert patch — NEVER submit a stale full memory snapshot!
+                  // Make the durable bridge authoritative for revision & timestamp watermark reconciliation (never short-circuit on text equality!)
                   const saved = await api.pobSaveMemory(loadedChar, {
                     upsertLocalAgentMessage: msg,
                     ...(isReplay ? { upsertLocalAgentMessageReplay: true } : {}),
@@ -5961,6 +6150,9 @@
                   return false;
                 }
               }
+              if (qid && isAlreadyDurablyDelivered(bState.memory, qid, msg.text, { isReplay })) {
+                return true;
+              }
               // Fallback when pobSaveMemory bridge is unavailable (in-memory only)
               bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? [...bState.memory.chatMessages] : [];
               const idx = qid ? bState.memory.chatMessages.findIndex((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid))) : -1;
@@ -5972,13 +6164,9 @@
               renderCoachThread();
               return true;
             }
-            if (targetChar && api.pobLoadMemory && api.pobSaveMemory) {
+            if (targetChar && api.pobSaveMemory) {
               try {
-                const loaded = await api.pobLoadMemory(targetChar);
-                const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
-                if (qid && isAlreadyDurablyDelivered(targetMem, qid, msg.text, { isReplay })) {
-                  return true;
-                }
+                // Delegate revision & watermark reconciliation directly to the durable memory bridge!
                 const saved = await api.pobSaveMemory(targetChar, {
                   upsertLocalAgentMessage: msg,
                   ...(isReplay ? { upsertLocalAgentMessageReplay: true } : {}),

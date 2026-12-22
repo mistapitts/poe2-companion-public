@@ -127,39 +127,64 @@ test('RC10 Opus P1-2 / Sol P1-4 / Sol P2-19: KB preserves distinct notes with sa
   assert.equal(hits.length, 0, 'Personalized resistance readiness question must defer to AI instead of static KB');
 });
 
-test('RC10 Opus P1-3 / Sol P1-5 / Opus P2-7: WindowsInputBridge scopes exit/stdout to current proc and never respawns PowerShell fallback when native exe missing', () => {
-  const bridge = new WindowsInputBridge();
-  const oldProc = new EventEmitter();
-  oldProc.stdout = new EventEmitter();
-  oldProc.stdin = { on() {}, write() {} };
-  oldProc.kill = () => {};
+test('RC10 Opus P1-3 / Sol P1-5 / Sol P2-02 / Opus P2-7: WindowsInputBridge scopes error/exit/stdout to current proc generation and never corrupts replacement helper', () => {
+  const spawned = [];
+  const makeFakeProc = () => {
+    const p = new EventEmitter();
+    p.stdout = new EventEmitter();
+    p.stderr = new EventEmitter();
+    p.stdin = { on() {}, write() {} };
+    p.kill = () => {};
+    p.killed = false;
+    return p;
+  };
+  const bridge = new WindowsInputBridge({
+    spawnImpl: () => {
+      const p = makeFakeProc();
+      spawned.push(p);
+      return p;
+    },
+    resolveNativeHelperPathImpl: () => 'C:\\fake\\poe2-win-helper.exe',
+  });
+  try {
+    // Launch proc #1 via real start(), then replace with proc #2!
+    bridge.start();
+    const oldProc = spawned[0];
+    assert.equal(bridge.proc, oldProc);
+    let oldReqSettled = 'unset';
+    let newReqSettled = 'unset';
+    bridge.pending.set('1', { resolve: (v) => { oldReqSettled = v; }, timer: setTimeout(() => {}, 5000), proc: oldProc });
 
-  const newProc = new EventEmitter();
-  newProc.stdout = new EventEmitter();
-  newProc.stdin = { on() {}, write() {} };
-  newProc.kill = () => {};
+    // Trigger replacement process (#2)
+    bridge.proc = null;
+    bridge.start();
+    const newProc = spawned[1];
+    assert.equal(bridge.proc, newProc);
+    bridge.pending.set('2', { resolve: (v) => { newReqSettled = v; }, timer: setTimeout(() => {}, 5000), proc: newProc });
 
-  let f2Events = 0;
-  bridge.onForegroundScopedKey(() => { f2Events += 1; });
+    let f2Events = 0;
+    bridge.onForegroundScopedKey(() => { f2Events += 1; });
 
-  // Simulate attaching oldProc as current, then replacing it with newProc before oldProc emits stale stdout & exit!
-  bridge.proc = oldProc;
-  bridge.usingNativeHelper = true;
-  let oldReqSettled = null;
-  let newReqSettled = null;
-  bridge.pending.set('1', { resolve: (v) => { oldReqSettled = v; }, timer: setTimeout(() => {}, 5000), proc: oldProc });
-  bridge.pending.set('2', { resolve: (v) => { newReqSettled = v; }, timer: setTimeout(() => {}, 5000), proc: newProc });
+    // Stale stdout, error, and exit from retired oldProc MUST NOT affect healthy newProc or flip nativeFailed!
+    oldProc.stdout.emit('data', Buffer.from('EVENT|POE2_KEY|F2|1234:5678\n'));
+    oldProc.emit('error', new Error('retired helper EPIPE'));
+    oldProc.emit('exit', 1);
 
-  // Verify contract in win-input.js: stdout & exit are guarded by `this.proc !== spawnedProc` and `_shouldUpgradeToNative` checks `resolveNativeHelperPath()`
-  const winSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'win-input.js'), 'utf8');
-  assert.match(winSrc, /if \(this\.proc !== spawnedProc\) return;/);
-  assert.match(winSrc, /_shouldUpgradeToNative\(\)/);
-  assert.match(winSrc, /entry\.proc === spawnedProc/);
-  // Clean up timers
-  for (const [, e] of bridge.pending) clearTimeout(e.timer);
-  assert.equal(f2Events, 0);
-  assert.equal(oldReqSettled, null);
-  assert.equal(newReqSettled, null);
+    assert.equal(f2Events, 0, 'Retired proc stdout must not emit foreground key events');
+    assert.equal(bridge.proc, newProc, 'Retired proc exit/error must not clear healthy replacement proc');
+    assert.equal(bridge.nativeFailed, false, 'Retired proc error must not mark healthy replacement nativeFailed');
+    assert.equal(Number(bridge.nativeRetryAfter || 0), 0, 'Retired proc error must not set cooldown on healthy replacement');
+    assert.deepEqual(oldReqSettled, { ok: false, value: 'helper error' }, 'Pending request owned by retired proc must settle cleanly');
+    assert.equal(newReqSettled, 'unset', 'Pending request owned by healthy replacement proc must remain active');
+
+    // Healthy newProc stdout STILL works normally!
+    newProc.stdout.emit('data', Buffer.from('EVENT|POE2_KEY|F2|1234:5678\n'));
+    assert.equal(f2Events, 1, 'Healthy replacement proc must continue emitting key events');
+  } finally {
+    bridge.stop?.();
+    for (const [, e] of bridge.pending) clearTimeout(e.timer);
+    bridge.pending.clear();
+  }
 });
 
 test('RC10 Sol P1-6 / Sol P2-9 / Sol P2-14 / Opus P2-8 / Sol P2-15 / Sol P2-18: Equipment vs Explicit provenance, Mirror/Option B precision, Ollama aliases, CI prose, shared malformed JSON & F2 game-key check', (t) => {
@@ -315,7 +340,7 @@ test('RC10 Sol P2-9 / P2-10 / P2-12: Hub offline Option B cap, non-stale already
     },
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => { agentInbox.stopWatching(); return new Promise((r) => server.close(r)); });
+  t.after(() => { agentInbox.stopWatching(); server.closeAllConnections?.(); return new Promise((r) => server.close(r)); });
   const port = server.address().port;
 
   // 1. Offline Shopper with 2 ex budget must NOT clamp Option B Boots maxPrice upward to 5 ex
@@ -365,8 +390,13 @@ test('RC10 Sol P2-9 / P2-10 / P2-12: Hub offline Option B cap, non-stale already
   assert.equal(triage.body.recommendations.some((r) => /Trampletoe/i.test(r.title)), false, 'Already-equipped Unique must be excluded even on non-stale plan');
   assert.equal(triage.body.recommendations.some((r) => /Fresh ES Ring/i.test(r.title)), true, 'Leading ≈90 ex price must parse cleanly as 90 ex <= 100 ex');
 
-  // 4. Settings save increments settingsRevision
-  const s1 = await httpJson(port, 'POST', '/api/settings', { aiMode: 'agent-inbox' });
-  const s2 = await httpJson(port, 'POST', '/api/settings', { aiMode: 'agent-inbox' });
-  assert.equal(s2.body.settings.settingsRevision, s1.body.settings.settingsRevision + 1);
+  // 4. Settings save increments settingsRevision ONLY when AI routing/provider/model/keys/council settings change, and GET /api/settings returns it!
+  const g0 = await httpJson(port, 'GET', '/api/settings');
+  assert.equal(typeof g0.body.settings.settingsRevision, 'number');
+  const sUnrelated = await httpJson(port, 'POST', '/api/settings', { poe2League: 'Standard', checkLocalKbFirst: false });
+  assert.equal(sUnrelated.body.settings.settingsRevision, g0.body.settings.settingsRevision, 'Unrelated non-AI settings save must NOT increment settingsRevision');
+  const s1 = await httpJson(port, 'POST', '/api/settings', { aiMode: 'api', aiProvider: 'openai' });
+  assert.equal(s1.body.settings.settingsRevision, g0.body.settings.settingsRevision + 1, 'Changing AI mode/provider must increment settingsRevision');
+  const g1 = await httpJson(port, 'GET', '/api/settings');
+  assert.equal(g1.body.settings.settingsRevision, s1.body.settings.settingsRevision, 'GET /api/settings must return authoritative settingsRevision');
 });

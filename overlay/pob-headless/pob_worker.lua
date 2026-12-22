@@ -987,10 +987,8 @@ local function loadBuildXml(xmlText, name, opts)
       originalConfigInput[k] = v
     end
   end
-  originalSkillSelection = {
-    mainSocketGroup = build.mainSocketGroup,
-    mainActiveSkill = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number or nil,
-  }
+  originalSkillSelection = saveSkillSelectionState()
+  originalSkillSelection.calcsSkillNumber = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number or nil
 
   local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
   local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
@@ -2916,8 +2914,11 @@ local function simulateWhatIf(req)
           for k, v in pairs(originalConfigInput) do
             cfgTbl[k] = v
           end
-          if type(originalSkillSelection) == "table" and originalSkillSelection.mainSocketGroup ~= nil then
-            build.mainSocketGroup = originalSkillSelection.mainSocketGroup
+          if type(originalSkillSelection) == "table" then
+            restoreSkillSelectionState(originalSkillSelection, true)
+            if build.calcsTab and build.calcsTab.input then
+              build.calcsTab.input.skill_number = originalSkillSelection.calcsSkillNumber
+            end
           end
           rebuildCalcs()
         end
@@ -3257,24 +3258,54 @@ local function exportPoe2BuildPayload(req)
       end
     end
   end
-  -- Map ALL active skill names -> gameIds so multi-skill rotation builds attach each support to its exact skill!
+  -- Map ALL active skill names & socket group indices -> gameIds so multi-skill/trigger groups attach each support accurately!
   local mainSkillId = ""
   local skillIdByLower = {}
+  local skillIdByGroupIndex = {}
+  local skillIdByCompositeLabel = {}
   if build.skillsTab and build.skillsTab.socketGroupList then
     local mainIdx = tonumber(build.mainSocketGroup) or 1
     for grpIdx, grp in ipairs(build.skillsTab.socketGroupList) do
       if grp and grp.gemList then
+        local firstActiveGid = ""
+        local activeNames = {}
         for _, g in ipairs(grp.gemList) do
           if g.enabled ~= false and g.gemData and g.gemData.gameId and not (g.gemData.grantedEffect and g.gemData.grantedEffect.support) then
             local gid = tostring(g.gemData.gameId)
             local gname = tostring(g.nameSpec or g.gemData.name or ""):lower()
-            if gname ~= "" and not skillIdByLower[gname] then
-              skillIdByLower[gname] = gid
+            if firstActiveGid == "" then
+              firstActiveGid = gid
+            end
+            if gname ~= "" then
+              table.insert(activeNames, gname)
+              if not skillIdByLower[gname] then
+                skillIdByLower[gname] = gid
+              end
             end
             if grpIdx == mainIdx and mainSkillId == "" then
               mainSkillId = gid
             end
-            break
+          end
+        end
+        if firstActiveGid ~= "" then
+          skillIdByGroupIndex[grpIdx] = firstActiveGid
+          if type(grp.label) == "string" and grp.label ~= "" then
+            skillIdByCompositeLabel[grp.label:lower()] = firstActiveGid
+          end
+          if #activeNames >= 2 then
+            skillIdByCompositeLabel[(activeNames[1] .. " -> " .. activeNames[2]):lower()] = firstActiveGid
+            skillIdByCompositeLabel[(activeNames[1] .. " → " .. activeNames[2]):lower()] = firstActiveGid
+          end
+          if type(formatGroupSkillLabels) == "function" then
+            local okLbl, fullLbl, shortLbl = pcall(formatGroupSkillLabels, grp, num(grp.mainActiveSkill, 1))
+            if okLbl then
+              if type(fullLbl) == "string" and fullLbl ~= "" then
+                skillIdByCompositeLabel[fullLbl:lower()] = firstActiveGid
+              end
+              if type(shortLbl) == "string" and shortLbl ~= "" then
+                skillIdByCompositeLabel[shortLbl:lower()] = firstActiveGid
+              end
+            end
           end
         end
       end
@@ -3285,10 +3316,21 @@ local function exportPoe2BuildPayload(req)
     for _, item in ipairs(req.selectedSupports) do
       local nm = type(item) == "table" and tostring(item.name or "") or tostring(item or "")
       local note = type(item) == "table" and tostring(item.note or "") or ""
+      local targetGroupIdx = type(item) == "table" and tonumber(item.targetSkillGroupIndex or item.socketGroupIndex) or nil
       local targetSkillName = type(item) == "table" and tostring(item.targetSkill or "") or ""
-      local targetSkillId = (targetSkillName ~= "" and skillIdByLower[targetSkillName:lower()]) or mainSkillId
+      local targetSkillId = ""
+      local hasExplicitTarget = (targetGroupIdx ~= nil) or (targetSkillName ~= "")
+      if targetGroupIdx ~= nil then
+        targetSkillId = skillIdByGroupIndex[targetGroupIdx] or ""
+      elseif targetSkillName ~= "" then
+        local tl = targetSkillName:lower()
+        targetSkillId = skillIdByLower[tl] or skillIdByCompositeLabel[tl] or ""
+      else
+        targetSkillId = mainSkillId
+      end
+      -- Never silently attach an explicitly targeted support to mainSkillId if its requested group/skill could not be resolved!
       local g = gemByLower[nm:lower()]
-      if g and g.gameId then
+      if g and g.gameId and (not hasExplicitTarget or targetSkillId ~= "") then
         table.insert(addedSupports, {
           id = g.gameId,
           target_skill_id = targetSkillId ~= "" and targetSkillId or nil,

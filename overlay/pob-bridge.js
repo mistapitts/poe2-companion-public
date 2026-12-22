@@ -611,7 +611,7 @@ class Pob2Bridge {
       const isSupersededRevision = Boolean(
         !isPendingIncoming && qid && prevRevMeta && (
           (incomingRevNum > 0 && Number(prevRevMeta.rev || 0) > incomingRevNum) ||
-          (incomingRevNum === Number(prevRevMeta.rev || 0) && incomingRevNum > 0 && incomingVer === prevRevMeta.versionKey) ||
+          (incomingRevNum === Number(prevRevMeta.rev || 0) && incomingRevNum > 0 && incomingVer === prevRevMeta.versionKey && !(incomingAnsweredMs > Number(prevRevMeta.answeredAtMs || 0))) ||
           (incomingAnsweredMs > 0 && Number(prevRevMeta.answeredAtMs || 0) > incomingAnsweredMs && !(incomingRevNum > Number(prevRevMeta.rev || 0))) ||
           (isLocalAgentReplay && prevRevMeta.rev > 0 && incomingRevNum === 0)
         )
@@ -808,6 +808,67 @@ class Pob2Bridge {
         if (lateActiveMsgs.length) {
           incomingSwapped.push(...lateActiveMsgs);
         }
+        // Reconcile finalized answers strictly by questionId & revision so NO finalized questionId
+        // can appear twice in active chat, twice in archive, or in BOTH active chat and archive!
+        const rankAssistantMsg = (m) => {
+          const isFinal = m && !m.pendingLocalAgent ? 1 : 0;
+          const rev = Number.isInteger(Number(m?.answerRevision)) ? Number(m.answerRevision) : 0;
+          const ts = Date.parse(m?.answeredAt || m?.at || '') || 0;
+          return [isFinal, rev, ts];
+        };
+        const isBetterAssistantMsg = (cand, curBest) => {
+          const a = rankAssistantMsg(cand);
+          const b = rankAssistantMsg(curBest);
+          for (let i = 0; i < 3; i += 1) {
+            if (a[i] !== b[i]) return a[i] > b[i];
+          }
+          return false;
+        };
+        const dedupeAssistantByQid = (list) => {
+          const bestByQid = new Map();
+          for (const m of list) {
+            const q = m && m.role === 'assistant' && m.questionId ? String(m.questionId).trim() : '';
+            if (!q) continue;
+            const prevBest = bestByQid.get(q);
+            if (!prevBest || isBetterAssistantMsg(m, prevBest)) {
+              bestByQid.set(q, m);
+            }
+          }
+          const emitted = new Set();
+          const out = [];
+          for (const m of list) {
+            const q = m && m.role === 'assistant' && m.questionId ? String(m.questionId).trim() : '';
+            if (!q) {
+              out.push(m);
+              continue;
+            }
+            if (emitted.has(q)) continue;
+            emitted.add(q);
+            out.push(bestByQid.get(q));
+          }
+          return out;
+        };
+        const dedupedActive = dedupeAssistantByQid(incomingSwapped);
+        incomingSwapped.length = 0;
+        incomingSwapped.push(...dedupedActive);
+        const activeFinalQids = new Set(
+          incomingSwapped
+            .filter((m) => m && m.role === 'assistant' && m.questionId && !m.pendingLocalAgent)
+            .map((m) => String(m.questionId).trim())
+            .filter(Boolean)
+        );
+        for (const qid of activeFinalQids) mergedQids.add(qid);
+        nextArchive = dedupeAssistantByQid(
+          nextArchive.filter((a) => {
+            const aq = a && a.role === 'assistant' && a.questionId ? String(a.questionId).trim() : '';
+            return !(aq && activeFinalQids.has(aq));
+          })
+        );
+        archivedFinalQids.clear();
+        for (const a of nextArchive) {
+          const aq = a && a.role === 'assistant' && a.questionId && !a.pendingLocalAgent ? String(a.questionId).trim() : '';
+          if (aq) archivedFinalQids.add(aq);
+        }
         for (const [qid, curFinal] of diskFinalByQid.entries()) {
           if (!mergedQids.has(qid)) {
             if (!archivedFinalQids.has(qid)) {
@@ -890,48 +951,76 @@ class Pob2Bridge {
     // NOT unrelated Lab/UI settings like waystoneTier, tradeMode, focusTick, or skill checkboxes!
     const changedGoalTopics = new Set();
     if (!isAtomicLocalAgentUpsert && !patch.isDreamConsolidation) {
-      if (exactGoalState) {
-        changedGoalTopics.add('archetype');
-        changedGoalTopics.add('playstyle');
-        changedGoalTopics.add('economy');
-        changedGoalTopics.add('general');
-      }
-      if (patch.coreProfile && typeof patch.coreProfile === 'object') {
-        if (JSON.stringify(patch.coreProfile.archetype || '') !== JSON.stringify(cur.coreProfile?.archetype || '') ||
-            JSON.stringify(patch.coreProfile.plannedGoal || '') !== JSON.stringify(cur.coreProfile?.plannedGoal || '') ||
-            JSON.stringify(patch.coreProfile.buildStyle || '') !== JSON.stringify(cur.coreProfile?.buildStyle || '')) changedGoalTopics.add('archetype');
-        if (JSON.stringify(patch.coreProfile.playstyle || '') !== JSON.stringify(cur.coreProfile?.playstyle || '') ||
-            JSON.stringify(patch.coreProfile.targetContent || '') !== JSON.stringify(cur.coreProfile?.targetContent || '') ||
-            JSON.stringify(patch.coreProfile.buttonComfort || '') !== JSON.stringify(cur.coreProfile?.buttonComfort || '')) changedGoalTopics.add('playstyle');
-        if (JSON.stringify(patch.coreProfile.economy || '') !== JSON.stringify(cur.coreProfile?.economy || '') ||
-            JSON.stringify(patch.coreProfile.economyMode || '') !== JSON.stringify(cur.coreProfile?.economyMode || '')) changedGoalTopics.add('economy');
-        if (JSON.stringify(patch.coreProfile.keepSkills || []) !== JSON.stringify(cur.coreProfile?.keepSkills || []) ||
-            JSON.stringify(patch.coreProfile.mustKeep || '') !== JSON.stringify(cur.coreProfile?.mustKeep || '') ||
-            JSON.stringify(patch.coreProfile.avoidSkills || []) !== JSON.stringify(cur.coreProfile?.avoidSkills || []) ||
-            JSON.stringify(patch.coreProfile.avoidThings || '') !== JSON.stringify(cur.coreProfile?.avoidThings || '') ||
-            JSON.stringify(patch.coreProfile.avoidMechanics || []) !== JSON.stringify(cur.coreProfile?.avoidMechanics || '') ||
-            JSON.stringify(patch.coreProfile.extraNotes || '') !== JSON.stringify(cur.coreProfile?.extraNotes || '')) {
+      const normStr = (v) => String(v ?? '').trim();
+      const normList = (v) => {
+        if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean);
+        if (typeof v === 'string') {
+          const t = v.trim();
+          return t ? [t] : [];
+        }
+        return [];
+      };
+      const diffCoreProfile = (beforeCore = {}, afterCore = {}, { partial = false } = {}) => {
+        const hasField = (k) => !partial || Object.prototype.hasOwnProperty.call(afterCore, k);
+        const strChanged = (k) => hasField(k) && normStr(afterCore?.[k]) !== normStr(beforeCore?.[k]);
+        const listChanged = (k) => hasField(k) && JSON.stringify(normList(afterCore?.[k])) !== JSON.stringify(normList(beforeCore?.[k]));
+        if (strChanged('archetype') || strChanged('plannedGoal') || strChanged('buildStyle')) {
+          changedGoalTopics.add('archetype');
+        }
+        if (strChanged('playstyle') || strChanged('targetContent') || strChanged('buttonComfort')) {
+          changedGoalTopics.add('playstyle');
+        }
+        if (strChanged('economy') || strChanged('economyMode')) {
+          changedGoalTopics.add('economy');
+        }
+        if (listChanged('keepSkills') || strChanged('mustKeep') || listChanged('avoidSkills')) {
           changedGoalTopics.add('skill');
+        }
+        if (strChanged('avoidThings') || listChanged('avoidMechanics') || strChanged('extraNotes')) {
           changedGoalTopics.add('general');
         }
-      }
-      if (patch.playstyle && typeof patch.playstyle === 'object') {
-        if (patch.playstyle.farmingGoal !== undefined && patch.playstyle.farmingGoal !== cur.playstyle?.farmingGoal) changedGoalTopics.add('playstyle');
-        if ((patch.playstyle.buttonComfort !== undefined && patch.playstyle.buttonComfort !== cur.playstyle?.buttonComfort) ||
-            (patch.playstyle.buttons !== undefined && patch.playstyle.buttons !== cur.playstyle?.buttons)) changedGoalTopics.add('playstyle');
-        if (patch.playstyle.budget !== undefined && patch.playstyle.budget !== cur.playstyle?.budget) changedGoalTopics.add('economy');
-      }
-      if (Array.isArray(patch.decisions)) {
-        const curById = new Map((cur.decisions || []).filter((d) => d?.id).map((d) => [d.id, d]));
-        const patchById = new Map(patch.decisions.filter((d) => d?.id).map((d) => [d.id, d]));
-        for (const d of patch.decisions) {
-          const prev = d?.id ? curById.get(d.id) : null;
+      };
+      const diffPlaystyle = (beforePs = {}, afterPs = {}, { partial = false } = {}) => {
+        const hasField = (k) => !partial || (Object.prototype.hasOwnProperty.call(afterPs, k) && afterPs[k] !== undefined);
+        if (hasField('farmingGoal') && normStr(afterPs?.farmingGoal) !== normStr(beforePs?.farmingGoal)) {
+          changedGoalTopics.add('playstyle');
+        }
+        if ((hasField('buttonComfort') && normStr(afterPs?.buttonComfort) !== normStr(beforePs?.buttonComfort)) ||
+            (hasField('buttons') && normStr(afterPs?.buttons) !== normStr(beforePs?.buttons))) {
+          changedGoalTopics.add('playstyle');
+        }
+        if (hasField('budget') && normStr(afterPs?.budget) !== normStr(beforePs?.budget)) {
+          changedGoalTopics.add('economy');
+        }
+      };
+      const diffDecisions = (beforeDecs = [], afterDecs = []) => {
+        const keyOf = (d) => d?.id || `${d?.topic || ''}:${normStr(d?.statement)}`;
+        const curByKey = new Map((beforeDecs || []).filter((d) => d && typeof d === 'object').map((d) => [keyOf(d), d]));
+        const nextByKey = new Map((afterDecs || []).filter((d) => d && typeof d === 'object').map((d) => [keyOf(d), d]));
+        for (const [k, d] of nextByKey.entries()) {
+          const prev = curByKey.get(k);
           if (!prev || prev.statement !== d.statement || prev.status !== d.status || prev.topic !== d.topic) {
             if (d?.topic) changedGoalTopics.add(d.topic);
+            if (prev?.topic && prev.topic !== d?.topic) changedGoalTopics.add(prev.topic);
           }
         }
-        for (const prev of (cur.decisions || [])) {
-          if (prev?.id && !patchById.has(prev.id) && prev.topic) changedGoalTopics.add(prev.topic);
+        for (const [k, prev] of curByKey.entries()) {
+          if (!nextByKey.has(k) && prev?.topic) changedGoalTopics.add(prev.topic);
+        }
+      };
+      if (exactGoalState) {
+        diffCoreProfile(cur.coreProfile || {}, exactGoalState.coreProfile || {}, { partial: false });
+        diffPlaystyle(cur.playstyle || {}, exactGoalState.playstyle || {}, { partial: false });
+        diffDecisions(cur.decisions || [], exactGoalState.decisions || []);
+      } else {
+        if (patch.coreProfile && typeof patch.coreProfile === 'object') {
+          diffCoreProfile(cur.coreProfile || {}, patch.coreProfile, { partial: true });
+        }
+        if (patch.playstyle && typeof patch.playstyle === 'object') {
+          diffPlaystyle(cur.playstyle || {}, patch.playstyle, { partial: true });
+        }
+        if (Array.isArray(patch.decisions)) {
+          diffDecisions(cur.decisions || [], patch.decisions);
         }
       }
     }
@@ -980,7 +1069,7 @@ class Pob2Bridge {
           if (!mutatedTopics.size) {
             for (const t of (Array.isArray(cur.lastGoalMutationTopics) && cur.lastGoalMutationTopics.length
               ? cur.lastGoalMutationTopics
-              : ['archetype', 'playstyle', 'economy', 'general'])) {
+              : ['archetype', 'playstyle', 'economy', 'skill', 'general'])) {
               mutatedTopics.add(t);
             }
           }

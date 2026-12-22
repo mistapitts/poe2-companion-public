@@ -151,20 +151,23 @@ function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
   return fallback;
 }
 
-function isPoe2KeyBoundInIni(iniText, keyName = 'F2') {
+function isPoe2KeyBoundInIni(iniText, keyName = 'F2', { wasdMode = null } = {}) {
   if (!iniText || typeof iniText !== 'string') return false;
   const cleanKey = String(keyName || '').trim().toUpperCase();
   const vkByFn = { F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, F7: 118, F8: 119 };
   const targetVk = vkByFn[cleanKey] || null;
-  let inActionKeys = false;
+  const isWasd = wasdMode !== null ? Boolean(wasdMode) : parsePoe2WasdFromIni(iniText);
+  const hasWasdSection = /^\s*\[WASD_ACTION_KEYS\]\s*$/im.test(iniText);
+  const targetSectionRe = isWasd && hasWasdSection ? /^\[WASD_ACTION_KEYS\]$/i : /^\[ACTION_KEYS\]$/i;
+  let inTargetSection = false;
   for (const rawLine of iniText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     if (/^\[/.test(line)) {
-      inActionKeys = /^\[ACTION_KEYS\]$/i.test(line);
+      inTargetSection = targetSectionRe.test(line);
       continue;
     }
-    if (!inActionKeys) continue;
+    if (!inTargetSection) continue;
     const eqIdx = line.indexOf('=');
     if (eqIdx <= 0) continue;
     const val = line.slice(eqIdx + 1).trim();
@@ -199,9 +202,10 @@ function resolveEffectivePriceCheckHotkey({ wasdDetected, savedHotkey, customize
   const defaultHotkey = 'CommandOrControl+D';
   const normalized = normalizePriceCheckHotkey(savedHotkey, defaultHotkey);
   if (customized === true && savedHotkey) return normalized;
-  if (wasdDetected === true && normalized === defaultHotkey) {
-    // Do NOT auto-steal F2 if the player already bound F2 to an in-game action in poe2_production_Config.ini!
-    return f2BoundInGame ? defaultHotkey : 'F2';
+  if (wasdDetected === true) {
+    // Do NOT auto-steal F2 (even if previously auto-saved) if the player bound F2 in-game!
+    if (f2BoundInGame && (normalized === defaultHotkey || normalized === 'F2')) return defaultHotkey;
+    if (normalized === defaultHotkey) return 'F2';
   }
   if (wasdDetected === false && customized === false && normalized === 'F2') return defaultHotkey;
   return normalized;

@@ -474,15 +474,25 @@ class ClientLogWatcher extends EventEmitter {
     return findClientLogPath(this.customPath, exePath);
   }
 
+  _readFileHeaderFromFd(fd, size) {
+    try {
+      const len = Math.min(256, Math.max(0, Number(size || 0)));
+      if (!len) return '';
+      const buf = Buffer.alloc(len);
+      const read = fs.readSync(fd, buf, 0, len, 0);
+      return buf.subarray(0, read).toString('base64');
+    } catch {
+      return '';
+    }
+  }
+
   _readFileHeaderFingerprint(filePath, size) {
     try {
       const len = Math.min(256, Math.max(0, Number(size || 0)));
       if (!len) return '';
       const fd = fs.openSync(filePath, 'r');
       try {
-        const buf = Buffer.alloc(len);
-        const read = fs.readSync(fd, buf, 0, len, 0);
-        return buf.subarray(0, read).toString('base64');
+        return this._readFileHeaderFromFd(fd, size);
       } finally {
         fs.closeSync(fd);
       }
@@ -491,22 +501,49 @@ class ClientLogWatcher extends EventEmitter {
     }
   }
 
+  _headersDiverged(prevHeadB64, nextHeadB64) {
+    if (!prevHeadB64 || !nextHeadB64) return false;
+    try {
+      const a = Buffer.from(prevHeadB64, 'base64');
+      const b = Buffer.from(nextHeadB64, 'base64');
+      const common = Math.min(a.length, b.length);
+      if (common <= 0) return false;
+      return !a.subarray(0, common).equals(b.subarray(0, common));
+    } catch {
+      return prevHeadB64 !== nextHeadB64;
+    }
+  }
+
+  _isDifferentFileIdentity(prevId, stat, curHead) {
+    if (!prevId) return false;
+    if (prevId.ino && stat?.ino && stat.ino !== prevId.ino) return true;
+    if (prevId.dev && stat?.dev && stat.dev !== prevId.dev) return true;
+    const nextBirth = Math.round(stat?.birthtimeMs || 0);
+    if (prevId.birthtimeMs && nextBirth && Math.abs(nextBirth - prevId.birthtimeMs) > 1000) return true;
+    if (this._headersDiverged(prevId.head, curHead)) return true;
+    return false;
+  }
+
   _readTailAndParse(filePath) {
     try {
-      const stat = fs.statSync(filePath);
-      this._fileIdentity = {
-        ino: stat.ino || 0,
-        birthtimeMs: Math.round(stat.birthtimeMs || 0),
-        head: this._readFileHeaderFingerprint(filePath, stat.size),
-      };
-      // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
-      const startPos = Math.max(0, stat.size - 524288);
       const fd = fs.openSync(filePath, 'r');
-      const buf = Buffer.alloc(stat.size - startPos);
-      fs.readSync(fd, buf, 0, buf.length, startPos);
-      fs.closeSync(fd);
-      this.offset = stat.size;
-      this._parseChunk(buf.toString('utf8'), true);
+      try {
+        const stat = fs.fstatSync(fd);
+        this._fileIdentity = {
+          ino: stat.ino || 0,
+          dev: stat.dev || 0,
+          birthtimeMs: Math.round(stat.birthtimeMs || 0),
+          head: this._readFileHeaderFromFd(fd, stat.size),
+        };
+        // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
+        const startPos = Math.max(0, stat.size - 524288);
+        const buf = Buffer.alloc(stat.size - startPos);
+        fs.readSync(fd, buf, 0, buf.length, startPos);
+        this.offset = stat.size;
+        this._parseChunk(buf.toString('utf8'), true);
+      } finally {
+        fs.closeSync(fd);
+      }
     } catch {
       this.offset = 0;
       this._fileIdentity = null;
@@ -565,12 +602,28 @@ class ClientLogWatcher extends EventEmitter {
         const discovered = await this._resolveFilePath();
         if (myGen !== this._generation || this.filePath !== polledPath) return;
         if (discovered) {
-          if (discovered !== this.filePath) {
-            const hadPrev = Boolean(this.filePath || this.character);
+          const prevIdentity = this._fileIdentity;
+          let continuityProven = false;
+          if (discovered === this.filePath && prevIdentity) {
+            try {
+              const dStat = fs.statSync(discovered);
+              const dHead = dStat.size > 0 ? this._readFileHeaderFingerprint(discovered, dStat.size) : '';
+              continuityProven = Boolean(
+                !this._isDifferentFileIdentity(prevIdentity, dStat, dHead) &&
+                dStat.size >= this.offset &&
+                (prevIdentity.ino || prevIdentity.head)
+              );
+            } catch {
+              continuityProven = false;
+            }
+          }
+          if (discovered !== this.filePath || !continuityProven) {
+            const hadPrev = Boolean(this.filePath || this.character || this.currentZone);
             this.character = null;
             this.currentZone = '';
             this.offset = 0;
-            if (hadPrev) this.emit('character-reset', { path: discovered });
+            this._fileIdentity = null;
+            if (hadPrev) this.emit('character-reset', { path: discovered, reason: discovered === this.filePath ? 'replaced' : 'path-changed' });
           }
           this.filePath = discovered;
           this._readTailAndParse(discovered);
@@ -582,62 +635,66 @@ class ClientLogWatcher extends EventEmitter {
           this.character = null;
           this.currentZone = '';
           this.offset = 0;
+          this._fileIdentity = null;
           this.emit('character-reset', { path: null, reason: 'source-lost' });
         }
         return;
       }
 
-      const stat = await fs.promises.stat(polledPath);
-      if (myGen !== this._generation || this.filePath !== polledPath) return;
-      // Detect equal-or-larger same-path file replacement (e.g. swapping Client.txt with another log)
-      // via inode / header fingerprint in addition to size truncation!
-      const curHead = stat.size > 0 ? this._readFileHeaderFingerprint(polledPath, stat.size) : '';
-      const fileReplaced = Boolean(
-        this._fileIdentity && (
-          (this._fileIdentity.ino && stat.ino && stat.ino !== this._fileIdentity.ino) ||
-          (this._fileIdentity.head && curHead && !curHead.startsWith(this._fileIdentity.head.slice(0, 64)) && !this._fileIdentity.head.startsWith(curHead.slice(0, 64)))
-        )
-      );
-      if (stat.size < this.offset || fileReplaced) {
-        // Log rotated/truncated/replaced at same path: invalidate prior character identity before reading new content
-        // so rewards/zones in the replaced log can NEVER be credited to the previous character!
-        const hadPrev = Boolean(this.character || this.currentZone);
-        this.character = null;
-        this.currentZone = '';
-        this._fileIdentity = {
-          ino: stat.ino || 0,
-          birthtimeMs: Math.round(stat.birthtimeMs || 0),
-          head: curHead,
-        };
-        this.offset = Math.max(0, stat.size - 256 * 1024);
-        this._lineRemainder = '';
-        this._utf8Decoder = new StringDecoder('utf8');
-        if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
-        if (fileReplaced && stat.size > 0) {
-          this._readTailAndParse(polledPath);
-          return;
-        }
-      }
-      if (stat.size === this.offset) return;
-
-      // Bounded async chunk read (max 1 MB per tick) so large appends never block Electron's event loop!
-      const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
-      const toRead = Math.min(MAX_POLL_CHUNK_BYTES, stat.size - this.offset);
-      const buf = Buffer.allocUnsafe(toRead);
       const fh = await fs.promises.open(polledPath, 'r');
+      let stat;
+      let curHead = '';
       let bytesRead = 0;
+      let chunkBuf = null;
       try {
+        stat = await fh.stat();
         if (myGen !== this._generation || this.filePath !== polledPath) return;
-        const res = await fh.read(buf, 0, toRead, this.offset);
+        const headLen = Math.min(256, Math.max(0, Number(stat.size || 0)));
+        if (headLen > 0) {
+          const hBuf = Buffer.alloc(headLen);
+          const hRes = await fh.read(hBuf, 0, headLen, 0);
+          curHead = hBuf.subarray(0, hRes.bytesRead || 0).toString('base64');
+        }
+        const fileReplaced = this._isDifferentFileIdentity(this._fileIdentity, stat, curHead);
+        if (stat.size < this.offset || fileReplaced) {
+          const hadPrev = Boolean(this.character || this.currentZone);
+          this.character = null;
+          this.currentZone = '';
+          this._fileIdentity = {
+            ino: stat.ino || 0,
+            dev: stat.dev || 0,
+            birthtimeMs: Math.round(stat.birthtimeMs || 0),
+            head: curHead,
+          };
+          this.offset = Math.max(0, stat.size - 256 * 1024);
+          this._lineRemainder = '';
+          this._utf8Decoder = new StringDecoder('utf8');
+          if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
+          if (fileReplaced && stat.size > 0) {
+            // Read tail directly from this verified open handle instead of reopening path
+            const startPos = Math.max(0, stat.size - 524288);
+            const tBuf = Buffer.alloc(stat.size - startPos);
+            const tRes = await fh.read(tBuf, 0, tBuf.length, startPos);
+            this.offset = startPos + (tRes.bytesRead || 0);
+            this._parseChunk(tBuf.subarray(0, tRes.bytesRead || 0).toString('utf8'), true);
+            return;
+          }
+        }
+        if (stat.size === this.offset) return;
+        const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
+        const toRead = Math.min(MAX_POLL_CHUNK_BYTES, stat.size - this.offset);
+        chunkBuf = Buffer.allocUnsafe(toRead);
+        if (myGen !== this._generation || this.filePath !== polledPath) return;
+        const res = await fh.read(chunkBuf, 0, toRead, this.offset);
         bytesRead = res.bytesRead || 0;
       } finally {
         await fh.close();
       }
       if (myGen !== this._generation || this.filePath !== polledPath) return;
-      if (bytesRead <= 0) return;
+      if (bytesRead <= 0 || !chunkBuf) return;
       this.offset += bytesRead;
       if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
-      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf.subarray(0, bytesRead));
+      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(chunkBuf.subarray(0, bytesRead));
       const lines = combined.split(/\r?\n/);
       // Keep any incomplete trailing line until the next write finishes it (prevents split whispers!)
       this._lineRemainder = lines.pop() || '';
@@ -682,12 +739,20 @@ class ClientLogWatcher extends EventEmitter {
         if (line.includes('Farrow:')) {
           const verisiumEv = parseVerisiumLine(line, runningZone);
           if (verisiumEv) {
-            deferredVerisium.push({ ...verisiumEv, characterName: runningChar?.name || '' });
+            deferredVerisium.push({
+              ...verisiumEv,
+              characterName: runningChar?.name || '',
+              unverifiedCharacter: !runningChar?.name,
+            });
           }
         }
         const questEv = parseQuestAndBuffEventLine(line, runningZone);
         if (questEv) {
-          deferredQuest.push({ ...questEv, characterName: runningChar?.name || '' });
+          deferredQuest.push({
+            ...questEv,
+            characterName: runningChar?.name || '',
+            unverifiedCharacter: !runningChar?.name,
+          });
         }
       }
     }
@@ -735,6 +800,7 @@ class ClientLogWatcher extends EventEmitter {
 
 module.exports = {
   ClientLogWatcher,
+  CLIENT_LOG_HEADER_RE,
   findClientLogPath,
   parseZoneFromLine,
   parseCharacterLevelLine,

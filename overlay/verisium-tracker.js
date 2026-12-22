@@ -239,9 +239,11 @@ function getVerisiumScopeKey(league = '', characterName = '') {
   return `${lg}|${ch}`;
 }
 
-// Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt!
-// Note: Match ONLY lines like "] Farrow: ..." (NEVER player chat starting with #, $, %, &, @)
-const FARROW_NPC_LINE_RE = /\]\s*Farrow:\s*(.+)$/i;
+// Strict Client.txt message-envelope parser (matches real PoE 2 Client.txt AND rejects spoofed chat channels #, $, %, &, @)
+const CLIENT_LOG_ENVELOPE_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d+(?:\s+[0-9a-f]+)?)?\s+\[INFO Client \d+\]\s*(.+)$/i;
+
+// Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt (matched strictly against extracted envelope payload!)
+const FARROW_NPC_LINE_RE = /^Farrow:\s*(.+)$/i;
 
 const FARROW_NEARBY_RE =
   /(?:stay sharp\.\s*a runestone is close|picking up another runestone nearby|picking up a signature\.\s*you know what to do|there's a signature here\.\s*seek the source|keep an eye out 'round here|i can feel it\.\s*powerful energy here|good work!|well done!|there we go!|keep up the search)/i;
@@ -254,11 +256,11 @@ const FARROW_REGION_COMPLETE_RE = /that's it!\s*the last one!/i;
 const FARROW_VAULT_COMPLETE_RE =
   /(?:and this\.\.\.\s*liquid verisium|good\.\s*now i'll be able to get that out of here|best we get a move on soon|well well\.\.\.\s*none of this is maraketh|i'd say we shouldn't linger too long here|the jungle holds many secrets|so\.\.\.\s*are we done here\?|buried knowledge\.\.\.\s*heh!|so all this just\.\.\.\s*explodes\?|i suppose\.\.\.\s*we could get moving now)/i;
 
-const SCENE_ZONE_RE = /\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
-const LOADING_ZONE_RE = /\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
-const ENTERED_ZONE_RE = /You have entered ([^.\r\n]+)\./i;
-// Strict anchor to system log lines ("] : Name (Class) is now level N") — ignores chat lines starting with # $ % & @
-const LEVEL_UP_CHAR_RE = /\]\s*:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
+const SCENE_ZONE_RE = /^\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
+const LOADING_ZONE_RE = /^\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
+const ENTERED_ZONE_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
+// Strict anchor to system log message body (": Name (Class) is now level N") — ignores chat lines starting with # $ % & @
+const LEVEL_UP_CHAR_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
 
 const IGNORED_ZONES = new Set([
   '(null)', 'null', '(unknown)', 'unknown', 'login', 'character select',
@@ -287,7 +289,10 @@ function findCatalogEntryByZone(zoneName) {
  */
 function parseVerisiumLine(line, currentZone = '') {
   const s = String(line || '');
-  const m = s.match(FARROW_NPC_LINE_RE);
+  const env = s.match(CLIENT_LOG_ENVELOPE_RE);
+  if (!env) return null;
+  const msg = env[1];
+  const m = msg.match(FARROW_NPC_LINE_RE);
   if (!m) return null;
   const speech = m[1].trim();
   const entry = findCatalogEntryByZone(currentZone);
@@ -398,14 +403,17 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
 
     rl.on('line', (line) => {
       scannedLines += 1;
+      const env = line.match(CLIENT_LOG_ENVELOPE_RE);
+      if (!env) return;
+      const msg = env[1];
 
-      const ch = line.match(LEVEL_UP_CHAR_RE);
+      const ch = msg.match(LEVEL_UP_CHAR_RE);
       if (ch) {
         curChar = ch[1].trim();
         if (targetChar && curChar.toLowerCase() === targetChar) targetCharSeen = true;
       }
 
-      const zMatch = line.match(LOADING_ZONE_RE) || line.match(SCENE_ZONE_RE) || line.match(ENTERED_ZONE_RE);
+      const zMatch = msg.match(LOADING_ZONE_RE) || msg.match(SCENE_ZONE_RE) || msg.match(ENTERED_ZONE_RE);
       if (zMatch) {
         const z = zMatch[1].trim();
         if (z && !IGNORED_ZONES.has(z.toLowerCase())) {
@@ -426,7 +434,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
         return;
       }
 
-      if (!line.includes('Farrow:')) return;
+      if (!/^Farrow:/i.test(msg)) return;
       const ev = parseVerisiumLine(line, curZone);
       if (!ev) return;
       if (!isCharEligible()) return;

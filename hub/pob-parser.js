@@ -1,12 +1,103 @@
 const zlib = require('zlib');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 
+function isStructurallyValidPobXml(xmlText) {
+  if (typeof xmlText !== 'string') return false;
+  const s = xmlText.trim();
+  if (!s) return false;
+  const stack = [];
+  let rootSeen = false;
+  let hasBuild = false;
+  let i = 0;
+  const len = s.length;
+  while (i < len) {
+    const lt = s.indexOf('<', i);
+    if (lt === -1) {
+      if (s.slice(i).trim().length > 0) return false;
+      break;
+    }
+    if (stack.length === 0 && s.slice(i, lt).trim().length > 0) {
+      return false;
+    }
+    if (s.startsWith('<!--', lt)) {
+      const end = s.indexOf('-->', lt + 4);
+      if (end === -1) return false;
+      i = end + 3;
+      continue;
+    }
+    if (s.startsWith('<![CDATA[', lt)) {
+      if (stack.length === 0) return false;
+      const end = s.indexOf(']]>', lt + 9);
+      if (end === -1) return false;
+      i = end + 3;
+      continue;
+    }
+    if (s.startsWith('<?', lt)) {
+      const end = s.indexOf('?>', lt + 2);
+      if (end === -1) return false;
+      i = end + 2;
+      continue;
+    }
+    if (s.startsWith('<!', lt)) {
+      return false;
+    }
+    if (s.startsWith('</', lt)) {
+      const end = s.indexOf('>', lt + 2);
+      if (end === -1) return false;
+      const rawClose = s.slice(lt + 2, end);
+      if (rawClose.includes('<')) return false;
+      const closeName = rawClose.trim();
+      if (!/^[A-Za-z_][\w:.-]*$/.test(closeName)) return false;
+      if (stack.length === 0 || stack[stack.length - 1] !== closeName) return false;
+      stack.pop();
+      i = end + 1;
+      continue;
+    }
+    // Opening or self-closing tag
+    let j = lt + 1;
+    let nameEnd = j;
+    while (nameEnd < len && /[A-Za-z0-9_:.-]/.test(s[nameEnd])) nameEnd += 1;
+    const tagName = s.slice(j, nameEnd);
+    if (!/^[A-Za-z_][\w:.-]*$/.test(tagName)) return false;
+    j = nameEnd;
+    let quote = null;
+    let tagClose = -1;
+    while (j < len) {
+      const ch = s[j];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '<') {
+        return false;
+      } else if (ch === '>') {
+        tagClose = j;
+        break;
+      }
+      j += 1;
+    }
+    if (tagClose === -1 || quote !== null) return false;
+    const attrPart = s.slice(nameEnd, tagClose).trim();
+    const selfClosing = attrPart.endsWith('/');
+    if (stack.length === 0) {
+      if (rootSeen) return false;
+      if (tagName !== 'PathOfBuilding2') return false;
+      rootSeen = true;
+    }
+    if (tagName === 'Build') hasBuild = true;
+    if (!selfClosing) stack.push(tagName);
+    i = tagClose + 1;
+  }
+  return rootSeen && hasBuild && stack.length === 0;
+}
+
 function isPob2BuildXml(xmlText) {
   return typeof xmlText === 'string' && Buffer.byteLength(xmlText, 'utf8') <= MAX_POB_XML_BYTES &&
-    /^(?:<\?xml[^>]*\?>\s*)?<PathOfBuilding2(?:\s[^>]*)?>[\s\S]*<\/PathOfBuilding2>\s*$/.test(xmlText.trim()) &&
     !/<!DOCTYPE\b|<!ENTITY\b|<Accounts\b|\b(?:accessToken|refreshToken|lastToken|lastRefreshToken|sessionId|poesessid|clientSecret|password)\s*=/i.test(xmlText) &&
-    /<Build\b[^>]*>/i.test(xmlText);
+    isStructurallyValidPobXml(xmlText);
 }
+
+const CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS = [17, 32, 45, 55, 61, 66];
 
 const FOCUS_LABELS = {
   1: 'Max Damage (Glass Cannon)',
@@ -1017,15 +1108,17 @@ function getEffectiveActResistances(build, overrideStats = null) {
   const xmlStats = build?.stats || {};
   const s = overrideStats || xmlStats;
   const level = Number(build?.level || 1);
-  const actPenalty = level <= 16 ? 0 : level <= 32 ? -10 : level <= 45 ? -20 : level <= 55 ? -30 : level <= 62 ? -40 : level <= 67 ? -50 : -60;
-  const target = level <= 16 ? 25 : level <= 32 ? 40 : level <= 45 ? 55 : 75;
+  // Canonical PoE 2 campaign resistance boundaries matching pob_worker.lua inferCampaignActFromLevel:
+  // <=16 (Act 1, 0), <=31 (Act 2, -10), <=44 (Act 3, -20), <=54 (Act 4, -30), <=60 (Act 5, -40), <=65 (Act 6, -50), >=66 (Endgame, -60)
+  const actPenalty = level <= 16 ? 0 : level <= 31 ? -10 : level <= 44 ? -20 : level <= 54 ? -30 : level <= 60 ? -40 : level <= 65 ? -50 : -60;
+  const target = level <= 16 ? 25 : level <= 31 ? 40 : level <= 44 ? 55 : 75;
 
   const cfgPenalty = Number.isFinite(build?.configResistancePenalty)
     ? Number(build.configResistancePenalty)
     : extractPobConfigResistancePenalty(build?.rawXml || '');
 
-  // Only adjust XML fallback values when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<68)
-  const shouldAdjust = level < 68 && !build?.liveResAdjusted && cfgPenalty === -60;
+  // Only adjust XML fallback values when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<=65)
+  const shouldAdjust = level <= 65 && !build?.liveResAdjusted && cfgPenalty === -60;
   const offset = shouldAdjust ? (60 + actPenalty) : 0;
   const adj = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? (shouldAdjust ? Math.min(75, Number(v) + offset) : Number(v)) : NaN);
 
@@ -1244,14 +1337,23 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
 
   const activeSetMatch = xmlText.match(/<Items\b[^>]*activeItemSet="(\d+)"/i);
   const activeSetId = activeSetMatch ? activeSetMatch[1] : '1';
-  let itemSetInner = '';
-  const itemSetRe = /<ItemSet\b([^>]*)>([\s\S]*?)<\/ItemSet>/gi;
+  let hasActiveSet = false;
+  let activeItemSetInner = '';
+  let hasAnyItemSet = false;
+  let firstItemSetInner = '';
+  const itemSetRe = /<ItemSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/ItemSet>)/gi;
   let ism;
   while ((ism = itemSetRe.exec(xmlText))) {
     const isa = parseAttrs(ism[1]);
-    if (!itemSetInner || isa.id === activeSetId) {
-      itemSetInner = ism[2];
-      if (isa.id === activeSetId) break;
+    const inner = ism[2] || '';
+    if (!hasAnyItemSet) {
+      hasAnyItemSet = true;
+      firstItemSetInner = inner;
+    }
+    if (isa.id === activeSetId) {
+      hasActiveSet = true;
+      activeItemSetInner = inner;
+      break;
     }
   }
 
@@ -1259,7 +1361,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   const jewels = [];
   const flasks = [];
   const charms = [];
-  const slotSource = itemSetInner || xmlText;
+  // Distinguish an explicitly present empty active ItemSet from missing ItemSet tags so empty sets never inherit inactive gear!
+  const slotSource = hasActiveSet ? activeItemSetInner : (hasAnyItemSet ? firstItemSetInner : xmlText);
   const slotRe = /<Slot\b([^>]*)\/>/gi;
   let slm;
   while ((slm = slotRe.exec(slotSource))) {
@@ -1808,15 +1911,27 @@ function buildUpgradeTradeQuery({
       unresolvedTargetMods.push(lbl);
     }
   };
+  const hasFiniteBound = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
   if (uName) {
     // Name-only Unique searches do not emit explicit roll or variant filters — flag actual roll/variant constraints
     // (numeric thresholds/ranges, corrupted/foil/runemastered/socket/anoint requirements), without flagging generic
     // descriptive stats that merely describe the Unique itself!
     const isRollOrVariantConstraint = (rawMod, lbl) => {
-      if (rawMod && typeof rawMod === 'object' && (Number.isFinite(Number(rawMod.min)) || Number.isFinite(Number(rawMod.max)))) return true;
-      return /\b(?:roll(?:ed)?|high\s+roll|near[- ]max|corrupted|uncorrupted|foil|reliquary|runemastered|runeforged|foulborn|socket(?:s|ed)?|anoint(?:ed)?|enchant(?:ed)?|variant|implicit|double\s+corrupt|quality)\b/i.test(lbl) ||
-        /(?:\bmin\s*\d|\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);
+      if (rawMod && typeof rawMod === 'object' && (hasFiniteBound(rawMod.min) || hasFiniteBound(rawMod.max))) return true;
+      return /\b(?:roll(?:ed)?|high\s+roll|near[- ]max|double\s+corrupted|corrupted|uncorrupted|foil|reliquary|runemastered|runeforged|foulborn|replica|socket(?:s|ed)?|anoint(?:ed)?|enchant(?:ed)?|variant|implicit|double\s+corrupt|quality)\b/i.test(lbl) ||
+        /\b(?:at\s+least|at\s+most|no\s+less\s+than|no\s+more\s+than|minimum|maximum|min|max|over|under|above|below)\s*\d/i.test(lbl) ||
+        /(?:>=|<=|>|<)\s*\d/.test(lbl) ||
+        /(?:\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);
     };
+    const titleVariantRe = /\b(double\s+corrupted|corrupted|uncorrupted|reliquary|foil|runemastered|runeforged|foulborn|replica|anointed)\b/gi;
+    const uNameLower = uName.toLowerCase();
+    for (const tm of String(title || '').matchAll(titleVariantRe)) {
+      const tok = String(tm[1] || '').trim();
+      if (tok && !uNameLower.includes(tok.toLowerCase())) {
+        requestedModCount += 1;
+        recordUnresolved(`${tok} variant (${String(title).trim()})`);
+      }
+    }
     for (const m of [...(Array.isArray(targetMods) ? targetMods : []), ...(Array.isArray(targetStats) ? targetStats : [])]) {
       const lbl = labelOf(m);
       if (!lbl) continue;
@@ -1830,31 +1945,39 @@ function buildUpgradeTradeQuery({
     const fallbackStats = Array.isArray(targetStats) ? targetStats : [];
     const emittedFiltersById = new Map();
     const isNumericBoundCovered = (emittedVal, requestedVal) => {
-      const reqMin = Number(requestedVal?.min);
-      const reqMax = Number(requestedVal?.max);
-      const emMin = Number(emittedVal?.min);
-      const emMax = Number(emittedVal?.max);
+      const reqMin = hasFiniteBound(requestedVal?.min) ? Number(requestedVal.min) : NaN;
+      const reqMax = hasFiniteBound(requestedVal?.max) ? Number(requestedVal.max) : NaN;
+      const emMin = hasFiniteBound(emittedVal?.min) ? Number(emittedVal.min) : NaN;
+      const emMax = hasFiniteBound(emittedVal?.max) ? Number(emittedVal.max) : NaN;
       if (Number.isFinite(reqMin) && reqMin > 0 && !(Number.isFinite(emMin) && emMin >= reqMin)) return false;
       if (Number.isFinite(reqMax) && reqMax > 0 && !(Number.isFinite(emMax) && emMax <= reqMax)) return false;
       return true;
     };
+    const isExplicitModSpec = (rawMod, lbl) => {
+      const s = String(lbl || '').trim();
+      if (rawMod && typeof rawMod === 'object' && typeof rawMod.id === 'string' && rawMod.id.trim()) return true;
+      if (s.includes('#')) return true;
+      if (/^[+-]\s*(?:#|\d)/.test(s)) return true;
+      if (/%|\b(?:increased|reduced|more|less|to\s+maximum|to\s+armou?r|to\s+evasion(?:\s+rating)?|adds?\s+(?:#|\d)|local\s+mod|explicit)\b/i.test(s)) return true;
+      return false;
+    };
     const isCoveredByEquipmentFilter = (rawMod, lbl) => {
       const s = String(lbl || '').trim();
       if (!s) return false;
-      // Explicit modifier rolls (e.g. "+100 to maximum Energy Shield", "80% increased Energy Shield",
-      // "+50 to Armour", "Adds 10 to 20 Physical Damage") are DISTINCT from total equipment defense/DPS
-      // and MUST NOT be marked covered by equipment_filters!
-      if (/^[+-]\s*\d/.test(s) || /%|\b(?:increased|reduced|more|less|to\s+maximum|adds?\s+\d|local\s+mod|explicit)\b/i.test(s)) {
+      // Explicit modifier templates/IDs (e.g. "+# to Armour", "+100 to maximum Energy Shield",
+      // "80% increased Energy Shield", "+50 to Armour", "Adds # to # Physical Damage") are DISTINCT
+      // from total equipment defense/DPS and MUST NOT be marked covered by equipment_filters!
+      if (isExplicitModSpec(rawMod, s)) {
         return false;
       }
-      const reqMin = Number.isFinite(Number(rawMod?.min)) && Number(rawMod.min) > 0
+      const reqMin = hasFiniteBound(rawMod?.min) && Number(rawMod.min) > 0
         ? Number(rawMod.min)
         : (s.match(/(\d+(?:\.\d+)?)/) ? Number(s.match(/(\d+(?:\.\d+)?)/)[1]) : 0);
-      const reqMax = Number.isFinite(Number(rawMod?.max)) && Number(rawMod.max) > 0 ? Number(rawMod.max) : null;
+      const reqMax = hasFiniteBound(rawMod?.max) && Number(rawMod.max) > 0 ? Number(rawMod.max) : null;
       const checkEq = (f) => {
         if (!f) return false;
-        if (reqMin > 0 && !(Number(f.min || 0) >= reqMin)) return false;
-        if (reqMax !== null && !(Number.isFinite(Number(f.max)) && Number(f.max) <= reqMax)) return false;
+        if (reqMin > 0 && !(hasFiniteBound(f.min) && Number(f.min) >= reqMin)) return false;
+        if (reqMax !== null && !(hasFiniteBound(f.max) && Number(f.max) <= reqMax)) return false;
         return true;
       };
       if (eq.es && /\b(?:(?:high|total|flat)?\s*)?(?:es|energy\s+shield)\b/i.test(s)) {
@@ -1873,6 +1996,8 @@ function buildUpgradeTradeQuery({
         return checkEq(eq.edps);
       }
       if ((eq.dps || eq.pdps || eq.edps) && /\bdps\b/i.test(s) && !/\bp(?:hys(?:ical)?)?\s*dps\b|\be(?:le(?:mental)?)?\s*dps\b/i.test(s)) {
+        // Phys/Ele DPS minimums guarantee total DPS >= min, but Phys/Ele DPS maximums NEVER guarantee total DPS <= max!
+        if (reqMax !== null) return checkEq(eq.dps);
         return checkEq(eq.dps) || checkEq(eq.pdps) || checkEq(eq.edps);
       }
       return false;
@@ -1880,8 +2005,9 @@ function buildUpgradeTradeQuery({
     const pushFromList = (list, { pushFilters = true } = {}) => {
       for (const m of list) {
         const lbl = labelOf(m);
+        const explicitReq = isExplicitModSpec(m, lbl);
         const resolved = resolveTradeStatFilter(m, statsIndex, { category, baseType, title });
-        if (isCoveredByEquipmentFilter(m, lbl)) {
+        if (!explicitReq && isCoveredByEquipmentFilter(m, lbl)) {
           if (lbl) {
             requestedModCount += 1;
             resolvedModCount += 1;
@@ -1939,6 +2065,7 @@ function encodeTradeStateToken(queryObj) {
 
 function buildTradeSearchUrl({
   league = 'Conquerors of Wraeclast',
+  prebuiltQuery = null,
   category = null,
   itemName = null,
   uniqueName = null,
@@ -1954,22 +2081,24 @@ function buildTradeSearchUrl({
   statsIndex = null,
   tradeMode = 'both',
 } = {}) {
-  const payload = buildUpgradeTradeQuery({
-    itemName,
-    uniqueName,
-    baseType,
-    category,
-    title,
-    targetMods,
-    targetStats,
-    maxPrice,
-    minPrice,
-    priceCurrency,
-    minDps,
-    equipmentFilters,
-    statsIndex,
-    tradeMode,
-  });
+  const payload = (prebuiltQuery && prebuiltQuery.query)
+    ? prebuiltQuery
+    : buildUpgradeTradeQuery({
+        itemName,
+        uniqueName,
+        baseType,
+        category,
+        title,
+        targetMods,
+        targetStats,
+        maxPrice,
+        minPrice,
+        priceCurrency,
+        minDps,
+        equipmentFilters,
+        statsIndex,
+        tradeMode,
+      });
   const token = encodeTradeStateToken(payload.query);
   const leagueSlug = encodeURIComponent(league || 'Conquerors of Wraeclast');
   return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}/${token}`;
@@ -2398,29 +2527,47 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
   // Custom user budgets supporting Mirror, Divine, Exalted, Chaos, Annul, Vaal, Regal, Alchemy!
   const numMatch = s.match(/(\d+(?:\.\d+)?)\s*(mirror|mirrors|mir|div|divine|divines|d|chaos|c|annul|annulment|vaal|regal|alchemy|alch|ex|exalt|exalted|e)?/i);
   if (numMatch) {
-    const val = Math.max(0.1, Number(numMatch[1]));
+    const val = Math.max(0.01, Number(numMatch[1]));
     const unit = String(numMatch[2] || 'ex').toLowerCase();
+    const fmtFrac = (n) => String(Number(Number(n).toFixed(2)));
     if (/^mir/.test(unit)) {
       const liveMirrorEx = Number(currencyRatesExMap?.mirror);
       const mirrorEx = Number.isFinite(liveMirrorEx) && liveMirrorEx > 0 ? liveMirrorEx : (450 * rate);
-      const maxEx = Math.max(1, Number((val * mirrorEx).toFixed(2)));
-      const divEq = Math.max(1, Number((maxEx / rate).toFixed(1)));
+      const maxEx = Number((val * mirrorEx).toFixed(4));
+      // Floor to 1 decimal place so converted Divine cap NEVER exceeds maxEx!
+      const divEq = Math.floor((maxEx / rate) * 10) / 10;
+      if (divEq < 0.1) {
+        const capEx = Math.floor(maxEx);
+        return {
+          label: `${val} mirror${val === 1 ? '' : 's'} (~${fmtFrac(maxEx)} ex)`,
+          currency: 'exalted',
+          maxAmount: capEx,
+          maxExalted: maxEx,
+          insufficientForTradeCap: capEx < 1,
+          saveUpCurrency: 'exalted',
+          saveUpMin: Math.max(1, Math.ceil(maxEx * 1.25)),
+          saveUpMax: Math.max(2, Math.ceil(maxEx * 2.4)),
+        };
+      }
       return {
         label: `${val} mirror${val === 1 ? '' : 's'}`,
         currency: 'divine',
         maxAmount: divEq,
         maxExalted: maxEx,
+        insufficientForTradeCap: false,
         saveUpCurrency: 'divine',
         saveUpMin: Number((divEq * 1.1).toFixed(1)),
         saveUpMax: Number((divEq * 1.5).toFixed(1)),
       };
     }
     if (/^d/.test(unit)) {
+      const maxEx = Number((val * rate).toFixed(4));
       return {
         label: `${val} div`,
         currency: 'divine',
         maxAmount: val,
-        maxExalted: Math.round(val * rate),
+        maxExalted: maxEx,
+        insufficientForTradeCap: false,
         saveUpCurrency: 'divine',
         saveUpMin: Number((val * 1.15).toFixed(1)),
         saveUpMax: Number((val * 2.25).toFixed(1)),
@@ -2437,17 +2584,21 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
       /^vaal/.test(unit) ? liveRateOf('vaal', 0.5) :
       /^regal/.test(unit) ? liveRateOf('regal', 0.15) :
       /^alch/.test(unit) ? liveRateOf('alchemy', 0.25) : 1;
-    const exEq = Math.max(1, Math.round(val * exMultiplier));
+    // Preserve exact fractional Exalted value and floor the Trade search cap so purchasing power is NEVER exceeded!
+    const rawEx = Number((val * exMultiplier).toFixed(4));
+    const capEx = Math.floor(rawEx);
+    const insufficientForTradeCap = capEx < 1;
     const displayUnit = /^c/.test(unit) ? 'chaos' : /^annul/.test(unit) ? 'annul' : /^vaal/.test(unit) ? 'vaal' : /^regal/.test(unit) ? 'regal' : /^alch/.test(unit) ? 'alch' : 'ex';
-    const labelStr = displayUnit === 'ex' ? `${val} ex` : `${val} ${displayUnit} (~${exEq} ex)`;
+    const labelStr = displayUnit === 'ex' ? `${val} ex` : `${val} ${displayUnit} (~${fmtFrac(rawEx)} ex)`;
     return {
       label: labelStr,
       currency: 'exalted',
-      maxAmount: exEq,
-      maxExalted: exEq,
-      saveUpCurrency: exEq * 2 >= rate ? 'divine' : 'exalted',
-      saveUpMin: exEq * 2 >= rate ? 1 : Math.round(exEq * 1.25),
-      saveUpMax: exEq * 2 >= rate ? Math.max(2, Math.ceil((exEq * 2.5) / rate)) : Math.round(exEq * 2.4),
+      maxAmount: capEx,
+      maxExalted: rawEx,
+      insufficientForTradeCap,
+      saveUpCurrency: rawEx * 2 >= rate ? 'divine' : 'exalted',
+      saveUpMin: rawEx * 2 >= rate ? 1 : Math.max(1, Math.ceil(rawEx * 1.25)),
+      saveUpMax: rawEx * 2 >= rate ? Math.max(2, Math.ceil((rawEx * 2.5) / rate)) : Math.max(2, Math.ceil(rawEx * 2.4)),
     };
   }
 
@@ -2608,7 +2759,12 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
       minPrice = null;
     }
   } else {
-    const budgetEx = Math.max(0.01, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount) || 1));
+    const budgetEx = Number.isFinite(Number(budgetCap.maxExalted)) && Number(budgetCap.maxExalted) > 0
+      ? Number(budgetCap.maxExalted)
+      : Math.max(0, Number((budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount) || 0));
+    if (budgetCap.insufficientForTradeCap || budgetEx < 1) {
+      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
+    }
     // For Option B multi-item bundles, cap each individual slot so the combined bundle NEVER exceeds total budgetEx!
     const nItems = Math.max(1, Number(itemCount || 1));
     const remCount = Math.max(1, Number(remainingItems || nItems));
@@ -2641,7 +2797,7 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
     }
   }
 
-  return { currency, maxPrice, minPrice };
+  return { currency, maxPrice, minPrice, insufficientBudget: false };
 }
 
 function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
@@ -2817,6 +2973,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 
 module.exports = {
   isPob2BuildXml,
+  CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS,
   FOCUS_LABELS,
   BUDGET_TIERS,
   PERMANENT_SWAPPABLE_BUFFS,

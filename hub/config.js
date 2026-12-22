@@ -51,6 +51,8 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
 function isOllamaTagStyleModel(modelId) {
   const m = String(modelId || '').trim().toLowerCase();
   if (!m) return false;
+  // OpenAI fine-tuned models ("ft:gpt-4.1-mini:org:name:id") use colons but belong to OpenAI, NOT Ollama!
+  if (/^ft:/i.test(m)) return false;
   if (/^hf\.co\//i.test(m)) return true;
   const colonIdx = m.lastIndexOf(':');
   if (colonIdx <= 0) return false;
@@ -64,6 +66,7 @@ function isOllamaTagStyleModel(modelId) {
 function inferModelProviderFamily(modelId) {
   const m = String(modelId || '').trim().toLowerCase();
   if (!m) return null;
+  if (/^ft:(?:gpt-|o1|o3|o4|babbage|davinci|chatgpt-)/.test(m)) return 'openai';
   if (isOllamaTagStyleModel(m)) return 'ollama';
   if (m.includes('/')) return 'openrouter';
   if (/^claude-/.test(m)) return 'anthropic';
@@ -237,11 +240,20 @@ function loadConfig(settingsPath) {
             delete merged.inferredProvider;
           }
           const explicitProv = PROVIDERS[merged.provider] ? merged.provider : null;
-          const matchesSavedOllamaModel = !explicitProv && (savedProvider === 'ollama' || isLocalOllamaAlias)
-            && (String(saved.aiModels?.ollama || '').trim() === modelStr || isLocalOllamaAlias);
-          const inferredCloudFamily = (!explicitProv && !matchesSavedOllamaModel) ? inferModelProviderFamily(merged.model) : null;
-          // Preserve explicit provider bindings (and custom Ollama / hf.co/ / :tag model aliases),
-          // while NEVER stamping an unbound legacy cloud override (e.g. claude-*) onto ollama!
+          const matchesExplicitOllamaSetting = !explicitProv && (
+            isLocalOllamaAlias ||
+            (savedProvider === 'ollama' && String(saved.aiModels?.ollama || '').trim() === modelStr)
+          );
+          const inferredCloudFamily = (!explicitProv && !matchesExplicitOllamaSetting) ? inferModelProviderFamily(merged.model) : null;
+          const isLegacyOllamaName = !explicitProv && !inferredCloudFamily && (
+            savedProvider === 'ollama' ||
+            isLocalOllamaAlias ||
+            String(saved.aiModels?.ollama || '').trim() === modelStr ||
+            /^(?:llama\d|mistral|mixtral|qwen|deepseek|phi\d|gemma\d|codellama|starcoder|yi|vicuna|orca|dolphin|nous-hermes|solar|command-r|granite|llava|nomic-embed)/i.test(modelStr)
+          );
+          const matchesSavedOllamaModel = !explicitProv && (matchesExplicitOllamaSetting || isLegacyOllamaName);
+          // Preserve explicit provider bindings and bind ambiguous legacy Ollama aliases (e.g. llama3.2)
+          // to Ollama during migration so switching global provider to OpenAI never leaks them into cloud providers!
           const ovProv = explicitProv || (matchesSavedOllamaModel ? 'ollama' : null) || inferredCloudFamily || savedProvider;
           merged.model = migrateRetiredModelId(merged.model, ovProv);
           if (!explicitProv) {

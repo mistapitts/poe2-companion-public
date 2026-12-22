@@ -244,7 +244,7 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong|safe)|is\s+my\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*\s+(?:good|high|enough|ready|capped|safe|fine|ok|okay)|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|ready)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe)\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong|safe)|is\s+my\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*\s+(?:good|high|enough|ready|capped|safe|fine|ok|okay)|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|ready)|what\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:should\s+i\s+(?:be|have|get|aim|target|bring)|is\s+(?:recommended|suggested|needed|safe|enough|required|ideal|good)|do\s+i\s+need)|(?:recommended|suggested|target|minimum|safe)\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:for|to\s+(?:beat|fight|kill|clear|survive|tank|handle)|before)|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe)\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
       /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery) ||
       (/\b\d+\s*%/.test(effectiveQuery) && /\b(?:safe|enough|survive|ready|ok|okay|fine|tank)\b/i.test(effectiveQuery) && /\b(?:res|resist(?:ance)?|fire|cold|lightning|chaos|life|es|energy\s+shield|armour|armor|evasion)\b/i.test(effectiveQuery));
     if (isPersonalBuildOrReadinessQuestion) {
@@ -420,15 +420,29 @@ class KnowledgeBase {
     }
     if (curBlock) blocks.push(curBlock);
 
-    // Supersede an earlier personal_notes section ONLY when both carry the exact same QuestionId!
-    // Never delete unrelated handwritten notes or distinct Q&As that happen to share a heading.
-    const keptBlocks = blocks.filter((b) => {
+    // Enforce monotonic revision handling when matching QuestionId exists (never downgrade a newer revision!),
+    // and supersede older revisions with the same QuestionId!
+    let newerExistingRev = 0;
+    const keptBlocks = [];
+    for (const b of blocks) {
       const bText = b.lines.join('\n');
       const bQidMatch = bText.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
       const bQid = bQidMatch ? bQidMatch[1].trim() : '';
-      if (cleanQid && bQid && bQid === cleanQid) return false;
-      return true;
-    });
+      if (cleanQid && bQid && bQid === cleanQid) {
+        const bRevMatch = bText.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Revision:\*\*|Revision:)\s*(\d+)/i);
+        const bRev = bRevMatch ? Number(bRevMatch[1]) : 0;
+        if (cleanRev > 0 && bRev > cleanRev) {
+          newerExistingRev = Math.max(newerExistingRev, bRev);
+          keptBlocks.push(b);
+        }
+        continue;
+      }
+      keptBlocks.push(b);
+    }
+    if (newerExistingRev > 0) {
+      const existingNewer = this.sections.find((s) => s.sourceFile === 'personal_notes.md' && s.sourceQuestionId === cleanQid);
+      if (existingNewer) return existingNewer;
+    }
 
     const parts = [preamble.join('\n').trimEnd(), ...keptBlocks.map((b) => b.lines.join('\n').trimEnd()), newSection].filter(Boolean);
     atomicWriteText(this.personalNotesPath, `${parts.join('\n\n')}\n`);

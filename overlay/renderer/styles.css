@@ -3300,7 +3300,7 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   color: #fde68a;
 }
 
-/* Big high-visibility Warning: Not Paused! banner (Randy 2026-12-15) */
+/* Big high-visibility Warning: Not Paused! banner */
 .not-paused-warning-banner {
   display: flex;
   align-items: center;

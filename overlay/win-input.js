@@ -35,7 +35,9 @@ function resolveNativeHelperPath() {
  * an automatic PowerShell fallback for unbuilt dev checkouts.
  */
 class WindowsInputBridge {
-  constructor() {
+  constructor({ spawnImpl = null, resolveNativeHelperPathImpl = null } = {}) {
+    this._spawnImpl = typeof spawnImpl === 'function' ? spawnImpl : spawn;
+    this._resolveNativeHelperPath = typeof resolveNativeHelperPathImpl === 'function' ? resolveNativeHelperPathImpl : resolveNativeHelperPath;
     this.proc = null;
     this.pending = new Map();
     this.reqSeq = 0;
@@ -69,11 +71,11 @@ class WindowsInputBridge {
     this.buffer = '';
     this.decoder = new StringDecoder('utf8');
 
-    const nativeExe = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : resolveNativeHelperPath();
+    const nativeExe = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : this._resolveNativeHelperPath();
     if (nativeExe) {
       this.nativeFailed = false;
       this.usingNativeHelper = true;
-      this.proc = spawn(nativeExe, [], {
+      this.proc = this._spawnImpl(nativeExe, [], {
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
       });
@@ -86,22 +88,35 @@ class WindowsInputBridge {
 
     const spawnedProc = this.proc;
     const wasNative = this.usingNativeHelper;
+    const myGen = (this._procGen = (this._procGen || 0) + 1);
+    const isCurrentProc = () => this.proc === spawnedProc && this._procGen === myGen;
+    const settleOwnedPending = (reason) => {
+      for (const [idStr, entry] of [...this.pending.entries()]) {
+        if (entry.proc === spawnedProc) {
+          this.pending.delete(idStr);
+          clearTimeout(entry.timer);
+          entry.resolve({ ok: false, value: reason });
+        }
+      }
+    };
     spawnedProc.stdin.on('error', () => {});
     spawnedProc.on('error', (err) => {
-      const isCurrent = this.proc === spawnedProc;
-      if (isCurrent) this.proc = null;
+      const isCurrent = isCurrentProc();
+      settleOwnedPending('helper error');
+      if (!isCurrent) return;
+      this.proc = null;
       if (wasNative) {
         this.nativeFailed = true;
         // Transient spawn failures cool down for 15s instead of permanently disabling native F2 recovery for the whole session!
         this.nativeRetryAfter = err?.code === 'ENOENT' ? Number.MAX_SAFE_INTEGER : (Date.now() + 15000);
-        if (isCurrent) this.usingNativeHelper = false;
+        this.usingNativeHelper = false;
       }
-      if (isCurrent && this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
+      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
     });
 
     spawnedProc.stdout.on('data', (chunk) => {
       // Ignore stale output from a retired/replaced helper process so events like F2 never double-fire!
-      if (this.proc !== spawnedProc) return;
+      if (!isCurrentProc()) return;
       this.buffer += this.decoder.write(chunk);
       let idx;
       while ((idx = this.buffer.indexOf('\n')) !== -1) {
@@ -127,29 +142,23 @@ class WindowsInputBridge {
     });
 
     spawnedProc.on('exit', () => {
-      const isCurrent = this.proc === spawnedProc;
-      if (isCurrent) {
-        this.proc = null;
-        this.usingNativeHelper = false;
-      }
-      // Only settle pending requests belonging to THIS exited process — never wipe a replacement process's queue!
-      for (const [idStr, entry] of [...this.pending.entries()]) {
-        if (entry.proc === spawnedProc || isCurrent) {
-          this.pending.delete(idStr);
-          clearTimeout(entry.timer);
-          entry.resolve({ ok: false, value: 'bridge exited' });
-        }
-      }
-      if (isCurrent && this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
+      const isCurrent = isCurrentProc();
+      settleOwnedPending('bridge exited');
+      if (!isCurrent) return;
+      this.proc = null;
+      this.usingNativeHelper = false;
+      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
     });
 
     this.ready = true;
     if (this.usingNativeHelper && this._activeForegroundKey) {
       this._send('WATCH_POE2_KEY', this._activeForegroundKey, 1200)
         .then((res) => {
+          if (!isCurrentProc()) return;
           if (!res?.ok) this._emitForegroundWatchLost(res?.value || 'reregister-failed');
         })
         .catch(() => {
+          if (!isCurrentProc()) return;
           this._emitForegroundWatchLost('reregister-error');
         });
     } else if (!this.usingNativeHelper && this._activeForegroundKey) {

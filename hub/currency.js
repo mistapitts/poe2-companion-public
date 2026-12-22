@@ -274,7 +274,9 @@ class CurrencyRatesClient {
           const name = String(line?.name || '').trim();
           const valPrimary = Number(line?.primaryValue || 0);
           if (!name || valPrimary <= 0) continue;
-          const exVal = roundPrice(valPrimary * primaryToExalted);
+          const origPrimaryVal = roundPrice(valPrimary);
+          const origPrimaryCur = pricePrimaryCurrency || primaryUnit;
+          const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
           const baseType = line?.baseType && line.baseType !== name ? String(line.baseType).trim() : '';
           const variant = line?.variant ? String(line.variant).trim() : '';
           const subLabel = [baseType, variant].filter(Boolean).join(' · ');
@@ -286,6 +288,10 @@ class CurrencyRatesClient {
             variant: variant || null,
             subLabel: subLabel || null,
             exaltedValue: exVal,
+            primaryValue: origPrimaryVal,
+            primaryCurrency: origPrimaryCur,
+            exaltedConversionVerified,
+            ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkLine?.totalChange ?? line?.sparkline?.totalChange ?? null,
             volume: line?.listingCount ? Number(line.listingCount) : null,
             icon: line?.icon || null,
@@ -305,11 +311,17 @@ class CurrencyRatesClient {
           const name = meta?.name || line.id;
           const valPrimary = Number(line.primaryValue || 0);
           if (!name || valPrimary <= 0) continue;
-          const exVal = roundPrice(valPrimary * primaryToExalted);
+          const origPrimaryVal = roundPrice(valPrimary);
+          const origPrimaryCur = pricePrimaryCurrency || primaryUnit;
+          const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
           const entry = {
             id: line.id,
             name,
             exaltedValue: exVal,
+            primaryValue: origPrimaryVal,
+            primaryCurrency: origPrimaryCur,
+            exaltedConversionVerified,
+            ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkline?.totalChange ?? line?.sparkLine?.totalChange ?? null,
             volume: line?.volumePrimaryValue ? Math.round(line.volumePrimaryValue) : null,
             icon: meta?.image || null,
@@ -346,7 +358,7 @@ class CurrencyRatesClient {
           (cat.id !== 'Currency' ? await this._getDivineExaltedRate(league) : null);
       }
 
-      let sorted = [...rawItems].sort((a, b) => b.exaltedValue - a.exaltedValue);
+      let sorted = [...rawItems].sort((a, b) => Number(b.exaltedValue ?? b.primaryValue ?? 0) - Number(a.exaltedValue ?? a.primaryValue ?? 0));
       if (cat.id === 'Currency') {
         const pinned = [];
         for (const keyName of KEY_CURRENCIES) {
@@ -358,7 +370,7 @@ class CurrencyRatesClient {
       }
 
       const enriched = sorted.map((item) => {
-        if (divineInEx && divineInEx > 0 && item.exaltedValue >= divineInEx) {
+        if (item.exaltedValue !== null && Number.isFinite(item.exaltedValue) && divineInEx && divineInEx > 0 && item.exaltedValue >= divineInEx) {
           return { ...item, divineValue: roundPrice(item.exaltedValue / divineInEx) };
         }
         return item;

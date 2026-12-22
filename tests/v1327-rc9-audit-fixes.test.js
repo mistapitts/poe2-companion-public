@@ -458,7 +458,7 @@ test('RC9 Server Routes: Council fingerprint enforces Ollama baseUrl + readySlot
         ok: true,
         status: 200,
         json: async () => ({
-          choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'stats' }] }) }, finish_reason: 'stop' }],
+          choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'query', queryType: 'stats' }] }) }, finish_reason: 'stop' }],
         }),
       };
     }

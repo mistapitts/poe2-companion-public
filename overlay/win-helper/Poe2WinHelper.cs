@@ -1278,18 +1278,32 @@ namespace Poe2WinHelper
             var argParts = (rawArg ?? "").Split(new[] { ';' }, 2);
             string identity = argParts[0];
             string triggerKey = argParts.Length > 1 ? (argParts[1] ?? "").Trim().ToUpperInvariant() : "";
-            bool isFunctionKeyTrigger = triggerKey.StartsWith("F", StringComparison.Ordinal) && triggerKey.Length >= 2 && triggerKey.Length <= 3;
+            string[] triggerParts = triggerKey.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+            string baseKey = triggerParts.Length > 0 ? triggerParts[triggerParts.Length - 1].Trim() : "";
+            ushort specificTriggerVk = 0;
+            if (baseKey.Length == 1 && baseKey[0] >= 'A' && baseKey[0] <= 'Z')
+            {
+                specificTriggerVk = (ushort)baseKey[0];
+            }
+            else if (baseKey.Length == 1 && baseKey[0] >= '0' && baseKey[0] <= '9')
+            {
+                specificTriggerVk = (ushort)baseKey[0];
+            }
+            bool isFunctionKeyTrigger = baseKey.StartsWith("F", StringComparison.Ordinal) && baseKey.Length >= 2 && baseKey.Length <= 3;
 
-            // 1. Wait cleanly for trigger keys to release (chord-aware: function keys like F2 do NOT reject held WASD A/D movement keys!)
+            // 1. Wait cleanly for trigger keys to release (bound strictly to the active shortcut's non-modifier key so
+            //    custom shortcuts like F2 or Ctrl+G never stall on unrelated WASD movement keys A/D!)
             Func<bool> triggerKeysHeld = () =>
                 IsKeyPhysicallyDown(Native.VK_LMENU) ||
                 IsKeyPhysicallyDown(Native.VK_RMENU) ||
                 IsKeyPhysicallyDown(Native.VK_LSHIFT) ||
                 IsKeyPhysicallyDown(Native.VK_RSHIFT) ||
-                (!isFunctionKeyTrigger && (
-                    IsKeyPhysicallyDown(Native.VK_D) ||
-                    IsKeyPhysicallyDown(Native.VK_Q) ||
-                    IsKeyPhysicallyDown(Native.VK_A)));
+                (specificTriggerVk > 0
+                    ? IsKeyPhysicallyDown(specificTriggerVk)
+                    : (!isFunctionKeyTrigger && string.IsNullOrEmpty(baseKey) && (
+                        IsKeyPhysicallyDown(Native.VK_D) ||
+                        IsKeyPhysicallyDown(Native.VK_Q) ||
+                        IsKeyPhysicallyDown(Native.VK_A))));
 
             int waited = 0;
             while (waited < 240 && triggerKeysHeld())

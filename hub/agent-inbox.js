@@ -348,7 +348,48 @@ class AgentInboxManager extends EventEmitter {
     this.pollTimer = null;
     this.processedFiles = new Set();
     this.retainedTargets = new Map();
+    this._routesStatePath = path.join(this.inboxDir, '.poe2-inbox-routes.json');
+    this._loadPersistedTargets();
     this._ensureWorkspace();
+  }
+
+  _loadPersistedTargets() {
+    try {
+      if (!this._routesStatePath || !fs.existsSync(this._routesStatePath)) return;
+      const raw = JSON.parse(fs.readFileSync(this._routesStatePath, 'utf8'));
+      const list = Array.isArray(raw?.targets) ? raw.targets : [];
+      for (const t of list) {
+        if (t && t.inboxDir && t.questionsDir && t.answersDir) {
+          const key = `${String(t.questionsDir).toLowerCase()}||${String(t.answersDir).toLowerCase()}`;
+          if (!this.retainedTargets.has(key)) {
+            this.retainedTargets.set(key, {
+              inboxDir: path.resolve(t.inboxDir),
+              questionsDir: path.resolve(t.questionsDir),
+              answersDir: path.resolve(t.answersDir),
+              isCustom: Boolean(t.isCustom),
+              featureKeys: [],
+            });
+          }
+        }
+      }
+    } catch { /* ignore unreadable routes file */ }
+  }
+
+  _savePersistedTargets() {
+    try {
+      const targets = Array.from(this.retainedTargets.values()).map((t) => ({
+        inboxDir: t.inboxDir,
+        questionsDir: t.questionsDir,
+        answersDir: t.answersDir,
+        isCustom: Boolean(t.isCustom),
+      }));
+      const roots = new Set([this._routesStatePath, path.join(this.inboxDir, '.poe2-inbox-routes.json')]);
+      for (const stateFile of roots) {
+        if (!stateFile) continue;
+        safeEnsureDir(path.dirname(stateFile));
+        fs.writeFileSync(stateFile, JSON.stringify({ targets }, null, 2), 'utf8');
+      }
+    } catch { /* best-effort persistence */ }
   }
 
   _rememberTarget(t) {
@@ -362,6 +403,7 @@ class AgentInboxManager extends EventEmitter {
         isCustom: Boolean(t.isCustom),
         featureKeys: [],
       });
+      this._savePersistedTargets();
     }
   }
 
@@ -434,6 +476,18 @@ class AgentInboxManager extends EventEmitter {
   }
 
   configure({ inboxDir, answersDir, singleInbox, featureInboxes, apiBaseUrl } = {}) {
+    // Remember current primary & feature routes BEFORE switching folders so pending/replayable questions are never orphaned!
+    this._rememberTarget({
+      inboxDir: this.inboxDir,
+      questionsDir: this.questionsDir,
+      answersDir: this.answersDir,
+      isCustom: false,
+    });
+    for (const fk of AGENT_FEATURE_KEYS) {
+      if (this.featureInboxes[fk]) {
+        this._rememberTarget(this._resolveFeatureTarget(fk));
+      }
+    }
     if (apiBaseUrl) this.apiBaseUrl = apiBaseUrl;
     if (inboxDir && String(inboxDir).trim()) {
       this.inboxDir = path.resolve(String(inboxDir).trim());
@@ -452,6 +506,8 @@ class AgentInboxManager extends EventEmitter {
     if (featureInboxes && typeof featureInboxes === 'object') {
       this.featureInboxes = normalizeFeatureInboxes({ ...this.featureInboxes, ...featureInboxes });
     }
+    this._loadPersistedTargets();
+    this._savePersistedTargets();
     this._ensureWorkspace();
     return this.getInstructions();
   }
@@ -670,6 +726,11 @@ class AgentInboxManager extends EventEmitter {
 
     const found = this._findQuestionRecord(cleanId);
     const q = found ? found.meta : null;
+    if (!q) {
+      const err = new Error(`Unknown questionId "${cleanId}" — no tracked question exists for this ID.`);
+      err.code = 'UNKNOWN_QUESTION_ID';
+      throw err;
+    }
     const answerText = String(payload.answer || payload.body || '').trim();
     if (!answerText) throw new Error('answer text is required');
 
@@ -743,7 +804,8 @@ class AgentInboxManager extends EventEmitter {
 
       for (const name of entries) {
         if (name.endsWith('.tmp') || name.startsWith('.')) continue;
-        const ext = path.extname(name).toLowerCase();
+        const origExt = path.extname(name);
+        const ext = origExt.toLowerCase();
         if (ext !== '.json' && ext !== '.md' && ext !== '.txt') continue;
 
         const fullPath = path.join(target.answersDir, name);
@@ -758,7 +820,7 @@ class AgentInboxManager extends EventEmitter {
         const mtimeKey = `${fullPath}::${st.mtimeMs}`;
         if (this.processedFiles.has(mtimeKey)) continue;
 
-        const baseId = path.basename(name, ext);
+        const baseId = path.basename(name, origExt);
         if (!VALID_QUESTION_ID_RE.test(baseId)) {
           this.processedFiles.add(mtimeKey);
           continue;
@@ -796,7 +858,13 @@ class AgentInboxManager extends EventEmitter {
         let payload;
         if (ext === '.json') {
           payload = JSON.parse(raw);
-          payload.questionId = payload.questionId || baseId;
+          const embeddedId = payload && typeof payload.questionId === 'string' ? payload.questionId.trim() : '';
+          if (embeddedId && embeddedId !== baseId) {
+            // Filename and embedded questionId disagree — refuse before touching watermarks, revisions, or delivery!
+            this.processedFiles.add(mtimeKey);
+            continue;
+          }
+          payload.questionId = baseId;
         } else {
           const titleMatch = raw.match(/^#\s+(.+)$/m);
           payload = {

@@ -196,7 +196,7 @@ test('RC5 PoB Parser & CI Filter: exact combined stats resolve, category beats w
 });
 
 test('RC5 Coach JSON Parser: accepts simRequests/clarifyingQuestions with empty answer and rejects prose-prefixed JSON arrays', () => {
-  assert.ok(parseStructuredCoachJson('{"answer":"","simRequests":[{"kind":"whatif","label":"Test"}]}'));
+  assert.ok(parseStructuredCoachJson('{"answer":"","simRequests":[{"kind":"whatif","label":"Test","addSupportName":"Elemental Focus"}]}'));
   assert.ok(parseStructuredCoachJson('{"answer":null,"clarifyingQuestions":[{"question":"Which skill?"}]}'));
   assert.equal(parseStructuredCoachJson('Here is the response: [{"answer":"wrapped"}]'), null);
 });

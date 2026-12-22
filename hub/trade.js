@@ -973,10 +973,13 @@ class Poe2TradeClient {
             : entryItem.frameType === 0
               ? 'normal'
               : '';
+      const parsedAmount = price && price.amount !== null && price.amount !== undefined && price.amount !== '' && Number.isFinite(Number(price.amount))
+        ? Number(price.amount)
+        : null;
       return {
         id: entry.id,
-        amount: price ? price.amount : null,
-        currency: price ? price.currency : 'unpriced',
+        amount: parsedAmount,
+        currency: price && typeof price.currency === 'string' ? price.currency.trim() : 'unpriced',
         priceType: price ? price.type : '',
         isInstantBuyout,
         goldFee: fee > 0 ? fee : null,

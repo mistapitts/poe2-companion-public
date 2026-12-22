@@ -189,8 +189,73 @@ function createLocalHubServer({
 
   const app = express();
 
+  function computeAiRoutingSignature(cfg = {}) {
+    return JSON.stringify({
+      aiMode: cfg?.aiMode || '',
+      aiProvider: cfg?.aiProvider || '',
+      aiModel: cfg?.aiModel || '',
+      aiModels: cfg?.aiModels || {},
+      apiKeys: cfg?.apiKeys || {},
+      ollamaBaseUrl: cfg?.ollamaBaseUrl || '',
+      aiFeatureOverrides: cfg?.aiFeatureOverrides || {},
+      aiReasoningEffort: cfg?.aiReasoningEffort || '',
+      modelCouncil: cfg?.modelCouncil || null,
+    });
+  }
+
+  function collectInboxDirsToValidate(source = {}, fallbackCfg = {}) {
+    const dirs = [];
+    const seen = new Set();
+    const pushDir = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      dirs.push(s);
+    };
+    const rawInbox = source.agentInboxDir !== undefined ? source.agentInboxDir : fallbackCfg.agentInboxDir;
+    const rawAnswers = source.agentAnswersDir !== undefined ? source.agentAnswersDir : fallbackCfg.agentAnswersDir;
+    const singleInbox = source.agentSingleInbox !== undefined ? Boolean(source.agentSingleInbox) : (fallbackCfg.agentSingleInbox !== false);
+    const featInboxes = source.agentFeatureInboxes !== undefined ? source.agentFeatureInboxes : fallbackCfg.agentFeatureInboxes;
+
+    if (source.agentInboxDir !== undefined && String(source.agentInboxDir).trim()) {
+      const base = String(source.agentInboxDir).trim();
+      pushDir(base);
+      pushDir(path.join(base, 'questions'));
+      if (!String(rawAnswers || '').trim()) pushDir(path.join(base, 'answers'));
+    }
+    if (source.agentAnswersDir !== undefined && String(source.agentAnswersDir).trim()) {
+      pushDir(String(source.agentAnswersDir).trim());
+    }
+    if (source.agentFeatureInboxes && typeof source.agentFeatureInboxes === 'object') {
+      for (const v of Object.values(source.agentFeatureInboxes)) {
+        const s = String(v || '').trim();
+        if (!s) continue;
+        pushDir(s);
+        pushDir(path.join(s, 'questions'));
+        if (!String(rawAnswers || '').trim()) pushDir(path.join(s, 'answers'));
+      }
+    } else if (!singleInbox && source.agentSingleInbox === false && featInboxes && typeof featInboxes === 'object') {
+      for (const v of Object.values(featInboxes)) {
+        const s = String(v || '').trim();
+        if (!s) continue;
+        pushDir(s);
+        pushDir(path.join(s, 'questions'));
+        if (!String(rawAnswers || '').trim()) pushDir(path.join(s, 'answers'));
+      }
+    }
+    return dirs;
+  }
+
   function validateInboxDirs(dirs) {
-    for (const candidate of dirs) {
+    for (const rawCandidate of dirs) {
+      const candidate = String(rawCandidate || '').trim();
+      if (!candidate) continue;
+      if (candidate.includes('\0')) {
+        return `Invalid folder path containing null character: ${candidate}`;
+      }
+      if (/^(?:\\\\|\/\/)/.test(candidate)) {
+        return `Network (UNC) paths are not supported for local inbox polling: ${candidate}`;
+      }
       const resolved = path.resolve(candidate);
       if (fs.existsSync(resolved)) {
         if (!fs.statSync(resolved).isDirectory()) {
@@ -309,33 +374,26 @@ function createLocalHubServer({
     if (req.body?.aiMode === 'agent-inbox' || req.body?.aiMode === 'api') patch.aiMode = req.body.aiMode;
 
     // Validate candidate paths BEFORE persisting so an unavailable/invalid folder can never break startup!
-    const dirsToCheck = [];
-    if (patch.agentInboxDir && String(patch.agentInboxDir).trim()) dirsToCheck.push(String(patch.agentInboxDir).trim());
-    if (patch.agentAnswersDir && String(patch.agentAnswersDir).trim()) dirsToCheck.push(String(patch.agentAnswersDir).trim());
-    if (patch.agentFeatureInboxes && typeof patch.agentFeatureInboxes === 'object') {
-      for (const v of Object.values(patch.agentFeatureInboxes)) {
-        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
-      }
-    }
-    for (const d of dirsToCheck) {
-      if (/^\\\\/.test(d)) {
-        return res.status(400).json({ ok: false, error: `Network (UNC) paths are not supported for local inbox polling: ${d}` });
-      }
-      try {
-        fs.mkdirSync(path.resolve(d), { recursive: true });
-      } catch (err) {
-        return res.status(400).json({ ok: false, error: `Cannot access or create folder "${d}": ${err.message}` });
-      }
+    const prevCfg = configStore.load();
+    const dirsToCheck = collectInboxDirsToValidate(patch, prevCfg);
+    try {
+      const errMsg = validateInboxDirs(dirsToCheck);
+      if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
     }
 
     const next = configStore.save(patch);
+    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) {
+      settingsRevision += 1;
+    }
     const instructions = agentInbox.configure({
       inboxDir: next.agentInboxDir,
       answersDir: next.agentAnswersDir,
       singleInbox: next.agentSingleInbox,
       featureInboxes: next.agentFeatureInboxes,
     });
-    res.json({ ok: true, settings: toPublicConfig(next), instructions });
+    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision }, instructions });
   });
 
   app.get('/api/agent/questions', (req, res) => {
@@ -349,7 +407,8 @@ function createLocalHubServer({
       const record = agentInbox.recordAnswer(req.params.id, req.body || {});
       res.json({ ok: true, answer: record });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err.message });
+      const status = err?.code === 'UNKNOWN_QUESTION_ID' ? 404 : 400;
+      res.status(status).json({ ok: false, ...(err?.code ? { code: err.code } : {}), error: err.message });
     }
   });
 
@@ -504,19 +563,13 @@ function createLocalHubServer({
   });
 
   app.get('/api/settings', (_req, res) => {
-    res.json({ ok: true, settings: toPublicConfig(configStore.load()) });
+    res.json({ ok: true, settings: { ...toPublicConfig(configStore.load()), settingsRevision } });
   });
 
   app.post('/api/settings', requireLocalTokenIfSet, (req, res) => {
     const body = req.body || {};
-    const dirsToCheck = [];
-    if (body.agentInboxDir && String(body.agentInboxDir).trim()) dirsToCheck.push(String(body.agentInboxDir).trim());
-    if (body.agentAnswersDir && String(body.agentAnswersDir).trim()) dirsToCheck.push(String(body.agentAnswersDir).trim());
-    if (body.agentFeatureInboxes && typeof body.agentFeatureInboxes === 'object') {
-      for (const v of Object.values(body.agentFeatureInboxes)) {
-        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
-      }
-    }
+    const prevCfg = configStore.load();
+    const dirsToCheck = collectInboxDirsToValidate(body, prevCfg);
     try {
       const errMsg = validateInboxDirs(dirsToCheck);
       if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
@@ -524,7 +577,9 @@ function createLocalHubServer({
       return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
     }
     const next = configStore.save(body);
-    settingsRevision += 1;
+    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) {
+      settingsRevision += 1;
+    }
     if (
       body.agentInboxDir !== undefined ||
       body.agentAnswersDir !== undefined ||
@@ -1136,7 +1191,7 @@ function createLocalHubServer({
         for (let idx = 0; idx < opt.items.length; idx += 1) {
           const item = opt.items[idx];
           const remainingSlots = Math.max(1, opt.items.length - idx);
-          const { currency: priceCurrency, maxPrice, minPrice } = normalizeShoppingItemPrice({
+          const { currency: priceCurrency, maxPrice, minPrice, insufficientBudget } = normalizeShoppingItemPrice({
             item,
             key,
             itemCount: opt.items.length,
@@ -1145,7 +1200,7 @@ function createLocalHubServer({
             budgetCap,
             divineExaltedRate,
           });
-          if (remainingBundleEx !== null) {
+          if (remainingBundleEx !== null && !insufficientBudget) {
             const usedEx = priceCurrency === 'divine' ? Number((Number(maxPrice || 0) * divineExaltedRate).toFixed(2)) : Number(maxPrice || 0);
             remainingBundleEx = Math.max(0, Number((remainingBundleEx - usedEx).toFixed(2)));
           }
@@ -1156,6 +1211,16 @@ function createLocalHubServer({
           const hasCiIncompatibleFilter = [targetMods, targetStats, item.targetMods]
             .some((arr) => Array.isArray(arr) && arr.some((e) => e && typeof e === 'object' && e.ciIncompatible === true));
 
+          if (insufficientBudget) {
+            item.tradeUrl = null;
+            item.liveListings = [];
+            item.extraListingIds = [];
+            item.liveQueryId = '';
+            item.tradeMode = tradeMode;
+            item.tradeSearchStatus = 'insufficient_budget';
+            item.tradeSearchNote = `Budget (${budgetCap.label}) converts to under 1 Exalted Orb, so no live Trade search was run.`;
+            continue;
+          }
           if (isCiBuild && hasCiIncompatibleFilter) {
             item.tradeUrl = null;
             item.liveListings = [];
@@ -1193,6 +1258,7 @@ function createLocalHubServer({
           item.unresolvedTargetMods = preUnresolved;
           item.tradeUrl = buildTradeSearchUrl({
             league,
+            prebuiltQuery,
             itemName: itemIsUnique && cleanUnique ? cleanUnique : null,
             category: !itemIsUnique ? (item.tradeCategory || null) : null,
             title: item.title || '',
@@ -1202,6 +1268,7 @@ function createLocalHubServer({
             minPrice,
             priceCurrency,
             tradeMode,
+            statsIndex: trade?.statsIndex || null,
           });
           item.liveListings = [];
           item.extraListingIds = [];
@@ -1512,25 +1579,33 @@ function createLocalHubServer({
         return 'exalted';
       };
       // Parse monetary expressions ("5 ex + 1 div", "10-20 ex", "15 vaal", "10 chaos (~25 ex)",
-      // "~90 ex or 0.75 div", "1.5 div = 180 ex", "1.5 div / 180 ex", "20+ div")
-      // while treating "or", "=", "≈", "/", and parentheticals as alternatives rather than additive costs!
-      const parseCostTerms = (rawCost) => {
+      // "~90 ex or 0.75 div", "1.5 div = 180 ex", "1.5 div / 180 ex", "100 ex + (50 ex crafting)")
+      // while treating "or", "=", "≈", "/", and non-additive parentheticals as alternatives, preserving
+      // additive parentheticals like "+ (50 ex crafting)", and rejecting uncapped "90+ ex" item costs
+      // against a finite budget!
+      const parseCostTerms = (rawCost, { allowOpenEnded = false } = {}) => {
         const unitPat = '(?:mirrors?|mir\\b|div(?:ine)?s?|d\\b|ex(?:alt(?:ed)?)?s?|exa\\b|ex\\b|e\\b|chaos|c\\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)';
         const pricePat = `(?:~|≈)?\\s*\\d+(?:\\.\\d+)?(?:\\s*(?:-|to)\\s*\\d+(?:\\.\\d+)?)?\\s*${unitPat}`;
-        const s = String(rawCost || '')
+        let s = String(rawCost || '')
           .replace(/,/g, '')
           .replace(/[–—]/g, '-')
           // Strip leading approximation prefixes ("≈90 ex", "= 90 ex", "~90 ex") BEFORE stripping secondary alternatives!
           .replace(/^\s*(?:~|≈|=|approx\.?|about)\s*/i, '')
-          // Strip ALL parenthetical notes/equivalents like "(~25 ex)", "(~1.5 div / 72 chaos)", "(ring + amulet)"
+          // Unwrap ADDITIVE parentheticals like "100 ex + (50 ex crafting)" or "100 ex (+50 ex crafting)" BEFORE stripping equivalents!
+          .replace(/([+&]|\band\b|\bplus\b)\s*\(([^)]*)\)/gi, '$1 $2')
+          .replace(/\(\s*(?:\+|plus\b)\s*([^)]*)\)/gi, ' + $1')
+          // Strip remaining non-additive parenthetical notes/equivalents like "(~25 ex)", "(~1.5 div / 72 chaos)", "(ring + amulet)"
           .replace(/\([^)]*\)/g, ' ')
           // Strip alternative currency representations joined by "or", "=", "≈", or "/" (keep primary price only!)
           .replace(new RegExp(`(?<!^\\s*)(?:\\s+(?:or)\\s+|\\s*(?:=|≈|\\/)\\s*)${pricePat}`, 'gi'), ' ')
-          // Normalize open-ended presets like "20+ div" without treating trailing "+" as an additive operator
-          .replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1')
           .toLowerCase()
           .trim();
         if (!s) return null;
+        const openEndedCostRe = new RegExp(`(?:\\d+(?:\\.\\d+)?\\s*\\+\\s*${unitPat}|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+\\d+(?:\\.\\d+)?\\s*${unitPat})`, 'i');
+        if (openEndedCostRe.test(s)) {
+          if (!allowOpenEnded) return null;
+          s = s.replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1');
+        }
         const termRe = new RegExp(`(\\d+(?:\\.\\d+)?)(?:\\s*(?:-|to)\\s*(\\d+(?:\\.\\d+)?))?\\s*(${unitPat})`, 'gi');
         const terms = [];
         let m;
@@ -1541,18 +1616,18 @@ function createLocalHubServer({
         }
         if (!terms.length) return null;
         // Reject unparsed numeric compound segments (e.g. "5 ex + 10 unknown"), while allowing harmless prose like "~25 ex + craft"!
-        const unparsedCompoundNumericRe = /(?:[+&]|\band\b)\s*(?:~|≈)?\s*\d+/gi;
+        const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*\d+/gi;
         const numericPlusCount = (s.match(unparsedCompoundNumericRe) || []).length;
         if (numericPlusCount > 0 && terms.length <= numericPlusCount) return null;
-        if (/(?:[+&]|\band\b)\s*(?:unknown|unpriced|tbd)\b/i.test(s)) return null;
+        if (/(?:[+&]|\band\b|\bplus\b)\s*(?:unknown|unpriced|tbd)\b/i.test(s)) return null;
         return terms;
       };
       const isOpenEndedBudget = g === 'budget' && /\b\d+(?:\.\d+)?\s*\+\s*(?:mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|chaos)/i.test(String(budgetText || ''));
-      const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText) : null;
+      const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText, { allowOpenEnded: isOpenEndedBudget }) : null;
       const singleBudgetUnit = budgetTerms && budgetTerms.every((t) => t.unit === budgetTerms[0].unit) ? budgetTerms[0].unit : null;
       const singleBudgetTotal = singleBudgetUnit ? budgetTerms.reduce((s, t) => s + t.amount, 0) : null;
-      const parseCostToEx = (rawCost) => {
-        const terms = parseCostTerms(rawCost);
+      const parseCostToEx = (rawCost, opts = {}) => {
+        const terms = parseCostTerms(rawCost, opts);
         if (!terms) return null;
         let total = 0;
         for (const t of terms) {
@@ -1571,7 +1646,7 @@ function createLocalHubServer({
       const costFitsBudget = (rawCost) => {
         if (g !== 'budget' || !budgetText) return true;
         if (isOpenEndedBudget) {
-          return Boolean(parseCostTerms(rawCost));
+          return Boolean(parseCostTerms(rawCost, { allowOpenEnded: true }));
         }
         if (requestedBudgetEx !== null) {
           const c = parseCostToEx(rawCost);
@@ -1592,8 +1667,8 @@ function createLocalHubServer({
         const hasAgg = Boolean(String(opt.totalEstimatedCost || opt.totalEstimate || '').trim());
         const hasItems = Array.isArray(opt.items) && opt.items.length > 0;
         if (isOpenEndedBudget) {
-          if (hasItems) return opt.items.every((it) => Boolean(parseCostTerms(it?.estimatedCost)));
-          return hasAgg && Boolean(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate));
+          if (hasItems) return opt.items.every((it) => Boolean(parseCostTerms(it?.estimatedCost, { allowOpenEnded: true })));
+          return hasAgg && Boolean(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate, { allowOpenEnded: true }));
         }
         if (requestedBudgetEx !== null) {
           const aggCostEx = hasAgg ? parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate) : null;
@@ -1633,15 +1708,82 @@ function createLocalHubServer({
         return false;
       };
       const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate);
+      const normEquipSlot = (raw) => {
+        const s = String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+        if (!s) return '';
+        if (s === 'ring 1' || s === 'ring1' || s === 'left ring') return 'ring 1';
+        if (s === 'ring 2' || s === 'ring2' || s === 'right ring') return 'ring 2';
+        if (s === 'ring' || s === 'rings') return 'ring';
+        if (s === 'weapon 1' || s === 'weapon1' || s === 'main hand') return 'weapon 1';
+        if (s === 'weapon 2' || s === 'weapon2' || s === 'off hand' || s === 'offhand') return 'weapon 2';
+        if (s === 'body' || s === 'chest' || s === 'body armor' || s === 'body armour') return 'body armour';
+        if (s === 'helm' || s === 'helmet') return 'helmet';
+        return s;
+      };
+      const itemRequestsRollOrVariantUpgrade = (it, eq) => {
+        const variantTokens = ['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica', 'anointed', 'socket', 'sockets'];
+        const reqText = [
+          it?.title,
+          it?.why,
+          it?.variant,
+          ...(Array.isArray(it?.targetStats) ? it.targetStats.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
+          ...(Array.isArray(it?.targetMods) ? it.targetMods.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
+          ...(Array.isArray(it?.tradeStatFilters) ? it.tradeStatFilters.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
+        ].filter(Boolean).join(' ');
+        const eqText = [
+          eq?.name,
+          eq?.baseType,
+          eq?.variant,
+          eq?.corrupted ? 'corrupted' : '',
+          ...(Array.isArray(eq?.implicits) ? eq.implicits : []),
+          ...(Array.isArray(eq?.explicits) ? eq.explicits : []),
+          ...(Array.isArray(eq?.mods) ? eq.mods : []),
+        ].filter(Boolean).join(' ').toLowerCase();
+        const reqLower = reqText.toLowerCase();
+        for (const tok of variantTokens) {
+          if (new RegExp(`\\b${tok.replace(/\s+/g, '\\s+')}\\b`, 'i').test(reqLower) && !eqText.includes(tok)) {
+            return true;
+          }
+        }
+        // Check explicit roll-upgrade wording or numeric roll targets in tradeStatFilters/targetMods
+        if (/\b(?:better\s+roll|higher\s+roll|well[- ]rolled|max[- ]roll|near[- ]max|roll\s+upgrade|upgrade\s+roll)\b/i.test(reqLower)) {
+          return true;
+        }
+        const hasFinite = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+        for (const arr of [it?.tradeStatFilters, it?.targetMods]) {
+          if (!Array.isArray(arr)) continue;
+          if (arr.some((m) => m && typeof m === 'object' && (hasFinite(m.min) || hasFinite(m.max)))) {
+            return true;
+          }
+        }
+        return false;
+      };
       const isOptionAlreadyEquippedOnCurrentBuild = (opt) => {
-        if (!opt || !Array.isArray(opt.items) || !build?.equipped) return false;
-        return opt.items.some((it) => {
+        if (!opt || !Array.isArray(opt.items) || !opt.items.length || !build?.equipped) return false;
+        const eqEntries = Object.entries(build.equipped)
+          .filter(([, eq]) => eq && typeof eq === 'object')
+          .map(([slot, eq]) => ({ slotKey: normEquipSlot(slot), eq }));
+        const isSingleItemAlreadyEquipped = (it) => {
           const uName = String(it?.uniqueName || '').trim().toLowerCase();
           if (!uName) return false;
-          return Object.values(build.equipped).some((eq) =>
-            eq && String(eq.name || '').trim().toLowerCase() === uName
-          );
-        });
+          const targetSlot = normEquipSlot(it?.slot);
+          if (targetSlot === 'ring') {
+            const r1 = eqEntries.find((e) => e.slotKey === 'ring 1')?.eq;
+            const r2 = eqEntries.find((e) => e.slotKey === 'ring 2')?.eq;
+            const r1Same = Boolean(r1 && String(r1.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, r1));
+            const r2Same = Boolean(r2 && String(r2.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, r2));
+            return r1Same && r2Same;
+          }
+          if (targetSlot) {
+            const matched = eqEntries.find((e) => e.slotKey === targetSlot)?.eq;
+            if (!matched) return false;
+            return String(matched.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, matched);
+          }
+          const sameNameMatches = eqEntries.filter((e) => String(e.eq.name || '').trim().toLowerCase() === uName);
+          if (!sameNameMatches.length) return false;
+          return sameNameMatches.every((e) => !itemRequestsRollOrVariantUpgrade(it, e.eq));
+        };
+        return opt.items.some(isSingleItemAlreadyEquipped);
       };
       const hasShopperPlan = Boolean(shopperPlan && typeof shopperPlan === 'object' && Object.keys(rawShopOpts).length > 0);
       const isOptionEligible = (opt) => Boolean(

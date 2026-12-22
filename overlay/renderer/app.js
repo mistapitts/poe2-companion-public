@@ -678,6 +678,11 @@ function getActiveCharKey() {
   return (ch?.name || 'default').trim().toLowerCase() || 'default';
 }
 
+function getManualCharKey() {
+  const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
+  return (ch?.name || 'default').trim().toLowerCase() || 'default';
+}
+
 function normalizeZoneKey(value) {
   return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
 }
@@ -721,7 +726,7 @@ function applyCharacterUpdate(ch) {
   }
   const wasUnverified = Boolean(state.autoCharacterUnverified);
   const preservedZoneBeforeVerify = wasUnverified ? state.currentZone : null;
-  state.autoCharacterUnverified = false;
+  state.autoCharacterUnverified = ch.identityConfirmed === false;
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch?.name || '').trim().toLowerCase();
   if (!sameCharacter) {
     cancelPendingQuestDwell();
@@ -734,7 +739,7 @@ function applyCharacterUpdate(ch) {
     state.currentZoneKbEntries = [];
     state.autoCharacter = ch ? { ...ch, furthestAct: null } : null;
     renderZoneGuideWidget();
-    if (preservedZoneBeforeVerify) {
+    if (preservedZoneBeforeVerify && !state.autoCharacterUnverified) {
       loadZoneGuide(preservedZoneBeforeVerify);
     }
   } else {
@@ -745,7 +750,7 @@ function applyCharacterUpdate(ch) {
 }
 
 function getActiveCharProgress() {
-  const key = getActiveCharKey() || 'default';
+  const key = getActiveCharKey() || getManualCharKey() || 'default';
   const map = state.clientConfig?.characterProgress || {};
   return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
 }
@@ -870,7 +875,10 @@ async function nudgeQuestStep(delta) {
   let idx = steps.findIndex((s) => s >= curOrder);
   if (idx === -1) idx = steps.length - 1;
   const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + delta));
-  await saveActiveCharProgress({ manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true });
+  await saveActiveCharProgress(
+    { manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
+    { charKey: getActiveCharKey() || getManualCharKey() },
+  );
   renderZoneGuideWidget();
   const targetZ = state.allCampaignZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown);
   if (targetZ) showToast('Quest Step Updated', `Active Quest: Act ${targetZ.act} · ${targetZ.name}`);
@@ -933,7 +941,7 @@ function renderPoE2GuideView() {
     verisiumProgress: getVerisiumProgress(),
     dialogueStatus: state.verisiumDialogueStatus,
     onToggleReward: async (rewardId, checked) => {
-      await patchCharProgressAtomic(getActiveCharKey(), {
+      await patchCharProgressAtomic(getActiveCharKey() || getManualCharKey(), {
         manualToggle: { rewardId, checked: Boolean(checked) },
       });
       renderPoE2GuideView();
@@ -1348,7 +1356,7 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       const rank = actRank(data.campaignGuide.act);
       const actStr = rank === 99 ? 'Endgame' : `Act ${rank}`;
       const cur = state.autoCharacter;
-      if (cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
+      if (!state.autoCharacterUnverified && cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
         state.autoCharacter = { ...cur, furthestAct: actStr };
         api.saveClientConfig({ autoCharacter: state.autoCharacter });
         renderAutoCharacterStrip();
@@ -1860,8 +1868,9 @@ function renderAskChips({ flash = false } = {}) {
   if (!chips) return;
   chips.innerHTML = '';
   const summaryParts = [];
-  if (state.askAttachments.itemText) {
-    const firstLine = state.askAttachments.itemText.split(/\r?\n/).find((l) => l && !l.startsWith('Item Class:') && !l.startsWith('Rarity:')) || 'Hovered Item';
+  const rawItemText = typeof state.askAttachments.itemText === 'string' ? state.askAttachments.itemText : '';
+  if (rawItemText) {
+    const firstLine = rawItemText.split(/\r?\n/).find((l) => l && !l.startsWith('Item Class:') && !l.startsWith('Rarity:')) || 'Hovered Item';
     const c = document.createElement('span');
     c.className = 'chip';
     c.innerHTML = `⚔ Item: ${escapeHtml(firstLine.slice(0, 32))} <button type="button" title="Remove item">×</button>`;
@@ -2578,6 +2587,18 @@ function appendAskChatMessage(msg) {
   renderAskChatThread();
 }
 
+function removeAskChatMessageByOptimisticId(optimisticId) {
+  if (!optimisticId) return;
+  const store = loadAskChatStore();
+  const prevLen = store.active.length + store.archived.length;
+  store.active = store.active.filter((m) => m?.optimisticId !== optimisticId);
+  store.archived = store.archived.filter((m) => m?.optimisticId !== optimisticId);
+  if (store.active.length + store.archived.length !== prevLen) {
+    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+    renderAskChatThread();
+  }
+}
+
 function renderAskChatThread() {
   const el = $('ask-chat-thread');
   if (!el) return;
@@ -2939,16 +2960,28 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
         ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>`
         : '';
     const rows = uniqueMatches.map((m) => {
-      const ex = Number(m.exaltedValue || 0);
-      const divVal = Number(m.divineValue) > 0
-        ? Number(m.divineValue)
-        : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
-      const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
+      const hasVerifiedEx = m.exaltedConversionVerified !== false && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue));
+      let priceLabel = '';
+      if (hasVerifiedEx) {
+        const ex = Number(m.exaltedValue);
+        const divVal = Number(m.divineValue) > 0
+          ? Number(m.divineValue)
+          : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
+        const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
+        priceLabel = `${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${divStr}`;
+      } else {
+        const rawPrimary = Number(m.primaryValue ?? m.divineValue ?? 0);
+        const rawCur = String(m.primaryCurrency || (Number(m.divineValue) > 0 ? 'divine' : 'primary')).trim().toLowerCase();
+        const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : rawCur;
+        priceLabel = Number.isFinite(rawPrimary) && rawPrimary > 0
+          ? `${rawPrimary >= 1 ? `${Math.round(rawPrimary * 100) / 100}` : rawPrimary.toFixed(2)} ${curShort}`
+          : 'Price unavailable';
+      }
       const metaParts = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase());
       const specialFromDetails = extractSpecialLabels(m).filter((lbl) => !metaParts.some((p) => String(p).toLowerCase().includes(lbl.toLowerCase())));
       const variantMeta = [...metaParts, ...specialFromDetails].join(' · ');
       const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
-      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
     }).join('');
     box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${specialMismatchHtml}${rows}</div>`;
   } else if (succeededCount === 0) {
@@ -3002,7 +3035,8 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {
     if (enteringNow) {
       appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
     }
-    appendAskChatMessage({ role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
+    const optimisticAskCoachId = `ask_coach_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    appendAskChatMessage({ optimisticId: optimisticAskCoachId, role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
     const thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
     if (!usingOverride) $('ask-input').value = '';
     $('ask-send-btn').disabled = true;
@@ -3026,6 +3060,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {
       });
       thinkingEl?.remove();
       if (res && res.ok === false) {
+        removeAskChatMessageByOptimisticId(optimisticAskCoachId);
         const errMsg = res.error || res.reply || 'Build Coach could not answer right now.';
         $('ask-status').textContent = `Build Coach error: ${errMsg}`;
         $('ask-status').classList.remove('hidden');
@@ -3071,6 +3106,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {
       touchAskCoachIdleTimer();
     } catch (err) {
       thinkingEl?.remove();
+      removeAskChatMessageByOptimisticId(optimisticAskCoachId);
       logAction('error', 'ask:coach-error', err.message);
       $('ask-status').textContent = `Build Coach error: ${err.message}`;
       if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
@@ -3810,7 +3846,15 @@ function connectLocalEventStream() {
         return;
       }
 
-      state.lastAskQA = { title: rec.title, body: rec.answer, zone: rec.zone || '' };
+      state.lastAskQA = {
+        title: rec.title,
+        body: rec.answer,
+        zone: rec.zone || '',
+        sourceQuestionId: rec.questionId || undefined,
+        ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
+          ? { answerRevision: Number(rec.answerRevision) }
+          : {}),
+      };
       $('ask-last-title').textContent = `${badge} — ${rec.title}`;
       $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
       $('ask-last-answer-box').classList.remove('hidden');
@@ -4352,8 +4396,11 @@ async function runTradeSearch() {
       const sellerHtml = targetListingUrl
         ? `<span class="listing-seller-link" style="cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.28);text-underline-offset:2px;" title="Open ${escapeHtml(l.seller)}'s listing on PoE 2 Trade">${escapeHtml(l.seller)}</span>`
         : `<span>${escapeHtml(l.seller)}</span>`;
+      const safePriceAmount = (l.amount !== null && l.amount !== undefined && l.amount !== '' && Number.isFinite(Number(l.amount)))
+        ? String(Number(l.amount))
+        : '?';
       row.innerHTML = `
-        <span class="listing-price">${l.amount ?? '?'} ${escapeHtml(l.currency)}</span>
+        <span class="listing-price">${escapeHtml(safePriceAmount)} ${escapeHtml(l.currency)}</span>
         <span class="muted">${ilvlHtml}</span>
         ${sellerHtml}
         <span class="price-listing-badges">${variantPill}${purchasePill}${riskPill}</span>
@@ -5920,14 +5967,34 @@ async function init() {
     $('not-paused-warning-banner')?.classList.add('hidden');
   });
 
+  function describeItemCopyFailure(copyStatus) {
+    const s = String(copyStatus || '').trim().toLowerCase();
+    if (!s || s === 'ok' || s === 'empty' || s === 'no-item' || s === 'skipped') return '';
+    if (s === 'not-poe2-foreground' || s === 'focus-lost-before-copy' || s === 'focus-lost-after-copy') {
+      return 'Path of Exile 2 was not focused while copying the hovered item. Keep the game focused and hover directly over the item.';
+    }
+    if (s === 'clipboard-locked' || s === 'clipboard-failed' || s === 'copy-failed') {
+      return 'Windows clipboard was busy while copying the hovered item. Try again in a moment.';
+    }
+    if (s === 'timeout') {
+      return 'Timed out waiting for Path of Exile 2 to copy the hovered item. Make sure your cursor is directly over an item tooltip.';
+    }
+    return `Could not read the hovered item (${copyStatus}). Try hovering directly over the item in Path of Exile 2 and pressing the hotkey again.`;
+  }
+
   // Main-process IPC listeners
-  api.onOpenAsk(({ itemText, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenAsk(({ itemText, copyStatus, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
-    state.askAttachments.itemText = itemText || '';
+    const safeItemText = typeof itemText === 'string' ? itemText : '';
+    state.askAttachments.itemText = safeItemText;
     state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
     state.askAttachments.screenshotBase64 = screenshotBase64 || null;
     renderAskChips();
     openModal('ask');
+    if (!safeItemText && copyStatus) {
+      const copyErrMsg = describeItemCopyFailure(copyStatus);
+      if (copyErrMsg) showToast('Item not captured', copyErrMsg);
+    }
     if (captureError) {
       const detail = captureError === 'CAPTURE_NOTICE_CANCELLED'
         ? 'You declined the screenshot notice. No screenshot was captured.'
@@ -5938,13 +6005,14 @@ async function init() {
     }
     updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
-  api.onOpenPriceCheck(({ itemText, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenPriceCheck(({ itemText, copyStatus, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
+    const safeItemText = typeof itemText === 'string' ? itemText : '';
     const fbWrap = $('price-ritual-fallback-wrap');
-    if (itemText) {
+    if (safeItemText) {
       if (fbWrap) fbWrap.open = false;
       $('price-ritual-result')?.classList.add('hidden');
-      loadPriceCheckItem(itemText);
+      loadPriceCheckItem(safeItemText);
     } else if (ocrRitualText) {
       if (fbWrap) fbWrap.open = true;
       openModal('price');
@@ -5952,6 +6020,8 @@ async function init() {
     } else {
       // No hovered item under cursor -> reopen overlay right back to whichever tab you were last on!
       openModal(state.activeTab || 'ask');
+      const copyErrMsg = describeItemCopyFailure(copyStatus);
+      if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
     }
     updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
@@ -6091,6 +6161,7 @@ async function init() {
         incoming[rid] = { status: 'auto', source: 'clientlog', evidence: `Act ${ev.act} complete (${ev.evidence})`, updatedAt: new Date().toISOString() };
       }
     }
+    if (ev.unverifiedCharacter === true) return;
     const hasEvChar = isRealCharacterName(ev.characterName);
     if (!hasEvChar && state.autoCharacterUnverified) return;
     const evScopeKey = getActiveVerisiumScopeKey(hasEvChar ? ev.characterName : '');
@@ -6103,6 +6174,7 @@ async function init() {
   });
   api.onQuestProgress?.(async (ev) => {
     if (!ev || !ev.kind) return;
+    if (ev.unverifiedCharacter === true) return;
     const hasEvChar = isRealCharacterName(ev.characterName);
     if (!hasEvChar && state.autoCharacterUnverified) return;
     const evCharKey = hasEvChar

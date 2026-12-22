@@ -777,12 +777,15 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
     const frame = includeScreenshot ? await captureGameFrameWithNotice(identity) : null;
     const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemText = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity) : '';
+    const itemCap = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity) : { text: '', status: 'skipped' };
+    const itemText = typeof itemCap === 'string' ? itemCap : (itemCap?.text || '');
+    const copyStatus = typeof itemCap === 'string' ? (itemText ? 'ok' : 'empty') : (itemCap?.status || 'empty');
     const pauseInfo = captureError
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
       : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt, expectedIdentity: frame?.identity || identity });
     dispatchToRenderer('overlay:open-ask', {
       itemText,
+      copyStatus,
       screenshotBase64,
       captureError,
       zone: logWatcher ? logWatcher.currentZone : null,
@@ -1616,8 +1619,8 @@ async function initializeAcceptedServices(cfg) {
   logWatcher.on('character-reset', ({ path: nextPath, reason } = {}) => {
     diagLog?.record('log', 'char:reset', { path: nextPath || null, reason: reason || 'reset' });
     const cur = loadClientConfig();
-    if ((reason === 'startup-unverified' || reason === 'discovered-unverified') && cur.autoCharacter?.name) {
-      // Do NOT wipe a saved character at startup just because the last 512 KB of Client.txt has no level-up line!
+    if ((reason === 'startup-unverified' || reason === 'discovered-unverified' || reason === 'no-log' || reason === 'source-lost') && cur.autoCharacter?.name) {
+      // Do NOT wipe a saved character when Client.txt is missing/temporarily unavailable or has no recent level-up line!
       // Keep the saved character visible with identityConfirmed: false so automatic reward credit waits until confirmed.
       const unconfirmed = { ...cur.autoCharacter, identityConfirmed: false };
       saveClientConfig({ autoCharacter: unconfirmed });
@@ -2035,8 +2038,10 @@ function registerAcceptedRuntimeIpc() {
     const identity = await winInput.getForegroundPoe2Identity();
     const frame = mode === 'screen' || mode === 'both' ? await captureGameFrameWithNotice(identity) : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemText = !captureError && identity && (mode === 'item' || mode === 'both') ? await captureItemFromCursor('price', identity) : '';
-    return { itemText, screenshotBase64: frame?.ok ? frame.dataUrl : null, captureError, zone: logWatcher ? logWatcher.currentZone : null };
+    const itemCap = !captureError && identity && (mode === 'item' || mode === 'both') ? await captureItemFromCursor('price', identity) : { text: '', status: 'skipped' };
+    const itemText = typeof itemCap === 'string' ? itemCap : (itemCap?.text || '');
+    const copyStatus = typeof itemCap === 'string' ? (itemText ? 'ok' : 'empty') : (itemCap?.status || 'empty');
+    return { itemText, copyStatus, screenshotBase64: frame?.ok ? frame.dataUrl : null, captureError, zone: logWatcher ? logWatcher.currentZone : null };
   });
 
   ipcMain.handle('pob:pick-custom-dir', async () => {
@@ -2148,6 +2153,9 @@ function registerAcceptedRuntimeIpc() {
       if (!xml) return { ok: false, error: 'Could not read that Path of Building 2 code or pobb.in link.' };
       const build = parsePobXml(xml, { characterNameHint: characterName || '' });
       if (!build) return { ok: false, error: 'That text did not contain a valid Path of Building 2 build.' };
+      // Persist manual-paste provenance BEFORE the initial durable save so an interruption cannot leave trusted PoB2 provenance!
+      build.source = 'manual-paste';
+      build.importSource = 'manual-paste';
       pobBridge.saveBuild(build);
       const analysis = analyzeBuild(build, { focusTick: focusTick || 4, budget: budget || '1-5 div', league: league || 'Conquerors of Wraeclast' });
       return { ok: true, build, analysis };
