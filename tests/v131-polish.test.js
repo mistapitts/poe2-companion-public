@@ -65,7 +65,15 @@ test('Public per-feature model & effort overrides resolve independently and fall
 
 test('Public Hub /api/build/goal-triage runs instant $0 math mode cleanly', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-v131-hub-'));
-  const { server } = createLocalHubServer({ dataDir: tmpDir, watchAnswers: false });
+  fs.writeFileSync(path.join(tmpDir, 'settings.json'), JSON.stringify({
+    agentInboxDir: path.join(tmpDir, 'inbox'),
+    agentAnswersDir: path.join(tmpDir, 'answers'),
+  }));
+  const { server } = createLocalHubServer({
+    dataDir: tmpDir,
+    watchAnswers: false,
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const build = parsePobXml(SAMPLE_POB_XML, { characterNameHint: 'PubExile' });

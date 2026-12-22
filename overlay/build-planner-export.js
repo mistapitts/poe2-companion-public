@@ -157,7 +157,8 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
         // True no-op: do not mutate or strip braces from existing player note when recommendation is already present!
         continue;
       }
-      const combinedNote = !prevNoteNorm ? note : `${prevNoteNorm}\n---\n${note}`;
+      const rawPrevTrimmed = rawPrevNote.trim();
+      const combinedNote = !rawPrevTrimmed ? note : `${rawPrevTrimmed}\n---\n${note}`;
       out.inventory_slots[idx] = { ...prev, inventory_id: invId, slot_x: slotX, additional_text: combinedNote };
       addedItems += 1;
     } else {

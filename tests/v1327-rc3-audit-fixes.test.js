@@ -238,7 +238,9 @@ test('RC3 Auto-Pause, WASD Guard, Special-Variant Pricing & Privacy Version Bump
   }
 
   // Trade special-variant broadening emits warning + exactVariantSummary
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc3-trade-'));
+  try {
+  const trade = new Poe2TradeClient(tradeTmp);
   trade.resolveCanonicalBaseType = async () => ({ matched: false, catalogLoaded: true, baseType: null });
   trade._fetchJson = async (url) => {
     if (String(url).includes('/search/')) return { id: 'q1', total: 2, result: ['a', 'b'] };
@@ -258,7 +260,7 @@ test('RC3 Auto-Pause, WASD Guard, Special-Variant Pricing & Privacy Version Bump
   assert.equal(tradeRes.exactVariantSummary.median, 5);
 
   // poe.ninja lookup still resolves Unique when row omits baseType
-  const curr = new CurrencyRatesClient(os.tmpdir());
+  const curr = new CurrencyRatesClient(tradeTmp);
   curr.getCategory = async () => ({
     category: 'UniqueAccessories',
     categoryLabel: 'Unique Accessories',
@@ -268,6 +270,9 @@ test('RC3 Auto-Pause, WASD Guard, Special-Variant Pricing & Privacy Version Bump
   });
   const hh = await curr.lookupItem('Conquerors of Wraeclast', 'Headhunter', 'Belts', null, 'Unique', 'Heavy Belt');
   assert.equal(hh?.exaltedValue, 5000);
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 
   // Privacy version bumped to 1.1.0 -> old 1.0.0 receipt requires renewed consent!
   assert.equal(REQUIRED_PRIVACY_VERSION, '1.1.0');

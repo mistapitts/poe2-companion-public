@@ -473,7 +473,7 @@ function detectEquippedWeaponProfile(build) {
 }
 
 function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi = null, pobLab = null } = {}) {
-  const s = build?.stats || {};
+  const s = buildEffectiveBuildStats(build, pobLab).stats || {};
   const level = Number(build?.level || 1);
   const wp = detectEquippedWeaponProfile(build);
   const skillText = wp.skillText;
@@ -1014,36 +1014,43 @@ function extractPobConfigResistancePenalty(xmlText = '') {
 }
 
 function getEffectiveActResistances(build, overrideStats = null) {
-  const s = overrideStats || build?.stats || {};
+  const xmlStats = build?.stats || {};
+  const s = overrideStats || xmlStats;
   const level = Number(build?.level || 1);
   const actPenalty = level <= 16 ? 0 : level <= 32 ? -10 : level <= 45 ? -20 : level <= 55 ? -30 : level <= 62 ? -40 : level <= 67 ? -50 : -60;
   const target = level <= 16 ? 25 : level <= 32 ? 40 : level <= 45 ? 55 : 75;
 
-  // Live PoB2 engine stats (pobLab.unbuffed/bossing) already apply exact Act penalty
-  if (overrideStats && overrideStats !== build?.stats) {
+  const cfgPenalty = Number.isFinite(build?.configResistancePenalty)
+    ? Number(build.configResistancePenalty)
+    : extractPobConfigResistancePenalty(build?.rawXml || '');
+
+  // Only adjust XML fallback values when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<68)
+  const shouldAdjust = level < 68 && !build?.liveResAdjusted && cfgPenalty === -60;
+  const offset = shouldAdjust ? (60 + actPenalty) : 0;
+  const adj = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? (shouldAdjust ? Math.min(75, Number(v) + offset) : Number(v)) : NaN);
+
+  // Live PoB2 engine stats (pobLab.unbuffed/bossing) already apply exact Act penalty;
+  // if a partial Lab object omits a resistance field, fall back per-element to XML instead of returning NaN!
+  if (overrideStats && overrideStats !== xmlStats) {
+    const pickRes = (field) => {
+      const lv = s[field];
+      if (lv !== null && lv !== undefined && lv !== '' && Number.isFinite(Number(lv))) return Number(lv);
+      return adj(xmlStats[field]);
+    };
     return {
-      fireRes: Number(s.fireRes),
-      coldRes: Number(s.coldRes),
-      lightningRes: Number(s.lightningRes),
+      fireRes: pickRes('fireRes'),
+      coldRes: pickRes('coldRes'),
+      lightningRes: pickRes('lightningRes'),
       target,
       actPenalty,
       adjustedFromEndgameDefault: false,
     };
   }
 
-  const cfgPenalty = Number.isFinite(build?.configResistancePenalty)
-    ? Number(build.configResistancePenalty)
-    : extractPobConfigResistancePenalty(build?.rawXml || '');
-
-  // Only adjust when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<68)
-  const shouldAdjust = level < 68 && !build?.liveResAdjusted && cfgPenalty === -60;
-  const offset = shouldAdjust ? (60 + actPenalty) : 0;
-  const adj = (v) => (Number.isFinite(Number(v)) ? (shouldAdjust ? Math.min(75, Number(v) + offset) : Number(v)) : Number(v));
-
   return {
-    fireRes: adj(s.fireRes),
-    coldRes: adj(s.coldRes),
-    lightningRes: adj(s.lightningRes),
+    fireRes: adj(xmlStats.fireRes),
+    coldRes: adj(xmlStats.coldRes),
+    lightningRes: adj(xmlStats.lightningRes),
     target,
     actPenalty,
     adjustedFromEndgameDefault: shouldAdjust,
@@ -1667,7 +1674,7 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   }
   if (!statId && key && !isCompoundModPhrase(rawInputText)) {
     // Strictly anchored single-stat shorthand phrases only (never compound phrases like "+80 Life + 30% Fire Res"!)
-    if (/^#%?\s*(?:increased\s+)?movement speed$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
+    if (/^#%?\s*(?:increased\s+)?(?:movement speed|ms)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
     else if (/^#\s*(?:to\s+)?(?:maximum\s+)?life$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
     else if (/^(?:#\s*(?:to\s+)?)?spirit$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
     else if (/^#%?\s*(?:to\s+)?fire\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
@@ -1676,7 +1683,9 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
     else if (/^#%?\s*(?:to\s+)?chaos\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to chaos resistance'];
     else if (/^#%?\s*(?:to\s+)?(?:all\s+)?elemental\s+(?:res|resistances?)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to all elemental resistances'];
     else if (/^#%?\s*(?:increased\s+)?cast speed$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased cast speed'];
-    else if (/^#%?\s*(?:increased\s+)?attack speed$/i.test(key)) {
+    else if (/^#\s*(?:to\s+(?:level\s+of\s+(?:all\s+)?)?)?projectile(?:\s+skill)?(?:\s+gem)?\s+levels?$/i.test(key)) {
+      statId = POE2_FALLBACK_STAT_IDS['# to level of all projectile skills'] || POE2_FALLBACK_STAT_IDS['# to level of all projectile skill gems'] || null;
+    } else if (/^#%?\s*(?:increased\s+)?attack speed$/i.test(key)) {
       statId = desiredScope === 'local'
         ? POE2_FALLBACK_LOCAL_ID_FOR_KEY['#% increased attack speed']
         : POE2_FALLBACK_STAT_IDS['#% increased attack speed'];
@@ -1693,9 +1702,13 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   };
 }
 
-function inferEquipmentFilters({ title = '', category = '', minDps = null, equipmentFilters = null } = {}) {
+function inferEquipmentFilters({ title = '', category = '', minDps = null, equipmentFilters = null, targetMods = [], targetStats = [] } = {}) {
   const eq = { ...(equipmentFilters && typeof equipmentFilters === 'object' ? equipmentFilters : {}) };
-  const t = String(title || '');
+  const extraParts = [
+    ...(Array.isArray(targetMods) ? targetMods : []),
+    ...(Array.isArray(targetStats) ? targetStats : []),
+  ].map((m) => (typeof m === 'string' ? m : (m?.template || m?.text || m?.mod || m?.label || ''))).filter(Boolean);
+  const t = [String(title || ''), ...extraParts].join(' | ');
   const cat = String(category || '').trim().toLowerCase();
   const hasAuthoritativeCategory = Boolean(cat);
   const isArmour = hasAuthoritativeCategory
@@ -1767,7 +1780,7 @@ function buildUpgradeTradeQuery({
     }
   }
 
-  const eq = inferEquipmentFilters({ title, category, minDps, equipmentFilters });
+  const eq = inferEquipmentFilters({ title, category, minDps, equipmentFilters, targetMods, targetStats });
   if (Object.keys(eq).length) {
     query.filters.equipment_filters = { filters: eq };
   }
@@ -1787,32 +1800,80 @@ function buildUpgradeTradeQuery({
   const unresolvedTargetMods = [];
   let requestedModCount = 0;
   let resolvedModCount = 0;
-  if (!uName) {
+  const labelOf = (m) => String(typeof m === 'object' ? (m?.template || m?.text || m?.mod || m?.label || m?.id || '') : (m || '')).trim();
+  const seenUnresolved = new Set();
+  const recordUnresolved = (lbl) => {
+    if (lbl && !seenUnresolved.has(lbl.toLowerCase())) {
+      seenUnresolved.add(lbl.toLowerCase());
+      unresolvedTargetMods.push(lbl);
+    }
+  };
+  if (uName) {
+    // Name-only Unique searches do not emit explicit roll or variant filters — report any requested roll/variant targets honestly!
+    for (const m of [...(Array.isArray(targetMods) ? targetMods : []), ...(Array.isArray(targetStats) ? targetStats : [])]) {
+      const lbl = labelOf(m);
+      if (!lbl) continue;
+      if (lbl.toLowerCase() === uName.toLowerCase()) continue;
+      requestedModCount += 1;
+      recordUnresolved(lbl);
+    }
+  } else {
     const primaryMods = Array.isArray(targetMods) ? targetMods : [];
     const fallbackStats = Array.isArray(targetStats) ? targetStats : [];
-    const seenIds = new Set();
-    const seenUnresolved = new Set();
-    const labelOf = (m) => String(typeof m === 'object' ? (m?.template || m?.text || m?.mod || m?.label || m?.id || '') : (m || '')).trim();
-    const recordUnresolved = (lbl) => {
-      if (lbl && !seenUnresolved.has(lbl.toLowerCase())) {
-        seenUnresolved.add(lbl.toLowerCase());
-        unresolvedTargetMods.push(lbl);
-      }
+    const emittedFiltersById = new Map();
+    const isNumericBoundCovered = (emittedVal, requestedVal) => {
+      const reqMin = Number(requestedVal?.min);
+      const reqMax = Number(requestedVal?.max);
+      const emMin = Number(emittedVal?.min);
+      const emMax = Number(emittedVal?.max);
+      if (Number.isFinite(reqMin) && reqMin > 0 && !(Number.isFinite(emMin) && emMin >= reqMin)) return false;
+      if (Number.isFinite(reqMax) && reqMax > 0 && !(Number.isFinite(emMax) && emMax <= reqMax)) return false;
+      return true;
     };
-    const isCoveredByEsEquip = (resolved) => Boolean(
-      eq.es && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')
-    );
+    const isCoveredByEquipmentFilter = (lbl, resolved) => {
+      const s = String(lbl || '').trim();
+      const numMatch = s.match(/(\d+(?:\.\d+)?)/);
+      const reqMin = numMatch ? Number(numMatch[1]) : 0;
+      if (eq.es && (/\b(?:total\s*)?(?:es|energy\s+shield)\b/i.test(s) || (resolved && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')))) {
+        return !reqMin || Number(eq.es.min || 0) >= reqMin;
+      }
+      if (eq.ev && /\b(?:total\s*)?(?:ev|evasion)\b/i.test(s)) {
+        return !reqMin || Number(eq.ev.min || 0) >= reqMin;
+      }
+      if (eq.ar && /\b(?:total\s*)?armour\b/i.test(s)) {
+        return !reqMin || Number(eq.ar.min || 0) >= reqMin;
+      }
+      if (eq.pdps && /\bp(?:hys(?:ical)?)?\s*dps\b/i.test(s)) {
+        return !reqMin || Number(eq.pdps.min || 0) >= reqMin;
+      }
+      if (eq.edps && /\be(?:le(?:mental)?)?\s*dps\b/i.test(s)) {
+        return !reqMin || Number(eq.edps.min || 0) >= reqMin;
+      }
+      if ((eq.dps || eq.pdps || eq.edps) && /\bdps\b/i.test(s) && !/\bp(?:hys(?:ical)?)?\s*dps\b|\be(?:le(?:mental)?)?\s*dps\b/i.test(s)) {
+        const bestMin = Math.max(Number(eq.dps?.min || 0), Number(eq.pdps?.min || 0), Number(eq.edps?.min || 0));
+        return !reqMin || bestMin >= reqMin;
+      }
+      return false;
+    };
     const pushFromList = (list, { pushFilters = true } = {}) => {
-      for (const m of list.slice(0, 8)) {
+      for (const m of list) {
         const lbl = labelOf(m);
         const resolved = resolveTradeStatFilter(m, statsIndex, { category, baseType, title });
-        if (resolved && (seenIds.has(resolved.id) || isCoveredByEsEquip(resolved))) {
-          if (pushFilters && lbl) {
+        if (isCoveredByEquipmentFilter(lbl, resolved)) {
+          if (lbl) {
             requestedModCount += 1;
-            if (isCoveredByEsEquip(resolved) && !seenIds.has(resolved.id)) {
-              seenIds.add(resolved.id);
-              resolvedModCount += 1;
-            }
+            resolvedModCount += 1;
+          }
+          continue;
+        }
+        if (resolved && emittedFiltersById.has(resolved.id)) {
+          if (lbl) requestedModCount += 1;
+          const existingFilter = emittedFiltersById.get(resolved.id);
+          if (isNumericBoundCovered(existingFilter?.value, resolved.value)) {
+            if (lbl) resolvedModCount += 1;
+          } else {
+            // Advertised target asks for a stricter numeric bound than the emitted filter — never claim full coverage!
+            recordUnresolved(lbl);
           }
           continue;
         }
@@ -1822,19 +1883,15 @@ function buildUpgradeTradeQuery({
           continue;
         }
         if (!pushFilters || query.stats[0].filters.length >= 5) {
-          // Advertised target stat was not added to the Trade query (filter cap or primary-only mode):
-          // record it as unresolved so UI/Shopper never claims full filter coverage silently!
           recordUnresolved(lbl);
           continue;
         }
-        seenIds.add(resolved.id);
+        emittedFiltersById.set(resolved.id, resolved);
         query.stats[0].filters.push(resolved);
         resolvedModCount += 1;
       }
     };
     pushFromList(primaryMods, { pushFilters: true });
-    // Only add fallback targetStats filters when primary tradeStatFilters produced < 2 filters (avoids over-constraining AND queries into 0 matches),
-    // but ALWAYS audit fallbackStats so any additional advertised target stat not represented in the query is flagged in unresolvedTargetMods!
     if (fallbackStats.length) {
       pushFromList(fallbackStats, { pushFilters: query.stats[0].filters.length < 2 });
     }
@@ -2224,7 +2281,10 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   const mainSkillLine = selectedPrimary.length
     ? `Player-Selected Main Damage Skill(s): ${selectedPrimary.join(', ')}${xmlMainDiffers ? ` (ignore PoB XML default "${build.mainSkillName}" — player explicitly chose ${selectedPrimary.join(', ')})` : ''}`
     : `Main Skill: ${build.mainSkillName}`;
-  const dpsSourceNote = xmlMainDiffers ? ` [for PoB XML default "${build.mainSkillName}" — use Live Local PoB2 Lab per-skill math for selected skills!]` : '';
+  const dpsIsFromLiveLab = Boolean(labStats && !xmlFallbackFields.has('combinedDps'));
+  const dpsSourceNote = dpsIsFromLiveLab && selectedPrimary.length
+    ? ` [live PoB2 Lab for selected skill(s): ${selectedPrimary.join(', ')}]`
+    : (xmlMainDiffers ? ` [for PoB XML default "${build.mainSkillName}" — use Live Local PoB2 Lab per-skill math for selected skills!]` : '');
 
   const lines = [
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
@@ -2292,7 +2352,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   return lines.join('\n');
 }
 
-function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120) {
+function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, currencyRatesExMap = null) {
   const rate = Math.max(20, Number(divineExaltedRate || 120));
   const s = String(budgetStr || '1-5 div').trim().toLowerCase();
 
@@ -2341,13 +2401,17 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120) {
         saveUpMax: Number((val * 2.25).toFixed(1)),
       };
     }
-    // Convert secondary PoE 2 currencies into honest Exalted-Orb equivalents (never 1:1 with Exalted!)
+    // Convert secondary PoE 2 currencies into honest Exalted-Orb equivalents (prefer live verified rates when provided!)
+    const liveRateOf = (k, fallback) => {
+      const n = Number(currencyRatesExMap?.[k]);
+      return Number.isFinite(n) && n > 0 ? n : fallback;
+    };
     const exMultiplier =
-      /^c/.test(unit) ? 2.5 : // PoE 2 Chaos Orbs typically trade above Exalted (~2–4 ex each)
-      /^annul/.test(unit) ? 8 :
-      /^vaal/.test(unit) ? 0.5 :
-      /^regal/.test(unit) ? 0.15 :
-      /^alch/.test(unit) ? 0.25 : 1;
+      /^c/.test(unit) ? liveRateOf('chaos', 2.5) : // PoE 2 Chaos Orbs typically trade above Exalted (~2–4 ex each)
+      /^annul/.test(unit) ? liveRateOf('annul', 8) :
+      /^vaal/.test(unit) ? liveRateOf('vaal', 0.5) :
+      /^regal/.test(unit) ? liveRateOf('regal', 0.15) :
+      /^alch/.test(unit) ? liveRateOf('alchemy', 0.25) : 1;
     const exEq = Math.max(1, Math.round(val * exMultiplier));
     const displayUnit = /^c/.test(unit) ? 'chaos' : /^annul/.test(unit) ? 'annul' : /^vaal/.test(unit) ? 'vaal' : /^regal/.test(unit) ? 'regal' : /^alch/.test(unit) ? 'alch' : 'ex';
     const labelStr = displayUnit === 'ex' ? `${val} ex` : `${val} ${displayUnit} (~${exEq} ex)`;
@@ -2492,7 +2556,7 @@ function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
   return lines.join('\n');
 }
 
-function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, budgetCap, divineExaltedRate = 120 }) {
+function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingItems = null, budgetCap, divineExaltedRate = 120 }) {
   const rate = Math.max(20, Number(divineExaltedRate || 120));
   const isSaveUp = key === 'C';
   const defaultCur = isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency;
@@ -2520,13 +2584,20 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, budge
     }
   } else {
     const budgetEx = Math.max(1, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount)));
-    // For Option B multi-item bundles, cap each individual slot inside a sensible share of the total budget (never full budget * 3!)
+    // For Option B multi-item bundles, cap each individual slot so the combined bundle NEVER exceeds total budgetEx!
     const nItems = Math.max(1, Number(itemCount || 1));
+    const remCount = Math.max(1, Number(remainingItems || nItems));
+    const availEx = Number.isFinite(Number(remainingBudgetEx)) && Number(remainingBudgetEx) > 0
+      ? Math.min(budgetEx, Number(remainingBudgetEx))
+      : budgetEx;
+    const perSlotEvenEx = Math.max(1, Math.floor(availEx / remCount));
     const maxAllowedEx = key === 'B' && nItems > 1
-      ? Math.max(1, Math.floor((budgetEx * 0.7) / Math.max(1, nItems - 1)))
+      ? (Number.isFinite(Number(remainingBudgetEx))
+          ? Math.max(1, remCount > 1 ? Math.floor(availEx - (remCount - 1) * Math.max(1, Math.floor(budgetEx * 0.2))) : Math.floor(availEx))
+          : perSlotEvenEx)
       : budgetEx;
     const defaultShareEx = key === 'B' && nItems > 1
-      ? Math.max(1, Math.floor(budgetEx / nItems))
+      ? perSlotEvenEx
       : budgetEx;
     const targetEx = (Number.isFinite(rawMax) && rawMax > 0 && itemCur)
       ? Math.min(itemCur === 'divine' ? rawMax * rate : rawMax, maxAllowedEx)

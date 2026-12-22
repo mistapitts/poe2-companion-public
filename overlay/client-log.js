@@ -509,6 +509,14 @@ class ClientLogWatcher extends EventEmitter {
     this.filePath = resolved;
     if (this.filePath) {
       this._readTailAndParse(this.filePath);
+      if (!this.character) {
+        // Discovered log contains no level-up line: explicitly signal unverified identity so renderer clears any stale cached character!
+        this.emit('character-reset', { path: this.filePath, reason: 'startup-unverified' });
+      }
+    } else {
+      this.character = null;
+      this.currentZone = '';
+      this.emit('character-reset', { path: null, reason: 'no-log' });
     }
     this.timer = setInterval(() => this._poll(), 1200);
   }
@@ -543,6 +551,15 @@ class ClientLogWatcher extends EventEmitter {
           }
           this.filePath = discovered;
           this._readTailAndParse(discovered);
+          if (!this.character) {
+            this.emit('character-reset', { path: discovered, reason: 'discovered-unverified' });
+          }
+        } else if (polledPath || this.character) {
+          this.filePath = null;
+          this.character = null;
+          this.currentZone = '';
+          this.offset = 0;
+          this.emit('character-reset', { path: null, reason: 'source-lost' });
         }
         return;
       }
@@ -550,10 +567,15 @@ class ClientLogWatcher extends EventEmitter {
       const stat = await fs.promises.stat(polledPath);
       if (myGen !== this._generation || this.filePath !== polledPath) return;
       if (stat.size < this.offset) {
-        // Log rotated/truncated: start from tail if already large, or 0 if small
+        // Log rotated/truncated/replaced at same path: invalidate prior character identity before reading new content
+        // so rewards/zones in the replaced log can NEVER be credited to the previous character!
+        const hadPrev = Boolean(this.character || this.currentZone);
+        this.character = null;
+        this.currentZone = '';
         this.offset = Math.max(0, stat.size - 256 * 1024);
         this._lineRemainder = '';
         this._utf8Decoder = new StringDecoder('utf8');
+        if (hadPrev) this.emit('character-reset', { path: polledPath, reason: 'truncated' });
       }
       if (stat.size === this.offset) return;
 
@@ -630,6 +652,7 @@ class ClientLogWatcher extends EventEmitter {
     }
 
     // Emit character & zone identity updates BEFORE flushing quest/verisium events from the same chunk!
+    let characterBecameVerified = false;
     if (lastChar) {
       const changed =
         !this.character ||
@@ -637,14 +660,18 @@ class ClientLogWatcher extends EventEmitter {
         this.character.className !== lastChar.className ||
         this.character.level !== lastChar.level;
       if (changed) {
+        characterBecameVerified = !this.character || this.character.name !== lastChar.name;
         this.character = lastChar;
         this.emit('character', { ...lastChar, initial });
       }
     }
 
-    if (lastZone && lastZone !== this.currentZone) {
+    if (lastZone && (lastZone !== this.currentZone || characterBecameVerified)) {
       this.currentZone = lastZone;
       this.emit('zone', { zone: lastZone, initial });
+    } else if (characterBecameVerified && this.currentZone) {
+      // Re-emit active zone after character identity verification so renderer doesn't stay stuck with a cleared zone guide!
+      this.emit('zone', { zone: this.currentZone, initial });
     }
 
     for (const vEv of deferredVerisium) {

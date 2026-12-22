@@ -220,7 +220,9 @@ test('RC4 Compound Trade Mods, Global/Local Scope, CI Rune Safety, Manual Trade 
   assert.deepEqual(ciPlan.shoppingOptions.A.items[0].targetMods, ['+50 to maximum Energy Shield']);
 
   // Manual Trade: Foil-only Unique returns warning + null summary; Rare search excludes Unique Headhunter; 180-char query ID accepted!
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc4-trade-'));
+  try {
+  const trade = new Poe2TradeClient(tradeTmp);
   trade.resolveCanonicalBaseType = async () => ({ matched: true, catalogLoaded: true, baseType: 'Trimmed Greaves' });
   trade._fetchJson = async (url) => {
     if (String(url).includes('/search/')) return { id: 'q_foil', total: 1, result: ['f1'] };
@@ -262,9 +264,13 @@ test('RC4 Compound Trade Mods, Global/Local Scope, CI Rune Safety, Manual Trade 
   const moreRes = await trade.fetchMoreUpgradeListings({ queryId: longQid, ids: ['abcdef123456'] });
   assert.equal(moreRes.ok, true);
   assert.equal(moreRes.listings.length, 1);
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 
   // Replica row excluded from ordinary Unique poe.ninja lookup
-  const curr = new CurrencyRatesClient(os.tmpdir());
+  const currTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc4-curr-'));
+  const curr = new CurrencyRatesClient(currTmp);
   curr.getCategory = async () => ({
     category: 'UniqueArmours',
     categoryLabel: 'Unique Armours',
@@ -272,17 +278,27 @@ test('RC4 Compound Trade Mods, Global/Local Scope, CI Rune Safety, Manual Trade 
     source: 'mock',
     rates: [{ name: 'Shroud of the Lightless', baseType: '', variant: 'Replica', exaltedValue: 9000 }],
   });
-  const repHit = await curr.lookupItem('Conquerors of Wraeclast', 'Shroud of the Lightless', 'Body Armours', null, 'Unique', 'Carnal Armour');
-  assert.equal(repHit, null);
+  try {
+    const repHit = await curr.lookupItem('Conquerors of Wraeclast', 'Shroud of the Lightless', 'Body Armours', null, 'Unique', 'Carnal Armour');
+    assert.equal(repHit, null);
+  } finally {
+    fs.rmSync(currTmp, { recursive: true, force: true });
+  }
 });
 
 test('RC4 Live /api/build/goal-triage never resurrects CI-incompatible shopping options', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc4-srv-'));
+  const inboxDir = path.join(tmpDir, 'inbox');
+  fs.writeFileSync(path.join(tmpDir, 'settings.json'), JSON.stringify({
+    aiMode: 'agent-inbox',
+    goalTriageMode: 'math',
+    agentInboxDir: inboxDir,
+  }), 'utf8');
   const srv = createLocalHubServer({
-    settingsPath: path.join(tmpDir, 'settings.json'),
+    dataDir: tmpDir,
     kbDir: path.join(__dirname, '..', 'kb'),
-    personalNotesPath: path.join(tmpDir, 'notes.md'),
-    cacheDir: path.join(tmpDir, 'cache'),
+    watchAnswers: false,
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
   });
   await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
   const { port } = srv.server.address();

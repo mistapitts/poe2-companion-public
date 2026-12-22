@@ -22,8 +22,10 @@ const { ClientLogWatcher } = require('../overlay/client-log');
 const { createLocalHubServer } = require('../hub/server');
 
 test('RC8 Trade & Parser: /search/ posts strictly {query, sort}, manual Foil frameType 9 classified, expired continuation token fails closed, Shopper seller URL strips Runemastered base, targetStats provenance reported', async () => {
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc8-trade-'));
+  try {
   const postedBodies = [];
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const trade = new Poe2TradeClient(tradeTmp);
   trade.resolveCanonicalBaseType = async () => ({ matched: false, catalogLoaded: true, baseType: 'Runemastered Greaves' });
   trade._fetchJson = async (url, opts) => {
     if (String(url).includes('/search/')) {
@@ -85,6 +87,9 @@ test('RC8 Trade & Parser: /search/ posts strictly {query, sort}, manual Foil fra
   }, statsIdx);
   assert.equal(qProv.query.stats[0].filters.length, 2);
   assert.deepEqual(qProv.unresolvedTargetMods, ['+20% increased Archon Buff Effect']);
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 });
 
 test('RC8 Lab Consistency, CI Guard, Balanced JSON, Config hf.co, Grok 4.3 high, KB, Planner Export & README', async () => {

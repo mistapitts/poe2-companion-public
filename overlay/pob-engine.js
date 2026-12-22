@@ -700,7 +700,7 @@ if ($rc -ne 0) {
       skillGroupIndex: req.skillGroupIndex ? Number(req.skillGroupIndex) : undefined,
       skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 80) : undefined,
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
-      exportXml: Boolean(req.exportCode),
+      exportXml: Boolean(req.exportCode || req.exportXml),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,
@@ -712,7 +712,7 @@ if ($rc -ne 0) {
     }
     if (res?.ok && res.exportedXml) {
       res.pobShareCode = encodeXmlToPobCode(res.exportedXml);
-      delete res.exportedXml;
+      if (!req.exportXml) delete res.exportedXml;
     }
     return res;
   }

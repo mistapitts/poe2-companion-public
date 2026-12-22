@@ -597,9 +597,36 @@ class Pob2Bridge {
       // Narrow atomic upsert against current on-disk state so concurrent Local Agent deliveries
       // NEVER clobber goals, playstyle, decisions, or archived history from a stale renderer snapshot!
       const incomingMsg = { ...patch.upsertLocalAgentMessage };
+      const deliveredRevs = (cur.deliveredAnswerRevisions && typeof cur.deliveredAnswerRevisions === 'object')
+        ? { ...cur.deliveredAnswerRevisions }
+        : {};
       const qid = incomingMsg.questionId ? String(incomingMsg.questionId).trim() : '';
       const isPendingIncoming = Boolean(incomingMsg.pendingLocalAgent);
       const incomingVer = !isPendingIncoming ? answerVersionKey(incomingMsg) : '';
+      const incomingRevNum = Number.isInteger(Number(incomingMsg.answerRevision)) && Number(incomingMsg.answerRevision) > 0
+        ? Number(incomingMsg.answerRevision)
+        : 0;
+      const incomingAnsweredMs = incomingMsg.answeredAt ? (Date.parse(incomingMsg.answeredAt) || 0) : 0;
+      const prevRevMeta = qid ? deliveredRevs[qid] : null;
+      const isSupersededRevision = Boolean(
+        !isPendingIncoming && qid && prevRevMeta && (
+          (incomingRevNum > 0 && Number(prevRevMeta.rev || 0) > incomingRevNum) ||
+          (incomingRevNum === Number(prevRevMeta.rev || 0) && incomingRevNum > 0 && incomingVer === prevRevMeta.versionKey) ||
+          (incomingAnsweredMs > 0 && Number(prevRevMeta.answeredAtMs || 0) > incomingAnsweredMs && !(incomingRevNum > Number(prevRevMeta.rev || 0))) ||
+          (isLocalAgentReplay && prevRevMeta.rev > 0 && incomingRevNum === 0)
+        )
+      );
+      if (isSupersededRevision) {
+        return cur;
+      }
+      const recordRevMeta = () => {
+        if (!qid || isPendingIncoming) return;
+        deliveredRevs[qid] = {
+          rev: Math.max(incomingRevNum, Number(prevRevMeta?.rev || 0)),
+          answeredAtMs: Math.max(incomingAnsweredMs, Number(prevRevMeta?.answeredAtMs || 0)),
+          versionKey: incomingVer || prevRevMeta?.versionKey || '',
+        };
+      };
       const idx = qid
         ? nextMsgs.findIndex((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid)))
         : -1;
@@ -622,7 +649,7 @@ class Pob2Bridge {
           nextArchive = nextArchive.filter((m) => !(m && m.role === 'assistant' && m.pendingLocalAgent && String(m.questionId || '').trim() === qid));
         }
         if (idx >= 0) {
-          // Always replace a pending waiting stub or update an existing entry when revised (even on reconnect replay!)
+          // Always replace a pending waiting stub or update an existing entry when strictly newer/revised!
           const existing = nextMsgs[idx];
           if (existing.pendingLocalAgent || existing.text !== incomingMsg.text || !isLocalAgentReplay) {
             nextMsgs[idx] = { ...incomingMsg, pendingLocalAgent: false };
@@ -630,6 +657,7 @@ class Pob2Bridge {
           if (qid) {
             deliveredSet.add(qid);
             if (incomingVer) deliveredVers[qid] = incomingVer;
+            recordRevMeta();
           }
         } else if (alreadyDelivered && !isRevisedAnswer) {
           // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect!
@@ -643,9 +671,11 @@ class Pob2Bridge {
           if (qid) {
             deliveredSet.add(qid);
             if (incomingVer) deliveredVers[qid] = incomingVer;
+            recordRevMeta();
           }
         }
       }
+      cur._nextDeliveredRevs = deliveredRevs;
       if (nextMsgs.length > 24) {
         const overflow = nextMsgs.slice(0, nextMsgs.length - 24);
         nextArchive = [...nextArchive, ...overflow];
@@ -705,6 +735,19 @@ class Pob2Bridge {
           .map((m) => String(m.questionId).trim())
           .filter(Boolean)
       );
+      const msgStableKey = (m) => {
+        if (!m || typeof m !== 'object') return '';
+        if (m.msgId) return `id:${m.msgId}`;
+        if (m.questionId && m.role === 'assistant') return `qid:${String(m.questionId).trim()}`;
+        return `raw:${m.role || ''}|${m.at || ''}|${String(m.text || '').slice(0, 120)}`;
+      };
+      const dreamSnapKeys = isDreamConsolidation && Array.isArray(patch.dreamSnapshotKeys)
+        ? new Set(patch.dreamSnapshotKeys.map((k) => String(k || '')).filter(Boolean))
+        : null;
+      const diskBeforeMsgs = Array.isArray(cur.chatMessages) ? cur.chatMessages : [];
+      const dreamBaselineMs = isDreamConsolidation && patch.expectedMemoryUpdatedAt
+        ? (Date.parse(patch.expectedMemoryUpdatedAt) || 0)
+        : 0;
       if (!isDeliberateClear && !isDreamConsolidation) {
         // Preserve any concurrently delivered final Local Agent answers on disk that were absent from this older snapshot
         // (unless the caller explicitly moved them into chatArchive during a chat clear).
@@ -714,8 +757,48 @@ class Pob2Bridge {
             mergedQids.add(qid);
           }
         }
+      } else if (isDreamConsolidation) {
+        // Transactionally reconcile EVERY concurrent message added on disk since Dream captured its snapshot
+        // (ordinary BYOK Coach replies, user prompts, AND late Local Agent answers!) so concurrent answers
+        // stay visible in active chat instead of vanishing or getting silently archived!
+        const presentKeys = new Set(incomingSwapped.map(msgStableKey).filter(Boolean));
+        const lateActiveMsgs = [];
+        for (const diskM of diskBeforeMsgs) {
+          if (!diskM || !diskM.text) continue;
+          const dk = msgStableKey(diskM);
+          if (!dk || presentKeys.has(dk)) continue;
+          const diskQid = diskM.role === 'assistant' && diskM.questionId ? String(diskM.questionId).trim() : '';
+          const msgAtMs = diskM.at ? (Date.parse(diskM.at) || 0) : 0;
+          const addedAfterDreamSnap = dreamSnapKeys
+            ? !dreamSnapKeys.has(dk)
+            : (dreamBaselineMs > 0 && msgAtMs >= dreamBaselineMs);
+          const upgradedPendingToFinal = Boolean(diskQid && !diskM.pendingLocalAgent && (!archivedFinalQids.has(diskQid) || addedAfterDreamSnap));
+          if (addedAfterDreamSnap || upgradedPendingToFinal) {
+            lateActiveMsgs.push(diskM);
+            presentKeys.add(dk);
+            if (diskQid) {
+              mergedQids.add(diskQid);
+              // Keep late arriving Local Agent answer in active chat, NOT silently buried in archive!
+              nextArchive = nextArchive.filter((a) => !(a && a.role === 'assistant' && String(a.questionId || '').trim() === diskQid));
+            }
+          }
+        }
+        if (lateActiveMsgs.length) {
+          incomingSwapped.push(...lateActiveMsgs);
+        }
+        for (const [qid, curFinal] of diskFinalByQid.entries()) {
+          if (!mergedQids.has(qid)) {
+            if (!archivedFinalQids.has(qid)) {
+              nextArchive.push(curFinal);
+              archivedFinalQids.add(qid);
+            }
+            deliveredSet.add(qid);
+            const v = answerVersionKey(curFinal);
+            if (v) deliveredVers[qid] = v;
+          }
+        }
       } else {
-        // Ensure every cleared/consolidated final answer on disk is preserved in nextArchive BEFORE marking delivered!
+        // Explicit Clear Chat: ensure every cleared final answer on disk is preserved in nextArchive BEFORE marking delivered!
         for (const [qid, curFinal] of diskFinalByQid.entries()) {
           if (!mergedQids.has(qid)) {
             if (!archivedFinalQids.has(qid)) {
@@ -766,17 +849,54 @@ class Pob2Bridge {
     const baseMerged = isAtomicLocalAgentUpsert
       ? { ...cur }
       : { ...cur, ...patch };
+    delete baseMerged.expectedChatClearGen;
+    delete baseMerged.dreamSnapshotKeys;
+    delete baseMerged.isDreamConsolidation;
+    delete baseMerged.clearChatExplicit;
+    delete baseMerged.expectedMemoryUpdatedAt;
+    delete baseMerged._nextDeliveredRevs;
+    if (cur._nextDeliveredRevs) {
+      baseMerged.deliveredAnswerRevisions = cur._nextDeliveredRevs;
+      delete cur._nextDeliveredRevs;
+    }
     const nextUpdatedMs = Math.max(Date.now(), (Date.parse(cur.updatedAt || '') || 0) + 1);
     const nextUpdatedIso = new Date(nextUpdatedMs).toISOString();
     const nextChatClearGen = patch.clearChatExplicit === true
       ? Number(cur.chatClearGen || 0) + 1
       : Number(cur.chatClearGen || 0);
-    const didGoalMutate = Boolean(
-      !isAtomicLocalAgentUpsert &&
-      !patch.isDreamConsolidation &&
-      (exactGoalState || patch.coreProfile || patch.playstyle || Array.isArray(patch.decisions))
-    );
+    // Only count genuine goal mutations (coreProfile, decisions, or playstyle farmingGoal/budget/buttons),
+    // NOT unrelated Lab/UI settings like waystoneTier, tradeMode, focusTick, or skill checkboxes!
+    const changedGoalTopics = new Set();
+    if (!isAtomicLocalAgentUpsert && !patch.isDreamConsolidation) {
+      if (exactGoalState) {
+        changedGoalTopics.add('archetype');
+        changedGoalTopics.add('playstyle');
+        changedGoalTopics.add('economy');
+        changedGoalTopics.add('general');
+      }
+      if (patch.coreProfile && typeof patch.coreProfile === 'object') {
+        if (JSON.stringify(patch.coreProfile.archetype || '') !== JSON.stringify(cur.coreProfile?.archetype || '')) changedGoalTopics.add('archetype');
+        if (JSON.stringify(patch.coreProfile.playstyle || '') !== JSON.stringify(cur.coreProfile?.playstyle || '') ||
+            JSON.stringify(patch.coreProfile.targetContent || '') !== JSON.stringify(cur.coreProfile?.targetContent || '')) changedGoalTopics.add('playstyle');
+        if (JSON.stringify(patch.coreProfile.economy || '') !== JSON.stringify(cur.coreProfile?.economy || '')) changedGoalTopics.add('economy');
+        if (JSON.stringify(patch.coreProfile.keepSkills || []) !== JSON.stringify(cur.coreProfile?.keepSkills || []) ||
+            JSON.stringify(patch.coreProfile.avoidMechanics || []) !== JSON.stringify(cur.coreProfile?.avoidMechanics || '')) changedGoalTopics.add('general');
+      }
+      if (patch.playstyle && typeof patch.playstyle === 'object') {
+        if (patch.playstyle.farmingGoal !== undefined && patch.playstyle.farmingGoal !== cur.playstyle?.farmingGoal) changedGoalTopics.add('playstyle');
+        if (patch.playstyle.buttons !== undefined && patch.playstyle.buttons !== cur.playstyle?.buttons) changedGoalTopics.add('playstyle');
+        if (patch.playstyle.budget !== undefined && patch.playstyle.budget !== cur.playstyle?.budget) changedGoalTopics.add('economy');
+      }
+      if (Array.isArray(patch.decisions)) {
+        for (const d of patch.decisions) {
+          if (d?.topic) changedGoalTopics.add(d.topic);
+        }
+      }
+    }
+    const didGoalMutate = changedGoalTopics.size > 0;
     const nextLastGoalMutationAt = didGoalMutate ? nextUpdatedIso : (cur.lastGoalMutationAt || null);
+    const nextLastGoalMutationTopics = didGoalMutate ? [...changedGoalTopics] : (Array.isArray(cur.lastGoalMutationTopics) ? cur.lastGoalMutationTopics : []);
+    baseMerged.lastGoalMutationTopics = nextLastGoalMutationTopics;
     // Protect newer explicit user goal/decision edits AND explicit goal Undos from being overwritten by a stale Dream consolidation!
     let mergedDecisions = cur.decisions;
     if (!isAtomicLocalAgentUpsert) {
@@ -798,16 +918,17 @@ class Pob2Bridge {
         );
         if (goalMutatedSinceDreamStart) {
           // Explicit goal edit or Undo occurred after Dream started: cur.decisions is authoritative!
-          // Only append genuinely non-conflicting new Dream notes that do not reintroduce superseded/undone goal decisions.
+          // Keep ALL non-conflicting new Dream notes; only skip notes on topics that actually changed!
           const curKeys = new Set((cur.decisions || []).map((d) => d?.id || `${d?.topic || ''}:${d?.statement || ''}`).filter(Boolean));
-          const curTopics = new Set((cur.decisions || []).map((d) => d?.topic).filter(Boolean));
-          const goalManagedTopics = new Set(['archetype', 'playstyle', 'economy', 'general']);
+          const mutatedTopics = new Set(Array.isArray(cur.lastGoalMutationTopics) && cur.lastGoalMutationTopics.length
+            ? cur.lastGoalMutationTopics
+            : ['archetype', 'playstyle', 'economy', 'general']);
           const safeNewDreamOnly = patch.decisions.filter((d) => {
             if (!d || typeof d !== 'object') return false;
             if (d.source !== 'dream' || d.status === 'superseded') return false;
             const key = d.id || `${d.topic || ''}:${d.statement || ''}`;
             if (curKeys.has(key)) return false;
-            if (d.topic && (curTopics.has(d.topic) || goalManagedTopics.has(d.topic))) return false;
+            if (d.topic && mutatedTopics.has(d.topic)) return false;
             return true;
           });
           mergedDecisions = [...(cur.decisions || []), ...safeNewDreamOnly];

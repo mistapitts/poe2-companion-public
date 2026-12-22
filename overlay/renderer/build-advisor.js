@@ -1448,10 +1448,12 @@
         }
 
         const cachedAnointsLevel = Number(bState.memory?.cachedAnointmentsLevel || 0);
+        // Legacy anointment caches lacking a saved calculation level must NOT remain eligible across level changes!
         const cachedAnointsStaleForLevel = Boolean(
-          cachedAnointsLevel > 0 &&
-          runCharLevel > 0 &&
-          doesLevelChangeAffectPob(cachedAnointsLevel, runCharLevel, bState.playstyle)
+          runCharLevel > 0 && (
+            !(cachedAnointsLevel > 0) ||
+            doesLevelChangeAffectPob(cachedAnointsLevel, runCharLevel, bState.playstyle)
+          )
         );
         const hasCachedAnoints = !forceRefreshAnoints && !cachedAnointsStaleForLevel && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
         const primaryGroupIdx = selectedGroups[0] || bState.build?.mainSocketGroup || undefined;
@@ -1480,8 +1482,14 @@
           }),
         ]);
 
-        // Guard against character switches, fresh imports, or mid-run skill/playstyle changes!
-        if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev) return;
+        const postAwaitLevel = Number(state.autoCharacter?.level || bState.build?.level || 0);
+        const levelChangedMidRun = Boolean(
+          runCharLevel > 0 &&
+          postAwaitLevel > 0 &&
+          doesLevelChangeAffectPob(runCharLevel, postAwaitLevel, bState.playstyle)
+        );
+        // Guard against character switches, fresh imports, mid-run skill/playstyle changes, OR mid-run level threshold changes!
+        if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev || levelChangedMidRun) return;
         if (labRes?.cancelled || loadRes?.cancelled) {
           showToast('Build Lab Cancelled', 'Click Refresh Calculated Recommendations whenever you want to run it.');
           return;
@@ -1493,12 +1501,18 @@
           bState.scenarios = labRes.scenarios;
         }
         if (labRes?.ok) {
-          bState.lastLabCharLevel = Number(state.autoCharacter?.level || bState.build?.level || 0) || bState.lastLabCharLevel;
+          bState.lastLabCharLevel = runCharLevel || postAwaitLevel || bState.lastLabCharLevel;
           bState.lastLabWaystoneTier = effWaystone;
           // Measure local PoB2 Lab calculation duration BEFORE external poe.ninja price fetch!
           const elapsedMs = Math.max(1500, Math.min(60000, Date.now() - startedAt));
           await fetchEmotionPricesIfNeeded();
-          if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev) return;
+          const postPriceLevel = Number(state.autoCharacter?.level || bState.build?.level || 0);
+          const leveledDuringPricing = Boolean(
+            runCharLevel > 0 &&
+            postPriceLevel > 0 &&
+            doesLevelChangeAffectPob(runCharLevel, postPriceLevel, bState.playstyle)
+          );
+          if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev || leveledDuringPricing) return;
           const rawAnoints = hasCachedAnoints ? bState.memory.cachedAnointments : (labRes.anointments || []);
           const pricedAnoints = priceAnointments(rawAnoints);
           const finishedIso = new Date().toISOString();
@@ -2907,7 +2921,13 @@
                 tradeMode: bState.playstyle.tradeMode || 'both',
               }),
             });
-            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) return;
+            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) {
+              itemObj._loadingMore = false;
+              if (bState.aiPlan?.shoppingOptions?.[optKey]?.items?.[itemIdx] === itemObj) {
+                renderInstantAnalysisAndPlan();
+              }
+              return;
+            }
             const fetched = Array.isArray(resp?.listings) ? resp.listings : [];
             const existingKeys = new Set(
               (itemObj.liveListings || []).map((l) => l?.id || `${l?.seller || ''}|${l?.priceText || ''}|${l?.itemName || ''}`)
@@ -2932,9 +2952,16 @@
             }
           } catch (err) {
             itemObj._loadingMore = false;
-            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) return;
+            if (myPlanGen !== shopperRunGen || bState.build?.characterName !== turnChar) {
+              if (bState.aiPlan?.shoppingOptions?.[optKey]?.items?.[itemIdx] === itemObj) {
+                renderInstantAnalysisAndPlan();
+              }
+              return;
+            }
             renderInstantAnalysisAndPlan();
             showToast('Could Not Load More', err?.message || 'PoE 2 Trade temporarily unavailable.');
+          } finally {
+            itemObj._loadingMore = false;
           }
         });
       });
@@ -3328,8 +3355,12 @@
       clearChatInFlight = true;
       try {
         const nextArchive = [...(bState.memory?.chatArchive || []), ...curMsgs];
-        await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive, clearChatExplicit: true });
+        const savedOk = await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive, clearChatExplicit: true });
         renderCoachThread();
+        if (!savedOk) {
+          if (!silent) showToast('Could Not Clear Chat', 'Failed to save cleared chat to disk — please try again.');
+          return false;
+        }
         if (!silent) showToast('Build Coach Chat Cleared', 'Earlier messages were archived (searchable anytime) and your Memory Notes stay intact.');
         return true;
       } finally {
@@ -4248,6 +4279,7 @@
             chatMessages: nextChatMsgs,
             chatArchive: archivedMsgs,
             isDreamConsolidation: true,
+            dreamSnapshotKeys: [...snapKeySet],
             expectedMemoryUpdatedAt: startMemUpdatedAt,
           }, origChar);
           if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq) return;
@@ -4621,6 +4653,10 @@
             return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
           if (getCurrentProviderSnap() !== turnProviderSnap) {
+            if (savedBuildLoadSeq === turnLoadSeq && bState.build?.characterName === turnChar && source === 'coach' && userEntry && bState.memory?.chatMessages) {
+              bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
+              renderCoachThread();
+            }
             return {
               ok: false,
               error: 'AI provider settings changed mid-turn; simulation follow-up was cancelled so screenshots are never sent to a different provider.',
@@ -4843,8 +4879,8 @@
             }
           },
         });
-        if (traceEl) traceEl.classList.add('hidden');
         if (result?.ok) {
+          if (traceEl) traceEl.classList.add('hidden');
           if (result.shouldAutoDream) {
             runDreamConsolidation({ clearAfter: false }).catch(() => {});
           }
@@ -4855,6 +4891,16 @@
             targetTab: 'build',
             targetSubTab: 'coach',
           });
+        } else if (result && result.ok === false && !result.stale) {
+          const reason = result.error || result.reply || 'Build Coach turn was cancelled.';
+          if (traceEl) {
+            traceEl.textContent = `⚠ ${reason}`;
+            traceEl.classList.remove('hidden');
+          }
+          if (input && !input.value.trim()) input.value = q;
+          showToast('Build Coach Cancelled', reason);
+        } else if (traceEl) {
+          traceEl.classList.add('hidden');
         }
       } catch (err) {
         if (traceEl) {
@@ -4977,48 +5023,97 @@
           return;
         }
         const slot = $('build-quick-slot-select').value;
+        const origBuild = bState.build;
+        const origChar = String(origBuild.characterName || '');
+        const origImportedAt = origBuild.importedAt || '';
+        const origCalcRev = calcRev;
+        const origLoadSeq = savedBuildLoadSeq;
+        const isSameOrigBuild = () =>
+          Boolean(bState.build) &&
+          String(bState.build.characterName || '') === origChar &&
+          (bState.build.importedAt || '') === origImportedAt &&
+          calcRev === origCalcRev &&
+          savedBuildLoadSeq === origLoadSeq;
         const text = $('build-quick-slot-text').value.trim() || (await api.readClipboard());
-        if (!text) return;
+        if (!text || !isSameOrigBuild()) return;
         const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const name = lines.find((l) => !/^Item Class|^Rarity|^---/.test(l)) || 'Updated Item';
         const mods = lines.filter((l) => /[+\d%]/.test(l) && !/^Item Level|^Requires|^Quality|^Armour|^Evasion|^Energy Shield/.test(l));
-        bState.build.equipped = bState.build.equipped || {};
-        bState.build.equipped[slot] = {
-          slot,
-          rarity: /Unique/i.test(text) ? 'Unique' : 'Rare',
-          name,
-          baseType: name,
-          itemLevel: Number((text.match(/Item Level:\s*(\d+)/i) || [])[1] || 0) || null,
-          quality: Number((text.match(/Quality:\s*\+?(\d+)/i) || [])[1] || 0),
-          mods,
-          openSlots: Math.max(0, 6 - mods.length),
-          runes: [],
-          corrupted: /\bCorrupted\b/i.test(text),
+        const nextBuild = {
+          ...origBuild,
+          equipped: {
+            ...(origBuild.equipped || {}),
+            [slot]: {
+              slot,
+              rarity: /Unique/i.test(text) ? 'Unique' : 'Rare',
+              name,
+              baseType: name,
+              itemLevel: Number((text.match(/Item Level:\s*(\d+)/i) || [])[1] || 0) || null,
+              quality: Number((text.match(/Quality:\s*\+?(\d+)/i) || [])[1] || 0),
+              mods,
+              openSlots: Math.max(0, 6 - mods.length),
+              runes: [],
+              corrupted: /\bCorrupted\b/i.test(text),
+            },
+          },
+          importedAt: new Date().toISOString(),
         };
-        bState.build.importedAt = new Date().toISOString();
-        // Update rawXml via headless PoB2 so subsequent Re-Shop "PoB2 Verified" deltas measure against the NEW item!
-        if (bState.build.rawXml && typeof api.pobSimulateWhatIf === 'function') {
+        // Update rawXml via real headless PoB2 preload API (pobEngineSimulateWhatIf) so subsequent
+        // PoB2 Lab & Shopper calculations measure against the NEW item!
+        let xmlUpdated = false;
+        if (origBuild.rawXml && typeof api.pobEngineSimulateWhatIf === 'function') {
           try {
-            const swapSim = await api.pobSimulateWhatIf({
-              xml: bState.build.rawXml,
+            const swapSim = await api.pobEngineSimulateWhatIf({
+              rawXml: origBuild.rawXml,
               slot,
               itemText: text,
               exportXml: true,
-              characterName: bState.build.characterName || 'Exile',
+              characterName: origChar || 'Exile',
             });
+            if (!isSameOrigBuild()) {
+              showToast('Quick Update Cancelled', 'Active build changed while updating this slot — no gear was overwritten.');
+              return;
+            }
+            const appliedCount = swapSim?.appliedItemCount;
+            const itemSwapRejected = Boolean(
+              (appliedCount !== undefined && Number(appliedCount) === 0) ||
+              (swapSim?.ok && !swapSim?.exportedXml && /no valid|could not parse|slot not found/i.test(String(swapSim?.exportErr || '')))
+            );
+            if (itemSwapRejected) {
+              showToast('Invalid Item Text — Gear Not Changed', swapSim?.exportErr || 'Could not parse a valid PoE 2 item from the pasted text.');
+              return;
+            }
             if (swapSim?.ok && swapSim.exportedXml) {
-              bState.build.rawXml = swapSim.exportedXml;
-              bState.build.quickSwapPendingReimport = false;
+              nextBuild.rawXml = swapSim.exportedXml;
+              nextBuild.quickSwapPendingReimport = Boolean(origBuild.quickSwapPendingReimport);
+              xmlUpdated = true;
             } else {
-              bState.build.quickSwapPendingReimport = true;
+              nextBuild.quickSwapPendingReimport = true;
             }
           } catch {
-            bState.build.quickSwapPendingReimport = true;
+            if (!isSameOrigBuild()) {
+              showToast('Quick Update Cancelled', 'Active build changed while updating this slot — no gear was overwritten.');
+              return;
+            }
+            nextBuild.quickSwapPendingReimport = true;
           }
+        } else if (origBuild.rawXml) {
+          nextBuild.quickSwapPendingReimport = true;
         }
-        const saved = await api.pobSaveBuild(bState.build);
+        if (!isSameOrigBuild()) {
+          showToast('Quick Update Cancelled', 'Active build changed while updating this slot — no gear was overwritten.');
+          return;
+        }
+        nextBuild._reparseFromRawXml = xmlUpdated;
+        const saved = await api.pobSaveBuild(nextBuild);
+        if (!isSameOrigBuild()) {
+          showToast('Quick Update Cancelled', 'Active build changed while saving this slot.');
+          return;
+        }
+        bState.build = saved?.build || nextBuild;
         if (saved?.analysis) bState.analysis = saved.analysis;
         bState.pobLab = null;
+        bState.pobLabCalcRev = -1;
         bState.scenarios = null;
         bumpCalcRev();
         if (bState.aiPlan) {
@@ -5029,7 +5124,11 @@
         }
         $('build-quick-slot-text').value = '';
         $('build-quick-swap-box').classList.add('hidden');
-        showToast('Gear Slot Updated', `${slot} → ${name}`);
+        if (origBuild.rawXml && !xmlUpdated) {
+          showToast('Gear Note Saved — Re-import PoB2 for Exact Math', `${slot} → ${name} (PoB2 XML could not auto-update; re-import before relying on new simulations)`);
+        } else {
+          showToast('Gear Slot Updated', `${slot} → ${name}`);
+        }
         renderAll();
       });
 
@@ -5061,10 +5160,15 @@
         };
         if (existingIdx >= 0) bState.build.skills[existingIdx] = group;
         else bState.build.skills.unshift(group);
+        if (bState.build.rawXml) {
+          bState.build.quickSwapPendingReimport = true;
+        }
         bState.build.importedAt = new Date().toISOString();
         const saved = await api.pobSaveBuild(bState.build);
+        if (saved?.build) bState.build = saved.build;
         if (saved?.analysis) bState.analysis = saved.analysis;
         bState.pobLab = null;
+        bState.pobLabCalcRev = -1;
         bState.scenarios = null;
         bumpCalcRev();
         if (bState.aiPlan) {
@@ -5076,7 +5180,11 @@
         $('build-quick-skill-name').value = '';
         $('build-quick-skill-supports').value = '';
         $('build-quick-swap-box').classList.add('hidden');
-        showToast('Recent Skill Updated', `${skillName}${supports.length ? ` (${supports.length} supports)` : ''}`);
+        if (bState.build.rawXml) {
+          showToast('Skill Note Saved — Re-import PoB2 for Exact Math', `${skillName}${supports.length ? ` (${supports.length} supports)` : ''} (re-import PoB2 XML before relying on new simulations)`);
+        } else {
+          showToast('Recent Skill Updated', `${skillName}${supports.length ? ` (${supports.length} supports)` : ''}`);
+        }
         renderAll();
       });
 
@@ -5581,6 +5689,10 @@
           if (!doesLevelChangeAffectPob(prevLvl, nextLvl, bState.playstyle)) {
             return;
           }
+          // Invalidate prior-level Lab freshness immediately (even in Slim/manual mode!) so Quick Help, Coach,
+          // and Shopper never accept stale lower-level PoB2 Lab calculations as current!
+          bumpCalcRev();
+          bState.pobLabCalcRev = -1;
           if (!slimModeEnabled() && (state.clientConfig?.pobLabAutoMode || 'town') !== 'manual' && bState.build?.rawXml && bState.engineStatus?.available) {
             if (state.currentZone && !isTownZoneName(state.currentZone)) {
               bState.labDeferredUntilTown = true;

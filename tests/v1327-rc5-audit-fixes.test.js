@@ -231,7 +231,9 @@ test('RC5 Local Agent Memory: originating question characterName wins and concur
 });
 
 test('RC5 Trade Variants, Risk Cohort Isolation, Rare Rarity, Broadened Seller URL & Shared Query Pagination', async () => {
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc5-trade-'));
+  try {
+  const trade = new Poe2TradeClient(tradeTmp);
 
   // Rare query uses rarity: 'rare' (not 'nonunique')
   const rareQ = trade.buildTradeQuery({ parsedItem: { rarity: 'Rare', baseType: 'Heavy Belt' } });
@@ -290,6 +292,9 @@ test('RC5 Trade Variants, Risk Cohort Isolation, Rare Rarity, Broadened Seller U
   const p2 = await trade.fetchMoreUpgradeListings({ queryId: 'sharedQ1', ids: ['12345678abcd'] });
   assert.equal(p1.listings.length, 1);
   assert.equal(p2.listings.length, 1);
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 });
 
 test('RC5 Server Routes: inline Council Ollama readiness, fenced malformed JSON rejection, refused test fail, and BYOK Quick Goal Help CI guard', async () => {
@@ -332,6 +337,8 @@ test('RC5 Server Routes: inline Council Ollama readiness, fenced malformed JSON 
     aiProvider: 'gemini',
     apiKeys: { gemini: '', openai: '', anthropic: '' },
     goalTriageMode: 'api',
+    agentInboxDir: path.join(tmpDir, 'inbox'),
+    agentAnswersDir: path.join(tmpDir, 'answers'),
     modelCouncil: {
       enabled: true,
       slotCount: 1,
@@ -376,7 +383,14 @@ test('RC5 Server Routes: inline Council Ollama readiness, fenced malformed JSON 
     assert.equal(testRes.body.ok, false);
 
     // 3. Switch to ollama and verify malformed fenced JSON fails Build Coach instead of leaking raw JSON
-    fs.writeFileSync(cfgPath, JSON.stringify({ aiMode: 'api', aiProvider: 'ollama', goalTriageMode: 'api', aiModels: { ollama: 'llama3.2' } }));
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      aiMode: 'api',
+      aiProvider: 'ollama',
+      goalTriageMode: 'api',
+      aiModels: { ollama: 'llama3.2' },
+      agentInboxDir: path.join(tmpDir, 'inbox'),
+      agentAnswersDir: path.join(tmpDir, 'answers'),
+    }));
     mockMode = 'malformed-fence';
     const badJson = await postJson('/api/build/chat', {
       build: { characterName: 'TestExile', level: 80, className: 'Witch', stats: { life: 2000 } },

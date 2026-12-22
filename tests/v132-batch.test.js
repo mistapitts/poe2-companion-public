@@ -144,7 +144,15 @@ test('v1.3.2 Public: AgentInboxManager single-inbox vs per-feature routing and m
 test('v1.3.2 Public: Local Hub HTTP API persists per-feature inbox settings and filters GET /api/agent/questions?feature=', async () => {
   const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-srv-'));
   const coachDir = path.join(tmpData, 'coach-box');
-  const { server } = createLocalHubServer({ dataDir: tmpData, watchAnswers: false });
+  fs.writeFileSync(path.join(tmpData, 'settings.json'), JSON.stringify({
+    agentInboxDir: path.join(tmpData, 'main-box'),
+    agentAnswersDir: path.join(tmpData, 'answers'),
+  }));
+  const { server } = createLocalHubServer({
+    dataDir: tmpData,
+    watchAnswers: false,
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 

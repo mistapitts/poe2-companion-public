@@ -924,6 +924,13 @@ async function triggerPriceCheck() {
     }
   }
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
+  // Revalidate foreground identity AFTER pause inspection and immediately before opening/focusing overlay!
+  if (fromHotkey && identity) {
+    const postPauseIdentity = await winInput.getForegroundPoe2Identity();
+    if (!postPauseIdentity || postPauseIdentity !== identity || (expectedIdentity && postPauseIdentity !== expectedIdentity)) {
+      return;
+    }
+  }
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     ocrRitualText: '',
@@ -2047,8 +2054,25 @@ function registerAcceptedRuntimeIpc() {
   });
   ipcMain.handle('pob:save-build', (_e, build) => {
     if (!build) return { ok: false };
-    pobBridge.saveBuild(build);
-    return { ok: true, analysis: analyzeBuild(build) };
+    let toSave = { ...build };
+    const shouldReparse = Boolean(toSave._reparseFromRawXml && toSave.rawXml);
+    delete toSave._reparseFromRawXml;
+    if (shouldReparse) {
+      const reparsed = parsePobXml(toSave.rawXml, { characterNameHint: toSave.characterName || '' });
+      if (reparsed) {
+        toSave = {
+          ...reparsed,
+          targetBuildInput: toSave.targetBuildInput || '',
+          targetBuildLabel: toSave.targetBuildLabel || '',
+          selectedMainSkills: Array.isArray(toSave.selectedMainSkills) ? toSave.selectedMainSkills : reparsed.selectedMainSkills,
+          selectedSkillGroups: Array.isArray(toSave.selectedSkillGroups) ? toSave.selectedSkillGroups : reparsed.selectedSkillGroups,
+          quickSwapPendingReimport: Boolean(toSave.quickSwapPendingReimport),
+          importedAt: toSave.importedAt || new Date().toISOString(),
+        };
+      }
+    }
+    pobBridge.saveBuild(toSave);
+    return { ok: true, build: toSave, analysis: analyzeBuild(toSave) };
   });
   ipcMain.handle('pob:analyze-build', (_e, { build, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
     if (!build || typeof build !== 'object') return { ok: false, analysis: null };

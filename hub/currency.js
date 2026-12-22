@@ -545,10 +545,13 @@ class CurrencyRatesClient {
     const normQueryBase = cleanBase ? normalizeBaseForNinja(cleanBase) : '';
     const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
     const foilVariantRe = /\b(?:reliquary|foil)\b/i;
+    const nonFoilSpecialRe = /\b(?:runemastered|runeforged|foulborn|replica)\b/i;
     const isSpecialRow = (it) => specialVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
     const isFoilRow = (it) => foilVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
+    const isNonFoilSpecialRow = (it) => nonFoilSpecialRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
     const wantsSpecialBase = Boolean(cleanBase && specialVariantRe.test(cleanBase));
     const wantsFoilBase = Boolean(cleanBase && foilVariantRe.test(cleanBase));
+    const wantsNonFoilSpecial = Boolean(cleanBase && nonFoilSpecialRe.test(cleanBase));
 
     const targets = [cleanName.toLowerCase()];
     if (gemLevel && /uncut/i.test(cleanName)) {
@@ -571,7 +574,9 @@ class CurrencyRatesClient {
           });
           if (exactMatches.length) {
             const scoped = wantsSpecialBase
-              ? (wantsFoilBase ? exactMatches.filter((it) => isFoilRow(it)) : exactMatches.filter((it) => !isFoilRow(it) && isSpecialRow(it)))
+              ? (wantsFoilBase
+                  ? exactMatches.filter((it) => isFoilRow(it) && (wantsNonFoilSpecial ? isNonFoilSpecialRow(it) : !isNonFoilSpecialRow(it)))
+                  : exactMatches.filter((it) => !isFoilRow(it) && isNonFoilSpecialRow(it)))
               : exactMatches.filter((it) => !isSpecialRow(it));
             const hasNamedVariantsOrSpecials = exactMatches.some((it) => Boolean(String(it.variant || '').trim()) || isSpecialRow(it));
             if (wantsSpecialBase) {

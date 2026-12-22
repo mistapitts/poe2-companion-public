@@ -69,8 +69,9 @@ class WindowsInputBridge {
     this.buffer = '';
     this.decoder = new StringDecoder('utf8');
 
-    const nativeExe = this.nativeFailed ? null : resolveNativeHelperPath();
+    const nativeExe = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : resolveNativeHelperPath();
     if (nativeExe) {
+      this.nativeFailed = false;
       this.usingNativeHelper = true;
       this.proc = spawn(nativeExe, [], {
         stdio: ['pipe', 'pipe', 'ignore'],
@@ -86,10 +87,12 @@ class WindowsInputBridge {
     const spawnedProc = this.proc;
     const wasNative = this.usingNativeHelper;
     spawnedProc.stdin.on('error', () => {});
-    spawnedProc.on('error', () => {
+    spawnedProc.on('error', (err) => {
       if (this.proc === spawnedProc) this.proc = null;
       if (wasNative) {
         this.nativeFailed = true;
+        // Transient spawn failures cool down for 15s instead of permanently disabling native F2 recovery for the whole session!
+        this.nativeRetryAfter = err?.code === 'ENOENT' ? Number.MAX_SAFE_INTEGER : (Date.now() + 15000);
         this.usingNativeHelper = false;
       }
       if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
@@ -306,7 +309,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (process.platform !== 'win32') {
       return Promise.resolve({ ok: false, value: 'non-windows' });
     }
-    if (!this.proc) this.start();
+    if (!this.proc || (!this.usingNativeHelper && (!this.nativeFailed || Date.now() >= (this.nativeRetryAfter || 0)))) {
+      if (this.proc && !this.usingNativeHelper) {
+        try { this.proc.kill(); } catch { /* ignore */ }
+        this.proc = null;
+      }
+      this.start();
+    }
     const idStr = String(++this.reqSeq);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -348,7 +357,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (process.platform !== 'win32') {
       return { ok: !clean, value: clean ? 'non-windows' : 'off' };
     }
-    if (!this.proc) this.start();
+    if (!this.proc || (!this.usingNativeHelper && (!this.nativeFailed || Date.now() >= (this.nativeRetryAfter || 0)))) {
+      if (this.proc && !this.usingNativeHelper) {
+        try { this.proc.kill(); } catch { /* ignore */ }
+        this.proc = null;
+      }
+      this.start();
+    }
     if (!this.usingNativeHelper) {
       return { ok: !clean, value: clean ? 'native-helper-unavailable' : 'off' };
     }
@@ -366,7 +381,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async captureForegroundPoe2Frame(expectedIdentity = null) {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
-    const helper = this.nativeFailed ? null : resolveNativeHelperPath();
+    const helper = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : resolveNativeHelperPath();
     if (!helper) return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
     // One native, HWND-bound frame. PrintWindow may stall, so time out only
     // this child without blocking the persistent input/OCR helper.

@@ -142,7 +142,9 @@ test('RC6 Local Agent Memory: narrow atomic upsert preserves archive & goals, Cl
 });
 
 test('RC6 Trade: Foil exact base cohort required, exactCohortLabel accurate, broadened seller URL omits uncatalogued base, shared queryId preserves per-card provenance', async () => {
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc6-trade-'));
+  try {
+  const trade = new Poe2TradeClient(tradeTmp);
   trade.resolveCanonicalBaseType = async () => ({ matched: false, catalogLoaded: true, baseType: 'Runemastered Greaves' });
   trade._fetchJson = async (url) => {
     if (String(url).includes('/search/')) return { id: 'q_foil_base_miss', total: 2, result: ['f1', 'o1'] };
@@ -192,6 +194,9 @@ test('RC6 Trade: Foil exact base cohort required, exactCohortLabel accurate, bro
   assert.equal(broadPage2.relaxed, true);
   assert.equal(broadPage2.statlessFallback, true);
   assert.equal(strictPage2.relaxed, false);
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 });
 
 test('RC6 KB Gate & Act Parser: compact Acts, through/or, Act 10 rejection, dynamic questions blocked, Venom Draught covered', () => {
@@ -278,6 +283,14 @@ test('RC6 Server & Council: final-round empty answer rejected, Council truncatio
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-srv-rc6-'));
   let mode = 'sim-only-r2';
   const fetchImpl = async () => {
+    if (mode === 'seed-sim') {
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'stats' }] }) }, finish_reason: 'stop' }],
+        }),
+      };
+    }
     if (mode === 'sim-only-r2') {
       return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ answer: '', simRequests: [{ kind: 'whatif', label: 'Extra' }] }) }, finish_reason: 'stop' }] }) };
     }
@@ -352,11 +365,21 @@ test('RC6 Server & Council: final-round empty answer rejected, Council truncatio
   };
   try {
     // 1. Final simulation round (simRound=2) with empty answer + simRequests must fail (not return 200 empty answer!)
+    mode = 'seed-sim';
+    const seedR0 = await postJson('/api/build/chat', {
+      build: { characterName: 'TestExile', level: 80, className: 'Witch', stats: { life: 2000 } },
+      question: 'Help',
+      simRound: 0,
+    });
+    assert.equal(seedR0.status, 200);
+    assert.ok(seedR0.body.simFollowupToken, 'Round 0 sim request must mint a bound simFollowupToken');
     mode = 'sim-only-r2';
     const emptyR2 = await postJson('/api/build/chat', {
       build: { characterName: 'TestExile', level: 80, className: 'Witch', stats: { life: 2000 } },
       question: 'Help',
       simRound: 2,
+      isSimFollowup: true,
+      simFollowupToken: seedR0.body.simFollowupToken,
     });
     assert.equal(emptyR2.status, 500);
 

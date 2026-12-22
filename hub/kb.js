@@ -35,7 +35,7 @@ function extractActNumbers(text) {
   const str = String(text || '').toLowerCase();
   // Match compact & spaced Acts ("Act3", "Act 3", "Acts1-3"), lists ("Acts 1, 2, and 3", "Act 1 or 2"),
   // and ranges ("Acts 1-3", "Acts 1 to 3", "Acts 1 through 3") while rejecting multi-digit numbers like "Act 10".
-  const clauseRe = /\bacts?\s*([1-6](?!\d)(?:\s*(?:,\s*(?:and\b|or\b|&)|,|&|\band\b|\bor\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?[1-6](?!\d))*)/g;
+  const clauseRe = /\bacts?\s*([1-6](?!\d)(?:\s*(?:,\s*(?:and\b|or\b|plus\b|&)|,|&|\+|\band\b|\bor\b|\bplus\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?[1-6](?!\d))*)/g;
   for (const m of str.matchAll(clauseRe)) {
     const chunk = m[1];
     // First expand every range ("1-3", "1 to 3", "1 through 3", "4–6") inside the clause
@@ -117,16 +117,31 @@ class KnowledgeBase {
       if (!body) return;
       const zoneMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Zone:\*\*|Zone:)\s*([^\n]+)/i);
       const tagsMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Tags:\*\*|Tags:)\s*([^\n]+)/i);
-      const id = sha256(`${filename}::${currentHeading}`).slice(0, 12);
-      this.sections.push({
+      const qidMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
+      const sourceQuestionId = qidMatch ? qidMatch[1].trim() : null;
+      const id = sha256(`${filename}::${sourceQuestionId || currentHeading}`).slice(0, 12);
+      const entry = {
         id,
         sourceFile: filename,
         heading: currentHeading,
         body,
         zone: zoneMatch ? zoneMatch[1].trim() : null,
         tags: tagsMatch ? tagsMatch[1].split(',').map((t) => t.trim()).filter(Boolean) : [],
+        ...(sourceQuestionId ? { sourceQuestionId } : {}),
         digest: sha256(body).slice(0, 16),
-      });
+      };
+      // Later personal_notes entries with the same QuestionId or heading supersede earlier obsolete entries!
+      const dupIdx = this.sections.findIndex((s) =>
+        s.sourceFile === filename && (
+          (sourceQuestionId && s.sourceQuestionId === sourceQuestionId) ||
+          s.heading.toLowerCase() === currentHeading.toLowerCase()
+        )
+      );
+      if (dupIdx >= 0) {
+        this.sections[dupIdx] = entry;
+      } else {
+        this.sections.push(entry);
+      }
     };
 
     for (const line of text.split(/\r?\n/)) {
@@ -228,14 +243,14 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res|enough\s+(?:life|es|energy\s+shield|res|resist|dps|damage)|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|is\s+my\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*\s+(?:good|high|enough|ready|capped)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|ready\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
       /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery);
     if (isPersonalBuildOrReadinessQuestion) {
       return [];
     }
     const isExplicitStaticRewardQuantity =
       /\bhow\s+much\s+(?:permanent\s+)?(?:spirit|cold|fire|lightning|chaos|elemental|resist(?:ance)?|life|mana|passive|skill\s+points?|charm|stun|ailment)\b/i.test(effectiveQuery) &&
-      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\s+(?:the\s+)?[a-z])\b/i.test(effectiveQuery) &&
+      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\s+(?:the\s+)?[a-z]+)\b/i.test(effectiveQuery) &&
       !/\b(?:should\s+i\s+(?:have|get|aim|stack|bring)|before\s+(?:fighting|facing|entering)?|enough|need\s+(?:for|before|to\s+beat)|for\s+(?:the\s+)?act\s*\d|for\s+(?:the\s+)?(?:final\s+)?boss)\b/i.test(effectiveQuery);
     const isLiveMarketOrGearAdvice =
       /\b(?:prices?|pricing|costs?|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja)\b/i.test(effectiveQuery) ||
@@ -354,40 +369,82 @@ class KnowledgeBase {
     return hits.map((sec) => `[${sec.sourceFile} :: ${sec.heading}]\n${sec.body}`).join('\n\n');
   }
 
-  publishEntry({ title, body, zone = '', tags = [] }) {
-    const cleanTitle = String(title || '').trim().replace(/^#+\s*/, '');
-    const cleanBody = String(body || '').trim();
+  publishEntry({ title, body, zone = '', tags = [], sourceQuestionId = '', answerRevision = null }) {
+    const cleanTitle = String(title || '').replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^#+\s*/, '');
+    const cleanBody = String(body || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/^(#{1,2})(\s+)/gm, '###$2')
+      .trim();
     if (!cleanTitle || !cleanBody) {
       throw new Error('Title and body are required to save a Knowledge Base note.');
     }
+    const cleanQid = String(sourceQuestionId || '').replace(/[\r\n]+/g, ' ').trim();
+    const cleanRev = Number.isInteger(Number(answerRevision)) && Number(answerRevision) > 0 ? Number(answerRevision) : null;
 
     let existing = '';
     if (fs.existsSync(this.personalNotesPath)) {
-      existing = fs.readFileSync(this.personalNotesPath, 'utf8').trimEnd();
+      existing = fs.readFileSync(this.personalNotesPath, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
     } else {
       existing = '# Personal PoE2 Knowledge Base Notes\n\nSaved AI answers and custom PoE2 notes appear here.';
     }
 
     const metaLines = [];
-    if (zone && String(zone).trim()) metaLines.push(`- **Zone:** ${String(zone).trim()}`);
+    if (zone && String(zone).trim()) metaLines.push(`- **Zone:** ${String(zone).replace(/[\r\n]+/g, ' ').trim()}`);
     const cleanTags = Array.isArray(tags)
-      ? tags.map((t) => String(t).trim()).filter(Boolean)
-      : String(tags || '').split(',').map((t) => t.trim()).filter(Boolean);
+      ? tags.map((t) => String(t).replace(/[\r\n]+/g, ' ').trim()).filter(Boolean)
+      : String(tags || '').split(',').map((t) => t.replace(/[\r\n]+/g, ' ').trim()).filter(Boolean);
     if (cleanTags.length) metaLines.push(`- **Tags:** ${cleanTags.join(', ')}`);
+    if (cleanQid) metaLines.push(`- **QuestionId:** ${cleanQid}`);
+    if (cleanRev) metaLines.push(`- **Revision:** ${cleanRev}`);
     metaLines.push(`- **Saved:** ${new Date().toISOString().slice(0, 10)}`);
 
-    const block = `\n\n## ${cleanTitle}\n${metaLines.join('\n')}\n\n${cleanBody}\n`;
-    atomicWriteText(this.personalNotesPath, existing + block);
+    const newSection = `## ${cleanTitle}\n${metaLines.join('\n')}\n\n${cleanBody}`;
+
+    // Supersede any previous personal_notes section with the same QuestionId or identical heading
+    // so corrected answers replace obsolete advice cleanly instead of leaving duplicate sections!
+    const rawLines = existing.split('\n');
+    const preamble = [];
+    const blocks = [];
+    let curBlock = null;
+    for (const ln of rawLines) {
+      if (ln.startsWith('## ')) {
+        if (curBlock) blocks.push(curBlock);
+        curBlock = { heading: ln.replace(/^##\s+/, '').trim(), lines: [ln] };
+      } else if (curBlock) {
+        curBlock.lines.push(ln);
+      } else {
+        preamble.push(ln);
+      }
+    }
+    if (curBlock) blocks.push(curBlock);
+
+    const keptBlocks = blocks.filter((b) => {
+      const bText = b.lines.join('\n');
+      const bQidMatch = bText.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
+      const bQid = bQidMatch ? bQidMatch[1].trim() : '';
+      if (cleanQid && bQid && bQid === cleanQid) return false;
+      if (b.heading.toLowerCase() === cleanTitle.toLowerCase()) return false;
+      return true;
+    });
+
+    const parts = [preamble.join('\n').trimEnd(), ...keptBlocks.map((b) => b.lines.join('\n').trimEnd()), newSection].filter(Boolean);
+    atomicWriteText(this.personalNotesPath, `${parts.join('\n\n')}\n`);
     this.reload();
 
-    const created = this.sections.find((s) => s.sourceFile === 'personal_notes.md' && s.heading === cleanTitle);
+    const created = this.sections.find((s) =>
+      s.sourceFile === 'personal_notes.md' && (
+        (cleanQid && s.sourceQuestionId === cleanQid) ||
+        s.heading === cleanTitle
+      )
+    );
     return created || {
-      id: sha256(`personal_notes.md::${cleanTitle}`).slice(0, 12),
+      id: sha256(`personal_notes.md::${cleanQid || cleanTitle}`).slice(0, 12),
       sourceFile: 'personal_notes.md',
       heading: cleanTitle,
       body: cleanBody,
       zone: zone || null,
       tags: cleanTags,
+      ...(cleanQid ? { sourceQuestionId: cleanQid } : {}),
     };
   }
 }

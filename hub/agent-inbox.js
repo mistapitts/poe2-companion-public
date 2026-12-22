@@ -673,6 +673,26 @@ class AgentInboxManager extends EventEmitter {
     const answerText = String(payload.answer || payload.body || '').trim();
     if (!answerText) throw new Error('answer text is required');
 
+    const incomingSource = payload.source === 'file' ? 'file' : 'api';
+    const incomingMtimeMs = Number.isFinite(Number(payload.sourceMtimeMs)) ? Number(payload.sourceMtimeMs) : 0;
+    const prevAnsweredAtMs = q?.answeredAt ? (Date.parse(q.answeredAt) || 0) : 0;
+    const prevSourceMtimeMs = Number.isFinite(Number(q?.answer?.sourceMtimeMs)) ? Number(q.answer.sourceMtimeMs) : 0;
+    const prevRev = Number.isInteger(Number(q?.answerRevision || q?.answer?.answerRevision))
+      ? Number(q?.answerRevision || q?.answer?.answerRevision)
+      : (q?.status === 'answered' ? 1 : 0);
+
+    // Reject older file-based answers that would revert a newer API or file revision!
+    if (q && q.status === 'answered' && incomingSource === 'file' && incomingMtimeMs > 0) {
+      const highWaterMs = Math.max(prevAnsweredAtMs, prevSourceMtimeMs);
+      if (incomingMtimeMs <= highWaterMs) {
+        return q.answer;
+      }
+    }
+
+    const nowMs = Math.max(Date.now(), prevAnsweredAtMs + 1, incomingMtimeMs || 0);
+    const answeredAtIso = new Date(nowMs).toISOString();
+    const nextRevision = prevRev + 1;
+
     const firstLine = answerText.split('\n').find((l) => l.trim()) || '';
     const record = {
       questionId: cleanId,
@@ -685,12 +705,17 @@ class AgentInboxManager extends EventEmitter {
       agentName: String(payload.agentName || 'Local AI Agent').trim(),
       // Only auto-publish to KB when answering a genuine tracked question
       saveToKb: Boolean(q) && payload.saveToKb !== false,
-      answeredAt: new Date().toISOString(),
+      answeredAt: answeredAtIso,
+      answerRevision: nextRevision,
+      answerSource: incomingSource,
+      ...(incomingMtimeMs > 0 ? { sourceMtimeMs: incomingMtimeMs } : {}),
     };
 
     if (q && found?.jsonPath) {
       q.status = 'answered';
       q.answeredAt = record.answeredAt;
+      q.answerRevision = nextRevision;
+      q.answerSource = incomingSource;
       q.answer = record;
       fs.writeFileSync(found.jsonPath, JSON.stringify(q, null, 2), 'utf8');
     }
@@ -702,6 +727,7 @@ class AgentInboxManager extends EventEmitter {
   scanAnswersFolder() {
     const delivered = [];
     const scannedDirs = new Set();
+    const candidates = [];
     for (const target of this._getAllActiveTargets()) {
       const dirKey = target.answersDir.toLowerCase();
       if (scannedDirs.has(dirKey)) continue;
@@ -737,38 +763,72 @@ class AgentInboxManager extends EventEmitter {
           this.processedFiles.add(mtimeKey);
           continue;
         }
-        const q = this.getQuestion(baseId);
-        if (!q) {
+        candidates.push({ fullPath, name, ext, baseId, mtimeMs: st.mtimeMs, mtimeKey });
+      }
+    }
+
+    // Process newest answer files first so when both <id>.json and <id>.md exist,
+    // only the latest file wins and older sibling files are marked processed without reverting it!
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+
+    for (const cand of candidates) {
+      const { fullPath, ext, baseId, mtimeMs, mtimeKey } = cand;
+      const q = this.getQuestion(baseId);
+      if (!q) {
+        this.processedFiles.add(mtimeKey);
+        continue;
+      }
+      const savedAnsweredAtMs = q.answeredAt ? (Date.parse(q.answeredAt) || 0) : 0;
+      const savedSourceMtimeMs = Number.isFinite(Number(q.answer?.sourceMtimeMs)) ? Number(q.answer.sourceMtimeMs) : 0;
+      const highWaterMs = Math.max(savedAnsweredAtMs, savedSourceMtimeMs);
+      // Never let an older or equal-mtime file on disk overwrite or re-announce an already-saved answer after restart!
+      if (q.status === 'answered' && highWaterMs > 0 && mtimeMs <= highWaterMs) {
+        this.processedFiles.add(mtimeKey);
+        continue;
+      }
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf8').trim();
+        if (!raw) {
+          if (q.status === 'answered' && Date.now() - mtimeMs > 3000) this.processedFiles.add(mtimeKey);
+          continue;
+        }
+        let payload;
+        if (ext === '.json') {
+          payload = JSON.parse(raw);
+          payload.questionId = payload.questionId || baseId;
+        } else {
+          const titleMatch = raw.match(/^#\s+(.+)$/m);
+          payload = {
+            questionId: baseId,
+            title: titleMatch ? titleMatch[1].trim() : (q?.question || baseId),
+            answer: raw.replace(/^#\s+.+\r?\n+/, '').trim() || raw,
+            agentName: 'Local AI Agent',
+            saveToKb: true,
+          };
+        }
+        const incomingAnswerText = String(payload.answer || payload.body || '').trim();
+        if (!incomingAnswerText) {
+          if (q.status === 'answered' && Date.now() - mtimeMs > 3000) this.processedFiles.add(mtimeKey);
+          continue;
+        }
+        if (q.status === 'answered' && String(q.answer?.answer || '').trim() === incomingAnswerText) {
           this.processedFiles.add(mtimeKey);
           continue;
         }
-        // If already answered, still allow a newly modified answer file (new mtimeKey) to update the answer if text changed!
-        try {
-          const raw = fs.readFileSync(fullPath, 'utf8').trim();
-          if (!raw) continue;
-          let payload;
-          if (ext === '.json') {
-            payload = JSON.parse(raw);
-            payload.questionId = payload.questionId || baseId;
-          } else {
-            const titleMatch = raw.match(/^#\s+(.+)$/m);
-            payload = {
-              questionId: baseId,
-              title: titleMatch ? titleMatch[1].trim() : (q?.question || baseId),
-              answer: raw.replace(/^#\s+.+\r?\n+/, '').trim() || raw,
-              agentName: 'Local AI Agent',
-              saveToKb: true,
-            };
-          }
-          if (q.status === 'answered' && String(q.answer?.answer || '').trim() === String(payload.answer || '').trim()) {
-            this.processedFiles.add(mtimeKey);
-            continue;
-          }
-          const rec = this.recordAnswer(payload.questionId, payload);
-          this.processedFiles.add(mtimeKey);
+        const rec = this.recordAnswer(payload.questionId, {
+          ...payload,
+          answer: incomingAnswerText,
+          source: 'file',
+          sourceMtimeMs: mtimeMs,
+        });
+        this.processedFiles.add(mtimeKey);
+        if (rec && rec.answerRevision > (Number(q.answerRevision || 0))) {
           delivered.push(rec);
-        } catch {
-          // File might still be mid-write; will retry on next poll tick
+        }
+      } catch {
+        // Broken stale file on an already-answered question should not be re-read on every poll forever
+        if (q.status === 'answered' && Date.now() - mtimeMs > 3000) {
+          this.processedFiles.add(mtimeKey);
         }
       }
     }

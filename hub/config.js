@@ -217,11 +217,18 @@ function loadConfig(settingsPath) {
       const migrateOverride = (defOv, savedOv) => {
         const merged = { ...defOv, ...(savedOv || {}) };
         if (merged.model) {
+          const modelStr = String(merged.model || '').trim();
+          const isHfOllamaModel = /^hf\.co\//i.test(modelStr);
+          // Clean up persisted RC7 Hugging Face overrides that were erroneously stamped with inferredProvider openrouter!
+          if (isHfOllamaModel && merged.provider === 'openrouter' && (merged.inferredProvider === true || savedProvider === 'ollama' || String(saved.aiModels?.ollama || '').trim() === modelStr)) {
+            delete merged.provider;
+            delete merged.inferredProvider;
+          }
           const explicitProv = PROVIDERS[merged.provider] ? merged.provider : null;
-          const matchesSavedOllamaModel = !explicitProv && savedProvider === 'ollama'
-            && String(saved.aiModels?.ollama || '').trim() === String(merged.model || '').trim();
+          const matchesSavedOllamaModel = !explicitProv && (savedProvider === 'ollama' || isHfOllamaModel)
+            && (String(saved.aiModels?.ollama || '').trim() === modelStr || isHfOllamaModel);
           const inferredCloudFamily = (!explicitProv && !matchesSavedOllamaModel) ? inferModelProviderFamily(merged.model) : null;
-          // Preserve explicit provider bindings (and custom Ollama model aliases matching saved aiModels.ollama),
+          // Preserve explicit provider bindings (and custom Ollama / hf.co/ model aliases),
           // while NEVER stamping an unbound legacy cloud override (e.g. claude-*) onto ollama!
           const ovProv = explicitProv || inferredCloudFamily || savedProvider;
           merged.model = migrateRetiredModelId(merged.model, ovProv);
@@ -231,6 +238,7 @@ function loadConfig(settingsPath) {
               merged.inferredProvider = true;
             } else {
               delete merged.provider;
+              delete merged.inferredProvider;
             }
           }
         }

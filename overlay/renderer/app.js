@@ -718,6 +718,8 @@ function applyCharacterUpdate(ch) {
     buildAdvisor?.onCharacterChanged?.(null);
     return;
   }
+  const wasUnverified = Boolean(state.autoCharacterUnverified);
+  const preservedZoneBeforeVerify = wasUnverified ? state.currentZone : null;
   state.autoCharacterUnverified = false;
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch?.name || '').trim().toLowerCase();
   if (!sameCharacter) {
@@ -731,6 +733,9 @@ function applyCharacterUpdate(ch) {
     state.currentZoneKbEntries = [];
     state.autoCharacter = ch ? { ...ch, furthestAct: null } : null;
     renderZoneGuideWidget();
+    if (preservedZoneBeforeVerify) {
+      loadZoneGuide(preservedZoneBeforeVerify);
+    }
   } else {
     state.autoCharacter = ch ? { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct } : null;
   }
@@ -739,7 +744,7 @@ function applyCharacterUpdate(ch) {
 }
 
 function getActiveCharProgress() {
-  const key = getActiveCharKey();
+  const key = getActiveCharKey() || 'default';
   const map = state.clientConfig?.characterProgress || {};
   return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
 }
@@ -2624,9 +2629,10 @@ function renderAskChatThread() {
   el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const reply = btn.dataset.reply || '';
-      if (reply && $('ask-input')) {
-        $('ask-input').value = reply;
-        submitAsk();
+      if (reply) {
+        // Keep Build Coach clarifications routed to Coach mode even after idle timeout,
+        // and send directly without overwriting any half-typed draft in the composer!
+        submitAsk({ overrideQuestion: reply, forceCoachMode: true });
       }
     });
   });
@@ -2757,7 +2763,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     .replace(/\r/g, '\n')
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l.length >= 3 && !/^(rarity:|item class:|item level:|tribute|favour|favor|defer|deferred|ritual|cost|click|right click|unique$|rare$|magic$|normal$|\d[\d,]*\s*tribute)/i.test(l));
+    .filter((l) => l.length >= 3 && !/^(rarity\s*:|item\s+class\s*:|item\s+level\s*:|tribute|favour|favor|defer|deferred|ritual|cost|click|right click|unique$|rare$|magic$|normal$|\d[\d,]*\s*tribute)/i.test(l));
   const bestQuery = cleaned[0] || effectiveInput;
   if (cleaned.length >= 2) {
     state.ritualLastFullInput = cleaned.join('\n');
@@ -2955,12 +2961,13 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   }
 }
 
-async function submitAsk() {
+async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {}) {
   if (state.askInFlight) return;
   if (state.liveDictation.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
     await finishLiveDictation({ waitForFinalMs: 1200 });
   }
-  const question = $('ask-input').value.trim();
+  const usingOverride = typeof overrideQuestion === 'string' && overrideQuestion.trim().length > 0;
+  const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
   const shots = getAskScreenshotsList();
   if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !shots.length) {
     $('ask-status').textContent = 'Type a question, dictate voice, or paste/attach a screenshot or item first.';
@@ -2969,7 +2976,7 @@ async function submitAsk() {
   }
   state.askInFlight = true;
   const submittedDraftId = state.askDraftId;
-  logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode) });
+  logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
 
   const addThinkingBubble = (label) => {
     const thread = $('ask-chat-thread');
@@ -2983,7 +2990,7 @@ async function submitAsk() {
     return el;
   };
 
-  const shouldUseCoach = !state.askAttachments.audioBase64 && (state.askCoachMode || isCharacterBuildQuestion(question));
+  const shouldUseCoach = !state.askAttachments.audioBase64 && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
   if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
     const enteringNow = !state.askCoachMode;
     enterAskCoachMode();
@@ -2992,7 +2999,7 @@ async function submitAsk() {
     }
     appendAskChatMessage({ role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
     const thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
-    $('ask-input').value = '';
+    if (!usingOverride) $('ask-input').value = '';
     $('ask-send-btn').disabled = true;
     $('ask-send-btn').textContent = '⏳ Thinking...';
     $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
@@ -4322,6 +4329,19 @@ async function runTradeSearch() {
       const riskPill = pfr
         ? `<span class="pricefix-pill ${escapeHtml(pfr.level || 'low')}" title="${escapeHtml(`Estimated ${pfr.score}% chance this Whisper-Only listing is price fixing.\n${(pfr.reasons || []).map((r) => `• ${r}`).join('\n')}`)}">${pfr.score >= 45 ? '⚠' : '✓'} ${pfr.score}% ${pfr.score >= 70 ? 'Price-Fix Risk' : pfr.score >= 45 ? 'Fix Risk' : 'Risk'}</span>`
         : '';
+      const variantLabels = [];
+      if (l.isFoil) variantLabels.push('Foil');
+      if (l.variant && !variantLabels.some((v) => v.toLowerCase() === String(l.variant).toLowerCase())) {
+        variantLabels.push(String(l.variant));
+      }
+      if (l.baseType && (res.baseTypeBroadened || /\b(?:runemastered|runeforged|foulborn|replica)\b/i.test(String(l.baseType)))) {
+        if (!variantLabels.some((v) => v.toLowerCase() === String(l.baseType).toLowerCase())) {
+          variantLabels.push(String(l.baseType));
+        }
+      }
+      const variantPill = variantLabels.length
+        ? `<span class="purchase-badge muted" title="Listing variant identity">${escapeHtml(variantLabels.join(' · '))}</span>`
+        : '';
       const actionLabel = hasWhisper ? 'Whisper' : targetListingUrl ? 'Open Trade ↗' : 'Unavailable';
       const ilvlHtml = l.ilvl ? `ilvl ${escapeHtml(String(l.ilvl))}` : '';
       const sellerHtml = targetListingUrl
@@ -4331,7 +4351,7 @@ async function runTradeSearch() {
         <span class="listing-price">${l.amount ?? '?'} ${escapeHtml(l.currency)}</span>
         <span class="muted">${ilvlHtml}</span>
         ${sellerHtml}
-        <span class="price-listing-badges">${purchasePill}${riskPill}</span>
+        <span class="price-listing-badges">${variantPill}${purchasePill}${riskPill}</span>
         <span class="muted">${escapeHtml(l.age)}</span>
         <button class="btn btn-secondary btn-sm" ${hasWhisper || targetListingUrl ? '' : 'disabled'}>${actionLabel}</button>
       `;
@@ -5961,12 +5981,16 @@ async function init() {
   $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
   $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-clear-btn')?.addEventListener('click', async () => {
+    const coachCleared = await window.POE2_BUILD_COACH_BRIDGE?.clearActiveChat?.({ silent: true });
+    if (coachCleared === false) {
+      showToast('Could Not Clear Chat', 'Build Coach is busy or saving failed — your chat history was preserved.');
+      return;
+    }
     const store = loadAskChatStore();
     store.archived = [...store.active.reverse(), ...store.archived].slice(0, 120);
     store.active = [];
     try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
     renderAskChatThread();
-    await window.POE2_BUILD_COACH_BRIDGE?.clearActiveChat?.({ silent: true });
     showToast('Chat Cleared', 'Earlier messages were saved in your archive.');
   });
   document.querySelectorAll('.ask-coach-starter-btn').forEach((btn) => {

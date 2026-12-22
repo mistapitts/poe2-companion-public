@@ -291,7 +291,9 @@ test('RC7 KB, PoB Parser, Trade & Currency: compound Act 10 rejected, personal s
   assert.deepEqual(qRes.unresolvedTargetMods, ['+20% increased Archon Buff Effect']);
 
   // Trade: Runemastered seller URL omits uncatalogued base even on 1st mixed sample, Shopper accepts Foil Unique frameType 9, unresolvedTargetMods propagates
-  const trade = new Poe2TradeClient(os.tmpdir());
+  const tradeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc7-trade-'));
+  try {
+  const trade = new Poe2TradeClient(tradeTmp);
   trade.resolveCanonicalBaseType = async () => ({ matched: false, catalogLoaded: true, baseType: 'Runemastered Greaves' });
   trade._fetchJson = async (url) => {
     if (String(url).includes('/search/')) return { id: 'q_rm_url', total: 2, result: ['u1', 'u2'] };
@@ -319,7 +321,7 @@ test('RC7 KB, PoB Parser, Trade & Currency: compound Act 10 rejected, personal s
   assert.equal(mappedFoil[0].isFoil, true);
 
   // Currency index normalizes Superior prefix while keeping Foil strictly scoped
-  const cur = new CurrencyRatesClient(os.tmpdir());
+  const cur = new CurrencyRatesClient(tradeTmp);
   cur.getCategory = async (_league, catId) => ({
     category: catId,
     categoryLabel: 'Unique Armour',
@@ -333,6 +335,9 @@ test('RC7 KB, PoB Parser, Trade & Currency: compound Act 10 rejected, personal s
   assert.ok(supHit, 'Superior prefix on baseType should still match catalog entry');
   const foilMiss = await cur.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Foil Trimmed Greaves');
   assert.equal(foilMiss, null, 'Foil base must NOT falsely match non-Foil catalog row');
+  } finally {
+    fs.rmSync(tradeTmp, { recursive: true, force: true });
+  }
 });
 
 test('RC7 Server Quick Help & Coach: all-currency budgets, unpriced item rejection, anointment budget cap, negative-DPS support filter, plain-text [1] citations allowed, capital Option A-D only', async () => {

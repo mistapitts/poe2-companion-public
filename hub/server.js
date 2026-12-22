@@ -94,6 +94,8 @@ function createLocalHubServer({
           body: record.answer,
           zone: record.zone || '',
           tags: ['agent-answer'],
+          sourceQuestionId: record.questionId || '',
+          answerRevision: record.answerRevision || null,
         });
       } catch {
         // ignore duplicate/empty
@@ -920,11 +922,32 @@ function createLocalHubServer({
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
       let divineExaltedRate = 120;
+      const shopperCurrencyExMap = {};
       try {
-        const rates = await currency.getRates(league);
-        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
+        const rates = typeof currency.getCategory === 'function'
+          ? await currency.getCategory(league, 'Currency', { requireConversionEvidence: true }).catch(() => null)
+          : await currency.getRates(league).catch(() => null);
+        const verified = rates && rates.exaltedConversionVerified !== false;
+        if (verified && rates?.divineExaltedRate && rates.divineExaltedRate > 10) {
+          divineExaltedRate = Math.round(rates.divineExaltedRate);
+          shopperCurrencyExMap.divine = Number(rates.divineExaltedRate);
+        }
+        if (verified && Array.isArray(rates?.rates)) {
+          for (const row of rates.rates) {
+            const nm = String(row?.name || '').trim().toLowerCase();
+            const exVal = Number(row?.exaltedValue);
+            if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
+            if (nm === 'mirror of kalandra') shopperCurrencyExMap.mirror = exVal;
+            else if (nm === 'divine orb') { shopperCurrencyExMap.divine = exVal; divineExaltedRate = Math.round(exVal); }
+            else if (nm === 'chaos orb') shopperCurrencyExMap.chaos = exVal;
+            else if (nm === 'orb of annulment') shopperCurrencyExMap.annul = exVal;
+            else if (nm === 'vaal orb') shopperCurrencyExMap.vaal = exVal;
+            else if (nm === 'orb of alchemy') shopperCurrencyExMap.alchemy = exVal;
+            else if (nm === 'regal orb') shopperCurrencyExMap.regal = exVal;
+          }
+        }
       } catch { /* fallback */ }
-      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
+      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, shopperCurrencyExMap);
       const snapshot = summarizeBuildForAi(build, analysis, playstyle, req.body?.pobLab || null);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
@@ -960,7 +983,7 @@ function createLocalHubServer({
               title: 'Multi-Slot Resist & Speed Bundle',
               why: 'Fixes multiple bottlenecks together inside your budget.',
               totalEstimatedCost: budgetCap.label,
-              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
+              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${Math.max(1, Math.floor(budgetCap.maxAmount / 2))} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
             },
             C: {
               title: 'Save Up for an Endgame Core Breakpoint',
@@ -1104,14 +1127,25 @@ function createLocalHubServer({
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
-        for (const item of opt.items) {
+        let remainingBundleEx = key === 'B' && opt.items.length > 1
+          ? Math.max(1, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * divineExaltedRate : budgetCap.maxAmount)))
+          : null;
+        for (let idx = 0; idx < opt.items.length; idx += 1) {
+          const item = opt.items[idx];
+          const remainingSlots = Math.max(1, opt.items.length - idx);
           const { currency: priceCurrency, maxPrice, minPrice } = normalizeShoppingItemPrice({
             item,
             key,
             itemCount: opt.items.length,
+            remainingBudgetEx: remainingBundleEx,
+            remainingItems: remainingSlots,
             budgetCap,
             divineExaltedRate,
           });
+          if (remainingBundleEx !== null) {
+            const usedEx = priceCurrency === 'divine' ? Math.round(Number(maxPrice || 0) * divineExaltedRate) : Number(maxPrice || 0);
+            remainingBundleEx = Math.max(1, remainingBundleEx - usedEx);
+          }
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
           const cleanUnique = normalizeUniqueName(item.uniqueName);
@@ -1409,26 +1443,30 @@ function createLocalHubServer({
         try {
           const lgStr = String(league || 'Conquerors of Wraeclast').slice(0, 60);
           const fetchRatesPromise = typeof currency.getCategory === 'function'
-            ? currency.getCategory(lgStr, 'Currency')
+            ? currency.getCategory(lgStr, 'Currency', { requireConversionEvidence: true })
             : currency.getRates(lgStr);
           const rates = await Promise.race([
             fetchRatesPromise,
             new Promise((resolve) => { rateTimer = setTimeout(() => resolve(null), 2500); rateTimer.unref?.(); }),
           ]);
-          if (rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 0) {
+          const conversionVerified = Boolean(rates && rates.exaltedConversionVerified !== false);
+          if (conversionVerified && rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 0) {
             liveCurrencyExMap.divine = Number(rates.divineExaltedRate);
           }
-          for (const row of (Array.isArray(rates?.rates) ? rates.rates : [])) {
-            const nm = String(row?.name || '').trim().toLowerCase();
-            const exVal = Number(row?.exaltedValue);
-            if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
-            if (nm === 'mirror of kalandra') liveCurrencyExMap.mirror = exVal;
-            else if (nm === 'divine orb') liveCurrencyExMap.divine = exVal;
-            else if (nm === 'chaos orb') liveCurrencyExMap.chaos = exVal;
-            else if (nm === 'orb of annulment') liveCurrencyExMap.annul = exVal;
-            else if (nm === 'vaal orb') liveCurrencyExMap.vaal = exVal;
-            else if (nm === 'orb of alchemy') liveCurrencyExMap.alchemy = exVal;
-            else if (nm === 'regal orb') liveCurrencyExMap.regal = exVal;
+          if (conversionVerified) {
+            for (const row of (Array.isArray(rates?.rates) ? rates.rates : [])) {
+              if (row?.exaltedConversionVerified === false) continue;
+              const nm = String(row?.name || '').trim().toLowerCase();
+              const exVal = Number(row?.exaltedValue);
+              if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
+              if (nm === 'mirror of kalandra') liveCurrencyExMap.mirror = exVal;
+              else if (nm === 'divine orb') liveCurrencyExMap.divine = exVal;
+              else if (nm === 'chaos orb') liveCurrencyExMap.chaos = exVal;
+              else if (nm === 'orb of annulment') liveCurrencyExMap.annul = exVal;
+              else if (nm === 'vaal orb') liveCurrencyExMap.vaal = exVal;
+              else if (nm === 'orb of alchemy') liveCurrencyExMap.alchemy = exVal;
+              else if (nm === 'regal orb') liveCurrencyExMap.regal = exVal;
+            }
           }
         } catch { /* live rates unavailable — handled fail-closed below */ } finally {
           if (rateTimer) clearTimeout(rateTimer);
@@ -1445,11 +1483,25 @@ function createLocalHubServer({
         if (u.startsWith('regal')) return 'regal';
         return 'exalted';
       };
-      // Parse full compound monetary expressions like "5 ex + 1 div", "10-20 ex", or "15 vaal".
+      // Parse monetary expressions ("5 ex + 1 div", "10-20 ex", "15 vaal", "10 chaos (~25 ex)",
+      // "~90 ex or 0.75 div", "1.5 div = 180 ex", "1.5 div / 180 ex", "20+ div")
+      // while treating "or", "=", "≈", "/", and parentheticals as alternatives rather than additive costs!
       const parseCostTerms = (rawCost) => {
-        const s = String(rawCost || '').replace(/,/g, '').replace(/[–—]/g, '-').toLowerCase().trim();
+        const unitPat = '(?:mirrors?|mir\\b|div(?:ine)?s?|d\\b|ex(?:alt(?:ed)?)?s?|exa\\b|ex\\b|e\\b|chaos|c\\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)';
+        const pricePat = `(?:~|≈)?\\s*\\d+(?:\\.\\d+)?(?:\\s*(?:-|to)\\s*\\d+(?:\\.\\d+)?)?\\s*${unitPat}`;
+        const s = String(rawCost || '')
+          .replace(/,/g, '')
+          .replace(/[–—]/g, '-')
+          // Strip ALL parenthetical notes/equivalents like "(~25 ex)", "(~1.5 div / 72 chaos)", "(ring + amulet)"
+          .replace(/\([^)]*\)/g, ' ')
+          // Strip alternative currency representations joined by "or", "=", "≈", or "/" (keep primary price only!)
+          .replace(new RegExp(`(?:\\s+(?:or)\\s+|\\s*(?:=|≈|\\/)\\s*)${pricePat}`, 'gi'), ' ')
+          // Normalize open-ended presets like "20+ div" without treating trailing "+" as an additive operator
+          .replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1')
+          .toLowerCase()
+          .trim();
         if (!s) return null;
-        const termRe = /(\d+(?:\.\d+)?)(?:\s*(?:-|to)\s*(\d+(?:\.\d+)?))?\s*(mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|e\b|chaos|c\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)/gi;
+        const termRe = new RegExp(`(\\d+(?:\\.\\d+)?)(?:\\s*(?:-|to)\\s*(\\d+(?:\\.\\d+)?))?\\s*(${unitPat})`, 'gi');
         const terms = [];
         let m;
         while ((m = termRe.exec(s)) !== null) {
@@ -1458,13 +1510,17 @@ function createLocalHubServer({
           terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[3]) });
         }
         if (!terms.length) return null;
-        // Reject compound expressions with unparsed trailing "+" or "&" currency segments (e.g. "5 ex + unknown")
-        const plusCount = (s.match(/[+&]|\band\b/gi) || []).length;
-        if (plusCount > 0 && terms.length <= plusCount) return null;
+        // Reject unparsed numeric compound segments (e.g. "5 ex + 10 unknown"), while allowing harmless prose like "~25 ex + craft"!
+        const unparsedCompoundNumericRe = /(?:[+&]|\band\b)\s*(?:~|≈)?\s*\d+/gi;
+        const numericPlusCount = (s.match(unparsedCompoundNumericRe) || []).length;
+        if (numericPlusCount > 0 && terms.length <= numericPlusCount) return null;
+        if (/(?:[+&]|\band\b)\s*(?:unknown|unpriced|tbd)\b/i.test(s)) return null;
         return terms;
       };
+      const isOpenEndedBudget = g === 'budget' && /\b\d+(?:\.\d+)?\s*\+\s*(?:mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|chaos)/i.test(String(budgetText || ''));
       const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText) : null;
-      const singleBudgetUnit = budgetTerms && budgetTerms.length === 1 ? budgetTerms[0].unit : null;
+      const singleBudgetUnit = budgetTerms && budgetTerms.every((t) => t.unit === budgetTerms[0].unit) ? budgetTerms[0].unit : null;
+      const singleBudgetTotal = singleBudgetUnit ? budgetTerms.reduce((s, t) => s + t.amount, 0) : null;
       const parseCostToEx = (rawCost) => {
         const terms = parseCostTerms(rawCost);
         if (!terms) return null;
@@ -1479,18 +1535,24 @@ function createLocalHubServer({
         }
         return total;
       };
-      const requestedBudgetEx = g === 'budget' && budgetText ? parseCostToEx(budgetText) : null;
+      const requestedBudgetEx = isOpenEndedBudget
+        ? 1e9
+        : (g === 'budget' && budgetText ? parseCostToEx(budgetText) : null);
       const costFitsBudget = (rawCost) => {
         if (g !== 'budget' || !budgetText) return true;
+        if (isOpenEndedBudget) {
+          return Boolean(parseCostTerms(rawCost));
+        }
         if (requestedBudgetEx !== null) {
           const c = parseCostToEx(rawCost);
           return c !== null && c <= requestedBudgetEx;
         }
-        // Offline / missing-rate fallback: only allow exact same-unit comparison (e.g., "5 regal" <= "10 regal")!
-        if (singleBudgetUnit) {
+        // Offline / missing-rate fallback: allow exact same-unit comparison including compound same-unit sums (e.g. "5 regal + 3 regal" <= "10 regal")!
+        if (singleBudgetUnit && singleBudgetTotal !== null) {
           const terms = parseCostTerms(rawCost);
-          if (terms && terms.length === 1 && terms[0].unit === singleBudgetUnit) {
-            return terms[0].amount <= budgetTerms[0].amount;
+          if (terms && terms.every((t) => t.unit === singleBudgetUnit)) {
+            const sum = terms.reduce((s, t) => s + t.amount, 0);
+            return sum <= singleBudgetTotal;
           }
         }
         return false;
@@ -1499,6 +1561,10 @@ function createLocalHubServer({
         if (g !== 'budget' || !budgetText || !opt) return true;
         const hasAgg = Boolean(String(opt.totalEstimatedCost || opt.totalEstimate || '').trim());
         const hasItems = Array.isArray(opt.items) && opt.items.length > 0;
+        if (isOpenEndedBudget) {
+          if (hasItems) return opt.items.every((it) => Boolean(parseCostTerms(it?.estimatedCost)));
+          return hasAgg && Boolean(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate));
+        }
         if (requestedBudgetEx !== null) {
           const aggCostEx = hasAgg ? parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate) : null;
           if (hasAgg && aggCostEx === null) return false;
@@ -1515,29 +1581,45 @@ function createLocalHubServer({
           }
           return aggCostEx !== null && aggCostEx <= requestedBudgetEx;
         }
-        // Offline same-unit reconciliation (e.g., budget "10 regal" when live rates are unavailable)
-        if (singleBudgetUnit) {
-          const aggTerms = hasAgg ? parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate) : null;
-          if (hasAgg && (!aggTerms || aggTerms.length !== 1 || aggTerms[0].unit !== singleBudgetUnit)) return false;
+        // Offline same-unit reconciliation (supports compound same-unit expressions like "4 regal + 2 regal" <= "10 regal")
+        if (singleBudgetUnit && singleBudgetTotal !== null) {
+          const sumSameUnit = (terms) => (terms && terms.every((t) => t.unit === singleBudgetUnit)
+            ? terms.reduce((s, t) => s + t.amount, 0)
+            : null);
+          const aggAmt = hasAgg ? sumSameUnit(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate)) : null;
+          if (hasAgg && aggAmt === null) return false;
           if (hasItems) {
             let sum = 0;
             for (const it of opt.items) {
-              const itTerms = parseCostTerms(it?.estimatedCost);
-              if (!itTerms || itTerms.length !== 1 || itTerms[0].unit !== singleBudgetUnit) return false;
-              sum += itTerms[0].amount;
+              const itAmt = sumSameUnit(parseCostTerms(it?.estimatedCost));
+              if (itAmt === null) return false;
+              sum += itAmt;
             }
-            const effectiveAmt = aggTerms ? Math.max(aggTerms[0].amount, sum) : sum;
-            return effectiveAmt <= budgetTerms[0].amount;
+            const effectiveAmt = aggAmt !== null ? Math.max(aggAmt, sum) : sum;
+            return effectiveAmt <= singleBudgetTotal;
           }
-          return Boolean(aggTerms && aggTerms[0].amount <= budgetTerms[0].amount);
+          return aggAmt !== null && aggAmt <= singleBudgetTotal;
         }
         return false;
+      };
+      const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate);
+      const isOptionAlreadyEquippedOnCurrentBuild = (opt) => {
+        if (!isStaleShopperPlan || !opt || !Array.isArray(opt.items) || !build?.equipped) return false;
+        return opt.items.some((it) => {
+          const uName = String(it?.uniqueName || '').trim().toLowerCase();
+          if (!uName) return false;
+          return Object.values(build.equipped).some((eq) =>
+            eq && String(eq.name || '').trim().toLowerCase() === uName
+          );
+        });
       };
       const hasShopperPlan = Boolean(shopperPlan && typeof shopperPlan === 'object' && Object.keys(rawShopOpts).length > 0);
       const isOptionEligible = (opt) => Boolean(
         opt &&
         typeof opt === 'object' &&
         opt.title &&
+        !isStaleShopperPlan &&
+        !isOptionAlreadyEquippedOnCurrentBuild(opt) &&
         optionFitsBudget(opt) &&
         (!Array.isArray(opt.items) || (
           opt.items.length > 0 &&
@@ -1619,7 +1701,17 @@ function createLocalHubServer({
         }
       }
       const maxSupportTierNow = Number(req.body?.playstyle?.maxSupportTier || 0);
-      for (const list of [pobLab?.supportGems?.availableNow, pobLab?.supportGems?.normal]) {
+      const allLabSupportLists = [
+        pobLab?.supportGems?.availableNow,
+        pobLab?.supportGems?.normal,
+        pobLab?.supportGems?.synergySupports,
+        pobLab?.supportGems?.utilitySupports,
+        pobLab?.supportGems?.lineageSupports,
+        ...((Array.isArray(pobLab?.additionalSkillSupports) ? pobLab.additionalSkillSupports : []).flatMap((sub) => [
+          sub?.availableNow, sub?.synergySupports, sub?.utilitySupports, sub?.lineageSupports,
+        ])),
+      ];
+      for (const list of allLabSupportLists) {
         if (!Array.isArray(list)) continue;
         for (const sg of list) {
           const nm = String(sg?.name || '').trim().toLowerCase();
@@ -1756,11 +1848,15 @@ function createLocalHubServer({
             if (/\b[Oo][Pp][Tt][Ii][Oo][Nn]\s+A\b/.test(str)) {
               keys.add('A');
             }
-            // Lowercase "option a" when used as a standalone label (end of clause or followed by verb/punctuation/conjunction),
+            // Lowercase "option a" when used as a standalone label (end of clause or followed by verb/adverb/punctuation/conjunction),
             // while sparing ordinary English prose like "good option a player can take"!
-            if (/\boption\s+a(?=$|[.,;:!?)}\-\/–—]|\s+(?:is|was|will|would|costs?|gives?|offers?|provides?|beats?|wins?|fits?|for|with|from|to|in|on|at|or|and|vs\.?|versus|—|-|:|\(|\[))/i.test(str)) {
+            if (/(?:^|[\s([:])option\s+a(?=$|[.,;:!?)}\-\/–—]|\s+(?:first|second|next|now|right|instead|then|too|either|before|after|over|if|when|since|because|is|was|will|would|costs?|gives?|offers?|provides?|beats?|wins?|fits?|for|with|from|to|in|on|at|or|and|vs\.?|versus|—|-|:|\(|\[))/i.test(str)) {
               keys.add('A');
             }
+            if (/\b(?:first|1st)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('A');
+            if (/\b(?:second|2nd)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('B');
+            if (/\b(?:third|3rd)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('C');
+            if (/\b(?:fourth|4th)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('D');
             return keys;
           };
           const refKeys = extractReferencedOptionKeys(s);
@@ -1771,7 +1867,8 @@ function createLocalHubServer({
             if (bt.length >= 4 && sLower.includes(bt)) return true;
           }
           for (const bl of blockedLabItemNames) {
-            if (bl.length >= 4 && sLower.includes(bl)) return true;
+            const escBl = bl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (bl.length >= 4 && new RegExp(`(?<![a-z0-9])${escBl}(?![a-z0-9])`, 'i').test(sLower)) return true;
           }
           return false;
         };
@@ -1823,16 +1920,20 @@ function createLocalHubServer({
   const coachSimTurnBindings = new Map();
   function computeCoachProviderFingerprint(cfg, { useCouncil = false, councilCheck = null, feat = null } = {}) {
     if (useCouncil === true && councilCheck) {
-      const activeSlots = (councilCheck.slots || []).slice(0, councilCheck.slotCount).map((s) => ({
+      const activeSlots = (councilCheck.slots || []).slice(0, councilCheck.slotCount).map((s, idx) => ({
+        index: idx,
         provider: s.provider,
         model: s.model,
         effort: s.effort || '',
+        ready: Boolean(s.provider === 'ollama' || String(cfg?.apiKeys?.[s.provider] || '').trim()),
+        baseUrl: s.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '',
       }));
       return JSON.stringify({
         aiMode: cfg?.aiMode || '',
         useCouncil: true,
         slotCount: councilCheck.slotCount,
         arbiterSlotIndex: councilCheck.arbiterSlotIndex,
+        readySlotIndices: activeSlots.filter((s) => s.ready).map((s) => s.index),
         slots: activeSlots,
       });
     }
@@ -1843,6 +1944,7 @@ function createLocalHubServer({
       provider: f?.provider || '',
       model: f?.model || '',
       baseUrl: f?.baseUrl || '',
+      ready: Boolean(f?.provider === 'ollama' || String(f?.apiKey || '').trim()),
       reasoningEffort: f?.reasoningEffort || '',
     });
   }
@@ -2028,7 +2130,7 @@ function createLocalHubServer({
         councilCheck,
         feat,
       });
-      if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim())) {
+      if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();
         const cleanTok = String(simFollowupToken || '').trim();
         const bound = cleanTok ? coachSimTurnBindings.get(cleanTok) : null;

@@ -980,6 +980,13 @@ local function loadBuildXml(xmlText, name, opts)
   -- Commit active state ONLY after PoB2 validates & computes the build cleanly!
   currentRawXml = xmlText
   currentCharName = nextCharName
+  -- Snapshot the player's ORIGINAL build.configTab.input BEFORE any scenario (unbuffed/mapping/bossing) mutates it!
+  originalConfigInput = {}
+  if build.configTab and build.configTab.input then
+    for k, v in pairs(build.configTab.input) do
+      originalConfigInput[k] = v
+    end
+  end
 
   local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
   local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
@@ -2263,6 +2270,13 @@ local function simulateBundle(itemsList, selectedSkillGroups)
   local afterSnaps, afterPrimaryRaw = nil, nil
 
   local okSim, simErr = pcall(function()
+    if req.exportXml and build.configTab and build.configTab.input then
+      local snap = {}
+      for k, v in pairs(build.configTab.input) do
+        snap[k] = v
+      end
+      req._savedConfigInput = snap
+    end
     pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
 
     -- Always process Weapon 1 before Weapon 2 so 2H weapons cleanly guard against conflicting offhands!
@@ -2528,6 +2542,13 @@ local function simulateWhatIf(req)
   local charLvl = num(build.characterLevel, 1)
 
   local okSim, simErr = pcall(function()
+    if req.exportXml and build.configTab and build.configTab.input then
+      local snap = {}
+      for k, v in pairs(build.configTab.input) do
+        snap[k] = v
+      end
+      req._savedConfigInput = snap
+    end
     pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
 
     -- 1. Verified PoB2 Config overrides (mapped to real ConfigOptions.lua keys; unsupported keys reported honestly!)
@@ -2780,6 +2801,8 @@ local function simulateWhatIf(req)
       table.insert(itemsToEquip, { slot = req.slot or "", itemText = tostring(req.itemText) })
     end
     local usedSlots = {}
+    local equippedItemCount = 0
+    local failedItemCount = 0
     for _, entry in ipairs(itemsToEquip) do
       local okItem, itemObj = pcall(function() return new("Item"):Item(entry.itemText) end)
       if okItem and itemObj and itemObj.base and build.itemsTab and build.itemsTab.slots then
@@ -2794,16 +2817,26 @@ local function simulateWhatIf(req)
           if itemObj.id then
             slotObj:SetSelItemId(itemObj.id)
             table.insert(parsedItems, itemObj)
+            equippedItemCount = equippedItemCount + 1
             if slot == "Weapon 1" and isTwoHandedNoOffhand(itemObj) and build.itemsTab.slots["Weapon 2"] then
               build.itemsTab.slots["Weapon 2"]:SetSelItemId(0)
             end
             table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
+          else
+            failedItemCount = failedItemCount + 1
           end
+        else
+          failedItemCount = failedItemCount + 1
+          table.insert(notes, "Slot not found in PoB2: " .. tostring(slot))
         end
       else
+        failedItemCount = failedItemCount + 1
         table.insert(notes, "Could not parse item for " .. tostring(entry.slot or "slot"))
       end
     end
+    req._appliedItemCount = equippedItemCount
+    req._failedItemCount = failedItemCount
+    req._requestedItemCount = #itemsToEquip
 
     -- 5. Legal passive tree allocations/removals (using PoB2 AllocNode/DeallocNode) + legal Amulet Anoint enchant!
     local touchedTree = false
@@ -2879,13 +2912,31 @@ local function simulateWhatIf(req)
     -- 6. Rebuild & measure ALL pinned target skill groups cleanly!
     afterSnaps, afterPrimaryRaw = measurePinnedGroups(pinnedGroups)
 
-    -- 7. Optional full PoB2 share code XML export before cleanup
+    -- 7. Optional full PoB2 share code XML export before cleanup:
+    -- Refuse export if requested item swaps applied 0 items, and restore original build.configTab.input before SaveDB!
     if afterPrimaryRaw and req.exportXml and currentRawXml and build.SaveDB then
-      local okExp, expRes = pcall(function() return build:SaveDB("code") end)
-      if okExp and type(expRes) == "string" and expRes:find("<PathOfBuilding") then
-        exportedXml = expRes
-      elseif not okExp then
-        exportErr = tostring(expRes)
+      if (req._requestedItemCount or 0) > 0 and (req._appliedItemCount or 0) == 0 then
+        exportErr = "No valid PoE 2 item could be parsed and equipped into " .. tostring(req.slot or "the target slot")
+      else
+        local restoreSrc = (type(originalConfigInput) == "table" and next(originalConfigInput) ~= nil)
+          and originalConfigInput
+          or req._savedConfigInput
+        if type(restoreSrc) == "table" and build.configTab and build.configTab.input then
+          local cfgTbl = build.configTab.input
+          for k in pairs(cfgTbl) do
+            if restoreSrc[k] == nil then cfgTbl[k] = nil end
+          end
+          for k, v in pairs(restoreSrc) do
+            cfgTbl[k] = v
+          end
+          rebuildCalcs()
+        end
+        local okExp, expRes = pcall(function() return build:SaveDB("code") end)
+        if okExp and type(expRes) == "string" and expRes:find("<PathOfBuilding") then
+          exportedXml = expRes
+        elseif not okExp then
+          exportErr = tostring(expRes)
+        end
       end
     end
   end)
@@ -2946,6 +2997,8 @@ local function simulateWhatIf(req)
     after = after,
     exportedXml = exportedXml,
     exportErr = exportErr,
+    appliedItemCount = req._appliedItemCount or 0,
+    failedItemCount = req._failedItemCount or 0,
   }
 end
 
