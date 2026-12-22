@@ -45,6 +45,7 @@ const {
 const {
   detectPoe2WasdMode,
   resolveEffectivePriceCheckHotkey,
+  formatHotkeyDisplay,
 } = require('./wasd-guard');
 
 const pobEngine = new Pob2HeadlessEngine();
@@ -668,10 +669,10 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
     if (!size.width || !size.height) return 'unknown';
 
     const cropRect = {
-      x: Math.floor(size.width * 0.22),
+      x: Math.floor(size.width * 0.04),
       y: 0,
-      width: Math.max(1, Math.floor(size.width * 0.56)),
-      height: Math.max(1, Math.floor(size.height * 0.82)),
+      width: Math.max(1, Math.floor(size.width * 0.92)),
+      height: Math.max(1, Math.floor(size.height * 0.88)),
     };
     const croppedPng = thumb.crop(cropRect).toPNG();
     tmpPath = path.join(os.tmpdir(), `poe2-pause-check-${process.pid}-${Date.now()}.png`);
@@ -697,35 +698,42 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
 }
 
 async function maybePausePoe2BeforeOpening({ capturedFrame, expectedIdentity } = {}) {
-  const cfg = loadClientConfig();
-  const inSafeZone = isSafeTownOrHideout(logWatcher?.currentZone);
-  if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
-  if (cfg.slimMode) return { paused: false, inSafeZone, reason: 'slim-mode' };
-  if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
-  if (cfg.skipPauseInTown !== false && inSafeZone) {
-    return { paused: false, inSafeZone: true, reason: 'safe-town' };
+  if (maybePausePoe2BeforeOpening._inFlight) {
+    return maybePausePoe2BeforeOpening._inFlight;
   }
-  const identity = expectedIdentity === undefined ? await winInput.getForegroundPoe2Identity() : expectedIdentity;
-  if (!identity || await winInput.getForegroundPoe2Identity() !== identity) {
-    return { paused: false, inSafeZone, reason: 'not-focused' };
-  }
-  // Avoid an undisclosed initial screenshot even for local-only pause OCR.
-  // A screen hotkey already provides its single explicitly authorized frame.
-  if (capturedFrame === undefined && cfg.jitSeen?.screenCapture) {
-    capturedFrame = (await captureGameFrame(identity)).dataUrl;
-  }
-  const pauseState = await isPoe2ScreenAlreadyPaused(capturedFrame);
-  if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
-    overlayPausedGame = true;
-    return { paused: true, inSafeZone, reason: 'already-paused' };
-  }
-  if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
+  const run = async () => {
+    const cfg = loadClientConfig();
+    const inSafeZone = isSafeTownOrHideout(logWatcher?.currentZone);
+    if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
+    if (cfg.slimMode) return { paused: false, inSafeZone, reason: 'slim-mode' };
+    if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
+    if (cfg.skipPauseInTown !== false && inSafeZone) {
+      return { paused: false, inSafeZone: true, reason: 'safe-town' };
+    }
+    const identity = expectedIdentity === undefined ? await winInput.getForegroundPoe2Identity() : expectedIdentity;
+    if (!identity || await winInput.getForegroundPoe2Identity() !== identity) {
+      return { paused: false, inSafeZone, reason: 'not-focused' };
+    }
+    // Avoid an undisclosed initial screenshot even for local-only pause OCR.
+    // A screen hotkey already provides its single explicitly authorized frame.
+    if (capturedFrame === undefined && cfg.jitSeen?.screenCapture) {
+      capturedFrame = (await captureGameFrame(identity)).dataUrl;
+    }
+    const pauseState = await isPoe2ScreenAlreadyPaused(capturedFrame);
+    if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
+      overlayPausedGame = true;
+      return { paused: true, inSafeZone, reason: 'already-paused' };
+    }
+    if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
-  const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
-  if (res?.ok && res.value === 'dispatched') {
-    return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
-  }
-  return { paused: false, inSafeZone, reason: 'pause-failed' };
+    const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
+    if (res?.ok && res.value === 'dispatched') {
+      return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
+    }
+    return { paused: false, inSafeZone, reason: 'pause-failed' };
+  };
+  maybePausePoe2BeforeOpening._inFlight = run().finally(() => { maybePausePoe2BeforeOpening._inFlight = null; });
+  return maybePausePoe2BeforeOpening._inFlight;
 }
 
 let askScreenshotInFlight = false;
@@ -914,6 +922,10 @@ function registerPrimaryHotkeys(cfg) {
     savedHotkey: hk.priceCheck,
     customized: Boolean(cfg.priceCheckHotkeyCustomized),
   });
+  // Persist auto-switched F2 once WASD is detected so an uncertain (null) INI read later never snaps back to Ctrl+D.
+  if (wasdDetected === true && !cfg.priceCheckHotkeyCustomized && hk.priceCheck !== effectivePriceCheckKey) {
+    saveClientConfig({ hotkeys: { ...hk, priceCheck: effectivePriceCheckKey }, wasdAutoSwitchedNoticePending: true });
+  }
   tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
   tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
   tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
@@ -1256,7 +1268,7 @@ function updateTrayStatusMenu() {
       click: () => triggerAskMode({ includeItem: false, includeScreenshot: false }),
     },
     {
-      label: 'Price Check & Waystone Danger (Ctrl+D)',
+      label: `Price Check & Waystone Danger (${formatHotkeyDisplay(resolveEffectivePriceCheckHotkey({ wasdDetected: detectPoe2WasdMode(), savedHotkey: cfg.hotkeys?.priceCheck, customized: Boolean(cfg.priceCheckHotkeyCustomized) }))})`,
       click: () => triggerPriceCheck(),
     },
     {
@@ -1412,7 +1424,22 @@ async function initializeAcceptedServices(cfg) {
 function registerLegalIpc() {
   ipcMain.handle('overlay:get-legal-status', () => legalStatus(loadClientConfig()));
   ipcMain.handle('overlay:get-legal-document', (_e, kind) => readLegalDocument(kind));
-  ipcMain.handle('overlay:get-client-config', () => loadClientConfig());
+  ipcMain.handle('overlay:get-client-config', () => {
+    const cfg = loadClientConfig();
+    const wasdDetected = detectPoe2WasdMode();
+    const effectivePriceCheckKey = resolveEffectivePriceCheckHotkey({
+      wasdDetected,
+      savedHotkey: cfg.hotkeys?.priceCheck,
+      customized: Boolean(cfg.priceCheckHotkeyCustomized),
+    });
+    return {
+      ...cfg,
+      hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
+      poe2WasdDetected: wasdDetected,
+      effectivePriceCheckHotkey: effectivePriceCheckKey,
+      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(effectivePriceCheckKey),
+    };
+  });
   ipcMain.handle('overlay:get-app-version', () => app.getVersion());
   ipcMain.handle('overlay:show-legal-welcome', () => {
     if (acceptedServicesStarted) return { ok: false, error: 'Welcome agreement already accepted.' };
@@ -1740,6 +1767,7 @@ function registerAcceptedRuntimeIpc() {
     const next = saveClientConfig(safePatch);
     if (safePatch.hotkeys !== undefined) {
       registerPrimaryHotkeys(next);
+      updateTrayStatusMenu();
     }
     if (safePatch.quickChatHotkeys !== undefined) {
       unregisterPoe2Macros();
@@ -1751,7 +1779,19 @@ function registerAcceptedRuntimeIpc() {
       applyAutoStartSetting(next.autoStartWithPoe2);
       updateTrayStatusMenu();
     }
-    return next;
+    const wasdDetected = detectPoe2WasdMode();
+    const effectivePriceCheckKey = resolveEffectivePriceCheckHotkey({
+      wasdDetected,
+      savedHotkey: next.hotkeys?.priceCheck,
+      customized: Boolean(next.priceCheckHotkeyCustomized),
+    });
+    return {
+      ...next,
+      hotkeys: { ...(next.hotkeys || {}), priceCheck: effectivePriceCheckKey },
+      poe2WasdDetected: wasdDetected,
+      effectivePriceCheckHotkey: effectivePriceCheckKey,
+      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(effectivePriceCheckKey),
+    };
   });
   ipcMain.handle('overlay:chat-command', async (_e, cmd) => {
     const res = await winInput.sendChatCommand(cmd);

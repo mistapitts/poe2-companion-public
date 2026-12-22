@@ -1,6 +1,6 @@
 # PoE2 Companion Privacy Notice
 
-**Version 1.0.0 — Public Edition**
+**Version 1.1.0 — Public Edition**
 
 ## 1. Scope and contact
 

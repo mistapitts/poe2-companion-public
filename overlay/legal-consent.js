@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 const REQUIRED_TERMS_VERSION = '1.0.0';
-const REQUIRED_PRIVACY_VERSION = '1.0.0';
+const REQUIRED_PRIVACY_VERSION = '1.1.0';
 
 function defaultLegalAcceptance() {
   return {

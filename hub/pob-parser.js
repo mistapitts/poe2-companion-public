@@ -1476,9 +1476,6 @@ function isChaosInoculationBuild(build) {
   if (checkNodeList(build.keystones) || checkNodeList(build.notables) || checkNodeList(build.allocatedNodes) || checkNodeList(build.passiveNodes)) {
     return true;
   }
-  if (typeof build.rawXml === 'string' && /Chaos Inoculation/i.test(build.rawXml)) {
-    return true;
-  }
   return false;
 }
 
@@ -1552,10 +1549,11 @@ function resolveTradeStatFilter(entry, statsIndex = null) {
   if (!statId && key) {
     statId = POE2_FALLBACK_STAT_IDS[key] || null;
   }
-  if (!statId && key) {
+  if (!statId && key && !/\//.test(parsed.template || '')) {
     // Handle shorthand phrases like "+60 Maximum Life", "25% Movement Speed", "+30% Elemental Res"
+    // (Skip slash-separated compound phrases like "+60 Life / Chaos Res" so a Life number never attaches to Chaos Res or Life!)
     if (/movement speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
-    else if (/maximum life|\blife\b/i.test(key) && !/energy shield|\bes\b|minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
+    else if (/maximum life|\blife\b/i.test(key) && !/[,]|energy shield|\bes\b|chaos|fire|cold|lightning|elemental|resist|\bres\b|spirit|mana|armour|evasion|minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
     else if (/spirit/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
     else if (/fire res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
     else if (/cold res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
@@ -1954,7 +1952,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     runeRecs.push(
       focusTick <= 3
         ? { label: 'Iron Rune / Expedition Noble Rune / Ele Soul Core in Weapon', reason: 'All elemental resists on target — stack raw damage, Expedition Runes, or Soul Cores!' }
-        : { label: 'Soul Core of Azcapa / Body Rune / Max-Res Soul Core', reason: 'All elemental resists on target — push max Life, Spirit, or defenses.' }
+        : isCi
+          ? { label: 'Iron Rune / Soul Core of Azcapa / Max-Res Soul Core', reason: 'All elemental resists on target — push Energy Shield, Spirit, or defenses (CI locks Life to 1).' }
+          : { label: 'Soul Core of Azcapa / Body Rune / Max-Res Soul Core', reason: 'All elemental resists on target — push max Life, Spirit, or defenses.' }
     );
   }
 

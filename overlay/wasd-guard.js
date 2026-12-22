@@ -12,28 +12,51 @@ const PRICE_CHECK_PRESETS = new Set([
   'CommandOrControl+D',
 ]);
 
-function getCandidatePoe2ConfigPaths() {
+function resolveElectronDocumentsDir() {
+  try {
+    const electron = require('electron');
+    if (typeof electron?.app?.getPath === 'function') {
+      return String(electron.app.getPath('documents') || '').trim();
+    }
+  } catch { /* Not running inside Electron main process */ }
+  return '';
+}
+
+function getCandidatePoe2ConfigPaths({ documentsDir = '' } = {}) {
   const candidates = [];
   const addDocs = (docsDir) => {
     if (!docsDir || typeof docsDir !== 'string') return;
     const full = path.join(docsDir, 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini');
     if (!candidates.includes(full)) candidates.push(full);
   };
-  const home = os.homedir();
-  addDocs(path.join(home, 'Documents'));
-  if (process.env.USERPROFILE) addDocs(path.join(process.env.USERPROFILE, 'Documents'));
+  const effectiveDocs = String(documentsDir || '').trim() || resolveElectronDocumentsDir();
+  if (effectiveDocs) addDocs(effectiveDocs);
   for (const envKey of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
     if (process.env[envKey]) addDocs(path.join(process.env[envKey], 'Documents'));
   }
+  const home = os.homedir();
   addDocs(path.join(home, 'OneDrive', 'Documents'));
+  addDocs(path.join(home, 'Documents'));
+  if (process.env.USERPROFILE) addDocs(path.join(process.env.USERPROFILE, 'Documents'));
   return candidates;
 }
 
-function getDefaultPoe2ConfigPath() {
-  const candidates = getCandidatePoe2ConfigPaths();
-  return candidates.find((p) => {
-    try { return fs.existsSync(p); } catch { return false; }
-  }) || candidates[0];
+function getDefaultPoe2ConfigPath(options = {}) {
+  const effectiveDocs = String(options?.documentsDir || '').trim() || resolveElectronDocumentsDir();
+  const candidates = getCandidatePoe2ConfigPaths({ ...options, documentsDir: effectiveDocs });
+  const existing = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    try {
+      if (fs.existsSync(candidates[i])) {
+        const stat = fs.statSync(candidates[i]);
+        existing.push({ path: candidates[i], mtimeMs: Number(stat?.mtimeMs || 0), priority: i });
+      }
+    } catch { /* ignore */ }
+  }
+  if (!existing.length) return candidates[0];
+  if (effectiveDocs && existing[0].priority === 0) return existing[0].path;
+  existing.sort((a, b) => b.mtimeMs - a.mtimeMs || a.priority - b.priority);
+  return existing[0].path;
 }
 
 function parsePoe2WasdFromIni(iniText) {
@@ -41,8 +64,16 @@ function parsePoe2WasdFromIni(iniText) {
   return /^\s*user_input_mode\s*=\s*wasd\b/im.test(iniText);
 }
 
-function detectPoe2WasdMode(configPath = null) {
-  const pathsToCheck = configPath ? [configPath] : getCandidatePoe2ConfigPaths();
+function detectPoe2WasdMode(configPathOrOptions = null) {
+  let pathsToCheck;
+  if (typeof configPathOrOptions === 'string' && configPathOrOptions.trim()) {
+    pathsToCheck = [configPathOrOptions];
+  } else {
+    const opts = configPathOrOptions && typeof configPathOrOptions === 'object' ? configPathOrOptions : {};
+    const best = getDefaultPoe2ConfigPath(opts);
+    const all = getCandidatePoe2ConfigPaths(opts);
+    pathsToCheck = [best, ...all.filter((p) => p !== best)];
+  }
   for (const candidate of pathsToCheck) {
     try {
       if (!candidate || !fs.existsSync(candidate)) continue;

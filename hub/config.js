@@ -20,6 +20,23 @@ function atomicWriteJson(filePath, data) {
 
 const VALID_EFFORTS = new Set(['', 'default', 'low', 'medium', 'high', 'xhigh', 'max']);
 
+const RETIRED_MODEL_MIGRATIONS = Object.freeze({
+  'claude-sonnet-4-5-20250929': PROVIDERS.anthropic.defaultModel,
+  'claude-sonnet-4-5': PROVIDERS.anthropic.defaultModel,
+  'claude-3-5-sonnet-20241022': PROVIDERS.anthropic.defaultModel,
+  'claude-3-5-sonnet-latest': PROVIDERS.anthropic.defaultModel,
+  'gpt-4o-mini': PROVIDERS.openai.defaultModel,
+  'gemini-2.5-flash': PROVIDERS.gemini.defaultModel,
+  'google/gemini-2.5-flash': PROVIDERS.openrouter.defaultModel,
+});
+
+function migrateRetiredModelId(modelId) {
+  const clean = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!clean) return clean;
+  const mapped = RETIRED_MODEL_MIGRATIONS[clean.toLowerCase()];
+  return mapped || clean;
+}
+
 function getDefaultModelCouncil() {
   return {
     enabled: true,
@@ -51,10 +68,11 @@ function normalizeModelCouncil(raw, fallbackCfg = null) {
     const base = defaults.slots[i];
     const incoming = rawSlots[i] && typeof rawSlots[i] === 'object' ? rawSlots[i] : {};
     const provider = PROVIDERS[incoming.provider] ? incoming.provider : base.provider;
-    const defaultModelForProvider = fallbackCfg?.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || base.model;
-    const model = typeof incoming.model === 'string' && incoming.model.trim()
-      ? incoming.model.trim().slice(0, 120)
-      : (incoming.provider && incoming.provider !== base.provider ? defaultModelForProvider : (base.model || defaultModelForProvider));
+    const defaultModelForProvider = migrateRetiredModelId(fallbackCfg?.aiModels?.[provider]) || PROVIDERS[provider]?.defaultModel || base.model;
+    const rawIncomingModel = typeof incoming.model === 'string' && incoming.model.trim()
+      ? migrateRetiredModelId(incoming.model.trim().slice(0, 120))
+      : '';
+    const model = rawIncomingModel || defaultModelForProvider;
     const effortRaw = typeof incoming.effort === 'string' ? incoming.effort.trim().toLowerCase() : base.effort;
     const effort = VALID_EFFORTS.has(effortRaw) ? (effortRaw === 'default' ? '' : effortRaw) : base.effort;
     slots.push({ provider, model, effort });
@@ -131,10 +149,19 @@ function loadConfig(settingsPath) {
   if (settingsPath && fs.existsSync(settingsPath)) {
     try {
       const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      const mergedAiModels = { ...defaults.aiModels, ...(saved.aiModels || {}) };
+      for (const prov of Object.keys(mergedAiModels)) {
+        mergedAiModels[prov] = migrateRetiredModelId(mergedAiModels[prov]) || defaults.aiModels[prov];
+      }
+      const migrateOverride = (defOv, savedOv) => {
+        const merged = { ...defOv, ...(savedOv || {}) };
+        if (merged.model) merged.model = migrateRetiredModelId(merged.model);
+        return merged;
+      };
       return {
         ...defaults,
         ...saved,
-        aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) },
+        aiModels: mergedAiModels,
         apiKeys: { ...defaults.apiKeys, ...(saved.apiKeys || {}) },
         agentSingleInbox: saved.agentSingleInbox !== false,
         agentFeatureInboxes: {
@@ -142,13 +169,13 @@ function loadConfig(settingsPath) {
           ...(saved.agentFeatureInboxes || {}),
         },
         aiFeatureOverrides: {
-          askAi: { ...defaults.aiFeatureOverrides.askAi, ...(saved.aiFeatureOverrides?.askAi || {}) },
-          goalTriage: { ...defaults.aiFeatureOverrides.goalTriage, ...(saved.aiFeatureOverrides?.goalTriage || {}) },
-          upgradeShopper: { ...defaults.aiFeatureOverrides.upgradeShopper, ...(saved.aiFeatureOverrides?.upgradeShopper || {}) },
-          buildCoach: { ...defaults.aiFeatureOverrides.buildCoach, ...(saved.aiFeatureOverrides?.buildCoach || {}) },
-          memoryRollover: { ...defaults.aiFeatureOverrides.memoryRollover, ...(saved.aiFeatureOverrides?.memoryRollover || {}) },
+          askAi: migrateOverride(defaults.aiFeatureOverrides.askAi, saved.aiFeatureOverrides?.askAi),
+          goalTriage: migrateOverride(defaults.aiFeatureOverrides.goalTriage, saved.aiFeatureOverrides?.goalTriage),
+          upgradeShopper: migrateOverride(defaults.aiFeatureOverrides.upgradeShopper, saved.aiFeatureOverrides?.upgradeShopper),
+          buildCoach: migrateOverride(defaults.aiFeatureOverrides.buildCoach, saved.aiFeatureOverrides?.buildCoach),
+          memoryRollover: migrateOverride(defaults.aiFeatureOverrides.memoryRollover, saved.aiFeatureOverrides?.memoryRollover),
         },
-        modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: { ...defaults.aiModels, ...(saved.aiModels || {}) } }),
+        modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: mergedAiModels }),
       };
     } catch {
       return defaults;

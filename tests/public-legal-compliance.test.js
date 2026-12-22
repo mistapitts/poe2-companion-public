@@ -209,7 +209,7 @@ test('first launch starts no API, log watcher, helper, hotkeys, or gameplay IPC 
   const stored = JSON.parse(fs.readFileSync(m.configPath, 'utf8')).legalAcceptance;
   assert.equal(stored.accepted, true);
   assert.equal(stored.termsVersion, '1.0.0');
-  assert.equal(stored.privacyVersion, '1.0.0');
+  assert.equal(stored.privacyVersion, '1.1.0');
   assert.equal(stored.edition, 'public');
   assert.equal(stored.appVersion, pkg.version);
   assert.ok(Number.isFinite(Date.parse(stored.acceptedAtUtc)));

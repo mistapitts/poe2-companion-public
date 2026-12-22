@@ -26,10 +26,11 @@ const TUTORIAL_SLIDES = [
       <rect x="130" y="138" width="38" height="16" rx="3" fill="#322c28"/><text x="149" y="149" text-anchor="middle" fill="#ddd" font-size="9">Sold</text>
       <rect x="174" y="138" width="30" height="16" rx="3" fill="#322c28"/><text x="189" y="149" text-anchor="middle" fill="#ddd" font-size="9">Ty</text>
       <rect x="404" y="114" width="212" height="50" rx="6" fill="#181515" stroke="#d4a24c"/>
-      <text x="416" y="135" fill="#f5d48e" font-size="10.5" font-weight="700">TIP: Press Ctrl+D Anytime!</text>
+      <text x="416" y="135" fill="#f5d48e" font-size="10.5" font-weight="700">TIP: Press {{PRICE_CHECK_KEY}} Anytime!</text>
       <text x="416" y="151" fill="#ccc" font-size="9.5">Auto-pauses PoE2 &amp; opens overlay</text>
     </svg>`,
     bullets: [
+      '<b>Your Main Price Check Key:</b> Press <b>{{PRICE_CHECK_KEY}}</b> on any hovered item (or Ritual/chat item) to open &amp; price check!{{WASD_KEY_NOTE}}',
       '<b>No API Key Needed by Default:</b> Drops questions (with screenshots, items &amp; voice) into a local Inbox folder for your own AI agent — with a 1-click "Copy Setup Prompt" so your agent wires up its own watcher! Or switch to Direct API Key mode anytime.',
       '<b>Smart 6-Act Quest Tracker &amp; 📖 PoE2 Guide Tab:</b> Tracks your quest step per character (never reverts in town!), searchable Boss Directory &amp; Permanent Buffs Checklist, and auto-updates Act 5 &amp; Act 6 details with NO reinstall required.',
       '<b>Auto-Pause on Open &amp; Zero Injection:</b> Attempts to pause PoE2 (Esc or P) before opening and warns when pause cannot be confirmed. Keep watching the game in combat.',
@@ -61,7 +62,7 @@ const TUTORIAL_SLIDES = [
   {
     id: 'price-regex',
     title: 'Step 2 of 4 — Price Check, Waystone Danger & Regex Creator',
-    subtitle: 'Ctrl+D checks live PoE2 Trade prices (including chat-linked items!) and shows Waystone Danger right underneath.',
+    subtitle: '{{PRICE_CHECK_KEY}} checks live PoE2 Trade prices (including chat-linked items!) and shows Waystone Danger right underneath.',
     svg: `<svg viewBox="0 0 640 190" xmlns="http://www.w3.org/2000/svg">
       <rect width="640" height="190" rx="10" fill="#121012" stroke="#d4a24c" stroke-opacity="0.45"/>
       <rect x="20" y="16" width="295" height="102" rx="6" fill="#1a1716" stroke="#f0d067"/>
@@ -79,7 +80,7 @@ const TUTORIAL_SLIDES = [
       <text x="342" y="128" fill="#ffb4b4" font-size="9.5">⚠ Auto-warns at PoE2's 250-char search limit!</text>
     </svg>`,
     bullets: [
-      '<b>Works on Chat Items Too:</b> Hover any item in inventory, stash, or PoE2 chat and press <b>Ctrl+D</b>.',
+      '<b>Works on Chat Items Too:</b> Hover any item in inventory, stash, or PoE2 chat and press <b>{{PRICE_CHECK_KEY}}</b>.',
       '<b>Custom Regex Creator:</b> Search or browse item-type dropdowns with shortest safe phrasings, 250-char limit warnings, and multiple saved Waystone Danger Filters.',
     ],
   },

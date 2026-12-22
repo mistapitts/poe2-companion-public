@@ -78,7 +78,7 @@
     </div>
     <div id="ai-ready-preview" class="ai-ready-popup-preview"></div>
     <div class="ai-ready-popup-foot">
-      <span class="muted small">Click to open reply (or Ctrl+D)</span>
+      <span class="muted small">Click to open reply (or <span class="price-hotkey-display">Ctrl+D</span>)</span>
       <button id="ai-ready-open-btn" class="btn btn-primary btn-sm">View Reply ↗</button>
     </div>
   </div>
@@ -253,7 +253,7 @@
           <span><kbd>Alt+Q</kbd> Item</span>
           <span><kbd>Alt+S</kbd> Screen</span>
           <span><kbd>Alt+A</kbd> Both</span>
-          <span><kbd>Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
+          <span><kbd class="price-hotkey-display">Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
           <span><kbd>Alt+C</kbd> Connected Zones</span>
           <span><kbd>Alt+L</kbd> Move HUD</span>
           <span><kbd>Esc</kbd> or Click Outside to Close</span>
@@ -651,7 +651,7 @@
       <section id="tab-price" class="tab-view hidden">
         <div id="price-parse-status-bar" class="status-line hidden" style="margin-bottom:6px;"></div>
         <div id="price-empty" class="empty-state">
-          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it directly.</p>
+          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd class="price-hotkey-display">Ctrl+D</kbd> to price check it directly.</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
           <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
           <button id="price-parse-paste-btn" class="btn btn-secondary">Check Pasted Item</button>
@@ -1167,6 +1167,18 @@
                 <option value="p">P — Passive Tree (pauses cleanly without closing Inventory)</option>
                 <option value="esc">Esc — Pause Menu</option>
               </select>
+            </label>
+            <label style="margin-top:4px;">Price Check &amp; Quick Open Hotkey
+              <select id="set-price-check-hotkey">
+                <option value="F2">F2 (Recommended for WASD movement)</option>
+                <option value="CommandOrControl+D">Ctrl+D (Default for Click-to-Move)</option>
+                <option value="F3">F3</option>
+                <option value="F4">F4</option>
+                <option value="CommandOrControl+G">Ctrl+G</option>
+                <option value="CommandOrControl+X">Ctrl+X</option>
+                <option value="CommandOrControl+E">Ctrl+E</option>
+              </select>
+              <span id="set-price-check-wasd-hint" class="muted small" style="display:block;margin-top:2px;">Automatically switches to F2 when WASD movement is detected in PoE 2; change it back here anytime.</span>
             </label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide to left wall in Towns &amp; Hideouts (keeps Stash &amp; Vendors clear; press Alt+Z anytime)</label>

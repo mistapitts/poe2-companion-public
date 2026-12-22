@@ -2702,13 +2702,14 @@
             </div>
           `);
         }
-        const recKey = String(p.recommendedOption || 'A').toUpperCase();
-        const recMeta = OPTION_META[recKey] || OPTION_META.A;
+        const hasRec = Boolean(p.recommendedOption && !p.noEligibleRecommendation);
+        const recKey = hasRec ? String(p.recommendedOption).toUpperCase() : '';
+        const recMeta = hasRec ? (OPTION_META[recKey] || OPTION_META.A) : { icon: '⚠', label: 'No Eligible Recommendation' };
         const focusLabel = bState.playstyle.sliderMode === 'auto' ? 'Auto' : (FOCUS_LABELS[bState.playstyle.focusTick] || 'Balanced');
         shopperSections.push(`
           <div class="build-summary-banner">
             <div class="build-section-head">
-              <div><strong>★ AI Recommended Pick: ${recMeta.icon} ${esc(recMeta.label)}</strong> <span class="pill">${esc(focusLabel)} · ${esc(getEffectiveBudget())}</span></div>
+              <div><strong>${hasRec ? `★ AI Recommended Pick: ${recMeta.icon} ${esc(recMeta.label)}` : `${recMeta.icon} ${esc(recMeta.label)}`}</strong> <span class="pill">${esc(focusLabel)} · ${esc(getEffectiveBudget())}</span></div>
               <span class="help-btn-pair">
                 <button class="btn btn-secondary btn-sm build-coach-selected-btn">💬 Ask Build Coach</button>
                 <button class="btn btn-secondary btn-sm build-export-open-btn">📌 Export to Build</button>
@@ -4025,12 +4026,13 @@
         renderAll();
         st.classList.add('hidden');
         if (bState.aiPlan) {
-          const recKey = String(bState.aiPlan.recommendedOption || 'A').toUpperCase();
-          const recTitle = bState.aiPlan.shoppingOptions?.[recKey]?.title || bState.aiPlan.summary || 'Upgrade Plan Ready';
+          const hasRec = Boolean(bState.aiPlan.recommendedOption && !bState.aiPlan.noEligibleRecommendation);
+          const recKey = hasRec ? String(bState.aiPlan.recommendedOption).toUpperCase() : '';
+          const recTitle = (hasRec && bState.aiPlan.shoppingOptions?.[recKey]?.title) || bState.aiPlan.summary || 'Upgrade Plan Ready';
           window.POE2_NOTIFY_AI_READY?.({
             badge: '🛒 Upgrade Plan Ready',
             meta: bState.aiModelLabel || 'Upgrade Shopper',
-            preview: `Option ${recKey}: ${recTitle}`,
+            preview: hasRec ? `Option ${recKey}: ${recTitle}` : recTitle,
             targetTab: 'build',
             targetSubTab: 'shopper',
           });
@@ -4046,11 +4048,12 @@
           syncTargetUi();
         }
         if (bState.aiPlan && bState.build?.characterName === turnChar && bState.build?.importedAt === turnImportedAt) {
-          const recKey = String(bState.aiPlan.recommendedOption || 'A').toUpperCase();
-          const recTitle = bState.aiPlan.shoppingOptions?.[recKey]?.title || bState.aiPlan.summary || 'Upgrade Plan';
+          const hasRec = Boolean(bState.aiPlan.recommendedOption && !bState.aiPlan.noEligibleRecommendation);
+          const recKey = hasRec ? String(bState.aiPlan.recommendedOption).toUpperCase() : '';
+          const recTitle = (hasRec && bState.aiPlan.shoppingOptions?.[recKey]?.title) || bState.aiPlan.summary || 'Upgrade Plan';
           addRecommendationHistory({
             kind: `Shop (${effBudget})`,
-            summary: `Recommended Option ${recKey}: ${recTitle}`,
+            summary: hasRec ? `Recommended Option ${recKey}: ${recTitle}` : `No eligible recommendation: ${recTitle}`,
             detail: bState.aiPlan.recommendedReason || bState.aiPlan.summary || '',
           }).catch(() => {});
         }
@@ -5533,17 +5536,17 @@
           questionId: rec.questionId || null,
         };
         if (bState.memory) {
-          bState.memory.activeChat = Array.isArray(bState.memory.activeChat) ? bState.memory.activeChat : [];
+          bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? bState.memory.chatMessages : [];
           const stubIdx = rec.questionId
-            ? bState.memory.activeChat.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
+            ? bState.memory.chatMessages.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
             : -1;
-          if (stubIdx >= 0) bState.memory.activeChat[stubIdx] = msg;
-          else bState.memory.activeChat.push(msg);
+          if (stubIdx >= 0) bState.memory.chatMessages[stubIdx] = msg;
+          else bState.memory.chatMessages.push(msg);
           if (bState.build?.characterName && api.pobSaveMemory) {
             api.pobSaveMemory(bState.build.characterName, bState.memory).catch(() => {});
           }
         }
-        renderCoachChat();
+        renderCoachThread();
         return true;
       },
     };

@@ -74,9 +74,10 @@ function stripEdgeMarks(line) {
 function isChatStarterLine(line) {
   const t = normalizeLexicalOcrLine(line);
   if (!t) return false;
-  if (STRONG_CHAT_STARTER_RE.test(t)) return true;
-  if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(t)) && !isLikelyProseSentence(t)) return false;
-  return PREFIX_OR_SPEAKER_CHAT_STARTER_RE.test(t);
+  const cleaned = stripEdgeMarks(t);
+  if (STRONG_CHAT_STARTER_RE.test(t) || STRONG_CHAT_STARTER_RE.test(cleaned)) return true;
+  if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || EXACT_CANONICAL_PAUSE_LABEL_RE.test(cleaned) || isMenuControlClusterLine(cleaned) || PAUSE_UI_LABEL_PREFIX_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(cleaned)) && !isLikelyProseSentence(t)) return false;
+  return PREFIX_OR_SPEAKER_CHAT_STARTER_RE.test(t) || PREFIX_OR_SPEAKER_CHAT_STARTER_RE.test(cleaned);
 }
 
 const CONVERSATIONAL_PROSE_RE = /\b(?:WTS|WTB|LFG|QUEST\s+UPDATED|COMPLETE\s+THE\s+TRIAL|EARN\s+ASCENDANCY|YOU\s+HAVE\s+RECEIVED|AFTER\s+THAT|LAST\s+TIME|FROM\s+THE|DOES\s+ANYONE|HOW\s+TO|HEADING\s+LAST|AND\s+GET|TRY\s+CLICKING|LOOK\s+UNDER|I\s+(?:CHECKED|THINK|WANT|FINISHED|AM|WAS|JUST))\b/i;
@@ -302,6 +303,10 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   if (/\bPAUSED\b/.test(nonChatNorm) && escMatches >= 1) {
     return { paused: true, reason: 'paused-with-menu' };
   }
+  // Standalone "RESUME" or "RESUME GAME" label alone is ambiguous (could be Escape menu with clipped neighbors) -> uncertain, never false!
+  if (upperRows.some((row) => /^RESUME(?:\s+GAME)?$/.test(row))) {
+    return { paused: false, uncertain: true, reason: 'escape-menu-partial' };
+  }
 
   // 4. Full-screen solo pause trees & World Map (opening P or U pauses solo combat cleanly!)
   if (
@@ -322,7 +327,7 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   );
   const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
-  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET\s*(?::|\b(?:1|2|I|II)\b)/.test(row));
+  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s*$)/.test(row));
   const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
   const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
   const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));
@@ -344,8 +349,12 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
     return { paused: false, uncertain: true, reason: 'passive-tree-partial' };
   }
 
+  const hasStandaloneWorldTab = upperRows.some((row) => /^WORLD(?:\s+MAP)?$/.test(row));
+  const hasStandaloneQuestsTab = upperRows.some((row) => /^QUESTS$/.test(row));
+  const hasWorldQuestsHeader = upperRows.some((row) => /^WORLD\s+QUESTS$/.test(row));
   if (
-    (/\bWORLD\b/.test(nonChatNorm) && /\bQUESTS\b/.test(nonChatNorm)) ||
+    hasWorldQuestsHeader ||
+    (hasStandaloneWorldTab && hasStandaloneQuestsTab) ||
     /\bSHOW\s+POINTS\s+OF\s+INTEREST\b/.test(nonChatNorm) ||
     (/\bACT\s+1\b/.test(nonChatNorm) && /\bACT\s+2\b/.test(nonChatNorm) && /\b(?:WORLD|QUESTS|ACT\s+3|WAYPOINT)\b/.test(nonChatNorm))
   ) {

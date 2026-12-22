@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-20T08:23:00.000Z",
+  "updatedAt": "2026-12-22T14:15:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -2148,7 +2148,7 @@
         {
           "id": "a3_venom_draught",
           "target": "Servi's Venom Draught (Corpse Vial turn-in)",
-          "reward": "Choice of +25% Stun Threshold, +30% Elemental Ailment Threshold, OR +25% Mana Regen (swappable anytime from Passive Skill screen in 1.0!)",
+          "reward": "Choice of +25% Stun Threshold, +30% Elemental Ailment Threshold, OR +25% Mana Regen (verify respec availability in-game before locking your choice)",
           "permanent": true,
           "priority": "must-grab"
         }
@@ -2569,7 +2569,7 @@
       "areaLevel": 40,
       "stepOrder": 27.6,
       "questName": "Legacy of the Vaal / Treasures of Utzaal",
-      "requiredObjective": "Entered from Ziggurat Encampment after draining the canal. Push to Apex of Filth (also branches to The Molten Vault for the Reforging Bench!).",
+      "requiredObjective": "Entered from Ziggurat Encampment after draining the canal. Push to Apex of Filth (also branches to The Molten Vault for the Forgemaster's Bench!).",
       "nextZone": "Apex of Filth",
       "exitTip": "Layout rotates (exit positions vary by seed) — grab the waypoint near the entrance, hug the outer ruined walls opposite your entry for The Apex of Filth, and check side plazas for The Molten Vault.",
       "rewards": [],
@@ -2632,7 +2632,7 @@
         {
           "id": "a3_molten_reforge",
           "target": "Mektul, the Forgemaster",
-          "reward": "Unlocks the Reforging Bench (3-to-1 crafting & waystone upgrade)",
+          "reward": "Unlocks the Forgemaster's Bench (Varric's Reforging Bench unlocks in Act 1 in 1.0)",
           "permanent": true,
           "priority": "must-grab"
         }

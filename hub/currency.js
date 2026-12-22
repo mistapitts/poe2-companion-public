@@ -569,11 +569,12 @@ class CurrencyRatesClient {
               const plain = scoped.filter((it) => !String(it.variant || '').trim());
               if (plain.length === 1) hit = plain[0];
             }
-          } else if (!isUniqueCategory && !wantsSpecialBase && matches.every((it) => !String(it.baseType || '').trim())) {
-            const scoped = matches.filter((it) => !isSpecialRow(it));
-            if (scoped.length === 1) hit = scoped[0];
-            else if (scoped.length > 1) {
-              const plain = scoped.filter((it) => !String(it.variant || '').trim());
+          } else if (!wantsSpecialBase) {
+            // Allow poe.ninja rows that omit baseType (or only carry a non-special variant) so ordinary Uniques don't lose pricing!
+            const noBaseNonSpecial = matches.filter((it) => !String(it.baseType || '').trim() && !isSpecialRow(it));
+            if (noBaseNonSpecial.length === 1) hit = noBaseNonSpecial[0];
+            else if (noBaseNonSpecial.length > 1) {
+              const plain = noBaseNonSpecial.filter((it) => !String(it.variant || '').trim());
               if (plain.length === 1) hit = plain[0];
             }
           }

@@ -614,7 +614,7 @@ function createLocalHubServer({
       // 1. Instant $0 Personal KB check for text-only questions
       if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
         const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
-        if (hits.length && hits[0].score >= 6) {
+        if (hits.length && hits[0].score >= 6 && (hits[0].topicalScore ?? hits[0].score) >= 3 && (hits[0].topicalHits ?? 2) >= 2) {
           const top = hits[0];
           const firstBullet = top.body.split('\n').find((l) => l.trim().startsWith('-')) || top.body.slice(0, 140);
           return res.json({
@@ -1741,6 +1741,7 @@ Return STRICT JSON ONLY (no markdown fences):
           slotCount: councilSlotCount,
           arbiterSlotIndex: councilArbiterSlotIndex,
           fetchImpl,
+          expectJson: true,
         });
         raw = {
           text: councilMeta.text,

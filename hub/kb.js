@@ -85,8 +85,8 @@ class KnowledgeBase {
       if (!currentHeading) return;
       const body = buffer.join('\n').trim();
       if (!body) return;
-      const zoneMatch = body.match(/\*\*Zone:\*\*\s*([^\n]+)/i);
-      const tagsMatch = body.match(/\*\*Tags:\*\*\s*([^\n]+)/i);
+      const zoneMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Zone:\*\*|Zone:)\s*([^\n]+)/i);
+      const tagsMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Tags:\*\*|Tags:)\s*([^\n]+)/i);
       const id = sha256(`${filename}::${currentHeading}`).slice(0, 12);
       this.sections.push({
         id,
@@ -152,19 +152,21 @@ class KnowledgeBase {
       let overlap = 0;
       let topicalHits = 0;
       for (const tok of qTokens) {
-        if (tok === 'act' || /^[1-6]$/.test(tok)) continue;
+        if (tok === 'act' || /^[1-6]$/.test(tok) || /^act[1-6]$/.test(tok)) continue;
+        let hitThisToken = false;
         if (secTokens.has(tok)) {
           overlap += 1;
-          topicalHits += 1;
+          hitThisToken = true;
         }
         if (headingLower.includes(tok)) {
           overlap += 2;
-          topicalHits += 1;
+          hitThisToken = true;
         }
+        if (hitThisToken) topicalHits += 1;
       }
-      // Require substantive non-Act topical relevance before applying the Act boost,
-      // so e.g. "How much does a Divine Orb cost in Act 4?" never matches Act 4 permanent buffs!
-      const actBoost = sharesAct && topicalHits >= 1 ? 4 : 0;
+      // Require substantive non-Act topical relevance before applying Act/Zone boosts,
+      // and keep topicalScore separate so Act/Zone boosts never auto-answer unrelated questions!
+      const actBoost = sharesAct && topicalHits >= 1 ? 2 : 0;
 
       let zoneBoost = 0;
       if (zoneLower) {
@@ -175,11 +177,11 @@ class KnowledgeBase {
       }
 
       const score = overlap + zoneBoost + actBoost;
-      if (score > 0) scored.push({ score, idx, sec });
+      if (score > 0) scored.push({ score, topicalScore: overlap, topicalHits, idx, sec });
     }
 
-    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
-    return scored.slice(0, maxSections).map((item) => ({ ...item.sec, score: item.score }));
+    scored.sort((a, b) => b.score - a.score || b.topicalScore - a.topicalScore || a.idx - b.idx);
+    return scored.slice(0, maxSections).map((item) => ({ ...item.sec, score: item.score, topicalScore: item.topicalScore, topicalHits: item.topicalHits }));
   }
 
   formatContext(query, opts = {}) {

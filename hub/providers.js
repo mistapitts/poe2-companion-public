@@ -23,7 +23,7 @@ const PROVIDERS = {
     supportsVision: true,
     supportsAudio: true,
     supportsSearchGrounding: true,
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     notes: 'Supports screenshots, native voice clips, and optional live Google Search grounding.',
   },
   openai: {
@@ -36,7 +36,7 @@ const PROVIDERS = {
     supportsVision: true,
     supportsAudio: true,
     supportsSearchGrounding: false,
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-5.4-mini',
     notes: 'Supports screenshots and voice clips (auto-transcribed via Whisper).',
   },
   anthropic: {
@@ -75,7 +75,7 @@ const PROVIDERS = {
     supportsVision: true,
     supportsAudio: false,
     supportsSearchGrounding: false,
-    defaultModel: 'google/gemini-2.5-flash',
+    defaultModel: 'google/gemini-3.5-flash-lite',
     notes: 'One API key unlocks Gemini, Claude, GPT, Grok, DeepSeek, Llama & 100+ models.',
   },
   ollama: {
@@ -270,7 +270,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
   return [];
 }
 
-async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'audio/webm', fetchImpl = fetch }) {
+async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'audio/webm', fetchImpl = fetch, signal }) {
   const bytes = Buffer.from(stripDataUrlPrefix(audioBase64), 'base64');
   const ext = audioMimeType.includes('mp4') ? 'mp4' : audioMimeType.includes('ogg') ? 'ogg' : 'webm';
   const form = new FormData();
@@ -281,6 +281,7 @@ async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'aud
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
+    ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -331,6 +332,7 @@ async function callAiProvider({
   enableGeminiSearch = true,
   reasoningEffort = '',
   fetchImpl = fetch,
+  signal = undefined,
 }) {
   const meta = PROVIDERS[provider];
   if (!meta) throw new Error(`Unsupported AI provider: ${provider}`);
@@ -386,6 +388,7 @@ async function callAiProvider({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -394,6 +397,9 @@ async function callAiProvider({
     const data = await res.json();
     const candidate = data?.candidates?.[0];
     const text = (candidate?.content?.parts || []).map((p) => p.text || '').join('\n').trim();
+    const finishReason = String(candidate?.finishReason || '');
+    const truncated = finishReason === 'MAX_TOKENS';
+    const refused = ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'SPII', 'BLOCKLIST'].includes(finishReason);
     const metadata = candidate?.groundingMetadata;
     const sources = [];
     const seenUris = new Set();
@@ -406,7 +412,7 @@ async function callAiProvider({
       if (sources.length >= 5) break;
     }
     const searchEntryPoint = enableGeminiSearch ? searchEntryPointFromMetadata(metadata) : null;
-    return { text, sources, searchEntryPoint, provider, model: chosenModel, transcript: '' };
+    return { text, sources, searchEntryPoint, provider, model: chosenModel, transcript: '', truncated, refused, stopReason: finishReason || null };
   }
 
   // 2. ANTHROPIC CLAUDE
@@ -425,8 +431,14 @@ async function callAiProvider({
     content.push({ type: 'text', text: userPrompt });
 
     const effort = String(reasoningEffort || '').toLowerCase();
-    const supportsEffort = /claude-(?:opus|sonnet)-(?:4(?:-[56]|\.[56])|5)/i.test(chosenModel);
-    const supportsMaxEffort = /claude-(?:opus|sonnet)-5|claude-opus-4(?:-[6]|\.6)/i.test(chosenModel);
+    // Model-accurate Anthropic effort capabilities:
+    // - Claude 4.5 (Opus/Sonnet): low, medium, high
+    // - Claude 4.6 (Opus/Sonnet): low, medium, high, max (xhigh unsupported -> clamp to high)
+    // - Claude 4.7/4.8 & Claude 5+ (Opus/Sonnet/Haiku/Fable): low, medium, high, xhigh, max
+    const isClaude45 = /claude-(?:opus|sonnet)-4(?:[-.]5)\b/i.test(chosenModel);
+    const isClaude46 = /claude-(?:opus|sonnet)-4(?:[-.]6)\b/i.test(chosenModel);
+    const isClaude47PlusOr5 = /claude-(?:opus|sonnet|haiku|fable)-(?:4[-.][7-9]|5\b|5[-.]|6\b|6[-.])/i.test(chosenModel);
+    const supportsEffort = isClaude45 || isClaude46 || isClaude47PlusOr5;
     const anthropicBody = {
       model: chosenModel,
       max_tokens: supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? 16384 : 4096,
@@ -434,14 +446,13 @@ async function callAiProvider({
       messages: [{ role: 'user', content }],
     };
     if (supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
-      const anthropicEffortMap = {
-        low: 'low',
-        medium: 'medium',
-        high: 'high',
-        xhigh: supportsMaxEffort ? 'xhigh' : 'high',
-        max: supportsMaxEffort ? 'max' : 'high',
-      };
-      anthropicBody.output_config = { effort: anthropicEffortMap[effort] };
+      let mappedEffort = effort;
+      if (isClaude45) {
+        mappedEffort = ['xhigh', 'max'].includes(effort) ? 'high' : effort;
+      } else if (isClaude46) {
+        mappedEffort = effort === 'xhigh' ? 'high' : effort;
+      }
+      anthropicBody.output_config = { effort: mappedEffort };
     }
     const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -451,6 +462,7 @@ async function callAiProvider({
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify(anthropicBody),
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -462,14 +474,17 @@ async function callAiProvider({
       .map((b) => b.text)
       .join('\n')
       .trim();
-    return { text, sources: [], provider, model: chosenModel, transcript: '' };
+    const stopReason = String(data?.stop_reason || '');
+    const truncated = stopReason === 'max_tokens';
+    const refused = stopReason === 'refusal';
+    return { text, sources: [], provider, model: chosenModel, transcript: '', truncated, refused, stopReason: stopReason || null };
   }
 
   // 3. OPENAI / XAI / OPENROUTER / OLLAMA (OpenAI-compatible Chat Completions)
   let transcript = '';
   let effectiveUserPrompt = userPrompt;
   if (audioBase64 && provider === 'openai') {
-    transcript = await transcribeOpenAiAudio({ apiKey: key, audioBase64, audioMimeType, fetchImpl });
+    transcript = await transcribeOpenAiAudio({ apiKey: key, audioBase64, audioMimeType, fetchImpl, signal });
     if (transcript) {
       effectiveUserPrompt = `${userPrompt}\n\n[Transcribed Voice Question]: ${transcript}`;
     }
@@ -500,15 +515,13 @@ async function callAiProvider({
   const bareModel = chosenModel.includes('/') ? chosenModel.split('/').pop() : chosenModel;
   const isReasoningModel = /^(?:o1|o3|o4|gpt-5|gpt-6)/i.test(bareModel);
   const supportsXhighEffort = /^(?:gpt-6|gpt-5(?:\.[2-9]|-pro))/i.test(bareModel) && !/mini|nano/i.test(bareModel);
-  const supportsMaxEffortOpenAi = /^gpt-6/i.test(bareModel) && !/mini|nano/i.test(bareModel);
   const effort = String(reasoningEffort || '').toLowerCase();
+  // Chat Completions (/v1/chat/completions) accepts low/medium/high (and xhigh on supported GPT-5.2+/GPT-6 models); never send unsupported 'max'.
   const mappedOpenAiEffort = ['low', 'medium', 'high'].includes(effort)
     ? effort
-    : effort === 'xhigh'
+    : ['xhigh', 'max'].includes(effort)
       ? (supportsXhighEffort ? 'xhigh' : 'high')
-      : effort === 'max'
-        ? (supportsMaxEffortOpenAi ? 'max' : (supportsXhighEffort ? 'xhigh' : 'high'))
-        : '';
+      : '';
   const body = {
     model: chosenModel,
     ...(provider === 'openai' ? { store: false } : {}),
@@ -525,18 +538,23 @@ async function callAiProvider({
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`${meta.name} API HTTP ${res.status}: ${errText.slice(0, 260)}`);
   }
   const data = await res.json();
-  const msg = data?.choices?.[0]?.message?.content;
+  const choice = data?.choices?.[0];
+  const msg = choice?.message?.content;
   const text = Array.isArray(msg)
     ? msg.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('\n').trim()
     : String(msg || '').trim();
+  const finishReason = String(choice?.finish_reason || '');
+  const truncated = finishReason === 'length';
+  const refused = Boolean(choice?.message?.refusal) || finishReason === 'content_filter';
 
-  return { text, sources: [], provider, model: chosenModel, transcript };
+  return { text, sources: [], provider, model: chosenModel, transcript, truncated, refused, stopReason: finishReason || null };
 }
 
 module.exports = {

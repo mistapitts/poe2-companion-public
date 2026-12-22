@@ -2749,14 +2749,19 @@ async function lookupRitualItemByName(rawInput = '') {
         return wantedTokens.some((tok) => hay.includes(tok)) ? strippedScore : strippedScore + 5;
       }
     }
-    const combinedLabels = [
-      [it.variant, it.name].filter(Boolean).join(' '),
-      [it.baseType, it.name].filter(Boolean).join(' '),
-      [it.name, it.baseType, it.variant].filter(Boolean).join(' '),
-    ];
-    for (const lbl of combinedLabels) {
-      const sc = scoreMatch(lbl, q, lineIdx);
-      if (sc !== null) return sc + 1;
+    const nmLower = String(it.name || '').trim().toLowerCase();
+    // Only test combined variant/base labels when the query actually contains the Unique's name,
+    // so a Rare item's base type (e.g. "Heavy Belt") never matches a Unique ("Headhunter").
+    if (nmLower.length >= 3 && ql.includes(nmLower)) {
+      const combinedLabels = [
+        [it.variant, it.name].filter(Boolean).join(' '),
+        [it.baseType, it.name].filter(Boolean).join(' '),
+        [it.name, it.baseType, it.variant].filter(Boolean).join(' '),
+      ];
+      for (const lbl of combinedLabels) {
+        const sc = scoreMatch(lbl, q, lineIdx);
+        if (sc !== null) return sc + 1;
+      }
     }
     return null;
   };
@@ -2815,6 +2820,10 @@ async function lookupRitualItemByName(rawInput = '') {
     .slice(0, 5);
 
   if (uniqueMatches.length) {
+    const hasExactRequestedSpecial = !wantsSpecialQuery || uniqueMatches.some((m) => matchesRequestedSpecial(m));
+    const specialMismatchHtml = !hasExactRequestedSpecial
+      ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(requestedSpecialTokens.join(' / '))}</strong> variant found on poe.ninja — showing ordinary listing(s) for reference only.</div>`
+      : '';
     const rows = uniqueMatches.map((m) => {
       const ex = Number(m.exaltedValue || 0);
       const divVal = Number(m.divineValue) > 0
@@ -2825,7 +2834,7 @@ async function lookupRitualItemByName(rawInput = '') {
       const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
     }).join('');
-    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${rows}</div>`;
+    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${specialMismatchHtml}${rows}</div>`;
   } else if (succeededCount === 0) {
     box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⚠ Could not reach poe.ninja right now to check <strong>${escapeHtml(bestQuery)}</strong>. Check your connection or open Trade directly:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
@@ -3228,7 +3237,7 @@ function renderPublicCouncilSettingsEditor() {
       { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
       { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
       { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
-      { provider: 'openrouter', model: 'google/gemini-2.5-flash', effort: 'medium' },
+      { provider: 'openrouter', model: 'google/gemini-3.5-flash-lite', effort: 'medium' },
     ],
   };
   const slotCount = Math.max(1, Math.min(5, Number(countSel.dataset.userEdited === '1' ? countSel.value : mc.slotCount) || 2));
@@ -3238,15 +3247,15 @@ function renderPublicCouncilSettingsEditor() {
   const providersList = state.providers.length
     ? state.providers
     : [
-        { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
-        { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+        { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-3.5-flash-lite' },
+        { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
         { id: 'anthropic', name: 'Anthropic Claude', defaultModel: 'claude-sonnet-5-6' },
         { id: 'xai', name: 'xAI Grok', defaultModel: 'grok-3-mini' },
-        { id: 'openrouter', name: 'OpenRouter', defaultModel: 'google/gemini-2.5-flash' },
+        { id: 'openrouter', name: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
         { id: 'ollama', name: 'Ollama Local', defaultModel: 'llama3.2' },
       ];
   const defaultModelForProvider = (pid) => {
-    const saved = state.hubSettings?.aiModels?.[pid];
+    const saved = state.hubSettings?.aiModels?.[pid] || state.hubSettings?.keyStatus?.[pid]?.model;
     if (saved) return saved;
     return providersList.find((p) => p.id === pid)?.defaultModel || '';
   };
@@ -3350,7 +3359,7 @@ function collectModelCouncilFromEditor() {
   const arbiterSlotIndex = Math.max(0, Math.min(slotCount - 1, Number($('ai-council-arbiter-slot')?.value ?? prev.arbiterSlotIndex ?? 0)));
   const slots = [];
   for (let i = 0; i < 5; i += 1) {
-    const base = prev.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const base = state._draftCouncilSlots?.[i] || prev.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
     slots.push({
       provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
       model: $(`ai-council-slot-${i}-model`) ? $(`ai-council-slot-${i}-model`).value.trim() : base.model,
@@ -3393,6 +3402,9 @@ async function saveAiSettings() {
     }),
   });
   state.hubSettings = res.settings;
+  if (Array.isArray(res.settings?.modelCouncil?.slots)) {
+    state._draftCouncilSlots = res.settings.modelCouncil.slots.slice(0, 5).map((s) => ({ ...s }));
+  }
   if ($('ai-council-slot-count')) $('ai-council-slot-count').dataset.userEdited = '0';
   if ($('ai-council-arbiter-slot')) $('ai-council-arbiter-slot').dataset.userEdited = '0';
   if ($('build-council-count-select')) $('build-council-count-select').dataset.inlineEdited = '0';
@@ -3922,11 +3934,26 @@ async function runTradeSearch() {
       }).catch(() => {});
     }
     $('price-results-wrap').classList.remove('hidden');
-    $('price-search-status').textContent = `${res.total} total matches`;
+    $('price-search-status').textContent = `${res.total} total matches${res.baseTypeBroadened ? ' (broadened across variants)' : res.hasMixedVariants ? ' (mixed normal/foil variants)' : ''}`;
 
-    $('price-summary-bar').textContent = res.summary
-      ? `Median: ${res.summary.median} ${res.summary.currency}  ·  Min: ${res.summary.min} ${res.summary.currency}  (Top ${res.summary.sampleSize} of ${res.total})`
-      : `No priced listings found (${res.total} total). Try unchecking a mod or lowering min rolls.`;
+    const summaryEl = $('price-summary-bar');
+    if (res.baseTypeBroadened || res.hasMixedVariants || res.warning) {
+      const warnPrefix = `⚠ ${res.warning || 'Search results include multiple variants of this Unique.'}`;
+      if (res.exactVariantSummary) {
+        const exactLabel = res.hasMixedVariants && !res.baseTypeBroadened
+          ? 'Standard (non-foil) listings'
+          : `Exact-base match (${searchedItem.baseType || 'variant'})`;
+        summaryEl.textContent = `${warnPrefix}  |  ${exactLabel}: Median ${res.exactVariantSummary.median} ${res.exactVariantSummary.currency} · Min ${res.exactVariantSummary.min} ${res.exactVariantSummary.currency} (${res.exactVariantSummary.sampleSize} exact listings shown)`;
+      } else if (res.summary) {
+        summaryEl.textContent = `${warnPrefix}  |  Mixed-variant sample: Median ${res.summary.median} ${res.summary.currency} · Min ${res.summary.min} ${res.summary.currency} (Top ${res.summary.sampleSize} of ${res.total})`;
+      } else {
+        summaryEl.textContent = `${warnPrefix}  |  No priced listings found (${res.total} total).`;
+      }
+    } else if (res.summary) {
+      summaryEl.textContent = `Median: ${res.summary.median} ${res.summary.currency}  ·  Min: ${res.summary.min} ${res.summary.currency}  (Top ${res.summary.sampleSize} of ${res.total})`;
+    } else {
+      summaryEl.textContent = `No priced listings found (${res.total} total). Try unchecking a mod or lowering min rolls.`;
+    }
 
     const listEl = $('price-listings');
     listEl.innerHTML = '';
@@ -4269,6 +4296,23 @@ async function populateSettingsForm() {
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
+  const effPriceKey = c.effectivePriceCheckHotkey || c.hotkeys?.priceCheck || 'CommandOrControl+D';
+  const effPriceDisplay = c.effectivePriceCheckHotkeyDisplay || String(effPriceKey).replace(/CommandOrControl/gi, 'Ctrl');
+  if ($('set-price-check-hotkey')) {
+    const pkSel = $('set-price-check-hotkey');
+    pkSel.value = Array.from(pkSel.options).some((o) => o.value === effPriceKey) ? effPriceKey : 'CommandOrControl+D';
+  }
+  if ($('set-price-check-wasd-hint')) {
+    $('set-price-check-wasd-hint').textContent = c.poe2WasdDetected === true
+      ? `WASD movement detected in PoE 2 — active Price Check hotkey is ${effPriceDisplay}. Change it here anytime.`
+      : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
+  }
+  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = effPriceDisplay; });
+  if (c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
+    state._wasdNoticeShown = true;
+    showToast('WASD Detected — Price Check Set to F2', 'Press F2 to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.');
+    api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
+  }
   $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
   $('set-zone-automin').checked = Boolean(c.zoneGuideOptions?.autoMinimizeInTown);
   $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
@@ -4510,8 +4554,16 @@ async function init() {
   function renderTutorialSlide() {
     const slide = slides[state.tutorialSlideIdx];
     if (!slide) return;
+    const activeKeyDisplay = state.clientConfig?.effectivePriceCheckHotkeyDisplay
+      || String(state.clientConfig?.hotkeys?.priceCheck || 'CommandOrControl+D').replace(/CommandOrControl/gi, 'Ctrl');
+    const wasdNote = state.clientConfig?.poe2WasdDetected === true
+      ? ` <em>(WASD movement detected in PoE 2 — automatically switched to ${escapeHtml(activeKeyDisplay)} so D stays free; customize anytime in Settings!)</em>`
+      : ' <em>(Automatically switches to F2 if WASD movement is enabled; customize anytime in Settings!)</em>';
+    const subKey = (s) => String(s || '')
+      .replace(/\{\{PRICE_CHECK_KEY\}\}/g, escapeHtml(activeKeyDisplay))
+      .replace(/\{\{WASD_KEY_NOTE\}\}/g, wasdNote);
     $('tut-title').textContent = slide.title;
-    $('tut-subtitle').textContent = slide.subtitle;
+    $('tut-subtitle').textContent = String(slide.subtitle || '').replace(/\{\{PRICE_CHECK_KEY\}\}/g, activeKeyDisplay);
     const p1Prefs = $('tut-page1-prefs-wrap');
     if (p1Prefs) {
       const isP1 = state.tutorialSlideIdx === 0;
@@ -4528,9 +4580,9 @@ async function init() {
       }
     }
     const vis = $('tut-visual');
-    vis.innerHTML = slide.svg || '';
+    vis.innerHTML = subKey(slide.svg || '');
     vis.classList.toggle('hidden', !slide.svg);
-    $('tut-bullets').innerHTML = (slide.bullets || []).map((b) => `<li>${b}</li>`).join('');
+    $('tut-bullets').innerHTML = (slide.bullets || []).map((b) => `<li>${subKey(b)}</li>`).join('');
     const actWrap = $('tut-action-wrap');
     if (slide.actionButton) {
       $('tut-action-btn').textContent = slide.actionButton.label;
@@ -4632,7 +4684,9 @@ async function init() {
     } else {
       state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
       await closeTutorial(false);
-      showToast('Ready to Play!', 'Press Ctrl+D anytime to open, or set up your AI key in AI Setup.');
+      const finishKey = state.clientConfig?.effectivePriceCheckHotkeyDisplay
+        || String(state.clientConfig?.hotkeys?.priceCheck || 'CommandOrControl+D').replace(/CommandOrControl/gi, 'Ctrl');
+      showToast('Ready to Play!', `Press ${finishKey} anytime to open, or set up your AI key in AI Setup.`);
     }
   });
   $('tut-action-btn').addEventListener('click', async () => {
@@ -5331,6 +5385,10 @@ async function init() {
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
+      ...($('set-price-check-hotkey') ? {
+        hotkeys: { ...(state.clientConfig?.hotkeys || {}), priceCheck: $('set-price-check-hotkey').value },
+        priceCheckHotkeyCustomized: true,
+      } : {}),
       quickChatHotkeys,
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,

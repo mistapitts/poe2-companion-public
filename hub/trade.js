@@ -865,13 +865,21 @@ class Poe2TradeClient {
   async search({ league = 'Standard', parsedItem, selectedMods = [], options = {} }) {
     let effectiveItem = parsedItem;
     let effectiveOptions = { ...options };
+    const isUniqueQuery = String(parsedItem?.rarity || '').toLowerCase() === 'unique';
+    let baseTypeBroadened = false;
+    let warning = null;
     if (parsedItem?.baseType) {
       const resolvedBase = await this.resolveCanonicalBaseType(parsedItem);
       if (resolvedBase.matched) {
         effectiveItem = { ...parsedItem, baseType: resolvedBase.baseType };
       } else if (resolvedBase.catalogLoaded) {
-        // Never send an unrecognised baseType to GGG Trade API (avoids HTTP 400 "Unknown item base type")
+        // Never send an unrecognised baseType to GGG Trade API (avoids HTTP 400 "Unknown item base type").
+        // For Uniques, mark broadened so special variants (e.g. Runemastered vs ordinary) are NEVER silently blended!
         effectiveOptions.matchBaseType = false;
+        if (isUniqueQuery) {
+          baseTypeBroadened = true;
+          warning = `Base type "${parsedItem.baseType}" could not be filtered directly on Trade; results may mix multiple variants of ${parsedItem.name || 'this Unique'}.`;
+        }
         const fallbackCat = itemClassToTradeCategory(parsedItem.itemClass);
         if (fallbackCat) effectiveOptions.fallbackCategory = fallbackCat;
       }
@@ -935,19 +943,20 @@ class Poe2TradeClient {
         ilvl: entryItem.ilvl || null,
         corrupted: Boolean(entryItem.corrupted),
         itemName: entryItem.name || entryItem.typeLine || '',
+        baseType: entryItem.baseType || entryItem.typeLine || '',
+        isFoil: Boolean(entryItem.foilVariation || /\b(?:reliquary|foil)\b/i.test(`${entryItem.typeLine || ''} ${entryItem.baseType || ''}`)),
         sellerTradeUrl,
       };
     });
     scoreWhisperPriceFixRisk(listings, { divineExaltedRate: Number(options.divineExaltedRate || 120) });
 
-    // Summarize by most common currency in top results
-    const priced = listings.filter((l) => typeof l.amount === 'number');
-    let summary = null;
-    if (priced.length) {
+    const summarizePriced = (rows) => {
+      const pricedRows = rows.filter((l) => typeof l.amount === 'number');
+      if (!pricedRows.length) return null;
       const counts = new Map();
-      for (const l of priced) counts.set(l.currency, (counts.get(l.currency) || 0) + 1);
+      for (const l of pricedRows) counts.set(l.currency, (counts.get(l.currency) || 0) + 1);
       const primaryCurrency = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-      const amounts = priced
+      const amounts = pricedRows
         .filter((l) => l.currency === primaryCurrency)
         .map((l) => l.amount)
         .sort((a, b) => a - b);
@@ -956,13 +965,32 @@ class Poe2TradeClient {
         amounts.length % 2 === 0
           ? Number(((amounts[mid - 1] + amounts[mid]) / 2).toFixed(1))
           : amounts[mid];
-      summary = {
+      return {
         currency: primaryCurrency,
         min: amounts[0],
         median,
         max: amounts[amounts.length - 1],
         sampleSize: amounts.length,
       };
+    };
+
+    const summary = summarizePriced(listings);
+    let exactVariantSummary = null;
+    let hasMixedVariants = false;
+    if (isUniqueQuery && listings.length) {
+      const queriedBaseLower = String(parsedItem?.baseType || '').trim().toLowerCase();
+      const queriedWantsSpecial = /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(queriedBaseLower);
+      const foilListings = listings.filter((l) => l.isFoil);
+      const normalListings = listings.filter((l) => !l.isFoil);
+      if (baseTypeBroadened && queriedBaseLower) {
+        const exactBaseListings = listings.filter((l) => String(l.baseType || '').trim().toLowerCase() === queriedBaseLower && (queriedWantsSpecial || !l.isFoil));
+        exactVariantSummary = summarizePriced(exactBaseListings);
+        if (summary) summary.broadened = true;
+      } else if (!queriedWantsSpecial && foilListings.length > 0 && normalListings.length > 0) {
+        hasMixedVariants = true;
+        warning = warning || `Top listings mix ordinary and Foil/Reliquary variants of ${parsedItem.name || 'this Unique'}.`;
+        exactVariantSummary = summarizePriced(normalListings);
+      }
     }
 
     return {
@@ -971,6 +999,10 @@ class Poe2TradeClient {
       total,
       tradeUrl,
       summary,
+      ...(exactVariantSummary ? { exactVariantSummary } : {}),
+      ...(baseTypeBroadened ? { baseTypeBroadened: true } : {}),
+      ...(hasMixedVariants ? { hasMixedVariants: true } : {}),
+      ...(warning ? { warning } : {}),
       listings,
     };
   }
