@@ -457,6 +457,7 @@ class ClientLogWatcher extends EventEmitter {
     this.filePath = null;
     this.offset = 0;
     this.timer = null;
+    this._generation = 0;
     this.currentZone = null;
     this.character = null; // { name, className, level }
   }
@@ -491,7 +492,12 @@ class ClientLogWatcher extends EventEmitter {
 
   async start() {
     this.stop();
-    this.filePath = await this._resolveFilePath();
+    const myGen = ++this._generation;
+    this._lineRemainder = '';
+    this._utf8Decoder = new StringDecoder('utf8');
+    const resolved = await this._resolveFilePath();
+    if (myGen !== this._generation) return;
+    this.filePath = resolved;
     if (this.filePath) {
       this._readTailAndParse(this.filePath);
     }
@@ -505,10 +511,13 @@ class ClientLogWatcher extends EventEmitter {
 
   async _poll() {
     if (this._polling) return;
+    const myGen = this._generation;
+    const polledPath = this.filePath;
     this._polling = true;
     try {
-      if (!this.filePath || !fs.existsSync(this.filePath)) {
+      if (!polledPath || !fs.existsSync(polledPath)) {
         const discovered = await this._resolveFilePath();
+        if (myGen !== this._generation || this.filePath !== polledPath) return;
         if (discovered) {
           this.filePath = discovered;
           this._readTailAndParse(discovered);
@@ -516,7 +525,8 @@ class ClientLogWatcher extends EventEmitter {
         return;
       }
 
-      const stat = await fs.promises.stat(this.filePath);
+      const stat = await fs.promises.stat(polledPath);
+      if (myGen !== this._generation || this.filePath !== polledPath) return;
       if (stat.size < this.offset) {
         // Log rotated/truncated: start from tail if already large, or 0 if small
         this.offset = Math.max(0, stat.size - 256 * 1024);
@@ -529,14 +539,16 @@ class ClientLogWatcher extends EventEmitter {
       const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
       const toRead = Math.min(MAX_POLL_CHUNK_BYTES, stat.size - this.offset);
       const buf = Buffer.allocUnsafe(toRead);
-      const fh = await fs.promises.open(this.filePath, 'r');
+      const fh = await fs.promises.open(polledPath, 'r');
       let bytesRead = 0;
       try {
+        if (myGen !== this._generation || this.filePath !== polledPath) return;
         const res = await fh.read(buf, 0, toRead, this.offset);
         bytesRead = res.bytesRead || 0;
       } finally {
         await fh.close();
       }
+      if (myGen !== this._generation || this.filePath !== polledPath) return;
       if (bytesRead <= 0) return;
       this.offset += bytesRead;
       if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
@@ -622,6 +634,8 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   stop() {
+    this._generation += 1;
+    this._lineRemainder = '';
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

@@ -20,9 +20,9 @@ Tags: act 2, charm, lightning resistance, passive points, ancient vows, respec
 - **Final Letter (Deshar → turn in to Shambrin on The Ardura Caravan):** +2 Weapon Set Passive Skill Points.
 - **Sisters of Garukhan Shrine (The Spires of Deshar):** +10% Lightning Resistance (Permanent).
 
-## Act 3 - The Venom Crypts (Servi's Venom Draught)
+## Act 3 - The Venom Crypts Permanent Buffs (Servi's Venom Draught)
 Zone: The Venom Crypts
-Tags: act 3, venom draught, stun threshold, ailment threshold, mana regeneration, respec
+Tags: act 3, permanent buffs, venom draught, stun threshold, ailment threshold, mana regeneration, respec
 - **Servi's Venom Draught (The Venom Crypts → turn in to Servi):** Choose one permanent bonus: **+25% Stun Threshold**, **+30% Elemental Ailment Threshold**, or **+25% Mana Regeneration Rate**. Check your in-game quest reward / Character Bonus screen before locking your choice (respec availability for Venom Draught varies by patch and should be verified in-game).
 
 ## Act 3 - Azak Bog, Machinarium, Molten Vault & Aggorat Buffs

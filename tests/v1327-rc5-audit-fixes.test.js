@@ -45,13 +45,13 @@ test('RC5 WASD Guard: EACCES on primary Documents INI does not fall back to stal
   const origStat = fs.statSync;
   const primaryIni = path.join(tmpDir, 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini');
   try {
-    fs.existsSync = (p) => {
+    fs.statSync = (p) => {
       if (p === primaryIni) {
         const err = new Error('EACCES');
         err.code = 'EACCES';
         throw err;
       }
-      return origExists(p);
+      return origStat(p);
     };
     const picked = getDefaultPoe2ConfigPath({ documentsDir: tmpDir });
     assert.equal(picked, primaryIni);
@@ -124,7 +124,7 @@ test('RC5 Config & Providers: Ollama override preserved, provider switch never a
     assert.equal(isModelCompatibleWithProvider('claude-sonnet-5-6', 'openrouter'), false);
     assert.equal(isModelCompatibleWithProvider('claude-sonnet-5-6', 'ollama'), false);
     assert.equal(migrateRetiredModelId('claude-3-7-sonnet-20250219', 'anthropic'), 'claude-sonnet-5-6');
-    assert.equal(migrateRetiredModelId('claude-3-5-haiku-20241022', 'anthropic'), 'claude-sonnet-5-6');
+    assert.equal(migrateRetiredModelId('claude-3-5-haiku-20241022', 'anthropic'), 'claude-haiku-5-5');
     assert.equal(migrateRetiredModelId('claude-opus-4-1-20250805', 'anthropic'), 'claude-sonnet-5-6');
 
     let capturedBody = null;
@@ -204,7 +204,7 @@ test('RC5 Coach JSON Parser: accepts simRequests/clarifyingQuestions with empty 
 test('RC5 Local Agent Memory: originating question characterName wins and concurrent unloaded-character saves never overwrite each other', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-mem-rc5-'));
   try {
-    const inbox = new AgentInboxManager(tmpDir);
+    const inbox = new AgentInboxManager({ inboxDir: tmpDir });
     try {
       const q = inbox.createQuestion({ feature: 'buildCoach', question: 'Help char A', characterName: 'CharA' });
       const rec = inbox.recordAnswer(q.id, { answer: 'Answer for A', characterName: 'CharB' });
@@ -261,7 +261,10 @@ test('RC5 Trade Variants, Risk Cohort Isolation, Rare Rarity, Broadened Seller U
   assert.equal(rmRow.priceFixRisk?.anchorEx, 1000, 'Runemastered cohort anchor must be 1000 ex, not contaminated by Foil');
   assert.equal(rmRow.priceFixRisk?.likelyFixed, false, 'Foil listings must never inflate non-Foil Runemastered price-fix risk');
   assert.ok((rmRow.priceFixRisk?.score || 0) < 20, `Expected low risk score, got ${rmRow.priceFixRisk?.score}`);
-  assert.equal(rmRow.sellerTradeUrl.includes('Runemastered'), false, 'Broadened seller URL must not reintroduce rejected unrecognized base');
+  const zlib = require('zlib');
+  const rmTok = rmRow.sellerTradeUrl.split('/').pop();
+  const rmQuery = JSON.parse(zlib.gunzipSync(Buffer.from(rmTok.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString('utf8'));
+  assert.equal(rmQuery.type, undefined, 'Decoded broadened seller URL must not include uncatalogued base type');
 
   // Foil query with only ordinary listings -> summary null (never ordinary 5 ex!)
   trade.resolveCanonicalBaseType = async () => ({ matched: true, catalogLoaded: true, baseType: 'Trimmed Greaves' });
@@ -400,9 +403,12 @@ test('RC5 Server Routes: inline Council Ollama readiness, fenced malformed JSON 
       assert.equal(triage.status, 200);
       assert.equal(triage.body.recommendations.some((r) => /Life Boots/i.test(r.title)), false, `CI Quick Goal Help (${goal}) must never resurrect Life Boots`);
       if (goal === 'bosses') {
+        const negPasRec = triage.body.recommendations.find((r) => /Big Node/.test(r.title));
+        assert.equal(negPasRec, undefined, 'Negative-DPS passive must not be recommended under Boss Damage');
+      } else if (goal === 'dying') {
         const pasRec = triage.body.recommendations.find((r) => /Big Node/.test(r.title));
         assert.ok(pasRec);
-        assert.equal(pasRec.title.includes('+-5%'), false);
+        assert.equal(pasRec.title.includes('+12% EHP'), true);
         assert.equal(pasRec.detail, '7 pt(s)');
       }
     }

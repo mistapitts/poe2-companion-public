@@ -29,8 +29,8 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
     'claude-opus-4-1-20250805': PROVIDERS.anthropic.defaultModel,
     'claude-3-7-sonnet-20250219': PROVIDERS.anthropic.defaultModel,
     'claude-3-7-sonnet-latest': PROVIDERS.anthropic.defaultModel,
-    'claude-3-5-haiku-20241022': PROVIDERS.anthropic.defaultModel,
-    'claude-3-5-haiku-latest': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-haiku-20241022': 'claude-haiku-5-5',
+    'claude-3-5-haiku-latest': 'claude-haiku-5-5',
     'claude-3-5-sonnet-20241022': PROVIDERS.anthropic.defaultModel,
     'claude-3-5-sonnet-20240620': PROVIDERS.anthropic.defaultModel,
     'claude-3-5-sonnet-latest': PROVIDERS.anthropic.defaultModel,
@@ -59,7 +59,7 @@ function inferModelProviderFamily(modelId) {
   return null;
 }
 
-function isModelCompatibleWithProvider(modelId, providerId) {
+function isModelCompatibleWithProvider(modelId, providerId, { explicitProviderBound = false } = {}) {
   const clean = String(modelId || '').trim();
   if (!clean || !providerId) return true;
   const family = inferModelProviderFamily(clean);
@@ -69,7 +69,11 @@ function isModelCompatibleWithProvider(modelId, providerId) {
     return true;
   }
   if (providerId === 'ollama') {
-    // Local Ollama model tags should not receive stale cloud provider overrides (e.g. claude-*, gemini-*, grok-*, vendor/model).
+    // Honor explicitly provider-bound local Ollama model IDs (including namespaced/HuggingFace tags like
+    // "my-org/qwen-local:latest", "mannix/llama3.1-8b-abliterated", and "hf.co/...").
+    // Reserve slash/vendor heuristics for ambiguous legacy overrides with no explicit provider binding.
+    if (explicitProviderBound) return true;
+    if (/^hf\.co\//i.test(clean)) return true;
     if (family === 'anthropic' || family === 'gemini' || family === 'xai' || family === 'openrouter') return false;
     return true;
   }
@@ -468,8 +472,9 @@ function resolveFeatureAi(cfg, featureKey = 'askAi') {
   const defaultModel = cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '';
   const override = cfg.aiFeatureOverrides?.[featureKey] || {};
   const rawOverrideModel = String(override.model || '').trim();
+  const explicitProviderBound = Boolean(override.provider && override.provider === provider);
   const overrideProviderMatches = !override.provider || override.provider === provider;
-  const usableOverrideModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider)
+  const usableOverrideModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider, { explicitProviderBound })
     ? rawOverrideModel
     : '';
   const model = usableOverrideModel || defaultModel;

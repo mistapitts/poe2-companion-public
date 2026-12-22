@@ -742,7 +742,12 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
     if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
     const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
-    const definiteNoDispatch = res?.ok === false && (res.value === 'not-focused' || res.value === 'invalid-key' || res.reason === 'not-focused');
+    const definiteNoDispatch =
+      res?.value === 'not-focused' ||
+      res?.value === 'invalid-key' ||
+      res?.value === 'modifiers-held' ||
+      res?.reason === 'not-focused' ||
+      (res?.ok === false && res?.value === 'verified-native-helper-required');
     if (res?.ok && res.value === 'dispatched') {
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
       return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
@@ -752,7 +757,7 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
       // the pause key to PoE 2 — record _lastDispatchedAt so a stale combat frame never sends a second toggle!
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
     }
-    return { paused: false, inSafeZone, reason: 'pause-failed' };
+    return { paused: false, inSafeZone, reason: res?.value === 'not-focused' ? 'not-focused' : 'pause-failed' };
   };
   maybePausePoe2BeforeOpening._inFlight = run().finally(() => { maybePausePoe2BeforeOpening._inFlight = null; });
   return maybePausePoe2BeforeOpening._inFlight;
@@ -896,7 +901,8 @@ async function captureScreenSnipFromUser() {
 
 async function triggerPriceCheck() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const fromHotkey = Boolean(arguments[0]?.fromHotkey);
+  const opts = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
+  const fromHotkey = Boolean(opts.fromHotkey);
   const cfg = loadClientConfig();
   const identity = await winInput.getForegroundPoe2Identity();
   // Scope the automatic F2 Price Check shortcut (and PoE2-only mode hotkeys) strictly to foreground PoE 2
@@ -928,20 +934,63 @@ let hotkeyRegistrationErrors = [];
 let activeRegisteredPriceCheckHotkey = null;
 let wantsFocusScopedAutoF2 = false;
 let activeFocusScopedAutoF2 = false;
+let autoF2WatchGen = 0;
+let lastWasdSyncAt = 0;
+
+if (typeof winInput.onForegroundScopedKey === 'function') {
+  winInput.onForegroundScopedKey(({ key, identity }) => {
+    if (wantsFocusScopedAutoF2 && activeFocusScopedAutoF2 && String(key || '').toUpperCase() === 'F2' && identity) {
+      triggerPriceCheck({ fromHotkey: true, expectedIdentity: identity });
+    }
+  });
+}
+
+function emitHotkeyRegistrationErrors() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('overlay:hotkey-errors', [...hotkeyRegistrationErrors]);
+    } catch { /* ignore */ }
+  }
+}
 
 function unregisterFocusScopedAutoF2() {
-  if (!activeFocusScopedAutoF2) return;
-  try { globalShortcut.unregister('F2'); } catch { /* ignore */ }
-  activeFocusScopedAutoF2 = false;
+  autoF2WatchGen += 1;
+  if (activeFocusScopedAutoF2) {
+    activeFocusScopedAutoF2 = false;
+  }
+  if (typeof winInput.setForegroundScopedKey === 'function') {
+    winInput.setForegroundScopedKey('').catch(() => {});
+  }
 }
 
 function registerFocusScopedAutoF2() {
   if (!wantsFocusScopedAutoF2 || activeFocusScopedAutoF2) return;
-  try {
-    if (globalShortcut.register('F2', () => triggerPriceCheck({ fromHotkey: true }))) {
-      activeFocusScopedAutoF2 = true;
+  const myGen = ++autoF2WatchGen;
+  if (typeof winInput.setForegroundScopedKey !== 'function') {
+    const msg = 'F2 (Price Check) requires the native Windows helper to stay scoped to Path of Exile 2 — choose a custom Price Check shortcut in Settings.';
+    if (!hotkeyRegistrationErrors.includes(msg)) {
+      hotkeyRegistrationErrors.push(msg);
+      emitHotkeyRegistrationErrors();
     }
-  } catch { /* ignore */ }
+    return;
+  }
+  winInput.setForegroundScopedKey('F2').then((res) => {
+    if (myGen !== autoF2WatchGen || !wantsFocusScopedAutoF2) {
+      if (res?.ok) winInput.setForegroundScopedKey('').catch(() => {});
+      return;
+    }
+    if (res?.ok) {
+      activeFocusScopedAutoF2 = true;
+    } else {
+      activeFocusScopedAutoF2 = false;
+      const msg = `F2 (Price Check) could not start foreground-scoped native capture (${res?.value || 'unavailable'}) — choose a custom shortcut (e.g. Ctrl+G or F3) in Settings.`;
+      if (!hotkeyRegistrationErrors.includes(msg)) {
+        hotkeyRegistrationErrors.push(msg);
+        console.warn(`[overlay] Hotkey warning: ${msg}`);
+        emitHotkeyRegistrationErrors();
+      }
+    }
+  }).catch(() => {});
 }
 
 function notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey) {
@@ -994,16 +1043,32 @@ function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChang
 function registerPrimaryHotkeys(cfg) {
   globalShortcut.unregisterAll();
   registeredPoe2MacroKeys = [];
-  activeFocusScopedAutoF2 = false;
+  unregisterFocusScopedAutoF2();
   hotkeyRegistrationErrors = [];
 
   const synced = resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: false });
   const hk = synced.cfg.hotkeys || cfg.hotkeys;
   const effectivePriceCheckKey = synced.effectivePriceCheckKey;
   activeRegisteredPriceCheckHotkey = effectivePriceCheckKey;
-  // Automatic WASD F2 must NEVER remain globally captured outside PoE 2 (would hijack F2 Rename in Explorer/Excel!).
-  // Scope it strictly to PoE 2 foreground focus alongside F5-F8 quick-chat macros.
+  // Automatic WASD F2 must NEVER use globalShortcut.register('F2') (which intercepts F2 in File Explorer/Excel
+  // during focus-poll gaps!). Instead, use the native helper's observational Raw Input foreground watcher.
   wantsFocusScopedAutoF2 = Boolean(!synced.cfg.priceCheckHotkeyCustomized && effectivePriceCheckKey === 'F2');
+  const otherHotkeys = [
+    ['Ask Item', hk.itemAsk],
+    ['Ask Screen', hk.screenAsk],
+    ['Ask Both', hk.bothAsk],
+    ['Open Overlay', hk.drawer],
+    ['Connected Zones', hk.connectedZones],
+    ['Minimize Zone HUD', hk.toggleZoneMinimize],
+    ['Edit HUD', hk.editHud],
+  ];
+  const f2InternalConflict = wantsFocusScopedAutoF2
+    ? otherHotkeys.find(([, acc]) => String(acc || '').trim().toUpperCase() === 'F2')
+    : null;
+  if (f2InternalConflict) {
+    wantsFocusScopedAutoF2 = false;
+    hotkeyRegistrationErrors.push(`F2 (Price Check) conflicts with your "${f2InternalConflict[0]}" shortcut. Change one of them in Settings.`);
+  }
 
   const tryReg = (name, accel, fn) => {
     if (!accel) return;
@@ -1024,8 +1089,8 @@ function registerPrimaryHotkeys(cfg) {
   tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
   tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
   if (wantsFocusScopedAutoF2) {
-    if (lastPoe2Focused) registerFocusScopedAutoF2();
-  } else {
+    registerFocusScopedAutoF2();
+  } else if (!f2InternalConflict) {
     tryReg('Price Check', effectivePriceCheckKey, () => triggerPriceCheck({ fromHotkey: true }));
   }
   tryReg('Open Overlay', hk.drawer, async () => {
@@ -1037,9 +1102,7 @@ function registerPrimaryHotkeys(cfg) {
   tryReg('Edit HUD', hk.editHud, () => dispatchToRenderer('overlay:toggle-hud-edit'));
   if (mainWindow && !mainWindow.isDestroyed()) {
     setTimeout(() => {
-      try {
-        mainWindow?.webContents.send('overlay:hotkey-errors', [...hotkeyRegistrationErrors]);
-      } catch { /* ignore */ }
+      emitHotkeyRegistrationErrors();
     }, 1500);
   }
 }
@@ -1076,11 +1139,11 @@ async function syncPoe2FocusAndMacros() {
   lastPoe2Focused = inPoe2;
 
   const cfg = loadClientConfig();
-
-  if (inPoe2 && wantsFocusScopedAutoF2 && !activeFocusScopedAutoF2) {
-    registerFocusScopedAutoF2();
-  } else if (!inPoe2 && activeFocusScopedAutoF2) {
-    unregisterFocusScopedAutoF2();
+  const nowMs = Date.now();
+  // Periodically re-check PoE 2 movement mode (WASD <-> Mouse) mid-session so switching movement modes updates F2 <-> Ctrl+D automatically.
+  if (!cfg.priceCheckHotkeyCustomized && nowMs - lastWasdSyncAt >= 2500) {
+    lastWasdSyncAt = nowMs;
+    resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: true });
   }
 
   if (inPoe2 && registeredPoe2MacroKeys.length === 0) {
@@ -1105,7 +1168,6 @@ async function syncPoe2FocusAndMacros() {
     unregisterPoe2Macros();
   }
 
-  const nowMs = Date.now();
   if (inPoe2) {
     if (lastPoe2Running !== true) {
       lastPoe2Running = true;
@@ -1937,6 +1999,18 @@ function registerAcceptedRuntimeIpc() {
     if (!build) return { ok: false };
     pobBridge.saveBuild(build);
     return { ok: true, analysis: analyzeBuild(build) };
+  });
+  ipcMain.handle('pob:analyze-build', (_e, { build, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
+    if (!build || typeof build !== 'object') return { ok: false, analysis: null };
+    return {
+      ok: true,
+      analysis: analyzeBuild(build, {
+        focusTick: Number(focusTick || 4),
+        budget: String(budget || '1-5 div'),
+        league: String(league || 'Conquerors of Wraeclast'),
+        pobLab,
+      }),
+    };
   });
   ipcMain.handle('pob:parse-code', async (_e, { code, characterName, focusTick, budget, league }) => {
     try {

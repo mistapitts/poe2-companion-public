@@ -152,7 +152,11 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     if (idx >= 0) {
       const prev = out.inventory_slots[idx];
       const prevNote = stripPoE2MarkupBraces(prev.additional_text || '');
-      const combinedNote = prevNote && !prevNote.includes(note) ? `${prevNote}\n---\n${note}` : note;
+      const combinedNote = !prevNote
+        ? note
+        : (prevNote === note || prevNote.includes(note))
+          ? prevNote
+          : `${prevNote}\n---\n${note}`;
       out.inventory_slots[idx] = { ...prev, inventory_id: invId, slot_x: slotX, additional_text: combinedNote };
     } else {
       out.inventory_slots.push({ inventory_id: invId, slot_x: slotX, additional_text: note });

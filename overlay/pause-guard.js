@@ -334,12 +334,14 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
   // stripEdgeMarks strips trailing ')' from "I Weapon Set 6 (6)" -> "I WEAPON SET 6 (6", so ')' must be optional.
-  const weaponSetRowRe = /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+\s*\(\d+\)?|\s*$)/;
+  // Also recognize OCR '0' -> 'O' (e.g., "I Weapon Set 6 (O)") and isolated numeric weapon set rows ("I Weapon Set 6").
+  const weaponSetRowRe = /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+(?:\s*\([\dO]+\)?)?|\s*$)/;
+  const passiveWeaponSetCountRowRe = /\b(?:I|II)\s+WEAPON\s+SET(?:\s*:)?\s+\d+(?:\s*\([\dO]+\)?)?/;
   const weaponSetRowCount = upperRows.filter((row) => weaponSetRowRe.test(row)).length;
   const hasWeaponSetPanel = weaponSetRowCount > 0;
   const hasDualWeaponSetRows =
-    upperRows.some((row) => /\b(?:I|1)\s+WEAPON\s+SET\b/.test(row) && weaponSetRowRe.test(row)) &&
-    upperRows.some((row) => /\b(?:II|2)\s+WEAPON\s+SET\b/.test(row) && weaponSetRowRe.test(row));
+    upperRows.some((row) => /\bI\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row)) &&
+    upperRows.some((row) => /\bII\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row));
   const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
   const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
   const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));
@@ -358,7 +360,16 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   ) {
     return { paused: true, reason: 'passive-tree' };
   }
-  if (hasPassiveHeader || hasRefundPassives || hasWeaponSetPanel || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
+  if (
+    hasPassiveHeader ||
+    hasRefundPassives ||
+    hasWeaponSetPanel ||
+    hasSkillPointsPanel ||
+    hasAscendancyPointsPanel ||
+    hasPointsAvailable ||
+    distinctPanelHits >= 2 ||
+    (distinctPanelHits >= 1 && hasSearchHere)
+  ) {
     return { paused: false, uncertain: true, reason: 'passive-tree-partial' };
   }
 

@@ -1185,6 +1185,7 @@ function createLocalHubServer({
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;
             item.liveQueryId = res?.queryId || '';
+            item.continuationToken = res?.continuationToken || '';
             item.extraListingIds = res?.extraListingIds || [];
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
             if (!item.liveListings.length) {
@@ -1222,6 +1223,7 @@ function createLocalHubServer({
       const {
         queryId = '',
         ids = [],
+        continuationToken = '',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
         tradeMode = 'both',
       } = req.body || {};
@@ -1247,6 +1249,7 @@ function createLocalHubServer({
       const out = await trade.fetchMoreUpgradeListings({
         queryId: cleanQid,
         ids: cleanIds,
+        continuationToken: String(continuationToken || '').trim().slice(0, 128),
         league,
         divineExaltedRate,
         currencyRatesMap,
@@ -1268,7 +1271,9 @@ function createLocalHubServer({
       const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const pobLabForAsk = req.body?.pobLab || null;
+      const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk });
       const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
@@ -1379,33 +1384,88 @@ function createLocalHubServer({
         ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
         : null;
       const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
+      let triageDivineRate = 120;
+      if (g === 'budget' && budgetText) {
+        try {
+          const rates = await currency.getRates(String(league || 'Conquerors of Wraeclast').slice(0, 60));
+          if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) triageDivineRate = Math.round(rates.divineExaltedRate);
+        } catch { /* fallback 120 */ }
+      }
+      const parseCostToEx = (rawCost) => {
+        const s = String(rawCost || '').replace(/,/g, '').toLowerCase().trim();
+        if (!s) return null;
+        const m = s.match(/(\d+(?:\.\d+)?)(?:\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?))?\s*(div(?:ine)?s?|ex(?:alt(?:ed)?)?s?|chaos|c\b)/i);
+        if (!m) return null;
+        const amt = Number(m[2] || m[1]);
+        if (!Number.isFinite(amt) || amt <= 0) return null;
+        const unit = m[3].toLowerCase();
+        if (unit.startsWith('div')) return amt * triageDivineRate;
+        if (unit.startsWith('c')) return amt * 2.5;
+        return amt;
+      };
+      const requestedBudgetEx = g === 'budget' && budgetText ? parseCostToEx(budgetText) : null;
+      const optionFitsBudget = (opt) => {
+        if (!requestedBudgetEx || !opt) return true;
+        const optCostEx = parseCostToEx(opt.totalEstimatedCost);
+        if (optCostEx !== null) return optCostEx <= requestedBudgetEx;
+        if (Array.isArray(opt.items) && opt.items.length) {
+          let sum = 0;
+          let foundAny = false;
+          for (const it of opt.items) {
+            const c = parseCostToEx(it?.estimatedCost);
+            if (c !== null) { sum += c; foundAny = true; }
+          }
+          if (foundAny) return sum <= requestedBudgetEx;
+        }
+        return true;
+      };
+      const hasShopperPlan = Boolean(shopperPlan && typeof shopperPlan === 'object' && Object.keys(rawShopOpts).length > 0);
       const isOptionEligible = (opt) => Boolean(
         opt &&
         typeof opt === 'object' &&
         opt.title &&
+        optionFitsBudget(opt) &&
         (!Array.isArray(opt.items) || (
           opt.items.length > 0 &&
           opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)))
         ))
       );
       const eligibleOptionKeys = new Set();
+      const eligibleItemTitles = new Set();
       const blockedOptionKeys = new Set();
-      const blockedOptionTitles = [];
+      const rawBlockedTitles = [];
+      const GENERIC_SLOT_TITLES = new Set(['helm', 'helmet', 'boots', 'gloves', 'belt', 'ring', 'amulet', 'weapon', 'weapon 1', 'weapon 2', 'shield', 'focus', 'quiver', 'chest', 'body armour', 'armour', 'flask', 'jewel', 'upgrades', 'upgrade']);
       for (const key of ['A', 'B', 'C', 'D']) {
         const opt = shopOpts[key];
         const rawOpt = rawShopOpts[key];
-        if (effectiveShopperPlan?.noEligibleRecommendation !== true && effectiveShopperPlan?.recommendedOption !== null && isOptionEligible(opt)) {
+        const optSurvives = effectiveShopperPlan?.noEligibleRecommendation !== true && effectiveShopperPlan?.recommendedOption !== null && isOptionEligible(opt);
+        if (optSurvives) {
           eligibleOptionKeys.add(key);
+          if (opt.title) eligibleItemTitles.add(String(opt.title).trim().toLowerCase());
+          const survivingSet = new Set();
+          for (const it of (Array.isArray(opt.items) ? opt.items : [])) {
+            const t = String(it?.title || '').trim().toLowerCase();
+            if (t) {
+              survivingSet.add(t);
+              eligibleItemTitles.add(t);
+            }
+          }
+          // Even when an option partially survives, collect titles of any CI-removed items from that option!
+          for (const rawIt of (Array.isArray(rawOpt?.items) ? rawOpt.items : [])) {
+            const rt = String(rawIt?.title || '').trim().toLowerCase();
+            if (rt && !survivingSet.has(rt)) rawBlockedTitles.push(rt);
+          }
         } else if (rawOpt && typeof rawOpt === 'object') {
           blockedOptionKeys.add(key);
-          if (rawOpt.title) blockedOptionTitles.push(String(rawOpt.title).trim().toLowerCase());
+          if (rawOpt.title) rawBlockedTitles.push(String(rawOpt.title).trim().toLowerCase());
           if (Array.isArray(rawOpt.items)) {
             for (const it of rawOpt.items) {
-              if (it?.title) blockedOptionTitles.push(String(it.title).trim().toLowerCase());
+              if (it?.title) rawBlockedTitles.push(String(it.title).trim().toLowerCase());
             }
           }
         }
       }
+      const blockedOptionTitles = [...new Set(rawBlockedTitles)].filter((t) => t.length >= 4 && !GENERIC_SLOT_TITLES.has(t) && !eligibleItemTitles.has(t));
       const fmtSignedPct = (val) => {
         const n = Number(val);
         if (!Number.isFinite(n)) return '0%';
@@ -1416,16 +1476,20 @@ function createLocalHubServer({
         if (!effectiveShopperPlan || effectiveShopperPlan.noEligibleRecommendation === true || effectiveShopperPlan.recommendedOption === null) {
           return null;
         }
-        for (const key of preferredKeys) {
-          if (key && isOptionEligible(shopOpts[key])) return { key, opt: shopOpts[key] };
+        const tried = new Set();
+        for (const key of [...preferredKeys, 'A', 'B', 'C', 'D']) {
+          if (!key || tried.has(key)) continue;
+          tried.add(key);
+          if (isOptionEligible(shopOpts[key])) return { key, opt: shopOpts[key] };
         }
         return null;
       };
-      const stats = pobLab?.bossing || pobLab?.unbuffed || build?.stats || {};
+      const labScenarioStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
+      const stats = labScenarioStats || build?.stats || {};
       const recs = [];
       if (g === 'dying') {
         const { getEffectiveActResistances } = require('./pob-parser');
-        const effRes = getEffectiveActResistances(build, pobLab?.bossing || pobLab?.unbuffed || null);
+        const effRes = getEffectiveActResistances(build, labScenarioStats);
         const resGaps = [];
         if (Number.isFinite(effRes.fireRes) && effRes.fireRes < effRes.target) resGaps.push(`Fire (${effRes.fireRes}%)`);
         if (Number.isFinite(effRes.coldRes) && effRes.coldRes < effRes.target) resGaps.push(`Cold (${effRes.coldRes}%)`);
@@ -1451,16 +1515,15 @@ function createLocalHubServer({
           const tLbl = Number(topSup.tier) > 0 ? ` (Tier ${topSup.tier})` : '';
           recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name}${tLbl} (${fmtSignedPct(topSup.dpsDeltaPct)} Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
         }
-        const topPas = (pobLab?.nextPassives || []).filter((n) => Number(n.dpsDeltaPct) > 0).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0]
-          || (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
+        const topPas = (pobLab?.nextPassives || []).filter((n) => Number(n.dpsDeltaPct) > 0).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (${fmtSignedPct(topPas.dpsDeltaPct)} Boss DPS)`, detail: fmtPassivePts(topPas), actionTab: 'lab' });
         const dmgPick = pickEligibleShopOption(['A', effectiveShopperPlan?.recommendedOption]);
         if (dmgPick) recs.push({ source: `Upgrade Shopper · Option ${dmgPick.key}`, title: dmgPick.opt.title, detail: dmgPick.opt.why || 'Single big damage upgrade.', actionTab: 'shopper' });
       } else {
         const cleanBudget = String(budgetText || 'your budget').trim();
         const recKey = effectiveShopperPlan?.recommendedOption;
-        const budgetPick = recKey ? pickEligibleShopOption([recKey]) : null;
-        if (budgetPick) recs.push({ source: 'Upgrade Shopper', title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
+        const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
+        if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
         const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
         if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (${fmtSignedPct(anoint.dpsDeltaPct)} DPS / ${fmtSignedPct(anoint.ehpDeltaPct)} EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
@@ -1522,6 +1585,21 @@ function createLocalHubServer({
         if (m) try { parsed = JSON.parse(m[0]); } catch { /* ignore */ }
       }
       if (parsed && Array.isArray(parsed.recommendations) && parsed.recommendations.length) {
+        const referencesDisallowedOptionOrTitle = (text) => {
+          const s = String(text || '');
+          const sLower = s.toLowerCase();
+          for (const bk of blockedOptionKeys) {
+            if (new RegExp(`\\boption\\s+${bk}\\b`, 'i').test(s)) return true;
+          }
+          for (const m of s.matchAll(/\boption\s+([A-D])\b/gi)) {
+            const refKey = m[1].toUpperCase();
+            if (!eligibleOptionKeys.has(refKey)) return true;
+          }
+          for (const bt of blockedOptionTitles) {
+            if (bt.length >= 4 && sLower.includes(bt)) return true;
+          }
+          return false;
+        };
         const normalizedRecs = parsed.recommendations.map((r) => ({
           source: String(r?.source || 'PoB2 Lab').slice(0, 60),
           title: String(r?.title || '').slice(0, 140),
@@ -1530,23 +1608,18 @@ function createLocalHubServer({
         })).filter((r) => {
           if (!r.title.trim()) return false;
           const hay = `${r.source} ${r.title} ${r.detail}`;
-          const hayLower = hay.toLowerCase();
-          for (const bk of blockedOptionKeys) {
-            if (new RegExp(`\\boption\\s+${bk}\\b`, 'i').test(hay)) return false;
-          }
-          for (const bt of blockedOptionTitles) {
-            if (bt.length >= 4 && hayLower.includes(bt)) return false;
-          }
-          if (r.actionTab === 'shopper' && eligibleOptionKeys.size === 0) return false;
+          if (referencesDisallowedOptionOrTitle(hay)) return false;
+          if (r.actionTab === 'shopper' && hasShopperPlan && eligibleOptionKeys.size === 0) return false;
           if (isCiTriage && isForbiddenCiLifeProse(hay)) return false;
           return true;
         }).slice(0, 3);
         if (normalizedRecs.length) {
-          const safeHeadline = isCiTriage && isForbiddenCiLifeProse(parsed.headline)
+          const rawHeadline = String(parsed.headline || fallback.headline).slice(0, 200);
+          const safeHeadline = ((isCiTriage && isForbiddenCiLifeProse(rawHeadline)) || referencesDisallowedOptionOrTitle(rawHeadline))
             ? fallback.headline
-            : String(parsed.headline || fallback.headline).slice(0, 200);
+            : rawHeadline;
           const rawPromptSug = String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260);
-          const safePromptSug = isCiTriage && isForbiddenCiLifeProse(rawPromptSug)
+          const safePromptSug = ((isCiTriage && isForbiddenCiLifeProse(rawPromptSug)) || referencesDisallowedOptionOrTitle(rawPromptSug))
             ? fallback.coachPromptSuggestion
             : rawPromptSug;
           return res.json({
@@ -1605,7 +1678,8 @@ function createLocalHubServer({
       }
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const isCiCoach = isChaosInoculationBuild(build, pobLab);
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
@@ -1811,9 +1885,12 @@ Return STRICT JSON ONLY (no markdown fences):
           slots: Array.isArray(councilSlots) ? councilSlots : null,
           fetchImpl,
           expectJson: true,
+          allowSimOnly: safeRound < 2,
         });
         raw = {
           text: councilMeta.text,
+          truncated: Boolean(councilMeta.truncated),
+          stopReason: councilMeta.stopReason || null,
           sources: councilMeta.sources,
           searchEntryPoint: councilMeta.searchEntryPoint,
         };
@@ -1842,7 +1919,17 @@ Return STRICT JSON ONLY (no markdown fences):
         throw new Error('Model Council did not return a valid structured Build Coach answer.');
       }
       const rawFallbackText = String(raw.text || '').trim();
-      const looksLikeMalformedJson = /^[\[{]/.test(rawFallbackText) || /^```(?:json)?\s*[\[{]/i.test(rawFallbackText);
+      const firstArrIdx = rawFallbackText.indexOf('[');
+      const lastArrIdx = rawFallbackText.lastIndexOf(']');
+      let looksLikeProsePrefixedJsonArray = false;
+      if (!parsed && firstArrIdx > 0 && lastArrIdx > firstArrIdx) {
+        try {
+          if (Array.isArray(JSON.parse(rawFallbackText.slice(firstArrIdx, lastArrIdx + 1)))) {
+            looksLikeProsePrefixedJsonArray = true;
+          }
+        } catch { /* not a JSON array */ }
+      }
+      const looksLikeMalformedJson = /^[\[{]/.test(rawFallbackText) || /^```(?:json)?\s*[\[{]/i.test(rawFallbackText) || looksLikeProsePrefixedJsonArray;
       if (!parsed && (!rawFallbackText || looksLikeMalformedJson)) {
         throw new Error('Build Coach returned an incomplete or malformed structured response.');
       }
@@ -1867,6 +1954,9 @@ Return STRICT JSON ONLY (no markdown fences):
                 : [],
             }))
         : [];
+      if (!answer && !safeClarifying.length && !rawSims.length) {
+        throw new Error('Build Coach returned an empty answer after completing all calculation rounds.');
+      }
       let safePlaystylePatch = null;
       if (parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
         const p = {};

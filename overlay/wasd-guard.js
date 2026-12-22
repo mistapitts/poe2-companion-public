@@ -47,14 +47,13 @@ function getDefaultPoe2ConfigPath(options = {}) {
   const existing = [];
   for (let i = 0; i < candidates.length; i += 1) {
     try {
-      if (fs.existsSync(candidates[i])) {
-        const stat = fs.statSync(candidates[i]);
-        existing.push({ path: candidates[i], mtimeMs: Number(stat?.mtimeMs || 0), priority: i });
-      }
+      const stat = fs.statSync(candidates[i]);
+      existing.push({ path: candidates[i], mtimeMs: Number(stat?.mtimeMs || 0), priority: i });
     } catch (err) {
-      // If the authoritative primary Documents INI failed with a permissions/I/O error (e.g. EACCES),
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') continue;
+      // If the authoritative primary Documents INI failed with a permissions/I/O error (e.g. EACCES/EPERM),
       // keep it as the primary candidate rather than silently falling through to a stale secondary mouse INI!
-      if (i === 0 && effectiveDocs && err?.code !== 'ENOENT') {
+      if (i === 0 && effectiveDocs) {
         return candidates[0];
       }
     }
@@ -82,13 +81,13 @@ function detectPoe2WasdMode(configPathOrOptions = null) {
   }
   for (const candidate of pathsToCheck) {
     if (!candidate) continue;
-    let exists = false;
     try {
-      exists = fs.existsSync(candidate);
-    } catch {
+      fs.statSync(candidate);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') continue;
+      // Do not fall through to a lower-priority stale INI on EACCES/EPERM/I/O error.
       return null;
     }
-    if (!exists) continue;
     try {
       const raw = fs.readFileSync(candidate, 'utf8');
       const m = raw.match(/^\s*user_input_mode\s*=\s*([^\r\n;#]*)/im);

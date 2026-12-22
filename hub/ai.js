@@ -231,7 +231,7 @@ const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+
 // Strict direct-object removal guard: allows "Replace your Body Rune with an Iron Rune",
 // "Replace the Body Rune in your Helmet with an Iron Rune", or "Swap your Life Flask for a Mana Flask",
 // while BLOCKING "Replace the Iron Rune with a Body Rune" or "Socket a Body Rune into your Helmet"!
-const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:replace|remove|swap(?:\s+out)?|strip|ditch|avoid|skip|drop(?:\s+the|\s+your|\s+any)?|don['’]?t\s+(?:use|socket|equip|run|keep)|do\s+not\s+(?:use|socket|equip|run|keep)|never\s+(?:use|socket|equip|run|keep))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b(?:\s+(?:in|on|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?(?=\s+(?:with|for)\b))?(?!\s+(?:into|in|on)\b)/gi;
+const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:replace|remove|swap(?:\s+out)?|strip|ditch|avoid|skip|drop(?:\s+the|\s+your|\s+any)?|don['’]?t\s+(?:use|socket|equip|run|keep)|do\s+not\s+(?:use|socket|equip|run|keep)|never\s+(?:use|socket|equip|run|keep))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b(?:\s+(?:in|on|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?/gi;
 
 function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
@@ -455,6 +455,7 @@ async function runPublicModelCouncil({
   fetchImpl = fetch,
   slotTimeoutMs = 90_000,
   expectJson = false,
+  allowSimOnly = true,
 }) {
   const baseCouncil = normalizeModelCouncil(cfg?.modelCouncil, cfg);
   const effectiveCouncil = normalizeModelCouncil({
@@ -494,7 +495,15 @@ async function runPublicModelCouncil({
 
   const isValidStructuredOutput = (text) => {
     if (!expectJson) return Boolean(String(text || '').trim());
-    return Boolean(parseStructuredCoachJson(text));
+    const parsed = parseStructuredCoachJson(text);
+    if (!parsed) return false;
+    if (!allowSimOnly) {
+      const hasAnswer = typeof parsed.answer === 'string' && parsed.answer.trim().length > 0;
+      const hasClarifying = Array.isArray(parsed.clarifyingQuestions) &&
+        parsed.clarifyingQuestions.some((cq) => cq && typeof cq.question === 'string' && cq.question.trim());
+      if (!hasAnswer && !hasClarifying) return false;
+    }
+    return true;
   };
 
   const callSlot = async (slot, sPrompt, uPrompt) => {
@@ -560,6 +569,8 @@ async function runPublicModelCouncil({
       failedStages: [],
       modelLabel: skippedSlots.length ? `${arbiterSlot.label} (${readySlots.length}/${effectiveCouncil.slotCount} active)` : `${arbiterSlot.label}`,
       text: outText,
+      truncated: Boolean(raw?.truncated),
+      stopReason: raw?.stopReason || null,
       sources: raw.sources || [],
       searchEntryPoint: raw.searchEntryPoint || null,
       stages: [{ slotIndex: arbiterSlot.index, role: 'arbiter', label: arbiterSlot.label, provider: arbiterSlot.provider, model: arbiterSlot.model, effort: arbiterSlot.effort, ok: true }],
@@ -599,6 +610,8 @@ async function runPublicModelCouncil({
         fullText: cleanText,
         promptText: cleanText.slice(0, 6000),
         validStructured: isValidStructuredOutput(cleanText),
+        truncated: Boolean(out?.truncated),
+        stopReason: out?.stopReason || null,
         sources: outSources,
         searchEntryPoint: out.searchEntryPoint || null,
       });
@@ -633,6 +646,8 @@ async function runPublicModelCouncil({
   const arbiterSystemPrompt = `${systemPrompt}\n\n[COUNCIL ARBITER ROLE — FINAL SAY]\nYou are the user-selected Arbiter for this ${readySlots.length}-model Path of Exile 2 Council. Review every specialist draft below, catch contradictions or PoE 1 hallucinations, keep the strongest verified insights, and return ONLY the final response in the exact required schema.`;
 
   let finalText = '';
+  let finalTruncated = false;
+  let finalStopReason = null;
   let arbiterSources = [];
   let searchEntryPoint = null;
   let arbiterSucceeded = false;
@@ -649,6 +664,8 @@ async function runPublicModelCouncil({
       throw new Error('Arbiter did not return valid structured JSON.');
     }
     finalText = trimmed;
+    finalTruncated = Boolean(arbiterOut?.truncated);
+    finalStopReason = arbiterOut?.stopReason || null;
     arbiterSources = Array.isArray(arbiterOut?.sources) ? arbiterOut.sources : [];
     searchEntryPoint = arbiterOut?.searchEntryPoint || specialistSearchEntryPoint || null;
     arbiterSucceeded = true;
@@ -684,6 +701,8 @@ async function runPublicModelCouncil({
     fallbackUsedDraft = fallbackDraft;
     // Always preserve the FULL un-truncated specialist draft on fallback so long JSON answers are never cut off!
     finalText = fallbackDraft.fullText;
+    finalTruncated = Boolean(fallbackDraft.truncated);
+    finalStopReason = fallbackDraft.stopReason || null;
     arbiterSources = fallbackDraft.sources;
     searchEntryPoint = fallbackDraft.searchEntryPoint || specialistSearchEntryPoint || null;
     const note = `Arbiter (${arbiterSlot.label}) failed (${String(arbErr?.message || 'error').slice(0, 100)}); showing response from ${fallbackDraft.label}.`;
@@ -723,6 +742,8 @@ async function runPublicModelCouncil({
     failedStages,
     modelLabel: `Model Council (${countTag} · Arbiter: ${arbiterTag})`,
     text: finalText,
+    truncated: finalTruncated,
+    stopReason: finalStopReason,
     sources: allSources.slice(0, 8),
     searchEntryPoint,
     stages,

@@ -2695,14 +2695,18 @@ function exitAskCoachMode({ silent = true } = {}) {
   if (!silent) showToast('Ask AI Restored', 'Reverted to General Ask AI after 5 min idle (chat history preserved!).');
 }
 
-async function lookupRitualItemByName(rawInput = '') {
+async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {}) {
   const box = $('price-ritual-result');
   if (!box) return;
   const rawStr = String(rawInput || '').trim();
+  if (isFreshScan) {
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  }
   // Preserve multi-line OCR variant context (e.g. "Trampletoe\nRunemastered Trimmed Greaves")
-  // when the player refreshes "Check Price" on the same visible item name without editing it!
+  // ONLY when the player explicitly refreshes "Check Price" on the same visible item name without editing it!
   let effectiveInput = rawStr;
-  if (rawStr && !rawStr.includes('\n') && state.ritualLastBaseQuery && state.ritualLastFullInput &&
+  if (!isFreshScan && rawStr && !rawStr.includes('\n') && state.ritualLastBaseQuery && state.ritualLastFullInput &&
       rawStr.toLowerCase() === state.ritualLastBaseQuery.toLowerCase()) {
     effectiveInput = state.ritualLastFullInput;
   }
@@ -3180,11 +3184,26 @@ function syncProviderUiFields() {
     const entry = ov[fk] || {};
     const entryProvider = entry.provider || savedGlobalProvider;
     const sameProvider = !entry.model || entryProvider === providerId;
-    if ($(`ai-ov-${fk}-model`)) {
-      $(`ai-ov-${fk}-model`).value = sameProvider ? (entry.model || '') : '';
-      $(`ai-ov-${fk}-model`).dataset.overrideProvider = providerId;
+    const mEl = $(`ai-ov-${fk}-model`);
+    const eEl = $(`ai-ov-${fk}-effort`);
+    if (mEl) {
+      mEl.value = sameProvider ? (entry.model || '') : '';
+      mEl.dataset.overrideProvider = providerId;
+      mEl.dataset.hiddenInactive = sameProvider ? '0' : '1';
+      mEl.dataset.userEdited = '0';
+      if (!mEl.dataset.editTracked) {
+        mEl.dataset.editTracked = '1';
+        mEl.addEventListener('input', () => { mEl.dataset.userEdited = '1'; });
+      }
     }
-    if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = entry.effort || '';
+    if (eEl) {
+      eEl.value = entry.effort || '';
+      eEl.dataset.userEdited = '0';
+      if (!eEl.dataset.editTracked) {
+        eEl.dataset.editTracked = '1';
+        eEl.addEventListener('change', () => { eEl.dataset.userEdited = '1'; });
+      }
+    }
   }
   renderPublicCouncilSettingsEditor({ resetFromSettings: false });
   syncInlineBuildCouncilControls({ resetFromSettings: false });
@@ -3592,10 +3611,24 @@ async function saveAiSettings() {
   const aiFeatureOverrides = {};
   for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
     const modelInputEl = $(`ai-ov-${fk}-model`);
+    const effortEl = $(`ai-ov-${fk}-effort`);
+    // Never overwrite hidden overrides (like memoryRollover) that have no form controls in this panel!
+    if (!modelInputEl && !effortEl) continue;
     const cleanModel = modelInputEl ? modelInputEl.value.trim() : '';
+    const modelEdited = modelInputEl?.dataset?.userEdited === '1';
+    const effortEdited = effortEl?.dataset?.userEdited === '1';
+    const hiddenInactive = modelInputEl?.dataset?.hiddenInactive === '1';
+    // If switching providers visually hid an inactive provider's saved override and the user did not edit it,
+    // omit that feature from the patch so the inactive provider's saved model is preserved!
+    if (hiddenInactive && !modelEdited && !cleanModel) {
+      if (effortEdited && effortEl) {
+        aiFeatureOverrides[fk] = { effort: effortEl.value };
+      }
+      continue;
+    }
     aiFeatureOverrides[fk] = {
       model: cleanModel,
-      effort: $(`ai-ov-${fk}-effort`) ? $(`ai-ov-${fk}-effort`).value : '',
+      effort: effortEl ? effortEl.value : '',
       ...(cleanModel ? { provider } : {}),
     };
   }
@@ -3657,7 +3690,7 @@ function connectLocalEventStream() {
             ...q.answer,
             questionId: q.answer.questionId || q.id,
             characterName: q.characterName || q.answer.characterName || '',
-          });
+          }, { isReplay: true });
         }
       }
     } catch { /* non-fatal */ }
@@ -4175,9 +4208,11 @@ async function runTradeSearch() {
     if (res.baseTypeBroadened || res.hasMixedVariants || res.warning) {
       const warnPrefix = `⚠ ${res.warning || 'Search results include multiple variants of this Unique.'}`;
       if (res.exactVariantSummary) {
-        const exactLabel = res.hasMixedVariants && !res.baseTypeBroadened
-          ? 'Standard (non-foil) listings'
-          : `Exact-base match (${searchedItem.baseType || 'variant'})`;
+        const exactLabel = res.exactCohortLabel || (
+          res.hasMixedVariants && !res.baseTypeBroadened
+            ? 'Standard (non-foil) listings'
+            : `Exact-base match (${searchedItem.baseType || 'variant'})`
+        );
         summaryEl.textContent = `${warnPrefix}  |  ${exactLabel}: Median ${res.exactVariantSummary.median} ${res.exactVariantSummary.currency} · Min ${res.exactVariantSummary.min} ${res.exactVariantSummary.currency} (${res.exactVariantSummary.sampleSize} exact listings shown)`;
       } else if (res.summary) {
         summaryEl.textContent = `${warnPrefix}  |  Mixed-variant sample: Median ${res.summary.median} ${res.summary.currency} · Min ${res.summary.min} ${res.summary.currency} (Top ${res.summary.sampleSize} of ${res.total})`;
@@ -5446,6 +5481,11 @@ async function init() {
     state.priceManualTouched = true;
     clearAutoPriceCard();
     state.lastTradeUrl = null;
+    const ninjaBanner = $('price-ninja-banner');
+    if (ninjaBanner) {
+      ninjaBanner.classList.add('hidden');
+      ninjaBanner.innerHTML = '';
+    }
     $('price-results-wrap')?.classList.add('hidden');
     $('price-open-web-btn')?.classList.add('hidden');
     $('price-trade-browser-hint')?.classList.add('hidden');
@@ -5453,6 +5493,21 @@ async function init() {
     $('price-search-btn').disabled = false;
     setPriceManualOpen(true);
     if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getPriceCheckHotkeyDisplay()} or check the pasted item again for a new automatic estimate.`);
+    if (state.parsedItem?.raw) {
+      const targetLeague = $('price-league-select')?.value || 'Conquerors of Wraeclast';
+      const refreshSeq = ++state.priceParseSeq;
+      const activeItem = state.parsedItem;
+      const dangerFilter = getActiveDangerFilter();
+      localFetch('/api/item/parse', {
+        method: 'POST',
+        body: JSON.stringify({ itemText: activeItem.raw, avoidMods: dangerFilter.rules, league: targetLeague }),
+      }).then((refreshed) => {
+        if (refreshSeq !== state.priceParseSeq || state.parsedItem !== activeItem) return;
+        if (refreshed?.item) {
+          renderParsedItem(refreshed.item, refreshed.waystoneDanger, dangerFilter.name, refreshed.craftEval, refreshed.ninjaMatch);
+        }
+      }).catch(() => {});
+    }
   });
   $('price-auto-open-btn')?.addEventListener('click', () => openOfficialPriceTradeUrl(state.priceAutoTradeUrl));
   $('price-open-web-btn').addEventListener('click', () => {
@@ -5772,7 +5827,7 @@ async function init() {
     } else if (ocrRitualText) {
       if (fbWrap) fbWrap.open = true;
       openModal('price');
-      lookupRitualItemByName(ocrRitualText);
+      lookupRitualItemByName(ocrRitualText, { isFreshScan: true });
     } else {
       // No hovered item under cursor -> reopen overlay right back to whichever tab you were last on!
       openModal(state.activeTab || 'ask');
@@ -5832,7 +5887,7 @@ async function init() {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Snipping...'; }
     try {
       const res = await api.scanRitualOcr();
-      if (res?.ok && res.text) lookupRitualItemByName(res.text);
+      if (res?.ok && res.text) lookupRitualItemByName(res.text, { isFreshScan: true });
       else if (res?.error) showToast('Ritual OCR Scan', res.error);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '🔮 Snip Item (OCR)'; }

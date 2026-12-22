@@ -162,6 +162,17 @@ function normalizeCharacterMemory(raw, characterName) {
   for (const key of ['chatMessages', 'chatArchive', 'recommendationHistory', 'localFeedbackLog']) {
     memory[key] = Array.isArray(saved[key]) ? saved[key] : [];
   }
+  const deliveredRaw = Array.isArray(saved.deliveredAgentQuestionIds) ? saved.deliveredAgentQuestionIds : [];
+  const deliveredSeen = new Set();
+  const deliveredClean = [];
+  for (const id of deliveredRaw) {
+    const cleanId = text(id);
+    if (cleanId && !deliveredSeen.has(cleanId)) {
+      deliveredSeen.add(cleanId);
+      deliveredClean.push(cleanId);
+    }
+  }
+  memory.deliveredAgentQuestionIds = deliveredClean.slice(-400);
   memory.dreamNotes = projectDreamNotes(memory);
   return memory;
 }

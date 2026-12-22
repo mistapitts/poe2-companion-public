@@ -1497,6 +1497,21 @@
             scenarios: bState.scenarios,
             anointments: pricedAnoints,
           };
+          if (api.pobAnalyzeBuild && bState.build) {
+            try {
+              const aRes = await api.pobAnalyzeBuild({
+                build: bState.build,
+                pobLab: bState.pobLab,
+                focusTick: bState.playstyle.focusTick,
+                budget: getEffectiveBudget(),
+                league: getCurrentLeague(),
+              });
+              if (bState.build?.characterName === runChar && bState.build?.importedAt === runImportedAt && calcRev === runCalcRev && aRes?.analysis) {
+                bState.analysis = aRes.analysis;
+                renderInstantAnalysisAndPlan();
+              }
+            } catch { /* non-fatal */ }
+          }
           if (api.saveClientConfig) {
             state.clientConfig = await api.saveClientConfig({ pobLastRunMs: elapsedMs }).catch(() => state.clientConfig);
           }
@@ -2856,6 +2871,7 @@
               body: JSON.stringify({
                 queryId: itemObj.liveQueryId,
                 ids: batchIds,
+                continuationToken: itemObj.continuationToken || '',
                 league: getCurrentLeague(),
                 tradeMode: bState.playstyle.tradeMode || 'both',
               }),
@@ -4145,15 +4161,41 @@
               break;
             }
           }
+          // Preserve any Local Agent pending stubs that received final delivered answers IN-PLACE while Dream was running!
+          const curByQid = new Map();
+          for (const cm of curMsgs) {
+            if (cm && cm.role === 'assistant' && cm.questionId && !cm.pendingLocalAgent) {
+              curByQid.set(String(cm.questionId), cm);
+            }
+          }
+          const upgradedOldMsgs = [];
+          const resolvedMsgs = msgs.map((m) => {
+            const qid = m?.questionId ? String(m.questionId) : '';
+            if (qid && m?.pendingLocalAgent && curByQid.has(qid)) {
+              const finalMsg = curByQid.get(qid);
+              upgradedOldMsgs.push(finalMsg);
+              return finalMsg;
+            }
+            return m;
+          });
           const newerMsgs = cutIdx >= 0 ? curMsgs.slice(cutIdx + 1) : curMsgs.slice(msgs.length);
-          const trimmedToArchive = clearAfter ? msgs : msgs.slice(0, Math.max(0, msgs.length - 6));
+          const mergedNewer = [...newerMsgs];
+          for (const up of upgradedOldMsgs) {
+            if (!mergedNewer.some((m) => m && m.questionId === up.questionId)) {
+              mergedNewer.unshift(up);
+            }
+          }
+          const trimmedToArchive = clearAfter ? resolvedMsgs : resolvedMsgs.slice(0, Math.max(0, resolvedMsgs.length - 6));
           const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive];
+          const nextChatMsgs = clearAfter
+            ? mergedNewer
+            : [...resolvedMsgs.slice(-6), ...newerMsgs];
           const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
             ...(Array.isArray(res.decisions) ? { decisions: res.decisions } : {}),
             // Dream consolidation leaves coreProfile untouched. A newer local goals edit must win.
             ...(!bState.memory?.coreProfile && intakeSavingCharacter !== origChar && res.coreProfile ? { coreProfile: res.coreProfile } : {}),
-            chatMessages: clearAfter ? newerMsgs : [...msgs.slice(-6), ...newerMsgs],
+            chatMessages: nextChatMsgs,
             chatArchive: archivedMsgs,
           }, origChar);
           if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq) return;
@@ -4559,15 +4601,21 @@
           const failedList = res.failedStages.map((st) => `${st.label || 'Slot'}: ${st.error || 'failed'}`).join('; ');
           councilNotes.push(`> ⚠ **Some Council slots failed:** ${failedList}`);
         }
+        if (res.truncated) {
+          councilNotes.push(`> ⚠ **Response truncated** (${res.stopReason || 'max token limit reached'}) — ask Build Coach to continue if part of the answer was cut off.`);
+        }
         const finalAnswerText = councilNotes.length
           ? `${councilNotes.join('\n')}\n\n${res.answer || ''}`
           : (res.answer || '');
 
+        const pendingQid = res.pendingQuestionId ? String(res.pendingQuestionId).trim() : '';
         const assistantEntry = {
           role: 'assistant',
           text: finalAnswerText,
           edition: res.edition || '',
           modelLabel: res.modelLabel || 'Build Coach',
+          ...(pendingQid ? { questionId: pendingQid, pendingLocalAgent: true } : {}),
+          ...(res.truncated ? { truncated: true, stopReason: res.stopReason || 'max_tokens' } : {}),
           arbiterFallbackNotice: res.arbiterFallbackNotice || '',
           failedStages: Array.isArray(res.failedStages) ? res.failedStages : [],
           answerId: res.answerId || null,
@@ -4588,11 +4636,20 @@
         };
 
         function latestTurnHistoryPatch() {
-          // Re-read fresh history before each commit so Clear Chat or rollover stays effective.
+          // Re-read fresh history before each commit so Clear Chat, rollover, or a fast SSE Local Agent reply stays intact!
           const freshMsgs = [...(bState.memory?.chatMessages || [])];
+          const deliveredIds = new Set(Array.isArray(bState.memory?.deliveredAgentQuestionIds) ? bState.memory.deliveredAgentQuestionIds.map((x) => String(x || '').trim()) : []);
+          const finalAlreadyArrived = Boolean(
+            pendingQid && (
+              deliveredIds.has(pendingQid) ||
+              freshMsgs.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === pendingQid)
+            )
+          );
           if (coachChatClearGen === turnClearGen) {
             if (userEntry && !freshMsgs.some((m) => m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text)) freshMsgs.push(userEntry);
-            if (!freshMsgs.some((m) => m.role === 'assistant' && m.at === assistantEntry.at && m.text === assistantEntry.text)) freshMsgs.push(assistantEntry);
+            if (!finalAlreadyArrived && !freshMsgs.some((m) => m.role === 'assistant' && ((pendingQid && String(m.questionId || '').trim() === pendingQid) || (m.at === assistantEntry.at && m.text === assistantEntry.text)))) {
+              freshMsgs.push(assistantEntry);
+            }
           }
           const localFeedbackLog = [...(bState.memory?.localFeedbackLog || [])];
           if (res?.edition === 'public' && res?.appFeedback?.title && !res?.feedbackFiled) {
@@ -5536,8 +5593,8 @@
         return res;
       },
       receiveLocalAgentAnswer: (() => {
-        // Serialize Local Agent answer writes per character so concurrent arrivals for an unloaded
-        // character NEVER clobber each other's chatMessages!
+        // Serialize Local Agent answer writes per character so concurrent arrivals NEVER clobber
+        // each other, archived history, or saved character goals!
         const charQueues = new Map();
         const enqueueForKey = (key, fn) => {
           const prev = charQueues.get(key) || Promise.resolve();
@@ -5548,44 +5605,43 @@
           });
           return next;
         };
-        const upsertMessageIntoList = (list, rec, msg) => {
-          const arr = Array.isArray(list) ? list : [];
-          if (rec.questionId) {
-            const existingIdx = arr.findIndex((m) =>
-              m && m.role === 'assistant' &&
-              (m.questionId === rec.questionId || String(m.text || '').includes(rec.questionId))
-            );
-            if (existingIdx >= 0) {
-              // Avoid redundant duplicate writes if this exact delivered answer was already applied (e.g. SSE replay)
-              if (arr[existingIdx].questionId === rec.questionId && arr[existingIdx].text === msg.text) {
-                return { list: arr, changed: false };
-              }
-              arr[existingIdx] = msg;
-              return { list: arr, changed: true };
-            }
+        const isAlreadyDurablyDelivered = (mem, qid, text) => {
+          if (!qid || !mem || typeof mem !== 'object') return false;
+          const msgs = Array.isArray(mem.chatMessages) ? mem.chatMessages : [];
+          const existingRecent = msgs.find((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid)));
+          if (existingRecent) {
+            // If it's still a pending waiting stub, it has NOT been delivered yet!
+            if (existingRecent.pendingLocalAgent) return false;
+            if (String(existingRecent.questionId || '').trim() === qid && existingRecent.text === text) return true;
           }
-          arr.push(msg);
-          return { list: arr, changed: true };
+          const delivered = Array.isArray(mem.deliveredAgentQuestionIds) ? mem.deliveredAgentQuestionIds : [];
+          if (delivered.some((id) => String(id || '').trim() === qid)) return true;
+          const arc = Array.isArray(mem.chatArchive) ? mem.chatArchive : [];
+          if (arc.some((m) => m && m.role === 'assistant' && String(m.questionId || '').trim() === qid)) return true;
+          return false;
         };
-        return async (rec) => {
+        return async (rec, { isReplay = false } = {}) => {
           if (!rec || !rec.answer) return false;
+          const qid = rec.questionId ? String(rec.questionId).trim() : '';
           const msg = {
             role: 'assistant',
             text: String(rec.answer || ''),
             modelLabel: `🤖 ${rec.agentName || 'Local AI Agent'}`,
             at: rec.answeredAt || new Date().toISOString(),
-            questionId: rec.questionId || null,
+            questionId: qid || null,
+            pendingLocalAgent: false,
           };
           const targetChar = String(rec.characterName || '').trim();
           const queueKey = targetChar ? targetChar.toLowerCase() : '__untagged__';
           return enqueueForKey(queueKey, async () => {
             const loadedChar = String(bState.build?.characterName || '').trim();
+            const loadSeq = savedBuildLoadSeq;
             const hasMatchingPendingInLoaded = Boolean(
-              rec.questionId &&
+              qid &&
               Array.isArray(bState.memory?.chatMessages) &&
               bState.memory.chatMessages.some((m) =>
                 m && m.role === 'assistant' &&
-                (m.questionId === rec.questionId || String(m.text || '').includes(rec.questionId))
+                (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid))
               )
             );
             // Strict character routing: untagged/legacy answers (no characterName) ONLY enter the
@@ -5598,30 +5654,56 @@
                 : hasMatchingPendingInLoaded)
             );
             if (matchesLoaded) {
-              bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? bState.memory.chatMessages : [];
-              const { changed } = upsertMessageIntoList(bState.memory.chatMessages, rec, msg);
-              if (changed && api.pobSaveMemory) {
-                await api.pobSaveMemory(loadedChar, {
-                  ...bState.memory,
-                  upsertLocalAgentMessage: msg,
-                }).catch(() => {});
+              if (qid && isAlreadyDurablyDelivered(bState.memory, qid, msg.text)) {
+                return true;
               }
-              if (changed) renderCoachThread();
+              if (api.pobSaveMemory) {
+                const saveSeq = ++memorySaveSeq;
+                try {
+                  // Submit ONLY a narrow atomic upsert patch — NEVER submit a stale full memory snapshot!
+                  const saved = await api.pobSaveMemory(loadedChar, {
+                    upsertLocalAgentMessage: msg,
+                    ...(isReplay ? { upsertLocalAgentMessageReplay: true } : {}),
+                  });
+                  if (!saved || typeof saved !== 'object') return false;
+                  if (bState.build?.characterName === loadedChar && loadSeq === savedBuildLoadSeq) {
+                    const { goalChange: _gc, ...savedMemory } = saved;
+                    if (saveSeq > memorySaveAppliedSeq) {
+                      memorySaveAppliedSeq = saveSeq;
+                      bState.memory = savedMemory;
+                      renderHistoryPanel();
+                    }
+                    renderCoachThread();
+                  }
+                  return true;
+                } catch {
+                  // Persistence failed — do NOT mark delivered or mutate in-memory cache so retry/replay will succeed!
+                  return false;
+                }
+              }
+              // Fallback when pobSaveMemory bridge is unavailable (in-memory only)
+              bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? [...bState.memory.chatMessages] : [];
+              const idx = qid ? bState.memory.chatMessages.findIndex((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid))) : -1;
+              if (idx >= 0) bState.memory.chatMessages[idx] = msg;
+              else bState.memory.chatMessages.push(msg);
+              if (qid) {
+                bState.memory.deliveredAgentQuestionIds = [...new Set([...(bState.memory.deliveredAgentQuestionIds || []), qid])].slice(-400);
+              }
+              renderCoachThread();
               return true;
             }
             if (targetChar && api.pobLoadMemory && api.pobSaveMemory) {
               try {
                 const loaded = await api.pobLoadMemory(targetChar);
                 const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
-                targetMem.chatMessages = Array.isArray(targetMem.chatMessages) ? targetMem.chatMessages : [];
-                const { changed } = upsertMessageIntoList(targetMem.chatMessages, rec, msg);
-                if (changed) {
-                  await api.pobSaveMemory(targetChar, {
-                    ...targetMem,
-                    upsertLocalAgentMessage: msg,
-                  });
+                if (qid && isAlreadyDurablyDelivered(targetMem, qid, msg.text)) {
+                  return true;
                 }
-                return true;
+                const saved = await api.pobSaveMemory(targetChar, {
+                  upsertLocalAgentMessage: msg,
+                  ...(isReplay ? { upsertLocalAgentMessageReplay: true } : {}),
+                });
+                return Boolean(saved && typeof saved === 'object');
               } catch {
                 return false;
               }

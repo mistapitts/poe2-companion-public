@@ -15,6 +15,12 @@ namespace Poe2WinHelper
     internal static class Native
     {
         public const uint WM_CLOSE = 0x0010;
+        public const uint WM_INPUT = 0x00FF;
+        public const uint RID_INPUT = 0x10000003;
+        public const uint RIM_TYPEKEYBOARD = 1;
+        public const uint RIDEV_INPUTSINK = 0x00000100;
+        public const uint RIDEV_REMOVE = 0x00000001;
+        public const ushort RI_KEY_BREAK = 0x0001;
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -189,8 +195,211 @@ namespace Poe2WinHelper
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GlobalUnlock(IntPtr hMem);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWKEYBOARD
+        {
+            public ushort MakeCode;
+            public ushort Flags;
+            public ushort Reserved;
+            public ushort VKey;
+            public uint Message;
+            public uint ExtraInformation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RAWINPUT_KEYBOARD
+        {
+            public RAWINPUTHEADER header;
+            public RAWKEYBOARD keyboard;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern UIntPtr GlobalSize(IntPtr hMem);
+    }
+
+    internal sealed class Poe2ForegroundKeyWatcher
+    {
+        private readonly object _gate = new object();
+        private readonly Func<string> _getPoe2Identity;
+        private readonly Action<string, string> _onTriggered;
+        private Thread _thread;
+        private WatcherWindow _window;
+        private volatile ushort _targetVk;
+        private volatile string _targetName = "";
+        private volatile bool _keyDown;
+        private volatile bool _running;
+
+        private sealed class WatcherWindow : NativeWindow
+        {
+            private readonly Poe2ForegroundKeyWatcher _owner;
+            public WatcherWindow(Poe2ForegroundKeyWatcher owner)
+            {
+                _owner = owner;
+                var cp = new CreateParams();
+                cp.Caption = "Poe2KeyWatch";
+                cp.Parent = Native.HWND_MESSAGE;
+                CreateHandle(cp);
+            }
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == (int)Native.WM_INPUT)
+                {
+                    _owner.HandleRawInput(m.LParam);
+                }
+                base.WndProc(ref m);
+            }
+        }
+
+        public Poe2ForegroundKeyWatcher(Func<string> getPoe2Identity, Action<string, string> onTriggered)
+        {
+            _getPoe2Identity = getPoe2Identity;
+            _onTriggered = onTriggered;
+        }
+
+        public static bool TryParseFunctionKey(string keyName, out ushort vk, out string canonical)
+        {
+            vk = 0;
+            canonical = "";
+            if (string.IsNullOrWhiteSpace(keyName)) return false;
+            var clean = keyName.Trim().ToUpperInvariant();
+            if (clean.Length >= 2 && clean[0] == 'F')
+            {
+                int n;
+                if (int.TryParse(clean.Substring(1), out n) && n >= 1 && n <= 12)
+                {
+                    vk = (ushort)(0x70 + (n - 1));
+                    canonical = "F" + n.ToString();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool SetKey(string keyName)
+        {
+            if (string.IsNullOrWhiteSpace(keyName) || string.Equals(keyName.Trim(), "OFF", StringComparison.OrdinalIgnoreCase))
+            {
+                _targetVk = 0;
+                _targetName = "";
+                _keyDown = false;
+                return true;
+            }
+            ushort vk;
+            string canonical;
+            if (!TryParseFunctionKey(keyName, out vk, out canonical)) return false;
+            lock (_gate)
+            {
+                _targetVk = vk;
+                _targetName = canonical;
+                _keyDown = false;
+                if (!_running)
+                {
+                    var readyEvt = new ManualResetEventSlim(false);
+                    var registeredOk = false;
+                    _thread = new Thread(() =>
+                    {
+                        try
+                        {
+                            _window = new WatcherWindow(this);
+                            var rid = new[]
+                            {
+                                new Native.RAWINPUTDEVICE
+                                {
+                                    usUsagePage = 0x01,
+                                    usUsage = 0x06,
+                                    dwFlags = Native.RIDEV_INPUTSINK,
+                                    hwndTarget = _window.Handle
+                                }
+                            };
+                            registeredOk = Native.RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE)));
+                            _running = registeredOk;
+                            readyEvt.Set();
+                            if (registeredOk)
+                            {
+                                Application.Run();
+                            }
+                        }
+                        catch
+                        {
+                            _running = false;
+                            readyEvt.Set();
+                        }
+                    });
+                    _thread.IsBackground = true;
+                    _thread.SetApartmentState(ApartmentState.STA);
+                    _thread.Start();
+                    readyEvt.Wait(1500);
+                    return registeredOk;
+                }
+                return true;
+            }
+        }
+
+        private void HandleRawInput(IntPtr lParam)
+        {
+            var vkWant = _targetVk;
+            if (vkWant == 0) return;
+            uint size = 0;
+            uint hdrSize = (uint)Marshal.SizeOf(typeof(Native.RAWINPUTHEADER));
+            if (Native.GetRawInputData(lParam, Native.RID_INPUT, IntPtr.Zero, ref size, hdrSize) != 0 || size == 0 || size > 4096)
+            {
+                return;
+            }
+            IntPtr buf = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (Native.GetRawInputData(lParam, Native.RID_INPUT, buf, ref size, hdrSize) != size) return;
+                var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
+                if (hdr.dwType != Native.RIM_TYPEKEYBOARD) return;
+                var kb = (Native.RAWKEYBOARD)Marshal.PtrToStructure(IntPtr.Add(buf, (int)hdrSize), typeof(Native.RAWKEYBOARD));
+                if (kb.VKey != vkWant) return;
+                bool isUp = (kb.Flags & Native.RI_KEY_BREAK) != 0;
+                if (isUp)
+                {
+                    _keyDown = false;
+                    return;
+                }
+                if (_keyDown) return;
+                _keyDown = true;
+                if (Control.ModifierKeys != Keys.None) return;
+                // Strictly synchronous foreground check: never triggers when File Explorer or any non-PoE2 app is focused,
+                // and because Raw Input is observational (RIDEV_INPUTSINK), non-PoE2 apps always receive the keystroke untouched!
+                var id = _getPoe2Identity();
+                if (!string.IsNullOrEmpty(id))
+                {
+                    _onTriggered(_targetName, id);
+                }
+            }
+            catch { }
+            finally
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
     }
 
     internal static class WinRtOcrHelper
@@ -1128,6 +1337,20 @@ namespace Poe2WinHelper
                 return;
             }
 
+            var stdoutLock = new object();
+            Action<string> writeStdout = (text) =>
+            {
+                lock (stdoutLock)
+                {
+                    Console.Out.WriteLine(text);
+                    Console.Out.Flush();
+                }
+            };
+            var keyWatcher = new Poe2ForegroundKeyWatcher(
+                () => GetVerifiedPoe2ForegroundIdentity(),
+                (keyName, id) => writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id)
+            );
+
             string line;
             while ((line = Console.In.ReadLine()) != null)
             {
@@ -1141,6 +1364,25 @@ namespace Poe2WinHelper
                     string val;
                     switch (cmd)
                     {
+                        case "WATCH_POE2_KEY":
+                        {
+                            var trimmedKey = (arg ?? "").Trim();
+                            if (string.IsNullOrEmpty(trimmedKey) || string.Equals(trimmedKey, "OFF", StringComparison.OrdinalIgnoreCase))
+                            {
+                                keyWatcher.SetKey("OFF");
+                                val = "off";
+                            }
+                            else if (keyWatcher.SetKey(trimmedKey))
+                            {
+                                val = "watching";
+                            }
+                            else
+                            {
+                                throw new InvalidOperationException("watch-key-failed");
+                            }
+                            break;
+                        }
+
                         case "PING":
                             val = "pong";
                             break;
@@ -1288,19 +1530,16 @@ namespace Poe2WinHelper
                             break;
 
                         default:
-                            Console.Out.WriteLine("ERR|" + reqId + "|unknown");
-                            Console.Out.Flush();
+                            writeStdout("ERR|" + reqId + "|unknown");
                             continue;
                     }
 
-                    Console.Out.WriteLine("OK|" + reqId + "|" + (val ?? ""));
-                    Console.Out.Flush();
+                    writeStdout("OK|" + reqId + "|" + (val ?? ""));
                 }
                 catch (Exception ex)
                 {
                     var msg = Regex.Replace(ex.Message ?? "error", @"[\r\n]+", " ");
-                    Console.Out.WriteLine("ERR|" + reqId + "|" + msg);
-                    Console.Out.Flush();
+                    writeStdout("ERR|" + reqId + "|" + msg);
                 }
             }
         }

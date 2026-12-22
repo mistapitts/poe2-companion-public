@@ -500,7 +500,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
   const wantsEs = isCiBuild || Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
   const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
   const uncappedEle = eff ? (eff.fireRes < eff.target || eff.coldRes < eff.target || eff.lightningRes < eff.target) : false;
-  const lowChaosRes = level >= 55 && Number(s.chaosRes || 0) < 35;
+  const lowChaosRes = !isCiBuild && level >= 55 && Number(s.chaosRes || 0) < 35;
   const tightSpirit = Number(s.spirit || 0) > 0 && Number(s.spirit || 0) < 120;
 
   const scored = [];
@@ -1695,11 +1695,16 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
 
 function inferEquipmentFilters({ title = '', category = '', minDps = null, equipmentFilters = null } = {}) {
   const eq = { ...(equipmentFilters && typeof equipmentFilters === 'object' ? equipmentFilters : {}) };
-  if (minDps && Number(minDps) > 0 && !eq.dps) eq.dps = { min: Number(minDps) };
   const t = String(title || '');
-  const cat = String(category || '').toLowerCase();
-  const isArmour = cat.startsWith('armour.') || /robe|armour|chest|helm|boot|glove|shield|focus|buckler/i.test(t);
-  const isWeapon = cat.startsWith('weapon') || /bow|spear|staff|wand|crossbow|mace|quarterstaff|sword|axe|sceptre/i.test(t);
+  const cat = String(category || '').trim().toLowerCase();
+  const hasAuthoritativeCategory = Boolean(cat);
+  const isArmour = hasAuthoritativeCategory
+    ? cat.startsWith('armour.')
+    : /robe|armour|chest|helm|boot|glove|shield|focus|buckler/i.test(t);
+  const isWeapon = hasAuthoritativeCategory
+    ? cat.startsWith('weapon')
+    : /bow|spear|staff|wand|crossbow|mace|quarterstaff|sword|axe|sceptre/i.test(t);
+  if (minDps && Number(minDps) > 0 && !eq.dps && (!hasAuthoritativeCategory || isWeapon)) eq.dps = { min: Number(minDps) };
   if (isArmour) {
     const esM = t.match(/\b(\d{2,4})\s*\+?\s*(?:total\s*)?(?:es|energy shield)\b/i);
     if (esM && !eq.es && Number(esM[1]) >= 80) eq.es = { min: Number(esM[1]) };
@@ -1885,7 +1890,8 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
       detail: `${extraDmg > 0 ? `Taking ~${extraDmg}% more ${r.name} damage than target. ` : ''}Fix quickly with a ${r.rune} or Ring/Belt upgrade.`,
     });
   }
-  if (level >= 60 && Number.isFinite(s.chaosRes) && s.chaosRes < 35) {
+  const isCi = Boolean(isCiOverride === true || isChaosInoculationBuild(build, pobLab) || build?.stats?.isCi || build?.isCi);
+  if (!isCi && level >= 60 && Number.isFinite(s.chaosRes) && s.chaosRes < 35) {
     bottlenecks.push({
       severity: s.chaosRes < 0 ? 'high' : 'medium',
       category: 'defense',
@@ -1895,7 +1901,6 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   // 2. Weakest Max-Hit element
-  const isCi = Boolean(isCiOverride === true || isChaosInoculationBuild(build, pobLab) || build?.stats?.isCi || build?.isCi);
   const maxHits = [
     { name: 'Physical', val: s.physMaxHit },
     { name: 'Fire', val: s.fireMaxHit },

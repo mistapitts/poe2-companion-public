@@ -44,6 +44,8 @@ class WindowsInputBridge {
     this.ready = false;
     this.usingNativeHelper = false;
     this.nativeFailed = false;
+    this._poe2KeyListeners = new Set();
+    this._activeForegroundKey = '';
   }
 
   isUsingNativeHelper() {
@@ -87,6 +89,15 @@ class WindowsInputBridge {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
         const [status, idStr, ...rest] = line.split('|');
+        if (status === 'EVENT' && idStr === 'POE2_KEY') {
+          const [keyName = '', identity = ''] = rest;
+          if (keyName && /^\d+:\d+$/.test(identity)) {
+            for (const fn of this._poe2KeyListeners) {
+              try { fn({ key: keyName, identity }); } catch { /* ignore */ }
+            }
+          }
+          continue;
+        }
         const entry = this.pending.get(idStr);
         if (entry) {
           this.pending.delete(idStr);
@@ -106,6 +117,9 @@ class WindowsInputBridge {
     });
 
     this.ready = true;
+    if (this.usingNativeHelper && this._activeForegroundKey) {
+      this._send('WATCH_POE2_KEY', this._activeForegroundKey, 1200).catch(() => {});
+    }
   }
 
   _startPowerShellFallback() {
@@ -298,6 +312,29 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async getForegroundPoe2Identity() {
     const res = await this._send('POE_FOREGROUND_ID');
     return res.ok && /^\d+:\d+$/.test(res.value) ? res.value : null;
+  }
+
+  onForegroundScopedKey(cb) {
+    if (typeof cb !== 'function') return () => {};
+    this._poe2KeyListeners.add(cb);
+    return () => this._poe2KeyListeners.delete(cb);
+  }
+
+  async setForegroundScopedKey(key = '') {
+    const clean = String(key || '').trim().toUpperCase();
+    this._activeForegroundKey = clean;
+    if (process.platform !== 'win32') {
+      return { ok: !clean, value: clean ? 'non-windows' : 'off' };
+    }
+    if (!this.proc) this.start();
+    if (!this.usingNativeHelper) {
+      return { ok: !clean, value: clean ? 'native-helper-unavailable' : 'off' };
+    }
+    const res = await this._send('WATCH_POE2_KEY', clean || 'OFF', 1500);
+    return {
+      ok: Boolean(res?.ok && (clean ? res.value === 'watching' : res.value === 'off')),
+      value: res?.value || 'failed',
+    };
   }
 
   async isPoe2Focused() {

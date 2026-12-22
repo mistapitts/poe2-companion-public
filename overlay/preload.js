@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   pobStopGuide: () => ipcRenderer.invoke('pob:stop-guide'),
   pobLoadBuild: (charName) => ipcRenderer.invoke('pob:load-build', charName),
   pobSaveBuild: (build) => ipcRenderer.invoke('pob:save-build', build),
+  pobAnalyzeBuild: (payload) => ipcRenderer.invoke('pob:analyze-build', payload),
   pobParseCode: (payload) => ipcRenderer.invoke('pob:parse-code', payload),
   pobLoadMemory: (charName) => ipcRenderer.invoke('pob:load-memory', charName),
   pobSaveMemory: (charName, patch) => ipcRenderer.invoke('pob:save-memory', { characterName: charName, patch }),

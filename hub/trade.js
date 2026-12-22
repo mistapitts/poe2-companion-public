@@ -61,6 +61,7 @@ function buildSellerListingTradeUrl({
   itemName = '',
   itemType = '',
   isUnique = false,
+  clearType = false,
   fallbackUrl = '',
 } = {}) {
   const acct = String(accountName || '').trim();
@@ -70,6 +71,7 @@ function buildSellerListingTradeUrl({
   q.status = { option: 'any' };
   const cleanName = String(itemName || '').trim();
   const cleanType = String(itemType || '').trim();
+  if (clearType) delete q.type;
   if (isUnique && cleanName) {
     q.name = cleanName;
     if (cleanType) q.type = cleanType;
@@ -925,20 +927,29 @@ class Poe2TradeClient {
       const accountName = entry?.listing?.account?.name || '';
       const entryItem = entry?.item || {};
       const rawEntryBase = entryItem.baseType || entryItem.typeLine || '';
-      const rejectedBaseLower = baseTypeBroadened ? String(parsedItem?.baseType || '').trim().toLowerCase() : '';
-      const safeSellerItemType = (baseTypeBroadened && rejectedBaseLower && String(rawEntryBase || '').trim().toLowerCase() === rejectedBaseLower)
+      const entryIsUnique =
+        entryItem.frameType === 3 ||
+        entryItem.frameType === 9 ||
+        entryItem.frameType === 10 ||
+        Boolean(entryItem.foilVariation) ||
+        String(entryItem.rarity || '').toLowerCase() === 'unique' ||
+        String(effectiveItem?.rarity || '').toLowerCase() === 'unique';
+      // When the Unique search was broadened because a base type was uncatalogued/broadened,
+      // never put an unverified base back into the seller listing URL (name + account uniquely identifies the seller's listing).
+      const safeSellerItemType = baseTypeBroadened
         ? ''
-        : (rawEntryBase || (baseTypeBroadened ? '' : (effectiveItem?.baseType || '')));
+        : (rawEntryBase || effectiveItem?.baseType || '');
       const sellerTradeUrl = buildSellerListingTradeUrl({
         league,
         baseQuery: payload?.query || null,
         accountName,
         itemName: entryItem.name || '',
         itemType: safeSellerItemType,
-        isUnique: entryItem.frameType === 3 || String(effectiveItem?.rarity || '').toLowerCase() === 'unique',
+        isUnique: entryIsUnique,
+        clearType: Boolean(baseTypeBroadened),
         fallbackUrl: tradeUrl,
       });
-      const listingRarity = entryItem.frameType === 3
+      const listingRarity = (entryItem.frameType === 3 || entryItem.frameType === 9 || entryItem.frameType === 10 || Boolean(entryItem.foilVariation) || String(entryItem.rarity || '').toLowerCase() === 'unique')
         ? 'unique'
         : entryItem.frameType === 2
           ? 'rare'
@@ -1003,6 +1014,7 @@ class Poe2TradeClient {
 
     let summary = summarizePriced(comparablePool);
     let exactVariantSummary = null;
+    let exactCohortLabel = '';
     let hasMixedVariants = false;
     let allSpecialOnly = false;
     const rateOpt = { divineExaltedRate: Number(options.divineExaltedRate || 120) };
@@ -1048,6 +1060,12 @@ class Poe2TradeClient {
         }
         return queriedWantsSpecial ? isSpecialListing(l) : !isSpecialListing(l);
       });
+      const displayBase = String(parsedItem?.baseType || '').trim();
+      exactCohortLabel = queriedWantsFoil
+        ? (displayBase ? `Foil ${displayBase} listings` : 'Foil / Reliquary listings')
+        : queriedWantsSpecial
+          ? `${displayBase || 'Special variant'} (non-foil) listings`
+          : (hasDifferentBases && displayBase ? `${displayBase} (non-foil) listings` : 'Standard (non-foil) listings');
 
       if (queriedWantsFoil) {
         if (foilListings.length === 0) {
@@ -1055,10 +1073,16 @@ class Poe2TradeClient {
           warning = warning || `No Foil/Reliquary listings of ${parsedItem.name || 'this Unique'} were returned in this sample (only ordinary listings found).`;
           exactVariantSummary = null;
           summary = null;
+        } else if (exactCohortListings.length === 0) {
+          // Requested Foil base has zero exact matches — NEVER substitute another Foil base as an exact match!
+          hasMixedVariants = true;
+          warning = warning || `No exact Foil ${displayBase || 'matching-base'} listings of ${parsedItem.name || 'this Unique'} were returned in this sample (only other Foil/ordinary variants found).`;
+          exactVariantSummary = null;
+          summary = null;
         } else if (exactCohortListings.length < listings.length) {
           hasMixedVariants = true;
           warning = warning || `Top listings mix Foil/Reliquary and ordinary variants of ${parsedItem.name || 'this Unique'}.`;
-          exactVariantSummary = summarizePriced(exactCohortListings.length ? exactCohortListings : foilListings);
+          exactVariantSummary = summarizePriced(exactCohortListings);
           summary = exactVariantSummary;
         } else {
           exactVariantSummary = summarizePriced(exactCohortListings);
@@ -1124,6 +1148,7 @@ class Poe2TradeClient {
       tradeUrl,
       summary,
       ...(exactVariantSummary ? { exactVariantSummary } : {}),
+      ...(exactCohortLabel ? { exactCohortLabel } : {}),
       ...(baseTypeBroadened ? { baseTypeBroadened: true } : {}),
       ...(hasMixedVariants ? { hasMixedVariants: true } : {}),
       ...(allSpecialOnly ? { allSpecialOnly: true } : {}),
@@ -1446,12 +1471,38 @@ class Poe2TradeClient {
     });
   }
 
-  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, usedRelaxedSearch = false, usedStatlessFallback = false } = {}) {
+  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, usedRelaxedSearch = false, usedStatlessFallback = false, continuationToken = '' } = {}) {
     if (!queryId || !allowedIds.length) return false;
     if (!this._continuationCache) this._continuationCache = new Map();
+    if (!this._continuationByToken) this._continuationByToken = new Map();
     const now = Date.now();
     for (const [k, v] of this._continuationCache.entries()) {
       if (now - v.createdAt > 30 * 60 * 1000 && !v.pendingIds.size) this._continuationCache.delete(k);
+    }
+    for (const [k, v] of this._continuationByToken.entries()) {
+      if (now - v.createdAt > 30 * 60 * 1000 && !v.pendingIds.size) this._continuationByToken.delete(k);
+    }
+    const cleanToken = String(continuationToken || '').trim();
+    const meta = {
+      league,
+      tradeMode: String(tradeMode || 'both').toLowerCase(),
+      anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
+      usedRelaxedSearch: Boolean(usedRelaxedSearch),
+      usedStatlessFallback: Boolean(usedStatlessFallback),
+      createdAt: now,
+    };
+    if (cleanToken) {
+      if (!this._continuationByToken.has(cleanToken) && this._continuationByToken.size >= 400) {
+        const oldestKey = [...this._continuationByToken].find(([, value]) => !value.pendingIds.size)?.[0];
+        if (oldestKey) this._continuationByToken.delete(oldestKey);
+        else return false;
+      }
+      this._continuationByToken.set(cleanToken, {
+        queryId,
+        pendingIds: new Set(),
+        allowedIds: new Set(allowedIds),
+        ...meta,
+      });
     }
     const existing = this._continuationCache.get(queryId);
     if (!existing && this._continuationCache.size >= 200) {
@@ -1459,24 +1510,20 @@ class Poe2TradeClient {
       if (oldestKey) this._continuationCache.delete(oldestKey);
       else return false;
     }
-    const continuation = existing || { pendingIds: new Set(), allowedIdCounts: new Map() };
-    if (!(continuation.allowedIdCounts instanceof Map)) {
-      continuation.allowedIdCounts = new Map();
-      if (continuation.allowedIds instanceof Set) {
-        for (const id of continuation.allowedIds) continuation.allowedIdCounts.set(id, 1);
-      }
+    const continuation = existing || { pendingIds: new Set(), allowedIdQueue: new Map(), allowedIds: new Set() };
+    if (!(continuation.allowedIdQueue instanceof Map)) {
+      continuation.allowedIdQueue = new Map();
     }
     for (const id of allowedIds) {
-      continuation.allowedIdCounts.set(id, (continuation.allowedIdCounts.get(id) || 0) + 1);
+      if (!continuation.allowedIdQueue.has(id)) continuation.allowedIdQueue.set(id, []);
+      continuation.allowedIdQueue.get(id).push(meta);
+      continuation.allowedIds.add(id);
     }
     Object.assign(continuation, {
-      allowedIds: new Set(continuation.allowedIdCounts.keys()),
-      league,
-      tradeMode: String(tradeMode || 'both').toLowerCase(),
-      anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
-      usedRelaxedSearch,
-      usedStatlessFallback,
-      createdAt: now,
+      ...meta,
+      // Preserve broadened provenance if any earlier registration sharing this queryId was broadened.
+      usedRelaxedSearch: Boolean(existing?.usedRelaxedSearch || meta.usedRelaxedSearch),
+      usedStatlessFallback: Boolean(existing?.usedStatlessFallback || meta.usedStatlessFallback),
     });
     this._continuationCache.set(queryId, continuation);
     return true;
@@ -1485,6 +1532,7 @@ class Poe2TradeClient {
   async fetchMoreUpgradeListings({
     queryId = '',
     ids = [],
+    continuationToken = '',
     league = 'Conquerors of Wraeclast',
     divineExaltedRate = 120,
     currencyRatesMap = null,
@@ -1492,6 +1540,7 @@ class Poe2TradeClient {
     ninjaAnchorEx = null,
   } = {}) {
     const cleanQid = String(queryId || '').trim();
+    const cleanToken = String(continuationToken || '').trim();
     const rawIds = [...new Set((Array.isArray(ids) ? ids : [])
       .map((x) => String(x || '').trim())
       .filter((x) => /^[a-z0-9]{8,128}$/i.test(x)))]
@@ -1499,9 +1548,12 @@ class Poe2TradeClient {
     if (!cleanQid || !/^[a-z0-9_-]{1,4096}$/i.test(cleanQid) || !rawIds.length) {
       return { ok: false, error: 'Invalid Trade pagination parameters.', listings: [] };
     }
-    const cont = this._continuationCache?.get(cleanQid) || null;
+    const tokenCont = cleanToken ? (this._continuationByToken?.get(cleanToken) || null) : null;
+    const useTokenCont = Boolean(tokenCont && tokenCont.queryId === cleanQid);
+    const cont = useTokenCont ? tokenCont : (this._continuationCache?.get(cleanQid) || null);
     if (!cont || Date.now() - cont.createdAt > 30 * 60 * 1000) {
-      if (!cont?.pendingIds.size) this._continuationCache?.delete(cleanQid);
+      if (useTokenCont && !cont?.pendingIds.size) this._continuationByToken?.delete(cleanToken);
+      else if (!useTokenCont && !cont?.pendingIds.size) this._continuationCache?.delete(cleanQid);
       return { ok: false, expired: true, error: 'This Trade search expired — click Shop & Generate Plan for fresh live listings.', listings: [] };
     }
     if (rawIds.some((id) => cont.pendingIds.has(id))) {
@@ -1511,11 +1563,16 @@ class Poe2TradeClient {
     if (!cleanIds.length) {
       return { ok: true, relaxed: cont.usedRelaxedSearch, statlessFallback: cont.usedStatlessFallback, listings: [] };
     }
+    // Resolve per-card provenance (exact when token-scoped, or per-ID FIFO entry when queryId-shared)
+    const firstIdMeta = !useTokenCont && cont.allowedIdQueue instanceof Map
+      ? (cont.allowedIdQueue.get(cleanIds[0])?.[0] || null)
+      : null;
+    const effMeta = firstIdMeta || cont;
     // Reserve IDs during the fetch. A failed request releases the reservation and leaves IDs retryable.
     for (const id of cleanIds) cont.pendingIds.add(id);
-    const effLeague = cont.league || league;
-    const effMode = cont.tradeMode || String(tradeMode || 'both').toLowerCase();
-    const { usedRelaxedSearch, usedStatlessFallback, anchorEx } = cont;
+    const effLeague = effMeta.league || league;
+    const effMode = effMeta.tradeMode || String(tradeMode || 'both').toLowerCase();
+    const { usedRelaxedSearch, usedStatlessFallback, anchorEx } = effMeta;
     const actualSearchUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(effLeague)}/${encodeURIComponent(cleanQid)}`;
     const fetchUrl = `${POE2_TRADE_API}/fetch/${cleanIds.join(',')}?query=${encodeURIComponent(cleanQid)}&realm=poe2`;
     try {
@@ -1536,11 +1593,12 @@ class Poe2TradeClient {
       if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
       else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
       for (const id of cleanIds) {
-        if (cont.allowedIdCounts instanceof Map) {
-          const left = (cont.allowedIdCounts.get(id) || 1) - 1;
-          if (left > 0) cont.allowedIdCounts.set(id, left);
-          else {
-            cont.allowedIdCounts.delete(id);
+        if (!useTokenCont && cont.allowedIdQueue instanceof Map) {
+          const q = cont.allowedIdQueue.get(id);
+          if (Array.isArray(q) && q.length > 1) {
+            q.shift();
+          } else {
+            cont.allowedIdQueue.delete(id);
             cont.allowedIds.delete(id);
           }
         } else {
@@ -1647,14 +1705,20 @@ class Poe2TradeClient {
     const page1Anchor = listings.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
       || listings.map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate)).filter((v) => v !== null).sort((a, b) => a - b)[Math.floor(listings.length * 0.5)]
       || null;
-    if (extraListingIds.length && !this._registerContinuation(queryId, { allowedIds: extraListingIds, league, tradeMode, anchorEx: page1Anchor, usedRelaxedSearch, usedStatlessFallback })) {
-      extraListingIds = [];
+    let continuationToken = '';
+    if (extraListingIds.length) {
+      this._contTokenSeq = (this._contTokenSeq || 0) + 1;
+      continuationToken = `ct_${Date.now().toString(36)}_${this._contTokenSeq}`;
+      if (!this._registerContinuation(queryId, { allowedIds: extraListingIds, league, tradeMode, anchorEx: page1Anchor, usedRelaxedSearch, usedStatlessFallback, continuationToken })) {
+        extraListingIds = [];
+        continuationToken = '';
+      }
     }
     const mode = String(tradeMode || 'both').toLowerCase();
     if (mode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
     else if (mode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
 
-    return { league, queryId, total, tradeUrl, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, listings, extraListingIds };
+    return { league, queryId, continuationToken, total, tradeUrl, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, listings, extraListingIds };
   }
 }
 
