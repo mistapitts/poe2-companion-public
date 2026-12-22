@@ -4346,6 +4346,11 @@
         const useCouncilNow = Boolean($('build-council-enabled-chk')?.checked);
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
+        const councilSlotsNow = useCouncilNow
+          ? (typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
+            ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
+            : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null))
+          : null;
 
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
@@ -4372,6 +4377,7 @@
           useCouncil: useCouncilNow,
           councilSlotCount: councilSlotCountNow,
           councilArbiterSlotIndex: councilArbiterNow,
+          councilSlots: councilSlotsNow,
         };
 
         let res = await hubFetch('/api/build/chat', {
@@ -4545,6 +4551,9 @@
         const councilNotes = [];
         if (typeof res.arbiterFallbackNotice === 'string' && res.arbiterFallbackNotice.trim()) {
           councilNotes.push(`> ⚠ **Council Notice:** ${res.arbiterFallbackNotice.trim()}`);
+        } else if (Array.isArray(res.skippedSlots) && res.skippedSlots.length) {
+          const skipList = res.skippedSlots.map((st) => `${st.label || 'Slot'} (${st.reason || 'skipped'})`).join('; ');
+          councilNotes.push(`> ⚠ **Skipped Council slots:** ${skipList}`);
         }
         if (Array.isArray(res.failedStages) && res.failedStages.length) {
           const failedList = res.failedStages.map((st) => `${st.label || 'Slot'}: ${st.error || 'failed'}`).join('; ');
@@ -5526,7 +5535,7 @@
         }
         return res;
       },
-      receiveLocalAgentAnswer: (rec) => {
+      receiveLocalAgentAnswer: async (rec) => {
         if (!rec || !rec.answer) return false;
         const msg = {
           role: 'assistant',
@@ -5535,19 +5544,39 @@
           at: new Date().toISOString(),
           questionId: rec.questionId || null,
         };
-        if (bState.memory) {
+        const targetChar = String(rec.characterName || '').trim();
+        const loadedChar = String(bState.build?.characterName || '').trim();
+        const matchesLoaded = Boolean(bState.memory && loadedChar && (!targetChar || targetChar.toLowerCase() === loadedChar.toLowerCase()));
+        if (matchesLoaded) {
           bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? bState.memory.chatMessages : [];
           const stubIdx = rec.questionId
             ? bState.memory.chatMessages.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
             : -1;
           if (stubIdx >= 0) bState.memory.chatMessages[stubIdx] = msg;
           else bState.memory.chatMessages.push(msg);
-          if (bState.build?.characterName && api.pobSaveMemory) {
-            api.pobSaveMemory(bState.build.characterName, bState.memory).catch(() => {});
+          if (api.pobSaveMemory) {
+            await api.pobSaveMemory(loadedChar, bState.memory).catch(() => {});
+          }
+          renderCoachThread();
+          return true;
+        }
+        if (targetChar && api.pobLoadMemory && api.pobSaveMemory) {
+          try {
+            const loaded = await api.pobLoadMemory(targetChar);
+            const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
+            targetMem.chatMessages = Array.isArray(targetMem.chatMessages) ? targetMem.chatMessages : [];
+            const stubIdx = rec.questionId
+              ? targetMem.chatMessages.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
+              : -1;
+            if (stubIdx >= 0) targetMem.chatMessages[stubIdx] = msg;
+            else targetMem.chatMessages.push(msg);
+            await api.pobSaveMemory(targetChar, targetMem);
+            return true;
+          } catch {
+            return false;
           }
         }
-        renderCoachThread();
-        return true;
+        return false;
       },
     };
     return controller;

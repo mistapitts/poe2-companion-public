@@ -18,8 +18,16 @@ const STOP_WORDS = new Set([
 function extractActNumbers(text) {
   const acts = new Set();
   const str = String(text || '').toLowerCase();
-  for (const m of str.matchAll(/\bact\s*([1-6])\b/g)) {
-    acts.add(m[1]);
+  for (const m of str.matchAll(/\bacts?\s*([1-6](?:\s*(?:,|&|\band\b|[-–—])\s*[1-6])*)/g)) {
+    const chunk = m[1];
+    const range = chunk.match(/^([1-6])\s*[-–—]\s*([1-6])$/);
+    if (range) {
+      const a = Number(range[1]);
+      const b = Number(range[2]);
+      for (let n = Math.min(a, b); n <= Math.max(a, b); n += 1) acts.add(String(n));
+    } else {
+      for (const n of chunk.matchAll(/[1-6]/g)) acts.add(n[0]);
+    }
   }
   return acts;
 }
@@ -152,7 +160,7 @@ class KnowledgeBase {
       let overlap = 0;
       let topicalHits = 0;
       for (const tok of qTokens) {
-        if (tok === 'act' || /^[1-6]$/.test(tok) || /^act[1-6]$/.test(tok)) continue;
+        if (tok === 'act' || tok === 'acts' || /^[1-6]$/.test(tok) || /^act[1-6]$/.test(tok)) continue;
         let hitThisToken = false;
         if (secTokens.has(tok)) {
           overlap += 1;
@@ -182,6 +190,84 @@ class KnowledgeBase {
 
     scored.sort((a, b) => b.score - a.score || b.topicalScore - a.topicalScore || a.idx - b.idx);
     return scored.slice(0, maxSections).map((item) => ({ ...item.sec, score: item.score, topicalScore: item.topicalScore, topicalHits: item.topicalHits }));
+  }
+
+  selectAutoAnswerHits(query, { zone = null, maxSections = 2 } = {}) {
+    const effectiveQuery = String(query || '').trim();
+    if (!effectiveQuery) return [];
+    // Static personal KB notes must never hijack live economy/pricing, trade, or dynamic gear-shopping questions.
+    if (/\b(?:how\s+much|price|cost|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja|best\s+(?:weapon|gear|item|ring|belt|boots|gloves|helmet|armour|armor|amulet|wand|bow|spear|staff|shield|focus|flask|support|gem|build))\b/i.test(effectiveQuery)) {
+      return [];
+    }
+    const qTokens = tokenize(effectiveQuery);
+    const nonActTokens = [...qTokens].filter((tok) => tok !== 'act' && tok !== 'acts' && !/^[1-6]$/.test(tok) && !/^act[1-6]$/.test(tok));
+    if (nonActTokens.length < 2) return [];
+    const queryActs = extractActNumbers(effectiveQuery);
+    const zoneTokens = tokenize(zone || '');
+    const limit = Math.max(maxSections, queryActs.size > 1 ? queryActs.size * 2 : 4);
+    const hits = this.search(effectiveQuery, { maxSections: limit, zone });
+    if (!hits.length) return [];
+
+    const qualifies = (hit) => {
+      if (!hit || hit.score < 6) return false;
+      const topicalScore = hit.topicalScore ?? hit.score;
+      const topicalHits = hit.topicalHits ?? 0;
+      if (topicalScore < 3 || topicalHits < 2) return false;
+      const coverage = topicalHits / nonActTokens.length;
+      if (coverage < 0.45) return false;
+      const secTokens = tokenize(`${hit.heading} ${hit.body} ${(hit.tags || []).join(' ')}`);
+      const nonZoneMatched = nonActTokens.filter((tok) => !zoneTokens.has(tok) && secTokens.has(tok)).length;
+      if (zoneTokens.size > 0 && nonZoneMatched < 1 && coverage < 0.8) return false;
+      return true;
+    };
+
+    const qualified = hits.filter(qualifies);
+    if (!qualified.length) return [];
+
+    if (queryActs.size >= 2) {
+      const pickedByAct = new Map();
+      for (const hit of qualified) {
+        const secActs = extractActNumbers(`${hit.heading} ${(hit.tags || []).join(' ')}`);
+        for (const a of queryActs) {
+          if (secActs.has(a) && !pickedByAct.has(a)) {
+            pickedByAct.set(a, hit);
+          }
+        }
+      }
+      if (pickedByAct.size >= 2) {
+        const orderedActs = [...queryActs].sort((a, b) => a - b);
+        const unique = [];
+        const seenIds = new Set();
+        for (const a of orderedActs) {
+          const sec = pickedByAct.get(a);
+          if (sec && !seenIds.has(sec.id)) {
+            seenIds.add(sec.id);
+            unique.push(sec);
+          }
+        }
+        return unique;
+      }
+    }
+    return [qualified[0]];
+  }
+
+  formatAutoAnswerResponse(hits, effectiveQuery) {
+    if (!Array.isArray(hits) || !hits.length) return null;
+    const primary = hits[0];
+    const firstBullet = primary.body.split('\n').find((l) => l.trim().startsWith('-')) || primary.body.slice(0, 140);
+    const answer = hits.length === 1
+      ? `**From Your PoE2 Knowledge Base — ${primary.heading}**\n\n${primary.body}`
+      : hits.map((sec) => `**From Your PoE2 Knowledge Base — ${sec.heading}**\n\n${sec.body}`).join('\n\n---\n\n');
+    return {
+      provider: 'local-kb',
+      model: 'Personal PoE2 KB',
+      answeredFromKb: true,
+      kbCitations: hits.map((sec) => sec.heading),
+      transcript: effectiveQuery,
+      answer,
+      tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
+      sources: [],
+    };
   }
 
   formatContext(query, opts = {}) {

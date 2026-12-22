@@ -75,8 +75,15 @@ function detectPoe2WasdMode(configPathOrOptions = null) {
     pathsToCheck = [best, ...all.filter((p) => p !== best)];
   }
   for (const candidate of pathsToCheck) {
+    if (!candidate) continue;
+    let exists = false;
     try {
-      if (!candidate || !fs.existsSync(candidate)) continue;
+      exists = fs.existsSync(candidate);
+    } catch {
+      return null;
+    }
+    if (!exists) continue;
+    try {
       const raw = fs.readFileSync(candidate, 'utf8');
       const m = raw.match(/^\s*user_input_mode\s*=\s*([^\r\n;#]*)/im);
       if (!m) return null;
@@ -87,7 +94,8 @@ function detectPoe2WasdMode(configPathOrOptions = null) {
       // Unknown / incomplete value: treat as uncertain (null) rather than confirmed non-WASD.
       return null;
     } catch {
-      continue;
+      // Do not fall through to a lower-priority stale INI if the primary INI exists but failed to read.
+      return null;
     }
   }
   return null;
@@ -105,15 +113,35 @@ function hotkeyUsesWasdMoveKey(accelerator) {
 function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
   const clean = String(raw || '').trim();
   if (!clean) return fallback;
-  const canonical = clean.replace(/^Ctrl\+/i, 'CommandOrControl+');
+  const canonical = clean
+    .replace(/(?:^|\+)(?:Ctrl|Control)(?=\+)/gi, (m) => (m.startsWith('+') ? '+CommandOrControl' : 'CommandOrControl'));
   for (const preset of PRICE_CHECK_PRESETS) {
     if (preset.toLowerCase() === canonical.toLowerCase()) return preset;
   }
-  if (/^F(?:[2-9]|1[0-2])$/i.test(canonical)) return canonical.toUpperCase();
-  const combo = canonical.match(/^(CommandOrControl|Alt)\+([A-Z])$/i);
-  if (combo) {
-    const mod = combo[1].toLowerCase() === 'alt' ? 'Alt' : 'CommandOrControl';
-    return `${mod}+${combo[2].toUpperCase()}`;
+  if (/^F(?:[1-9]|1[0-2])$/i.test(canonical)) return canonical.toUpperCase();
+  const parts = canonical.split('+').map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 2 && parts.length <= 4) {
+    const modMap = {
+      commandorcontrol: 'CommandOrControl',
+      cmdorctrl: 'CommandOrControl',
+      alt: 'Alt',
+      shift: 'Shift',
+      super: 'Super',
+      meta: 'Super',
+    };
+    const mods = [];
+    const seen = new Set();
+    let validMods = true;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const m = modMap[parts[i].toLowerCase()];
+      if (!m || seen.has(m)) { validMods = false; break; }
+      seen.add(m);
+      mods.push(m);
+    }
+    const key = parts[parts.length - 1].toUpperCase();
+    if (validMods && mods.length && (/^[A-Z0-9]$/.test(key) || /^F(?:[1-9]|1[0-2])$/.test(key))) {
+      return `${mods.join('+')}+${key}`;
+    }
   }
   return fallback;
 }

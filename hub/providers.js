@@ -441,7 +441,7 @@ async function callAiProvider({
     const supportsEffort = isClaude45 || isClaude46 || isClaude47PlusOr5;
     const anthropicBody = {
       model: chosenModel,
-      max_tokens: supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? 16384 : 4096,
+      max_tokens: (isClaude47PlusOr5 || (supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort))) ? 16384 : 4096,
       system: systemPrompt,
       messages: [{ role: 'user', content }],
     };
@@ -513,15 +513,25 @@ async function callAiProvider({
     : effectiveUserPrompt;
 
   const bareModel = chosenModel.includes('/') ? chosenModel.split('/').pop() : chosenModel;
-  const isReasoningModel = /^(?:o1|o3|o4|gpt-5|gpt-6)/i.test(bareModel);
-  const supportsXhighEffort = /^(?:gpt-6|gpt-5(?:\.[2-9]|-pro))/i.test(bareModel) && !/mini|nano/i.test(bareModel);
+  const isOpenAiReasoningModel = /^(?:o1|o3|o4|gpt-5|gpt-6)/i.test(bareModel);
+  const isXaiReasoningModel = provider === 'xai' && /^grok-(?:3-mini|4|5)/i.test(bareModel);
+  const supportsXhighEffort = /^(?:gpt-6|gpt-5(?:\.[2-9]|-pro))/i.test(bareModel) && (!/mini|nano/i.test(bareModel) || /^gpt-5\.4-mini\b/i.test(bareModel));
   const effort = String(reasoningEffort || '').toLowerCase();
-  // Chat Completions (/v1/chat/completions) accepts low/medium/high (and xhigh on supported GPT-5.2+/GPT-6 models); never send unsupported 'max'.
+  const hasExplicitEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort);
+  // Chat Completions (/v1/chat/completions) accepts low/medium/high (and xhigh on supported GPT-5.2+/GPT-5.4-mini/GPT-6 models); never send unsupported 'max'.
   const mappedOpenAiEffort = ['low', 'medium', 'high'].includes(effort)
     ? effort
     : ['xhigh', 'max'].includes(effort)
       ? (supportsXhighEffort ? 'xhigh' : 'high')
       : '';
+  const mappedXaiEffort = !hasExplicitEffort
+    ? ''
+    : /^grok-3-mini\b/i.test(bareModel)
+      ? (effort === 'low' ? 'low' : 'high')
+      : (effort === 'max' ? 'high' : effort);
+  const mappedOpenRouterEffort = !hasExplicitEffort
+    ? ''
+    : (effort === 'max' ? 'xhigh' : effort);
   const body = {
     model: chosenModel,
     ...(provider === 'openai' ? { store: false } : {}),
@@ -529,9 +539,19 @@ async function callAiProvider({
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
     ],
-    ...(isReasoningModel
-      ? (mappedOpenAiEffort ? { reasoning_effort: mappedOpenAiEffort } : {})
-      : { temperature: 0.25 }),
+    ...(provider === 'openrouter'
+      ? {
+          ...(isOpenAiReasoningModel ? {} : { temperature: 0.25 }),
+          ...(mappedOpenRouterEffort ? { reasoning: { effort: mappedOpenRouterEffort } } : {}),
+        }
+      : isOpenAiReasoningModel
+        ? (mappedOpenAiEffort ? { reasoning_effort: mappedOpenAiEffort } : {})
+        : isXaiReasoningModel
+          ? {
+              temperature: 0.25,
+              ...(mappedXaiEffort ? { reasoning_effort: mappedXaiEffort } : {}),
+            }
+          : { temperature: 0.25 }),
   };
 
   const res = await fetchImpl(url, {

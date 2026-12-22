@@ -8,7 +8,7 @@ const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeature
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, runPublicModelCouncil } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, parseStructuredCoachJson, runPublicModelCouncil } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const {
   parsePoe2Item,
@@ -611,23 +611,13 @@ function createLocalHubServer({
         return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
       }
       const primaryShot = screenshotBase64 || shotList[0] || null;
-      // 1. Instant $0 Personal KB check for text-only questions
+      // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
       if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
-        const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
-        if (hits.length && hits[0].score >= 6 && (hits[0].topicalScore ?? hits[0].score) >= 3 && (hits[0].topicalHits ?? 2) >= 2) {
-          const top = hits[0];
-          const firstBullet = top.body.split('\n').find((l) => l.trim().startsWith('-')) || top.body.slice(0, 140);
-          return res.json({
-            ok: true,
-            provider: 'local-kb',
-            model: 'Personal PoE2 KB',
-            answeredFromKb: true,
-            kbCitations: [top.heading],
-            transcript: effectiveQuery,
-            answer: `**From Your PoE2 Knowledge Base — ${top.heading}**\n\n${top.body}`,
-            tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
-            sources: [],
-          });
+        const hits = typeof kb?.selectAutoAnswerHits === 'function'
+          ? kb.selectAutoAnswerHits(effectiveQuery, { zone })
+          : [];
+        if (hits.length) {
+          return res.json({ ok: true, ...kb.formatAutoAnswerResponse(hits, effectiveQuery) });
         }
       }
 
@@ -919,7 +909,7 @@ function createLocalHubServer({
         });
       }
 
-      const isCiBuild = isChaosInoculationBuild(build);
+      const isCiBuild = isChaosInoculationBuild(build, req.body?.pobLab || null);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
@@ -1234,7 +1224,7 @@ function createLocalHubServer({
         .map((x) => String(x || '').trim())
         .filter((x) => /^[a-z0-9]{8,128}$/i.test(x))
         .slice(0, 10);
-      if (!cleanQid || !/^[a-z0-9_-]{4,64}$/i.test(cleanQid) || !cleanIds.length) {
+      if (!cleanQid || !/^[a-z0-9_-]{1,4096}$/i.test(cleanQid) || !cleanIds.length) {
         return res.status(400).json({ error: 'Invalid Trade pagination request.' });
       }
       let divineExaltedRate = 120;
@@ -1374,7 +1364,29 @@ function createLocalHubServer({
         league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
       });
 
-      const shopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
+      const isCiTriage = isChaosInoculationBuild(build, pobLab);
+      const effectiveShopperPlan = shopperPlan && typeof shopperPlan === 'object'
+        ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
+        : null;
+      const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
+      const isOptionEligible = (opt) => Boolean(
+        opt &&
+        typeof opt === 'object' &&
+        opt.title &&
+        (!Array.isArray(opt.items) || (
+          opt.items.length > 0 &&
+          opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)))
+        ))
+      );
+      const pickEligibleShopOption = (preferredKeys = []) => {
+        if (!effectiveShopperPlan || effectiveShopperPlan.noEligibleRecommendation === true || effectiveShopperPlan.recommendedOption === null) {
+          return null;
+        }
+        for (const key of preferredKeys) {
+          if (key && isOptionEligible(shopOpts[key])) return { key, opt: shopOpts[key] };
+        }
+        return null;
+      };
       const stats = pobLab?.bossing || pobLab?.unbuffed || build?.stats || {};
       const recs = [];
       if (g === 'dying') {
@@ -1390,8 +1402,9 @@ function createLocalHubServer({
         for (const p of (pobLab?.nextPassives || []).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
           recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (+${p.ehpDeltaPct}% EHP)`, detail: `${p.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
         }
-        if (shopOpts.B?.title) {
-          recs.push({ source: 'Upgrade Shopper · Option B', title: shopOpts.B.title, detail: shopOpts.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
+        const survPick = pickEligibleShopOption(['B', effectiveShopperPlan?.recommendedOption]);
+        if (survPick) {
+          recs.push({ source: `Upgrade Shopper · Option ${survPick.key}`, title: survPick.opt.title, detail: survPick.opt.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
         }
       } else if (g === 'bosses') {
         const maxTier = Number(req.body?.playstyle?.maxSupportTier || 0);
@@ -1406,11 +1419,13 @@ function createLocalHubServer({
         }
         const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
-        if (shopOpts.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopOpts.A.title, detail: shopOpts.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
+        const dmgPick = pickEligibleShopOption(['A', effectiveShopperPlan?.recommendedOption]);
+        if (dmgPick) recs.push({ source: `Upgrade Shopper · Option ${dmgPick.key}`, title: dmgPick.opt.title, detail: dmgPick.opt.why || 'Single big damage upgrade.', actionTab: 'shopper' });
       } else {
         const cleanBudget = String(budgetText || 'your budget').trim();
-        const opt = shopOpts[shopperPlan?.recommendedOption || 'A'];
-        if (opt?.title) recs.push({ source: 'Upgrade Shopper', title: `${opt.title} (${opt.totalEstimatedCost || cleanBudget})`, detail: opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
+        const recKey = effectiveShopperPlan?.recommendedOption;
+        const budgetPick = recKey ? pickEligibleShopOption([recKey]) : null;
+        if (budgetPick) recs.push({ source: 'Upgrade Shopper', title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
         const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
         if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (+${anoint.dpsDeltaPct}% DPS / +${anoint.ehpDeltaPct}% EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
@@ -1496,15 +1511,7 @@ function createLocalHubServer({
 
   // Build Coach 2.0 (Public Edition: BYOK or Local Agent Inbox + live PoB2 Lab math!)
   function safeParseCoachJson(rawText = '') {
-    const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    if (!cleaned) return null;
-    try { return JSON.parse(cleaned); } catch { /* try substring */ }
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { return null; }
-    }
-    return null;
+    return parseStructuredCoachJson(rawText);
   }
 
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
@@ -1533,6 +1540,7 @@ function createLocalHubServer({
         useCouncil = false,
         councilSlotCount = null,
         councilArbiterSlotIndex = null,
+        councilSlots = null,
       } = req.body || {};
       if (!build || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
@@ -1685,6 +1693,7 @@ function createLocalHubServer({
           question: fullPrompt,
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          characterName: build.characterName || '',
           screenshots: safeCoachShots,
         });
         emitEvent('agent:question', queued);
@@ -1740,6 +1749,7 @@ Return STRICT JSON ONLY (no markdown fences):
           screenshots: safeCoachShots,
           slotCount: councilSlotCount,
           arbiterSlotIndex: councilArbiterSlotIndex,
+          slots: Array.isArray(councilSlots) ? councilSlots : null,
           fetchImpl,
           expectJson: true,
         });
@@ -1761,11 +1771,24 @@ Return STRICT JSON ONLY (no markdown fences):
           enableGeminiSearch: cfg.geminiSearchGrounding !== false,
           fetchImpl,
         });
+        if (raw?.refused) {
+          throw new Error(`${activeProvider} (${activeModel || 'default'}) refused the Build Coach request.`);
+        }
+        if (raw?.truncated && !safeParseCoachJson(raw.text)) {
+          throw new Error(`${activeProvider} (${activeModel || 'default'}) returned a truncated Build Coach response (${raw.stopReason || 'max tokens'}).`);
+        }
       }
       const parsed = safeParseCoachJson(raw.text);
+      if (useCouncil === true && !parsed) {
+        throw new Error('Model Council did not return a valid structured Build Coach answer.');
+      }
+      const rawFallbackText = String(raw.text || '').trim();
+      if (!parsed && (!rawFallbackText || /^[\[{]/.test(rawFallbackText))) {
+        throw new Error('Build Coach returned an incomplete or malformed structured response.');
+      }
       const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
         ? parsed.answer.trim()
-        : String(raw.text || '').trim();
+        : rawFallbackText;
       const canRequestMoreSims = safeRound < 2;
       const rawSims = canRequestMoreSims && Array.isArray(parsed?.simRequests)
         ? parsed.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6)
@@ -1803,6 +1826,7 @@ Return STRICT JSON ONLY (no markdown fences):
         arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : null,
         arbiterLabel: councilMeta?.arbiterLabel || null,
         arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
+        skippedSlots: councilMeta?.skippedSlots || [],
         failedStages: councilMeta?.failedStages || [],
         answer,
         clarifyingQuestions: safeClarifying,

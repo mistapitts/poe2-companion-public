@@ -490,6 +490,7 @@ class AgentInboxManager extends EventEmitter {
     question = '',
     zone = null,
     buildCard = '',
+    characterName = '',
     itemText = '',
     screenshotBase64 = null,
     screenshots = [],
@@ -571,6 +572,7 @@ class AgentInboxManager extends EventEmitter {
       question: String(question || '').trim(),
       zone: zone || null,
       buildCard: String(buildCard || '').trim(),
+      characterName: String(characterName || '').trim() || null,
       hasItem: Boolean(files.item),
       hasScreenshot: files.screenshots.length > 0,
       screenshotCount: files.screenshots.length,
@@ -679,6 +681,7 @@ class AgentInboxManager extends EventEmitter {
       answer: answerText,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
       zone: payload.zone !== undefined ? payload.zone : (q?.zone || ''),
+      characterName: payload.characterName !== undefined ? payload.characterName : (q?.characterName || null),
       agentName: String(payload.agentName || 'Local AI Agent').trim(),
       // Only auto-publish to KB when answering a genuine tracked question
       saveToKb: Boolean(q) && payload.saveToKb !== false,

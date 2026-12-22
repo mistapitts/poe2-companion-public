@@ -21,20 +21,59 @@ function atomicWriteJson(filePath, data) {
 const VALID_EFFORTS = new Set(['', 'default', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 const RETIRED_MODEL_MIGRATIONS = Object.freeze({
-  'claude-sonnet-4-5-20250929': PROVIDERS.anthropic.defaultModel,
-  'claude-sonnet-4-5': PROVIDERS.anthropic.defaultModel,
-  'claude-3-5-sonnet-20241022': PROVIDERS.anthropic.defaultModel,
-  'claude-3-5-sonnet-latest': PROVIDERS.anthropic.defaultModel,
-  'gpt-4o-mini': PROVIDERS.openai.defaultModel,
-  'gemini-2.5-flash': PROVIDERS.gemini.defaultModel,
-  'google/gemini-2.5-flash': PROVIDERS.openrouter.defaultModel,
+  anthropic: {
+    'claude-sonnet-4-5-20250929': PROVIDERS.anthropic.defaultModel,
+    'claude-sonnet-4-5': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-sonnet-20241022': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-sonnet-20240620': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-sonnet-latest': PROVIDERS.anthropic.defaultModel,
+    'claude-3-sonnet-20240229': PROVIDERS.anthropic.defaultModel,
+    'claude-3-opus-20240229': PROVIDERS.anthropic.defaultModel,
+  },
+  openai: {
+    'gpt-4o-mini': PROVIDERS.openai.defaultModel,
+  },
+  gemini: {
+    'gemini-2.5-flash': PROVIDERS.gemini.defaultModel,
+  },
+  openrouter: {
+    'google/gemini-2.5-flash': PROVIDERS.openrouter.defaultModel,
+  },
 });
 
-function migrateRetiredModelId(modelId) {
+function inferModelProviderFamily(modelId) {
+  const m = String(modelId || '').trim().toLowerCase();
+  if (!m) return null;
+  if (m.includes('/')) return 'openrouter';
+  if (/^claude-/.test(m)) return 'anthropic';
+  if (/^gemini-/.test(m)) return 'gemini';
+  if (/^(?:gpt-|o1|o3|o4|chatgpt-)/.test(m)) return 'openai';
+  if (/^grok-/.test(m)) return 'xai';
+  return null;
+}
+
+function isModelCompatibleWithProvider(modelId, providerId) {
+  const clean = String(modelId || '').trim();
+  if (!clean) return true;
+  if (!providerId || providerId === 'ollama' || providerId === 'openrouter') return true;
+  const family = inferModelProviderFamily(clean);
+  if (!family) return true;
+  return family === providerId;
+}
+
+function migrateRetiredModelId(modelId, providerId = null) {
   const clean = typeof modelId === 'string' ? modelId.trim() : '';
   if (!clean) return clean;
-  const mapped = RETIRED_MODEL_MIGRATIONS[clean.toLowerCase()];
-  return mapped || clean;
+  if (providerId === 'ollama') return clean;
+  const lower = clean.toLowerCase();
+  if (providerId) {
+    const provMap = RETIRED_MODEL_MIGRATIONS[providerId];
+    return (provMap && provMap[lower]) || clean;
+  }
+  for (const provMap of Object.values(RETIRED_MODEL_MIGRATIONS)) {
+    if (provMap[lower]) return provMap[lower];
+  }
+  return clean;
 }
 
 function getDefaultModelCouncil() {
@@ -68,9 +107,9 @@ function normalizeModelCouncil(raw, fallbackCfg = null) {
     const base = defaults.slots[i];
     const incoming = rawSlots[i] && typeof rawSlots[i] === 'object' ? rawSlots[i] : {};
     const provider = PROVIDERS[incoming.provider] ? incoming.provider : base.provider;
-    const defaultModelForProvider = migrateRetiredModelId(fallbackCfg?.aiModels?.[provider]) || PROVIDERS[provider]?.defaultModel || base.model;
+    const defaultModelForProvider = migrateRetiredModelId(fallbackCfg?.aiModels?.[provider], provider) || PROVIDERS[provider]?.defaultModel || base.model;
     const rawIncomingModel = typeof incoming.model === 'string' && incoming.model.trim()
-      ? migrateRetiredModelId(incoming.model.trim().slice(0, 120))
+      ? migrateRetiredModelId(incoming.model.trim().slice(0, 120), provider)
       : '';
     const model = rawIncomingModel || defaultModelForProvider;
     const effortRaw = typeof incoming.effort === 'string' ? incoming.effort.trim().toLowerCase() : base.effort;
@@ -151,11 +190,15 @@ function loadConfig(settingsPath) {
       const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       const mergedAiModels = { ...defaults.aiModels, ...(saved.aiModels || {}) };
       for (const prov of Object.keys(mergedAiModels)) {
-        mergedAiModels[prov] = migrateRetiredModelId(mergedAiModels[prov]) || defaults.aiModels[prov];
+        mergedAiModels[prov] = migrateRetiredModelId(mergedAiModels[prov], prov) || defaults.aiModels[prov];
       }
+      const savedProvider = PROVIDERS[saved.aiProvider] ? saved.aiProvider : defaults.aiProvider;
       const migrateOverride = (defOv, savedOv) => {
         const merged = { ...defOv, ...(savedOv || {}) };
-        if (merged.model) merged.model = migrateRetiredModelId(merged.model);
+        if (merged.model) {
+          const ovProv = PROVIDERS[merged.provider] ? merged.provider : (inferModelProviderFamily(merged.model) || savedProvider);
+          merged.model = migrateRetiredModelId(merged.model, ovProv);
+        }
         return merged;
       };
       return {
@@ -216,12 +259,12 @@ function applyConfigPatch(current, patch) {
     next.aiProvider = patch.aiProvider;
   }
   if (patch.aiModel && next.aiProvider) {
-    next.aiModels[next.aiProvider] = String(patch.aiModel).trim();
+    next.aiModels[next.aiProvider] = migrateRetiredModelId(String(patch.aiModel).trim(), next.aiProvider);
   }
   if (patch.aiModels && typeof patch.aiModels === 'object') {
     for (const [prov, modelId] of Object.entries(patch.aiModels)) {
       if (PROVIDERS[prov] && typeof modelId === 'string' && modelId.trim()) {
-        next.aiModels[prov] = modelId.trim();
+        next.aiModels[prov] = migrateRetiredModelId(modelId.trim(), prov);
       }
     }
   }
@@ -261,9 +304,13 @@ function applyConfigPatch(current, patch) {
       if (patch.aiFeatureOverrides[key] && typeof patch.aiFeatureOverrides[key] === 'object') {
         const prev = next.aiFeatureOverrides[key] || { model: '', effort: '' };
         const incoming = patch.aiFeatureOverrides[key];
+        const nextModelRaw = incoming.model !== undefined ? String(incoming.model || '').trim() : prev.model;
+        const explicitProv = PROVIDERS[incoming.provider] ? incoming.provider : (incoming.model !== undefined ? next.aiProvider : prev.provider);
+        const nextModel = nextModelRaw ? migrateRetiredModelId(nextModelRaw, explicitProv || next.aiProvider) : '';
         next.aiFeatureOverrides[key] = {
-          model: incoming.model !== undefined ? String(incoming.model || '').trim() : prev.model,
+          model: nextModel,
           effort: incoming.effort !== undefined ? String(incoming.effort || '').trim() : prev.effort,
+          ...(nextModel && explicitProv ? { provider: explicitProv } : {}),
         };
       }
     }
@@ -392,7 +439,12 @@ function resolveFeatureAi(cfg, featureKey = 'askAi') {
   const apiKey = cfg.apiKeys?.[provider] || '';
   const defaultModel = cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '';
   const override = cfg.aiFeatureOverrides?.[featureKey] || {};
-  const model = String(override.model || '').trim() || defaultModel;
+  const rawOverrideModel = String(override.model || '').trim();
+  const overrideProviderMatches = !override.provider || override.provider === provider;
+  const usableOverrideModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider)
+    ? rawOverrideModel
+    : '';
+  const model = usableOverrideModel || defaultModel;
   const effortRaw = String(override.effort || '').trim() || String(cfg.aiDefaultEffort || 'medium').trim();
   const reasoningEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effortRaw) ? effortRaw : '';
   const baseUrl = provider === 'ollama' ? (cfg.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';

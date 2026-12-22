@@ -1063,12 +1063,13 @@ function renderZoneGuideWidget() {
 
   const parts = [];
   if (!g && zoneName) {
+    const pkLabel = escapeHtml(getPriceCheckHotkeyDisplay());
     if (isHideoutZone) {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>Ctrl+D</strong> to check danger mods against your saved Regex before running it.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>${pkLabel}</strong> to check danger mods against your saved Regex before running it.</div></div>`);
     } else if (isLikelyEndgameFallback) {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Atlas Waystone Map</div><div>Complete the Map objective (defeat the Map Boss or marked encounters) to finish this Atlas node.</div><div class="muted" style="margin-top:3px;">Special Chase Boss / Citadel maps highlight automatically in gold · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Atlas Waystone Map</div><div>Complete the Map objective (defeat the Map Boss or marked encounters) to finish this Atlas node.</div><div class="muted" style="margin-top:3px;">Special Chase Boss / Citadel maps highlight automatically in gold · Press <strong>${pkLabel}</strong> for Price Check or AI help anytime.</div></div>`);
     } else {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Info</div><div class="muted">No specific campaign checklist for this zone · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Info</div><div class="muted">No specific campaign checklist for this zone · Press <strong>${pkLabel}</strong> for Price Check or AI help anytime.</div></div>`);
     }
   }
   if (smart.infoPendingBanner) {
@@ -2792,13 +2793,23 @@ async function lookupRitualItemByName(rawInput = '') {
   if (priceSeq !== state.priceParseSeq) return;
 
   const queryJoined = candidateLines.join(' ');
+  const foilTokenRe = /\b(?:reliquary|foil|relic)\b/i;
+  const extractSpecialLabels = (m) => {
+    const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`;
+    const found = [...hay.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)]
+      .map((hit) => hit[1].charAt(0).toUpperCase() + hit[1].slice(1).toLowerCase());
+    return [...new Set(found)];
+  };
   const isSpecialVariantRow = (m) => specialVariantRe.test(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`);
+  const isFoilVariantRow = (m) => foilTokenRe.test(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`);
   const wantsSpecialQuery = specialVariantRe.test(queryJoined);
-  const requestedSpecialTokens = [...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase());
+  const wantsFoilQuery = foilTokenRe.test(queryJoined);
+  const requestedSpecialTokens = [...new Set([...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase()))];
   const matchesRequestedSpecial = (m) => {
     if (!requestedSpecialTokens.length) return false;
     const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
-    return requestedSpecialTokens.some((tok) => hay.includes(tok));
+    if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
+    return requestedSpecialTokens.every((tok) => hay.includes(tok));
   };
   const seen = new Set();
   const uniqueMatches = matches
@@ -2821,16 +2832,21 @@ async function lookupRitualItemByName(rawInput = '') {
 
   if (uniqueMatches.length) {
     const hasExactRequestedSpecial = !wantsSpecialQuery || uniqueMatches.some((m) => matchesRequestedSpecial(m));
+    const ordinaryOnlySpecialReturned = !wantsSpecialQuery && uniqueMatches.every((m) => isSpecialVariantRow(m));
     const specialMismatchHtml = !hasExactRequestedSpecial
-      ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(requestedSpecialTokens.join(' / '))}</strong> variant found on poe.ninja — showing ordinary listing(s) for reference only.</div>`
-      : '';
+      ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(requestedSpecialTokens.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
+      : ordinaryOnlySpecialReturned
+        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>`
+        : '';
     const rows = uniqueMatches.map((m) => {
       const ex = Number(m.exaltedValue || 0);
       const divVal = Number(m.divineValue) > 0
         ? Number(m.divineValue)
         : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
       const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
-      const variantMeta = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase()).join(' · ');
+      const metaParts = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase());
+      const specialFromDetails = extractSpecialLabels(m).filter((lbl) => !metaParts.some((p) => String(p).toLowerCase().includes(lbl.toLowerCase())));
+      const variantMeta = [...metaParts, ...specialFromDetails].join(' · ');
       const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
     }).join('');
@@ -3091,6 +3107,8 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   const provider = $('ai-provider-select').value;
   const rawKey = $('ai-api-key-input').value.trim();
   const baseUrl = $('ai-ollama-url').value.trim();
+  state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+  const reqSeq = state._modelFetchSeq;
 
   $('ai-fetch-models-btn').disabled = true;
   if (!silent) $('ai-models-status').textContent = 'Fetching live models...';
@@ -3104,15 +3122,23 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
         baseUrl,
       }),
     });
-    state.fetchedModels = res.models || [];
+    state.providerModelsCache = state.providerModelsCache || {};
+    state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
+    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
+    state.fetchedModels = state.providerModelsCache[provider];
     renderModelDropdown();
+    renderPublicCouncilSettingsEditor();
+    syncInlineBuildCouncilControls();
     $('ai-models-status').textContent = `✓ Loaded ${state.fetchedModels.length} available models`;
   } catch (err) {
+    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     state.fetchedModels = [];
     renderModelDropdown();
     if (!silent) $('ai-models-status').textContent = err.message;
   } finally {
-    $('ai-fetch-models-btn').disabled = false;
+    if (reqSeq === state._modelFetchSeq) {
+      $('ai-fetch-models-btn').disabled = false;
+    }
   }
 }
 
@@ -3137,8 +3163,8 @@ function syncProviderUiFields() {
     if ($(`ai-ov-${fk}-model`)) $(`ai-ov-${fk}-model`).value = ov[fk]?.model || '';
     if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = ov[fk]?.effort || '';
   }
-  renderPublicCouncilSettingsEditor();
-  syncInlineBuildCouncilControls();
+  renderPublicCouncilSettingsEditor({ resetFromSettings: true });
+  syncInlineBuildCouncilControls({ resetFromSettings: true });
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
@@ -3224,7 +3250,78 @@ async function populateAiSetupTab() {
   }
 }
 
-function renderPublicCouncilSettingsEditor() {
+const CURATED_COUNCIL_MODELS = {
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.8-pro'],
+  openai: ['gpt-5.4-mini', 'gpt-5.4', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+  anthropic: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'],
+  xai: ['grok-3-mini', 'grok-4'],
+  openrouter: ['google/gemini-3.5-flash-lite', 'anthropic/claude-sonnet-5-6', 'openai/gpt-5.4-mini'],
+  ollama: ['llama3.2', 'qwen2.5:14b'],
+};
+
+function getSelectableModelsForProvider(providerId, currentModel = '') {
+  const out = [];
+  const seen = new Set();
+  const add = (id) => {
+    const clean = String(id || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  if (currentModel) add(currentModel);
+  const saved = state.hubSettings?.aiModels?.[providerId] || state.hubSettings?.keyStatus?.[providerId]?.model;
+  if (saved) add(saved);
+  const metaDef = state.providers.find((p) => p.id === providerId)?.defaultModel;
+  if (metaDef) add(metaDef);
+  for (const m of (state.providerModelsCache?.[providerId] || [])) {
+    add(typeof m === 'string' ? m : m?.id);
+  }
+  for (const m of (CURATED_COUNCIL_MODELS[providerId] || [])) add(m);
+  return out;
+}
+
+function getInlineAvailableCouncilOptions(currentSlot = null) {
+  const opts = [];
+  const seen = new Set();
+  const providersList = state.providers.length
+    ? state.providers
+    : [
+        { id: 'gemini', badge: 'Gemini', defaultModel: 'gemini-3.5-flash-lite' },
+        { id: 'openai', badge: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
+        { id: 'anthropic', badge: 'Claude', defaultModel: 'claude-sonnet-5-6' },
+        { id: 'xai', badge: 'Grok', defaultModel: 'grok-3-mini' },
+        { id: 'openrouter', badge: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
+        { id: 'ollama', badge: 'Local', defaultModel: 'llama3.2' },
+      ];
+  const pushOpt = (provider, model) => {
+    const cleanProv = String(provider || '').trim();
+    const cleanModel = String(model || '').trim();
+    if (!cleanProv || !cleanModel) return;
+    const key = `${cleanProv}::${cleanModel}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const badge = providersList.find((p) => p.id === cleanProv)?.badge || cleanProv;
+    opts.push({ value: key, provider: cleanProv, model: cleanModel, label: `${badge} · ${cleanModel}` });
+  };
+  if (currentSlot?.provider && currentSlot?.model) pushOpt(currentSlot.provider, currentSlot.model);
+  const configuredSlots = state.hubSettings?.modelCouncil?.slots || [];
+  for (const s of configuredSlots) pushOpt(s?.provider, s?.model);
+  for (const p of providersList) {
+    const st = state.hubSettings?.keyStatus?.[p.id];
+    const hasAccess = p.id === 'ollama' || Boolean(st?.hasKey);
+    if (hasAccess || p.id === state.hubSettings?.aiProvider) {
+      for (const m of getSelectableModelsForProvider(p.id, st?.model || p.defaultModel).slice(0, 6)) {
+        pushOpt(p.id, m);
+      }
+    }
+  }
+  if (!opts.length) {
+    for (const p of providersList) pushOpt(p.id, p.defaultModel);
+  }
+  return opts;
+}
+
+function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
   const editor = $('ai-council-slots-editor');
   const countSel = $('ai-council-slot-count');
   const arbSel = $('ai-council-arbiter-slot');
@@ -3233,16 +3330,16 @@ function renderPublicCouncilSettingsEditor() {
     slotCount: 2,
     arbiterSlotIndex: 0,
     slots: [
-      { provider: 'gemini', model: 'gemini-2.5-flash', effort: 'high' },
-      { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
+      { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' },
+      { provider: 'openai', model: 'gpt-5.4-mini', effort: 'high' },
       { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
       { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
       { provider: 'openrouter', model: 'google/gemini-3.5-flash-lite', effort: 'medium' },
     ],
   };
-  const slotCount = Math.max(1, Math.min(5, Number(countSel.dataset.userEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  const slotCount = Math.max(1, Math.min(5, Number(!resetFromSettings && countSel.dataset.userEdited === '1' ? countSel.value : mc.slotCount) || 2));
   countSel.value = String(slotCount);
-  const prevArb = Math.max(0, Math.min(slotCount - 1, Number(arbSel.dataset.userEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+  const prevArb = Math.max(0, Math.min(slotCount - 1, Number(!resetFromSettings && arbSel.dataset.userEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
 
   const providersList = state.providers.length
     ? state.providers
@@ -3260,21 +3357,26 @@ function renderPublicCouncilSettingsEditor() {
     return providersList.find((p) => p.id === pid)?.defaultModel || '';
   };
 
-  // Preserve unsaved edits across all 5 slots even when shrinking from 5 -> 2 -> 5!
-  if (!Array.isArray(state._draftCouncilSlots) || state._draftCouncilSlots.length !== 5) {
+  // Preserve unsaved edits across all 5 slots even when shrinking from 5 -> 2 -> 5,
+  // unless resetFromSettings is explicitly requested (e.g. immediately after saveAiSettings normalizes retired IDs).
+  if (resetFromSettings || !Array.isArray(state._draftCouncilSlots) || state._draftCouncilSlots.length !== 5) {
     state._draftCouncilSlots = Array.from({ length: 5 }, (_, i) => ({
       ...(mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' }),
     }));
   }
   const currentDomSlots = [];
   for (let i = 0; i < 5; i += 1) {
-    const pEl = $(`ai-council-slot-${i}-provider`);
-    const mEl = $(`ai-council-slot-${i}-model`);
-    const eEl = $(`ai-council-slot-${i}-effort`);
+    const pEl = resetFromSettings ? null : $(`ai-council-slot-${i}-provider`);
+    const mEl = resetFromSettings ? null : $(`ai-council-slot-${i}-model`);
+    const mCustomEl = resetFromSettings ? null : $(`ai-council-slot-${i}-model-custom`);
+    const eEl = resetFromSettings ? null : $(`ai-council-slot-${i}-effort`);
     const draft = state._draftCouncilSlots[i] || mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const selectedModel = mEl
+      ? (mEl.value === '__custom__' ? (mCustomEl?.value.trim() || draft.model) : mEl.value.trim())
+      : draft.model;
     const slotObj = {
       provider: pEl ? pEl.value : draft.provider,
-      model: mEl ? mEl.value.trim() : draft.model,
+      model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
     state._draftCouncilSlots[i] = slotObj;
@@ -3286,12 +3388,20 @@ function renderPublicCouncilSettingsEditor() {
   for (let i = 0; i < slotCount; i += 1) {
     const slot = currentDomSlots[i];
     const row = document.createElement('div');
-    row.style.cssText = 'display:grid;grid-template-columns:52px 115px 1fr 82px;gap:5px;align-items:center;';
+    row.style.cssText = 'display:grid;grid-template-columns:52px 110px 1fr 82px;gap:5px;align-items:center;';
     const provOpts = providersList.map((p) => `<option value="${escapeHtml(p.id)}"${p.id === slot.provider ? ' selected' : ''}>${escapeHtml(p.badge || p.name)}</option>`).join('');
+    const modelList = getSelectableModelsForProvider(slot.provider, slot.model);
+    const modelOpts = [
+      ...modelList.map((m) => `<option value="${escapeHtml(m)}"${m === slot.model ? ' selected' : ''}>${escapeHtml(m)}</option>`),
+      `<option value="__custom__">Custom model ID…</option>`,
+    ].join('');
     row.innerHTML = `
       <strong>Slot ${i + 1}</strong>
       <select id="ai-council-slot-${i}-provider">${provOpts}</select>
-      <input id="ai-council-slot-${i}-model" type="text" value="${escapeHtml(slot.model || '')}" placeholder="Model ID" />
+      <div style="display:flex;gap:4px;min-width:0;">
+        <select id="ai-council-slot-${i}-model" style="flex:1;min-width:0;">${modelOpts}</select>
+        <input id="ai-council-slot-${i}-model-custom" type="text" class="hidden" value="${escapeHtml(slot.model || '')}" placeholder="Custom Model ID" style="flex:1;min-width:0;" />
+      </div>
       <select id="ai-council-slot-${i}-effort">
         <option value="">Default</option>
         <option value="low"${slot.effort === 'low' ? ' selected' : ''}>Low</option>
@@ -3309,49 +3419,126 @@ function renderPublicCouncilSettingsEditor() {
     if (i === prevArb) aOpt.selected = true;
     arbSel.appendChild(aOpt);
 
-    // Switching a slot's provider updates its model input to that provider's saved/default model immediately!
+    // Switching a slot's provider repopulates its model dropdown immediately with that provider's models!
     const pSel = $(`ai-council-slot-${i}-provider`);
-    const mInp = $(`ai-council-slot-${i}-model`);
+    const mSel = $(`ai-council-slot-${i}-model`);
+    const mCust = $(`ai-council-slot-${i}-model-custom`);
     const eSel = $(`ai-council-slot-${i}-effort`);
-    if (pSel && mInp) {
+    const syncSlotModel = (val) => {
+      state._draftCouncilSlots[i] = { provider: pSel.value, model: val, effort: eSel ? eSel.value : '' };
+      aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${val || 'default'})`;
+    };
+    if (pSel && mSel) {
       pSel.addEventListener('change', () => {
         const nextProv = pSel.value;
         const nextModel = defaultModelForProvider(nextProv);
-        mInp.value = nextModel;
-        state._draftCouncilSlots[i] = { provider: nextProv, model: nextModel, effort: eSel ? eSel.value : '' };
-        aOpt.textContent = `Slot ${i + 1} (${nextProv} · ${nextModel || 'default'})`;
+        const nextModels = getSelectableModelsForProvider(nextProv, nextModel);
+        mSel.innerHTML = [
+          ...nextModels.map((m) => `<option value="${escapeHtml(m)}"${m === nextModel ? ' selected' : ''}>${escapeHtml(m)}</option>`),
+          `<option value="__custom__">Custom model ID…</option>`,
+        ].join('');
+        mSel.value = nextModel;
+        if (mCust) { mCust.value = nextModel; mCust.classList.add('hidden'); }
+        syncSlotModel(nextModel);
       });
-      mInp.addEventListener('input', () => {
-        state._draftCouncilSlots[i] = { provider: pSel.value, model: mInp.value.trim(), effort: eSel ? eSel.value : '' };
-        aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${mInp.value.trim() || 'default'})`;
+      mSel.addEventListener('change', () => {
+        if (mSel.value === '__custom__') {
+          if (mCust) { mCust.classList.remove('hidden'); mCust.focus(); }
+          syncSlotModel(mCust?.value.trim() || '');
+        } else {
+          if (mCust) { mCust.classList.add('hidden'); mCust.value = mSel.value; }
+          syncSlotModel(mSel.value.trim());
+        }
+      });
+      mCust?.addEventListener('input', () => {
+        syncSlotModel(mCust.value.trim());
       });
       eSel?.addEventListener('change', () => {
-        state._draftCouncilSlots[i] = { provider: pSel.value, model: mInp.value.trim(), effort: eSel.value };
+        const curModel = mSel.value === '__custom__' ? (mCust?.value.trim() || '') : mSel.value.trim();
+        syncSlotModel(curModel);
       });
     }
   }
   arbSel.value = String(prevArb);
 }
 
-function syncInlineBuildCouncilControls() {
+function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
   const countSel = $('build-council-count-select');
   const arbSel = $('build-council-arbiter-select');
+  const pickersWrap = $('build-council-slot-pickers');
   if (!countSel || !arbSel) return;
   const mc = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
-  const slotCount = Math.max(1, Math.min(5, Number(countSel.dataset.inlineEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  const slotCount = Math.max(1, Math.min(5, Number(!resetFromSettings && countSel.dataset.inlineEdited === '1' ? countSel.value : mc.slotCount) || 2));
   countSel.value = String(slotCount);
-  const currentArb = Math.max(0, Math.min(slotCount - 1, Number(arbSel.dataset.inlineEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+  const currentArb = Math.max(0, Math.min(slotCount - 1, Number(!resetFromSettings && arbSel.dataset.inlineEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+
+  if (resetFromSettings || !Array.isArray(state._inlineCouncilSlots) || state._inlineCouncilSlots.length !== 5) {
+    state._inlineCouncilSlots = Array.from({ length: 5 }, (_, i) => ({
+      ...(mc.slots?.[i] || { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' }),
+    }));
+  }
+
   arbSel.innerHTML = '';
+  if (pickersWrap) pickersWrap.innerHTML = '';
   for (let i = 0; i < slotCount; i += 1) {
-    const s = mc.slots?.[i] || { provider: 'gemini', model: '' };
+    const s = state._inlineCouncilSlots[i] || mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
     const opt = document.createElement('option');
     opt.value = String(i);
     opt.textContent = `Slot ${i + 1}: ${s.provider} · ${(s.model || 'default').slice(0, 22)}`;
     if (i === currentArb) opt.selected = true;
     arbSel.appendChild(opt);
+
+    if (pickersWrap) {
+      const choices = getInlineAvailableCouncilOptions(s);
+      const curVal = `${s.provider}::${s.model}`;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;';
+      const modelOptionsHtml = choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+      row.innerHTML = `
+        <span class="small muted" style="min-width:44px;">Slot ${i + 1}:</span>
+        <select id="build-council-slot-${i}-model" style="width:auto;max-width:240px;padding:2px 6px;font-size:11px;">${modelOptionsHtml}</select>
+        <select id="build-council-slot-${i}-effort" style="width:auto;padding:2px 6px;font-size:11px;">
+          <option value="">Default</option>
+          <option value="low"${s.effort === 'low' ? ' selected' : ''}>Low</option>
+          <option value="medium"${s.effort === 'medium' ? ' selected' : ''}>Medium</option>
+          <option value="high"${s.effort === 'high' ? ' selected' : ''}>High</option>
+          <option value="xhigh"${s.effort === 'xhigh' ? ' selected' : ''}>XHigh</option>
+          <option value="max"${s.effort === 'max' ? ' selected' : ''}>Max</option>
+        </select>
+      `;
+      pickersWrap.appendChild(row);
+      const mEl = $(`build-council-slot-${i}-model`);
+      const eEl = $(`build-council-slot-${i}-effort`);
+      mEl?.addEventListener('change', () => {
+        const [prov, ...rest] = String(mEl.value || '').split('::');
+        const mod = rest.join('::');
+        state._inlineCouncilSlots[i] = { provider: prov || s.provider, model: mod || s.model, effort: eEl?.value || '' };
+        opt.textContent = `Slot ${i + 1}: ${state._inlineCouncilSlots[i].provider} · ${(state._inlineCouncilSlots[i].model || 'default').slice(0, 22)}`;
+      });
+      eEl?.addEventListener('change', () => {
+        state._inlineCouncilSlots[i] = { ...(state._inlineCouncilSlots[i] || s), effort: eEl.value };
+      });
+    }
   }
   arbSel.value = String(currentArb);
 }
+
+window.POE2_GET_ACTIVE_COUNCIL_SLOTS = () => {
+  const mc = state.hubSettings?.modelCouncil || { slots: [] };
+  const base = Array.isArray(state._inlineCouncilSlots) && state._inlineCouncilSlots.length === 5
+    ? state._inlineCouncilSlots
+    : (mc.slots || []);
+  return Array.from({ length: 5 }, (_, i) => {
+    const slot = base[i] || mc.slots?.[i] || { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' };
+    const mEl = $(`build-council-slot-${i}-model`);
+    const eEl = $(`build-council-slot-${i}-effort`);
+    if (mEl && mEl.value && mEl.value.includes('::')) {
+      const [prov, ...rest] = mEl.value.split('::');
+      return { provider: prov, model: rest.join('::'), effort: eEl ? eEl.value : slot.effort };
+    }
+    return { ...slot };
+  });
+};
 
 function collectModelCouncilFromEditor() {
   const prev = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
@@ -3360,9 +3547,14 @@ function collectModelCouncilFromEditor() {
   const slots = [];
   for (let i = 0; i < 5; i += 1) {
     const base = state._draftCouncilSlots?.[i] || prev.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const mEl = $(`ai-council-slot-${i}-model`);
+    const mCust = $(`ai-council-slot-${i}-model-custom`);
+    const modelVal = mEl
+      ? (mEl.value === '__custom__' ? (mCust?.value.trim() || base.model) : mEl.value.trim())
+      : base.model;
     slots.push({
       provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
-      model: $(`ai-council-slot-${i}-model`) ? $(`ai-council-slot-${i}-model`).value.trim() : base.model,
+      model: modelVal,
       effort: $(`ai-council-slot-${i}-effort`) ? $(`ai-council-slot-${i}-effort`).value : base.effort,
     });
   }
@@ -3409,8 +3601,8 @@ async function saveAiSettings() {
   if ($('ai-council-arbiter-slot')) $('ai-council-arbiter-slot').dataset.userEdited = '0';
   if ($('build-council-count-select')) $('build-council-count-select').dataset.inlineEdited = '0';
   if ($('build-council-arbiter-select')) $('build-council-arbiter-select').dataset.inlineEdited = '0';
-  renderPublicCouncilSettingsEditor();
-  syncInlineBuildCouncilControls();
+  renderPublicCouncilSettingsEditor({ resetFromSettings: true });
+  syncInlineBuildCouncilControls({ resetFromSettings: true });
   updateKeyStorageNotice();
   syncAiModePanels('api');
   updateActiveProviderPill();
@@ -3716,7 +3908,7 @@ async function loadPriceCheckItem(rawText) {
       topStatus.textContent = `⚠ Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`;
       topStatus.classList.remove('hidden');
     }
-    showToast('Could Not Read Item', err?.message || 'Hover a PoE 2 item and press Ctrl+D (or paste Ctrl+C item text).');
+    showToast('Could Not Read Item', err?.message || `Hover a PoE 2 item and press ${getPriceCheckHotkeyDisplay()} (or paste Ctrl+C item text).`);
   }
 }
 
@@ -4296,23 +4488,7 @@ async function populateSettingsForm() {
   $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
   $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
   $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
-  const effPriceKey = c.effectivePriceCheckHotkey || c.hotkeys?.priceCheck || 'CommandOrControl+D';
-  const effPriceDisplay = c.effectivePriceCheckHotkeyDisplay || String(effPriceKey).replace(/CommandOrControl/gi, 'Ctrl');
-  if ($('set-price-check-hotkey')) {
-    const pkSel = $('set-price-check-hotkey');
-    pkSel.value = Array.from(pkSel.options).some((o) => o.value === effPriceKey) ? effPriceKey : 'CommandOrControl+D';
-  }
-  if ($('set-price-check-wasd-hint')) {
-    $('set-price-check-wasd-hint').textContent = c.poe2WasdDetected === true
-      ? `WASD movement detected in PoE 2 — active Price Check hotkey is ${effPriceDisplay}. Change it here anytime.`
-      : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
-  }
-  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = effPriceDisplay; });
-  if (c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
-    state._wasdNoticeShown = true;
-    showToast('WASD Detected — Price Check Set to F2', 'Press F2 to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.');
-    api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
-  }
+  syncPriceCheckHotkeyUi(c);
   $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
   $('set-zone-automin').checked = Boolean(c.zoneGuideOptions?.autoMinimizeInTown);
   $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
@@ -4327,6 +4503,39 @@ async function populateSettingsForm() {
 // ==========================================
 // INIT & EVENT WIRING
 // ==========================================
+function getPriceCheckHotkeyDisplay(cfg = state.clientConfig) {
+  const effKey = cfg?.effectivePriceCheckHotkey || cfg?.hotkeys?.priceCheck || 'CommandOrControl+D';
+  return cfg?.effectivePriceCheckHotkeyDisplay || String(effKey).replace(/CommandOrControl/gi, 'Ctrl');
+}
+
+function syncPriceCheckHotkeyUi(cfg = state.clientConfig) {
+  const c = cfg || {};
+  const effPriceKey = c.effectivePriceCheckHotkey || c.hotkeys?.priceCheck || 'CommandOrControl+D';
+  const effPriceDisplay = getPriceCheckHotkeyDisplay(c);
+  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = effPriceDisplay; });
+  if ($('set-price-check-hotkey')) {
+    const pkSel = $('set-price-check-hotkey');
+    if (!Array.from(pkSel.options || []).some((o) => o.value === effPriceKey)) {
+      const customOpt = document.createElement('option');
+      customOpt.value = effPriceKey;
+      customOpt.textContent = `${effPriceDisplay} (Custom)`;
+      pkSel.appendChild(customOpt);
+    }
+    pkSel.value = effPriceKey;
+    pkSel.dataset.loadedKey = effPriceKey;
+  }
+  if ($('set-price-check-wasd-hint')) {
+    $('set-price-check-wasd-hint').textContent = c.poe2WasdDetected === true
+      ? `WASD movement detected in PoE 2 — active Price Check hotkey is ${effPriceDisplay}. Change it here anytime.`
+      : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
+  }
+  if (c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
+    state._wasdNoticeShown = true;
+    showToast('WASD Detected — Price Check Set to F2', 'Press F2 to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.');
+    api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
+  }
+}
+
 function updateLegalState(response) {
   if (response?.config) {
     state.clientConfig = response.config;
@@ -4442,6 +4651,7 @@ async function init() {
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
   state.clientConfig = await api.getClientConfig();
+  syncPriceCheckHotkeyUi(state.clientConfig);
   applySlimModeConfig();
   let liveVer = '';
   if (api.getAppVersion) {
@@ -4628,6 +4838,7 @@ async function init() {
       slimMode: Boolean($('tut-slim-mode')?.checked),
       pobLabAutoMode: $('tut-slim-mode')?.checked ? 'manual' : ($('tut-pob-lab-mode')?.value || 'town'),
     });
+    syncPriceCheckHotkeyUi(state.clientConfig);
     applySlimModeConfig();
     const chosenAiMode = $('tut-ai-mode-api')?.checked ? 'api' : 'agent-inbox';
     if (state.hubSettings && state.hubSettings.aiMode !== chosenAiMode) {
@@ -4722,6 +4933,7 @@ async function init() {
     } catch (error) {
       showToast('Slim Mode setting not saved', String(error?.message || error));
     }
+    syncPriceCheckHotkeyUi(state.clientConfig);
     applySlimModeConfig();
   });
   $('set-slim-mode')?.addEventListener('change', (event) => syncSlimModeControls('set', event.currentTarget.checked));
@@ -5194,7 +5406,7 @@ async function init() {
     $('price-search-status').textContent = '';
     $('price-search-btn').disabled = false;
     setPriceManualOpen(true);
-    if (state.priceAutoEligible) showAutoPriceStatus('amber', 'League changed. Press Ctrl+D or check the pasted item again for a new automatic estimate.');
+    if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getPriceCheckHotkeyDisplay()} or check the pasted item again for a new automatic estimate.`);
   });
   $('price-auto-open-btn')?.addEventListener('click', () => openOfficialPriceTradeUrl(state.priceAutoTradeUrl));
   $('price-open-web-btn').addEventListener('click', () => {
@@ -5385,7 +5597,7 @@ async function init() {
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
-      ...($('set-price-check-hotkey') ? {
+      ...($('set-price-check-hotkey') && $('set-price-check-hotkey').value !== ($('set-price-check-hotkey').dataset.loadedKey || '') ? {
         hotkeys: { ...(state.clientConfig?.hotkeys || {}), priceCheck: $('set-price-check-hotkey').value },
         priceCheckHotkeyCustomized: true,
       } : {}),
@@ -5406,6 +5618,7 @@ async function init() {
       },
     });
 
+    syncPriceCheckHotkeyUi(state.clientConfig);
     applySlimModeConfig();
     const league = $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast';
     let leagueErr = '';

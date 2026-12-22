@@ -303,8 +303,13 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   if (/\bPAUSED\b/.test(nonChatNorm) && escMatches >= 1) {
     return { paused: true, reason: 'paused-with-menu' };
   }
-  // Standalone "RESUME" or "RESUME GAME" label alone is ambiguous (could be Escape menu with clipped neighbors) -> uncertain, never false!
-  if (upperRows.some((row) => /^RESUME(?:\s+GAME)?$/.test(row))) {
+  // Standalone Escape menu labels alone ("PAUSED", "RESUME", "OPTIONS", "RETURN TO CHECKPOINT", etc.)
+  // are ambiguous when neighboring menu rows are clipped by OCR -> return uncertain, never false!
+  if (
+    upperRows.some((row) =>
+      /^(?:PAUSED|RESUME(?:\s+GAME)?|OPTIONS|RETURN\s+TO\s+CHECKPOINT|EXIT\s+TO\s+(?:CHARACTER\s+SELECTION|LOGIN\s+SCREEN)|EXIT\s+PATH\s+OF\s+EXILE(?:\s+2)?)$/.test(row)
+    )
+  ) {
     return { paused: false, uncertain: true, reason: 'escape-menu-partial' };
   }
 
@@ -327,7 +332,7 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   );
   const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
-  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s*$)/.test(row));
+  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+\s*\(\d+\)|\s*$)/.test(row));
   const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
   const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
   const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));
@@ -351,7 +356,7 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
 
   const hasStandaloneWorldTab = upperRows.some((row) => /^WORLD(?:\s+MAP)?$/.test(row));
   const hasStandaloneQuestsTab = upperRows.some((row) => /^QUESTS$/.test(row));
-  const hasWorldQuestsHeader = upperRows.some((row) => /^WORLD\s+QUESTS$/.test(row));
+  const hasWorldQuestsHeader = upperRows.some((row) => /^WORLD(?:\s+MAP)?\s+QUESTS$/.test(row));
   if (
     hasWorldQuestsHeader ||
     (hasStandaloneWorldTab && hasStandaloneQuestsTab) ||

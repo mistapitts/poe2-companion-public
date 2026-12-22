@@ -29,22 +29,13 @@ async function answerQuestion({
   const effectiveQuery = String(question || '').trim();
   const hasShots = Boolean(screenshotBase64 || (Array.isArray(screenshots) && screenshots.length));
 
-  // Optional instant $0 local KB hit for pure text questions (when no screenshot/item/audio attached)
+  // Optional instant $0 local KB hit for pure text questions (shared gate with /api/ask)
   if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !hasShots && !audioBase64) {
-    const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
-    if (hits.length && hits[0].score >= 6) {
-      const top = hits[0];
-      const firstBullet = top.body.split('\n').find((l) => l.trim().startsWith('-')) || top.body.slice(0, 140);
-      return {
-        provider: 'local-kb',
-        model: 'Personal PoE2 KB',
-        answeredFromKb: true,
-        kbCitations: [top.heading],
-        transcript: effectiveQuery,
-        answer: `**From Your PoE2 Knowledge Base — ${top.heading}**\n\n${top.body}`,
-        tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
-        sources: [],
-      };
+    const hits = typeof kb?.selectAutoAnswerHits === 'function'
+      ? kb.selectAutoAnswerHits(effectiveQuery, { zone })
+      : [];
+    if (hits.length) {
+      return kb.formatAutoAnswerResponse(hits, effectiveQuery);
     }
   }
 
@@ -108,7 +99,14 @@ async function answerQuestion({
     fetchImpl,
   });
 
-  const firstLine = (res.text || '').split('\n').find((l) => l.trim()) || '';
+  if (res.refused) {
+    throw new Error(`${res.provider} (${res.model}) refused to answer this request.`);
+  }
+  const rawAnswer = String(res.text || '').trim();
+  const finalAnswer = res.truncated
+    ? `${rawAnswer || '(Truncated response from model)'}\n\n> ⚠ *Response reached the model output token limit and may be incomplete.*`
+    : (rawAnswer || '(Empty response from model)');
+  const firstLine = finalAnswer.split('\n').find((l) => l.trim()) || '';
   const tldr = firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '').slice(0, 170);
 
   return {
@@ -117,8 +115,11 @@ async function answerQuestion({
     answeredFromKb: false,
     kbCitations: [],
     transcript: res.transcript || effectiveQuery,
-    answer: res.text || '(Empty response from model)',
+    answer: finalAnswer,
     tldr,
+    truncated: Boolean(res.truncated),
+    refused: Boolean(res.refused),
+    stopReason: res.stopReason || null,
     sources: res.sources || [],
     searchEntryPoint: res.searchEntryPoint || null,
   };
@@ -200,15 +201,19 @@ async function consolidateBuildMemory({
 
 const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:quality\s+of\s+life|(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|drop\w*|strip\w*|scour\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
 const CI_MINION_LIFE_PHRASE_RE = /\bminions?(?:['’]s?|['’])?(?:\s+have)?\s+(?:(?:\+?\d+%?\s+)?(?:increased|more|reduced|less|to)\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:regen(?:eration)?|leech\w*|recovery))?\b|\b(?:max(?:imum)?\s+)?life\s+(?:of|for)\s+(?:your\s+)?minions?\b/gi;
-const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+)\s*(?:es|energy shield|spirit|resist\w*)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
+const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
 const CI_LIFE_GAIN_RE = /\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip|ignore|forget|neglect|drop|avoid))\w*\b[^.!;\n]{0,60}\blife\b/i;
+
+function isCasterWeaponSlotContext(slotContext = '') {
+  return /\b(?:wands?|staves|staff)\b/i.test(String(slotContext || ''));
+}
 
 function isForbiddenCiLife(entry, allowHybrid = false, { slotContext = '' } = {}) {
   if (isLifeCentricTradeStat(entry)) return true;
   const resolved = resolveTradeStatFilter(entry);
   if (resolved && isLifeCentricTradeStat(resolved)) return true;
   const text = String(typeof entry === 'object' ? entry?.template || entry?.text || entry?.matchedText || entry?.label || '' : entry || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
-  const isCasterWandOrStaff = /\b(?:wands?|staves|staff)\b/i.test(`${slotContext} ${text}`);
+  const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext);
   if (!isCasterWandOrStaff && /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i.test(text)) {
     return true;
   }
@@ -218,12 +223,14 @@ function isForbiddenCiLife(entry, allowHybrid = false, { slotContext = '' } = {}
 }
 
 const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
-const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:replace|remove|swap\s+out|drop|strip|ditch|avoid|skip|don['’]?t\s+(?:use|socket)|do\s+not\s+(?:use|socket)|never\s+(?:use|socket))\b[^.!;\n]{0,35}\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/gi;
+// Strict direct-object removal guard: allows "Replace your Body Rune with an Iron Rune" or "Remove Body Rune",
+// while BLOCKING "Replace the Iron Rune with a Body Rune" or "Swap out an Iron Rune for Body Rune"!
+const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:replace|remove|swap\s+out|strip|ditch|avoid|skip|drop(?:\s+the|\s+your|\s+any)?|don['’]?t\s+(?:use|socket|equip|run|keep)|do\s+not\s+(?:use|socket|equip|run|keep)|never\s+(?:use|socket|equip|run|keep))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b(?!\s+(?:into|in|on)\b)/gi;
 
 function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
   if (!raw) return false;
-  const isCasterWandOrStaff = /\b(?:wands?|staves|staff)\b/i.test(`${slotContext} ${raw}`);
+  const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext);
   let scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_NAMED_REMOVAL_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
   if (isCasterWandOrStaff) {
     // In PoE 2 1.0, Body Runes socketed into Wands/Staves grant Energy Shield, not Life.
@@ -382,6 +389,33 @@ function filterCiShoppingPlan(plan) {
   return plan;
 }
 
+function parseStructuredCoachJson(rawText = '') {
+  const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!cleaned) return null;
+  const validateObj = (obj) => (
+    obj && typeof obj === 'object' && !Array.isArray(obj) && typeof obj.answer === 'string' && obj.answer.trim()
+      ? obj
+      : null
+  );
+  try {
+    const direct = JSON.parse(cleaned);
+    if (Array.isArray(direct)) return null;
+    const valid = validateObj(direct);
+    if (valid) return valid;
+  } catch { /* try fenced object extraction below */ }
+  if (cleaned.startsWith('[')) return null;
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      return validateObj(JSON.parse(cleaned.slice(start, end + 1)));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function formatSlotLabel(slot, idx) {
   const meta = PROVIDERS[slot.provider];
   const provName = meta?.badge || slot.provider;
@@ -439,16 +473,7 @@ async function runPublicModelCouncil({
 
   const isValidStructuredOutput = (text) => {
     if (!expectJson) return Boolean(String(text || '').trim());
-    const cleaned = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace < 0 || lastBrace <= firstBrace) return false;
-    try {
-      const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-      return Boolean(parsed && typeof parsed === 'object' && typeof parsed.answer === 'string' && parsed.answer.trim());
-    } catch {
-      return false;
-    }
+    return Boolean(parseStructuredCoachJson(text));
   };
 
   const callSlot = async (slot, sPrompt, uPrompt) => {
@@ -495,6 +520,13 @@ async function runPublicModelCouncil({
     if (raw?.truncated && !isValidStructuredOutput(outText)) {
       throw new Error(`${arbiterSlot.label} returned a truncated response (${raw.stopReason || 'max tokens'}).`);
     }
+    if (expectJson && !isValidStructuredOutput(outText)) {
+      throw new Error(`${arbiterSlot.label} did not return valid structured JSON.`);
+    }
+    const skipNotice = skippedSlots.length
+      ? `Skipped ${skippedSlots.length} configured slot(s) with no API key: ${skippedSlots.map((s) => s.label).join(', ')}.`
+      : '';
+    const combinedNotice = [arbiterFallbackNotice, skipNotice].filter(Boolean).join(' ');
     return {
       councilUsed: false,
       slotCount: effectiveCouncil.slotCount,
@@ -503,9 +535,9 @@ async function runPublicModelCouncil({
       succeededCount: 1,
       arbiterSlotIndex: arbiterSlot.index,
       arbiterLabel: arbiterSlot.label,
-      arbiterFallbackNotice,
+      arbiterFallbackNotice: combinedNotice,
       failedStages: [],
-      modelLabel: `${arbiterSlot.label}`,
+      modelLabel: skippedSlots.length ? `${arbiterSlot.label} (${readySlots.length}/${effectiveCouncil.slotCount} active)` : `${arbiterSlot.label}`,
       text: outText,
       sources: raw.sources || [],
       searchEntryPoint: raw.searchEntryPoint || null,
@@ -622,7 +654,12 @@ async function runPublicModelCouncil({
     if (!specialistDrafts.length) {
       throw new Error(`All Model Council slots failed (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
     }
-    const fallbackDraft = specialistDrafts.find((d) => d.validStructured) || specialistDrafts[0];
+    const fallbackDraft = expectJson
+      ? specialistDrafts.find((d) => d.validStructured)
+      : (specialistDrafts.find((d) => d.validStructured) || specialistDrafts[0]);
+    if (!fallbackDraft) {
+      throw new Error(`All Model Council slots returned invalid structured JSON (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
+    }
     fallbackUsedDraft = fallbackDraft;
     // Always preserve the FULL un-truncated specialist draft on fallback so long JSON answers are never cut off!
     finalText = fallbackDraft.fullText;
@@ -630,6 +667,11 @@ async function runPublicModelCouncil({
     searchEntryPoint = fallbackDraft.searchEntryPoint || specialistSearchEntryPoint || null;
     const note = `Arbiter (${arbiterSlot.label}) failed (${String(arbErr?.message || 'error').slice(0, 100)}); showing response from ${fallbackDraft.label}.`;
     arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${note}` : note;
+  }
+
+  if (skippedSlots.length) {
+    const skipNote = `Skipped ${skippedSlots.length} configured slot(s) with no API key: ${skippedSlots.map((s) => s.label).join(', ')}.`;
+    arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${skipNote}` : skipNote;
   }
 
   // Always prioritize the final Arbiter's citations BEFORE specialist sources so specialist links never displace Arbiter citations!
@@ -670,6 +712,7 @@ module.exports = {
   answerQuestion,
   consolidateBuildMemory,
   filterCiShoppingPlan,
+  parseStructuredCoachJson,
   runPublicModelCouncil,
   POE2_SYSTEM_PROMPT,
 };

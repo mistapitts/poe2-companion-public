@@ -495,8 +495,9 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
   const wantsNonDamagingAilment = wantsLightning || wantsCold || /shock|freeze|chill|electrocute|non-damaging ailment/.test(fullText);
   const wantsSpell = wp.isCaster || /spell|cast speed|spark|arc|comet|fireball|essence drain|frostbolt|ember fusillade/.test(skillText);
   const wantsAttack = wp.isMartial || /spear|arrow|bolt|slam|strike|slash|attack|melee|bow|crossbow|quarterstaff/.test(skillText);
+  const isCiBuild = isChaosInoculationBuild(build);
   const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
-  const wantsEs = Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
+  const wantsEs = isCiBuild || Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
   const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
   const uncappedEle = eff ? (eff.fireRes < eff.target || eff.coldRes < eff.target || eff.lightningRes < eff.target) : false;
   const lowChaosRes = level >= 55 && Number(s.chaosRes || 0) < 35;
@@ -520,6 +521,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
     if (rune.name.includes('Cruelty') && !wantsDamagingAilment) continue;
     if (rune.tags?.includes('ailment') && !wantsNonDamagingAilment) continue;
     if (rune.tags?.includes('es') && !wantsEs) continue;
+    if (rune.tags?.includes('life') && isCiBuild) continue;
     if (rune.tags?.includes('mana') && !wantsMana) continue;
     if (rune.name.includes('Tacati') && !lowChaosRes && !wantsPoison) continue;
     if (rune.name.includes('Retreat') && !wp.types.has('focus')) continue;
@@ -548,7 +550,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
     if (rune.tags?.includes('defense') && focusTick >= 5) { score += 16; reasons.push('Reduces incoming Critical Damage (Armour/Shield)'); }
     if (rune.tags?.includes('es') && wantsEs) { score += 22; reasons.push('Boosts Energy Shield recovery'); }
     if (rune.tags?.includes('mana') && wantsMana) { score += 20; reasons.push('Supports heavy Mana / MoM builds'); }
-    if (rune.tags?.includes('life') && !wantsEs) { score += (focusTick >= 4 ? 18 : 14); reasons.push('Adds +5% Max Life (Body Armour) & Life on Kill'); }
+    if (rune.tags?.includes('life') && !wantsEs && !isCiBuild) { score += (focusTick >= 4 ? 18 : 14); reasons.push('Adds +5% Max Life (Body Armour) & Life on Kill'); }
     if (rune.tags?.includes('ele_res') && uncappedEle) { score += 26; reasons.push('Helps cap Elemental Resistances'); }
     if (rune.tags?.includes('chaos_res') && lowChaosRes) { score += 28; reasons.push(`Fixes low Chaos Res (${s.chaosRes || 0}%)`); }
     if (rune.tags?.includes('spirit') && tightSpirit) { score += 18; reasons.push('Adds extra Spirit for Auras/Meta skills'); }
@@ -1460,8 +1462,16 @@ function isUniqueItemCard(item) {
   return /^unique(?:\b|$)/i.test(String(item.kind || '').trim());
 }
 
-function isChaosInoculationBuild(build) {
+function isChaosInoculationBuild(build, pobLab = null) {
   if (!build || typeof build !== 'object') return false;
+  if (build.isCiBuild === true || build.isCi === true || build.stats?.isCi === true) return true;
+  if (pobLab?.mechanicProfile?.isCi === true || pobLab?.isCiBuild === true) return true;
+  const labLife = Number(pobLab?.stats?.life ?? pobLab?.unbuffed?.life ?? pobLab?.bossing?.life ?? NaN);
+  const labEs = Number(pobLab?.stats?.energyShield ?? pobLab?.unbuffed?.energyShield ?? pobLab?.bossing?.energyShield ?? NaN);
+  const labChaos = Number(pobLab?.stats?.chaosRes ?? pobLab?.unbuffed?.chaosRes ?? pobLab?.bossing?.chaosRes ?? NaN);
+  if (labLife === 1 && ((Number.isFinite(labEs) && labEs > 0) || (Number.isFinite(labChaos) && labChaos >= 100))) {
+    return true;
+  }
   const s = build.stats || {};
   const life = Number(s.life ?? s.maxLife ?? NaN);
   const es = Number(s.energyShield ?? s.es ?? NaN);
@@ -1491,8 +1501,11 @@ function isLifeCentricTradeStat(entry) {
   const text = String(value || '').toLowerCase();
   if (/\b(?:energy shield|es)\b/.test(text) || /\bminions?\s+(?:have|gain|recover|regenerate)\b/.test(text)) return false;
   if (/\blife\b.*\bas\s+(?:extra\s+)?chaos\s+damage\b/.test(text)) return false;
+  if (/\bquality\s+of\s+life\b/.test(text)) return false;
   return /\b(?:max(?:imum)?\s+life|life\s+(?:regen\w*|leech\w*|flasks?|recovery|recoup|recovered|on kill|on hit|per enemy|cost))\b/.test(text) ||
     /\b(?:regenerate|regenerates|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|gain(?:s|ed)?|grant(?:s|ed)?)\b[^.!;\n]*\blife\b/.test(text) ||
+    /(?:^|[\s,/+&])\+\s*\d+(?:\.\d+)?%?\s*(?:to\s+)?(?:max(?:imum)?\s+)?life\b/.test(text) ||
+    /\blife\s*(?:\/|&|\+|,|and)\s*(?:fire|cold|lightning|chaos|ele(?:mental)?)\s*(?:res|resist\w*)\b/.test(text) ||
     /^\s*[+\-#%\d.\s]*(?:to\s+)?life\s*(?:\([^)]*\))?\s*$/.test(text);
 }
 
@@ -1526,11 +1539,86 @@ function parseTargetModEntry(entry) {
   return { template, id: null, min: Number.isFinite(min) && min > 0 ? min : null, max: null };
 }
 
-function resolveTradeStatFilter(entry, statsIndex = null) {
+const POE2_FALLBACK_LOCAL_ID_FOR_KEY = {
+  '# to maximum energy shield': 'explicit.stat_4052037485',
+  '#% increased energy shield': 'explicit.stat_4015621042',
+  '#% increased attack speed': 'explicit.stat_210067635',
+  '# to armour': 'explicit.stat_3484657501',
+  '#% increased armour': 'explicit.stat_1062208444',
+  '# to evasion rating': 'explicit.stat_53045048',
+  '#% increased evasion rating': 'explicit.stat_124859000',
+  '# to accuracy rating': 'explicit.stat_691932474',
+  '#% increased block chance': 'explicit.stat_2481353198',
+  '#% increased physical damage': 'explicit.stat_1509134228',
+};
+
+const POE2_FALLBACK_STAT_SCOPE = {
+  stat_4052037485: 'local',
+  stat_3489782002: 'global',
+  stat_4015621042: 'local',
+  stat_2482852589: 'global',
+  stat_210067635: 'local',
+  stat_681332047: 'global',
+  stat_3484657501: 'local',
+  stat_809229260: 'global',
+  stat_1062208444: 'local',
+  stat_2866361420: 'global',
+  stat_53045048: 'local',
+  stat_2144192055: 'global',
+  stat_124859000: 'local',
+  stat_2106365538: 'global',
+  stat_691932474: 'local',
+  stat_803737631: 'global',
+  stat_2481353198: 'local',
+  stat_4147897060: 'global',
+  stat_1509134228: 'local',
+};
+
+function inferDesiredStatScope(statKey, { category = '', baseType = '', title = '' } = {}) {
+  const key = String(statKey || '').toLowerCase();
+  const cat = String(category || '').trim().toLowerCase();
+  const hint = `${baseType || ''} ${title || ''}`.toLowerCase();
+  const isWeapon = cat.startsWith('weapon') || /\b(?:bow|spear|staff|staves|wand|crossbow|mace|quarterstaff|sword|axe|sceptre|dagger|claw|flail)\b/.test(hint);
+  const isArmour = !isWeapon && (cat.startsWith('armour') || /\b(?:helmet|helm|circlet|hood|mask|crown|body armour|robe|vestment|jacket|plate|cuirass|gloves|gauntlets|mitts|bracers|boots|greaves|shoes|slippers|shield|focus|buckler)\b/.test(hint));
+  const isAccessory = cat.startsWith('accessory') || cat.startsWith('jewel') || /\b(?:ring|amulet|belt|sash|jewel|quiver)\b/.test(hint);
+  if (/\b(?:attack speed|accuracy rating|physical damage)\b/.test(key)) {
+    if (isWeapon) return 'local';
+    if (isArmour || isAccessory) return 'global';
+  }
+  if (/\b(?:(?:maximum\s+)?energy shield|armour|evasion rating|block chance)\b/.test(key)) {
+    if (isArmour) return 'local';
+    if (isAccessory || isWeapon) return 'global';
+  }
+  return null;
+}
+
+function getCandidateScope(cand) {
+  const text = String(cand?.text || '').toLowerCase();
+  if (/\(local\)/.test(text)) return 'local';
+  if (/\(global\)/.test(text)) return 'global';
+  const idCore = String(cand?.id || '').replace(/^[a-z]+\./i, '').toLowerCase();
+  return POE2_FALLBACK_STAT_SCOPE[idCore] || null;
+}
+
+function isCompoundModPhrase(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return false;
+  if (/[\/,&;]|\band\b/i.test(s)) return true;
+  // Detect multi-stat "+" joins like "+80 Life + 30% Fire Res" or "+60 Life +30% Cold Res"
+  if (/\s+\+\s*\d/.test(s) || /\s+\+\s+[a-z]/i.test(s)) return true;
+  return false;
+}
+
+function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
+  const rawInputText = typeof entry === 'object' ? String(entry?.template || entry?.text || '').trim() : String(entry || '').trim();
   const parsed = parseTargetModEntry(entry);
   if (!parsed) return null;
+  if (!parsed.id && isCompoundModPhrase(rawInputText)) return null;
   const key = normalizeTradeStatKey((parsed.template || '').replace(/\d+(?:\.\d+)?/g, '#'));
   if (!key && !parsed.id) return null;
+
+  const explicitScopeMatch = rawInputText.match(/\((local|global)\)/i);
+  const desiredScope = explicitScopeMatch ? explicitScopeMatch[1].toLowerCase() : inferDesiredStatScope(key, context);
 
   let statId = null;
   if (statsIndex && typeof statsIndex.get === 'function') {
@@ -1539,29 +1627,49 @@ function resolveTradeStatFilter(entry, statsIndex = null) {
       statId = parsed.id;
     } else if (parsed.id && !key) {
       statId = parsed.id;
-    } else {
-      const chosen = candidates.find((c) => c.type === 'explicit') || candidates.find((c) => c.type === 'pseudo') || candidates[0];
+    } else if (candidates.length) {
+      const scopedCandidates = desiredScope
+        ? candidates.filter((c) => {
+            const sc = getCandidateScope(c);
+            return sc === desiredScope || (desiredScope === 'global' && sc !== 'local');
+          })
+        : candidates;
+      const pool = scopedCandidates.length ? scopedCandidates : (desiredScope === 'global' ? candidates.filter((c) => getCandidateScope(c) !== 'local') : candidates);
+      const chosen = pool.find((c) => c.type === 'explicit') || pool.find((c) => c.type === 'pseudo') || pool[0];
       if (chosen?.id) statId = chosen.id;
     }
   } else if (parsed.id) {
     statId = parsed.id;
   }
   if (!statId && key) {
-    statId = POE2_FALLBACK_STAT_IDS[key] || null;
+    if (desiredScope === 'local' && POE2_FALLBACK_LOCAL_ID_FOR_KEY[key]) {
+      statId = POE2_FALLBACK_LOCAL_ID_FOR_KEY[key];
+    } else {
+      const fb = POE2_FALLBACK_STAT_IDS[key] || null;
+      if (fb) {
+        const fbCore = fb.replace(/^[a-z]+\./i, '').toLowerCase();
+        if (!(desiredScope === 'global' && POE2_FALLBACK_STAT_SCOPE[fbCore] === 'local')) {
+          statId = fb;
+        }
+      }
+    }
   }
-  if (!statId && key && !/\//.test(parsed.template || '')) {
-    // Handle shorthand phrases like "+60 Maximum Life", "25% Movement Speed", "+30% Elemental Res"
-    // (Skip slash-separated compound phrases like "+60 Life / Chaos Res" so a Life number never attaches to Chaos Res or Life!)
-    if (/movement speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
-    else if (/maximum life|\blife\b/i.test(key) && !/[,]|energy shield|\bes\b|chaos|fire|cold|lightning|elemental|resist|\bres\b|spirit|mana|armour|evasion|minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
-    else if (/spirit/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
-    else if (/fire res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
-    else if (/cold res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
-    else if (/lightning res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to lightning resistance'];
-    else if (/chaos res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to chaos resistance'];
-    else if (/elemental res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to all elemental resistances'];
-    else if (/cast speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased cast speed'];
-    else if (/attack speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased attack speed'];
+  if (!statId && key && !isCompoundModPhrase(rawInputText)) {
+    // Strictly anchored single-stat shorthand phrases only (never compound phrases like "+80 Life + 30% Fire Res"!)
+    if (/^#%?\s*(?:increased\s+)?movement speed$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
+    else if (/^#\s*(?:to\s+)?(?:maximum\s+)?life$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
+    else if (/^(?:#\s*(?:to\s+)?)?spirit$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
+    else if (/^#%?\s*(?:to\s+)?fire\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
+    else if (/^#%?\s*(?:to\s+)?cold\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
+    else if (/^#%?\s*(?:to\s+)?lightning\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to lightning resistance'];
+    else if (/^#%?\s*(?:to\s+)?chaos\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to chaos resistance'];
+    else if (/^#%?\s*(?:to\s+)?(?:all\s+)?elemental\s+(?:res|resistances?)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to all elemental resistances'];
+    else if (/^#%?\s*(?:increased\s+)?cast speed$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased cast speed'];
+    else if (/^#%?\s*(?:increased\s+)?attack speed$/i.test(key)) {
+      statId = desiredScope === 'local'
+        ? POE2_FALLBACK_LOCAL_ID_FOR_KEY['#% increased attack speed']
+        : POE2_FALLBACK_STAT_IDS['#% increased attack speed'];
+    }
   }
   if (!statId) return null;
   const value = {};
@@ -1666,7 +1774,7 @@ function buildUpgradeTradeQuery({
     const seenIds = new Set();
     const pushFromList = (list) => {
       for (const m of list.slice(0, 8)) {
-        const resolved = resolveTradeStatFilter(m, statsIndex);
+        const resolved = resolveTradeStatFilter(m, statsIndex, { category, baseType, title });
         if (!resolved || seenIds.has(resolved.id)) continue;
         // When total ES equipment filter is already set from e.g. "450+ ES Robe", avoid redundant local flat/% ES mods
         // that would hide valid 450+ ES robes with a different flat/% roll split!

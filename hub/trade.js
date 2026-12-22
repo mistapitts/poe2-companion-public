@@ -782,11 +782,17 @@ class Poe2TradeClient {
       query.type = parsedItem.baseType;
     }
 
+    if (rarity === 'rare' || rarity === 'magic' || rarity === 'normal') {
+      query.filters.type_filters = query.filters.type_filters || { filters: {} };
+      query.filters.type_filters.filters = query.filters.type_filters.filters || {};
+      query.filters.type_filters.filters.rarity = { option: rarity === 'rare' ? 'nonunique' : rarity };
+    }
+
     if (!query.type && options.fallbackCategory) {
-      query.filters.type_filters = {
-        filters: {
-          category: { option: options.fallbackCategory },
-        },
+      query.filters.type_filters = query.filters.type_filters || { filters: {} };
+      query.filters.type_filters.filters = {
+        ...(query.filters.type_filters.filters || {}),
+        category: { option: options.fallbackCategory },
       };
     }
 
@@ -923,10 +929,19 @@ class Poe2TradeClient {
         baseQuery: payload?.query || null,
         accountName,
         itemName: entryItem.name || '',
-        itemType: entryItem.baseType || entryItem.typeLine || effectiveItem?.baseType || '',
+        itemType: entryItem.baseType || entryItem.typeLine || (baseTypeBroadened ? '' : (effectiveItem?.baseType || '')),
         isUnique: entryItem.frameType === 3 || String(effectiveItem?.rarity || '').toLowerCase() === 'unique',
         fallbackUrl: tradeUrl,
       });
+      const listingRarity = entryItem.frameType === 3
+        ? 'unique'
+        : entryItem.frameType === 2
+          ? 'rare'
+          : entryItem.frameType === 1
+            ? 'magic'
+            : entryItem.frameType === 0
+              ? 'normal'
+              : '';
       return {
         id: entry.id,
         amount: price ? price.amount : null,
@@ -942,13 +957,14 @@ class Poe2TradeClient {
         whisper: entry?.listing?.whisper || '',
         ilvl: entryItem.ilvl || null,
         corrupted: Boolean(entryItem.corrupted),
+        rarity: listingRarity,
+        frameType: typeof entryItem.frameType === 'number' ? entryItem.frameType : null,
         itemName: entryItem.name || entryItem.typeLine || '',
         baseType: entryItem.baseType || entryItem.typeLine || '',
         isFoil: Boolean(entryItem.foilVariation || /\b(?:reliquary|foil)\b/i.test(`${entryItem.typeLine || ''} ${entryItem.baseType || ''}`)),
         sellerTradeUrl,
       };
     });
-    scoreWhisperPriceFixRisk(listings, { divineExaltedRate: Number(options.divineExaltedRate || 120) });
 
     const summarizePriced = (rows) => {
       const pricedRows = rows.filter((l) => typeof l.amount === 'number');
@@ -974,22 +990,77 @@ class Poe2TradeClient {
       };
     };
 
-    const summary = summarizePriced(listings);
+    const queriedRarity = String(parsedItem?.rarity || '').toLowerCase();
+    const isNonUniqueManualQuery = queriedRarity === 'rare' || queriedRarity === 'magic' || queriedRarity === 'normal';
+    const comparablePool = isNonUniqueManualQuery
+      ? listings.filter((l) => l.rarity !== 'unique' && l.frameType !== 3)
+      : listings;
+
+    let summary = summarizePriced(comparablePool);
     let exactVariantSummary = null;
     let hasMixedVariants = false;
+    let allSpecialOnly = false;
+    const rateOpt = { divineExaltedRate: Number(options.divineExaltedRate || 120) };
+
     if (isUniqueQuery && listings.length) {
       const queriedBaseLower = String(parsedItem?.baseType || '').trim().toLowerCase();
-      const queriedWantsSpecial = /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(queriedBaseLower);
+      const queriedWantsSpecial = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i.test(queriedBaseLower);
+      const queriedWantsFoil = /\b(?:reliquary|foil)\b/i.test(queriedBaseLower);
+      const specialBaseRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
+      const isSpecialListing = (l) => Boolean(l.isFoil || specialBaseRe.test(String(l.baseType || '')));
       const foilListings = listings.filter((l) => l.isFoil);
-      const normalListings = listings.filter((l) => !l.isFoil);
-      if (baseTypeBroadened && queriedBaseLower) {
-        const exactBaseListings = listings.filter((l) => String(l.baseType || '').trim().toLowerCase() === queriedBaseLower && (queriedWantsSpecial || !l.isFoil));
+      const nonFoilListings = listings.filter((l) => !l.isFoil);
+      const specialListings = listings.filter(isSpecialListing);
+      const normalListings = listings.filter((l) => !isSpecialListing(l));
+      const distinctBases = new Set(listings.map((l) => String(l.baseType || '').trim().toLowerCase()).filter(Boolean));
+      const hasDifferentBases = Boolean(queriedBaseLower && [...distinctBases].some((b) => b !== queriedBaseLower));
+
+      // Score whisper price-fixing separately per variant tier so expensive Foils never inflate ordinary listings' risk scores!
+      if (normalListings.length && specialListings.length) {
+        scoreWhisperPriceFixRisk(normalListings, rateOpt);
+        scoreWhisperPriceFixRisk(specialListings, rateOpt);
+      } else if (nonFoilListings.length && foilListings.length) {
+        scoreWhisperPriceFixRisk(nonFoilListings, rateOpt);
+        scoreWhisperPriceFixRisk(foilListings, rateOpt);
+      } else {
+        scoreWhisperPriceFixRisk(listings, rateOpt);
+      }
+
+      if (baseTypeBroadened || (hasDifferentBases && !queriedWantsSpecial)) {
+        baseTypeBroadened = true;
+        if (!warning && hasDifferentBases) {
+          warning = `Top listings mix multiple base types of ${parsedItem.name || 'this Unique'}.`;
+        }
+        const exactBaseListings = queriedBaseLower
+          ? listings.filter((l) => String(l.baseType || '').trim().toLowerCase() === queriedBaseLower && (queriedWantsFoil || !l.isFoil))
+          : normalListings;
         exactVariantSummary = summarizePriced(exactBaseListings);
         if (summary) summary.broadened = true;
-      } else if (!queriedWantsSpecial && foilListings.length > 0 && normalListings.length > 0) {
+      } else if (!queriedWantsFoil && foilListings.length > 0 && nonFoilListings.length === 0) {
+        allSpecialOnly = true;
+        warning = warning || `Top listings are all Foil/Reliquary variants of ${parsedItem.name || 'this Unique'} — no standard non-foil listings were returned in this sample.`;
+        summary = null;
+        exactVariantSummary = null;
+      } else if (!queriedWantsSpecial && specialListings.length > 0 && normalListings.length === 0) {
+        allSpecialOnly = true;
+        warning = warning || `Top listings are all Foil/special variants of ${parsedItem.name || 'this Unique'} — no ordinary listings were returned in this sample.`;
+        summary = null;
+        exactVariantSummary = null;
+      } else if (!queriedWantsFoil && foilListings.length > 0 && nonFoilListings.length > 0) {
         hasMixedVariants = true;
-        warning = warning || `Top listings mix ordinary and Foil/Reliquary variants of ${parsedItem.name || 'this Unique'}.`;
+        warning = warning || `Top listings mix standard and Foil/Reliquary variants of ${parsedItem.name || 'this Unique'}.`;
+        exactVariantSummary = summarizePriced(queriedWantsSpecial ? nonFoilListings : normalListings);
+        summary = exactVariantSummary;
+      } else if (!queriedWantsSpecial && specialListings.length > 0 && normalListings.length > 0) {
+        hasMixedVariants = true;
+        warning = warning || `Top listings mix ordinary and special-base variants of ${parsedItem.name || 'this Unique'}.`;
         exactVariantSummary = summarizePriced(normalListings);
+        summary = exactVariantSummary;
+      }
+    } else {
+      scoreWhisperPriceFixRisk(comparablePool, rateOpt);
+      if (isNonUniqueManualQuery && comparablePool.length < listings.length) {
+        warning = warning || 'Excluded Unique listings from Rare/Magic comparable median.';
       }
     }
 
@@ -1002,6 +1073,7 @@ class Poe2TradeClient {
       ...(exactVariantSummary ? { exactVariantSummary } : {}),
       ...(baseTypeBroadened ? { baseTypeBroadened: true } : {}),
       ...(hasMixedVariants ? { hasMixedVariants: true } : {}),
+      ...(allSpecialOnly ? { allSpecialOnly: true } : {}),
       ...(warning ? { warning } : {}),
       listings,
     };
@@ -1362,7 +1434,7 @@ class Poe2TradeClient {
       .map((x) => String(x || '').trim())
       .filter((x) => /^[a-z0-9]{8,128}$/i.test(x)))]
       .slice(0, 10);
-    if (!cleanQid || !/^[a-z0-9_-]{4,64}$/i.test(cleanQid) || !rawIds.length) {
+    if (!cleanQid || !/^[a-z0-9_-]{1,4096}$/i.test(cleanQid) || !rawIds.length) {
       return { ok: false, error: 'Invalid Trade pagination parameters.', listings: [] };
     }
     const cont = this._continuationCache?.get(cleanQid) || null;
