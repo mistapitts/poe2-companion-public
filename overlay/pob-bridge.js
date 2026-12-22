@@ -566,9 +566,24 @@ class Pob2Bridge {
         goalChange = { applied: true, undone: true };
       }
     }
-    let nextMsgs = cur.chatMessages;
+    let nextMsgs = Array.isArray(cur.chatMessages) ? [...cur.chatMessages] : [];
     let nextArchive = Array.isArray(patch.chatArchive) ? patch.chatArchive : cur.chatArchive;
-    if (Array.isArray(patch.chatMessages)) {
+    if (patch.upsertLocalAgentMessage && typeof patch.upsertLocalAgentMessage === 'object') {
+      // Atomic single-message upsert against current on-disk chatMessages so concurrent
+      // Local Agent deliveries for an unloaded character NEVER clobber one another!
+      const incomingMsg = patch.upsertLocalAgentMessage;
+      const qid = incomingMsg.questionId ? String(incomingMsg.questionId) : '';
+      const idx = qid
+        ? nextMsgs.findIndex((m) => m && m.role === 'assistant' && (m.questionId === qid || String(m.text || '').includes(qid)))
+        : -1;
+      if (idx >= 0) nextMsgs[idx] = incomingMsg;
+      else nextMsgs.push(incomingMsg);
+      if (nextMsgs.length > 24) {
+        const overflow = nextMsgs.slice(0, nextMsgs.length - 24);
+        nextArchive = [...nextArchive, ...overflow];
+        nextMsgs = nextMsgs.slice(-24);
+      }
+    } else if (Array.isArray(patch.chatMessages)) {
       if (patch.chatMessages.length > 24) {
         const overflow = patch.chatMessages.slice(0, patch.chatMessages.length - 24);
         nextArchive = [...nextArchive, ...overflow];
@@ -614,6 +629,7 @@ class Pob2Bridge {
     delete next.goalUpdate;
     delete next.undoGoalUpdate;
     delete next.goalChange;
+    delete next.upsertLocalAgentMessage;
     const slug = safeFileSlug(next.characterName);
     const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
     if (fs.existsSync(memPath)) {

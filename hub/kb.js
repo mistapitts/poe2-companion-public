@@ -18,15 +18,22 @@ const STOP_WORDS = new Set([
 function extractActNumbers(text) {
   const acts = new Set();
   const str = String(text || '').toLowerCase();
-  for (const m of str.matchAll(/\bacts?\s*([1-6](?:\s*(?:,|&|\band\b|[-–—])\s*[1-6])*)/g)) {
+  // Match single Acts ("Act 3"), lists ("Acts 1, 2, and 3"), and compound ranges ("Acts 1-3 and 4-6", "Acts 1 to 3")
+  // while strictly rejecting multi-digit numbers like "Act 10" via (?!\d).
+  const clauseRe = /\bacts?\s+([1-6](?!\d)(?:\s*(?:,\s*(?:and\b|&)|,|&|\band\b|\bto\b|[-–—])\s*(?:acts?\s+)?[1-6](?!\d))*)/g;
+  for (const m of str.matchAll(clauseRe)) {
     const chunk = m[1];
-    const range = chunk.match(/^([1-6])\s*[-–—]\s*([1-6])$/);
-    if (range) {
-      const a = Number(range[1]);
-      const b = Number(range[2]);
+    // First expand every range ("1-3", "1 to 3", "4–6") inside the clause
+    const rangeRe = /([1-6])(?!\d)\s*(?:[-–—]|\bto\b)\s*(?:acts?\s+)?([1-6])(?!\d)/g;
+    let remaining = chunk;
+    for (const r of chunk.matchAll(rangeRe)) {
+      const a = Number(r[1]);
+      const b = Number(r[2]);
       for (let n = Math.min(a, b); n <= Math.max(a, b); n += 1) acts.add(String(n));
-    } else {
-      for (const n of chunk.matchAll(/[1-6]/g)) acts.add(n[0]);
+    }
+    remaining = remaining.replace(rangeRe, ' ');
+    for (const n of remaining.matchAll(/(?<!\d)([1-6])(?!\d)/g)) {
+      acts.add(n[1]);
     }
   }
   return acts;
@@ -195,8 +202,14 @@ class KnowledgeBase {
   selectAutoAnswerHits(query, { zone = null, maxSections = 2 } = {}) {
     const effectiveQuery = String(query || '').trim();
     if (!effectiveQuery) return [];
-    // Static personal KB notes must never hijack live economy/pricing, trade, or dynamic gear-shopping questions.
-    if (/\b(?:how\s+much|price|cost|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja|best\s+(?:weapon|gear|item|ring|belt|boots|gloves|helmet|armour|armor|amulet|wand|bow|spear|staff|shield|focus|flask|support|gem|build))\b/i.test(effectiveQuery)) {
+    // Static personal KB notes must never hijack live economy/pricing, trade, or dynamic gear-shopping/equipment advice questions.
+    // Preserve static campaign reward quantity queries like "How much permanent Spirit do I get from King in the Mists in Freythorn?".
+    const isLiveMarketOrGearAdvice =
+      /\b(?:prices?|pricing|costs?|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja)\b/i.test(effectiveQuery) ||
+      /\b(?:best|which|what)\s+(?:rare|magic|unique|normal|crafted|base)?\s*(?:weapon|gear|item|ring|belt|boots|gloves|helmet|armour|armor|amulet|wand|bow|spear|staff|quarterstaff|crossbow|mace|sword|axe|sceptre|shield|focus|flask|support|gem|build)\b(?:\s+(?:to|should\s+i)\s+(?:equip|use|wear|buy|craft|run))?/i.test(effectiveQuery) ||
+      /\b(?:to\s+equip|should\s+i\s+equip|equip\s+in\s+the)\b/i.test(effectiveQuery) ||
+      (/\bhow\s+much\b/i.test(effectiveQuery) && !/\b(?:permanent|spirit|resist(?:ance)?|passive|skill\s+point|quest|reward|life|mana|charm|buff|draught|tattoo|king\s+in\s+the\s+mists|ignagduk|beira|candlemass|blackjaw|garukhan)\b/i.test(effectiveQuery));
+    if (isLiveMarketOrGearAdvice) {
       return [];
     }
     const qTokens = tokenize(effectiveQuery);
@@ -204,7 +217,7 @@ class KnowledgeBase {
     if (nonActTokens.length < 2) return [];
     const queryActs = extractActNumbers(effectiveQuery);
     const zoneTokens = tokenize(zone || '');
-    const limit = Math.max(maxSections, queryActs.size > 1 ? queryActs.size * 2 : 4);
+    const limit = Math.max(maxSections, queryActs.size > 1 ? queryActs.size * 4 : 6);
     const hits = this.search(effectiveQuery, { maxSections: limit, zone });
     if (!hits.length) return [];
 
@@ -225,28 +238,32 @@ class KnowledgeBase {
     if (!qualified.length) return [];
 
     if (queryActs.size >= 2) {
-      const pickedByAct = new Map();
+      const sectionsByAct = new Map();
       for (const hit of qualified) {
         const secActs = extractActNumbers(`${hit.heading} ${(hit.tags || []).join(' ')}`);
         for (const a of queryActs) {
-          if (secActs.has(a) && !pickedByAct.has(a)) {
-            pickedByAct.set(a, hit);
+          if (secActs.has(a)) {
+            if (!sectionsByAct.has(a)) sectionsByAct.set(a, []);
+            sectionsByAct.get(a).push(hit);
           }
         }
       }
-      if (pickedByAct.size >= 2) {
-        const orderedActs = [...queryActs].sort((a, b) => a - b);
-        const unique = [];
-        const seenIds = new Set();
-        for (const a of orderedActs) {
-          const sec = pickedByAct.get(a);
+      // Require FULL coverage of all requested Acts so "Acts 1, 2, and 3" never returns only Acts 1 and 2!
+      if (sectionsByAct.size < queryActs.size) {
+        return [];
+      }
+      const orderedActs = [...queryActs].sort((a, b) => Number(a) - Number(b));
+      const unique = [];
+      const seenIds = new Set();
+      for (const a of orderedActs) {
+        for (const sec of (sectionsByAct.get(a) || []).slice(0, 2)) {
           if (sec && !seenIds.has(sec.id)) {
             seenIds.add(sec.id);
             unique.push(sec);
           }
         }
-        return unique;
       }
+      return unique;
     }
     return [qualified[0]];
   }

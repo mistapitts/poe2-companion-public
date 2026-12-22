@@ -785,7 +785,7 @@ class Poe2TradeClient {
     if (rarity === 'rare' || rarity === 'magic' || rarity === 'normal') {
       query.filters.type_filters = query.filters.type_filters || { filters: {} };
       query.filters.type_filters.filters = query.filters.type_filters.filters || {};
-      query.filters.type_filters.filters.rarity = { option: rarity === 'rare' ? 'nonunique' : rarity };
+      query.filters.type_filters.filters.rarity = { option: rarity };
     }
 
     if (!query.type && options.fallbackCategory) {
@@ -924,12 +924,17 @@ class Poe2TradeClient {
       const onlineStatus = !onlineObj ? 'offline' : (onlineObj.status ? String(onlineObj.status).toLowerCase() : 'online');
       const accountName = entry?.listing?.account?.name || '';
       const entryItem = entry?.item || {};
+      const rawEntryBase = entryItem.baseType || entryItem.typeLine || '';
+      const rejectedBaseLower = baseTypeBroadened ? String(parsedItem?.baseType || '').trim().toLowerCase() : '';
+      const safeSellerItemType = (baseTypeBroadened && rejectedBaseLower && String(rawEntryBase || '').trim().toLowerCase() === rejectedBaseLower)
+        ? ''
+        : (rawEntryBase || (baseTypeBroadened ? '' : (effectiveItem?.baseType || '')));
       const sellerTradeUrl = buildSellerListingTradeUrl({
         league,
         baseQuery: payload?.query || null,
         accountName,
         itemName: entryItem.name || '',
-        itemType: entryItem.baseType || entryItem.typeLine || (baseTypeBroadened ? '' : (effectiveItem?.baseType || '')),
+        itemType: safeSellerItemType,
         isUnique: entryItem.frameType === 3 || String(effectiveItem?.rarity || '').toLowerCase() === 'unique',
         fallbackUrl: tradeUrl,
       });
@@ -1003,40 +1008,88 @@ class Poe2TradeClient {
     const rateOpt = { divineExaltedRate: Number(options.divineExaltedRate || 120) };
 
     if (isUniqueQuery && listings.length) {
-      const queriedBaseLower = String(parsedItem?.baseType || '').trim().toLowerCase();
-      const queriedWantsSpecial = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i.test(queriedBaseLower);
-      const queriedWantsFoil = /\b(?:reliquary|foil)\b/i.test(queriedBaseLower);
+      const stripSuperior = (b) => String(b || '').trim().replace(/^superior\s+/i, '').trim().toLowerCase();
+      const queriedBaseRawLower = String(parsedItem?.baseType || '').trim().toLowerCase();
+      const queriedBaseLower = stripSuperior(parsedItem?.baseType || '');
+      const queriedNameLower = String(parsedItem?.name || '').trim().toLowerCase();
+      const queriedHay = `${queriedNameLower} ${queriedBaseRawLower}`;
+      const queriedWantsFoil = Boolean(parsedItem?.isFoil || parsedItem?.foilVariation || /\b(?:reliquary|foil)\b/i.test(queriedHay));
+      const queriedWantsSpecial = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i.test(queriedHay) || queriedWantsFoil;
       const specialBaseRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
       const isSpecialListing = (l) => Boolean(l.isFoil || specialBaseRe.test(String(l.baseType || '')));
       const foilListings = listings.filter((l) => l.isFoil);
       const nonFoilListings = listings.filter((l) => !l.isFoil);
       const specialListings = listings.filter(isSpecialListing);
       const normalListings = listings.filter((l) => !isSpecialListing(l));
-      const distinctBases = new Set(listings.map((l) => String(l.baseType || '').trim().toLowerCase()).filter(Boolean));
-      const hasDifferentBases = Boolean(queriedBaseLower && [...distinctBases].some((b) => b !== queriedBaseLower));
 
-      // Score whisper price-fixing separately per variant tier so expensive Foils never inflate ordinary listings' risk scores!
-      if (normalListings.length && specialListings.length) {
-        scoreWhisperPriceFixRisk(normalListings, rateOpt);
-        scoreWhisperPriceFixRisk(specialListings, rateOpt);
-      } else if (nonFoilListings.length && foilListings.length) {
-        scoreWhisperPriceFixRisk(nonFoilListings, rateOpt);
-        scoreWhisperPriceFixRisk(foilListings, rateOpt);
-      } else {
-        scoreWhisperPriceFixRisk(listings, rateOpt);
+      // Partition listings strictly by (normalizedBaseType, isFoil) BEFORE scoring whisper price-fix risk
+      // so ordinary, non-Foil Runemastered, and Foil Runemastered tiers never contaminate each other's risk scores!
+      const cohorts = new Map();
+      for (const l of listings) {
+        const key = `${stripSuperior(l.baseType)}|${l.isFoil ? 'foil' : 'std'}`;
+        if (!cohorts.has(key)) cohorts.set(key, []);
+        cohorts.get(key).push(l);
+      }
+      for (const group of cohorts.values()) {
+        scoreWhisperPriceFixRisk(group, rateOpt);
       }
 
-      if (baseTypeBroadened || (hasDifferentBases && !queriedWantsSpecial)) {
-        baseTypeBroadened = true;
+      const distinctBases = new Set(listings.map((l) => stripSuperior(l.baseType)).filter(Boolean));
+      const cleanQueriedBaseForCompare = queriedBaseLower.replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim();
+      const hasDifferentBases = Boolean(
+        cleanQueriedBaseForCompare &&
+        [...distinctBases].some((b) => b.replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim() !== cleanQueriedBaseForCompare)
+      );
+      const exactCohortListings = listings.filter((l) => {
+        if (Boolean(l.isFoil) !== queriedWantsFoil) return false;
+        if (cleanQueriedBaseForCompare) {
+          const lb = stripSuperior(l.baseType).replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim();
+          return lb === cleanQueriedBaseForCompare;
+        }
+        return queriedWantsSpecial ? isSpecialListing(l) : !isSpecialListing(l);
+      });
+
+      if (queriedWantsFoil) {
+        if (foilListings.length === 0) {
+          allSpecialOnly = false;
+          warning = warning || `No Foil/Reliquary listings of ${parsedItem.name || 'this Unique'} were returned in this sample (only ordinary listings found).`;
+          exactVariantSummary = null;
+          summary = null;
+        } else if (exactCohortListings.length < listings.length) {
+          hasMixedVariants = true;
+          warning = warning || `Top listings mix Foil/Reliquary and ordinary variants of ${parsedItem.name || 'this Unique'}.`;
+          exactVariantSummary = summarizePriced(exactCohortListings.length ? exactCohortListings : foilListings);
+          summary = exactVariantSummary;
+        } else {
+          exactVariantSummary = summarizePriced(exactCohortListings);
+          summary = exactVariantSummary;
+        }
+      } else if (baseTypeBroadened || hasDifferentBases) {
+        if (baseTypeBroadened || !queriedWantsSpecial) baseTypeBroadened = true;
+        hasMixedVariants = hasDifferentBases || (foilListings.length > 0 && nonFoilListings.length > 0);
         if (!warning && hasDifferentBases) {
           warning = `Top listings mix multiple base types of ${parsedItem.name || 'this Unique'}.`;
         }
-        const exactBaseListings = queriedBaseLower
-          ? listings.filter((l) => String(l.baseType || '').trim().toLowerCase() === queriedBaseLower && (queriedWantsFoil || !l.isFoil))
-          : normalListings;
-        exactVariantSummary = summarizePriced(exactBaseListings);
-        if (summary) summary.broadened = true;
-      } else if (!queriedWantsFoil && foilListings.length > 0 && nonFoilListings.length === 0) {
+        if (exactCohortListings.length === 0) {
+          if (foilListings.length > 0 && nonFoilListings.length === 0) {
+            allSpecialOnly = true;
+            warning = warning || `Top listings are all Foil/Reliquary variants of ${parsedItem.name || 'this Unique'} — no standard non-foil listings were returned in this sample.`;
+          } else if (!queriedWantsSpecial && specialListings.length > 0 && normalListings.length === 0) {
+            allSpecialOnly = true;
+            warning = warning || `Top listings are all special/Foil variants of ${parsedItem.name || 'this Unique'} — no ordinary listings were returned in this sample.`;
+          } else {
+            warning = warning || `No exact ${parsedItem.baseType || 'matching'} non-foil listings of ${parsedItem.name || 'this Unique'} were returned in this sample.`;
+          }
+          exactVariantSummary = null;
+          summary = null;
+        } else {
+          exactVariantSummary = summarizePriced(exactCohortListings);
+          summary = exactVariantSummary;
+          if (summary && baseTypeBroadened && exactCohortListings.length < listings.length) {
+            summary.broadened = true;
+          }
+        }
+      } else if (foilListings.length > 0 && nonFoilListings.length === 0) {
         allSpecialOnly = true;
         warning = warning || `Top listings are all Foil/Reliquary variants of ${parsedItem.name || 'this Unique'} — no standard non-foil listings were returned in this sample.`;
         summary = null;
@@ -1046,10 +1099,10 @@ class Poe2TradeClient {
         warning = warning || `Top listings are all Foil/special variants of ${parsedItem.name || 'this Unique'} — no ordinary listings were returned in this sample.`;
         summary = null;
         exactVariantSummary = null;
-      } else if (!queriedWantsFoil && foilListings.length > 0 && nonFoilListings.length > 0) {
+      } else if (foilListings.length > 0 && nonFoilListings.length > 0) {
         hasMixedVariants = true;
         warning = warning || `Top listings mix standard and Foil/Reliquary variants of ${parsedItem.name || 'this Unique'}.`;
-        exactVariantSummary = summarizePriced(queriedWantsSpecial ? nonFoilListings : normalListings);
+        exactVariantSummary = summarizePriced(exactCohortListings.length ? exactCohortListings : nonFoilListings);
         summary = exactVariantSummary;
       } else if (!queriedWantsSpecial && specialListings.length > 0 && normalListings.length > 0) {
         hasMixedVariants = true;
@@ -1406,9 +1459,18 @@ class Poe2TradeClient {
       if (oldestKey) this._continuationCache.delete(oldestKey);
       else return false;
     }
-    const continuation = existing || { pendingIds: new Set() };
+    const continuation = existing || { pendingIds: new Set(), allowedIdCounts: new Map() };
+    if (!(continuation.allowedIdCounts instanceof Map)) {
+      continuation.allowedIdCounts = new Map();
+      if (continuation.allowedIds instanceof Set) {
+        for (const id of continuation.allowedIds) continuation.allowedIdCounts.set(id, 1);
+      }
+    }
+    for (const id of allowedIds) {
+      continuation.allowedIdCounts.set(id, (continuation.allowedIdCounts.get(id) || 0) + 1);
+    }
     Object.assign(continuation, {
-      allowedIds: new Set(allowedIds),
+      allowedIds: new Set(continuation.allowedIdCounts.keys()),
       league,
       tradeMode: String(tradeMode || 'both').toLowerCase(),
       anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
@@ -1473,7 +1535,18 @@ class Poe2TradeClient {
       });
       if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
       else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
-      for (const id of cleanIds) cont.allowedIds.delete(id);
+      for (const id of cleanIds) {
+        if (cont.allowedIdCounts instanceof Map) {
+          const left = (cont.allowedIdCounts.get(id) || 1) - 1;
+          if (left > 0) cont.allowedIdCounts.set(id, left);
+          else {
+            cont.allowedIdCounts.delete(id);
+            cont.allowedIds.delete(id);
+          }
+        } else {
+          cont.allowedIds.delete(id);
+        }
+      }
       return { ok: true, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, listings };
     } finally {
       for (const id of cleanIds) cont.pendingIds.delete(id);

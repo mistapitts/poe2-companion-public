@@ -49,14 +49,14 @@ const ESCAPE_MENU_MARKERS = [
   /\bMICROTRANSACTIONS\b/,
 ];
 
-const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-|./\\[\]():\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b|[.!|•·\-–—\s]*$)/i;
+const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-|./\\[\]():\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b|[.!|•·\-–—\s]*$)/i;
 
 // Canonical standalone PoE 2 pause & panel labels recognized in ANY capitalization (UPPER / Title / Sentence / lower)
 // BEFORE generic lowercase-prose rejection, so chat-context ambiguity checks never miss sentence/lowercase controls
 // while still ignoring ordinary conversational fragments like "any options?" or "resume later".
-const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-|./\\[\]()\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?[.!|•·\-–—\]\[()~\s]*$/i;
+const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-|./\\[\]()\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?[.!|•·\-–—\]\[()~\s]*$/i;
 
-const STRONG_CHAT_STARTER_RE = /^(?:\[(?:Global|Trade|Party|Guild|Whisper|Local)\b|(?:C|I|l|\()\s*(?:Global|Trade|Party|Guild|Whisper|Local)\s*[\])]|<[\p{L}\p{M}0-9_ -]{1,16}>\s*[^:]+:|(?:From|To)\s+[^:]+:|\d{1,2}:\d{2}(?::\d{2})?\s+|:?\s*(?:YOU\s+HAVE\s+RECEIVED|QUEST\s+(?:UPDATED|COMPLETE))\b)/iu;
+const STRONG_CHAT_STARTER_RE = /^(?:[|•·\s]*)(?:\[(?:Global|Trade|Party|Guild|Whisper|Local)\b|(?:C|I|l|\()\s*(?:Global|Trade|Party|Guild|Whisper|Local)\s*[\])]|<[\p{L}\p{M}0-9_ -]{1,16}>\s*[^:]+:|(?:From|To)\s+[^:]+:|\d{1,2}:\d{2}(?::\d{2})?\s+|:?\s*(?:YOU\s+HAVE\s+RECEIVED|QUEST\s+(?:UPDATED|COMPLETE))\b)/iu;
 const PREFIX_OR_SPEAKER_CHAT_STARTER_RE = /^(?:[@#$%&]|[\p{L}][\p{L}\p{M}0-9_ -]{1,28}:\s+)/iu;
 
 function normalizeLexicalOcrLine(line) {
@@ -303,11 +303,12 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   if (/\bPAUSED\b/.test(nonChatNorm) && escMatches >= 1) {
     return { paused: true, reason: 'paused-with-menu' };
   }
-  // Standalone Escape menu labels alone ("PAUSED", "RESUME", "OPTIONS", "RETURN TO CHECKPOINT", etc.)
+  // Standalone Escape menu labels alone ("PAUSED", "RESUME", "OPTIONS MENU",
+  // "EXIT TO LOG IN", "CHARACTER SELECTION", "MICROTRANSACTIONS", etc.)
   // are ambiguous when neighboring menu rows are clipped by OCR -> return uncertain, never false!
   if (
     upperRows.some((row) =>
-      /^(?:PAUSED|RESUME(?:\s+GAME)?|OPTIONS|RETURN\s+TO\s+CHECKPOINT|EXIT\s+TO\s+(?:CHARACTER\s+SELECTION|LOGIN\s+SCREEN)|EXIT\s+PATH\s+OF\s+EXILE(?:\s+2)?)$/.test(row)
+      /^(?:PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|EXIT\s+TO\s+(?:CHARACTER\s+SELECT(?:ION)?|LOG\s*IN(?:\s+SCREEN)?)|EXIT\s+PATH\s+OF\s+EXILE(?:\s+2)?)$/.test(row)
     )
   ) {
     return { paused: false, uncertain: true, reason: 'escape-menu-partial' };
@@ -332,7 +333,13 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   );
   const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
-  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+\s*\(\d+\)|\s*$)/.test(row));
+  // stripEdgeMarks strips trailing ')' from "I Weapon Set 6 (6)" -> "I WEAPON SET 6 (6", so ')' must be optional.
+  const weaponSetRowRe = /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+\s*\(\d+\)?|\s*$)/;
+  const weaponSetRowCount = upperRows.filter((row) => weaponSetRowRe.test(row)).length;
+  const hasWeaponSetPanel = weaponSetRowCount > 0;
+  const hasDualWeaponSetRows =
+    upperRows.some((row) => /\b(?:I|1)\s+WEAPON\s+SET\b/.test(row) && weaponSetRowRe.test(row)) &&
+    upperRows.some((row) => /\b(?:II|2)\s+WEAPON\s+SET\b/.test(row) && weaponSetRowRe.test(row));
   const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
   const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
   const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));
@@ -346,11 +353,12 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
 
   if (
     (hasPassiveHeader && totalPanelHits >= 1) ||
+    hasDualWeaponSetRows ||
     (distinctPanelHits >= 2 && (hasWeaponSetPanel || hasRefundPassives || hasSearchHere))
   ) {
     return { paused: true, reason: 'passive-tree' };
   }
-  if (hasPassiveHeader || hasRefundPassives || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
+  if (hasPassiveHeader || hasRefundPassives || hasWeaponSetPanel || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
     return { paused: false, uncertain: true, reason: 'passive-tree-partial' };
   }
 
@@ -364,6 +372,9 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
     (/\bACT\s+1\b/.test(nonChatNorm) && /\bACT\s+2\b/.test(nonChatNorm) && /\b(?:WORLD|QUESTS|ACT\s+3|WAYPOINT)\b/.test(nonChatNorm))
   ) {
     return { paused: true, reason: 'world-map' };
+  }
+  if (upperRows.some((row) => /^WORLD\s+MAP$/.test(row))) {
+    return { paused: false, uncertain: true, reason: 'world-map-partial' };
   }
 
   if (ambiguousChatOverlap) {

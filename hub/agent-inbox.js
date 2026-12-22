@@ -681,7 +681,7 @@ class AgentInboxManager extends EventEmitter {
       answer: answerText,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
       zone: payload.zone !== undefined ? payload.zone : (q?.zone || ''),
-      characterName: payload.characterName !== undefined ? payload.characterName : (q?.characterName || null),
+      characterName: (q?.characterName && String(q.characterName).trim()) || (payload.characterName !== undefined ? payload.characterName : null),
       agentName: String(payload.agentName || 'Local AI Agent').trim(),
       // Only auto-publish to KB when answering a genuine tracked question
       saveToKb: Boolean(q) && payload.saveToKb !== false,

@@ -8,7 +8,7 @@ const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeature
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, parseStructuredCoachJson, runPublicModelCouncil } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, runPublicModelCouncil } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const {
   parsePoe2Item,
@@ -487,6 +487,12 @@ function createLocalHubServer({
         enableGeminiSearch: false,
         fetchImpl,
       });
+      if (out?.refused) {
+        return res.status(400).json({ ok: false, error: `${provider} (${model || 'default'}) refused the connection test request.` });
+      }
+      if (!String(out?.text || '').trim()) {
+        return res.status(400).json({ ok: false, error: `${provider} (${model || 'default'}) returned an empty connection test response.` });
+      }
       res.json({ ok: true, reply: out.text, provider, model });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message || 'Connection test failed' });
@@ -911,7 +917,7 @@ function createLocalHubServer({
 
       const isCiBuild = isChaosInoculationBuild(build, req.body?.pobLab || null);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
       let divineExaltedRate = 120;
       try {
@@ -1278,6 +1284,7 @@ function createLocalHubServer({
           question: fullQ,
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          characterName: build.characterName || '',
         });
         emitEvent('agent:question', queued);
         return res.json({
@@ -1358,13 +1365,16 @@ function createLocalHubServer({
         : 'dying';
       const budgetText = String(rawBudgetText || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
 
+      const isCiTriage = isChaosInoculationBuild(build, pobLab);
       const analysis = analyzeBuild(build, {
         focusTick: Math.max(1, Math.min(7, Number(playstyle?.focusTick || 4))),
         budget: budgetText || '1-5 div',
         league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
+        isCi: isCiTriage,
+        pobLab,
       });
 
-      const isCiTriage = isChaosInoculationBuild(build, pobLab);
+      const rawShopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
       const effectiveShopperPlan = shopperPlan && typeof shopperPlan === 'object'
         ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
         : null;
@@ -1378,6 +1388,30 @@ function createLocalHubServer({
           opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)))
         ))
       );
+      const eligibleOptionKeys = new Set();
+      const blockedOptionKeys = new Set();
+      const blockedOptionTitles = [];
+      for (const key of ['A', 'B', 'C', 'D']) {
+        const opt = shopOpts[key];
+        const rawOpt = rawShopOpts[key];
+        if (effectiveShopperPlan?.noEligibleRecommendation !== true && effectiveShopperPlan?.recommendedOption !== null && isOptionEligible(opt)) {
+          eligibleOptionKeys.add(key);
+        } else if (rawOpt && typeof rawOpt === 'object') {
+          blockedOptionKeys.add(key);
+          if (rawOpt.title) blockedOptionTitles.push(String(rawOpt.title).trim().toLowerCase());
+          if (Array.isArray(rawOpt.items)) {
+            for (const it of rawOpt.items) {
+              if (it?.title) blockedOptionTitles.push(String(it.title).trim().toLowerCase());
+            }
+          }
+        }
+      }
+      const fmtSignedPct = (val) => {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '0%';
+        return `${n >= 0 ? '+' : ''}${n}%`;
+      };
+      const fmtPassivePts = (p) => `${Number(p?.pointsNeeded || p?.points || 1)} pt(s)`;
       const pickEligibleShopOption = (preferredKeys = []) => {
         if (!effectiveShopperPlan || effectiveShopperPlan.noEligibleRecommendation === true || effectiveShopperPlan.recommendedOption === null) {
           return null;
@@ -1400,7 +1434,7 @@ function createLocalHubServer({
           recs.push({ source: 'PoB2 Lab · Defenses', title: `Raise ${resGaps.join(', ')} resistance (${effRes.target === 75 ? 'cap 75%' : `target ${effRes.target}%`})`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
         }
         for (const p of (pobLab?.nextPassives || []).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
-          recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (+${p.ehpDeltaPct}% EHP)`, detail: `${p.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
+          recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (${fmtSignedPct(p.ehpDeltaPct)} EHP)`, detail: fmtPassivePts(p), actionTab: 'lab' });
         }
         const survPick = pickEligibleShopOption(['B', effectiveShopperPlan?.recommendedOption]);
         if (survPick) {
@@ -1415,10 +1449,11 @@ function createLocalHubServer({
         const topSup = tierSups[0] || (maxTier > 0 ? null : allSups[0]);
         if (topSup) {
           const tLbl = Number(topSup.tier) > 0 ? ` (Tier ${topSup.tier})` : '';
-          recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name}${tLbl} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
+          recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name}${tLbl} (${fmtSignedPct(topSup.dpsDeltaPct)} Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
         }
-        const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
-        if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
+        const topPas = (pobLab?.nextPassives || []).filter((n) => Number(n.dpsDeltaPct) > 0).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0]
+          || (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
+        if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (${fmtSignedPct(topPas.dpsDeltaPct)} Boss DPS)`, detail: fmtPassivePts(topPas), actionTab: 'lab' });
         const dmgPick = pickEligibleShopOption(['A', effectiveShopperPlan?.recommendedOption]);
         if (dmgPick) recs.push({ source: `Upgrade Shopper · Option ${dmgPick.key}`, title: dmgPick.opt.title, detail: dmgPick.opt.why || 'Single big damage upgrade.', actionTab: 'shopper' });
       } else {
@@ -1427,7 +1462,7 @@ function createLocalHubServer({
         const budgetPick = recKey ? pickEligibleShopOption([recKey]) : null;
         if (budgetPick) recs.push({ source: 'Upgrade Shopper', title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
         const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
-        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (+${anoint.dpsDeltaPct}% DPS / +${anoint.ehpDeltaPct}% EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
+        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (${fmtSignedPct(anoint.dpsDeltaPct)} DPS / ${fmtSignedPct(anoint.ehpDeltaPct)} EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
       if (!recs.length) {
         recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: 'Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.', actionTab: g === 'budget' ? 'shopper' : 'lab' });
@@ -1487,21 +1522,44 @@ function createLocalHubServer({
         if (m) try { parsed = JSON.parse(m[0]); } catch { /* ignore */ }
       }
       if (parsed && Array.isArray(parsed.recommendations) && parsed.recommendations.length) {
-        return res.json({
-          ok: true,
-          mode: 'byok-goal-triage',
-          modelLabel: `${feat.provider} · ${feat.model || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
-          headline: String(parsed.headline || fallback.headline).slice(0, 200),
-          recommendations: parsed.recommendations.slice(0, 3).map((r) => ({
-            source: String(r?.source || 'PoB2 Lab').slice(0, 60),
-            title: String(r?.title || '').slice(0, 140),
-            detail: String(r?.detail || '').slice(0, 260),
-            actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
-          })),
-          coachPromptSuggestion: String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260),
-          sources: raw.sources || [],
-          searchEntryPoint: raw.searchEntryPoint || null,
-        });
+        const normalizedRecs = parsed.recommendations.map((r) => ({
+          source: String(r?.source || 'PoB2 Lab').slice(0, 60),
+          title: String(r?.title || '').slice(0, 140),
+          detail: String(r?.detail || '').slice(0, 260),
+          actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
+        })).filter((r) => {
+          if (!r.title.trim()) return false;
+          const hay = `${r.source} ${r.title} ${r.detail}`;
+          const hayLower = hay.toLowerCase();
+          for (const bk of blockedOptionKeys) {
+            if (new RegExp(`\\boption\\s+${bk}\\b`, 'i').test(hay)) return false;
+          }
+          for (const bt of blockedOptionTitles) {
+            if (bt.length >= 4 && hayLower.includes(bt)) return false;
+          }
+          if (r.actionTab === 'shopper' && eligibleOptionKeys.size === 0) return false;
+          if (isCiTriage && isForbiddenCiLifeProse(hay)) return false;
+          return true;
+        }).slice(0, 3);
+        if (normalizedRecs.length) {
+          const safeHeadline = isCiTriage && isForbiddenCiLifeProse(parsed.headline)
+            ? fallback.headline
+            : String(parsed.headline || fallback.headline).slice(0, 200);
+          const rawPromptSug = String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260);
+          const safePromptSug = isCiTriage && isForbiddenCiLifeProse(rawPromptSug)
+            ? fallback.coachPromptSuggestion
+            : rawPromptSug;
+          return res.json({
+            ok: true,
+            mode: 'byok-goal-triage',
+            modelLabel: `${feat.provider} · ${feat.model || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
+            headline: safeHeadline,
+            recommendations: normalizedRecs,
+            coachPromptSuggestion: safePromptSug,
+            sources: raw.sources || [],
+            searchEntryPoint: raw.searchEntryPoint || null,
+          });
+        }
       }
       return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback, sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
@@ -1625,6 +1683,7 @@ function createLocalHubServer({
       const councilCheck = useCouncil === true && cfg.aiMode === 'api'
         ? normalizeModelCouncil({
             ...cfg.modelCouncil,
+            ...(Array.isArray(councilSlots) ? { slots: councilSlots } : {}),
             ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
             ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
           }, cfg)
@@ -1783,11 +1842,12 @@ Return STRICT JSON ONLY (no markdown fences):
         throw new Error('Model Council did not return a valid structured Build Coach answer.');
       }
       const rawFallbackText = String(raw.text || '').trim();
-      if (!parsed && (!rawFallbackText || /^[\[{]/.test(rawFallbackText))) {
+      const looksLikeMalformedJson = /^[\[{]/.test(rawFallbackText) || /^```(?:json)?\s*[\[{]/i.test(rawFallbackText);
+      if (!parsed && (!rawFallbackText || looksLikeMalformedJson)) {
         throw new Error('Build Coach returned an incomplete or malformed structured response.');
       }
-      const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
-        ? parsed.answer.trim()
+      const answer = parsed
+        ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
         : rawFallbackText;
       const canRequestMoreSims = safeRound < 2;
       const rawSims = canRequestMoreSims && Array.isArray(parsed?.simRequests)
@@ -1839,6 +1899,8 @@ Return STRICT JSON ONLY (no markdown fences):
           ? parsed.recommendationSummary.trim().slice(0, 220)
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
         appFeedback: normalizedFeedback,
+        truncated: Boolean(raw?.truncated),
+        stopReason: raw?.stopReason || null,
         sources: raw.sources || [],
         searchEntryPoint: raw.searchEntryPoint || null,
       });

@@ -6670,7 +6670,7 @@
       "questName": "Unique Atlas Map — Free Unique Pick",
       "requiredObjective": "Speak to The Nameless Seer and choose 1 FREE Unique item from his curated inventory!",
       "nextZone": "Atlas Map",
-      "exitTip": "Zero combat — price-check every Unique he offers with Ctrl+D before picking!",
+      "exitTip": "Zero combat — price-check every Unique he offers with your Price Check hotkey before picking!",
       "rewards": [],
       "connectedZones": [],
       "sources": [

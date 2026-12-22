@@ -51,7 +51,13 @@ function getDefaultPoe2ConfigPath(options = {}) {
         const stat = fs.statSync(candidates[i]);
         existing.push({ path: candidates[i], mtimeMs: Number(stat?.mtimeMs || 0), priority: i });
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      // If the authoritative primary Documents INI failed with a permissions/I/O error (e.g. EACCES),
+      // keep it as the primary candidate rather than silently falling through to a stale secondary mouse INI!
+      if (i === 0 && effectiveDocs && err?.code !== 'ENOENT') {
+        return candidates[0];
+      }
+    }
   }
   if (!existing.length) return candidates[0];
   if (effectiveDocs && existing[0].priority === 0) return existing[0].path;

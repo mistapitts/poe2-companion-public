@@ -472,7 +472,7 @@ function detectEquippedWeaponProfile(build) {
   };
 }
 
-function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}) {
+function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi = null, pobLab = null } = {}) {
   const s = build?.stats || {};
   const level = Number(build?.level || 1);
   const wp = detectEquippedWeaponProfile(build);
@@ -495,7 +495,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4 } = {}
   const wantsNonDamagingAilment = wantsLightning || wantsCold || /shock|freeze|chill|electrocute|non-damaging ailment/.test(fullText);
   const wantsSpell = wp.isCaster || /spell|cast speed|spark|arc|comet|fireball|essence drain|frostbolt|ember fusillade/.test(skillText);
   const wantsAttack = wp.isMartial || /spear|arrow|bolt|slam|strike|slash|attack|melee|bow|crossbow|quarterstaff/.test(skillText);
-  const isCiBuild = isChaosInoculationBuild(build);
+  const isCiBuild = isCi === true || isChaosInoculationBuild(build, pobLab);
   const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
   const wantsEs = isCiBuild || Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
   const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
@@ -1578,9 +1578,21 @@ function inferDesiredStatScope(statKey, { category = '', baseType = '', title = 
   const key = String(statKey || '').toLowerCase();
   const cat = String(category || '').trim().toLowerCase();
   const hint = `${baseType || ''} ${title || ''}`.toLowerCase();
-  const isWeapon = cat.startsWith('weapon') || /\b(?:bow|spear|staff|staves|wand|crossbow|mace|quarterstaff|sword|axe|sceptre|dagger|claw|flail)\b/.test(hint);
-  const isArmour = !isWeapon && (cat.startsWith('armour') || /\b(?:helmet|helm|circlet|hood|mask|crown|body armour|robe|vestment|jacket|plate|cuirass|gloves|gauntlets|mitts|bracers|boots|greaves|shoes|slippers|shield|focus|buckler)\b/.test(hint));
-  const isAccessory = cat.startsWith('accessory') || cat.startsWith('jewel') || /\b(?:ring|amulet|belt|sash|jewel|quiver)\b/.test(hint);
+  // Authoritative equipment category ALWAYS takes precedence over descriptive words in title/baseType
+  // (e.g. category: 'armour.gloves', title: 'Spear Attack Speed Gloves' MUST stay global, not weapon-local!).
+  const catIsWeapon = cat.startsWith('weapon');
+  const catIsArmour = cat.startsWith('armour');
+  const catIsAccessory = cat.startsWith('accessory') || cat.startsWith('jewel');
+  const hasExplicitCat = catIsWeapon || catIsArmour || catIsAccessory;
+  const isWeapon = hasExplicitCat
+    ? catIsWeapon
+    : /\b(?:bow|spear|staff|staves|wand|crossbow|mace|quarterstaff|sword|axe|sceptre|dagger|claw|flail)\b/.test(hint);
+  const isArmour = hasExplicitCat
+    ? catIsArmour
+    : (!isWeapon && /\b(?:helmet|helm|circlet|hood|mask|crown|body armour|robe|vestment|jacket|plate|cuirass|gloves|gauntlets|mitts|bracers|boots|greaves|shoes|slippers|shield|focus|buckler)\b/.test(hint));
+  const isAccessory = hasExplicitCat
+    ? catIsAccessory
+    : (!isWeapon && !isArmour && /\b(?:ring|amulet|belt|sash|jewel|quiver)\b/.test(hint));
   if (/\b(?:attack speed|accuracy rating|physical damage)\b/.test(key)) {
     if (isWeapon) return 'local';
     if (isArmour || isAccessory) return 'global';
@@ -1613,7 +1625,6 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const rawInputText = typeof entry === 'object' ? String(entry?.template || entry?.text || '').trim() : String(entry || '').trim();
   const parsed = parseTargetModEntry(entry);
   if (!parsed) return null;
-  if (!parsed.id && isCompoundModPhrase(rawInputText)) return null;
   const key = normalizeTradeStatKey((parsed.template || '').replace(/\d+(?:\.\d+)?/g, '#'));
   if (!key && !parsed.id) return null;
 
@@ -1843,7 +1854,7 @@ function buildTradeSearchUrl({
   return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}/${token}`;
 }
 
-function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) {
+function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast', isCi: isCiOverride = null, pobLab = null } = {}) {
   if (!build) return null;
   const s = build.stats || {};
   const level = Number(build.level || 1);
@@ -1884,7 +1895,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   // 2. Weakest Max-Hit element
-  const isCi = Boolean(isChaosInoculationBuild(build) || build?.stats?.isCi || build?.isCi);
+  const isCi = Boolean(isCiOverride === true || isChaosInoculationBuild(build, pobLab) || build?.stats?.isCi || build?.isCi);
   const maxHits = [
     { name: 'Physical', val: s.physMaxHit },
     { name: 'Fire', val: s.fireMaxHit },
@@ -2072,13 +2083,14 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     lightning: eff.lightningRes < resCap ? 'Tawhoa: +5% Lightning Res (below target!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
   };
 
-  const filteredRunes = filterExpeditionRunesForBuild(build, { eff, focusTick });
+  const filteredRunes = filterExpeditionRunesForBuild(build, { eff, focusTick, isCi, pobLab });
   const swappableBuffs = PERMANENT_SWAPPABLE_BUFFS.filter((b) => b.swappable);
 
   return {
     focusTick,
     focusLabel: FOCUS_LABELS[focusTick] || FOCUS_LABELS[4],
     budget,
+    isCi,
     bottlenecks,
     weakestHit,
     easyCrafts: easyCrafts.slice(0, 6),
@@ -2086,7 +2098,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     quickGearUpgrades,
     permanentBuffs: PERMANENT_SWAPPABLE_BUFFS,
     swappableBuffs,
-    expeditionRunes: EXPEDITION_SPECIAL_RUNES,
+    expeditionRunes: isCi
+      ? EXPEDITION_SPECIAL_RUNES.filter((r) => !Array.isArray(r.tags) || !r.tags.includes('life'))
+      : EXPEDITION_SPECIAL_RUNES,
     recommendedExpeditionRunes: filteredRunes.items,
     equippedWeaponSummary: filteredRunes.weaponSummary,
     removedEaBuffNote: REMOVED_EA_BUFF_NOTE,

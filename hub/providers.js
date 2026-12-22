@@ -514,7 +514,8 @@ async function callAiProvider({
 
   const bareModel = chosenModel.includes('/') ? chosenModel.split('/').pop() : chosenModel;
   const isOpenAiReasoningModel = /^(?:o1|o3|o4|gpt-5|gpt-6)/i.test(bareModel);
-  const isXaiReasoningModel = provider === 'xai' && /^grok-(?:3-mini|4|5)/i.test(bareModel);
+  // xAI API docs reject reasoning_effort on grok-4; only send reasoning_effort for grok-3-mini (and explicit grok-*-mini reasoning models).
+  const isXaiReasoningModel = provider === 'xai' && /^grok-3-mini\b/i.test(bareModel);
   const supportsXhighEffort = /^(?:gpt-6|gpt-5(?:\.[2-9]|-pro))/i.test(bareModel) && (!/mini|nano/i.test(bareModel) || /^gpt-5\.4-mini\b/i.test(bareModel));
   const effort = String(reasoningEffort || '').toLowerCase();
   const hasExplicitEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort);

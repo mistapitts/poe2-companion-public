@@ -2936,7 +2936,7 @@
           `);
         }
 
-        const buildRunes = Array.isArray(a?.recommendedExpeditionRunes) && a.recommendedExpeditionRunes.length
+        const buildRunes = Array.isArray(a?.recommendedExpeditionRunes)
           ? a.recommendedExpeditionRunes
           : (a?.expeditionRunes || []);
         const weaponLabel = a?.equippedWeaponSummary || 'Your Build';
@@ -5535,49 +5535,101 @@
         }
         return res;
       },
-      receiveLocalAgentAnswer: async (rec) => {
-        if (!rec || !rec.answer) return false;
-        const msg = {
-          role: 'assistant',
-          text: String(rec.answer || ''),
-          modelLabel: `🤖 ${rec.agentName || 'Local AI Agent'}`,
-          at: new Date().toISOString(),
-          questionId: rec.questionId || null,
+      receiveLocalAgentAnswer: (() => {
+        // Serialize Local Agent answer writes per character so concurrent arrivals for an unloaded
+        // character NEVER clobber each other's chatMessages!
+        const charQueues = new Map();
+        const enqueueForKey = (key, fn) => {
+          const prev = charQueues.get(key) || Promise.resolve();
+          const next = prev.catch(() => {}).then(fn);
+          charQueues.set(key, next);
+          next.finally(() => {
+            if (charQueues.get(key) === next) charQueues.delete(key);
+          });
+          return next;
         };
-        const targetChar = String(rec.characterName || '').trim();
-        const loadedChar = String(bState.build?.characterName || '').trim();
-        const matchesLoaded = Boolean(bState.memory && loadedChar && (!targetChar || targetChar.toLowerCase() === loadedChar.toLowerCase()));
-        if (matchesLoaded) {
-          bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? bState.memory.chatMessages : [];
-          const stubIdx = rec.questionId
-            ? bState.memory.chatMessages.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
-            : -1;
-          if (stubIdx >= 0) bState.memory.chatMessages[stubIdx] = msg;
-          else bState.memory.chatMessages.push(msg);
-          if (api.pobSaveMemory) {
-            await api.pobSaveMemory(loadedChar, bState.memory).catch(() => {});
+        const upsertMessageIntoList = (list, rec, msg) => {
+          const arr = Array.isArray(list) ? list : [];
+          if (rec.questionId) {
+            const existingIdx = arr.findIndex((m) =>
+              m && m.role === 'assistant' &&
+              (m.questionId === rec.questionId || String(m.text || '').includes(rec.questionId))
+            );
+            if (existingIdx >= 0) {
+              // Avoid redundant duplicate writes if this exact delivered answer was already applied (e.g. SSE replay)
+              if (arr[existingIdx].questionId === rec.questionId && arr[existingIdx].text === msg.text) {
+                return { list: arr, changed: false };
+              }
+              arr[existingIdx] = msg;
+              return { list: arr, changed: true };
+            }
           }
-          renderCoachThread();
-          return true;
-        }
-        if (targetChar && api.pobLoadMemory && api.pobSaveMemory) {
-          try {
-            const loaded = await api.pobLoadMemory(targetChar);
-            const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
-            targetMem.chatMessages = Array.isArray(targetMem.chatMessages) ? targetMem.chatMessages : [];
-            const stubIdx = rec.questionId
-              ? targetMem.chatMessages.findIndex((m) => m.role === 'assistant' && String(m.text || '').includes(rec.questionId))
-              : -1;
-            if (stubIdx >= 0) targetMem.chatMessages[stubIdx] = msg;
-            else targetMem.chatMessages.push(msg);
-            await api.pobSaveMemory(targetChar, targetMem);
-            return true;
-          } catch {
+          arr.push(msg);
+          return { list: arr, changed: true };
+        };
+        return async (rec) => {
+          if (!rec || !rec.answer) return false;
+          const msg = {
+            role: 'assistant',
+            text: String(rec.answer || ''),
+            modelLabel: `🤖 ${rec.agentName || 'Local AI Agent'}`,
+            at: rec.answeredAt || new Date().toISOString(),
+            questionId: rec.questionId || null,
+          };
+          const targetChar = String(rec.characterName || '').trim();
+          const queueKey = targetChar ? targetChar.toLowerCase() : '__untagged__';
+          return enqueueForKey(queueKey, async () => {
+            const loadedChar = String(bState.build?.characterName || '').trim();
+            const hasMatchingPendingInLoaded = Boolean(
+              rec.questionId &&
+              Array.isArray(bState.memory?.chatMessages) &&
+              bState.memory.chatMessages.some((m) =>
+                m && m.role === 'assistant' &&
+                (m.questionId === rec.questionId || String(m.text || '').includes(rec.questionId))
+              )
+            );
+            // Strict character routing: untagged/legacy answers (no characterName) ONLY enter the
+            // loaded character if a matching pending questionId actually belongs to this character!
+            const matchesLoaded = Boolean(
+              bState.memory &&
+              loadedChar &&
+              (targetChar
+                ? targetChar.toLowerCase() === loadedChar.toLowerCase()
+                : hasMatchingPendingInLoaded)
+            );
+            if (matchesLoaded) {
+              bState.memory.chatMessages = Array.isArray(bState.memory.chatMessages) ? bState.memory.chatMessages : [];
+              const { changed } = upsertMessageIntoList(bState.memory.chatMessages, rec, msg);
+              if (changed && api.pobSaveMemory) {
+                await api.pobSaveMemory(loadedChar, {
+                  ...bState.memory,
+                  upsertLocalAgentMessage: msg,
+                }).catch(() => {});
+              }
+              if (changed) renderCoachThread();
+              return true;
+            }
+            if (targetChar && api.pobLoadMemory && api.pobSaveMemory) {
+              try {
+                const loaded = await api.pobLoadMemory(targetChar);
+                const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
+                targetMem.chatMessages = Array.isArray(targetMem.chatMessages) ? targetMem.chatMessages : [];
+                const { changed } = upsertMessageIntoList(targetMem.chatMessages, rec, msg);
+                if (changed) {
+                  await api.pobSaveMemory(targetChar, {
+                    ...targetMem,
+                    upsertLocalAgentMessage: msg,
+                  });
+                }
+                return true;
+              } catch {
+                return false;
+              }
+            }
             return false;
-          }
-        }
-        return false;
-      },
+          });
+        };
+      })(),
     };
     return controller;
   }

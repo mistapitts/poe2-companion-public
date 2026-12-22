@@ -83,7 +83,7 @@ npm run dist:win
 
 | Hotkey | Action |
 |---|---|
-| `Ctrl + D` | Open overlay / Price Check hovered item (or chat-linked item) + Waystone Danger |
+| `Ctrl + D` *(auto-switches to `F2` with WASD)* | Open overlay / Price Check hovered item (or chat-linked item) + Waystone Danger |
 | `Alt + Q` | Grab hovered item → Ask AI |
 | `Alt + S` | Snap screenshot → Ask AI |
 | `Alt + A` | Grab BOTH hovered item + screenshot → Ask AI |

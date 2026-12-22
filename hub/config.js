@@ -24,6 +24,13 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
   anthropic: {
     'claude-sonnet-4-5-20250929': PROVIDERS.anthropic.defaultModel,
     'claude-sonnet-4-5': PROVIDERS.anthropic.defaultModel,
+    'claude-sonnet-4-20250514': PROVIDERS.anthropic.defaultModel,
+    'claude-opus-4-20250514': PROVIDERS.anthropic.defaultModel,
+    'claude-opus-4-1-20250805': PROVIDERS.anthropic.defaultModel,
+    'claude-3-7-sonnet-20250219': PROVIDERS.anthropic.defaultModel,
+    'claude-3-7-sonnet-latest': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-haiku-20241022': PROVIDERS.anthropic.defaultModel,
+    'claude-3-5-haiku-latest': PROVIDERS.anthropic.defaultModel,
     'claude-3-5-sonnet-20241022': PROVIDERS.anthropic.defaultModel,
     'claude-3-5-sonnet-20240620': PROVIDERS.anthropic.defaultModel,
     'claude-3-5-sonnet-latest': PROVIDERS.anthropic.defaultModel,
@@ -54,9 +61,18 @@ function inferModelProviderFamily(modelId) {
 
 function isModelCompatibleWithProvider(modelId, providerId) {
   const clean = String(modelId || '').trim();
-  if (!clean) return true;
-  if (!providerId || providerId === 'ollama' || providerId === 'openrouter') return true;
+  if (!clean || !providerId) return true;
   const family = inferModelProviderFamily(clean);
+  if (providerId === 'openrouter') {
+    // OpenRouter requires vendor-prefixed IDs (e.g. anthropic/claude-sonnet-5-6); reject bare native vendor IDs like claude-sonnet-5-6.
+    if (family && family !== 'openrouter') return false;
+    return true;
+  }
+  if (providerId === 'ollama') {
+    // Local Ollama model tags should not receive stale cloud provider overrides (e.g. claude-*, gemini-*, grok-*, vendor/model).
+    if (family === 'anthropic' || family === 'gemini' || family === 'xai' || family === 'openrouter') return false;
+    return true;
+  }
   if (!family) return true;
   return family === providerId;
 }
@@ -196,8 +212,11 @@ function loadConfig(settingsPath) {
       const migrateOverride = (defOv, savedOv) => {
         const merged = { ...defOv, ...(savedOv || {}) };
         if (merged.model) {
-          const ovProv = PROVIDERS[merged.provider] ? merged.provider : (inferModelProviderFamily(merged.model) || savedProvider);
+          const explicitProv = PROVIDERS[merged.provider] ? merged.provider : null;
+          // Preserve custom Ollama model aliases (e.g. a local Ollama model named "gpt-4o-mini") without cloud migration!
+          const ovProv = explicitProv || (savedProvider === 'ollama' ? 'ollama' : (inferModelProviderFamily(merged.model) || savedProvider));
           merged.model = migrateRetiredModelId(merged.model, ovProv);
+          if (!merged.provider && ovProv) merged.provider = ovProv;
         }
         return merged;
       };
@@ -300,12 +319,21 @@ function applyConfigPatch(current, patch) {
   }
   if (patch.aiFeatureOverrides && typeof patch.aiFeatureOverrides === 'object') {
     next.aiFeatureOverrides = { ...(current.aiFeatureOverrides || {}) };
+    const providerSwitched = Boolean(patch.aiProvider && PROVIDERS[patch.aiProvider] && patch.aiProvider !== current.aiProvider);
     for (const key of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
       if (patch.aiFeatureOverrides[key] && typeof patch.aiFeatureOverrides[key] === 'object') {
         const prev = next.aiFeatureOverrides[key] || { model: '', effort: '' };
         const incoming = patch.aiFeatureOverrides[key];
         const nextModelRaw = incoming.model !== undefined ? String(incoming.model || '').trim() : prev.model;
-        const explicitProv = PROVIDERS[incoming.provider] ? incoming.provider : (incoming.model !== undefined ? next.aiProvider : prev.provider);
+        const prevProv = PROVIDERS[prev.provider] ? prev.provider : (current.aiProvider || next.aiProvider);
+        // If the user switched global provider and the form echoed back the exact previous model without a provider tag,
+        // preserve the model's original provider (so e.g. Ollama's "llama3.2" is NEVER silently reassigned to OpenAI!).
+        const unchangedEchoAcrossSwitch = providerSwitched && !PROVIDERS[incoming.provider] && nextModelRaw && nextModelRaw === prev.model;
+        const explicitProv = PROVIDERS[incoming.provider]
+          ? incoming.provider
+          : unchangedEchoAcrossSwitch
+            ? prevProv
+            : (incoming.model !== undefined ? next.aiProvider : prev.provider);
         const nextModel = nextModelRaw ? migrateRetiredModelId(nextModelRaw, explicitProv || next.aiProvider) : '';
         next.aiFeatureOverrides[key] = {
           model: nextModel,
@@ -496,6 +524,9 @@ module.exports = {
   atomicWriteJson,
   loadConfig,
   saveConfig,
+  applyConfigPatch,
+  isModelCompatibleWithProvider,
+  migrateRetiredModelId,
   createConfigStore,
   isProviderReady,
   resolveFeatureAi,

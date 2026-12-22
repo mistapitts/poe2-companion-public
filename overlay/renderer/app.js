@@ -1553,6 +1553,7 @@ function openModal(tab = 'ask') {
   state.modalOpen = true;
   $('modal-shell').classList.remove('hidden');
   api.setInteractive(true);
+  syncPriceCheckHotkeyUi(state.clientConfig);
   switchTab(tab);
 }
 
@@ -2697,12 +2698,27 @@ function exitAskCoachMode({ silent = true } = {}) {
 async function lookupRitualItemByName(rawInput = '') {
   const box = $('price-ritual-result');
   if (!box) return;
-  const cleaned = String(rawInput || '')
+  const rawStr = String(rawInput || '').trim();
+  // Preserve multi-line OCR variant context (e.g. "Trampletoe\nRunemastered Trimmed Greaves")
+  // when the player refreshes "Check Price" on the same visible item name without editing it!
+  let effectiveInput = rawStr;
+  if (rawStr && !rawStr.includes('\n') && state.ritualLastBaseQuery && state.ritualLastFullInput &&
+      rawStr.toLowerCase() === state.ritualLastBaseQuery.toLowerCase()) {
+    effectiveInput = state.ritualLastFullInput;
+  }
+  const cleaned = effectiveInput
     .replace(/\r/g, '\n')
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l.length >= 3 && !/^(tribute|favour|favor|defer|deferred|ritual|cost|click|right click|\d[\d,]*\s*tribute)/i.test(l));
-  const bestQuery = cleaned[0] || String(rawInput || '').trim();
+  const bestQuery = cleaned[0] || effectiveInput;
+  if (cleaned.length >= 2) {
+    state.ritualLastFullInput = cleaned.join('\n');
+    state.ritualLastBaseQuery = bestQuery;
+  } else if (rawStr.toLowerCase() !== String(state.ritualLastBaseQuery || '').toLowerCase()) {
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  }
   if (!bestQuery) {
     box.innerHTML = '<span>No item name detected. Type a Ritual item name above or click <strong>🔮 Snip Ritual Item (OCR)</strong>!</span>';
     box.classList.remove('hidden');
@@ -2809,7 +2825,7 @@ async function lookupRitualItemByName(rawInput = '') {
     if (!requestedSpecialTokens.length) return false;
     const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
     if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
-    return requestedSpecialTokens.every((tok) => hay.includes(tok));
+    return requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)));
   };
   const seen = new Set();
   const uniqueMatches = matches
@@ -3122,9 +3138,9 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
         baseUrl,
       }),
     });
+    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     state.providerModelsCache = state.providerModelsCache || {};
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
-    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     state.fetchedModels = state.providerModelsCache[provider];
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
@@ -3159,12 +3175,19 @@ function syncProviderUiFields() {
   if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = state.hubSettings?.goalTriageMode || 'math';
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = state.hubSettings?.goalTriageMode || 'math';
   const ov = state.hubSettings?.aiFeatureOverrides || {};
+  const savedGlobalProvider = state.hubSettings?.aiProvider || 'gemini';
   for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
-    if ($(`ai-ov-${fk}-model`)) $(`ai-ov-${fk}-model`).value = ov[fk]?.model || '';
-    if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = ov[fk]?.effort || '';
+    const entry = ov[fk] || {};
+    const entryProvider = entry.provider || savedGlobalProvider;
+    const sameProvider = !entry.model || entryProvider === providerId;
+    if ($(`ai-ov-${fk}-model`)) {
+      $(`ai-ov-${fk}-model`).value = sameProvider ? (entry.model || '') : '';
+      $(`ai-ov-${fk}-model`).dataset.overrideProvider = providerId;
+    }
+    if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = entry.effort || '';
   }
-  renderPublicCouncilSettingsEditor({ resetFromSettings: true });
-  syncInlineBuildCouncilControls({ resetFromSettings: true });
+  renderPublicCouncilSettingsEditor({ resetFromSettings: false });
+  syncInlineBuildCouncilControls({ resetFromSettings: false });
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
@@ -3568,9 +3591,12 @@ async function saveAiSettings() {
 
   const aiFeatureOverrides = {};
   for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
+    const modelInputEl = $(`ai-ov-${fk}-model`);
+    const cleanModel = modelInputEl ? modelInputEl.value.trim() : '';
     aiFeatureOverrides[fk] = {
-      model: $(`ai-ov-${fk}-model`) ? $(`ai-ov-${fk}-model`).value.trim() : '',
+      model: cleanModel,
       effort: $(`ai-ov-${fk}-effort`) ? $(`ai-ov-${fk}-effort`).value : '',
+      ...(cleanModel ? { provider } : {}),
     };
   }
   const goalTriageMode = $('ai-goal-triage-mode') ? $('ai-goal-triage-mode').value : 'math';
@@ -3621,6 +3647,23 @@ function connectLocalEventStream() {
   const tokenParam = state.localApiToken ? `?token=${encodeURIComponent(state.localApiToken)}` : '';
   const es = new EventSource(`${state.apiBase}/api/events${tokenParam}`);
   state.eventSource = es;
+  const replayAnsweredCoachQuestions = async () => {
+    try {
+      if (typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer !== 'function') return;
+      const qRes = await localFetch('/api/agent/questions');
+      for (const q of (qRes?.questions || [])) {
+        if (q?.status === 'answered' && q.answer && (q.feature === 'buildCoach' || String(q.zone || '').trim().toLowerCase() === 'build coach')) {
+          await window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer({
+            ...q.answer,
+            questionId: q.answer.questionId || q.id,
+            characterName: q.characterName || q.answer.characterName || '',
+          });
+        }
+      }
+    } catch { /* non-fatal */ }
+  };
+  es.addEventListener('open', () => { replayAnsweredCoachQuestions(); });
+  replayAnsweredCoachQuestions();
   es.addEventListener('agent:answer', (ev) => {
     try {
       const rec = JSON.parse(ev.data);
@@ -4446,7 +4489,9 @@ function applySlimModeConfig() {
 }
 
 async function populateSettingsForm() {
-  const c = state.clientConfig || (await api.getClientConfig());
+  const c = api.getClientConfig
+    ? await api.getClientConfig().then((fresh) => { if (fresh) state.clientConfig = fresh; return fresh || state.clientConfig || {}; }).catch(() => state.clientConfig || {})
+    : (state.clientConfig || {});
   renderAutoCharacterStrip();
   renderSettingsEditors(c);
 
@@ -4529,7 +4574,8 @@ function syncPriceCheckHotkeyUi(cfg = state.clientConfig) {
       ? `WASD movement detected in PoE 2 — active Price Check hotkey is ${effPriceDisplay}. Change it here anytime.`
       : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
   }
-  if (c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
+  const isOverlayVisible = Boolean(state.modalOpen || state.tutorialOpen);
+  if (isOverlayVisible && c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
     state._wasdNoticeShown = true;
     showToast('WASD Detected — Price Check Set to F2', 'Press F2 to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.');
     api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
@@ -5834,6 +5880,11 @@ async function init() {
     });
   }
   api.onCharacterUpdated(applyCharacterUpdate);
+  api.onClientConfigUpdated?.((nextCfg) => {
+    if (!nextCfg) return;
+    state.clientConfig = nextCfg;
+    syncPriceCheckHotkeyUi(nextCfg);
+  });
   api.onWhisper((whisper) => showWhisperBar(whisper));
   refreshVerisiumDialogueStatus({ rerender: true });
   api.onVerisiumEvent?.(async (ev) => {

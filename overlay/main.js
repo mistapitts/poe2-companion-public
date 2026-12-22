@@ -742,9 +742,15 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
     if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
     const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
+    const definiteNoDispatch = res?.ok === false && (res.value === 'not-focused' || res.value === 'invalid-key' || res.reason === 'not-focused');
     if (res?.ok && res.value === 'dispatched') {
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
       return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
+    }
+    if (!definiteNoDispatch) {
+      // A delayed or lost native acknowledgement (e.g., >1500ms helper timeout) may STILL have delivered
+      // the pause key to PoE 2 — record _lastDispatchedAt so a stale combat frame never sends a second toggle!
+      maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
     }
     return { paused: false, inSafeZone, reason: 'pause-failed' };
   };
@@ -920,6 +926,35 @@ function unregisterPoe2Macros() {
 
 let hotkeyRegistrationErrors = [];
 let activeRegisteredPriceCheckHotkey = null;
+let wantsFocusScopedAutoF2 = false;
+let activeFocusScopedAutoF2 = false;
+
+function unregisterFocusScopedAutoF2() {
+  if (!activeFocusScopedAutoF2) return;
+  try { globalShortcut.unregister('F2'); } catch { /* ignore */ }
+  activeFocusScopedAutoF2 = false;
+}
+
+function registerFocusScopedAutoF2() {
+  if (!wantsFocusScopedAutoF2 || activeFocusScopedAutoF2) return;
+  try {
+    if (globalShortcut.register('F2', () => triggerPriceCheck({ fromHotkey: true }))) {
+      activeFocusScopedAutoF2 = true;
+    }
+  } catch { /* ignore */ }
+}
+
+function notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('overlay:client-config-updated', {
+      ...cfg,
+      poe2WasdDetected: wasdDetected,
+      effectivePriceCheckHotkey: effectivePriceCheckKey,
+      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(effectivePriceCheckKey),
+    });
+  } catch { /* ignore */ }
+}
 
 function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChanged = false } = {}) {
   const wasdDetected = detectPoe2WasdMode();
@@ -929,22 +964,29 @@ function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChang
     customized: Boolean(cfg.priceCheckHotkeyCustomized),
   });
   let currentCfg = cfg;
+  let hotkeyChanged = false;
   if (persist && !cfg.priceCheckHotkeyCustomized && cfg.hotkeys?.priceCheck !== effectivePriceCheckKey) {
     if (wasdDetected === true) {
       currentCfg = saveClientConfig({
         hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
         wasdAutoSwitchedNoticePending: true,
       });
+      hotkeyChanged = true;
     } else if (wasdDetected === false) {
       currentCfg = saveClientConfig({
         hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
         wasdAutoSwitchedNoticePending: false,
       });
+      hotkeyChanged = true;
     }
   }
-  if (reRegisterIfChanged && acceptedServicesStarted && activeRegisteredPriceCheckHotkey && activeRegisteredPriceCheckHotkey !== effectivePriceCheckKey) {
+  const registeredChanged = Boolean(activeRegisteredPriceCheckHotkey && activeRegisteredPriceCheckHotkey !== effectivePriceCheckKey);
+  if (reRegisterIfChanged && acceptedServicesStarted && registeredChanged) {
     registerPrimaryHotkeys(currentCfg);
     if (tray) updateTrayStatusMenu();
+  }
+  if (hotkeyChanged || registeredChanged) {
+    notifyRendererClientConfig(currentCfg, wasdDetected, effectivePriceCheckKey);
   }
   return { cfg: currentCfg, wasdDetected, effectivePriceCheckKey };
 }
@@ -952,12 +994,16 @@ function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChang
 function registerPrimaryHotkeys(cfg) {
   globalShortcut.unregisterAll();
   registeredPoe2MacroKeys = [];
+  activeFocusScopedAutoF2 = false;
   hotkeyRegistrationErrors = [];
 
   const synced = resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: false });
   const hk = synced.cfg.hotkeys || cfg.hotkeys;
   const effectivePriceCheckKey = synced.effectivePriceCheckKey;
   activeRegisteredPriceCheckHotkey = effectivePriceCheckKey;
+  // Automatic WASD F2 must NEVER remain globally captured outside PoE 2 (would hijack F2 Rename in Explorer/Excel!).
+  // Scope it strictly to PoE 2 foreground focus alongside F5-F8 quick-chat macros.
+  wantsFocusScopedAutoF2 = Boolean(!synced.cfg.priceCheckHotkeyCustomized && effectivePriceCheckKey === 'F2');
 
   const tryReg = (name, accel, fn) => {
     if (!accel) return;
@@ -977,7 +1023,11 @@ function registerPrimaryHotkeys(cfg) {
   tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
   tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
   tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
-  tryReg('Price Check', effectivePriceCheckKey, () => triggerPriceCheck({ fromHotkey: true }));
+  if (wantsFocusScopedAutoF2) {
+    if (lastPoe2Focused) registerFocusScopedAutoF2();
+  } else {
+    tryReg('Price Check', effectivePriceCheckKey, () => triggerPriceCheck({ fromHotkey: true }));
+  }
   tryReg('Open Overlay', hk.drawer, async () => {
     const pauseInfo = await maybePausePoe2BeforeOpening();
     dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
@@ -1026,6 +1076,12 @@ async function syncPoe2FocusAndMacros() {
   lastPoe2Focused = inPoe2;
 
   const cfg = loadClientConfig();
+
+  if (inPoe2 && wantsFocusScopedAutoF2 && !activeFocusScopedAutoF2) {
+    registerFocusScopedAutoF2();
+  } else if (!inPoe2 && activeFocusScopedAutoF2) {
+    unregisterFocusScopedAutoF2();
+  }
 
   if (inPoe2 && registeredPoe2MacroKeys.length === 0) {
     if (!global._poe2MacroLastAt) global._poe2MacroLastAt = new Map();
