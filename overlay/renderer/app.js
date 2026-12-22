@@ -451,9 +451,17 @@ function getEffectiveBuildContext() {
 }
 
 function renderAutoCharacterStrip() {
-  const text = getEffectiveBuildContext();
   const askEl = $('ask-char-banner');
   const setEl = $('settings-auto-char');
+  if (state.autoCharacterUnverified) {
+    if (askEl) {
+      askEl.textContent = 'Waiting to confirm character from PoE2 log…';
+      askEl.classList.remove('hidden');
+    }
+    if (setEl) setEl.textContent = 'Waiting to confirm active character from PoE2 Client.txt…';
+    return;
+  }
+  const text = getEffectiveBuildContext();
   if (text) {
     askEl.textContent = `Auto-Tracked Character: ${text}`;
     askEl.classList.remove('hidden');
@@ -895,7 +903,11 @@ function isRealCharacterName(name = '') {
 async function syncPobQuestBuffsIntoCharProgress(build) {
   const qb = build?.pobQuestBuffs;
   if (!qb || !qb.detected) return false;
-  if (build?.source === 'pob2-paste') return false;
+  const src = String(build?.source || '').trim().toLowerCase();
+  const impSrc = String(build?.importSource || '').trim().toLowerCase();
+  // Block manual/pasted build imports (both canonical 'pob2-paste' and legacy 'manual-paste'); only sync verified 'pob2' character imports!
+  if (src === 'pob2-paste' || src === 'manual-paste' || impSrc === 'pob2-paste' || impSrc === 'manual-paste') return false;
+  if (src !== 'pob2') return false;
   const buildChar = String(build?.characterName || '').trim();
   if (!isRealCharacterName(buildChar)) return false;
   const targetKey = buildChar.toLowerCase();
@@ -1638,8 +1650,25 @@ function switchTab(tab) {
 // CURRENCY RATES
 // ==========================================
 function formatCurrencyRateDisplay(r, divineRate) {
-  const ex = Number(r?.exaltedValue || 0);
-  if (!ex || ex <= 0) return `${r?.exaltedValue ?? '?'} ex`;
+  const hasVerifiedEx =
+    r?.exaltedConversionVerified === true &&
+    r?.exaltedValue !== null &&
+    r?.exaltedValue !== undefined &&
+    Number.isFinite(Number(r.exaltedValue)) &&
+    Number(r.exaltedValue) > 0;
+  if (!hasVerifiedEx) {
+    const rawVal = Number(r?.originalValue ?? r?.primaryValue ?? r?.divineValue ?? 0);
+    const rawCur = String(r?.originalCurrency || r?.primaryCurrency || (Number(r?.divineValue) > 0 ? 'divine' : '')).trim().toLowerCase();
+    const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : (rawCur || 'unverified');
+    if (Number.isFinite(rawVal) && rawVal > 0 && rawCur) {
+      const valStr = rawVal >= 10 ? Number(rawVal.toFixed(1)) : Number(rawVal.toFixed(2));
+      return rawCur === 'divine'
+        ? `<span style="color:#f5d08a;font-weight:700;">${valStr} div</span>`
+        : `${valStr} ${escapeHtml(curShort)}`;
+    }
+    return 'Price unavailable';
+  }
+  const ex = Number(r.exaltedValue);
   const exStr = `${ex >= 10 ? Number(ex.toFixed(1)) : Number(ex.toFixed(2))} ex`;
   const effectiveDivRate = Number(divineRate || 0);
   let divVal = Number(r?.divineValue || 0);
@@ -1874,7 +1903,7 @@ function renderAskChips({ flash = false } = {}) {
     const c = document.createElement('span');
     c.className = 'chip';
     c.innerHTML = `⚔ Item: ${escapeHtml(firstLine.slice(0, 32))} <button type="button" title="Remove item">×</button>`;
-    c.querySelector('button').onclick = () => { state.askAttachments.itemText = ''; renderAskChips(); };
+    c.querySelector('button').onclick = () => { state.askAttachments.itemText = ''; state.askDraftId += 1; renderAskChips(); };
     chips.appendChild(c);
     summaryParts.push('1 item');
   }
@@ -1889,6 +1918,7 @@ function renderAskChips({ flash = false } = {}) {
     c.querySelector('button').onclick = () => {
       state.askAttachments.screenshots = [];
       state.askAttachments.screenshotBase64 = null;
+      state.askDraftId += 1;
       renderAskChips();
     };
     chips.appendChild(c);
@@ -1904,6 +1934,7 @@ function renderAskChips({ flash = false } = {}) {
           next.splice(Number(btn.dataset.askSnipIdx), 1);
           state.askAttachments.screenshots = next;
           state.askAttachments.screenshotBase64 = next[0] || null;
+          state.askDraftId += 1;
           renderAskChips();
         });
       });
@@ -1917,7 +1948,7 @@ function renderAskChips({ flash = false } = {}) {
     const c = document.createElement('span');
     c.className = 'chip';
     c.innerHTML = `🎤 Voice clip (${state.askAttachments.audioDurationSec}s) <button type="button" title="Remove voice clip">×</button>`;
-    c.querySelector('button').onclick = () => { state.askAttachments.audioBase64 = null; state.askAttachments.audioDurationSec = 0; renderAskChips(); };
+    c.querySelector('button').onclick = () => { state.askAttachments.audioBase64 = null; state.askAttachments.audioDurationSec = 0; state.askDraftId += 1; renderAskChips(); };
     chips.appendChild(c);
     summaryParts.push('1 voice clip');
   }
@@ -2286,7 +2317,7 @@ function startFallbackDictationRecorder(stream, sid) {
   $('ask-live-dictation-bar')?.classList.remove('hidden', 'countdown');
   startMicLevelVisualizer(stream);
 
-  const recDraftId = state.askDraftId;
+  const recSubmitSeq = state.askSubmitSeq || 0;
   recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data); };
   recorder.onstop = () => {
     const shouldDiscard = ld.discardOnStop || sid !== ld.seq;
@@ -2308,7 +2339,7 @@ function startFallbackDictationRecorder(stream, sid) {
           method: 'POST',
           body: JSON.stringify({ audioBase64: audioDataUrl, audioMimeType: mimeType.split(';')[0] }),
         });
-        if (res?.ok && res.text && state.askDraftId === recDraftId) {
+        if (res?.ok && res.text && (state.askSubmitSeq || 0) === recSubmitSeq) {
           const inp = $('ask-input');
           const prefix = inp.value.trim();
           inp.value = prefix ? `${prefix} ${res.text}` : res.text;
@@ -2319,10 +2350,11 @@ function startFallbackDictationRecorder(stream, sid) {
           return;
         }
       } catch { /* fallback to attached audio clip */ }
-      if (state.askDraftId === recDraftId) {
+      if ((state.askSubmitSeq || 0) === recSubmitSeq) {
         state.askAttachments.audioBase64 = audioDataUrl;
         state.askAttachments.audioMimeType = mimeType.split(';')[0];
         state.askAttachments.audioDurationSec = Math.max(1, Math.round((Date.now() - state.recordStartedAt) / 1000));
+        state.askDraftId += 1;
         renderAskChips();
         $('ask-status').textContent = 'Voice clip ready — press Enter or click Send.';
         $('ask-status').classList.remove('hidden');
@@ -2627,8 +2659,8 @@ function renderAskChatThread() {
       const codeBtn = m.pobShareCode
         ? `<div class="form-actions" style="margin-top:6px;"><button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(m.pobShareCode)}">📋 Copy Simulated PoB2 Tree Code</button></div>`
         : '';
-      const fbHtml = m.appFeedback?.title && window.POE2_BUILD_COACH_BRIDGE?.buildPublicFeedbackIssueUrl
-        ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-url="${escapeHtml(window.POE2_BUILD_COACH_BRIDGE.buildPublicFeedbackIssueUrl(m.appFeedback))}">🐛 Report to GitHub</button></div>`
+      const fbHtml = m.appFeedback?.title
+        ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-feedback="${escapeHtml(JSON.stringify(m.appFeedback))}">🐛 Review &amp; Report</button></div>`
         : '';
       const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
         ? m.clarifyingQuestions.map((cq) => {
@@ -2676,11 +2708,60 @@ function renderAskChatThread() {
   });
   el.querySelectorAll('.ask-coach-gh-issue-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.url) api.openExternal?.(btn.dataset.url);
+      try {
+        const fb = btn.dataset.feedback ? JSON.parse(btn.dataset.feedback) : null;
+        if (fb && typeof window.POE2_OPEN_FEEDBACK_REVIEW === 'function') {
+          window.POE2_OPEN_FEEDBACK_REVIEW(fb);
+          return;
+        }
+      } catch { /* ignore */ }
+      if (btn.dataset.url && typeof window.POE2_OPEN_FEEDBACK_REVIEW === 'function') {
+        window.POE2_OPEN_FEEDBACK_REVIEW({ title: 'Build Coach Feedback', detail: '', fallbackUrl: btn.dataset.url });
+      }
     });
   });
   el.scrollTop = el.scrollHeight;
 }
+
+function scrubFeedbackTextLocally(raw) {
+  let out = String(raw || '').trim();
+  const charName = String(state.autoCharacter?.name || '').trim();
+  if (charName.length >= 3 && !/^(exile|player)$/i.test(charName)) {
+    const escRe = charName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${escRe}\\b`, 'gi'), '[redacted]');
+  }
+  out = out.replace(/\b(sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g, '[redacted-key]');
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]');
+  out = out.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"',}\]]+/gi, '$1<USER>');
+  out = out.replace(/(\/Users\/|\/home\/)[^/\s"',}\]]+/g, '$1<USER>');
+  out = out.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[redacted-account]');
+  out = out.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]');
+  return out;
+}
+
+function openPublicFeedbackReviewModal(fb) {
+  if (!fb || !fb.title) return;
+  const modal = $('feedback-review-modal');
+  const titleInp = $('feedback-review-title-input');
+  const bodyInp = $('feedback-review-body-input');
+  const prefix = fb.kind === 'bug' ? '[Bug]' : '[Suggestion]';
+  const defaultTitle = scrubFeedbackTextLocally(`${prefix} (${fb.area || 'shopper'}) ${fb.title}`).slice(0, 180);
+  const defaultBody = scrubFeedbackTextLocally([
+    `### Build Coach Self-Audit (${fb.kind === 'bug' ? 'Bug Report' : 'Improvement Suggestion'})`,
+    `- **Area:** ${fb.area || 'shopper'}`,
+    `- **Severity:** ${fb.severity || 'medium'}`,
+    '',
+    fb.detail || '',
+    fb.evidence ? `\n### PoB2 / App Evidence\n${fb.evidence}` : '',
+    '\n*Reviewed and submitted manually by user via PoE2 Companion.*',
+  ].filter(Boolean).join('\n'));
+  if (!modal || !titleInp || !bodyInp) return;
+  titleInp.value = defaultTitle;
+  bodyInp.value = defaultBody;
+  modal.classList.remove('hidden');
+  titleInp.focus();
+}
+window.POE2_OPEN_FEEDBACK_REVIEW = openPublicFeedbackReviewModal;
 
 function isCharacterBuildQuestion(q = '') {
   const s = String(q || '').trim().toLowerCase();
@@ -2744,6 +2825,7 @@ function renderAskCoachChips() {
   el.querySelectorAll('[data-coach-chip-rm]').forEach((b) => {
     b.addEventListener('click', () => {
       state.askCoachChips.splice(Number(b.dataset.coachChipRm), 1);
+      state.askDraftId += 1;
       renderAskCoachChips();
     });
   });
@@ -2811,7 +2893,8 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   box.innerHTML = `<span>🔮 Looking up live prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
   box.classList.remove('hidden');
 
-  const league = $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  const currentPriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  const league = currentPriceLeague();
   const cats = ['Ritual', 'Currency', 'Fragments', 'Runes', 'SoulCores', 'Delirium', 'Essences', 'LineageSupportGems', 'Idols', 'UniqueWeapons', 'UniqueArmours', 'UniqueAccessories', 'UniqueFlasks', 'UniqueJewels'];
   const matches = [];
   let divRate = 0;
@@ -2862,7 +2945,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     const results = await Promise.all(
       cats.map((cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat)}`).catch(() => null))
     );
-    if (priceSeq !== state.priceParseSeq) return;
+    if (priceSeq !== state.priceParseSeq || currentPriceLeague() !== league) return;
     for (const r of results) {
       if (!r) continue;
       succeededCount += 1;
@@ -2881,7 +2964,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     }
   } catch { /* non-fatal */ }
 
-  if (priceSeq !== state.priceParseSeq) return;
+  if (priceSeq !== state.priceParseSeq || currentPriceLeague() !== league) return;
 
   const queryJoined = candidateLines.join(' ');
   const foilTokenRe = /\b(?:reliquary|foil|relic)\b/i;
@@ -2960,7 +3043,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
         ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>`
         : '';
     const rows = uniqueMatches.map((m) => {
-      const hasVerifiedEx = m.exaltedConversionVerified !== false && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue));
+      const hasVerifiedEx = m.exaltedConversionVerified === true && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue)) && Number(m.exaltedValue) > 0;
       let priceLabel = '';
       if (hasVerifiedEx) {
         const ex = Number(m.exaltedValue);
@@ -2970,8 +3053,8 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
         const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
         priceLabel = `${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${divStr}`;
       } else {
-        const rawPrimary = Number(m.primaryValue ?? m.divineValue ?? 0);
-        const rawCur = String(m.primaryCurrency || (Number(m.divineValue) > 0 ? 'divine' : 'primary')).trim().toLowerCase();
+        const rawPrimary = Number(m.originalValue ?? m.primaryValue ?? m.divineValue ?? 0);
+        const rawCur = String(m.originalCurrency || m.primaryCurrency || (Number(m.divineValue) > 0 ? 'divine' : 'primary')).trim().toLowerCase();
         const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : rawCur;
         priceLabel = Number.isFinite(rawPrimary) && rawPrimary > 0
           ? `${rawPrimary >= 1 ? `${Math.round(rawPrimary * 100) / 100}` : rawPrimary.toFixed(2)} ${curShort}`
@@ -3013,6 +3096,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {
     return;
   }
   state.askInFlight = true;
+  state.askSubmitSeq = (state.askSubmitSeq || 0) + 1;
   const submittedDraftId = state.askDraftId;
   logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
 
@@ -3809,23 +3893,83 @@ function connectLocalEventStream() {
   const tokenParam = state.localApiToken ? `?token=${encodeURIComponent(state.localApiToken)}` : '';
   const es = new EventSource(`${state.apiBase}/api/events${tokenParam}`);
   state.eventSource = es;
-  const replayAnsweredCoachQuestions = async () => {
+  if (!state.deliveredAskQuestionVersions) state.deliveredAskQuestionVersions = new Map();
+  const deliverAskAgentAnswer = (rec, { isReplay = false } = {}) => {
+    if (!rec || !rec.answer) return;
+    const qid = String(rec.questionId || '').trim();
+    const verKey = `${Number(rec.answerRevision || 0)}|${String(rec.answeredAt || '')}|${String(rec.answer || '').length}|${String(rec.answer || '').slice(0, 64)}`;
+    if (qid && state.deliveredAskQuestionVersions.get(qid) === verKey) return;
+    if (qid) state.deliveredAskQuestionVersions.set(qid, verKey);
+
+    const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
+    state.lastAskQA = {
+      title: rec.title,
+      body: rec.answer,
+      zone: rec.zone || '',
+      sourceQuestionId: qid || undefined,
+      ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
+        ? { answerRevision: Number(rec.answerRevision) }
+        : {}),
+    };
+    $('ask-last-title').textContent = `${badge} — ${rec.title}`;
+    $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
+    $('ask-last-answer-box').classList.remove('hidden');
+    $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
+    $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+
+    // Avoid duplicating the same answered questionId in persisted Ask chat history across reconnect/restart replays
+    const store = loadAskChatStore();
+    const alreadyInStore = Boolean(
+      qid &&
+      [...store.active, ...store.archived].some(
+        (m) => m && m.role === 'assistant' && m.sourceQuestionId === qid && m.answerVersionKey === verKey
+      )
+    );
+    if (!alreadyInStore) {
+      appendAskChatMessage({
+        role: 'assistant',
+        badge,
+        meta: rec.zone || qid || '',
+        text: rec.answer || '',
+        sourceQuestionId: qid || undefined,
+        answerVersionKey: verKey,
+      });
+    }
+    if (!isReplay || !alreadyInStore) {
+      notifyAiResponseReady({
+        badge: `${badge} Replied`,
+        meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${qid}`,
+        preview: rec.tldr || rec.answer || rec.title || '',
+        targetTab: 'ask',
+      });
+    }
+  };
+  const replayAnsweredInboxQuestions = async () => {
     try {
-      if (typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer !== 'function') return;
       const qRes = await localFetch('/api/agent/questions');
       for (const q of (qRes?.questions || [])) {
-        if (q?.status === 'answered' && q.answer && (q.feature === 'buildCoach' || String(q.zone || '').trim().toLowerCase() === 'build coach')) {
-          await window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer({
-            ...q.answer,
-            questionId: q.answer.questionId || q.id,
-            characterName: q.characterName || q.answer.characterName || '',
-          }, { isReplay: true });
+        if (q?.status !== 'answered' || !q.answer) continue;
+        const payload = {
+          ...q.answer,
+          questionId: q.answer.questionId || q.id,
+          feature: q.feature || q.answer.feature || '',
+          zone: q.zone || q.answer.zone || '',
+          title: q.answer.title || q.question || q.id,
+          characterName: q.characterName || q.answer.characterName || '',
+        };
+        const isCoach = payload.feature === 'buildCoach' || String(payload.zone || '').trim().toLowerCase() === 'build coach';
+        if (isCoach) {
+          if (typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer === 'function') {
+            await window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer(payload, { isReplay: true });
+          }
+        } else {
+          deliverAskAgentAnswer(payload, { isReplay: true });
         }
       }
     } catch { /* non-fatal */ }
   };
-  es.addEventListener('open', () => { replayAnsweredCoachQuestions(); });
-  replayAnsweredCoachQuestions();
+  es.addEventListener('open', () => { replayAnsweredInboxQuestions(); });
+  replayAnsweredInboxQuestions();
   es.addEventListener('agent:answer', (ev) => {
     try {
       const rec = JSON.parse(ev.data);
@@ -3846,28 +3990,7 @@ function connectLocalEventStream() {
         return;
       }
 
-      state.lastAskQA = {
-        title: rec.title,
-        body: rec.answer,
-        zone: rec.zone || '',
-        sourceQuestionId: rec.questionId || undefined,
-        ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
-          ? { answerRevision: Number(rec.answerRevision) }
-          : {}),
-      };
-      $('ask-last-title').textContent = `${badge} — ${rec.title}`;
-      $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
-      $('ask-last-answer-box').classList.remove('hidden');
-      $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
-      $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
-
-      appendAskChatMessage({ role: 'assistant', badge, meta: rec.zone || rec.questionId || '', text: rec.answer || '' });
-      notifyAiResponseReady({
-        badge: `${badge} Replied`,
-        meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${rec.questionId}`,
-        preview: rec.tldr || rec.answer || rec.title || '',
-        targetTab: 'ask',
-      });
+      deliverAskAgentAnswer(rec, { isReplay: false });
       loadKbList();
     } catch { /* ignore */ }
   });
@@ -4045,7 +4168,12 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
 
 async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   const autoSeq = ++state.priceAutoSeq;
-  const isCurrent = () => parseSeq === state.priceParseSeq && autoSeq === state.priceAutoSeq && state.parsedItem === item;
+  const activePriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  const isCurrent = () =>
+    parseSeq === state.priceParseSeq &&
+    autoSeq === state.priceAutoSeq &&
+    state.parsedItem === item &&
+    activePriceLeague() === league;
   clearAutoPriceCard();
   showAutoPriceStatus('', 'Checking comparable equipment on PoE 2 Trade…');
   try {
@@ -4099,13 +4227,14 @@ async function loadPriceCheckItem(rawText) {
     topStatus.classList.remove('hidden');
   }
   const activeFilter = getActiveDangerFilter();
+  const activePriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
   try {
-    const league = $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+    const league = activePriceLeague();
     const data = await localFetch('/api/item/parse', {
       method: 'POST',
       body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [], league }),
     });
-    if (seq !== state.priceParseSeq) return;
+    if (seq !== state.priceParseSeq || activePriceLeague() !== league) return;
     $('price-search-status').textContent = '';
     if (topStatus) { topStatus.textContent = ''; topStatus.classList.add('hidden'); }
     renderParsedItem(data.item, data.waystoneDanger, activeFilter.name, data.craftEval, data.ninjaMatch);
@@ -4199,7 +4328,13 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
       const stackHtml =
         ninjaMatch.stackCount > 1
           ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${ninjaMatch.stackCount}x):</strong> ${formatCurrencyRateDisplay(
-              { exaltedValue: ninjaMatch.stackTotalExalted, divineValue: ninjaMatch.stackTotalDivine },
+              {
+                exaltedValue: ninjaMatch.stackTotalExalted,
+                divineValue: ninjaMatch.stackTotalDivine,
+                originalValue: ninjaMatch.stackTotalOriginalValue,
+                originalCurrency: ninjaMatch.originalCurrency,
+                exaltedConversionVerified: ninjaMatch.exaltedConversionVerified,
+              },
               ninjaMatch.divineExaltedRate
             )}</div>`
           : '';
@@ -4763,9 +4898,9 @@ function syncPriceCheckHotkeyUi(cfg = state.clientConfig) {
       : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
   }
   const isOverlayVisible = Boolean(state.modalOpen || state.tutorialOpen);
-  if (isOverlayVisible && c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
+  if (isOverlayVisible && effPriceKey === 'F2' && c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
     state._wasdNoticeShown = true;
-    showToast('WASD Detected — Price Check Set to F2', 'Press F2 to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.');
+    showToast(`WASD Detected — Price Check Set to ${effPriceDisplay}`, `Press ${effPriceDisplay} to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.`);
     api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
   }
 }
@@ -4902,6 +5037,7 @@ async function init() {
     footerVerEl.textContent = `PoE2 Companion v${liveVer}`;
   }
   state.autoCharacter = state.clientConfig.autoCharacter || null;
+  state.autoCharacterUnverified = !state.autoCharacter || state.autoCharacter.identityConfirmed === false;
   applyHudLayout();
   renderAutoCharacterStrip();
   initDragAndResize();
@@ -5629,6 +5765,7 @@ async function init() {
   $('price-manual-details')?.addEventListener('input', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('change', () => { state.priceManualTouched = true; });
   $('price-league-select')?.addEventListener('change', () => {
+    state.priceParseSeq += 1;
     state.priceAutoSeq += 1;
     state.priceSearchSeq += 1;
     state.priceManualTouched = true;
@@ -5664,7 +5801,13 @@ async function init() {
           const unitHtml = formatCurrencyRateDisplay(nm, nm.divineExaltedRate);
           const trendHtml = formatTrendBadge(nm.changePct);
           const stackHtml = nm.stackCount > 1
-            ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${nm.stackCount}x):</strong> ${formatCurrencyRateDisplay({ exaltedValue: nm.stackTotalExalted, divineValue: nm.stackTotalDivine }, nm.divineExaltedRate)}</div>`
+            ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${nm.stackCount}x):</strong> ${formatCurrencyRateDisplay({
+                exaltedValue: nm.stackTotalExalted,
+                divineValue: nm.stackTotalDivine,
+                originalValue: nm.stackTotalOriginalValue,
+                originalCurrency: nm.originalCurrency,
+                exaltedConversionVerified: nm.exaltedConversionVerified,
+              }, nm.divineExaltedRate)}</div>`
             : '';
           nb.innerHTML = `<div><div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(nm.categoryLabel || nm.category)}):</strong> ${unitHtml} ${trendHtml}</div>${stackHtml}</div><div class="form-actions"><button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button></div>`;
           nb.classList.remove('hidden');
@@ -5692,6 +5835,7 @@ async function init() {
   $('price-ask-ai-btn').addEventListener('click', () => {
     if (!state.parsedItem) return;
     state.askAttachments.itemText = state.parsedItem.raw;
+    state.askDraftId += 1;
     renderAskChips();
     switchTab('ask');
   });
@@ -5892,8 +6036,12 @@ async function init() {
     const league = $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast';
     let leagueErr = '';
     try {
+      const prevLeague = state.hubSettings?.poe2League || '';
       const sRes = await localFetch('/api/settings', { method: 'POST', body: JSON.stringify({ poe2League: league }) });
       state.hubSettings = sRes.settings;
+      if (prevLeague && prevLeague !== league) {
+        buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league });
+      }
     } catch (err) {
       leagueErr = err?.message || 'Could not sync league';
     }
@@ -5916,7 +6064,7 @@ async function init() {
       if (diag?.text) {
         await api.copyClipboard(diag.text);
         flashButtonFeedback($('settings-diag-copy-btn'), '✓ Copied!');
-        showToast('Diagnostic Log Copied!', `${diag.eventCount || 0} recent actions & sanitized settings copied (safe to paste in a GitHub Issue!).`);
+        showToast('Diagnostic Summary Copied!', `${diag.eventCount || 0} recent actions & sanitized summary copied — click Preview Log to review before pasting publicly.`);
       } else {
         showToast('No Log Available', 'No diagnostic data was returned.');
       }
@@ -5924,6 +6072,23 @@ async function init() {
       flashButtonFeedback($('settings-diag-copy-btn'), 'Copy Failed', { isError: true });
       showToast('Copy Error', err.message);
     }
+  });
+  $('feedback-review-cancel-btn')?.addEventListener('click', () => {
+    $('feedback-review-modal')?.classList.add('hidden');
+  });
+  $('feedback-review-close-btn')?.addEventListener('click', () => {
+    $('feedback-review-modal')?.classList.add('hidden');
+  });
+  $('feedback-review-confirm-btn')?.addEventListener('click', () => {
+    const title = ($('feedback-review-title-input')?.value || '').trim();
+    const body = ($('feedback-review-body-input')?.value || '').trim();
+    if (!title) {
+      showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
+      return;
+    }
+    const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+    $('feedback-review-modal')?.classList.add('hidden');
+    api.openExternal?.(url);
   });
   $('settings-diag-preview-btn')?.addEventListener('click', async () => {
     const pre = $('settings-diag-preview');
@@ -5970,8 +6135,20 @@ async function init() {
   function describeItemCopyFailure(copyStatus) {
     const s = String(copyStatus || '').trim().toLowerCase();
     if (!s || s === 'ok' || s === 'empty' || s === 'no-item' || s === 'skipped') return '';
-    if (s === 'not-poe2-foreground' || s === 'focus-lost-before-copy' || s === 'focus-lost-after-copy') {
+    if (s === 'not-poe2-foreground' || s === 'not_focused' || s === 'not-focused' || s === 'focus-lost-before-copy' || s === 'focus-lost-after-copy') {
       return 'Path of Exile 2 was not focused while copying the hovered item. Keep the game focused and hover directly over the item.';
+    }
+    if (s === 'keys_held') {
+      return 'Modifier or trigger keys were still held down when copying the item. Tap and release the hotkey cleanly while hovering over the item.';
+    }
+    if (s === 'clipboard-preserve-unsafe') {
+      return 'Skipped item copy to avoid overwriting an unsupported or large item currently on your Windows clipboard. Copy plain text or clear the clipboard, then try again.';
+    }
+    if (s === 'clipboard-changed') {
+      return 'Your Windows clipboard changed during item copy, so your newer clipboard contents were kept. Try the Price Check hotkey again.';
+    }
+    if (s === 'dispatch_failed') {
+      return 'Windows blocked sending the item copy shortcut to Path of Exile 2. Check that the game is focused and not running with higher administrator privileges.';
     }
     if (s === 'clipboard-locked' || s === 'clipboard-failed' || s === 'copy-failed') {
       return 'Windows clipboard was busy while copying the hovered item. Try again in a moment.';
@@ -5989,6 +6166,7 @@ async function init() {
     state.askAttachments.itemText = safeItemText;
     state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
     state.askAttachments.screenshotBase64 = screenshotBase64 || null;
+    state.askDraftId += 1;
     renderAskChips();
     openModal('ask');
     if (!safeItemText && copyStatus) {
@@ -6005,7 +6183,7 @@ async function init() {
     }
     updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
-  api.onOpenPriceCheck(({ itemText, copyStatus, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
     const safeItemText = typeof itemText === 'string' ? itemText : '';
     const fbWrap = $('price-ritual-fallback-wrap');
@@ -6020,8 +6198,10 @@ async function init() {
     } else {
       // No hovered item under cursor -> reopen overlay right back to whichever tab you were last on!
       openModal(state.activeTab || 'ask');
-      const copyErrMsg = describeItemCopyFailure(copyStatus);
-      if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
+      if (fromHotkey !== false) {
+        const copyErrMsg = describeItemCopyFailure(copyStatus);
+        if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
+      }
     }
     updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
@@ -6033,6 +6213,7 @@ async function init() {
     const bridgeChip = await window.POE2_BUILD_COACH_BRIDGE?.attachCopiedItem?.();
     if (bridgeChip) {
       state.askCoachChips.push(bridgeChip);
+      state.askDraftId += 1;
       renderAskCoachChips();
       flashButtonFeedback($('ask-coach-attach-clip-btn'), '✓ Item Attached!', { restoreLabel: '📎 Attach Copied Item' });
       showToast('Item Attached to Build Coach!', bridgeChip.label || 'Copied Item');
@@ -6047,6 +6228,7 @@ async function init() {
     }
     const label = clip.split(/\r?\n/).find((l) => l.trim() && !/^Item Class:|^Rarity:/i.test(l.trim())) || 'Copied Item';
     state.askCoachChips.push({ type: 'Item', label: label.trim().slice(0, 40), detail: '', itemText: clip });
+    state.askDraftId += 1;
     renderAskCoachChips();
     flashButtonFeedback($('ask-coach-attach-clip-btn'), '✓ Item Attached!', { restoreLabel: '📎 Attach Copied Item' });
     showToast('Item Attached to Build Coach!', label.trim().slice(0, 48));

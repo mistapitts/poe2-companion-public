@@ -27,7 +27,10 @@ const IGNORED_SCENE_NAMES = new Set([
   'unknown',
   'login',
   'character select',
+  'characterselect',
   'character selection',
+  'characterselection',
+  'selectcharacter',
   'title',
   'world map',
   'act 1',
@@ -41,6 +44,29 @@ const IGNORED_SCENE_NAMES = new Set([
   'endgame',
   'atlas',
 ]);
+
+const CHARACTER_BOUNDARY_SCENES = new Set([
+  'login',
+  'character select',
+  'characterselect',
+  'character selection',
+  'characterselection',
+  'selectcharacter',
+  'title',
+]);
+
+function isCharacterSelectOrLoginBoundary(line) {
+  const payload = extractClientLogPayload(line);
+  if (!payload || /^[#$%&@]/.test(payload)) return false;
+  const ls = payload.match(LOADING_SCREEN_ZONE_RE);
+  if (ls && CHARACTER_BOUNDARY_SCENES.has(ls[1].trim().toLowerCase())) return true;
+  const sc = payload.match(SCENE_SOURCE_ZONE_RE);
+  if (sc && CHARACTER_BOUNDARY_SCENES.has(sc[1].trim().toLowerCase())) return true;
+  if (/^\[(?:LOGIN|CHARACTER\s*SELECT|SCENE)\b[^\]]*\]\s*(?:.*(?:character\s*select|returning\s+to\s+login|logged\s+out|disconnected\s+from\s+game))/i.test(payload)) {
+    return true;
+  }
+  return false;
+}
 
 // Area code fallback for any zones that only emit Generating level X area "..."
 const AREA_CODE_MAP = {
@@ -653,9 +679,17 @@ class ClientLogWatcher extends EventEmitter {
         if (headLen > 0) {
           const hBuf = Buffer.alloc(headLen);
           const hRes = await fh.read(hBuf, 0, headLen, 0);
+          if (myGen !== this._generation || this.filePath !== polledPath) return;
           curHead = hBuf.subarray(0, hRes.bytesRead || 0).toString('base64');
         }
         const fileReplaced = this._isDifferentFileIdentity(this._fileIdentity, stat, curHead);
+        if (!fileReplaced && this._fileIdentity && curHead && curHead.length > String(this._fileIdentity.head || '').length) {
+          // Expand verified header fingerprint as an initially empty/short Client.txt grows to 256 bytes!
+          this._fileIdentity = {
+            ...this._fileIdentity,
+            head: curHead,
+          };
+        }
         if (stat.size < this.offset || fileReplaced) {
           const hadPrev = Boolean(this.character || this.currentZone);
           this.character = null;
@@ -675,6 +709,7 @@ class ClientLogWatcher extends EventEmitter {
             const startPos = Math.max(0, stat.size - 524288);
             const tBuf = Buffer.alloc(stat.size - startPos);
             const tRes = await fh.read(tBuf, 0, tBuf.length, startPos);
+            if (myGen !== this._generation || this.filePath !== polledPath) return;
             this.offset = startPos + (tRes.bytesRead || 0);
             this._parseChunk(tBuf.subarray(0, tRes.bytesRead || 0).toString('utf8'), true);
             return;
@@ -711,10 +746,20 @@ class ClientLogWatcher extends EventEmitter {
     let lastChar = null;
     let runningZone = this.currentZone || '';
     let runningChar = this.character || null;
+    let sawBoundaryReset = false;
     const deferredVerisium = [];
     const deferredQuest = [];
 
     for (const line of text.split(/\r?\n/)) {
+      if (isCharacterSelectOrLoginBoundary(line)) {
+        runningChar = null;
+        lastChar = null;
+        runningZone = '';
+        lastZone = null;
+        sawBoundaryReset = true;
+        continue;
+      }
+
       const zone = parseZoneFromLine(line);
       if (zone) {
         lastZone = zone;
@@ -725,6 +770,7 @@ class ClientLogWatcher extends EventEmitter {
       if (ch) {
         lastChar = ch;
         runningChar = ch;
+        sawBoundaryReset = false;
       }
 
       if (!initial) {
@@ -754,6 +800,16 @@ class ClientLogWatcher extends EventEmitter {
             unverifiedCharacter: !runningChar?.name,
           });
         }
+      }
+    }
+
+    // Invalidate previous character identity immediately if a character-select/login boundary occurred with no subsequent verified level-up!
+    if (sawBoundaryReset) {
+      const hadChar = Boolean(this.character || this.currentZone);
+      this.character = null;
+      this.currentZone = lastZone || '';
+      if (hadChar) {
+        this.emit('character-reset', { path: this.filePath, reason: 'character-select' });
       }
     }
 

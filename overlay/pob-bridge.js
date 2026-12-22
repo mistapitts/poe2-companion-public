@@ -425,6 +425,7 @@ class Pob2Bridge {
 
   _upgradeSavedBuildIfStale(saved) {
     if (!saved || typeof saved !== 'object') return saved;
+    let changed = false;
     if (saved.rawXml && Number(saved.parserVersion || 0) < 2) {
       try {
         const reparsed = parsePobXml(saved.rawXml, { characterNameHint: saved.characterName || '' });
@@ -433,8 +434,10 @@ class Pob2Bridge {
             ...reparsed,
             importedAt: saved.importedAt || reparsed.importedAt,
             source: saved.source || reparsed.source,
+            importSource: saved.importSource || '',
             targetBuildInput: saved.targetBuildInput || '',
             targetBuildLabel: saved.targetBuildLabel || '',
+            saveRev: Number(saved.saveRev || 0),
             rawXml: saved.rawXml,
           };
           this.saveBuild(upgraded);
@@ -447,9 +450,55 @@ class Pob2Bridge {
     if (saved.rawXml && !saved.pobQuestBuffs) {
       try {
         saved.pobQuestBuffs = extractPobQuestRewards(saved.rawXml, saved.level);
+        changed = true;
       } catch {
         // non-fatal
       }
+    }
+    // Migrate legacy note-only Quick Skill entries against the source XML so stale numeric indices
+    // can NEVER resolve to an unrelated XML socket group during PoB2 simulation!
+    if (saved.rawXml && Array.isArray(saved.skills) && saved.skills.length > 0) {
+      try {
+        const xmlParsed = parsePobXml(saved.rawXml, { characterNameHint: saved.characterName || '' });
+        const xmlSkills = Array.isArray(xmlParsed?.skills) ? xmlParsed.skills : [];
+        const xmlByIndex = new Map(xmlSkills.map((sk) => [Number(sk.index), String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase()]));
+        const xmlNames = new Set(xmlSkills.map((sk) => String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase()).filter(Boolean));
+        const pendingNames = new Set(
+          (Array.isArray(saved.pendingQuickEdits?.skills) ? saved.pendingQuickEdits.skills : [])
+            .map((sk) => String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        let skillsMigrated = false;
+        const migratedSkills = saved.skills.map((sk) => {
+          if (!sk || typeof sk !== 'object') return sk;
+          const skName = String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase();
+          const idxNum = Number(sk.index);
+          const hasNumericIdx = Number.isInteger(idxNum) && idxNum > 0;
+          const matchesXmlAtIndex = hasNumericIdx && xmlByIndex.has(idxNum) && xmlByIndex.get(idxNum) === skName;
+          const isExplicitNote = Boolean(sk.pendingNoteOnly || sk.quickNoteOnly || (skName && pendingNames.has(skName) && !xmlNames.has(skName)));
+          const mismatchedNote = Boolean(hasNumericIdx && skName && !matchesXmlAtIndex && !xmlNames.has(skName));
+          if ((isExplicitNote || mismatchedNote) && (!sk.pendingNoteOnly || hasNumericIdx)) {
+            skillsMigrated = true;
+            return { ...sk, pendingNoteOnly: true, index: null };
+          }
+          return sk;
+        });
+        if (skillsMigrated) {
+          saved.skills = migratedSkills;
+          if (Array.isArray(saved.pendingQuickEdits?.skills)) {
+            saved.pendingQuickEdits = {
+              ...saved.pendingQuickEdits,
+              skills: saved.pendingQuickEdits.skills.map((sk) => (sk && typeof sk === 'object' ? { ...sk, pendingNoteOnly: true, index: null } : sk)),
+            };
+          }
+          changed = true;
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    if (changed) {
+      try { this.saveBuild(saved); } catch { /* ignore */ }
     }
     return saved;
   }
@@ -475,14 +524,55 @@ class Pob2Bridge {
     }
   }
 
-  saveBuild(build) {
+  saveBuild(build, { expectedSaveRev = null } = {}) {
     if (!build) return null;
     const slug = safeFileSlug(build.characterName || `${build.className || 'exile'}_${build.level || 1}`);
     const outPath = path.join(this.buildsDir, `${slug}.json`);
-    const tmp = `${outPath}.tmp`;
+    let existing = null;
+    try {
+      if (fs.existsSync(outPath)) {
+        existing = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+      }
+    } catch {
+      existing = null;
+    }
+    const curRev = Number(existing?.saveRev || 0);
+    if (expectedSaveRev !== null && expectedSaveRev !== undefined && Number(expectedSaveRev) !== curRev) {
+      return { ok: false, stale: true, currentBuild: existing, saveRev: curRev };
+    }
+    const nextRev = Math.max(curRev, Number(build.saveRev || 0)) + 1;
+    build.saveRev = nextRev;
+    const tmp = `${outPath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(build, null, 2), 'utf8');
     fs.renameSync(tmp, outPath);
     return outPath;
+  }
+
+  updateBuildFields(characterName = '', fieldPatch = {}, { expectedSaveRev = null } = {}) {
+    const cleanName = String(characterName || '').trim();
+    if (!cleanName || !fieldPatch || typeof fieldPatch !== 'object') {
+      return { ok: false, error: 'Invalid build update request.' };
+    }
+    const existing = this.loadSavedBuild(cleanName);
+    if (!existing) {
+      return { ok: false, error: 'Saved build not found.' };
+    }
+    const curRev = Number(existing.saveRev || 0);
+    if (expectedSaveRev !== null && expectedSaveRev !== undefined && Number(expectedSaveRev) !== curRev) {
+      return { ok: false, stale: true, currentBuild: existing, saveRev: curRev };
+    }
+    const updated = { ...existing };
+    for (const [k, v] of Object.entries(fieldPatch)) {
+      if (k === 'saveRev' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (k === 'equippedSlot' && v && typeof v === 'object' && v.slot) {
+        updated.equipped = { ...(updated.equipped || {}), [v.slot]: v.item };
+        continue;
+      }
+      updated[k] = v;
+    }
+    const res = this.saveBuild(updated, { expectedSaveRev: curRev });
+    if (res && typeof res === 'object' && res.stale) return res;
+    return { ok: true, build: updated, saveRev: updated.saveRev };
   }
 
   getDefaultMemory(characterName = '') {
@@ -660,16 +750,34 @@ class Pob2Bridge {
             recordRevMeta();
           }
         } else if (alreadyDelivered && !isRevisedAnswer) {
-          // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect,
-          // but STILL persist an advancing revision/timestamp watermark so an older revision cannot overwrite it later!
-          const advancesWatermark = Boolean(
-            qid && (
-              incomingRevNum > Number(prevRevMeta?.rev || 0) ||
-              incomingAnsweredMs > Number(prevRevMeta?.answeredAtMs || 0)
-            )
+          // Verify the finalized answer content actually exists in active chat or archive (unless explicitly cleared);
+          // if missing or corrupted back to a pending stub, allow replay to repair it!
+          const hasFinalStored = Boolean(
+            nextMsgs.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid && String(m.text || '').trim()) ||
+            nextArchive.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid && String(m.text || '').trim())
           );
-          if (!advancesWatermark) return cur;
-          recordRevMeta();
+          const hasPendingArchivedStub = Boolean(
+            (Array.isArray(cur.chatArchive) ? cur.chatArchive : []).some((m) => m && m.role === 'assistant' && m.pendingLocalAgent && String(m.questionId || '').trim() === qid)
+          );
+          const needsRepair = Boolean(qid && (!hasFinalStored && (hasPendingArchivedStub || Number(cur.chatClearGen || 0) === 0)));
+          if (needsRepair) {
+            nextArchive = nextArchive.filter((m) => !(m && m.role === 'assistant' && String(m.questionId || '').trim() === qid));
+            nextArchive.push({ ...incomingMsg, pendingLocalAgent: false });
+            deliveredSet.add(qid);
+            if (incomingVer) deliveredVers[qid] = incomingVer;
+            recordRevMeta();
+          } else {
+            // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect,
+            // but STILL persist an advancing revision/timestamp watermark so an older revision cannot overwrite it later!
+            const advancesWatermark = Boolean(
+              qid && (
+                incomingRevNum > Number(prevRevMeta?.rev || 0) ||
+                incomingAnsweredMs > Number(prevRevMeta?.answeredAtMs || 0)
+              )
+            );
+            if (!advancesWatermark) return cur;
+            recordRevMeta();
+          }
         } else {
           // If an archived answer is being revised, replace its older archived entry so history stays consistent
           if (qid && isRevisedAnswer) {
@@ -705,21 +813,44 @@ class Pob2Bridge {
         nextMsgs = Array.isArray(cur.chatMessages) ? [...cur.chatMessages] : [];
         nextArchive = Array.isArray(cur.chatArchive) ? [...cur.chatArchive] : [];
       } else {
+      const rankAssistantMsgGlobal = (m) => {
+        const isFinal = m && !m.pendingLocalAgent ? 1 : 0;
+        const rev = Number.isInteger(Number(m?.answerRevision)) ? Number(m.answerRevision) : 0;
+        const ts = Date.parse(m?.answeredAt || m?.at || '') || 0;
+        return [isFinal, rev, ts];
+      };
+      const isBetterAssistantMsgGlobal = (cand, curBest) => {
+        const a = rankAssistantMsgGlobal(cand);
+        const b = rankAssistantMsgGlobal(curBest);
+        for (let i = 0; i < 3; i += 1) {
+          if (a[i] !== b[i]) return a[i] > b[i];
+        }
+        return false;
+      };
       const diskFinalByQid = new Map();
-      for (const curM of nextMsgs) {
+      // Scan BOTH active chat AND chatArchive on disk so a finalized answer that already moved into
+      // chatArchive while Dream consolidation was pending is NEVER overwritten by a stale pending stub!
+      const allDiskMessages = [
+        ...(Array.isArray(cur.chatArchive) ? cur.chatArchive : []),
+        ...nextMsgs,
+      ];
+      for (const curM of allDiskMessages) {
         const qid = String(curM?.questionId || '').trim();
         if (curM && curM.role === 'assistant' && qid && !curM.pendingLocalAgent) {
-          diskFinalByQid.set(qid, curM);
+          const prevBest = diskFinalByQid.get(qid);
+          if (!prevBest || isBetterAssistantMsgGlobal(curM, prevBest)) {
+            diskFinalByQid.set(qid, curM);
+          }
         }
       }
-      // Replace any stale pending waiting stub OR outdated text for an already-finalized questionId inside nextArchive
-      // BEFORE deduping or marking delivered — so Clear Chat / Dream can NEVER discard a newly arrived final answer!
+      // Replace any stale pending waiting stub OR older revision for an already-finalized questionId inside nextArchive
+      // BEFORE deduping or marking delivered — so Clear Chat / Dream can NEVER discard a finalized answer!
       if (diskFinalByQid.size > 0) {
         nextArchive = nextArchive.map((m) => {
           const qid = String(m?.questionId || '').trim();
           if (m && m.role === 'assistant' && qid && diskFinalByQid.has(qid)) {
             const curFinal = diskFinalByQid.get(qid);
-            if (m.pendingLocalAgent || m.text !== curFinal.text) return curFinal;
+            if (m.pendingLocalAgent || isBetterAssistantMsgGlobal(curFinal, m)) return curFinal;
           }
           return m;
         });
@@ -728,12 +859,12 @@ class Pob2Bridge {
         const qid = String(m?.questionId || '').trim();
         if (m && m.role === 'assistant' && qid && diskFinalByQid.has(qid)) {
           const curFinal = diskFinalByQid.get(qid);
-          if (m.pendingLocalAgent || m.text !== curFinal.text) return curFinal;
+          if (m.pendingLocalAgent || isBetterAssistantMsgGlobal(curFinal, m)) return curFinal;
         }
         return m;
       }).filter((m) => {
         const qid = String(m?.questionId || '').trim();
-        if (m?.pendingLocalAgent && qid && deliveredSet.has(qid)) return false;
+        if (m?.pendingLocalAgent && qid && (deliveredSet.has(qid) || diskFinalByQid.has(qid))) return false;
         return true;
       });
       // For Dream consolidation: if a pending Local Agent waiting stub was in Dream's archived snapshot
@@ -927,6 +1058,8 @@ class Pob2Bridge {
         ...(qid ? { questionId: qid } : {}),
         ...(isPend ? { pendingLocalAgent: true } : {}),
         ...(m.msgId ? { msgId: String(m.msgId) } : {}),
+        ...(Number.isInteger(Number(m.answerRevision)) && Number(m.answerRevision) > 0 ? { answerRevision: Number(m.answerRevision) } : {}),
+        ...(m.answeredAt ? { answeredAt: String(m.answeredAt) } : {}),
       });
     }
     const baseMerged = isAtomicLocalAgentUpsert
@@ -967,7 +1100,7 @@ class Pob2Bridge {
         if (strChanged('archetype') || strChanged('plannedGoal') || strChanged('buildStyle')) {
           changedGoalTopics.add('archetype');
         }
-        if (strChanged('playstyle') || strChanged('targetContent') || strChanged('buttonComfort')) {
+        if (strChanged('playstyle') || strChanged('playstyleFeel') || strChanged('targetContent') || strChanged('buttonComfort')) {
           changedGoalTopics.add('playstyle');
         }
         if (strChanged('economy') || strChanged('economyMode')) {
@@ -983,6 +1116,12 @@ class Pob2Bridge {
       const diffPlaystyle = (beforePs = {}, afterPs = {}, { partial = false } = {}) => {
         const hasField = (k) => !partial || (Object.prototype.hasOwnProperty.call(afterPs, k) && afterPs[k] !== undefined);
         if (hasField('farmingGoal') && normStr(afterPs?.farmingGoal) !== normStr(beforePs?.farmingGoal)) {
+          changedGoalTopics.add('playstyle');
+        }
+        if (hasField('deathPattern') && normStr(afterPs?.deathPattern) !== normStr(beforePs?.deathPattern)) {
+          changedGoalTopics.add('playstyle');
+        }
+        if (hasField('goal') && normStr(afterPs?.goal) !== normStr(beforePs?.goal)) {
           changedGoalTopics.add('playstyle');
         }
         if ((hasField('buttonComfort') && normStr(afterPs?.buttonComfort) !== normStr(beforePs?.buttonComfort)) ||
@@ -1228,52 +1367,173 @@ class Pob2Bridge {
     };
   }
 
+  async _verifyDownloadedInstaller(filePath, expectedSha256 = '') {
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size < 65536 || st.size > 300 * 1024 * 1024) {
+        return { ok: false, error: 'Downloaded Path of Building 2 installer size is out of expected bounds.' };
+      }
+      // Verify Windows PE executable header ('MZ')
+      const head = Buffer.alloc(2);
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        fs.readSync(fd, head, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (head[0] !== 0x4d || head[1] !== 0x5a) {
+        return { ok: false, error: 'Downloaded file is not a valid Windows executable.' };
+      }
+      // Compute SHA-256 digest and require either matching published GitHub release digest OR valid Authenticode signature!
+      const sha256 = await new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const rs = fs.createReadStream(filePath);
+        rs.on('data', (chunk) => hash.update(chunk));
+        rs.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+        rs.on('error', reject);
+      });
+      const cleanExpected = String(expectedSha256 || '').replace(/^sha256:/i, '').trim().toLowerCase();
+      if (cleanExpected) {
+        if (!/^[a-f0-9]{64}$/.test(cleanExpected) || sha256 !== cleanExpected) {
+          return { ok: false, error: 'Installer SHA-256 digest mismatch — refusing to launch unverified executable.' };
+        }
+        return { ok: true, sha256, verifiedBy: 'github-release-sha256' };
+      }
+      // Fallback: verify valid Authenticode signature if GitHub release metadata omitted a digest
+      if (process.platform === 'win32') {
+        const { execFileSync } = require('child_process');
+        const rawOut = execFileSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '$sig = Get-AuthenticodeSignature -FilePath $env:POE2_VERIFY_INSTALLER; [pscustomobject]@{ Status = [string]$sig.Status; Subject = [string]$sig.SignerCertificate.Subject } | ConvertTo-Json -Compress',
+          ],
+          { encoding: 'utf8', windowsHide: true, timeout: 10000, env: { ...process.env, POE2_VERIFY_INSTALLER: filePath } }
+        ).trim();
+        const parsed = JSON.parse(rawOut || '{}');
+        if (parsed.Status === 'Valid' && parsed.Subject) {
+          return { ok: true, sha256, verifiedBy: 'authenticode', signer: parsed.Subject };
+        }
+      }
+      return { ok: false, error: 'Could not verify the Path of Building 2 installer digest or publisher signature. Please install directly from github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases.' };
+    } catch (err) {
+      return { ok: false, error: `Installer verification failed: ${err.message || err}` };
+    }
+  }
+
   async installAndLaunch(characterNameHint = '') {
+    if (this._installInFlight) {
+      return { ok: false, error: 'Path of Building (PoE2) installation is already in progress.' };
+    }
+    this._installInFlight = true;
     this.currentCharacterHint = characterNameHint || '';
     const emit = (msg, pct = null) => {
       if (this.onInstallProgress) this.onInstallProgress({ message: msg, percent: pct });
     };
 
+    let outFile = '';
+    let writer = null;
     try {
+      emit('Checking latest official Path of Building (PoE2) release...', 2);
+      let downloadUrl = POB_LATEST_INSTALLER_URL;
+      let expectedDigest = '';
+      try {
+        const relRes = await fetch('https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest', {
+          headers: { 'User-Agent': 'poe2-companion', Accept: 'application/vnd.github+json' },
+        });
+        if (relRes.ok) {
+          const relJson = await relRes.json();
+          const setupAsset = (Array.isArray(relJson?.assets) ? relJson.assets : []).find(
+            (a) => /^PathOfBuildingCommunity-PoE2-Setup.*\.exe$/i.test(String(a?.name || '')) &&
+              /^https:\/\/github\.com\/PathOfBuildingCommunity\/PathOfBuilding-PoE2\/releases\/download\//i.test(String(a?.browser_download_url || ''))
+          );
+          if (setupAsset) {
+            downloadUrl = setupAsset.browser_download_url;
+            if (typeof setupAsset.digest === 'string' && setupAsset.digest.trim()) {
+              expectedDigest = setupAsset.digest.trim();
+            }
+          }
+        }
+      } catch {
+        // Proceed with canonical URL; verification gate below will still fail closed if digest & signature are missing
+      }
+
       emit('Downloading official Path of Building (PoE2) installer...', 5);
-      const res = await fetch(POB_LATEST_INSTALLER_URL, {
+      const res = await fetch(downloadUrl, {
         headers: { 'User-Agent': 'poe2-companion' },
         redirect: 'follow',
       });
       if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+      const finalUrl = String(res.url || downloadUrl);
+      if (!/^https:\/\/(?:github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(finalUrl)) {
+        throw new Error('Unexpected download origin for Path of Building 2 installer.');
+      }
       const total = Number(res.headers.get('content-length') || 0);
-      const outFile = path.join(os.tmpdir(), 'PathOfBuildingCommunity-PoE2-Setup.exe');
-      const writer = fs.createWriteStream(outFile);
+      if (total > 300 * 1024 * 1024) {
+        throw new Error('Installer download exceeds safety size limit.');
+      }
+      outFile = path.join(os.tmpdir(), `PathOfBuildingCommunity-PoE2-Setup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.exe`);
+      writer = fs.createWriteStream(outFile, { flags: 'wx' });
+      let streamErr = null;
+      const writerDone = new Promise((resolve, reject) => {
+        writer.once('error', (err) => {
+          streamErr = err;
+          reject(err);
+        });
+        writer.once('finish', resolve);
+      });
       const reader = res.body.getReader();
       let received = 0;
 
       while (true) {
+        if (streamErr) throw streamErr;
         const { done, value } = await reader.read();
         if (done) break;
-        writer.write(Buffer.from(value));
-        received += value.length;
+        const buf = Buffer.from(value);
+        received += buf.length;
+        if (received > 300 * 1024 * 1024) {
+          throw new Error('Installer download exceeded safety size limit.');
+        }
+        if (!writer.write(buf)) {
+          await new Promise((resolve, reject) => {
+            const onDrain = () => { writer.removeListener('error', onErr); resolve(); };
+            const onErr = (err) => { writer.removeListener('drain', onDrain); reject(err); };
+            writer.once('drain', onDrain);
+            writer.once('error', onErr);
+          });
+        }
         if (total > 0) {
-          const pct = Math.min(95, Math.round((received / total) * 90) + 5);
+          const pct = Math.min(92, Math.round((received / total) * 87) + 5);
           emit(`Downloading Path of Building (PoE2)... ${pct}%`, pct);
         }
       }
-      await new Promise((resolve, reject) => {
-        writer.on('finish', resolve);
-        writer.on('error', reject);
-        writer.end();
-      });
+      writer.end();
+      await writerDone;
+      writer = null;
 
-      emit('Installer downloaded! Finish clicking Next in the installer — PoB2 and the guide will launch automatically when done.', 98);
-      await shell.openPath(outFile);
+      emit('Verifying Path of Building (PoE2) installer integrity...', 95);
+      const verification = await this._verifyDownloadedInstaller(outFile, expectedDigest);
+      if (!verification.ok) {
+        try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+        throw new Error(verification.error || 'Installer integrity check failed.');
+      }
+
+      emit('Installer verified! Finish clicking Next in the installer — PoB2 and the guide will launch automatically when done.', 98);
+      const openErr = await shell.openPath(outFile);
+      if (openErr) throw new Error(`Could not open installer: ${openErr}`);
 
       // Watch for PoB2 executable to finish installing, then auto-launch & attach guide!
       if (this.installTimer) clearInterval(this.installTimer);
       let ticks = 0;
+      const installedTempFile = outFile;
       this.installTimer = setInterval(async () => {
         ticks += 1;
         if (ticks > 240) {
           clearInterval(this.installTimer);
           this.installTimer = null;
+          try { fs.unlinkSync(installedTempFile); } catch { /* ignore */ }
           return;
         }
         invalidatePobDiscoveryCache();
@@ -1281,6 +1541,7 @@ class Pob2Bridge {
         if (exe) {
           clearInterval(this.installTimer);
           this.installTimer = null;
+          try { fs.unlinkSync(installedTempFile); } catch { /* ignore */ }
           emit('Path of Building installed! Launching PoB2 & attaching guide overlay...', 100);
           setTimeout(() => {
             this.startGuideSession(this.currentCharacterHint).catch(() => {});
@@ -1288,10 +1549,18 @@ class Pob2Bridge {
         }
       }, 2000);
 
-      return { ok: true };
+      return { ok: true, verification };
     } catch (err) {
+      if (writer) {
+        try { writer.destroy(); } catch { /* ignore */ }
+      }
+      if (outFile) {
+        try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+      }
       emit(`Install error: ${err.message}`, null);
       return { ok: false, error: err.message };
+    } finally {
+      this._installInFlight = false;
     }
   }
 
@@ -1399,8 +1668,17 @@ class Pob2Bridge {
 
   async _handleCapturedXml(xmlText, sourceLabel = 'clipboard', charHint = this.currentCharacterHint, expectedGen = this.sessionGen) {
     if (!xmlText || this.completed || !this.sessionActive || expectedGen !== this.sessionGen) return false;
+    const expectedCharNorm = String(charHint || '').trim().toLowerCase();
     const build = parsePobXml(xmlText, { characterNameHint: charHint });
     if (!build) return false;
+    // Re-check session generation & expected character identity before durable persistence!
+    if (this.completed || !this.sessionActive || expectedGen !== this.sessionGen) return false;
+    const currentHintNorm = String(this.currentCharacterHint || '').trim().toLowerCase();
+    if (expectedCharNorm && currentHintNorm && expectedCharNorm !== currentHintNorm) return false;
+    if (expectedCharNorm && build.explicitXmlCharacterName && build.explicitXmlCharacterName.toLowerCase() !== expectedCharNorm) {
+      // Preserve explicit XML character identity without overwriting another character's slot
+      build.characterName = build.explicitXmlCharacterName;
+    }
 
     this.saveBuild(build);
     this.completed = true;
@@ -1416,6 +1694,7 @@ class Pob2Bridge {
         autoClosedPob = false;
       }
     }
+    if (expectedGen !== this.sessionGen) return false;
 
     const gearCount = Object.values(build.equipped || {}).filter((it) => it && (it.name || it.baseType)).length;
     const leadBadge = gearCount > 0 ? '✅ Imported' : '⚠ Imported (0 gear slots!)';
@@ -1430,7 +1709,15 @@ class Pob2Bridge {
 
     const analysis = analyzeBuild(build);
     if (this.onBuildImported) {
-      this.onBuildImported({ build, analysis, source: sourceLabel, message: this.completedMessage, autoClosedPob });
+      this.onBuildImported({
+        build,
+        analysis,
+        source: sourceLabel,
+        message: this.completedMessage,
+        autoClosedPob,
+        expectedCharacterName: charHint || '',
+        importGeneration: expectedGen,
+      });
     }
 
     if (autoClosedPob) {

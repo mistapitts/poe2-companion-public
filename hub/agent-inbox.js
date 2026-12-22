@@ -353,47 +353,98 @@ class AgentInboxManager extends EventEmitter {
     this._ensureWorkspace();
   }
 
-  _loadPersistedTargets() {
+  _isSafeLocalPath(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s.includes('\0') || /^(?:\\\\|\/\/)/.test(s)) return false;
+    return true;
+  }
+
+  _dirExists(dirPath) {
     try {
-      if (!this._routesStatePath || !fs.existsSync(this._routesStatePath)) return;
-      const raw = JSON.parse(fs.readFileSync(this._routesStatePath, 'utf8'));
-      const list = Array.isArray(raw?.targets) ? raw.targets : [];
-      for (const t of list) {
-        if (t && t.inboxDir && t.questionsDir && t.answersDir) {
-          const key = `${String(t.questionsDir).toLowerCase()}||${String(t.answersDir).toLowerCase()}`;
+      return Boolean(dirPath && fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory());
+    } catch {
+      return false;
+    }
+  }
+
+  _loadPersistedTargets() {
+    const candidateFiles = Array.from(new Set([
+      path.join(this.inboxDir, '.poe2-inbox-routes.json'),
+      this._routesStatePath,
+    ].filter(Boolean)));
+    let prunedAny = false;
+    for (const stateFile of candidateFiles) {
+      try {
+        if (!fs.existsSync(stateFile)) continue;
+        const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        const list = Array.isArray(raw?.targets) ? raw.targets : [];
+        for (const t of list) {
+          if (!t || !this._isSafeLocalPath(t.inboxDir) || !this._isSafeLocalPath(t.questionsDir) || !this._isSafeLocalPath(t.answersDir)) {
+            prunedAny = true;
+            continue;
+          }
+          const resolvedInbox = path.resolve(t.inboxDir);
+          const resolvedQ = path.resolve(t.questionsDir);
+          const resolvedA = path.resolve(t.answersDir);
+          // Prune deleted/missing old inbox folders instead of retaining or recreating them!
+          if (!this._dirExists(resolvedInbox) && !this._dirExists(resolvedQ) && !this._dirExists(resolvedA)) {
+            prunedAny = true;
+            continue;
+          }
+          const key = `${resolvedQ.toLowerCase()}||${resolvedA.toLowerCase()}`;
           if (!this.retainedTargets.has(key)) {
             this.retainedTargets.set(key, {
-              inboxDir: path.resolve(t.inboxDir),
-              questionsDir: path.resolve(t.questionsDir),
-              answersDir: path.resolve(t.answersDir),
+              inboxDir: resolvedInbox,
+              questionsDir: resolvedQ,
+              answersDir: resolvedA,
               isCustom: Boolean(t.isCustom),
               featureKeys: [],
             });
           }
         }
-      }
-    } catch { /* ignore unreadable routes file */ }
+      } catch { /* ignore unreadable routes file */ }
+    }
+    if (prunedAny) {
+      this._savePersistedTargets();
+    }
   }
 
   _savePersistedTargets() {
-    try {
-      const targets = Array.from(this.retainedTargets.values()).map((t) => ({
-        inboxDir: t.inboxDir,
-        questionsDir: t.questionsDir,
-        answersDir: t.answersDir,
-        isCustom: Boolean(t.isCustom),
-      }));
-      const roots = new Set([this._routesStatePath, path.join(this.inboxDir, '.poe2-inbox-routes.json')]);
-      for (const stateFile of roots) {
-        if (!stateFile) continue;
-        safeEnsureDir(path.dirname(stateFile));
-        fs.writeFileSync(stateFile, JSON.stringify({ targets }, null, 2), 'utf8');
+    // Prune dead routes that no longer exist on disk before persisting
+    for (const [k, t] of this.retainedTargets.entries()) {
+      if (
+        !this._isSafeLocalPath(t?.inboxDir) ||
+        !this._isSafeLocalPath(t?.questionsDir) ||
+        !this._isSafeLocalPath(t?.answersDir) ||
+        (!this._dirExists(t.inboxDir) && !this._dirExists(t.questionsDir) && !this._dirExists(t.answersDir))
+      ) {
+        this.retainedTargets.delete(k);
       }
+    }
+    const targets = Array.from(this.retainedTargets.values()).map((t) => ({
+      inboxDir: t.inboxDir,
+      questionsDir: t.questionsDir,
+      answersDir: t.answersDir,
+      isCustom: Boolean(t.isCustom),
+    }));
+    const currentStateFile = path.join(this.inboxDir, '.poe2-inbox-routes.json');
+    const prevStateFile = this._routesStatePath;
+    this._routesStatePath = currentStateFile;
+    // Always prioritize persisting to the CURRENT inbox root first, and isolate each write so an unavailable old root never blocks saving!
+    try {
+      safeEnsureDir(path.dirname(currentStateFile));
+      fs.writeFileSync(currentStateFile, JSON.stringify({ targets }, null, 2), 'utf8');
     } catch { /* best-effort persistence */ }
+    if (prevStateFile && prevStateFile !== currentStateFile && this._dirExists(path.dirname(prevStateFile))) {
+      try {
+        fs.writeFileSync(prevStateFile, JSON.stringify({ targets }, null, 2), 'utf8');
+      } catch { /* ignore unavailable historical root */ }
+    }
   }
 
   _rememberTarget(t) {
-    if (!t || !t.questionsDir || !t.answersDir) return;
+    if (!t || !this._isSafeLocalPath(t.inboxDir) || !this._isSafeLocalPath(t.questionsDir) || !this._isSafeLocalPath(t.answersDir)) return;
+    if (!this._dirExists(t.inboxDir) && !this._dirExists(t.questionsDir) && !this._dirExists(t.answersDir)) return;
     const key = `${t.questionsDir.toLowerCase()}||${t.answersDir.toLowerCase()}`;
     if (!this.retainedTargets.has(key)) {
       this.retainedTargets.set(key, {
@@ -464,13 +515,19 @@ class AgentInboxManager extends EventEmitter {
   }
 
   _ensureWorkspace() {
+    // Only create directories for CURRENTLY configured active inbox roots — NEVER recreate deleted historical routes!
     safeEnsureDir(this.inboxDir);
     safeEnsureDir(this.questionsDir);
     safeEnsureDir(this.answersDir);
-    for (const target of this._getAllActiveTargets()) {
-      safeEnsureDir(target.inboxDir);
-      safeEnsureDir(target.questionsDir);
-      safeEnsureDir(target.answersDir);
+    if (!this.singleInbox) {
+      for (const fk of AGENT_FEATURE_KEYS) {
+        if (this.featureInboxes[fk]) {
+          const target = this._resolveFeatureTarget(fk);
+          safeEnsureDir(target.inboxDir);
+          safeEnsureDir(target.questionsDir);
+          safeEnsureDir(target.answersDir);
+        }
+      }
     }
     this.writeInstructionsFile();
   }
@@ -490,6 +547,9 @@ class AgentInboxManager extends EventEmitter {
     }
     if (apiBaseUrl) this.apiBaseUrl = apiBaseUrl;
     if (inboxDir && String(inboxDir).trim()) {
+      if (!this._isSafeLocalPath(inboxDir)) {
+        throw new Error('Invalid inbox directory: UNC network paths and NUL bytes are not allowed.');
+      }
       this.inboxDir = path.resolve(String(inboxDir).trim());
       this.questionsDir = path.join(this.inboxDir, 'questions');
       if (!answersDir) {
@@ -498,6 +558,9 @@ class AgentInboxManager extends EventEmitter {
     }
     if (answersDir !== undefined) {
       const clean = String(answersDir || '').trim();
+      if (clean && !this._isSafeLocalPath(clean)) {
+        throw new Error('Invalid answers directory: UNC network paths and NUL bytes are not allowed.');
+      }
       this.answersDir = clean ? path.resolve(clean) : path.join(this.inboxDir, 'answers');
     }
     if (singleInbox !== undefined) {
@@ -838,7 +901,18 @@ class AgentInboxManager extends EventEmitter {
       const found = this._findQuestionRecord(baseId);
       const q = found ? found.meta : null;
       if (!q) {
-        this.processedFiles.add(mtimeKey);
+        // Only mark orphan answers processed if ALL known question directories are currently accessible!
+        // If any question directory is temporarily unavailable (e.g. disconnected drive), retry cleanly on reconnect!
+        const allQuestionDirsAccessible = this._getAllActiveTargets().every((t) => {
+          try {
+            return Boolean(t?.questionsDir && fs.existsSync(t.questionsDir) && fs.statSync(t.questionsDir).isDirectory());
+          } catch {
+            return false;
+          }
+        });
+        if (allQuestionDirsAccessible) {
+          this.processedFiles.add(mtimeKey);
+        }
         continue;
       }
       const savedAnsweredAtMs = q.answeredAt ? (Date.parse(q.answeredAt) || 0) : 0;

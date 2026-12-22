@@ -4,7 +4,7 @@
 
 A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**. It reads plain-text game logs, uses manual focused-window actions, and offers optional user-requested Build Planner exports.
 
-**Works 100% free with zero AI** (local Headless Path of Building 2, Live Upgrade Shopper, Price Check + Whisper Price-Fix Risk %, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
+**Works 100% free with zero AI** (local Headless Path of Building 2, offline PoB2 math Upgrade Shopper blueprints & Trade search links, Price Check + Rare Auto-Pricer, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI & live Upgrade Shopper Trade listing enrichment via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
 ## Two Ways to Power AI (API Key Is 100% Optional!)
 
@@ -36,7 +36,7 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 ## Core Features
 
 - **Build Advisor & Local Headless Path of Building 2 (Zero AI Required):** Imports your character via PoB2 and runs real local PoB2 calculations for top support gems (with gem tier tags), passive/anoint picks, and gear bottlenecks — plus build-filtered socketable runes & soul cores.
-- **Live Upgrade Shopper (A/B/C/D) & Whisper Price-Fix Risk %:** Scans the official PoE 2 Trade API for real gear upgrades with PoB2 DPS/EHP & resistance diffs, **Instant Hideout vs. Direct Whisper** filtering, seller-specific Trade links, and heuristic **Whisper Price-Fix Risk %** scoring (collapsing likely price-fixers automatically).
+- **Upgrade Shopper (A/B/C/D) & Whisper Price-Fix Risk %:** Works offline at `$0` with local PoB2 math upgrade blueprints and pre-filtered Trade search links — and when an AI key or Local Agent is connected, enriches each option with live PoE 2 Trade listings, PoB2 DPS/EHP & resistance diffs, **Instant Hideout vs. Direct Whisper** filtering, seller-specific Trade links, and heuristic **Whisper Price-Fix Risk %** scoring (collapsing likely price-fixers automatically).
 - **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and PoB2 + Upgrade Shopper context. Review attached images before sending. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
 - **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D` or `F2` on WASD):** Press `Ctrl+D` (automatically defaults to `F2` when PoE 2 WASD movement is detected — customizable anytime in Settings) on any item (including Magic items, Relics, Forgemarks, chat-linked items, or Waystones) to check live official PoE2 Trade listings with seller-specific Trade links, Weapon DPS / Waystone stats, and dangerous Waystone mods highlighted in red. Press the hotkey without hovering an item to reopen your last tab.
 - **Smart 6-Act Quest & Zone GPS + 📖 PoE2 1.0 Guide:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus + Endgame Atlas & Conquerors Castles). Includes collapsible boss attack tips (with lethal cues), Permanent Buffs checklist, Ascendancy Trials, and Act 4 Verisium guide — auto-syncs fresh 1.0 guide updates from GitHub with **no reinstall required**.
@@ -54,13 +54,13 @@ These are suggested tiers for running the overlay alongside PoE 2 1.0. Enable Sl
 |---|---|---|---|---|
 | Slim Mode Minimum (Older / 16 GB PCs) | 4-core CPU | 16 GB RAM | Any PoE 2 1.0-capable GPU | SSD |
 | Standard Mode Minimum | 6-core CPU | 16 GB RAM (close heavy browser tabs) | 6–8 GB VRAM GPU | SSD |
-| Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping) | 8-core+ CPU | 32 GB RAM | 8–12 GB+ VRAM GPU | NVMe SSD |
+| Recommended (Full Suite + Live Build Coach + Multi-Step Sims) | 8-core+ CPU | 32 GB RAM | 8–12 GB+ VRAM GPU | NVMe SSD |
 
 ## Quick Start
 
 ### Option 1: Windows Installer / Portable `.zip` (Microsoft Code-Signed)
 1. Download **`PoE2-Companion-Setup.exe`**, **`PoE2-Companion-Portable.exe`**, or **`PoE2-Companion-Portable-Win64.zip`** from [**Releases**](https://github.com/mistapitts/poe2-companion-public/releases/latest).
-   *(Signed with a verified Microsoft Azure code-signing certificate for `Randall Pitts`. Windows SmartScreen requires ~50–200 downloads to build publisher reputation, so you may see a "More info → Run anyway" prompt on early builds — or build directly from source below.)*
+   *(Signed with a verified Microsoft Azure Artifact Signing certificate — verify the Authenticode signature under Windows File Properties → Digital Signatures. Windows SmartScreen requires ~50–200 downloads to build publisher reputation, so you may see a "More info → Run anyway" prompt on early builds — or build directly from source below.)*
 2. Set Path of Exile 2 to **Windowed Fullscreen** in Graphics Settings.
 3. Launch **PoE2 Companion**, review and accept the Terms of Use and Privacy Notice, then start the Setup Guide. Open **🔑 AI Setup** if you want to connect a local agent, API key or local Ollama model.
 

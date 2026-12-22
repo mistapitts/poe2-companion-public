@@ -113,9 +113,14 @@ test('Public native helper, Trade popup auto-close, URL allowlist, and Client.tx
     winInput: { async closeBrowserWindowHandle(h) { closed.push(h); return true; }, async focusPoe2() { return true; } },
   });
   assert.equal((await mgr.openTradeUrl('https://evil.example.com/x', { preference: 'in-overlay' })).ok, false);
-  mgr.activePopup = { mode: 'external', hwnd: '12345', openedAt: Date.now() };
+  // Unverified external popup ownership must NOT close arbitrary browser windows
+  mgr.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, ownershipVerified: false, openedAt: Date.now() };
+  assert.equal(await mgr.handleTradeActionDetected({ autoClose: true }), false);
+  assert.deepEqual(closed, []);
+  // Verified external popup ownership closes cleanly with expected handle;pid
+  mgr.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, ownershipVerified: true, openedAt: Date.now() };
   assert.equal(await mgr.handleTradeActionDetected({ autoClose: true }), true);
-  assert.deepEqual(closed, ['12345']);
+  assert.deepEqual(closed, ['12345;4242']);
 
   if (process.platform === 'win32') {
     const bridge = new WindowsInputBridge();

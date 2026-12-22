@@ -709,19 +709,27 @@ namespace Poe2WinHelper
 
         private static string CloseBrowserWindowHandle(string arg)
         {
+            var parts = (arg ?? "").Trim().Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
             long raw;
-            if (!long.TryParse((arg ?? "").Trim(), out raw) || raw == 0) return "invalid";
+            if (parts.Length == 0 || !long.TryParse(parts[0].Trim(), out raw) || raw == 0) return "invalid";
+            int expectedPid = 0;
+            if (parts.Length >= 2)
+            {
+                if (!int.TryParse(parts[1].Trim(), out expectedPid) || expectedPid <= 0) return "invalid";
+            }
             var hWnd = new IntPtr(raw);
             if (!Native.IsWindow(hWnd)) return "already-closed";
             uint pid;
             Native.GetWindowThreadProcessId(hWnd, out pid);
             if (pid == 0) return "not-browser";
+            if (expectedPid > 0 && (int)pid != expectedPid) return "pid-mismatch";
             try
             {
                 var p = Process.GetProcessById((int)pid);
                 if (!BrowserProcessNames.Contains(p.ProcessName)) return "not-browser";
                 var title = GetWindowTitle(hWnd);
-                if (!Regex.IsMatch(title, @"(Path of Exile|Trade)", RegexOptions.IgnoreCase))
+                // Require an explicit Path of Exile Trade window title (never match unrelated "Trade" or PoE wiki tabs!)
+                if (!Regex.IsMatch(title, @"(Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)", RegexOptions.IgnoreCase))
                 {
                     return "title-mismatch";
                 }
@@ -880,21 +888,26 @@ namespace Poe2WinHelper
             if (!includeAlt && (IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU))) return false;
             if (IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT)) return false;
 
-            bool ctrlHeldBefore = IsKeyPhysicallyDown(Native.VK_LCONTROL) || IsKeyPhysicallyDown(Native.VK_RCONTROL);
-            bool altHeldBefore = IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU);
-            bool pressedCtrl = false;
-            bool pressedAlt = false;
+            // Track LEFT and RIGHT modifiers independently so holding RCtrl never leaves injected LCtrl logically stuck!
+            bool lCtrlHeldBefore = IsKeyPhysicallyDown(Native.VK_LCONTROL);
+            bool rCtrlHeldBefore = IsKeyPhysicallyDown(Native.VK_RCONTROL);
+            bool lAltHeldBefore = IsKeyPhysicallyDown(Native.VK_LMENU);
+            bool rAltHeldBefore = IsKeyPhysicallyDown(Native.VK_RMENU);
+            bool pressedLCtrl = false;
+            bool pressedLAlt = false;
             try
             {
-                // Always inject LCtrl-down so releasing physical Ctrl mid-chord can NEVER leak a bare 'C' press to PoE 2!
-                if (!SendKeyEvent(Native.VK_LCONTROL, false)) return false;
-                pressedCtrl = true;
-                Thread.Sleep(12);
+                if (!lCtrlHeldBefore)
+                {
+                    if (!SendKeyEvent(Native.VK_LCONTROL, false)) return false;
+                    pressedLCtrl = true;
+                    Thread.Sleep(12);
+                }
 
-                if (includeAlt && !altHeldBefore)
+                if (includeAlt && !lAltHeldBefore && !rAltHeldBefore)
                 {
                     if (!SendKeyEvent(Native.VK_LMENU, false)) return false;
-                    pressedAlt = true;
+                    pressedLAlt = true;
                     Thread.Sleep(12);
                 }
 
@@ -907,12 +920,9 @@ namespace Poe2WinHelper
             }
             finally
             {
-                if (pressedAlt) SendKeyEvent(Native.VK_LMENU, true);
-                // Only send LCtrl-up if the user isn't STILL physically holding Ctrl right now (or wasn't holding it before)
-                if (pressedCtrl && (!ctrlHeldBefore || (!IsKeyPhysicallyDown(Native.VK_LCONTROL) && !IsKeyPhysicallyDown(Native.VK_RCONTROL))))
-                {
-                    SendKeyEvent(Native.VK_LCONTROL, true);
-                }
+                // Always release every key WE injected (tracked strictly per-key, independent of RCtrl/RAlt!).
+                if (pressedLAlt) SendKeyEvent(Native.VK_LMENU, true);
+                if (pressedLCtrl) SendKeyEvent(Native.VK_LCONTROL, true);
             }
         }
 
@@ -972,10 +982,22 @@ namespace Poe2WinHelper
             return _clipboardOwnerHwnd;
         }
 
+        private const uint CF_BITMAP = 2;
+        private const uint CF_PALETTE = 9;
+        private const uint CF_LOCALE = 16;
+
+        private sealed class ClipboardSnapshotResult
+        {
+            public List<KeyValuePair<uint, byte[]>> Formats;
+            public uint Sequence;
+            public bool Complete;
+            public bool WasEmpty;
+        }
+
         private static bool IsSafeHGlobalClipboardFormat(uint fmt)
         {
             if (fmt == Native.CF_UNICODETEXT || fmt == Native.CF_TEXT || fmt == Native.CF_OEMTEXT ||
-                fmt == Native.CF_DIB || fmt == Native.CF_DIBV5 || fmt == Native.CF_HDROP)
+                fmt == CF_LOCALE || fmt == Native.CF_DIB || fmt == Native.CF_DIBV5 || fmt == Native.CF_HDROP)
             {
                 return true;
             }
@@ -984,10 +1006,11 @@ namespace Poe2WinHelper
             return false;
         }
 
-        private static List<KeyValuePair<uint, byte[]>> SnapshotClipboardFormatsWithRetry()
+        private static ClipboardSnapshotResult SnapshotClipboardFormatsWithRetry()
         {
-            const ulong MaxTotalBytes = 24UL * 1024UL * 1024UL; // 24 MB safety cap (covers full 4K screenshots)
+            const ulong MaxTotalBytes = 48UL * 1024UL * 1024UL; // 48 MB safety cap (covers full 4K screenshots)
             var owner = GetClipboardOwnerHwnd();
+            if (owner == IntPtr.Zero) return null;
             for (int attempt = 0; attempt < 8; attempt++)
             {
                 if (Native.OpenClipboard(owner))
@@ -996,19 +1019,48 @@ namespace Poe2WinHelper
                     {
                         var snapshot = new List<KeyValuePair<uint, byte[]>>();
                         ulong totalBytes = 0;
+                        bool complete = true;
+                        int totalFormatCount = 0;
+                        bool sawBitmapOrPalette = false;
+                        bool sawDib = false;
+                        bool hasDibV5 = Native.IsClipboardFormatAvailable(Native.CF_DIBV5);
+                        uint seqInsideLock = Native.GetClipboardSequenceNumber();
                         uint fmt = Native.EnumClipboardFormats(0);
                         while (fmt != 0)
                         {
-                            if (IsSafeHGlobalClipboardFormat(fmt))
+                            totalFormatCount++;
+                            if (fmt == CF_BITMAP || fmt == CF_PALETTE)
                             {
+                                sawBitmapOrPalette = true;
+                            }
+                            else if (fmt == Native.CF_DIB && hasDibV5)
+                            {
+                                // Skip synthesized CF_DIB duplicate when CF_DIBV5 is already present so 4K screenshots don't double-count against the cap!
+                                sawDib = true;
+                            }
+                            else if (IsSafeHGlobalClipboardFormat(fmt))
+                            {
+                                if (fmt == Native.CF_DIB || fmt == Native.CF_DIBV5) sawDib = true;
                                 IntPtr handle = Native.GetClipboardData(fmt);
-                                if (handle != IntPtr.Zero)
+                                if (handle == IntPtr.Zero)
+                                {
+                                    complete = false;
+                                }
+                                else
                                 {
                                     ulong size = Native.GlobalSize(handle).ToUInt64();
-                                    if (size > 0 && size <= MaxTotalBytes && totalBytes + size <= MaxTotalBytes)
+                                    if (size == 0 || size > MaxTotalBytes || totalBytes + size > MaxTotalBytes)
+                                    {
+                                        complete = false;
+                                    }
+                                    else
                                     {
                                         IntPtr ptr = Native.GlobalLock(handle);
-                                        if (ptr != IntPtr.Zero)
+                                        if (ptr == IntPtr.Zero)
+                                        {
+                                            complete = false;
+                                        }
+                                        else
                                         {
                                             try
                                             {
@@ -1025,9 +1077,25 @@ namespace Poe2WinHelper
                                     }
                                 }
                             }
+                            else
+                            {
+                                // Unsupported non-HGLOBAL or unknown format — fail closed rather than silently dropping user data!
+                                complete = false;
+                            }
                             fmt = Native.EnumClipboardFormats(fmt);
                         }
-                        return snapshot;
+                        if (sawBitmapOrPalette && !sawDib)
+                        {
+                            // A DIB-less bitmap or palette cannot be faithfully reconstructed from HGLOBAL formats alone
+                            complete = false;
+                        }
+                        return new ClipboardSnapshotResult
+                        {
+                            Formats = snapshot,
+                            Sequence = seqInsideLock,
+                            Complete = complete,
+                            WasEmpty = totalFormatCount == 0,
+                        };
                     }
                     finally
                     {
@@ -1061,9 +1129,10 @@ namespace Poe2WinHelper
             return hGlobal;
         }
 
-        private static bool WriteClipboardTextWithRetry(string text, out uint seqAfterWrite)
+        private static bool WriteClipboardTextWithRetry(string text, uint expectedPreSeq, out uint seqAfterWrite, out string failReason)
         {
             seqAfterWrite = 0;
+            failReason = "clipboard-busy";
             var owner = GetClipboardOwnerHwnd();
             if (owner == IntPtr.Zero) return false;
             var value = text ?? "";
@@ -1091,6 +1160,12 @@ namespace Poe2WinHelper
                 {
                     try
                     {
+                        // Validate original clipboard sequence atomically INSIDE the clipboard lock before emptying!
+                        if (Native.GetClipboardSequenceNumber() != expectedPreSeq)
+                        {
+                            failReason = "clipboard-changed";
+                            return false;
+                        }
                         if (Native.EmptyClipboard())
                         {
                             if (Native.SetClipboardData(Native.CF_UNICODETEXT, hText) != IntPtr.Zero)
@@ -1100,6 +1175,7 @@ namespace Poe2WinHelper
                                 if (hHist != IntPtr.Zero && Native.SetClipboardData(_cfCanIncludeHistory, hHist) != IntPtr.Zero) histTransferred = true;
                                 if (hCloud != IntPtr.Zero && Native.SetClipboardData(_cfCanUploadCloud, hCloud) != IntPtr.Zero) cloudTransferred = true;
                                 seqAfterWrite = Native.GetClipboardSequenceNumber();
+                                failReason = "";
                                 return true;
                             }
                         }
@@ -1125,11 +1201,11 @@ namespace Poe2WinHelper
             return false;
         }
 
-        private static void RestoreClipboardFormatsIfUnchanged(List<KeyValuePair<uint, byte[]>> snapshot, uint expectedSeq)
+        private static bool RestoreClipboardFormatsIfUnchanged(ClipboardSnapshotResult snapshot, uint expectedSeq)
         {
-            if (snapshot == null || snapshot.Count == 0) return;
+            if (snapshot == null || !snapshot.Complete) return false;
             var owner = GetClipboardOwnerHwnd();
-            if (owner == IntPtr.Zero) return;
+            if (owner == IntPtr.Zero) return false;
             for (int attempt = 0; attempt < 8; attempt++)
             {
                 if (Native.OpenClipboard(owner))
@@ -1137,9 +1213,14 @@ namespace Poe2WinHelper
                     try
                     {
                         // Check sequence number atomically INSIDE the clipboard lock
-                        if (Native.GetClipboardSequenceNumber() != expectedSeq) return;
-                        if (!Native.EmptyClipboard()) return;
-                        foreach (var item in snapshot)
+                        if (Native.GetClipboardSequenceNumber() != expectedSeq) return true;
+                        if (!Native.EmptyClipboard()) return false;
+                        if (snapshot.WasEmpty || snapshot.Formats == null || snapshot.Formats.Count == 0)
+                        {
+                            // Originally empty clipboard faithfully restored to empty!
+                            return true;
+                        }
+                        foreach (var item in snapshot.Formats)
                         {
                             IntPtr hMem = AllocHGlobalFromBytes(item.Value);
                             if (hMem == IntPtr.Zero) continue;
@@ -1148,7 +1229,7 @@ namespace Poe2WinHelper
                                 try { Native.GlobalFree(hMem); } catch { }
                             }
                         }
-                        return;
+                        return true;
                     }
                     finally
                     {
@@ -1157,6 +1238,7 @@ namespace Poe2WinHelper
                 }
                 Thread.Sleep(12);
             }
+            return false;
         }
 
         private static bool IsSnipToolProcessActive()
@@ -1211,10 +1293,18 @@ namespace Poe2WinHelper
             if (!IsExpectedPoe2Foreground(identity)) return "not-focused";
 
             // Same GGG-compliant 1-server-action method used by Awakened PoE Trade / Exiled Exchange 2:
-            // instant Enter -> Ctrl+A -> Ctrl+V -> Enter via native SendInput (preserving ALL HGLOBAL clipboard formats)
+            // instant Enter -> Ctrl+A -> Ctrl+V -> Enter via native SendInput (fail-closed clipboard preservation!)
             var prevSnapshot = SnapshotClipboardFormatsWithRetry();
+            if (prevSnapshot == null || !prevSnapshot.Complete)
+            {
+                return "clipboard-preserve-unsafe";
+            }
             uint seqAfterWrite;
-            if (!WriteClipboardTextWithRetry(cmd, out seqAfterWrite)) return "clipboard-busy";
+            string writeFailReason;
+            if (!WriteClipboardTextWithRetry(cmd, prevSnapshot.Sequence, out seqAfterWrite, out writeFailReason))
+            {
+                return string.IsNullOrEmpty(writeFailReason) ? "clipboard-busy" : writeFailReason;
+            }
 
             bool ctrlDown = false;
             bool dispatched = false;
@@ -1252,11 +1342,8 @@ namespace Poe2WinHelper
             {
                 if (ctrlDown) SendKeyEvent(Native.VK_LCONTROL, true);
                 // Wait 450ms after final Enter so PoE 2 finishes reading Ctrl+V even during a frame hitch before restoring!
-                if (prevSnapshot != null && prevSnapshot.Count > 0)
-                {
-                    if (dispatched) Thread.Sleep(450);
-                    RestoreClipboardFormatsIfUnchanged(prevSnapshot, seqAfterWrite);
-                }
+                if (dispatched) Thread.Sleep(450);
+                RestoreClipboardFormatsIfUnchanged(prevSnapshot, seqAfterWrite);
             }
             return "sent";
         }

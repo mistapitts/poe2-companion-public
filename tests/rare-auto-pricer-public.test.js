@@ -174,8 +174,7 @@ test('a pricing request can refresh an old cached quote that lacks conversion ev
   delete record.data.pricePrimaryCurrency;
   record.etag = '"old-quote-without-proof"';
   fs.writeFileSync(cachePath, JSON.stringify(record));
-  assert.equal((await client.getCategory(league, 'Currency')).cached, true);
-  assert.equal(seen.length, 1);
+  // Schema v2 fails closed on legacy caches missing conversion verification and refreshes without the stale ETag validator
   const refreshed = await client.getCategory(league, 'Currency', { requireConversionEvidence: true });
   assert.equal(refreshed.exaltedConversionVerified, true);
   assert.equal(seen.length, 2);

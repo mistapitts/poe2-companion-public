@@ -651,21 +651,39 @@ function evaluateItemCraftAndValue(parsedItem) {
 
   let craftHint = null;
   if (parsedItem.rarity === 'Rare' && !parsedItem.isWaystone && !parsedItem.unidentified) {
-    const explicitMods = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured');
-    const explicitCount = explicitMods.length;
+    const explicitMods = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured' || m.type === 'desecrated' || m.type === 'crafted');
+    // Count verified affix GROUPS (so a 2-line hybrid prefix/suffix under one { Prefix/Suffix Modifier } header counts as 1 affix, not 2!)
+    const seenGroups = new Set();
+    const countedAffixes = [];
+    for (const m of explicitMods) {
+      if (m.craftGroup !== null && m.craftGroup !== undefined) {
+        if (seenGroups.has(m.craftGroup)) continue;
+        seenGroups.add(m.craftGroup);
+      }
+      countedAffixes.push(m);
+    }
+    const explicitCount = countedAffixes.length;
     const isJewel = /jewel/i.test(parsedItem.itemClass || parsedItem.baseType || '');
     const maxSlots = isJewel ? 4 : 6;
     const maxHalf = maxSlots / 2;
     const openSlots = Math.max(0, maxSlots - explicitCount);
 
-    const hasExactAffixes = explicitMods.some((m) => m.affix === 'prefix' || m.affix === 'suffix');
-    const prefixCount = explicitMods.filter((m) => m.affix === 'prefix').length;
-    const suffixCount = explicitMods.filter((m) => m.affix === 'suffix').length;
+    const hasExactAffixes = countedAffixes.some((m) => m.affix === 'prefix' || m.affix === 'suffix');
+    const prefixCount = countedAffixes.filter((m) => m.affix === 'prefix').length;
+    const suffixCount = countedAffixes.filter((m) => m.affix === 'suffix').length;
     const exactBreakdown = hasExactAffixes
       ? ` (${prefixCount}/${maxHalf}P · ${suffixCount}/${maxHalf}S)`
       : '';
 
-    if (parsedItem.corrupted) {
+    if (parsedItem.mirrored) {
+      craftHint = {
+        explicitCount,
+        maxSlots,
+        openSlots: 0,
+        tone: 'muted',
+        summary: `Mirrored (${explicitCount}/${maxSlots} mods${exactBreakdown} — cannot be modified or crafted)`,
+      };
+    } else if (parsedItem.corrupted) {
       craftHint = {
         explicitCount,
         maxSlots,

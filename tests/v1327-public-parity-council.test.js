@@ -34,8 +34,9 @@ test('Act-aware KB search prevents Act 4 query from returning Act 1 and reflects
   assert.ok(!unrelatedHits.length || unrelatedHits[0].score < 6, 'Unrelated Act 4 economy query must not trigger KB auto-answer');
 });
 
-test('CurrencyRatesClient.lookupItem matches exact baseType and excludes Runemastered/Foil variants', async () => {
+test('CurrencyRatesClient.lookupItem matches exact baseType and excludes Runemastered/Foil variants', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-curr-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const client = new CurrencyRatesClient(tmpDir, {
     fetchImpl: async () => ({
       ok: true,
@@ -61,8 +62,9 @@ test('CurrencyRatesClient.lookupItem matches exact baseType and excludes Runemas
   assert.equal(runeHit.exaltedValue, 6800);
 });
 
-test('Poe2TradeClient.buildTradeQuery honors matchBaseType=false for Uniques', () => {
+test('Poe2TradeClient.buildTradeQuery honors matchBaseType=false for Uniques', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-trade-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const client = new Poe2TradeClient(tmpDir);
   const q1 = client.buildTradeQuery({
     parsedItem: { rarity: 'Unique', name: 'Trampletoe', baseType: 'Trimmed Greaves' },
@@ -80,8 +82,9 @@ test('Hardened pause-guard rejects prose sentences and detects Passive Tree / Wo
   assert.equal(detectPoe2PausedFromOcrText('WORLD\nQUESTS\nSHOW POINTS OF INTEREST').paused, true);
 });
 
-test('WASD guard detects WASD mode, defaults to F2, and only reverts F2 when non-WASD confirmed', () => {
+test('WASD guard detects WASD mode, defaults to F2, and only reverts F2 when non-WASD confirmed', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-wasd-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const iniPath = path.join(tmpDir, 'poe2_production_Config.ini');
   fs.writeFileSync(iniPath, '[GENERAL]\nuser_input_mode=wasd\n', 'utf8');
   assert.equal(detectPoe2WasdMode(iniPath), true);
@@ -127,8 +130,9 @@ test('CI Shopping Plan filter blocks Life stats, ID-only Life stats, wrapped Lif
   assert.ok(plan.ciFilterNotice);
 });
 
-test('Public 1-5 Model Council config normalization and multi-model Arbiter execution', async () => {
+test('Public 1-5 Model Council config normalization and multi-model Arbiter execution', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-cfg-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const settingsPath = path.join(tmpDir, 'settings.json');
   const saved = saveConfig({
     aiMode: 'api',
@@ -199,8 +203,9 @@ test('Public 1-5 Model Council config normalization and multi-model Arbiter exec
   assert.equal(calls.length, 3);
 });
 
-test('Public server /api/build/chat runs user-configured Model Council when useCouncil=true and /api/build/advise guards broken imports', async () => {
+test('Public server /api/build/chat runs user-configured Model Council when useCouncil=true and /api/build/advise guards broken imports', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-srv-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const prevInboxEnv = process.env.POE2_AGENT_INBOX_DIR;
   process.env.POE2_AGENT_INBOX_DIR = path.join(tmpDir, 'agent-inbox');
   const fakeFetch = async (url) => {
@@ -274,11 +279,12 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
   }
 });
 
-test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base preservation, Arbiter fallback & version 1.3.27 sync', async () => {
+test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base preservation, Arbiter fallback & version 1.3.27 sync', async (t) => {
   const { resolveTradeStatFilter } = require('../hub/pob-parser');
   assert.equal(resolveTradeStatFilter('+60 Life/ES', null), null, 'Hybrid Life/ES must not resolve to pure Maximum Life');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-r2-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const tradeClient = new Poe2TradeClient(tmpDir);
   tradeClient.itemsCatalog = {
     exactMap: new Map([['trimmed greaves', { type: 'Trimmed Greaves', groupId: 'armour' }]]),

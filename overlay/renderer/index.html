@@ -1161,7 +1161,7 @@
               <dl>
                 <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
                 <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
-                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
               </dl>
             </details>
             <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (auto-skips if already paused!)</label>
@@ -1215,7 +1215,7 @@
             <button type="button" id="check-updates-now-btn" class="btn btn-secondary btn-sm">Check for Updates Now</button>
 
             <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
-            <p class="muted small">Export a privacy-safe diagnostic log (saved settings, build summary &amp; recent actions — all API keys, passwords &amp; tokens stripped) to attach to a GitHub bug report.</p>
+            <p class="muted small">Export a sanitized diagnostic summary (allowlisted settings, build stats summary &amp; recent actions — API keys, passwords, tokens, notes &amp; personal paths omitted). Click <strong>Preview Log</strong> to review before sharing in a public GitHub issue.</p>
             <div class="diag-log-box">
               <div class="diag-log-top">
                 <div class="form-actions">
@@ -1267,6 +1267,25 @@
       <div class="legal-actions"><button type="button" id="legal-document-close-btn" class="btn btn-secondary">Back</button></div>
     </section>
   </div>
+  <div id="feedback-review-modal" class="modal-shell legal-shell hidden">
+    <section class="legal-card" role="dialog" aria-modal="true" aria-labelledby="feedback-review-title">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+        <h2 id="feedback-review-title" style="margin:0;">Review GitHub Issue Draft</h2>
+        <button type="button" id="feedback-review-close-btn" class="icon-btn" title="Close">✕</button>
+      </div>
+      <p class="muted small" style="margin-top:0;">Public GitHub issues are visible to everyone. Review and edit the sanitized title and body below to remove any personal or character details before opening GitHub.</p>
+      <label class="small" style="display:block;margin-bottom:6px;">Issue Title
+        <input type="text" id="feedback-review-title-input" style="width:100%;margin-top:3px;" />
+      </label>
+      <label class="small" style="display:block;margin-bottom:8px;">Issue Body
+        <textarea id="feedback-review-body-input" rows="8" style="width:100%;margin-top:3px;"></textarea>
+      </label>
+      <div class="legal-actions">
+        <button type="button" id="feedback-review-confirm-btn" class="btn btn-primary">Confirm &amp; Open GitHub Issue ↗</button>
+        <button type="button" id="feedback-review-cancel-btn" class="btn btn-secondary">Cancel</button>
+      </div>
+    </section>
+  </div>
 
   <!-- INTERACTIVE STARTER GUIDE & TUTORIAL MODAL -->
   <div id="tutorial-shell" class="modal-shell hidden">
@@ -1291,7 +1310,7 @@
               <dl>
                 <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
                 <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
-                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
               </dl>
             </details>
           </div>

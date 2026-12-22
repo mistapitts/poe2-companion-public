@@ -500,12 +500,20 @@ class Poe2TradeClient {
 
   async _waitForRateLimit() {
     // Another in-flight response may extend either deadline during a wait.
+    // Fail fast with an actionable rate-limit message if GGG requires a long cooldown (>15s, e.g. 300s)!
+    const MAX_SILENT_PACE_WAIT_MS = 15000;
     for (;;) {
       const now = Date.now();
       if (now < this.cooldownUntil) throw this._rateLimitError();
       const paceMs = this.pacingUntil - now;
       if (paceMs <= 0) return;
-      await new Promise((r) => setTimeout(r, Math.min(paceMs, 2147483647)));
+      if (paceMs > MAX_SILENT_PACE_WAIT_MS) {
+        const err = new Error(`PoE2 Trade API HTTP 429: Trade rate limit requires waiting ${Math.ceil(paceMs / 1000)}s before the next search.`);
+        err.status = 429;
+        err.retryAfterMs = paceMs;
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, paceMs));
     }
   }
 
@@ -1187,7 +1195,10 @@ class Poe2TradeClient {
     const { parsePoe2Item } = require('./item-parser');
     const actual = entry?.item;
     const price = entry?.listing?.price;
-    if (!actual || !price || !Number.isFinite(price.amount) || price.amount <= 0 ||
+    const parsedAmount = typeof price?.amount === 'number'
+      ? price.amount
+      : (typeof price?.amount === 'string' && price.amount.trim() ? Number(price.amount.trim()) : NaN);
+    if (!actual || !price || !Number.isFinite(parsedAmount) || parsedAmount <= 0 ||
         typeof price.currency !== 'string' || !price.currency.trim()) return null;
     if (![0, 1, 2].includes(actual.frameType)) return null;
     const rarity = ['Normal', 'Magic', 'Rare'][actual.frameType];
@@ -1243,7 +1254,7 @@ class Poe2TradeClient {
       ? entry.listing.indexed : null;
     return {
       id: entry.id,
-      amount: price.amount,
+      amount: parsedAmount,
       currency: price.currency.trim().slice(0, 80),
       indexed,
       ageLabel: formatAge(indexed),
@@ -1441,9 +1452,15 @@ class Poe2TradeClient {
       if (runeLines.length || bondedLines.length) {
         rawBlocks.push(dedupeLines([...tagPobMods(runeLines, 'rune'), ...tagPobMods(bondedLines, 'rune')]).join('\n'));
       }
+      // Deduplicate overlapping origin arrays BEFORE adding PoB origin tags (e.g. a fractured Life mod
+      // repeated in explicitMods must emit once as {fractured}, never twice into PoB simulations!)
+      const specificAffixSet = new Set(
+        [...fracturedLines, ...desecratedLines, ...craftedLines, ...scourgeLines].map((ln) => ln.toLowerCase())
+      );
+      const dedupedExplicitLines = explicitLines.filter((ln) => !specificAffixSet.has(ln.toLowerCase()));
       const modSection = dedupeLines([
         ...tagPobMods(fracturedLines, 'fractured'),
-        ...explicitLines,
+        ...dedupedExplicitLines,
         ...tagPobMods(desecratedLines, 'desecrated'),
         ...tagPobMods(craftedLines, 'crafted'),
         ...scourgeLines,

@@ -77,8 +77,36 @@ function isStructurallyValidPobXml(xmlText) {
       j += 1;
     }
     if (tagClose === -1 || quote !== null) return false;
-    const attrPart = s.slice(nameEnd, tagClose).trim();
-    const selfClosing = attrPart.endsWith('/');
+    const rawAttrPart = s.slice(nameEnd, tagClose);
+    const trimmedAttr = rawAttrPart.trim();
+    const selfClosing = trimmedAttr.endsWith('/');
+    const attrsOnly = selfClosing ? trimmedAttr.slice(0, -1).trim() : trimmedAttr;
+    // Require strict well-formed XML attributes (quoted with "..." or '...' — reject unquoted attributes like level=50!)
+    if (attrsOnly.length > 0) {
+      if (rawAttrPart.length > 0 && !/\s/.test(rawAttrPart[0]) && !(trimmedAttr === '/')) return false;
+      let aPos = 0;
+      const aLen = attrsOnly.length;
+      while (aPos < aLen) {
+        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
+        if (aPos >= aLen) break;
+        const aNameStart = aPos;
+        while (aPos < aLen && /[A-Za-z0-9_:.-]/.test(attrsOnly[aPos])) aPos += 1;
+        const aName = attrsOnly.slice(aNameStart, aPos);
+        if (!/^[A-Za-z_][\w:.-]*$/.test(aName)) return false;
+        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
+        if (aPos >= aLen || attrsOnly[aPos] !== '=') return false;
+        aPos += 1;
+        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
+        if (aPos >= aLen || (attrsOnly[aPos] !== '"' && attrsOnly[aPos] !== "'")) return false;
+        const qChar = attrsOnly[aPos];
+        aPos += 1;
+        const qEnd = attrsOnly.indexOf(qChar, aPos);
+        if (qEnd === -1) return false;
+        if (attrsOnly.slice(aPos, qEnd).includes('<')) return false;
+        aPos = qEnd + 1;
+        if (aPos < aLen && !/\s/.test(attrsOnly[aPos])) return false;
+      }
+    }
     if (stack.length === 0) {
       if (rootSeen) return false;
       if (tagName !== 'PathOfBuilding2') return false;
@@ -398,23 +426,41 @@ const POB2_GROUPED_CHOICE_QUEST_BUFFS = {
   ],
 };
 
+function stripXmlComments(xmlText = '') {
+  return String(xmlText || '').replace(/<!--[\s\S]*?-->/g, '');
+}
+
 function extractActiveConfigSetInner(xmlText = '') {
-  if (!xmlText || typeof xmlText !== 'string' || !xmlText.includes('<Config')) return null;
-  const cfgMatch = xmlText.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
+  const cleanXml = stripXmlComments(xmlText);
+  if (!cleanXml || !cleanXml.includes('<Config')) return null;
+  const cfgMatch = cleanXml.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
   if (!cfgMatch) return null;
   const cfgAttrs = parseAttrs(cfgMatch[1]);
   const activeId = cfgAttrs.activeConfigSet || '1';
-  let setInner = null;
-  const setRe = /<ConfigSet\b([^>]*)>([\s\S]*?)<\/ConfigSet>/gi;
+  let hasActiveSet = false;
+  let activeSetInner = '';
+  let hasAnySet = false;
+  let firstSetInner = '';
+  // Match BOTH self-closing (<ConfigSet id="1"/>) AND paired (<ConfigSet id="1">...</ConfigSet>) sets
+  // so an explicitly empty active ConfigSet never inherits rewards from an inactive set!
+  const setRe = /<ConfigSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/ConfigSet>)/gi;
   let sm;
   while ((sm = setRe.exec(cfgMatch[2]))) {
     const sa = parseAttrs(sm[1]);
-    if (setInner === null || sa.id === activeId) {
-      setInner = sm[2];
-      if (sa.id === activeId) break;
+    const inner = sm[2] || '';
+    if (!hasAnySet) {
+      hasAnySet = true;
+      firstSetInner = inner;
+    }
+    if (sa.id === activeId) {
+      hasActiveSet = true;
+      activeSetInner = inner;
+      break;
     }
   }
-  return { cfgInner: cfgMatch[2], setInner, hasConfigSet: setInner !== null };
+  const hasConfigSet = hasActiveSet || hasAnySet;
+  const setInner = hasActiveSet ? activeSetInner : (hasAnySet ? firstSetInner : null);
+  return { cfgInner: cfgMatch[2], setInner, hasConfigSet };
 }
 
 function extractPobQuestRewards(xmlText = '', level = 1, { hasCharacterName = false } = {}) {
@@ -694,10 +740,10 @@ function decodeXmlEntities(str = '') {
 
 function parseAttrs(attrText = '') {
   const out = {};
-  const re = /([A-Za-z0-9_:-]+)\s*=\s*"([^"]*)"/g;
+  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = re.exec(attrText))) {
-    out[m[1]] = decodeXmlEntities(m[2]);
+    out[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] || ''));
   }
   return out;
 }
@@ -1072,25 +1118,9 @@ function parsePobItemBlock(rawBody = '') {
 }
 
 function extractPobConfigResistancePenalty(xmlText = '') {
-  if (!xmlText || typeof xmlText !== 'string' || !xmlText.includes('<Config')) return null;
-  const cfgMatch = xmlText.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
-  if (!cfgMatch) return null;
-  const cfgAttrs = parseAttrs(cfgMatch[1]);
-  const activeId = cfgAttrs.activeConfigSet || '1';
-  let setInner = cfgMatch[2];
-  const setRe = /<ConfigSet\b([^>]*)>([\s\S]*?)<\/ConfigSet>/gi;
-  let sm;
-  let foundActive = false;
-  while ((sm = setRe.exec(cfgMatch[2]))) {
-    const sa = parseAttrs(sm[1]);
-    if (!foundActive || sa.id === activeId) {
-      setInner = sm[2];
-      if (sa.id === activeId) {
-        foundActive = true;
-        break;
-      }
-    }
-  }
+  const cfg = extractActiveConfigSetInner(xmlText);
+  if (!cfg) return null;
+  const setInner = cfg.hasConfigSet ? (cfg.setInner || '') : cfg.cfgInner;
   const inputRe = /<Input\b([^>]*)\/>/gi;
   let im;
   while ((im = inputRe.exec(setInner))) {
@@ -1150,18 +1180,20 @@ function getEffectiveActResistances(build, overrideStats = null) {
   };
 }
 
-function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
+function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   if (!isPob2BuildXml(xmlText)) return null;
+  // Strip XML comments before regex extraction so commented-out <Build>/<Item>/<Skill>/<Config> tags are never interpreted!
+  const cleanXml = stripXmlComments(xmlText);
 
   // 1. <Build ...> attributes
-  const buildMatch = xmlText.match(/<Build\b([^>]*)>/i);
+  const buildMatch = cleanXml.match(/<Build\b([^>]*)>/i);
   const buildAttrs = buildMatch ? parseAttrs(buildMatch[1]) : {};
 
   // 2. <PlayerStat stat="..." value="..."/>
   const stats = {};
   const statRe = /<PlayerStat\b([^>]*)\/>/gi;
   let sm;
-  while ((sm = statRe.exec(xmlText))) {
+  while ((sm = statRe.exec(cleanXml))) {
     const a = parseAttrs(sm[1]);
     if (a.stat) {
       const num = Number(a.value);
@@ -1173,7 +1205,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   const skillDpsBreakdown = [];
   const fullDpsRe = /<FullDPSSkill\b([^>]*)\/>/gi;
   let fm;
-  while ((fm = fullDpsRe.exec(xmlText))) {
+  while ((fm = fullDpsRe.exec(cleanXml))) {
     const a = parseAttrs(fm[1]);
     if (a.stat) {
       skillDpsBreakdown.push({
@@ -1188,9 +1220,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   let passiveNodes = [];
   let treeVersion = '';
   const jewelSocketMap = [];
-  const treeBlockMatch = xmlText.match(/<Tree\b([^>]*)>([\s\S]*?)<\/Tree>/i);
+  const treeBlockMatch = cleanXml.match(/<Tree\b([^>]*)>([\s\S]*?)<\/Tree>/i);
   const activeSpecIdx = treeBlockMatch ? Math.max(1, Number(parseAttrs(treeBlockMatch[1]).activeSpec || 1)) : 1;
-  const specSource = treeBlockMatch ? treeBlockMatch[2] : xmlText;
+  const specSource = treeBlockMatch ? treeBlockMatch[2] : cleanXml;
   const specRe = /<Spec\b([^>]*?)\/>|<Spec\b([^>]*)>([\s\S]*?)<\/Spec>/gi;
   let spm;
   let specCount = 0;
@@ -1225,8 +1257,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
 
   // 4. <Skills> -> ALL active skills, support gems, spirit gems (strictly scoped to activeSkillSet!)
   const skills = [];
-  const skillsBlockMatch = xmlText.match(/<Skills\b([^>]*)>([\s\S]*?)<\/Skills>/i);
-  let skillSearchArea = skillsBlockMatch ? skillsBlockMatch[2] : xmlText;
+  const skillsBlockMatch = cleanXml.match(/<Skills\b([^>]*)>([\s\S]*?)<\/Skills>/i);
+  let skillSearchArea = skillsBlockMatch ? skillsBlockMatch[2] : cleanXml;
   if (skillsBlockMatch && /<SkillSet\b/i.test(skillSearchArea)) {
     const activeSkillSetId = parseAttrs(skillsBlockMatch[1]).activeSkillSet || '1';
     const ssRe = /<SkillSet\b([^>]*?)\/>|<SkillSet\b([^>]*)>([\s\S]*?)<\/SkillSet>/gi;
@@ -1328,22 +1360,22 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   const itemsById = new Map();
   const itemRe = /<Item\b([^>]*)>([\s\S]*?)<\/Item>/gi;
   let im;
-  while ((im = itemRe.exec(xmlText))) {
+  while ((im = itemRe.exec(cleanXml))) {
     const ia = parseAttrs(im[1]);
     if (ia.id) {
       itemsById.set(ia.id, parsePobItemBlock(decodeXmlEntities(im[2])));
     }
   }
 
-  const activeSetMatch = xmlText.match(/<Items\b[^>]*activeItemSet="(\d+)"/i);
-  const activeSetId = activeSetMatch ? activeSetMatch[1] : '1';
+  const activeSetMatch = cleanXml.match(/<Items\b([^>]*)>/i);
+  const activeSetId = activeSetMatch ? (parseAttrs(activeSetMatch[1]).activeItemSet || '1') : '1';
   let hasActiveSet = false;
   let activeItemSetInner = '';
   let hasAnyItemSet = false;
   let firstItemSetInner = '';
   const itemSetRe = /<ItemSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/ItemSet>)/gi;
   let ism;
-  while ((ism = itemSetRe.exec(xmlText))) {
+  while ((ism = itemSetRe.exec(cleanXml))) {
     const isa = parseAttrs(ism[1]);
     const inner = ism[2] || '';
     if (!hasAnyItemSet) {
@@ -1362,7 +1394,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
   const flasks = [];
   const charms = [];
   // Distinguish an explicitly present empty active ItemSet from missing ItemSet tags so empty sets never inherit inactive gear!
-  const slotSource = hasActiveSet ? activeItemSetInner : (hasAnyItemSet ? firstItemSetInner : xmlText);
+  const slotSource = hasActiveSet ? activeItemSetInner : (hasAnyItemSet ? firstItemSetInner : cleanXml);
   const slotRe = /<Slot\b([^>]*)\/>/gi;
   let slm;
   while ((slm = slotRe.exec(slotSource))) {
@@ -1439,19 +1471,26 @@ function parsePobXml(xmlText = '', { characterNameHint = '' } = {}) {
     return null;
   }
 
+  const explicitXmlCharName = String(buildAttrs.characterName || '').trim();
+  const resolvedCharName = String(overrideCharacterName || '').trim()
+    || explicitXmlCharName
+    || String(characterNameHint || '').trim()
+    || `${buildAttrs.ascendClassName || buildAttrs.className || 'Exile'} (Lvl ${buildAttrs.level || '?'})`;
+
   return {
     parserVersion: 2,
     importedAt: new Date().toISOString(),
     source: 'pob2',
-    characterName: characterNameHint || buildAttrs.characterName || `${buildAttrs.ascendClassName || buildAttrs.className || 'Exile'} (Lvl ${buildAttrs.level || '?'})`,
+    characterName: resolvedCharName,
+    explicitXmlCharacterName: explicitXmlCharName,
     level: Number(buildAttrs.level || 1),
     className: buildAttrs.className || 'Exile',
     ascendClassName: buildAttrs.ascendClassName && buildAttrs.ascendClassName !== 'None' ? buildAttrs.ascendClassName : '',
     mainSkillName,
     mainSocketGroup: mainGroupIdx,
     treeVersion,
-    configResistancePenalty: extractPobConfigResistancePenalty(xmlText),
-    pobQuestBuffs: extractPobQuestRewards(xmlText, Number(buildAttrs.level || 1)),
+    configResistancePenalty: extractPobConfigResistancePenalty(cleanXml),
+    pobQuestBuffs: extractPobQuestRewards(cleanXml, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
     passiveNodeCount: passiveNodes.length,
     passiveNodes: passiveNodes.slice(0, 260),
     stats: {
@@ -1742,13 +1781,26 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const desiredScope = explicitScopeMatch ? explicitScopeMatch[1].toLowerCase() : inferDesiredStatScope(key, context);
 
   let statId = null;
-  if (statsIndex && typeof statsIndex.get === 'function') {
+  if (parsed.id) {
+    // Explicit stat ID provided by caller: NEVER silently substitute a DIFFERENT stat ID!
+    if (statsIndex && typeof statsIndex.get === 'function') {
+      const candidates = key ? (statsIndex.get(key) || []) : [];
+      if (candidates.length > 0) {
+        if (candidates.some((c) => c.id === parsed.id)) {
+          statId = parsed.id;
+        } else {
+          // Explicit ID disagrees with the indexed stat template — fail closed rather than substituting another stat!
+          return null;
+        }
+      } else {
+        statId = parsed.id;
+      }
+    } else {
+      statId = parsed.id;
+    }
+  } else if (statsIndex && typeof statsIndex.get === 'function') {
     const candidates = key ? (statsIndex.get(key) || []) : [];
-    if (parsed.id && candidates.some((c) => c.id === parsed.id)) {
-      statId = parsed.id;
-    } else if (parsed.id && !key) {
-      statId = parsed.id;
-    } else if (candidates.length) {
+    if (candidates.length) {
       const scopedCandidates = desiredScope
         ? candidates.filter((c) => {
             const sc = getCandidateScope(c);
@@ -1759,8 +1811,6 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
       const chosen = pool.find((c) => c.type === 'explicit') || pool.find((c) => c.type === 'pseudo') || pool[0];
       if (chosen?.id) statId = chosen.id;
     }
-  } else if (parsed.id) {
-    statId = parsed.id;
   }
   if (!statId && key) {
     if (desiredScope === 'local' && POE2_FALLBACK_LOCAL_ID_FOR_KEY[key]) {
@@ -1795,9 +1845,10 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
     }
   }
   if (!statId) return null;
+  // Preserve explicit zero and negative numeric bounds (never drop max: 0 or signed bounds!)
   const value = {};
-  if (Number.isFinite(parsed.min) && parsed.min > 0) value.min = parsed.min;
-  if (Number.isFinite(parsed.max) && parsed.max > 0) value.max = parsed.max;
+  if (parsed.min !== null && parsed.min !== undefined && Number.isFinite(parsed.min)) value.min = parsed.min;
+  if (parsed.max !== null && parsed.max !== undefined && Number.isFinite(parsed.max)) value.max = parsed.max;
   return {
     id: statId,
     ...(Object.keys(value).length ? { value } : {}),
@@ -1821,21 +1872,45 @@ function inferEquipmentFilters({ title = '', category = '', minDps = null, equip
     ? cat.startsWith('weapon')
     : /bow|spear|staff|wand|crossbow|mace|quarterstaff|sword|axe|sceptre/i.test(t);
   if (minDps && Number(minDps) > 0 && !eq.dps && (!hasAuthoritativeCategory || isWeapon)) eq.dps = { min: Number(minDps) };
+  const UPPER_BOUND_PREFIX_RE = /(?:at\s+most|no\s+more\s+than|maximum|max|under|below|less\s+than|<=|<)\s*$/i;
+  const extractBound = (re, minFloor) => {
+    const m = re.exec(t);
+    if (!m) return null;
+    const prefix = t.slice(Math.max(0, m.index - 24), m.index);
+    const num = Number(m[1]);
+    if (!Number.isFinite(num)) return null;
+    if (UPPER_BOUND_PREFIX_RE.test(prefix)) {
+      return { max: num };
+    }
+    return num >= minFloor ? { min: num } : null;
+  };
   if (isArmour) {
-    const esM = t.match(/\b(\d{2,4})\s*\+?\s*(?:total\s*)?(?:es|energy shield)\b/i);
-    if (esM && !eq.es && Number(esM[1]) >= 80) eq.es = { min: Number(esM[1]) };
-    const arM = t.match(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?armour\b/i);
-    if (arM && !eq.ar && Number(arM[1]) >= 150) eq.ar = { min: Number(arM[1]) };
-    const evM = t.match(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?(?:ev|evasion)\b/i);
-    if (evM && !eq.ev && Number(evM[1]) >= 150) eq.ev = { min: Number(evM[1]) };
+    if (!eq.es) {
+      const b = extractBound(/\b(\d{2,4})\s*\+?\s*(?:total\s*)?(?:es|energy shield)\b/i, 80);
+      if (b) eq.es = b;
+    }
+    if (!eq.ar) {
+      const b = extractBound(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?armour\b/i, 150);
+      if (b) eq.ar = b;
+    }
+    if (!eq.ev) {
+      const b = extractBound(/\b(\d{3,4})\s*\+?\s*(?:total\s*)?(?:ev|evasion)\b/i, 150);
+      if (b) eq.ev = b;
+    }
   }
   if (isWeapon) {
-    const pdpsM = t.match(/\b(\d{2,4})\s*\+?\s*p(?:hys(?:ical)?)?\s*dps\b/i);
-    if (pdpsM && !eq.pdps && Number(pdpsM[1]) >= 50) eq.pdps = { min: Number(pdpsM[1]) };
-    const edpsM = t.match(/\b(\d{2,4})\s*\+?\s*e(?:le(?:mental)?)?\s*dps\b/i);
-    if (edpsM && !eq.edps && Number(edpsM[1]) >= 50) eq.edps = { min: Number(edpsM[1]) };
-    const dpsM = t.match(/\b(\d{2,4})\s*\+?\s*dps\b/i);
-    if (dpsM && !eq.dps && !eq.pdps && !eq.edps && Number(dpsM[1]) >= 50) eq.dps = { min: Number(dpsM[1]) };
+    if (!eq.pdps) {
+      const b = extractBound(/\b(\d{2,4})\s*\+?\s*p(?:hys(?:ical)?)?\s*dps\b/i, 50);
+      if (b) eq.pdps = b;
+    }
+    if (!eq.edps) {
+      const b = extractBound(/\b(\d{2,4})\s*\+?\s*e(?:le(?:mental)?)?\s*dps\b/i, 50);
+      if (b) eq.edps = b;
+    }
+    if (!eq.dps && !eq.pdps && !eq.edps) {
+      const b = extractBound(/\b(\d{2,4})\s*\+?\s*dps\b/i, 50);
+      if (b) eq.dps = b;
+    }
   }
   return eq;
 }
@@ -1889,11 +1964,18 @@ function buildUpgradeTradeQuery({
   }
 
   const priceFilter = {};
-  if (minPrice !== null && minPrice !== undefined && Number(minPrice) > 0) {
+  let insufficientBudget = false;
+  if (minPrice !== null && minPrice !== undefined && minPrice !== '' && Number(minPrice) > 0) {
     priceFilter.min = Number(minPrice);
   }
-  if (maxPrice !== null && maxPrice !== undefined && Number(maxPrice) > 0) {
-    priceFilter.max = Number(maxPrice);
+  if (maxPrice !== null && maxPrice !== undefined && maxPrice !== '') {
+    const parsedMax = Number(maxPrice);
+    if (Number.isFinite(parsedMax) && parsedMax > 0) {
+      priceFilter.max = parsedMax;
+    } else {
+      // Explicit zero / negative / non-positive budget cap MUST fail closed rather than creating an uncapped query!
+      insufficientBudget = true;
+    }
   }
   if (Object.keys(priceFilter).length) {
     priceFilter.option = priceCurrency === 'divine' ? 'divine' : 'exalted';
@@ -1949,8 +2031,8 @@ function buildUpgradeTradeQuery({
       const reqMax = hasFiniteBound(requestedVal?.max) ? Number(requestedVal.max) : NaN;
       const emMin = hasFiniteBound(emittedVal?.min) ? Number(emittedVal.min) : NaN;
       const emMax = hasFiniteBound(emittedVal?.max) ? Number(emittedVal.max) : NaN;
-      if (Number.isFinite(reqMin) && reqMin > 0 && !(Number.isFinite(emMin) && emMin >= reqMin)) return false;
-      if (Number.isFinite(reqMax) && reqMax > 0 && !(Number.isFinite(emMax) && emMax <= reqMax)) return false;
+      if (Number.isFinite(reqMin) && !(Number.isFinite(emMin) && emMin >= reqMin)) return false;
+      if (Number.isFinite(reqMax) && !(Number.isFinite(emMax) && emMax <= reqMax)) return false;
       return true;
     };
     const isExplicitModSpec = (rawMod, lbl) => {
@@ -1970,13 +2052,18 @@ function buildUpgradeTradeQuery({
       if (isExplicitModSpec(rawMod, s)) {
         return false;
       }
-      const reqMin = hasFiniteBound(rawMod?.min) && Number(rawMod.min) > 0
+      const isUpperOnly = /\b(?:at\s+most|no\s+more\s+than|maximum|max|under|below|less\s+than)\s*\d|(?:<=|<)\s*\d/i.test(s);
+      const numM = s.match(/(\d+(?:\.\d+)?)/);
+      const parsedNum = numM ? Number(numM[1]) : null;
+      const reqMin = hasFiniteBound(rawMod?.min)
         ? Number(rawMod.min)
-        : (s.match(/(\d+(?:\.\d+)?)/) ? Number(s.match(/(\d+(?:\.\d+)?)/)[1]) : 0);
-      const reqMax = hasFiniteBound(rawMod?.max) && Number(rawMod.max) > 0 ? Number(rawMod.max) : null;
+        : (!isUpperOnly && parsedNum !== null ? parsedNum : null);
+      const reqMax = hasFiniteBound(rawMod?.max)
+        ? Number(rawMod.max)
+        : (isUpperOnly && parsedNum !== null ? parsedNum : null);
       const checkEq = (f) => {
         if (!f) return false;
-        if (reqMin > 0 && !(hasFiniteBound(f.min) && Number(f.min) >= reqMin)) return false;
+        if (reqMin !== null && !(hasFiniteBound(f.min) && Number(f.min) >= reqMin)) return false;
         if (reqMax !== null && !(hasFiniteBound(f.max) && Number(f.max) <= reqMax)) return false;
         return true;
       };
@@ -2051,6 +2138,7 @@ function buildUpgradeTradeQuery({
     requestedModCount,
     resolvedModCount,
     unresolvedTargetMods,
+    ...(insufficientBudget ? { insufficientBudget: true } : {}),
   };
 }
 
@@ -2081,6 +2169,10 @@ function buildTradeSearchUrl({
   statsIndex = null,
   tradeMode = 'both',
 } = {}) {
+  if (prebuiltQuery?.insufficientBudget === true) return '';
+  if (maxPrice !== null && maxPrice !== undefined && maxPrice !== '' && (!Number.isFinite(Number(maxPrice)) || Number(maxPrice) <= 0)) {
+    return '';
+  }
   const payload = (prebuiltQuery && prebuiltQuery.query)
     ? prebuiltQuery
     : buildUpgradeTradeQuery({
@@ -2099,6 +2191,7 @@ function buildTradeSearchUrl({
         statsIndex,
         tradeMode,
       });
+  if (payload?.insufficientBudget === true) return '';
   const token = encodeTradeStateToken(payload.query);
   const leagueSlug = encodeURIComponent(league || 'Conquerors of Wraeclast');
   return `https://www.pathofexile.com/trade2/search/poe2/${leagueSlug}/${token}`;
@@ -2504,7 +2597,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
 }
 
 function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, currencyRatesExMap = null) {
-  const rate = Math.max(20, Number(divineExaltedRate || 120));
+  // Preserve ANY positive finite verified exchange rate (never inflate e.g. 12.6 ex/div up to 20!)
+  const parsedRate = Number(divineExaltedRate);
+  const rate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120;
   const s = String(budgetStr || '1-5 div').trim().toLowerCase();
 
   // Preset tiers
@@ -2525,9 +2620,24 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
   }
 
   // Custom user budgets supporting Mirror, Divine, Exalted, Chaos, Annul, Vaal, Regal, Alchemy!
-  const numMatch = s.match(/(\d+(?:\.\d+)?)\s*(mirror|mirrors|mir|div|divine|divines|d|chaos|c|annul|annulment|vaal|regal|alchemy|alch|ex|exalt|exalted|e)?/i);
+  // Strictly anchor the entire custom budget token (handling leading decimals like ".5 div", zero budgets like "0 mirror", and rejecting unknown units like "100 potatoes").
+  const cleanCustom = s.replace(/^[~≈<>=\s]+/, '').replace(/\s+(?:orbs?|budget|max)\s*$/i, '').trim();
+  const numMatch = cleanCustom.match(/^((?:\d+(?:\.\d+)?|\.\d+))\s*(mirror|mirrors|mir|div|divine|divines|d|chaos|c|annul|annulment|vaal|regal|alchemy|alch|ex|exalt|exalted|exalts|e)?$/i);
   if (numMatch) {
-    const val = Math.max(0.01, Number(numMatch[1]));
+    const val = Number(numMatch[1]);
+    if (!Number.isFinite(val) || val <= 0) {
+      return {
+        label: budgetStr || '0 ex',
+        currency: 'exalted',
+        maxAmount: 0,
+        maxExalted: 0,
+        insufficientForTradeCap: true,
+        insufficientBudget: true,
+        saveUpCurrency: 'exalted',
+        saveUpMin: 1,
+        saveUpMax: 5,
+      };
+    }
     const unit = String(numMatch[2] || 'ex').toLowerCase();
     const fmtFrac = (n) => String(Number(Number(n).toFixed(2)));
     if (/^mir/.test(unit)) {
@@ -2544,6 +2654,7 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
           maxAmount: capEx,
           maxExalted: maxEx,
           insufficientForTradeCap: capEx < 1,
+          insufficientBudget: capEx < 1,
           saveUpCurrency: 'exalted',
           saveUpMin: Math.max(1, Math.ceil(maxEx * 1.25)),
           saveUpMax: Math.max(2, Math.ceil(maxEx * 2.4)),
@@ -2596,13 +2707,26 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
       maxAmount: capEx,
       maxExalted: rawEx,
       insufficientForTradeCap,
+      insufficientBudget: insufficientForTradeCap,
       saveUpCurrency: rawEx * 2 >= rate ? 'divine' : 'exalted',
       saveUpMin: rawEx * 2 >= rate ? 1 : Math.max(1, Math.ceil(rawEx * 1.25)),
       saveUpMax: rawEx * 2 >= rate ? Math.max(2, Math.ceil((rawEx * 2.5) / rate)) : Math.max(2, Math.ceil(rawEx * 2.4)),
     };
   }
 
-  return { label: budgetStr, currency: 'divine', maxAmount: 3, maxExalted: 3 * rate, saveUpCurrency: 'divine', saveUpMin: 4, saveUpMax: 8 };
+  // Unrecognized custom budget string: fail closed instead of inventing a 3-divine cap!
+  return {
+    label: budgetStr || 'Invalid budget',
+    currency: 'exalted',
+    maxAmount: 0,
+    maxExalted: 0,
+    insufficientForTradeCap: true,
+    insufficientBudget: true,
+    invalidBudget: true,
+    saveUpCurrency: 'exalted',
+    saveUpMin: 1,
+    saveUpMax: 10,
+  };
 }
 
 /**
@@ -2733,7 +2857,8 @@ function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
 }
 
 function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingItems = null, budgetCap, divineExaltedRate = 120 }) {
-  const rate = Math.max(20, Number(divineExaltedRate || 120));
+  const parsedRate = Number(divineExaltedRate);
+  const rate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120;
   const isSaveUp = key === 'C';
   const defaultCur = isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency;
   const itemCur = item.priceCurrency === 'divine' || item.priceCurrency === 'exalted' ? item.priceCurrency : null;
@@ -2762,10 +2887,10 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
     const budgetEx = Number.isFinite(Number(budgetCap.maxExalted)) && Number(budgetCap.maxExalted) > 0
       ? Number(budgetCap.maxExalted)
       : Math.max(0, Number((budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount) || 0));
-    if (budgetCap.insufficientForTradeCap || budgetEx < 1) {
+    if (budgetCap.insufficientForTradeCap || budgetCap.insufficientBudget || budgetEx < 1) {
       return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
     }
-    // For Option B multi-item bundles, cap each individual slot so the combined bundle NEVER exceeds total budgetEx!
+    // For ALL multi-item finite options (A, B, D), cap each individual slot so the combined option NEVER exceeds total budgetEx!
     const nItems = Math.max(1, Number(itemCount || 1));
     const remCount = Math.max(1, Number(remainingItems || nItems));
     const hasRem = remainingBudgetEx !== null && remainingBudgetEx !== undefined && Number.isFinite(Number(remainingBudgetEx));
@@ -2773,7 +2898,7 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
       ? Math.max(0, Math.min(budgetEx, Number(remainingBudgetEx)))
       : budgetEx;
     const perSlotEvenEx = availEx >= remCount ? Math.floor(availEx / remCount) : Number((availEx / remCount).toFixed(2));
-    const maxAllowedEx = key === 'B' && nItems > 1
+    const maxAllowedEx = !isSaveUp && nItems > 1
       ? (hasRem
           ? (remCount > 1
               ? Math.max(0, Number((availEx - (remCount - 1) * Math.min(availEx / remCount, Math.max(0, budgetEx * 0.2))).toFixed(2)))
@@ -2924,7 +3049,15 @@ function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, ex
       const escRe = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       out = out.replace(new RegExp(`\\b${escRe}\\b`, 'gi'), '[redacted]');
     }
-    // Also strip GGG account tags like Name#1234 or email addresses
+    // Also strip GGG account tags like Name#1234, emails, API keys, JWTs, auth headers, URL queries, and user paths
+    out = out.replace(/\b(sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g, '[redacted-key]');
+    out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]');
+    out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]');
+    out = out.replace(/(POESESSID\s*=\s*)[^\s;,"']+/gi, '$1[redacted]');
+    out = out.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"',}\]]+/gi, '$1<USER>');
+    out = out.replace(/(\/Users\/|\/home\/)[^/\s"',}\]]+/g, '$1<USER>');
+    out = out.replace(/(https?:\/\/)[^@\s/]+@/gi, '$1[redacted]@');
+    out = out.replace(/(https?:\/\/[^\s?#]+)\?[^\s"'\])}>]+/gi, '$1?[redacted]');
     out = out.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[redacted-account]');
     out = out.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]');
     return out;

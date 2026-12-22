@@ -7,8 +7,27 @@ const MAX_DETAIL_LEN = 320;
 const MAX_BUNDLE_JSON_BYTES = 110_000;
 
 const SECRET_KEY_RE =
-  /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret)/i;
+  /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret|whisper|email|account|charactername|playername|buildcard|notes|customurl|huburl|webhook)/i;
 const SAFE_METADATA_KEYS = new Set(['hasrawxml', 'rawxmllength']);
+
+const ALLOWLISTED_CONFIG_KEYS = new Set([
+  'onlyShowInPoe2',
+  'autoStartWithPoe2',
+  'tradeBrowser',
+  'autoCloseTradePopup',
+  'slimMode',
+  'pobLabAutoMode',
+  'autoClosePobAfterImport',
+  'autoCheckUpdatesAndGuides',
+  'autoPauseOnOpen',
+  'skipPauseInTown',
+  'pauseKey',
+  'poe2WasdDetected',
+  'priceCheckHotkeyCustomized',
+  'voiceTldrEnabled',
+  'activeDangerFilterId',
+  'pobLastRunMs',
+]);
 
 function redactSecretStrings(raw) {
   let s = String(raw == null ? '' : raw);
@@ -20,9 +39,15 @@ function redactSecretStrings(raw) {
   // Redact Bearer / Authorization headers & PoE session cookies
   s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]');
   s = s.replace(/(POESESSID\s*=\s*)[^\s;,"']+/gi, '$1[REDACTED]');
+  // Redact emails & GGG account handles (Name#1234)
+  s = s.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
+  s = s.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[REDACTED_ACCOUNT]');
+  // Strip credentials/query strings from URLs
+  s = s.replace(/(https?:\/\/)[^@\s/]+@/gi, '$1[REDACTED]@');
+  s = s.replace(/(https?:\/\/[^\s?#]+)\?[^\s"'\])}>]+/gi, '$1?[REDACTED_QUERY]');
   // Redact inline key/value pairs (handles quoted multi-word passphrases and unquoted values cleanly)
   s = s.replace(
-    /((?:ownerToken|squadPassphrase|passphrase|password|apiKey|clientSecret|accessToken|refreshToken)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,}\]]+)/gi,
+    /((?:ownerToken|squadPassphrase|passphrase|password|passwd|pwd|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,}\]\s]+)/gi,
     '$1[REDACTED]'
   );
   // Anonymize ANY Windows / macOS / Linux username inside file paths for privacy
@@ -75,19 +100,17 @@ function sanitizeValue(val, depth = 0, keyName = '') {
 function summarizeCharacterProgress(progressMap = {}) {
   const out = {};
   if (!progressMap || typeof progressMap !== 'object') return out;
-  for (const [charKey, prog] of Object.entries(progressMap).slice(0, 12)) {
+  let idx = 0;
+  for (const [, prog] of Object.entries(progressMap).slice(0, 12)) {
     if (!prog || typeof prog !== 'object') continue;
-    const safeKey = redactSecretStrings(String(charKey)).slice(0, 48);
+    idx += 1;
     const visited = Array.isArray(prog.visitedZones) ? prog.visitedZones : [];
     const rewards = Array.isArray(prog.checkedRewards) ? prog.checkedRewards : [];
     const verisium = Array.isArray(prog.checkedVerisium) ? prog.checkedVerisium : [];
-    out[safeKey] = {
+    out[`character_${idx}`] = {
       visitedCount: visited.length,
-      recentVisitedZones: visited.slice(-20).map((z) => redactSecretStrings(String(z || '')).slice(0, 80)),
       checkedRewardsCount: rewards.length,
-      checkedRewards: rewards.slice(0, 40).map((r) => redactSecretStrings(String(r || '')).slice(0, 64)),
       checkedVerisiumCount: verisium.length,
-      checkedVerisium: verisium.slice(0, 40).map((v) => redactSecretStrings(String(v || '')).slice(0, 64)),
       questProgressOrder: typeof prog.questProgressOrder === 'number' ? prog.questProgressOrder : null,
       manualStepOrder: typeof prog.manualStepOrder === 'number' ? prog.manualStepOrder : null,
     };
@@ -102,7 +125,7 @@ function summarizeSavedBuild(build) {
     ? build.items
     : (build.equipped && typeof build.equipped === 'object' ? Object.entries(build.equipped).map(([slot, it]) => ({ slot, ...(it || {}) })) : []);
   return {
-    characterName: build.characterName || build.name ? redactSecretStrings(String(build.characterName || build.name)).slice(0, 64) : null,
+    hasCharacterName: Boolean(build.characterName || build.name),
     className: build.className ? redactSecretStrings(String(build.className)).slice(0, 48) : null,
     ascendancy: (build.ascendClassName || build.ascendancy) ? redactSecretStrings(String(build.ascendClassName || build.ascendancy)).slice(0, 48) : null,
     level: typeof build.level === 'number' ? build.level : null,
@@ -121,6 +144,7 @@ function summarizeSavedBuild(build) {
       : [],
     passiveCount: Number(build.passiveNodeCount) || (Array.isArray(build.passiveNodes) ? build.passiveNodes.length : (Number(build.passiveCount) || 0)),
     stats: sanitizeValue(build.stats || {}, 1),
+    skillGroupCount: skills.length,
     skills: skills.slice(0, 18).map((s) => ({
       index: Number(s?.index) || null,
       name: redactSecretStrings(String(s?.displayLabel || s?.activeSkill?.name || s?.mainSkill || s?.name || s?.label || '')).slice(0, 64),
@@ -130,10 +154,9 @@ function summarizeSavedBuild(build) {
         ? s.supports.slice(0, 8).map((sp) => redactSecretStrings(String(typeof sp === 'object' && sp ? (sp.name || sp.skillId || '') : (sp || ''))).slice(0, 48)).filter(Boolean)
         : [],
     })),
+    equippedSlotCount: equippedList.length,
     equippedSlots: equippedList.slice(0, 20).map((it) => ({
       slot: redactSecretStrings(String(it?.slot || '')).slice(0, 32),
-      name: redactSecretStrings(String(it?.name || it?.baseType || it?.baseName || '')).slice(0, 64),
-      baseType: redactSecretStrings(String(it?.baseType || it?.baseName || '')).slice(0, 48),
       rarity: redactSecretStrings(String(it?.rarity || '')).slice(0, 24),
       modCount: Array.isArray(it?.mods) ? it.mods.filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).length : 0,
     })),
@@ -141,28 +164,43 @@ function summarizeSavedBuild(build) {
 }
 
 function sanitizeClientConfigForLog(cfg = {}) {
-  const safe = sanitizeValue(cfg, 0);
-  if (safe && typeof safe === 'object') {
-    if (safe.hubUrl && typeof safe.hubUrl === 'string') {
-      try {
-        const u = new URL(safe.hubUrl);
-        safe.hubUrl = u.origin;
-      } catch {
-        safe.hubUrl = '[REDACTED_URL]';
-      }
-    }
-    if (cfg.characterProgress) {
-      safe.characterProgress = summarizeCharacterProgress(cfg.characterProgress);
-    }
-    if (Array.isArray(cfg.savedRegexes)) {
-      safe.savedRegexesCount = cfg.savedRegexes.length;
-      safe.savedRegexes = cfg.savedRegexes.slice(0, 15).map((r) => ({
-        name: redactSecretStrings(String(r?.name || '')).slice(0, 64),
-        pattern: redactSecretStrings(String(r?.pattern || '')).slice(0, 120),
-      }));
+  const out = {};
+  if (!cfg || typeof cfg !== 'object') return out;
+  // Strict allowlist: never export free-text notes, buildCard, custom whisper templates, custom URLs, or personal file paths.
+  for (const key of ALLOWLISTED_CONFIG_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(cfg, key)) {
+      out[key] = sanitizeValue(cfg[key], 1, key);
     }
   }
-  return safe;
+  if (cfg.hotkeys && typeof cfg.hotkeys === 'object') {
+    out.hotkeys = sanitizeValue(cfg.hotkeys, 1, 'hotkeys');
+  }
+  if (cfg.zoneGuideOptions && typeof cfg.zoneGuideOptions === 'object') {
+    out.zoneGuideOptions = {
+      enabled: Boolean(cfg.zoneGuideOptions.enabled),
+      autoMinimizeInTown: Boolean(cfg.zoneGuideOptions.autoMinimizeInTown),
+      showCampaignGuide: Boolean(cfg.zoneGuideOptions.showCampaignGuide),
+      showRewardsAdvisor: Boolean(cfg.zoneGuideOptions.showRewardsAdvisor),
+      showExitTips: Boolean(cfg.zoneGuideOptions.showExitTips),
+      showBossTips: Boolean(cfg.zoneGuideOptions.showBossTips),
+    };
+  }
+  if (cfg.whisperOptions && typeof cfg.whisperOptions === 'object') {
+    out.whisperOptions = {
+      enabled: cfg.whisperOptions.enabled !== false,
+      tradeOnly: Boolean(cfg.whisperOptions.tradeOnly),
+      replyCount: Array.isArray(cfg.whisperOptions.replies) ? cfg.whisperOptions.replies.length : 0,
+    };
+  }
+  if (cfg.characterProgress && typeof cfg.characterProgress === 'object') {
+    out.characterProgress = summarizeCharacterProgress(cfg.characterProgress);
+  }
+  out.hasCustomClientLogPath = Boolean(cfg.clientLogPath && String(cfg.clientLogPath).trim());
+  out.hasBuildCard = Boolean(cfg.buildCard && String(cfg.buildCard).trim());
+  out.savedRegexesCount = Array.isArray(cfg.savedRegexes) ? cfg.savedRegexes.length : 0;
+  out.dangerFiltersCount = Array.isArray(cfg.dangerFilters) ? cfg.dangerFilters.length : 0;
+  out.quickChatHotkeysCount = Array.isArray(cfg.quickChatHotkeys) ? cfg.quickChatHotkeys.length : 0;
+  return out;
 }
 
 function sanitizeEventEntry(raw) {
@@ -303,7 +341,9 @@ class DiagnosticLogRecorder {
     rendererState = {},
   } = {}) {
     const bundle = {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      requiresUserReview: true,
+      privacyNote: 'Review this sanitized diagnostic summary before posting publicly and remove anything you do not wish to share.',
       generatedAt: new Date().toISOString(),
       sessionStartedAt: this.startedAt,
       app: {

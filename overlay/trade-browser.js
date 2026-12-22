@@ -271,13 +271,16 @@ class TradeBrowserManager {
         const popupRecord = {
           mode: 'external',
           hwnd: null,
+          pid: Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null,
+          ownershipVerified: false,
           browserId: info.browser.id,
           openedAt: Date.now(),
         };
         this.activePopup = popupRecord;
 
-        // Track ONLY the newly created popup hWnd (and helper also verifies title contains Path of Exile / Trade!)
-        if (this.winInput && beforeHandles) {
+        // Track ONLY a newly created popup whose process/window ownership can be positively verified;
+        // if Chromium/Firefox delegates to an existing browser process, disable external auto-close rather than risking closing an unrelated user window!
+        if (this.winInput && beforeHandles && popupRecord.pid) {
           this._captureNewBrowserHwnd(beforeHandles, popupRecord).catch(() => {});
         }
         return { ok: true, mode: info.mode, label: info.label };
@@ -295,13 +298,27 @@ class TradeBrowserManager {
   }
 
   async _captureNewBrowserHwnd(beforeHandles, popupRecord) {
+    if (!popupRecord || !popupRecord.pid) return;
+    // Only establish external-window ownership when the winInput helper can prove exact PID + Trade-title match!
+    if (typeof this.winInput?.listBrowserWindowsDetailed !== 'function') {
+      popupRecord.ownershipVerified = false;
+      popupRecord.hwnd = null;
+      return;
+    }
     for (let attempt = 0; attempt < 12; attempt++) {
       await new Promise((r) => setTimeout(r, 250));
       if (this.activePopup !== popupRecord) return;
-      const nowHandles = await this.winInput.listBrowserWindowHandles().catch(() => []);
-      const created = nowHandles.find((h) => !beforeHandles.has(h));
-      if (created) {
-        popupRecord.hwnd = created;
+      const detailed = await this.winInput.listBrowserWindowsDetailed().catch(() => []);
+      const owned = (Array.isArray(detailed) ? detailed : []).filter((entry) => (
+        entry &&
+        entry.hwnd &&
+        !beforeHandles.has(entry.hwnd) &&
+        Number(entry.pid) === Number(popupRecord.pid) &&
+        /(?:Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)/i.test(String(entry.title || ''))
+      ));
+      if (owned.length === 1) {
+        popupRecord.hwnd = owned[0].hwnd;
+        popupRecord.ownershipVerified = true;
         return;
       }
     }
@@ -326,8 +343,8 @@ class TradeBrowserManager {
       } catch {
         // ignore
       }
-    } else if (popup.mode === 'external' && popup.hwnd && this.winInput) {
-      closed = await this.winInput.closeBrowserWindowHandle(popup.hwnd).catch(() => false);
+    } else if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
+      closed = await this.winInput.closeBrowserWindowHandle(`${popup.hwnd};${popup.pid}`).catch(() => false);
     }
 
     if (closed && this.winInput) {

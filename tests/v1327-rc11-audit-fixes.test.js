@@ -141,18 +141,33 @@ test('RC11 Sol P1-02 & P2-27: ClientLog tags deferred pre-verification events an
     watcher.stop();
   }
 
-  // Sol P2-27: Strict envelope rejects forged chat lines in Verisium parser & historical log scan
-  const forgedChat = '2026/12/22 10:00:00 100 [INFO Client 1] #GlobalPlayer: Farrow: Ah, you found the Runestone in the Grim Tangle!';
+  // Sol P2-27 + RC12 P3-02: Strict envelope rejects forged chat lines AND accepts authentic Client.txt Verisium NPC lines
+  const authenticLine = '2026/12/22 10:00:00 100 [INFO Client 1] : Farrow: That will do. Take this, exile. You have earned it.';
+  const authenticZone = '2026/12/22 09:59:50 99 [INFO Client 1] : You have entered The Grim Tangle.';
+  const forgedChat = '2026/12/22 10:00:00 100 [INFO Client 1] #GlobalPlayer: Farrow: That will do. Take this, exile.';
   assert.equal(parseVerisiumLine(forgedChat), null, 'Forged global chat line must NOT parse as Farrow NPC dialogue');
   const forgedWhisper = '2026/12/22 10:00:00 100 [INFO Client 1] @From Troll: You have entered The Grim Tangle.';
   assert.equal(parseVerisiumLine(forgedWhisper), null, 'Forged whisper line must NOT parse as zone entry');
-  const forgedNoEnvelope = 'Farrow: Ah, you found the Runestone in the Grim Tangle!';
+  const forgedNoEnvelope = 'Farrow: That will do. Take this, exile.';
   assert.equal(parseVerisiumLine(forgedNoEnvelope), null, 'Envelope-less line must NOT parse as Verisium dialogue');
 
-  const scanLog = path.join(dir, 'VerisiumScan.txt');
-  fs.writeFileSync(scanLog, `${forgedChat}\n${forgedWhisper}\n`, 'utf8');
-  const scanRes = await scanClientLogForVerisium(scanLog);
-  assert.equal(Object.keys(scanRes.progress || {}).length, 0, 'Historical Verisium scan must ignore forged chat lines');
+  const scanLogForged = path.join(dir, 'VerisiumScanForged.txt');
+  fs.writeFileSync(scanLogForged, `${forgedChat}\n${forgedWhisper}\n`, 'utf8');
+  const scanResForged = await scanClientLogForVerisium(scanLogForged);
+  assert.equal(Object.keys(scanResForged.detected || {}).length, 0, 'Forged chat lines must detect zero Verisium entries');
+
+  const scanLogValid = path.join(dir, 'VerisiumScanValid.txt');
+  fs.writeFileSync(
+    scanLogValid,
+    [
+      '2026/12/22 09:59:00 90 [INFO Client 1] : ValidHero (Huntress) is now level 12',
+      authenticZone,
+      "2026/12/22 10:00:00 100 [INFO Client 1] Farrow: That's it! The last one! The vault should be open now!",
+    ].join('\n'),
+    'utf8'
+  );
+  const scanResValid = await scanClientLogForVerisium(scanLogValid);
+  assert.equal(scanResValid.detected?.v_a1_grim_tangle?.status, 'auto', 'Authentic Farrow Runestone dialogue in The Grim Tangle must be detected as auto');
 });
 
 test('RC11 Opus P2-4 & Sol P2-01: WASD F2 guard reads [WASD_ACTION_KEYS] and reverts auto-saved F2 if bound in game', () => {
@@ -557,11 +572,23 @@ test('RC11 Opus P2-2, Sol P2-19, P2-22, P2-23, P2-24, P2-25 & Sol P3: Hub settin
   assert.equal(varTitles.some((x) => /Corrupted Trampletoe/i.test(x)), true, 'Corrupted Trampletoe variant upgrade must NOT be blocked by uncorrupted Boots');
   assert.equal(varTitles.some((x) => /Duplicate Plain Trampletoe/i.test(x)), false, 'Identical uncorrupted Trampletoe in same Boots slot must still be blocked');
 
-  // Public hygiene: CSP header present in index.html & personal name removed from styles.css
+  // Public hygiene: CSP header present in index.html & no personal identifiers in shipped Public CSS or README
+  const crypto = require('node:crypto');
   const html = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'index.html'), 'utf8');
   assert.match(html, /Content-Security-Policy/i);
   const css = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'styles.css'), 'utf8');
-  assert.equal(/\bRandy\b/i.test(css), false, 'Personal name must not appear in shipped Public CSS');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const forbiddenWordHashes = new Set([
+    '01d3c749b2185c1b86d6ec44bc3c3f849803f787d65532aa338ec5bc29043862',
+    '43819fc638ff68a2fd7d1dc2b595461b6c4a46a7bb3444be722dc4c9036473c3',
+  ]);
+  for (const [label, content] of [['styles.css', css], ['README.md', readme]]) {
+    const words = content.match(/[A-Za-z]{4,20}/g) || [];
+    for (const w of words) {
+      const h = crypto.createHash('sha256').update(w.toLowerCase()).digest('hex');
+      assert.equal(forbiddenWordHashes.has(h), false, `Personal identifier must not appear in shipped Public ${label}`);
+    }
+  }
 });
 
 test('RC11 Opus P2-2 & Sol P2-19: Unrelated settings save mid-Coach-turn does NOT abort sim follow-up with 409 PROVIDER_CHANGED', async (t) => {
@@ -659,7 +686,7 @@ test('RC11 Opus P1-1 / P2-1 / Sol P1-01 / P1-04 / P1-05 / P1-06 / P2-04 / P2-07 
   assert.match(advSrc, /targetSkillGroupIndex:/);
   assert.match(advSrc, /rollbackOptimisticCoachTurn/);
   assert.match(appSrc, /removeAskChatMessageByOptimisticId/);
-  assert.match(mainSrc, /build\.source = 'manual-paste';[\s\S]{0,200}pobBridge\.saveBuild\(build\)/);
+  assert.match(mainSrc, /build\.source = 'pob2-paste';[\s\S]{0,200}pobBridge\.saveBuild\(build\)/);
   assert.match(luaSrc, /originalSkillSelection = saveSkillSelectionState\(\)/);
   assert.match(luaSrc, /restoreSkillSelectionState\(originalSkillSelection, true\)/);
   assert.match(luaSrc, /skillIdByGroupIndex\[targetGroupIdx\]/);

@@ -33,9 +33,10 @@ Every contribution to this repository **must** follow these rules:
 ## Submitting a Pull Request (Code Changes)
 
 1. **Fork** this repository on GitHub and clone your fork locally.
-2. Install dependencies:
+2. Install dependencies and build the Windows helper (Windows contributors):
    ```bash
    npm install
+   npm run build:helper
    ```
 3. Create a branch for your change:
    ```bash

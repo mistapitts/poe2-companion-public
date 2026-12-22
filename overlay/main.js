@@ -767,7 +767,7 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
 
 let askScreenshotInFlight = false;
 
-async function triggerAskMode({ includeItem = false, includeScreenshot = false }) {
+async function triggerAskMode({ includeItem = false, includeScreenshot = false, triggerKey = '' }) {
   if (!mainWindow || mainWindow.isDestroyed() || !acceptedServicesStarted) return;
   if (includeScreenshot && askScreenshotInFlight) return;
   if (includeScreenshot) askScreenshotInFlight = true;
@@ -777,7 +777,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false }
     const frame = includeScreenshot ? await captureGameFrameWithNotice(identity) : null;
     const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemCap = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity) : { text: '', status: 'skipped' };
+    const itemCap = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity, triggerKey) : { text: '', status: 'skipped' };
     const itemText = typeof itemCap === 'string' ? itemCap : (itemCap?.text || '');
     const copyStatus = typeof itemCap === 'string' ? (itemText ? 'ok' : 'empty') : (itemCap?.status || 'empty');
     const pauseInfo = captureError
@@ -941,6 +941,7 @@ async function triggerPriceCheck() {
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     copyStatus,
+    fromHotkey,
     ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
     gamePaused: pauseInfo.paused,
@@ -1074,7 +1075,8 @@ function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChang
     if (wasdDetected === true) {
       currentCfg = saveClientConfig({
         hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
-        wasdAutoSwitchedNoticePending: true,
+        // Only announce an automatic switch to F2 when F2 is actually the effective shortcut (never when F2 conflict kept Ctrl+D)!
+        wasdAutoSwitchedNoticePending: effectivePriceCheckKey === 'F2',
       });
       hotkeyChanged = true;
     } else if (wasdDetected === false) {
@@ -1142,9 +1144,9 @@ function registerPrimaryHotkeys(cfg) {
     }
   };
 
-  tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
-  tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
-  tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
+  tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false, triggerKey: hk.itemAsk || '' }));
+  tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true, triggerKey: hk.screenAsk || '' }));
+  tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true, triggerKey: hk.bothAsk || '' }));
   if (wantsFocusScopedAutoF2) {
     registerFocusScopedAutoF2();
   } else if (!f2InternalConflict) {
@@ -2078,20 +2080,57 @@ function registerAcceptedRuntimeIpc() {
     return { build, analysis };
   });
   ipcMain.handle('pob:save-build', (_e, build) => {
-    if (!build) return { ok: false };
+    if (!build || typeof build !== 'object') return { ok: false };
+    // Atomic field-specific update mode so concurrent Target Guide / Shopper / Quick Gear saves never clobber each other!
+    if (build._atomicPatch && typeof build._atomicPatch === 'object' && build.characterName) {
+      const expectedSaveRev = build._expectedSaveRev !== undefined ? build._expectedSaveRev : null;
+      const patchRes = pobBridge.updateBuildFields(build.characterName, build._atomicPatch, { expectedSaveRev });
+      if (!patchRes.ok) {
+        return {
+          ok: false,
+          stale: Boolean(patchRes.stale),
+          error: patchRes.stale ? 'Build was updated concurrently; reloaded latest saved state.' : (patchRes.error || 'Build update failed.'),
+          currentBuild: patchRes.currentBuild || null,
+          currentAnalysis: patchRes.currentBuild ? analyzeBuild(patchRes.currentBuild) : null,
+        };
+      }
+      return { ok: true, build: patchRes.build, analysis: analyzeBuild(patchRes.build) };
+    }
     let toSave = { ...build };
     const shouldReparse = Boolean(toSave._reparseFromRawXml && toSave.rawXml);
+    const expectedSaveRev = toSave._expectedSaveRev !== undefined ? toSave._expectedSaveRev : null;
+    const preserveNewerTarget = Boolean(toSave._preserveDiskTargetIfUnchanged);
+    const updatedGearSlot = typeof toSave._updatedGearSlot === 'string' ? toSave._updatedGearSlot : '';
     delete toSave._reparseFromRawXml;
+    delete toSave._expectedSaveRev;
+    delete toSave._preserveDiskTargetIfUnchanged;
+    delete toSave._updatedGearSlot;
     const prevSaved = toSave.characterName ? pobBridge.loadSavedBuild(toSave.characterName) : null;
+    if (expectedSaveRev !== null && prevSaved && Number(prevSaved.saveRev || 0) !== Number(expectedSaveRev)) {
+      return {
+        ok: false,
+        stale: true,
+        error: 'Build was updated concurrently; reloaded latest saved state.',
+        currentBuild: prevSaved,
+        currentAnalysis: analyzeBuild(prevSaved),
+      };
+    }
     if (shouldReparse) {
       const reparsed = parsePobXml(toSave.rawXml, { characterNameHint: toSave.characterName || '' });
       if (!reparsed) {
         return { ok: false, error: 'Updated PoB2 XML could not be reparsed cleanly — previous build preserved.' };
       }
       // Preserve pending note-only quick edits (gear & skills) + provenance (source, league, pobFilePath) across XML reparse!
-      const pendingEdits = toSave.pendingQuickEdits && typeof toSave.pendingQuickEdits === 'object'
-        ? toSave.pendingQuickEdits
-        : (prevSaved?.pendingQuickEdits && typeof prevSaved.pendingQuickEdits === 'object' ? prevSaved.pendingQuickEdits : null);
+      const prevPending = prevSaved?.pendingQuickEdits && typeof prevSaved.pendingQuickEdits === 'object' ? prevSaved.pendingQuickEdits : null;
+      const incomingPending = toSave.pendingQuickEdits && typeof toSave.pendingQuickEdits === 'object' ? toSave.pendingQuickEdits : null;
+      const mergedPendingGear = { ...(prevPending?.gear || {}), ...(incomingPending?.gear || {}) };
+      if (updatedGearSlot) delete mergedPendingGear[updatedGearSlot];
+      const mergedPendingSkills = Array.isArray(incomingPending?.skills)
+        ? incomingPending.skills
+        : (Array.isArray(prevPending?.skills) ? prevPending.skills : []);
+      const pendingEdits = (Object.keys(mergedPendingGear).length > 0 || mergedPendingSkills.length > 0)
+        ? { gear: mergedPendingGear, skills: mergedPendingSkills }
+        : null;
       const mergedEquipped = { ...(reparsed.equipped || {}) };
       if (pendingEdits?.gear && typeof pendingEdits.gear === 'object') {
         for (const [slotKey, gearObj] of Object.entries(pendingEdits.gear)) {
@@ -2103,9 +2142,10 @@ function registerAcceptedRuntimeIpc() {
         for (const pSk of pendingEdits.skills) {
           const pName = String(pSk?.activeSkill?.name || pSk?.label || '').toLowerCase();
           if (!pName) continue;
+          const safeSk = { ...pSk, pendingNoteOnly: true, index: null };
           const exIdx = mergedSkills.findIndex((sk) => String(sk?.activeSkill?.name || '').toLowerCase() === pName);
-          if (exIdx >= 0) mergedSkills[exIdx] = pSk;
-          else mergedSkills.unshift(pSk);
+          if (exIdx >= 0) mergedSkills[exIdx] = safeSk;
+          else mergedSkills.unshift(safeSk);
         }
       }
       const hasPending = Boolean(
@@ -2121,18 +2161,37 @@ function registerAcceptedRuntimeIpc() {
         importSource: toSave.importSource || prevSaved?.importSource || '',
         importedFrom: toSave.importedFrom || prevSaved?.importedFrom || '',
         pobFilePath: toSave.pobFilePath || prevSaved?.pobFilePath || '',
-        targetBuildInput: toSave.targetBuildInput ?? prevSaved?.targetBuildInput ?? '',
-        targetBuildLabel: toSave.targetBuildLabel ?? prevSaved?.targetBuildLabel ?? '',
+        targetBuildInput: preserveNewerTarget
+          ? (prevSaved?.targetBuildInput ?? toSave.targetBuildInput ?? '')
+          : (toSave.targetBuildInput ?? prevSaved?.targetBuildInput ?? ''),
+        targetBuildLabel: preserveNewerTarget
+          ? (prevSaved?.targetBuildLabel ?? toSave.targetBuildLabel ?? '')
+          : (toSave.targetBuildLabel ?? prevSaved?.targetBuildLabel ?? ''),
         selectedMainSkills: Array.isArray(toSave.selectedMainSkills) ? toSave.selectedMainSkills : reparsed.selectedMainSkills,
         selectedSkillGroups: Array.isArray(toSave.selectedSkillGroups) ? toSave.selectedSkillGroups : reparsed.selectedSkillGroups,
         ...(pendingEdits ? { pendingQuickEdits: pendingEdits } : {}),
         quickSwapPendingReimport: Boolean(hasPending || toSave.quickSwapPendingReimport),
         importedAt: toSave.importedAt || new Date().toISOString(),
+        saveRev: Number(prevSaved?.saveRev || toSave.saveRev || 0),
       };
-    } else if (prevSaved && !toSave.source && prevSaved.source) {
-      toSave.source = prevSaved.source;
+    } else if (prevSaved) {
+      if (!toSave.source && prevSaved.source) toSave.source = prevSaved.source;
+      if (!toSave.importSource && prevSaved.importSource) toSave.importSource = prevSaved.importSource;
+      if (preserveNewerTarget) {
+        toSave.targetBuildInput = prevSaved.targetBuildInput ?? toSave.targetBuildInput ?? '';
+        toSave.targetBuildLabel = prevSaved.targetBuildLabel ?? toSave.targetBuildLabel ?? '';
+      }
     }
-    pobBridge.saveBuild(toSave);
+    const saveRes = pobBridge.saveBuild(toSave, { expectedSaveRev });
+    if (saveRes && typeof saveRes === 'object' && saveRes.stale) {
+      return {
+        ok: false,
+        stale: true,
+        error: 'Build was updated concurrently; reloaded latest saved state.',
+        currentBuild: saveRes.currentBuild || null,
+        currentAnalysis: saveRes.currentBuild ? analyzeBuild(saveRes.currentBuild) : null,
+      };
+    }
     return { ok: true, build: toSave, analysis: analyzeBuild(toSave) };
   });
   ipcMain.handle('pob:analyze-build', (_e, { build, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
@@ -2151,11 +2210,11 @@ function registerAcceptedRuntimeIpc() {
     try {
       const xml = await resolvePobInputToXml(code || '');
       if (!xml) return { ok: false, error: 'Could not read that Path of Building 2 code or pobb.in link.' };
-      const build = parsePobXml(xml, { characterNameHint: characterName || '' });
+      const build = parsePobXml(xml, { overrideCharacterName: String(characterName || '').trim() });
       if (!build) return { ok: false, error: 'That text did not contain a valid Path of Building 2 build.' };
-      // Persist manual-paste provenance BEFORE the initial durable save so an interruption cannot leave trusted PoB2 provenance!
-      build.source = 'manual-paste';
-      build.importSource = 'manual-paste';
+      // Persist canonical pob2-paste provenance BEFORE the initial durable save so an interruption cannot leave trusted PoB2 provenance!
+      build.source = 'pob2-paste';
+      build.importSource = 'pob2-paste';
       pobBridge.saveBuild(build);
       const analysis = analyzeBuild(build, { focusTick: focusTick || 4, budget: budget || '1-5 div', league: league || 'Conquerors of Wraeclast' });
       return { ok: true, build, analysis };

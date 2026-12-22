@@ -204,7 +204,14 @@ class CurrencyRatesClient {
     const p = this._cachePath(league, 'Currency');
     const url = categoryUrl(league, { id: 'Currency', view: 'exchange' });
     const cached = readCache(p);
-    if (cached?.url === url && cached.data?.divineExaltedRate > 0) return cached.data.divineExaltedRate;
+    if (
+      cached?.url === url &&
+      Number(cached.data?.schemaVersion || 0) >= 2 &&
+      cached.data?.exaltedConversionVerified === true &&
+      Number(cached.data?.divineExaltedRate || 0) > 0
+    ) {
+      return Number(cached.data.divineExaltedRate);
+    }
     return null;
   }
 
@@ -214,8 +221,14 @@ class CurrencyRatesClient {
     const url = categoryUrl(league, cat);
 
     const record = readCache(p);
-    // A pre-evidence cached payload cannot gain conversion proof from a 304.
-    const cached = record?.url === url && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
+    // Schema v2 requires explicit conversion verification metadata on EVERY cached payload
+    // so pre-RC12 / RC10 caches can NEVER silently display an unverified Divine quote as Exalted!
+    const hasSchemaV2 = Boolean(
+      record?.url === url &&
+      Number(record?.data?.schemaVersion || 0) >= 2 &&
+      typeof record?.data?.exaltedConversionVerified === 'boolean'
+    );
+    const cached = hasSchemaV2 && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
     if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
       return { ...cached.data, cached: true };
     }
@@ -290,6 +303,8 @@ class CurrencyRatesClient {
             exaltedValue: exVal,
             primaryValue: origPrimaryVal,
             primaryCurrency: origPrimaryCur,
+            originalValue: origPrimaryVal,
+            originalCurrency: origPrimaryCur,
             exaltedConversionVerified,
             ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkLine?.totalChange ?? line?.sparkline?.totalChange ?? null,
@@ -320,6 +335,8 @@ class CurrencyRatesClient {
             exaltedValue: exVal,
             primaryValue: origPrimaryVal,
             primaryCurrency: origPrimaryCur,
+            originalValue: origPrimaryVal,
+            originalCurrency: origPrimaryCur,
             exaltedConversionVerified,
             ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkline?.totalChange ?? line?.sparkLine?.totalChange ?? null,
@@ -340,7 +357,12 @@ class CurrencyRatesClient {
         const divEntry = {
           id: 'divine',
           name: 'Divine Orb',
-          exaltedValue: divineInEx,
+          exaltedValue: exaltedConversionVerified ? divineInEx : null,
+          primaryValue: 1,
+          primaryCurrency: 'divine',
+          originalValue: 1,
+          originalCurrency: 'divine',
+          exaltedConversionVerified,
           divineValue: 1,
           changePct: null,
           volume: null,
@@ -377,6 +399,7 @@ class CurrencyRatesClient {
       });
 
       const payload = {
+        schemaVersion: 2,
         league,
         category: cat.id,
         categoryLabel: cat.label,
@@ -539,7 +562,7 @@ class CurrencyRatesClient {
     };
   }
 
-  async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '', baseType = '') {
+  async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '', baseType = '', variantOrOptions = null) {
     const cleanName = String(itemName || '').trim();
     if (!cleanName) return null;
     const candidates = guessNinjaCategories(cleanName, itemClass, rarity);
@@ -561,9 +584,16 @@ class CurrencyRatesClient {
     const isSpecialRow = (it) => specialVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
     const isFoilRow = (it) => foilVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
     const isNonFoilSpecialRow = (it) => nonFoilSpecialRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
-    const wantsSpecialBase = Boolean(cleanBase && specialVariantRe.test(cleanBase));
-    const wantsFoilBase = Boolean(cleanBase && foilVariantRe.test(cleanBase));
-    const wantsNonFoilSpecial = Boolean(cleanBase && nonFoilSpecialRe.test(cleanBase));
+    const explicitVariantText = typeof variantOrOptions === 'string'
+      ? variantOrOptions
+      : (variantOrOptions && typeof variantOrOptions === 'object' ? String(variantOrOptions.variant || '') : '');
+    const explicitFoilFlag = variantOrOptions === true ||
+      Boolean(variantOrOptions && typeof variantOrOptions === 'object' && variantOrOptions.isFoil === true) ||
+      Boolean(explicitVariantText && foilVariantRe.test(explicitVariantText));
+    const explicitNonFoilSpecial = Boolean(explicitVariantText && nonFoilSpecialRe.test(explicitVariantText));
+    const wantsFoilBase = Boolean(explicitFoilFlag || (cleanBase && foilVariantRe.test(cleanBase)));
+    const wantsNonFoilSpecial = Boolean(explicitNonFoilSpecial || (cleanBase && nonFoilSpecialRe.test(cleanBase)));
+    const wantsSpecialBase = Boolean(wantsFoilBase || wantsNonFoilSpecial || (cleanBase && specialVariantRe.test(cleanBase)));
 
     const targets = [cleanName.toLowerCase()];
     if (gemLevel && /uncut/i.test(cleanName)) {
@@ -613,9 +643,12 @@ class CurrencyRatesClient {
             }
           }
         } else {
-          // Name-only lookup: NEVER silently fall back to a Runemastered/Foil special variant
-          // when normal listings are absent (unless the caller explicitly queried a special variant).
-          const pool = wantsSpecialBase ? matches : matches.filter((it) => !isSpecialRow(it));
+          // Name-only lookup: honor explicit Foil / special variant flags strictly; NEVER cross ordinary <-> special!
+          const pool = wantsSpecialBase
+            ? (wantsFoilBase
+                ? matches.filter((it) => isFoilRow(it) && (wantsNonFoilSpecial ? isNonFoilSpecialRow(it) : !isNonFoilSpecialRow(it)))
+                : matches.filter((it) => !isFoilRow(it) && isNonFoilSpecialRow(it)))
+            : matches.filter((it) => !isSpecialRow(it));
           if (pool.length) {
             pool.sort((a, b) => Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
               Number(b.volume || 0) - Number(a.volume || 0));

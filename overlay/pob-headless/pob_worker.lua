@@ -552,7 +552,8 @@ local function resolveTargetSkillGroups(selectedSkillGroups)
         if #list >= 4 then break end
       end
     end
-    if #list > 0 then return list end
+    -- When explicit target groups are provided, never silently fall back to an unrelated group!
+    return list
   end
 
   -- Fallback when no explicit selection provided: check current mainSocketGroup first; if 0 dmg, find best damaging enabled group
@@ -992,7 +993,9 @@ local function loadBuildXml(xmlText, name, opts)
 
   local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
   local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
-  local charLvl = num(build.characterLevel, 1)
+  local liveLvl = opts and num(opts.liveCharacterLevel or opts.characterLevelOverride, 0) or 0
+  activeScenarioLiveLevel = (liveLvl >= 1 and liveLvl <= 100) and liveLvl or nil
+  local charLvl = activeScenarioLiveLevel or num(build.characterLevel, 1)
   local actGuess, actResPen = inferCampaignActFromLevel(charLvl)
 
   applyScenario("unbuffed", opts)
@@ -2179,8 +2182,11 @@ local function simulateSingleItem(slotRaw, itemText, selectedSkillGroups)
   local isGenericRing = (rawTrim == "ring") or (rawTrim == "" and normalizeSlotName(primaryAuto) == "Ring 1")
 
   local targetGroups = resolveTargetSkillGroups(selectedSkillGroups)
+  if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 and #targetGroups == 0 then
+    return { ok = false, error = "Requested skill group not found or disabled in this build" }
+  end
   local savedSel = saveSkillSelectionState()
-  local charLvl = num(build.characterLevel, 1)
+  local charLvl = (type(activeScenarioLiveLevel) == "number" and activeScenarioLiveLevel >= 1 and activeScenarioLiveLevel <= 100) and activeScenarioLiveLevel or num(build.characterLevel, 1)
   local bestRes, errMsg = nil, nil
 
   local okOuter, outerErr = pcall(function()
@@ -2231,8 +2237,11 @@ local function simulateBundle(itemsList, selectedSkillGroups)
   if type(itemsList) ~= "table" or #itemsList == 0 then return { ok = false, error = "Empty bundle" } end
 
   local targetGroups = resolveTargetSkillGroups(selectedSkillGroups)
+  if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 and #targetGroups == 0 then
+    return { ok = false, error = "Requested skill group not found or disabled in this build" }
+  end
   local savedSel = saveSkillSelectionState()
-  local charLvl = num(build.characterLevel, 1)
+  local charLvl = (type(activeScenarioLiveLevel) == "number" and activeScenarioLiveLevel >= 1 and activeScenarioLiveLevel <= 100) and activeScenarioLiveLevel or num(build.characterLevel, 1)
 
   -- Reserve explicit Ring 1 / Ring 2 slots FIRST so generic "Ring" never steals an explicit ring slot!
   local explicitRing1, explicitRing2 = false, false
@@ -2534,7 +2543,8 @@ local function simulateWhatIf(req)
   local afterSnaps, afterPrimaryRaw = nil, nil
   local exportedXml = nil
   local exportErr = nil
-  local charLvl = num(build.characterLevel, 1)
+  local liveLvlWhatIf = num(req and (req.liveCharacterLevel or req.characterLevelOverride), 0)
+  local charLvl = (liveLvlWhatIf >= 1 and liveLvlWhatIf <= 100) and liveLvlWhatIf or ((type(activeScenarioLiveLevel) == "number" and activeScenarioLiveLevel >= 1 and activeScenarioLiveLevel <= 100) and activeScenarioLiveLevel or num(build.characterLevel, 1))
 
   local okSim, simErr = pcall(function()
     pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
@@ -3258,10 +3268,12 @@ local function exportPoe2BuildPayload(req)
       end
     end
   end
-  -- Map ALL active skill names & socket group indices -> gameIds so multi-skill/trigger groups attach each support accurately!
+  -- Map ALL active skill names & socket group indices -> gameIds + occurrence indices so duplicate skill groups never collide!
   local mainSkillId = ""
   local skillIdByLower = {}
   local skillIdByGroupIndex = {}
+  local skillOccurrenceByGroupIndex = {}
+  local skillIdCounts = {}
   local skillIdByCompositeLabel = {}
   if build.skillsTab and build.skillsTab.socketGroupList then
     local mainIdx = tonumber(build.mainSocketGroup) or 1
@@ -3288,7 +3300,9 @@ local function exportPoe2BuildPayload(req)
           end
         end
         if firstActiveGid ~= "" then
+          skillIdCounts[firstActiveGid] = (skillIdCounts[firstActiveGid] or 0) + 1
           skillIdByGroupIndex[grpIdx] = firstActiveGid
+          skillOccurrenceByGroupIndex[grpIdx] = skillIdCounts[firstActiveGid]
           if type(grp.label) == "string" and grp.label ~= "" then
             skillIdByCompositeLabel[grp.label:lower()] = firstActiveGid
           end
@@ -3319,9 +3333,11 @@ local function exportPoe2BuildPayload(req)
       local targetGroupIdx = type(item) == "table" and tonumber(item.targetSkillGroupIndex or item.socketGroupIndex) or nil
       local targetSkillName = type(item) == "table" and tostring(item.targetSkill or "") or ""
       local targetSkillId = ""
+      local targetSkillOccurrence = nil
       local hasExplicitTarget = (targetGroupIdx ~= nil) or (targetSkillName ~= "")
       if targetGroupIdx ~= nil then
         targetSkillId = skillIdByGroupIndex[targetGroupIdx] or ""
+        targetSkillOccurrence = skillOccurrenceByGroupIndex[targetGroupIdx]
       elseif targetSkillName ~= "" then
         local tl = targetSkillName:lower()
         targetSkillId = skillIdByLower[tl] or skillIdByCompositeLabel[tl] or ""
@@ -3335,6 +3351,8 @@ local function exportPoe2BuildPayload(req)
           id = g.gameId,
           target_skill_id = targetSkillId ~= "" and targetSkillId or nil,
           target_skill_name = targetSkillName ~= "" and targetSkillName or nil,
+          target_skill_group_index = targetGroupIdx or nil,
+          target_skill_occurrence = targetSkillOccurrence or nil,
           additional_text = stripMarkupBraces(note ~= "" and ("PoE2 Companion: " .. note) or "PoE2 Companion Recommended Support"),
         })
       end

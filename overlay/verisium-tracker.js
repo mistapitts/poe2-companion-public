@@ -263,9 +263,13 @@ const ENTERED_ZONE_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
 const LEVEL_UP_CHAR_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
 
 const IGNORED_ZONES = new Set([
-  '(null)', 'null', '(unknown)', 'unknown', 'login', 'character select',
-  'character selection', 'title', 'world map', 'act 1', 'act 2', 'act 3',
+  '(null)', 'null', '(unknown)', 'unknown', 'login', 'character select', 'characterselect',
+  'character selection', 'characterselection', 'selectcharacter', 'title', 'world map', 'act 1', 'act 2', 'act 3',
   'act 4', 'act 5', 'act 6', 'cruel', 'interlude', 'endgame', 'atlas',
+]);
+
+const VERISIUM_BOUNDARY_SCENES = new Set([
+  'login', 'character select', 'characterselect', 'character selection', 'characterselection', 'selectcharacter', 'title',
 ]);
 
 function normZone(z) {
@@ -416,7 +420,14 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       const zMatch = msg.match(LOADING_ZONE_RE) || msg.match(SCENE_ZONE_RE) || msg.match(ENTERED_ZONE_RE);
       if (zMatch) {
         const z = zMatch[1].trim();
-        if (z && !IGNORED_ZONES.has(z.toLowerCase())) {
+        const zLower = z.toLowerCase();
+        if (VERISIUM_BOUNDARY_SCENES.has(zLower)) {
+          // Character-select / login boundary invalidates active character identity until the next verified level-up!
+          curChar = '';
+          curZone = '';
+          return;
+        }
+        if (z && !IGNORED_ZONES.has(zLower)) {
           curZone = z;
           const catEntry = findCatalogEntryByZone(curZone);
           if (catEntry && isCharEligible()) {

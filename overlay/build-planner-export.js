@@ -105,16 +105,54 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }
   }
 
-  // 2. Merge selected support gems into EACH support's exact target active skill (supports 1–4 skill rotations!)
+  // 2. Merge selected support gems into EACH support's exact target active skill (supports 1–4 skill rotations & duplicate skill IDs!)
   let skippedSupports = 0;
   const newSupports = Array.isArray(added.supports) ? added.supports.filter((s) => s && s.id) : [];
   if (newSupports.length && out.skills.length) {
     for (const s of newSupports) {
       const desiredSkillId = String(s.target_skill_id || mainSkillId || '');
-      let targetIdx = desiredSkillId
-        ? out.skills.findIndex((sk) => (typeof sk === 'string' ? sk : String(sk?.id || '')) === desiredSkillId)
-        : -1;
-      if (targetIdx < 0 && !desiredSkillId) targetIdx = 0;
+      const desiredGroupIdx = Number.isInteger(Number(s.target_skill_group_index)) && Number(s.target_skill_group_index) > 0
+        ? Number(s.target_skill_group_index)
+        : null;
+      const desiredOccurrence = Number.isInteger(Number(s.target_skill_occurrence)) && Number(s.target_skill_occurrence) > 0
+        ? Number(s.target_skill_occurrence)
+        : null;
+      const getSkillId = (sk) => (typeof sk === 'string' ? sk : String(sk?.id || ''));
+      let targetIdx = -1;
+      // 1) Explicit group metadata match (e.g. group_index / socket_group_index)
+      if (desiredGroupIdx !== null) {
+        targetIdx = out.skills.findIndex((sk) =>
+          sk && typeof sk === 'object' &&
+          Number(sk.group_index || sk.socket_group_index || 0) === desiredGroupIdx &&
+          (!desiredSkillId || getSkillId(sk) === desiredSkillId)
+        );
+      }
+      // 2) Exact N-th occurrence among duplicate skill IDs (so 2nd Lightning Spear group never attaches to the 1st!)
+      if (targetIdx < 0 && desiredSkillId && desiredOccurrence !== null) {
+        let occ = 0;
+        for (let i = 0; i < out.skills.length; i += 1) {
+          if (getSkillId(out.skills[i]) === desiredSkillId) {
+            occ += 1;
+            if (occ === desiredOccurrence) {
+              targetIdx = i;
+              break;
+            }
+          }
+        }
+      }
+      // 3) Direct 1-based positional index if its skill ID matches
+      if (targetIdx < 0 && desiredGroupIdx !== null && desiredGroupIdx <= out.skills.length) {
+        const candidate = out.skills[desiredGroupIdx - 1];
+        if (!desiredSkillId || getSkillId(candidate) === desiredSkillId) {
+          targetIdx = desiredGroupIdx - 1;
+        }
+      }
+      // 4) Fallback to skill ID ONLY when no explicit disambiguating occurrence/group index was specified!
+      if (targetIdx < 0 && desiredGroupIdx === null && desiredOccurrence === null) {
+        targetIdx = desiredSkillId
+          ? out.skills.findIndex((sk) => getSkillId(sk) === desiredSkillId)
+          : 0;
+      }
       if (targetIdx < 0) {
         skippedSupports += 1;
         continue;

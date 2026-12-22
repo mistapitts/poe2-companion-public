@@ -348,7 +348,7 @@ test('RC9 Trade Provenance, Equipment Filters, Unique Variant Warnings, Lab Rune
   const skillSummary = summarizeBuildForAi(skillBuild, {}, { primarySkills: ['Lightning Spear'] }, { stats: { combinedDps: 42000 } });
   assert.match(skillSummary, /live PoB2 Lab for selected skill\(s\): Lightning Spear/, 'Summary must attribute live Lab DPS to selected skill');
 
-  // 5. Ordinary Foil lookup rejects Runemastered Foil metadata row
+  // 5. Ordinary Foil lookup rejects Runemastered Foil metadata row AND selects true Foil over ordinary row
   const curTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-rc9-cur-'));
   try {
     const cur = new CurrencyRatesClient(curTmp);
@@ -357,10 +357,29 @@ test('RC9 Trade Provenance, Equipment Filters, Unique Variant Warnings, Lab Rune
       categoryLabel: 'Unique Armours',
       divineExaltedRate: 120,
       source: 'mock',
-      rates: [{ name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: 'Runemastered Foil', exaltedValue: 18000 }],
+      rates: [
+        { name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: '', exaltedValue: 15, exaltedConversionVerified: true },
+        { name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: 'Runemastered Foil', exaltedValue: 18000, exaltedConversionVerified: true },
+      ],
     });
-    const foilHit = await cur.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Trimmed Greaves', { isFoil: true });
-    assert.equal(foilHit, null, 'Ordinary Foil lookup must NOT return Runemastered Foil price');
+    const foilHitMissing = await cur.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Trimmed Greaves', { isFoil: true });
+    assert.equal(foilHitMissing, null, 'Ordinary Foil lookup must NOT return Runemastered Foil or non-Foil price when no ordinary Foil exists');
+
+    cur.getCategory = async () => ({
+      category: 'UniqueArmours',
+      categoryLabel: 'Unique Armours',
+      divineExaltedRate: 120,
+      source: 'mock',
+      rates: [
+        { name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: '', exaltedValue: 15, exaltedConversionVerified: true },
+        { name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: 'Foil', exaltedValue: 450, exaltedConversionVerified: true },
+        { name: 'Trampletoe', baseType: 'Trimmed Greaves', variant: 'Runemastered Foil', exaltedValue: 18000, exaltedConversionVerified: true },
+      ],
+    });
+    const foilHitExact = await cur.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Trimmed Greaves', { isFoil: true });
+    assert.equal(foilHitExact?.exaltedValue, 450, 'Ordinary Foil lookup must match the true Foil row when present');
+    const ordinaryHit = await cur.lookupItem('Conquerors of Wraeclast', 'Trampletoe', 'Boots', null, 'Unique', 'Trimmed Greaves');
+    assert.equal(ordinaryHit?.exaltedValue, 15, 'Ordinary lookup must still match the non-Foil row');
   } finally {
     fs.rmSync(curTmp, { recursive: true, force: true });
   }

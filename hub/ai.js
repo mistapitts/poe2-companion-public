@@ -126,13 +126,16 @@ async function answerQuestion({
 }
 
 function offlineMemoryOps(memory, recentMessages) {
-  // Retain explicit player statements as context, never promote assistant suggestions
-  // or unanswered questions into mandatory player decisions in offline mode.
+  // Retain ONLY explicit affirmative player preferences/commitments as context —
+  // never promote questions (even without a trailing '?') or tentative musings into active decisions!
   const known = new Set(memory.decisions.map((d) => d.statement));
+  const INTERROGATIVE_START_RE = /^(?:should|could|would|can|may|might|do|does|did|is|are|am|was|were|have|has|had|will|won['’]?t|what|which|who|where|when|why|how|any\s+idea|wondering\s+(?:if|whether))\b/i;
+  const AFFIRMATIVE_COMMITMENT_RE = /\b(?:i\s+(?:want|prefer|like|love|hate|dislike|avoid|refuse|plan|intend|decided|chose|choose|need\s+to\s+keep|must\s+keep|am\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping|committed)|['’]m\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping)|will\s+(?:use|keep|play|run|stay|stick|swap|switch|go)|won['’]?t\s+(?:use|play|run|touch|drop)|don['’]?t\s+(?:want|like)|never\s+want|always\s+want)|my\s+(?:goal|plan|build|priority|preference)\s+is|(?:focus(?:ing)?\s+on|prioriti[sz](?:e|ing)|build(?:ing)?\s+around|go(?:ing)?\s+for|keep\s+using|stick(?:ing)?\s+with|stay(?:ing)?\s+(?:on|with)|playing\s+(?:ssf|hc|hardcore|trade)|no\s+piano|chill\s+(?:build|playstyle)))\b/i;
   const ops = [];
   for (const message of recentMessages.filter((m) => m.role === 'user').slice(-4)) {
     const text = message.text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
-    if (!text || text.endsWith('?')) continue;
+    if (!text || text.endsWith('?') || INTERROGATIVE_START_RE.test(text)) continue;
+    if (!AFFIRMATIVE_COMMITMENT_RE.test(text)) continue;
     const statement = `Player said: ${text}`;
     if (known.has(statement) || known.has(text)) continue;
     known.add(statement);
@@ -242,14 +245,17 @@ const CI_COMPOUND_NAMED_RELOCATE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*bo
 const CI_SAFE_NAMED_REMOVAL_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:replace|remove|swap\s+out|strip|ditch|sell|unsocket|avoid|skip|stop\s+(?:using|running|wearing|equipping|carrying|keeping))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:(?:your|the|any|all|existing|old|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:even|ever|really)\s+)?(?:use|need|want|socket|equip|run|keep|put|slot)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?\b/gi;
 const CI_NEGATED_NON_STACKING_LIFE_RE = /\b(?:not|never)\s+(?:stacking|taking|using|rolling|buying|getting|having|building|scaling)\s+(?:(?:your|any|more|extra|high|flat)\s+)?(?:max(?:imum)?\s+)?life\s+(?:is\s+(?:a\s+)?(?:mistake|bad\s+idea|wrong|risky|fatal)|will\s+(?:get\s+you\s+killed|hurt\s+your\s+build))\b/i;
 
+const CI_NON_WEAPON_ARMOUR_SLOT_RE = /\b(?:helm(?:et)?s?|armour|armor|chests?|body\s+armours?|gloves?|boots?|(?<!energy\s+)shields?|focus(?:es)?|toolbars?|belts?|rings?|amulets?|flasks?)\b/i;
+
 function isForbiddenCiLifeClause(clause, { slotContext = '' } = {}) {
   const raw = String(clause || '').trim();
   if (!raw) return false;
   if (CI_NEGATED_NON_STACKING_LIFE_RE.test(raw)) return true;
-  const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext);
+  // Explicit armour/non-weapon slot mentions in the clause ALWAYS take precedence over an outer Wand/Staff slotContext!
+  const mentionsForbiddenArmourSlot = CI_NON_WEAPON_ARMOUR_SLOT_RE.test(raw);
+  const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext) && !mentionsForbiddenArmourSlot;
   if (CI_NEGATED_NAMED_REMOVAL_RE.test(raw)) {
-    // Only allow keeping Body Runes if explicitly talking exclusively about a Wand/Staff slot with no armour/Life Flask/Jiquani mention
-    if (!isCasterWandOrStaff || /\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?|armour|armor|helmet|chest|body\s+armour|gloves|boots)\b/i.test(raw)) {
+    if (!isCasterWandOrStaff || /\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i.test(raw) || mentionsForbiddenArmourSlot) {
       return true;
     }
   }
@@ -259,12 +265,13 @@ function isForbiddenCiLifeClause(clause, { slotContext = '' } = {}) {
       /\b(?:lesser|greater)?\s*body\s+runes?\b/i.test(raw) &&
       !/\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i.test(raw) &&
       /\b(?:in(?:to)?|on(?:to)?|to)\s+(?:your\s+|the\s+|a\s+)?(?:wands?|staves|staff|weapons?|main\s+hand|off\s+hand|sceptres?|bows?|crossbows?|spears?|quarterstaves|quarterstaff|maces?|axes?|swords?|daggers?|claws?|flails?)\b/i.test(raw) &&
-      !/\b(?:in(?:to)?|on(?:to)?|to)\s+(?:your\s+|the\s+|a\s+)?(?:helmet|armour|armor|chest|body\s+armour|gloves|boots|shield|focus|toolbar|belt|ring|amulet)\b/i.test(raw);
+      !mentionsForbiddenArmourSlot;
     if (!placingBodyRuneIntoWeaponOnly) return true;
   }
   let scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_NAMED_REMOVAL_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
   if (isCasterWandOrStaff || placingBodyRuneIntoWeaponOnly) {
     // In PoE 2 1.0, Body Runes socketed into weapons/wands/staves do not grant Life (wands/staves grant Energy Shield, martial weapons grant leech).
+    // Never exempt Body Runes when an armour slot (e.g. "Wand and Helmet") is also targeted in the same clause!
     scrubbed = scrubbed.replace(/\b(?:lesser|greater)?\s*body\s+runes?\b/gi, ' ');
   }
   if (CI_NAMED_LIFE_UPGRADE_RE.test(scrubbed)) return true;
@@ -461,8 +468,27 @@ function scanBalancedJson(str, startIdx) {
 
 function isValidCoachSimRequest(sr) {
   if (!sr || typeof sr !== 'object' || Array.isArray(sr)) return false;
-  const kind = String(sr.kind || '').trim().toLowerCase();
+  // Default missing kind to 'whatif' to match renderer behavior
+  const rawKind = sr.kind === undefined || sr.kind === null ? '' : String(sr.kind).trim().toLowerCase();
+  const kind = rawKind || 'whatif';
   if (!['history', 'query', 'bundle', 'item', 'whatif'].includes(kind)) return false;
+  const isValidItemEntry = (it) => Boolean(
+    it && typeof it === 'object' && !Array.isArray(it) && (
+      (typeof it.itemText === 'string' && it.itemText.trim().length > 0) ||
+      (typeof it.listingId === 'string' && it.listingId.trim().length > 0)
+    )
+  );
+  const isValidGemChange = (gc) => Boolean(
+    gc && typeof gc === 'object' && !Array.isArray(gc) && (
+      (typeof gc.name === 'string' && gc.name.trim().length > 0) ||
+      (typeof gc.add === 'string' && gc.add.trim().length > 0) ||
+      (typeof gc.remove === 'string' && gc.remove.trim().length > 0) ||
+      (typeof gc.replace === 'string' && gc.replace.trim().length > 0) ||
+      (typeof gc.skill === 'string' && gc.skill.trim().length > 0) ||
+      (typeof gc.support === 'string' && gc.support.trim().length > 0) ||
+      (typeof gc.action === 'string' && gc.action.trim().length > 0)
+    )
+  );
   if (kind === 'history') {
     return typeof sr.query === 'string' && sr.query.trim().length > 0;
   }
@@ -470,29 +496,30 @@ function isValidCoachSimRequest(sr) {
     return typeof sr.queryType === 'string' && sr.queryType.trim().length > 0;
   }
   if (kind === 'bundle') {
-    return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.some((it) =>
-      it && typeof it === 'object' && (
-        (typeof it.itemText === 'string' && it.itemText.trim().length > 0) ||
-        (typeof it.listingId === 'string' && it.listingId.trim().length > 0)
-      )
-    );
+    return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.every(isValidItemEntry);
   }
   if (kind === 'item') {
     return (typeof sr.itemText === 'string' && sr.itemText.trim().length > 0) ||
       (typeof sr.listingId === 'string' && sr.listingId.trim().length > 0);
   }
-  // whatif requires at least one concrete simulation mutation or exportCode
+  // whatif requires at least one concrete non-null simulation mutation or exportCode
+  const hasValidGemChanges = Array.isArray(sr.gemChanges) && sr.gemChanges.length > 0 && sr.gemChanges.every(isValidGemChange);
+  const hasValidItems = Array.isArray(sr.items) && sr.items.length > 0 && sr.items.every(isValidItemEntry);
+  const hasValidConfigOverrides = Boolean(
+    sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) &&
+    Object.values(sr.configOverrides).some((v) => v !== null && v !== undefined && (typeof v !== 'string' || v.trim().length > 0))
+  );
   return Boolean(
     (Array.isArray(sr.addNodeNames) && sr.addNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
     (Array.isArray(sr.removeNodeNames) && sr.removeNodeNames.some((x) => typeof x === 'string' && x.trim())) ||
     (typeof sr.anointNotable === 'string' && sr.anointNotable.trim()) ||
     (typeof sr.addSupportName === 'string' && sr.addSupportName.trim()) ||
     (typeof sr.removeSupportName === 'string' && sr.removeSupportName.trim()) ||
-    (Array.isArray(sr.gemChanges) && sr.gemChanges.length > 0) ||
-    (sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) && Object.keys(sr.configOverrides).length > 0) ||
+    hasValidGemChanges ||
+    hasValidConfigOverrides ||
     (typeof sr.itemText === 'string' && sr.itemText.trim()) ||
     (typeof sr.listingId === 'string' && sr.listingId.trim()) ||
-    (Array.isArray(sr.items) && sr.items.length > 0) ||
+    hasValidItems ||
     sr.exportCode === true
   );
 }
@@ -500,7 +527,7 @@ function isValidCoachSimRequest(sr) {
 function scanOuterJsonEnvelope(rawText = '') {
   const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   if (!cleaned) return { kind: 'empty', parsed: null, malformed: true };
-  // Scan top-level JSON candidates only — NEVER mistake nested arrays inside a valid outer `{...}` object for outer array wrappers!
+  // Scan top-level JSON candidates only — NEVER step inside an unclosed outer `{` to accept a nested inner object!
   let i = 0;
   let sawTruncatedJson = false;
   while (i < cleaned.length) {
@@ -542,15 +569,17 @@ function scanOuterJsonEnvelope(rawText = '') {
           return { kind: 'object', parsed: parsedObj, malformed: false };
         }
       } catch {
-        sawTruncatedJson = true;
+        // Malformed balanced outer `{...}` — do NOT descend inside it to accept an inner object!
+        return { kind: 'truncated-object', parsed: null, malformed: true };
       }
       i = end + 1;
       continue;
     } else {
-      // Unclosed `{` that looks like truncated JSON object (e.g. prose followed by `{"answer": "cut off...`)
+      // Unclosed outer `{` — fail closed immediately if it looks like JSON so inner objects can NEVER be mistaken for the outer envelope!
       if (/^\{\s*"[^"]+"\s*:/.test(cleaned.slice(i))) {
-        sawTruncatedJson = true;
+        return { kind: 'truncated-object', parsed: null, malformed: true };
       }
+      sawTruncatedJson = true;
       i += 1;
     }
   }
@@ -910,8 +939,12 @@ async function runPublicModelCouncil({
 module.exports = {
   answerQuestion,
   consolidateBuildMemory,
+  offlineMemoryOps,
   filterCiShoppingPlan,
+  isForbiddenCiLifeClause,
   isForbiddenCiLifeProse,
+  isValidCoachSimRequest,
+  scanOuterJsonEnvelope,
   parseStructuredCoachJson,
   looksLikeMalformedStructuredJson,
   runPublicModelCouncil,

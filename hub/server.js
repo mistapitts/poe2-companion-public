@@ -198,6 +198,7 @@ function createLocalHubServer({
       apiKeys: cfg?.apiKeys || {},
       ollamaBaseUrl: cfg?.ollamaBaseUrl || '',
       aiFeatureOverrides: cfg?.aiFeatureOverrides || {},
+      aiDefaultEffort: cfg?.aiDefaultEffort || '',
       aiReasoningEffort: cfg?.aiReasoningEffort || '',
       modelCouncil: cfg?.modelCouncil || null,
     });
@@ -215,32 +216,34 @@ function createLocalHubServer({
     const rawInbox = source.agentInboxDir !== undefined ? source.agentInboxDir : fallbackCfg.agentInboxDir;
     const rawAnswers = source.agentAnswersDir !== undefined ? source.agentAnswersDir : fallbackCfg.agentAnswersDir;
     const singleInbox = source.agentSingleInbox !== undefined ? Boolean(source.agentSingleInbox) : (fallbackCfg.agentSingleInbox !== false);
-    const featInboxes = source.agentFeatureInboxes !== undefined ? source.agentFeatureInboxes : fallbackCfg.agentFeatureInboxes;
+    const featInboxes = source.agentFeatureInboxes !== undefined
+      ? { ...(fallbackCfg.agentFeatureInboxes || {}), ...(source.agentFeatureInboxes || {}) }
+      : (fallbackCfg.agentFeatureInboxes || {});
+    const touchedInboxConfig = (
+      source.agentInboxDir !== undefined ||
+      source.agentAnswersDir !== undefined ||
+      source.agentSingleInbox !== undefined ||
+      source.agentFeatureInboxes !== undefined
+    );
 
-    if (source.agentInboxDir !== undefined && String(source.agentInboxDir).trim()) {
-      const base = String(source.agentInboxDir).trim();
+    if (touchedInboxConfig && String(rawInbox || '').trim()) {
+      const base = String(rawInbox).trim();
       pushDir(base);
       pushDir(path.join(base, 'questions'));
       if (!String(rawAnswers || '').trim()) pushDir(path.join(base, 'answers'));
     }
-    if (source.agentAnswersDir !== undefined && String(source.agentAnswersDir).trim()) {
-      pushDir(String(source.agentAnswersDir).trim());
+    if (touchedInboxConfig && String(rawAnswers || '').trim()) {
+      pushDir(String(rawAnswers).trim());
     }
-    if (source.agentFeatureInboxes && typeof source.agentFeatureInboxes === 'object') {
-      for (const v of Object.values(source.agentFeatureInboxes)) {
-        const s = String(v || '').trim();
-        if (!s) continue;
-        pushDir(s);
-        pushDir(path.join(s, 'questions'));
-        if (!String(rawAnswers || '').trim()) pushDir(path.join(s, 'answers'));
-      }
-    } else if (!singleInbox && source.agentSingleInbox === false && featInboxes && typeof featInboxes === 'object') {
+    // Custom per-feature inboxes ALWAYS use <featureRoot>/questions and <featureRoot>/answers
+    // regardless of the global agentAnswersDir, so validate BOTH whenever multi-inbox mode is active!
+    if (touchedInboxConfig && !singleInbox && featInboxes && typeof featInboxes === 'object') {
       for (const v of Object.values(featInboxes)) {
         const s = String(v || '').trim();
         if (!s) continue;
         pushDir(s);
         pushDir(path.join(s, 'questions'));
-        if (!String(rawAnswers || '').trim()) pushDir(path.join(s, 'answers'));
+        pushDir(path.join(s, 'answers'));
       }
     }
     return dirs;
@@ -272,13 +275,14 @@ function createLocalHubServer({
   }
 
   function hasValidLocalToken(req) {
-    if (!localAuthToken) return true;
+    if (!localAuthToken) return false;
     const headerTok = String(req.header('x-poe2-local-token') || '');
     const queryTok = req.method === 'GET' && req.path === '/api/events' ? String(req.query?.token || '') : '';
     return headerTok === localAuthToken || (queryTok && queryTok === localAuthToken);
   }
 
-  // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes, and no-preflight cross-site POSTs!)
+  // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes,
+  // no-preflight cross-site POSTs, and unauthenticated browser access in standalone mode!)
   app.use((req, res, next) => {
     const host = String(req.headers.host || '').trim();
     if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host)) {
@@ -286,6 +290,9 @@ function createLocalHubServer({
     }
     const origin = req.headers.origin;
     if (origin !== undefined) {
+      if (!localAuthToken) {
+        return res.status(403).json({ error: 'Browser-origin access is disabled without an authenticated local session token.' });
+      }
       const isAllowedCorsOrigin =
         origin === 'null' ||
         /^file:\/\//i.test(origin) ||
@@ -293,7 +300,7 @@ function createLocalHubServer({
       if (!isAllowedCorsOrigin) {
         return res.status(403).json({ error: 'Cross-origin request blocked.' });
       }
-      if (req.method !== 'OPTIONS' && localAuthToken && !hasValidLocalToken(req)) {
+      if (req.method !== 'OPTIONS' && !hasValidLocalToken(req)) {
         return res.status(403).json({ error: 'Local app session token required for browser-origin requests.' });
       }
     }
@@ -302,8 +309,10 @@ function createLocalHubServer({
 
   app.use(cors({
     origin(origin, cb) {
-      // Allow Electron renderer (file:// / null origin — authenticated above via x-poe2-local-token) and loopback tools; block arbitrary websites!
-      if (!origin || origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
+      // Allow Electron renderer (file:// / null origin — authenticated above via x-poe2-local-token) and loopback tools; block arbitrary websites & unauthenticated standalone browser origins!
+      if (!origin) return cb(null, true);
+      if (!localAuthToken) return cb(null, false);
+      if (origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
         return cb(null, true);
       }
       return cb(null, false);
@@ -759,17 +768,33 @@ function createLocalHubServer({
       const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, lookupBase);
       if (hit) {
         const stackCount = craftEval.stackCount || 1;
-        const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
-        const divRate = hit.divineExaltedRate || null;
-        const stackTotalDivine =
-          divRate && divRate > 0 && stackTotalExalted >= divRate
-            ? Number((stackTotalExalted / divRate).toFixed(2))
-            : null;
+        const hasVerifiedEx = hit.exaltedConversionVerified === true && hit.exaltedValue != null && Number.isFinite(Number(hit.exaltedValue)) && Number(hit.exaltedValue) > 0;
+        const unitEx = hasVerifiedEx ? Number(hit.exaltedValue) : null;
+        const stackTotalExalted = hasVerifiedEx
+          ? (stackCount > 1 ? Number((unitEx * stackCount).toFixed(1)) : unitEx)
+          : null;
+        const divRate = hit.divineExaltedRate && Number(hit.divineExaltedRate) > 0 ? Number(hit.divineExaltedRate) : null;
+        const stackTotalDivine = hasVerifiedEx && divRate && stackTotalExalted >= divRate
+          ? Number((stackTotalExalted / divRate).toFixed(2))
+          : (hit.divineValue != null && Number.isFinite(Number(hit.divineValue)) && Number(hit.divineValue) > 0
+            ? Number((Number(hit.divineValue) * stackCount).toFixed(2))
+            : null);
+        const origVal = hit.originalValue != null && Number.isFinite(Number(hit.originalValue)) && Number(hit.originalValue) > 0
+          ? Number(hit.originalValue)
+          : null;
+        const stackTotalOriginalValue = origVal != null
+          ? Number((origVal * stackCount).toFixed(2))
+          : null;
         ninjaMatch = {
           ...hit,
+          exaltedValue: unitEx,
+          exaltedConversionVerified: hasVerifiedEx,
           stackCount,
           stackTotalExalted,
           stackTotalDivine,
+          originalCurrency: hit.originalCurrency || (hit.divineValue != null ? 'divine' : null),
+          originalValue: origVal,
+          stackTotalOriginalValue,
         };
       }
     } catch {
@@ -980,23 +1005,26 @@ function createLocalHubServer({
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
       let divineExaltedRate = 120;
+      let hasVerifiedDivineRate = false;
       const shopperCurrencyExMap = {};
       try {
         const rates = typeof currency.getCategory === 'function'
           ? await currency.getCategory(league, 'Currency', { requireConversionEvidence: true }).catch(() => null)
           : await currency.getRates(league).catch(() => null);
-        const verified = rates && rates.exaltedConversionVerified !== false;
-        if (verified && rates?.divineExaltedRate && rates.divineExaltedRate > 10) {
-          divineExaltedRate = Math.round(rates.divineExaltedRate);
-          shopperCurrencyExMap.divine = Number(rates.divineExaltedRate);
+        const verified = rates && rates.exaltedConversionVerified === true;
+        if (verified && Number.isFinite(Number(rates?.divineExaltedRate)) && Number(rates.divineExaltedRate) > 0) {
+          divineExaltedRate = Number(rates.divineExaltedRate);
+          hasVerifiedDivineRate = true;
+          shopperCurrencyExMap.divine = divineExaltedRate;
         }
         if (verified && Array.isArray(rates?.rates)) {
           for (const row of rates.rates) {
+            if (row?.exaltedConversionVerified === false) continue;
             const nm = String(row?.name || '').trim().toLowerCase();
             const exVal = Number(row?.exaltedValue);
             if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
             if (nm === 'mirror of kalandra') shopperCurrencyExMap.mirror = exVal;
-            else if (nm === 'divine orb') { shopperCurrencyExMap.divine = exVal; divineExaltedRate = Math.round(exVal); }
+            else if (nm === 'divine orb') { shopperCurrencyExMap.divine = exVal; divineExaltedRate = exVal; hasVerifiedDivineRate = true; }
             else if (nm === 'chaos orb') shopperCurrencyExMap.chaos = exVal;
             else if (nm === 'orb of annulment') shopperCurrencyExMap.annul = exVal;
             else if (nm === 'vaal orb') shopperCurrencyExMap.vaal = exVal;
@@ -1005,7 +1033,7 @@ function createLocalHubServer({
           }
         }
       } catch { /* fallback */ }
-      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, shopperCurrencyExMap);
+      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, shopperCurrencyExMap, { verifiedRates: hasVerifiedDivineRate });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle, req.body?.pobLab || null);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
@@ -1026,35 +1054,85 @@ function createLocalHubServer({
           agentQuestionId = queued.id;
           emitEvent('agent:question', queued);
         }
+        const isInsufficientOfflineBudget = Boolean(budgetCap.insufficientBudget || !Number.isFinite(Number(budgetCap.maxAmount)) || Number(budgetCap.maxAmount) <= 0);
+        const makeOfflineTradeItem = (spec) => {
+          if (isInsufficientOfflineBudget && !spec.isSaveUp) {
+            return {
+              ...spec.card,
+              tradeUrl: null,
+              liveListings: [],
+              tradeSearchStatus: 'insufficient_budget',
+              tradeSearchNote: `Budget (${budgetCap.label}) converts to under 1 Exalted Orb, so no Trade search link was generated.`,
+            };
+          }
+          const maxP = spec.isSaveUp ? budgetCap.saveUpMax : spec.maxPrice;
+          const minP = spec.isSaveUp ? budgetCap.saveUpMin : undefined;
+          const cur = spec.isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency;
+          const tradeUrl = Number.isFinite(Number(maxP)) && Number(maxP) > 0
+            ? buildTradeSearchUrl({ league, category: spec.category, title: spec.card.title, targetMods: spec.targetMods, targetStats: spec.targetStats, maxPrice: maxP, minPrice: minP, priceCurrency: cur })
+            : null;
+          return {
+            ...spec.card,
+            tradeUrl,
+            liveListings: [],
+            ...(tradeUrl ? {} : { tradeSearchStatus: 'insufficient_budget', tradeSearchNote: `Budget (${budgetCap.label}) could not produce a bounded Trade cap.` }),
+          };
+        };
+        const halfBudget = budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : (budgetCap.maxAmount > 0 ? Math.floor(budgetCap.maxAmount * 50) / 100 : 0);
         const offlinePlan = {
+          league,
+          budget: String(budget || budgetCap.label || ''),
+          insufficientBudget: isInsufficientOfflineBudget,
           summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
-          recommendedOption: analysis.bottlenecks.length >= 2 ? 'B' : 'A',
-          recommendedReason: 'Connect your AI key in Settings for live 4-option PoE 2 Trade shopping & exact target-guide diffing.',
+          recommendedOption: isInsufficientOfflineBudget ? 'C' : (analysis.bottlenecks.length >= 2 ? 'B' : 'A'),
+          recommendedReason: isInsufficientOfflineBudget
+            ? `Your entered budget (${budgetCap.label}) is below 1 Exalted Orb — use Option C to save up or raise your budget.`
+            : 'Offline blueprint preview using PoB2 math. Connect your AI key in Settings for live PoE 2 Trade listings & target-guide diffing.',
           shoppingOptions: {
             A: {
               title: `High-DPS ${build.mainSkillName} Weapon`,
               why: 'Weapon DPS multiplies every skill damage scaling bucket.',
               totalEstimatedCost: budgetCap.label,
-              items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon', title: `Higher DPS ${build.mainSkillName} Weapon`, maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
+              items: [makeOfflineTradeItem({
+                category: 'weapon',
+                maxPrice: budgetCap.maxAmount,
+                card: { slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.' },
+              })],
             },
             B: {
               title: 'Multi-Slot Resist & Speed Bundle',
               why: 'Fixes multiple bottlenecks together inside your budget.',
               totalEstimatedCost: budgetCap.label,
-              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : Number((budgetCap.maxAmount / 2).toFixed(2))} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : Number((budgetCap.maxAmount / 2).toFixed(2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
+              items: [makeOfflineTradeItem({
+                category: 'armour.boots',
+                maxPrice: halfBudget,
+                targetMods: [{ template: '#% increased Movement Speed', min: 25 }],
+                targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'],
+                card: { slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${halfBudget} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.' },
+              })],
             },
             C: {
               title: 'Save Up for an Endgame Core Breakpoint',
               extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
               why: 'Skipping an intermediate piece saves currency long-term.',
               totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-              items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['High Energy Shield', '+Spirit'] : ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['+250 Maximum Energy Shield', '+Spirit'] : ['+100 Life', '+Spirit'], maxPrice: budgetCap.saveUpMax, minPrice: budgetCap.saveUpMin, priceCurrency: budgetCap.saveUpCurrency }), liveListings: [] }],
+              items: [makeOfflineTradeItem({
+                isSaveUp: true,
+                category: 'armour.chest',
+                targetStats: isCiBuild ? ['+250 Maximum Energy Shield', '+Spirit'] : ['+100 Life', '+Spirit'],
+                card: { slot: 'Body Armour', kind: 'Rare Blueprint', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['High Energy Shield', '+Spirit'] : ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.' },
+              })],
             },
             D: {
               title: 'Smart Off-Guide / Value Pick',
               why: 'High power-per-exalted without paying streamer-Unique markup.',
               totalEstimatedCost: budgetCap.label,
-              items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: isCiBuild ? '+Skill Levels + Spirit / ES Amulet' : '+Skill Levels + Spirit / Life Amulet', targetStats: isCiBuild ? ['+Skill Levels', '+Energy Shield / Spirit'] : ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet', title: isCiBuild ? '+Skill Levels + Spirit / ES Amulet' : '+Skill Levels + Spirit / Life Amulet', targetStats: ['+1 to Level of all Skill Gems', '+Spirit'], maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
+              items: [makeOfflineTradeItem({
+                category: 'accessory.amulet',
+                maxPrice: budgetCap.maxAmount,
+                targetStats: ['+1 to Level of all Skill Gems', '+Spirit'],
+                card: { slot: 'Amulet', kind: 'Rare Blueprint', title: isCiBuild ? '+Skill Levels + Spirit / ES Amulet' : '+Skill Levels + Spirit / Life Amulet', targetStats: isCiBuild ? ['+Skill Levels', '+Energy Shield / Spirit'] : ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.' },
+              })],
             },
           },
           easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
@@ -1185,7 +1263,8 @@ function createLocalHubServer({
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
-        let remainingBundleEx = key === 'B' && opt.items.length > 1
+        // Enforce aggregate budget across ALL multi-item finite options (A, B, D), not just B!
+        let remainingBundleEx = key !== 'C' && opt.items.length > 1
           ? Math.max(0, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * divineExaltedRate : budgetCap.maxAmount)))
           : null;
         for (let idx = 0; idx < opt.items.length; idx += 1) {
@@ -1418,6 +1497,13 @@ function createLocalHubServer({
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
+        if (cfg.aiMode === 'api') {
+          return res.status(400).json({
+            ok: false,
+            code: 'API_KEY_MISSING',
+            error: 'Your selected AI provider API key is missing or unavailable. Open Settings to configure your API key, or switch to Local Agent Inbox mode.',
+          });
+        }
         const queued = agentInbox.createQuestion({
           feature: 'buildCoach',
           question: fullQ,
@@ -1601,21 +1687,31 @@ function createLocalHubServer({
           .toLowerCase()
           .trim();
         if (!s) return null;
-        const openEndedCostRe = new RegExp(`(?:\\d+(?:\\.\\d+)?\\s*\\+\\s*${unitPat}|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+\\d+(?:\\.\\d+)?\\s*${unitPat})`, 'i');
+        const openEndedCostRe = new RegExp(
+          `(?:\\d+(?:\\.\\d+)?\\s*\\+\\s*${unitPat}|\\d+(?:\\.\\d+)?\\s*${unitPat}\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+\\d+(?:\\.\\d+)?\\s*${unitPat})`,
+          'i'
+        );
         if (openEndedCostRe.test(s)) {
           if (!allowOpenEnded) return null;
-          s = s.replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1');
+          s = s
+            .replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1')
+            .replace(new RegExp(`(\\d+(?:\\.\\d+)?\\s*${unitPat})\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)`, 'gi'), '$1');
         }
-        const termRe = new RegExp(`(\\d+(?:\\.\\d+)?)(?:\\s*(?:-|to)\\s*(\\d+(?:\\.\\d+)?))?\\s*(${unitPat})`, 'gi');
+        // Reject unpriced additive crafting/currency suffixes (e.g., "25 ex + craft", "80 ex + crafting cost") under finite budgets!
+        if (!allowOpenEnded && /(?:[+&]|\band\b|\bplus\b)\s*(?:craft(?:ing)?|rolling|annul(?:ling)?|fractur(?:e|ing)|omen|currency|extra|more|fees?|costs?|unknown|unpriced|tbd)\b/i.test(s)) {
+          return null;
+        }
+        const termRe = new RegExp(`(?:(\\d+(?:\\.\\d+)?)\\s*[x×]\\s*)?(\\d+(?:\\.\\d+)?)(?:\\s*(?:-|to)\\s*(\\d+(?:\\.\\d+)?))?\\s*(${unitPat})`, 'gi');
         const terms = [];
         let m;
         while ((m = termRe.exec(s)) !== null) {
-          const amt = Number(m[2] || m[1]);
+          const mult = m[1] ? Number(m[1]) : 1;
+          const baseAmt = Number(m[3] || m[2]);
+          const amt = baseAmt * mult;
           if (!Number.isFinite(amt) || amt <= 0) return null;
-          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[3]) });
+          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[4]) });
         }
         if (!terms.length) return null;
-        // Reject unparsed numeric compound segments (e.g. "5 ex + 10 unknown"), while allowing harmless prose like "~25 ex + craft"!
         const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*\d+/gi;
         const numericPlusCount = (s.match(unparsedCompoundNumericRe) || []).length;
         if (numericPlusCount > 0 && terms.length <= numericPlusCount) return null;
@@ -1721,40 +1817,75 @@ function createLocalHubServer({
         return s;
       };
       const itemRequestsRollOrVariantUpgrade = (it, eq) => {
+        if (!it || typeof it !== 'object' || !eq || typeof eq !== 'object') return false;
+        const safeStrEntry = (x) => {
+          if (x === null || x === undefined) return '';
+          if (typeof x === 'object') return String(x.template || x.text || x.label || '');
+          return String(x);
+        };
         const variantTokens = ['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica', 'anointed', 'socket', 'sockets'];
+        const reqEntries = [
+          ...(Array.isArray(it.targetStats) ? it.targetStats : []),
+          ...(Array.isArray(it.targetMods) ? it.targetMods : []),
+          ...(Array.isArray(it.tradeStatFilters) ? it.tradeStatFilters : []),
+        ].filter((x) => x !== null && x !== undefined);
         const reqText = [
-          it?.title,
-          it?.why,
-          it?.variant,
-          ...(Array.isArray(it?.targetStats) ? it.targetStats.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
-          ...(Array.isArray(it?.targetMods) ? it.targetMods.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
-          ...(Array.isArray(it?.tradeStatFilters) ? it.tradeStatFilters.map((x) => (typeof x === 'object' ? (x.template || x.text || x.label || '') : x)) : []),
+          it.title,
+          it.why,
+          it.variant,
+          ...reqEntries.map(safeStrEntry),
         ].filter(Boolean).join(' ');
+        const eqModLines = [
+          ...(Array.isArray(eq.implicits) ? eq.implicits : []),
+          ...(Array.isArray(eq.explicits) ? eq.explicits : []),
+          ...(Array.isArray(eq.mods) ? eq.mods : []),
+        ].filter((l) => typeof l === 'string' && l.trim());
         const eqText = [
-          eq?.name,
-          eq?.baseType,
-          eq?.variant,
-          eq?.corrupted ? 'corrupted' : '',
-          ...(Array.isArray(eq?.implicits) ? eq.implicits : []),
-          ...(Array.isArray(eq?.explicits) ? eq.explicits : []),
-          ...(Array.isArray(eq?.mods) ? eq.mods : []),
+          eq.name,
+          eq.baseType,
+          eq.variant,
+          eq.corrupted ? 'corrupted' : '',
+          ...eqModLines,
         ].filter(Boolean).join(' ').toLowerCase();
         const reqLower = reqText.toLowerCase();
+        // If equipped item is corrupted and recommendation asks for an uncorrupted/non-corrupted/clean variant (or doesn't ask for corrupted while explicitly wanting uncorrupted/clean/craftable), treat as an upgrade!
+        const wantsUncorrupted = /\b(?:uncorrupted|non[- ]corrupted|not\s+corrupted|clean\s+copy|clean\s+base)\b/i.test(reqLower);
+        const wantsCorrupted = /\b(?:double\s+corrupted|corrupted)\b/i.test(reqLower) && !wantsUncorrupted;
+        if (eq.corrupted && (wantsUncorrupted || !wantsCorrupted)) {
+          return true;
+        }
         for (const tok of variantTokens) {
+          if (tok === 'corrupted' && wantsUncorrupted) continue;
           if (new RegExp(`\\b${tok.replace(/\s+/g, '\\s+')}\\b`, 'i').test(reqLower) && !eqText.includes(tok)) {
             return true;
           }
         }
-        // Check explicit roll-upgrade wording or numeric roll targets in tradeStatFilters/targetMods
+        // Check explicit roll-upgrade wording or numeric roll targets in tradeStatFilters/targetMods/targetStats
         if (/\b(?:better\s+roll|higher\s+roll|well[- ]rolled|max[- ]roll|near[- ]max|roll\s+upgrade|upgrade\s+roll)\b/i.test(reqLower)) {
           return true;
         }
         const hasFinite = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-        for (const arr of [it?.tradeStatFilters, it?.targetMods]) {
+        for (const arr of [it.tradeStatFilters, it.targetMods]) {
           if (!Array.isArray(arr)) continue;
           if (arr.some((m) => m && typeof m === 'object' && (hasFinite(m.min) || hasFinite(m.max)))) {
             return true;
           }
+        }
+        // Compare numeric roll thresholds in string targetStats (e.g. "+60% Fire Resistance" vs equipped "+40% Fire Resistance")
+        const normModShape = (line) => String(line || '').toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '#').replace(/\s+/g, ' ').trim();
+        const extractFirstNum = (line) => {
+          const mm = String(line || '').match(/([+-]?\d+(?:\.\d+)?)/);
+          return mm ? Number(mm[1]) : null;
+        };
+        for (const rawEntry of reqEntries) {
+          const txt = safeStrEntry(rawEntry).trim();
+          const reqVal = extractFirstNum(txt);
+          if (reqVal === null || !Number.isFinite(reqVal)) continue;
+          const shape = normModShape(txt);
+          const matchedEq = eqModLines.find((el) => normModShape(el) === shape || (shape.length >= 8 && normModShape(el).includes(shape.replace(/^#\s*/, ''))));
+          if (!matchedEq) return true;
+          const eqVal = extractFirstNum(matchedEq);
+          if (eqVal === null || Math.abs(eqVal) < Math.abs(reqVal)) return true;
         }
         return false;
       };
@@ -2334,6 +2465,13 @@ function createLocalHubServer({
         return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
       }
       if (!hasKey) {
+        if (cfg.aiMode === 'api') {
+          return res.status(400).json({
+            ok: false,
+            code: 'API_KEY_MISSING',
+            error: 'Your selected AI provider API key is missing or unavailable. Open Settings to configure your API key, or switch to Local Agent Inbox mode.',
+          });
+        }
         const queued = agentInbox.createQuestion({
           feature: 'buildCoach',
           question: fullPrompt,
@@ -2645,11 +2783,12 @@ Return STRICT JSON ONLY (no markdown fences):
 
 if (require.main === module) {
   const cfg = loadConfig();
-  const { server, agentInbox } = createLocalHubServer();
+  const standaloneToken = String(process.env.POE2_LOCAL_AUTH_TOKEN || '').trim() || crypto.randomBytes(24).toString('hex');
+  const { server, agentInbox } = createLocalHubServer({ localAuthToken: standaloneToken });
   server.listen(cfg.port, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: url });
-    console.log(`[poe2-companion-public] Local API listening on ${url}`);
+    console.log(`[poe2-companion-public] Local API listening on ${url} (browser-origin access requires session token)`);
   });
 }
 
