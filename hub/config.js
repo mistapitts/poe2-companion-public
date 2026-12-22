@@ -51,6 +51,7 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
 function inferModelProviderFamily(modelId) {
   const m = String(modelId || '').trim().toLowerCase();
   if (!m) return null;
+  if (/^hf\.co\//i.test(m)) return 'ollama';
   if (m.includes('/')) return 'openrouter';
   if (/^claude-/.test(m)) return 'anthropic';
   if (/^gemini-/.test(m)) return 'gemini';

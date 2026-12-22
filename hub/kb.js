@@ -19,8 +19,8 @@ function hasUnsupportedActReference(text) {
   const str = String(text || '').toLowerCase();
   if (!/\bacts?\s*\d/.test(str)) return false;
   if (/\bacts?\s*(?:0\b|[7-9]\d*\b|[1-9]\d+\b)/.test(str)) return true;
-  // Validate EVERY number inside any "Acts ..." list or range (e.g. "Acts 1, 2, and 10" or "Acts 1-7")!
-  const anyActClauseRe = /\bacts?\s*(\d+(?:\s*(?:,\s*(?:and\b|or\b|&)|,|&|\band\b|\bor\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?\d+)*)/g;
+  // Validate EVERY number inside any "Acts ..." list or range (e.g. "Acts 1, 2, and 10", "Acts 1 plus 10", or "Acts 1-7")!
+  const anyActClauseRe = /\bacts?\s*(\d+(?:\s*(?:,\s*(?:and\b|or\b|plus\b|&)|,|&|\+|(?:\band\b|\bor\b|\bplus\b|\bto\b|\bthrough\b|\bthru\b)|[-–—])\s*(?:acts?\s*)?\d+)*)/g;
   for (const m of str.matchAll(anyActClauseRe)) {
     for (const numMatch of m[1].matchAll(/\d+/g)) {
       const n = Number(numMatch[0]);
@@ -228,15 +228,15 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:can\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res|enough\s+(?:life|es|energy\s+shield|res|resist|dps|damage)|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res|enough\s+(?:life|es|energy\s+shield|res|resist|dps|damage)|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
       /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery);
     if (isPersonalBuildOrReadinessQuestion) {
       return [];
     }
     const isExplicitStaticRewardQuantity =
       /\bhow\s+much\s+(?:permanent\s+)?(?:spirit|cold|fire|lightning|chaos|elemental|resist(?:ance)?|life|mana|passive|skill\s+points?|charm|stun|ailment)\b/i.test(effectiveQuery) &&
-      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\b|for\s+(?:the\s+)?[a-z])/i.test(effectiveQuery) &&
-      !/\b(?:should\s+i\s+(?:have|get|aim|stack|bring)|before\s+(?:fighting|facing|entering)?|enough|need\s+(?:for|before|to\s+beat))\b/i.test(effectiveQuery);
+      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\s+(?:the\s+)?[a-z])\b/i.test(effectiveQuery) &&
+      !/\b(?:should\s+i\s+(?:have|get|aim|stack|bring)|before\s+(?:fighting|facing|entering)?|enough|need\s+(?:for|before|to\s+beat)|for\s+(?:the\s+)?act\s*\d|for\s+(?:the\s+)?(?:final\s+)?boss)\b/i.test(effectiveQuery);
     const isLiveMarketOrGearAdvice =
       /\b(?:prices?|pricing|costs?|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja)\b/i.test(effectiveQuery) ||
       /\bhow\s+much\s+(?:for|is|are)\b/i.test(effectiveQuery) ||

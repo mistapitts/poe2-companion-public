@@ -199,7 +199,7 @@ async function consolidateBuildMemory({
   };
 }
 
-const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:quality\s+of\s+life|(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|drop\w*|strip\w*|scour\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
+const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:quality\s+of\s+life|(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|strip\w*|scour\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|drop\w*\s+(?:the\s+|your\s+|any\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?(?!\s+(?:in(?:to)?|on(?:to)?)\b)|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
 const CI_MINION_LIFE_PHRASE_RE = /\bminions?(?:['’]s?|['’])?(?:\s+have)?\s+(?:(?:\+?\d+%?\s+)?(?:increased|more|reduced|less|to)\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:regen(?:eration)?|leech\w*|recovery))?\b|\b(?:max(?:imum)?\s+)?life\s+(?:of|for)\s+(?:your\s+)?minions?\b/gi;
 const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
 const CI_LIFE_GAIN_RE = /\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip|ignore|forget|neglect|drop|avoid))\w*\b[^.!;\n]{0,60}\blife\b/i;
@@ -228,15 +228,39 @@ function isForbiddenCiLife(entry, allowHybrid = false, { slotContext = '' } = {}
 }
 
 const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
+// Block negated removals that tell a CI player to KEEP a life item ("Do not remove your Life Flask",
+// "Never remove Body Runes from your armour", "Do not drop your Body Rune", "Don't skip Body Runes in your helmet"),
+// without blocking "Never replace Energy Shield with Life".
+const CI_NEGATED_NAMED_REMOVAL_RE = /\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:remove|replace|drop|strip|ditch|skip|avoid|swap(?:\s+out)?|cut|dump|scour|annul)\s+(?:(?:the|your|any|all|a|an|existing|current|old|wasted|dead)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
+// Block affirmative placement or compound relocation of a CI-forbidden named life item
+// ("Swap a Body Rune into your Helmet", "Drop your Life Flask onto the toolbar",
+// "Swap out your Body Rune from your Wand and put it in your Helmet") while allowing
+// "Swap out your Body Rune from your Helmet and put an Iron Rune in your Helmet"!
+const CI_AFFIRMATIVE_NAMED_PLACE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:drop|put|place|slot|move|socket|insert|swap|transfer|re-?socket)\s+(?:(?:the|your|any|all|a|an|existing|current|old)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\s+(?:in(?:to)?|on(?:to)?)\b/i;
+const CI_COMPOUND_NAMED_RELOCATE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b[^.!;\n]{0,80}(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:put|place|socket|move|insert|slot|equip|drop|transfer|re-?socket)\s+(?:it|them|that|those|(?:the\s+|your\s+|a\s+|an\s+)?(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?))\s+(?:in(?:to)?|on(?:to)?)\b/i;
 // Strict direct-object removal / negation guard: allows "Replace the Body Rune in your Helmet with an Iron Rune",
-// "Do not use Body Runes in armour", "Swap out your Body Rune for a Desert Rune",
-// while BLOCKING affirmative socketing like "Swap a Body Rune into your Helmet" or "Drop the Body Rune into your Helmet"!
-const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:(?:replace|remove|swap\s+out|strip|ditch|avoid|skip)\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead)\s+){1,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:use|socket|equip|run|keep|put|slot|drop|swap)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:your|the|any|existing|old)\s+(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b/gi;
+// "Do not use Body Runes in armour", "Swap Body Runes for Iron Runes", "Swap a Life Flask for a Mana Flask",
+// "Drop Body Runes entirely", while NEVER matching negated removals or affirmative placement into gear/toolbar!
+const CI_SAFE_NAMED_REMOVAL_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:replace|remove|swap\s+out|strip|ditch|avoid|skip)\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:(?:your|the|any|all|existing|old|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:even|ever|really)\s+)?(?:use|socket|equip|run|keep|put|slot)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?\b/gi;
 
 function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
   if (!raw) return false;
   const isCasterWandOrStaff = isCasterWeaponSlotContext(slotContext);
+  if (CI_NEGATED_NAMED_REMOVAL_RE.test(raw)) {
+    // Only allow keeping Body Runes if explicitly talking exclusively about a Wand/Staff slot with no armour/Life Flask/Jiquani mention
+    if (!isCasterWandOrStaff || /\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?|armour|armor|helmet|chest|body\s+armour|gloves|boots)\b/i.test(raw)) {
+      return true;
+    }
+  }
+  if (CI_AFFIRMATIVE_NAMED_PLACE_RE.test(raw) || CI_COMPOUND_NAMED_RELOCATE_RE.test(raw)) {
+    const placingBodyRuneIntoCasterOnly =
+      /\b(?:lesser|greater)?\s*body\s+runes?\b/i.test(raw) &&
+      !/\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i.test(raw) &&
+      /\b(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+|a\s+)?(?:wands?|staves|staff)\b/i.test(raw) &&
+      !/\b(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+|a\s+)?(?:helmet|armour|armor|chest|body\s+armour|gloves|boots|shield|focus|toolbar|belt|ring|amulet)\b/i.test(raw);
+    if (!placingBodyRuneIntoCasterOnly) return true;
+  }
   let scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_NAMED_REMOVAL_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
   if (isCasterWandOrStaff) {
     // In PoE 2 1.0, Body Runes socketed into Wands/Staves grant Energy Shield, not Life.
@@ -436,22 +460,23 @@ function parseStructuredCoachJson(rawText = '') {
     }
     return -1;
   };
-  // Scan balanced JSON candidates so prose-prefixed JSON arrays like
-  // 'Here is the response: [{"answer":"wrapped"}] [done]' are rejected instead of extracting the inner object!
-  const firstArr = cleaned.indexOf('[');
+  // Scan ALL balanced JSON array candidates before the first object so prose with citations like
+  // 'Notes [1]: [{"answer":"wrapped"}] [done]' is rejected instead of extracting the inner object!
   const firstObj = cleaned.indexOf('{');
-  if (firstArr >= 0 && (firstObj < 0 || firstArr < firstObj)) {
-    const arrEnd = scanBalancedJson(cleaned, firstArr);
-    if (arrEnd > firstArr) {
+  for (let i = 0; i < cleaned.length; i += 1) {
+    if (cleaned[i] !== '[') continue;
+    if (firstObj >= 0 && i > firstObj) break;
+    const arrEnd = scanBalancedJson(cleaned, i);
+    if (arrEnd > i) {
       try {
-        const parsedArr = JSON.parse(cleaned.slice(firstArr, arrEnd + 1));
+        const parsedArr = JSON.parse(cleaned.slice(i, arrEnd + 1));
         if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
           return null;
         }
-      } catch { /* not a JSON array of objects */ }
+      } catch { /* ordinary bracketed text like [1] */ }
     }
-    if (cleaned.startsWith('[')) return null;
   }
+  if (cleaned.startsWith('[')) return null;
   if (firstObj >= 0) {
     const objEnd = scanBalancedJson(cleaned, firstObj);
     if (objEnd > firstObj) {

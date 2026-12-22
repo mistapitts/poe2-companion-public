@@ -239,7 +239,7 @@ test('RC7 AI, Config & Providers: CI blocks affirmative Body Rune socketing, bal
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // Grok 4.3 caps reasoning_effort to medium
+  // Grok 4.3 allows high reasoning_effort (and caps xhigh/max to high)
   let body43 = null;
   await callAiProvider({
     provider: 'xai',
@@ -253,7 +253,7 @@ test('RC7 AI, Config & Providers: CI blocks affirmative Body Rune socketing, bal
       return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }) };
     },
   });
-  assert.equal(body43.reasoning_effort, 'medium');
+  assert.equal(body43.reasoning_effort, 'high');
 });
 
 test('RC7 KB, PoB Parser, Trade & Currency: compound Act 10 rejected, personal survival/choice routed to AI, King in the Mists Spirit hit, Lab stats in summary, unresolvedTargetMods provenance & Foil Shopper, Runemastered seller URL & Superior/Foil currency lookup', async () => {
@@ -368,6 +368,8 @@ test('RC7 Server Quick Help & Coach: all-currency budgets, unpriced item rejecti
     aiProvider: 'ollama',
     goalTriageMode: 'api',
     aiModels: { ollama: 'llama3.2' },
+    agentInboxDir: path.join(tmpDir, 'inbox'),
+    agentAnswersDir: path.join(tmpDir, 'answers'),
   }));
   const srv = createLocalHubServer({
     kbDir: path.join(__dirname, '..', 'kb'),

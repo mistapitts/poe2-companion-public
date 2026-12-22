@@ -672,6 +672,7 @@ function setHudEditMode(enabled) {
 // PER-CHARACTER QUEST PROGRESS & SMART ZONE GUIDE
 // ==========================================
 function getActiveCharKey() {
+  if (state.autoCharacterUnverified) return '';
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
   return (ch?.name || 'default').trim().toLowerCase() || 'default';
 }
@@ -698,6 +699,26 @@ function actRank(value) {
 
 function applyCharacterUpdate(ch) {
   const previous = state.autoCharacter;
+  if (!ch || !String(ch.name || '').trim()) {
+    // Explicit identity reset (e.g. switched Client.txt path) — clear stale character so
+    // reward/Verisium/zone events in the new log cannot be credited to the previous character!
+    cancelPendingQuestDwell();
+    ++state.zoneReqSeq;
+    ++state.previewZoneReqSeq;
+    state.lastRecordedZoneKey = null;
+    state.previewZone = null;
+    state.currentZone = null;
+    state.currentZoneGuide = null;
+    state.currentZoneKbEntries = [];
+    state.autoCharacter = null;
+    state.autoCharacterUnverified = true;
+    if (state.clientConfig) state.clientConfig.autoCharacter = null;
+    renderZoneGuideWidget();
+    renderAutoCharacterStrip();
+    buildAdvisor?.onCharacterChanged?.(null);
+    return;
+  }
+  state.autoCharacterUnverified = false;
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch?.name || '').trim().toLowerCase();
   if (!sameCharacter) {
     cancelPendingQuestDwell();
@@ -1303,8 +1324,8 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
     state.currentZone = zoneName;
     state.currentZoneGuide = data.campaignGuide || null;
     state.currentZoneKbEntries = data.entries || [];
-    const visitKey = `${ownerCharKey}|${normalizeZoneKey(zoneName)}`;
-    if (state.lastRecordedZoneKey !== visitKey) {
+    const visitKey = ownerCharKey ? `${ownerCharKey}|${normalizeZoneKey(zoneName)}` : '';
+    if (ownerCharKey && state.lastRecordedZoneKey !== visitKey) {
       state.lastRecordedZoneKey = visitKey;
       await recordVisitedZone(zoneName, state.currentZoneGuide);
       if (reqSeq !== state.zoneReqSeq || getActiveCharKey() !== ownerCharKey) return;
@@ -2582,11 +2603,33 @@ function renderAskChatThread() {
       const fbHtml = m.appFeedback?.title && window.POE2_BUILD_COACH_BRIDGE?.buildPublicFeedbackIssueUrl
         ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-url="${escapeHtml(window.POE2_BUILD_COACH_BRIDGE.buildPublicFeedbackIssueUrl(m.appFeedback))}">🐛 Report to GitHub</button></div>`
         : '';
-      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}</div>`);
+      const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
+        ? m.clarifyingQuestions.map((cq) => {
+            const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
+              ? cq.quickReplies
+              : (Array.isArray(cq.options) ? cq.options : []);
+            return `
+              <div class="coach-clarify-box">
+                <div class="small gold-text"><strong>Quick Question:</strong> ${escapeHtml(cq.question || '')}</div>
+                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-reply="${escapeHtml(qr)}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
+              </div>
+            `;
+          }).join('')
+        : '';
+      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
     }
   }
   el.innerHTML = blocks.join('');
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
+  el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const reply = btn.dataset.reply || '';
+      if (reply && $('ask-input')) {
+        $('ask-input').value = reply;
+        submitAsk();
+      }
+    });
+  });
   el.querySelectorAll('.ask-coach-fix-skills-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
@@ -2714,7 +2757,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     .replace(/\r/g, '\n')
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l.length >= 3 && !/^(tribute|favour|favor|defer|deferred|ritual|cost|click|right click|\d[\d,]*\s*tribute)/i.test(l));
+    .filter((l) => l.length >= 3 && !/^(rarity:|item class:|item level:|tribute|favour|favor|defer|deferred|ritual|cost|click|right click|unique$|rare$|magic$|normal$|\d[\d,]*\s*tribute)/i.test(l));
   const bestQuery = cleaned[0] || effectiveInput;
   if (cleaned.length >= 2) {
     state.ritualLastFullInput = cleaned.join('\n');
@@ -2826,17 +2869,34 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   const wantsFoilQuery = foilTokenRe.test(queryJoined);
   const requestedSpecialTokens = [...new Set([...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase()))];
   const normBaseForRitual = (s) => String(s || '').trim().replace(/^superior\s+/i, '').replace(/\b(?:reliquary|foil|relic)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const explicitSecondLineBase = cleaned.length >= 2 ? normBaseForRitual(cleaned[1]) : '';
+  const findExplicitBaseForRow = (m) => {
+    if (cleaned.length < 2) return '';
+    // For 3-line OCR inputs (e.g. extra header/prefix line before name + base line), locate the line
+    // that matched the item's name and use the subsequent non-stat line as the explicit base type!
+    const nm = String(m?.name || '').trim().toLowerCase();
+    let nameIdx = -1;
+    if (nm) {
+      nameIdx = cleaned.findIndex((ln) => {
+        const ll = ln.toLowerCase();
+        return ll === nm || ll.includes(nm);
+      });
+    }
+    const candidateBase = nameIdx >= 0 && cleaned[nameIdx + 1]
+      ? cleaned[nameIdx + 1]
+      : (cleaned.length === 2 ? cleaned[1] : (cleaned.find((ln, idx) => idx > 0 && specialVariantRe.test(ln)) || cleaned[1]));
+    return normBaseForRitual(candidateBase);
+  };
   const matchesRequestedSpecial = (m) => {
     if (!requestedSpecialTokens.length) return false;
     const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
     if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
     if (!requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)))) return false;
-    // When a second OCR line specifies a full base type (e.g. "Foil Runemastered Trimmed Greaves"),
-    // verify the row's normalized base actually matches so a different Runemastered base cannot suppress mismatch warnings!
-    if (explicitSecondLineBase && m.baseType) {
+    // When OCR includes an explicit base type line (e.g. "Foil Runemastered Trimmed Greaves"),
+    // require m.baseType to exist and match so missing or different bases cannot suppress mismatch warnings!
+    const explicitBase = findExplicitBaseForRow(m);
+    if (explicitBase) {
       const rowNormBase = normBaseForRitual(m.baseType);
-      if (rowNormBase && rowNormBase !== explicitSecondLineBase) return false;
+      if (!rowNormBase || rowNormBase !== explicitBase) return false;
     }
     return true;
   };
@@ -2962,7 +3022,10 @@ async function submitAsk() {
         return;
       }
       const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
-        ? res.clarifyingQuestions.map((cq) => `**Quick question:** ${cq.question}${Array.isArray(cq.options) && cq.options.length ? `\n- ${cq.options.join('\n- ')}` : ''}`).join('\n\n')
+        ? res.clarifyingQuestions.map((cq) => {
+            const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length ? cq.quickReplies : (Array.isArray(cq.options) ? cq.options : []);
+            return `**Quick question:** ${cq.question}${choices.length ? `\n- ${choices.join('\n- ')}` : ''}`;
+          }).join('\n\n')
         : '';
       const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
       appendAskChatMessage({
@@ -5999,7 +6062,9 @@ async function init() {
         incoming[rid] = { status: 'auto', source: 'clientlog', evidence: `Act ${ev.act} complete (${ev.evidence})`, updatedAt: new Date().toISOString() };
       }
     }
-    const evScopeKey = getActiveVerisiumScopeKey(isRealCharacterName(ev.characterName) ? ev.characterName : '');
+    const hasEvChar = isRealCharacterName(ev.characterName);
+    if (!hasEvChar && state.autoCharacterUnverified) return;
+    const evScopeKey = getActiveVerisiumScopeKey(hasEvChar ? ev.characterName : '');
     await mergeVerisiumProgressAtomic(incoming, evScopeKey);
     if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
     renderZoneGuideWidget();
@@ -6009,9 +6074,12 @@ async function init() {
   });
   api.onQuestProgress?.(async (ev) => {
     if (!ev || !ev.kind) return;
-    const evCharKey = isRealCharacterName(ev.characterName)
+    const hasEvChar = isRealCharacterName(ev.characterName);
+    if (!hasEvChar && state.autoCharacterUnverified) return;
+    const evCharKey = hasEvChar
       ? String(ev.characterName).trim().toLowerCase()
       : getActiveCharKey();
+    if (!evCharKey) return;
     const curMap = state.clientConfig?.characterProgress || {};
     const cur = curMap[evCharKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
 

@@ -916,6 +916,13 @@ async function triggerPriceCheck() {
     return;
   }
   const itemText = identity ? await captureItemFromCursor('price', identity) : '';
+  // Re-verify PoE 2 still owns foreground focus after item copy so a mid-copy Alt-Tab never lets F2 steal desktop focus!
+  if (fromHotkey && identity) {
+    const postCopyIdentity = await winInput.getForegroundPoe2Identity();
+    if (!postCopyIdentity || postCopyIdentity !== identity || (expectedIdentity && postCopyIdentity !== expectedIdentity)) {
+      return;
+    }
+  }
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
@@ -948,6 +955,11 @@ if (typeof winInput.onForegroundScopedKey === 'function') {
     if (wantsFocusScopedAutoF2 && activeFocusScopedAutoF2 && String(key || '').toUpperCase() === 'F2' && identity) {
       triggerPriceCheck({ fromHotkey: true, expectedIdentity: identity });
     }
+  });
+}
+if (typeof winInput.onForegroundWatchLost === 'function') {
+  winInput.onForegroundWatchLost(() => {
+    activeFocusScopedAutoF2 = false;
   });
 }
 
@@ -1586,6 +1598,11 @@ async function initializeAcceptedServices(cfg) {
   logWatcher.on('zone', ({ zone, initial }) => {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     mainWindow?.webContents.send('overlay:zone-changed', { zone, initial });
+  });
+  logWatcher.on('character-reset', ({ path: nextPath } = {}) => {
+    diagLog?.record('log', 'char:reset', { path: nextPath || null });
+    saveClientConfig({ autoCharacter: null });
+    mainWindow?.webContents.send('overlay:character-updated', null);
   });
   logWatcher.on('character', (ch) => {
     diagLog?.record('log', 'char:updated', { name: ch?.name, className: ch?.className, level: ch?.level });

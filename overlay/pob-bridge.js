@@ -610,7 +610,7 @@ class Pob2Bridge {
       const alreadyArchivedFinal = Boolean(archivedFinal);
       const alreadyDelivered = Boolean(qid && (deliveredSet.has(qid) || alreadyArchivedFinal));
       const priorVer = qid ? (deliveredVers[qid] || (archivedFinal ? answerVersionKey(archivedFinal) : '')) : '';
-      const isRevisedAnswer = Boolean(!isPendingIncoming && !isLocalAgentReplay && qid && alreadyDelivered && incomingVer && priorVer && incomingVer !== priorVer);
+      const isRevisedAnswer = Boolean(!isPendingIncoming && qid && alreadyDelivered && incomingVer && priorVer && incomingVer !== priorVer);
       if (isPendingIncoming) {
         // Never overwrite or re-append a waiting stub if the final answer already arrived via SSE!
         if (!alreadyDelivered && idx < 0) {
@@ -622,7 +622,7 @@ class Pob2Bridge {
           nextArchive = nextArchive.filter((m) => !(m && m.role === 'assistant' && m.pendingLocalAgent && String(m.questionId || '').trim() === qid));
         }
         if (idx >= 0) {
-          // Always replace a pending waiting stub (or update an existing entry in place when revised)
+          // Always replace a pending waiting stub or update an existing entry when revised (even on reconnect replay!)
           const existing = nextMsgs[idx];
           if (existing.pendingLocalAgent || existing.text !== incomingMsg.text || !isLocalAgentReplay) {
             nextMsgs[idx] = { ...incomingMsg, pendingLocalAgent: false };
@@ -635,6 +635,10 @@ class Pob2Bridge {
           // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect!
           return cur;
         } else {
+          // If an archived answer is being revised, replace its older archived entry so history stays consistent
+          if (qid && isRevisedAnswer) {
+            nextArchive = nextArchive.filter((m) => !(m && m.role === 'assistant' && String(m.questionId || '').trim() === qid));
+          }
           nextMsgs.push({ ...incomingMsg, pendingLocalAgent: false });
           if (qid) {
             deliveredSet.add(qid);
@@ -653,6 +657,16 @@ class Pob2Bridge {
       // concurrent disk final answers so an older HTTP snapshot can NEVER delete a newer SSE answer!
       const isDeliberateClear = patch.clearChatExplicit === true;
       const isDreamConsolidation = patch.isDreamConsolidation === true;
+      const staleBeforeClear = Boolean(
+        !isDeliberateClear &&
+        patch.expectedChatClearGen !== undefined &&
+        Number(cur.chatClearGen || 0) !== Number(patch.expectedChatClearGen)
+      );
+      if (staleBeforeClear) {
+        // A Clear Chat committed after this turn began — keep the cleared chat intact instead of resurrecting cleared messages!
+        nextMsgs = Array.isArray(cur.chatMessages) ? [...cur.chatMessages] : [];
+        nextArchive = Array.isArray(cur.chatArchive) ? [...cur.chatArchive] : [];
+      } else {
       const diskFinalByQid = new Map();
       for (const curM of nextMsgs) {
         const qid = String(curM?.questionId || '').trim();
@@ -660,10 +674,23 @@ class Pob2Bridge {
           diskFinalByQid.set(qid, curM);
         }
       }
+      // Replace any stale pending waiting stub OR outdated text for an already-finalized questionId inside nextArchive
+      // BEFORE deduping or marking delivered — so Clear Chat / Dream can NEVER discard a newly arrived final answer!
+      if (diskFinalByQid.size > 0) {
+        nextArchive = nextArchive.map((m) => {
+          const qid = String(m?.questionId || '').trim();
+          if (m && m.role === 'assistant' && qid && diskFinalByQid.has(qid)) {
+            const curFinal = diskFinalByQid.get(qid);
+            if (m.pendingLocalAgent || m.text !== curFinal.text) return curFinal;
+          }
+          return m;
+        });
+      }
       const incomingSwapped = patch.chatMessages.map((m) => {
         const qid = String(m?.questionId || '').trim();
-        if (m?.pendingLocalAgent && qid && diskFinalByQid.has(qid)) {
-          return diskFinalByQid.get(qid);
+        if (m && m.role === 'assistant' && qid && diskFinalByQid.has(qid)) {
+          const curFinal = diskFinalByQid.get(qid);
+          if (m.pendingLocalAgent || m.text !== curFinal.text) return curFinal;
         }
         return m;
       }).filter((m) => {
@@ -671,7 +698,7 @@ class Pob2Bridge {
         if (m?.pendingLocalAgent && qid && deliveredSet.has(qid)) return false;
         return true;
       });
-      const mergedQids = new Set(incomingSwapped.map((m) => String(m?.questionId || '').trim()).filter(Boolean));
+      const mergedQids = new Set(incomingSwapped.filter((m) => m && m.role === 'assistant' && !m.pendingLocalAgent).map((m) => String(m.questionId || '').trim()).filter(Boolean));
       const archivedFinalQids = new Set(
         nextArchive
           .filter((m) => m && m.role === 'assistant' && m.questionId && !m.pendingLocalAgent)
@@ -688,9 +715,13 @@ class Pob2Bridge {
           }
         }
       } else {
-        // Record deliberately cleared/consolidated assistant questionIds as delivered so SSE reconnect never resurrects them!
+        // Ensure every cleared/consolidated final answer on disk is preserved in nextArchive BEFORE marking delivered!
         for (const [qid, curFinal] of diskFinalByQid.entries()) {
           if (!mergedQids.has(qid)) {
+            if (!archivedFinalQids.has(qid)) {
+              nextArchive.push(curFinal);
+              archivedFinalQids.add(qid);
+            }
             deliveredSet.add(qid);
             const v = answerVersionKey(curFinal);
             if (v) deliveredVers[qid] = v;
@@ -703,6 +734,7 @@ class Pob2Bridge {
         nextMsgs = incomingSwapped.slice(-24);
       } else {
         nextMsgs = incomingSwapped;
+      }
       }
     }
     // Deduplicate archive while preserving questionId, pendingLocalAgent flag, and msgId!
@@ -736,20 +768,50 @@ class Pob2Bridge {
       : { ...cur, ...patch };
     const nextUpdatedMs = Math.max(Date.now(), (Date.parse(cur.updatedAt || '') || 0) + 1);
     const nextUpdatedIso = new Date(nextUpdatedMs).toISOString();
-    // Protect newer explicit user goal/decision edits from being overwritten by a stale Dream consolidation!
+    const nextChatClearGen = patch.clearChatExplicit === true
+      ? Number(cur.chatClearGen || 0) + 1
+      : Number(cur.chatClearGen || 0);
+    const didGoalMutate = Boolean(
+      !isAtomicLocalAgentUpsert &&
+      !patch.isDreamConsolidation &&
+      (exactGoalState || patch.coreProfile || patch.playstyle || Array.isArray(patch.decisions))
+    );
+    const nextLastGoalMutationAt = didGoalMutate ? nextUpdatedIso : (cur.lastGoalMutationAt || null);
+    // Protect newer explicit user goal/decision edits AND explicit goal Undos from being overwritten by a stale Dream consolidation!
     let mergedDecisions = cur.decisions;
     if (!isAtomicLocalAgentUpsert) {
       if (exactGoalState) {
         mergedDecisions = exactGoalState.decisions;
       } else if (Array.isArray(patch.decisions)) {
+        const baselineMs = patch.expectedMemoryUpdatedAt ? (Date.parse(patch.expectedMemoryUpdatedAt) || 0) : 0;
+        const lastGoalMutMs = cur.lastGoalMutationAt ? (Date.parse(cur.lastGoalMutationAt) || 0) : 0;
+        const goalMutatedSinceDreamStart = Boolean(
+          patch.isDreamConsolidation &&
+          lastGoalMutMs > 0 &&
+          (!baselineMs || lastGoalMutMs > baselineMs)
+        );
         const dreamRevMismatch = Boolean(
           patch.isDreamConsolidation &&
           patch.expectedMemoryUpdatedAt &&
           cur.updatedAt &&
           cur.updatedAt !== patch.expectedMemoryUpdatedAt
         );
-        if (dreamRevMismatch) {
-          const baselineMs = Date.parse(patch.expectedMemoryUpdatedAt) || 0;
+        if (goalMutatedSinceDreamStart) {
+          // Explicit goal edit or Undo occurred after Dream started: cur.decisions is authoritative!
+          // Only append genuinely non-conflicting new Dream notes that do not reintroduce superseded/undone goal decisions.
+          const curKeys = new Set((cur.decisions || []).map((d) => d?.id || `${d?.topic || ''}:${d?.statement || ''}`).filter(Boolean));
+          const curTopics = new Set((cur.decisions || []).map((d) => d?.topic).filter(Boolean));
+          const goalManagedTopics = new Set(['archetype', 'playstyle', 'economy', 'general']);
+          const safeNewDreamOnly = patch.decisions.filter((d) => {
+            if (!d || typeof d !== 'object') return false;
+            if (d.source !== 'dream' || d.status === 'superseded') return false;
+            const key = d.id || `${d.topic || ''}:${d.statement || ''}`;
+            if (curKeys.has(key)) return false;
+            if (d.topic && (curTopics.has(d.topic) || goalManagedTopics.has(d.topic))) return false;
+            return true;
+          });
+          mergedDecisions = [...(cur.decisions || []), ...safeNewDreamOnly];
+        } else if (dreamRevMismatch) {
           const newerExplicit = (cur.decisions || []).filter((d) => {
             if (!d || typeof d !== 'object') return false;
             const dMs = Date.parse(d.updatedAt || d.createdAt || '') || 0;
@@ -782,6 +844,8 @@ class Pob2Bridge {
       ...baseMerged,
       characterName: characterName || cur.characterName || 'Exile',
       updatedAt: nextUpdatedIso,
+      lastGoalMutationAt: nextLastGoalMutationAt,
+      chatClearGen: nextChatClearGen,
       playstyle: (isAtomicLocalAgentUpsert || preserveExistingGoalsOnDream)
         ? cur.playstyle
         : (exactGoalState ? exactGoalState.playstyle : { ...cur.playstyle, ...(patch.playstyle || {}) }),

@@ -45,7 +45,19 @@ class WindowsInputBridge {
     this.usingNativeHelper = false;
     this.nativeFailed = false;
     this._poe2KeyListeners = new Set();
+    this._foregroundWatchLostListeners = new Set();
     this._activeForegroundKey = '';
+  }
+
+  onForegroundWatchLost(cb) {
+    if (typeof cb === 'function') this._foregroundWatchLostListeners.add(cb);
+    return () => this._foregroundWatchLostListeners.delete(cb);
+  }
+
+  _emitForegroundWatchLost(reason = '') {
+    for (const fn of this._foregroundWatchLostListeners) {
+      try { fn(reason); } catch { /* ignore */ }
+    }
   }
 
   isUsingNativeHelper() {
@@ -80,6 +92,7 @@ class WindowsInputBridge {
         this.nativeFailed = true;
         this.usingNativeHelper = false;
       }
+      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
     });
 
     this.proc.stdout.on('data', (chunk) => {
@@ -114,11 +127,20 @@ class WindowsInputBridge {
         clearTimeout(entry.timer);
         entry.resolve({ ok: false, value: 'bridge exited' });
       }
+      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
     });
 
     this.ready = true;
     if (this.usingNativeHelper && this._activeForegroundKey) {
-      this._send('WATCH_POE2_KEY', this._activeForegroundKey, 1200).catch(() => {});
+      this._send('WATCH_POE2_KEY', this._activeForegroundKey, 1200)
+        .then((res) => {
+          if (!res?.ok) this._emitForegroundWatchLost(res?.value || 'reregister-failed');
+        })
+        .catch(() => {
+          this._emitForegroundWatchLost('reregister-error');
+        });
+    } else if (!this.usingNativeHelper && this._activeForegroundKey) {
+      this._emitForegroundWatchLost('native-helper-unavailable');
     }
   }
 

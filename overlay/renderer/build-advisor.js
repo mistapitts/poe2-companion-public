@@ -170,6 +170,7 @@
     let goalUndo = null;
     let goalUndoBusy = false;
     let dreamSaveInFlight = false;
+    let clearChatInFlight = false;
     let activeLabExplicitRefresh = false;
     let pendingLabExplicitRefresh = false;
     let buildTabOpened = false;
@@ -307,6 +308,10 @@
       shopperSimRunId += 1;
       bState.shopperSimActive = false;
       bState.shopperSimProgress = null;
+      if (slimModeEnabled()) {
+        bState.pobLab = null;
+        bState.pobLabCalcRev = 0;
+      }
       return calcRev;
     }
 
@@ -899,7 +904,7 @@
       if (goalUndo && (goalUndo.character !== bState.build?.characterName || goalUndo.loadSeq !== savedBuildLoadSeq)) goalUndo = null;
       $('build-coach-goal-update-banner')?.classList.toggle('hidden', !goalUndo);
       const undo = $('build-goal-undo-btn');
-      if (undo) undo.disabled = goalUndoBusy;
+      if (undo) undo.disabled = goalUndoBusy || dreamSaveInFlight;
       const summary = $('build-coach-goal-update-summary');
       if (!summary) return;
       const labels = {
@@ -920,7 +925,7 @@
 
     async function undoCoachGoalUpdate() {
       const pending = goalUndo;
-      if (!pending || goalUndoBusy || pending.character !== bState.build?.characterName || pending.loadSeq !== savedBuildLoadSeq) return;
+      if (!pending || goalUndoBusy || dreamSaveInFlight || pending.character !== bState.build?.characterName || pending.loadSeq !== savedBuildLoadSeq) return;
       goalUndoBusy = true;
       renderGoalUpdateBanner();
       try {
@@ -1409,6 +1414,7 @@
       const runChar = bState.build.characterName;
       const runImportedAt = bState.build.importedAt;
       const runCalcRev = calcRev;
+      const runCharLevel = Number(state.autoCharacter?.level || bState.build?.level || 0);
       const runXml = bState.build.rawXml;
       const startedAt = Date.now();
       bState.labDeferredUntilTown = false;
@@ -1441,7 +1447,13 @@
           return;
         }
 
-        const hasCachedAnoints = !forceRefreshAnoints && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
+        const cachedAnointsLevel = Number(bState.memory?.cachedAnointmentsLevel || 0);
+        const cachedAnointsStaleForLevel = Boolean(
+          cachedAnointsLevel > 0 &&
+          runCharLevel > 0 &&
+          doesLevelChangeAffectPob(cachedAnointsLevel, runCharLevel, bState.playstyle)
+        );
+        const hasCachedAnoints = !forceRefreshAnoints && !cachedAnointsStaleForLevel && Array.isArray(bState.memory?.cachedAnointments) && bState.memory.cachedAnointments.length > 0;
         const primaryGroupIdx = selectedGroups[0] || bState.build?.mainSocketGroup || undefined;
         const effWaystone = getEffectiveWaystoneTier();
         const [loadRes, labRes] = await Promise.all([
@@ -1522,9 +1534,19 @@
           if (labRes.passiveTreeOutline || loadRes?.passiveTreeOutline) {
             memPatch.passiveTreeOutline = labRes.passiveTreeOutline || loadRes.passiveTreeOutline;
           }
-          if (!hasCachedAnoints && pricedAnoints.length) {
+          const currentCharLevel = Number(state.autoCharacter?.level || bState.build?.level || 0);
+          const leveledAcrossThresholdMidRun = Boolean(
+            runCharLevel > 0 &&
+            currentCharLevel > 0 &&
+            doesLevelChangeAffectPob(runCharLevel, currentCharLevel, bState.playstyle)
+          );
+          if (!hasCachedAnoints && pricedAnoints.length && !leveledAcrossThresholdMidRun) {
             memPatch.cachedAnointments = pricedAnoints;
             memPatch.cachedAnointmentsAt = finishedIso;
+            memPatch.cachedAnointmentsLevel = runCharLevel || currentCharLevel || null;
+          }
+          if (leveledAcrossThresholdMidRun) {
+            bState.pendingLabRescan = true;
           }
           await persistMemoryPatch(memPatch, runChar);
         }
@@ -3293,7 +3315,7 @@
     }
 
     async function clearActiveCoachChat({ silent = false } = {}) {
-      if (bState.loadingChat) {
+      if (bState.loadingChat || clearChatInFlight) {
         if (!silent) showToast('Build Coach Busy', 'Wait for Build Coach to finish replying before clearing chat.');
         return false;
       }
@@ -3303,11 +3325,16 @@
         if (!silent) showToast('Chat Already Empty', 'No Build Coach messages to clear.');
         return true;
       }
-      const nextArchive = [...(bState.memory?.chatArchive || []), ...curMsgs];
-      await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive, clearChatExplicit: true });
-      renderCoachThread();
-      if (!silent) showToast('Build Coach Chat Cleared', 'Earlier messages were archived (searchable anytime) and your Memory Notes stay intact.');
-      return true;
+      clearChatInFlight = true;
+      try {
+        const nextArchive = [...(bState.memory?.chatArchive || []), ...curMsgs];
+        await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive, clearChatExplicit: true });
+        renderCoachThread();
+        if (!silent) showToast('Build Coach Chat Cleared', 'Earlier messages were archived (searchable anytime) and your Memory Notes stay intact.');
+        return true;
+      } finally {
+        clearChatInFlight = false;
+      }
     }
 
     function renderCoachThread() {
@@ -3606,7 +3633,7 @@
             mode: goalMode,
             budgetText,
             build: buildPayloadForAi(bState.build, bState.playstyle),
-            pobLab: bState.pobLab,
+            pobLab: (bState.pobLab && bState.pobLabCalcRev === calcRev) ? bState.pobLab : null,
             shopperPlan: bState.aiPlan,
             playstyle: bState.playstyle,
             league: getCurrentLeague(),
@@ -4153,6 +4180,7 @@
       const existingMemory = coachingMemoryContext();
       if (allowProvider) showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
       dreamSaveInFlight = true;
+      renderGoalUpdateBanner();
       try {
         const res = await hubFetch('/api/build/dream', {
           method: 'POST',
@@ -4168,7 +4196,7 @@
         if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq || coachChatClearGen !== startClearGen) return;
         if (res?.ok) {
           const curMsgs = bState.memory?.chatMessages || [];
-          // Preserve any Local Agent pending stubs that received final delivered answers IN-PLACE while Dream was running!
+          // Preserve any Local Agent pending stubs that received final answers OR revised answers IN-PLACE while Dream was running!
           const curByQid = new Map();
           for (const cm of curMsgs) {
             if (cm && cm.role === 'assistant' && cm.questionId && !cm.pendingLocalAgent) {
@@ -4176,12 +4204,16 @@
             }
           }
           const upgradedOldMsgs = [];
+          const upgradedQids = new Set();
           const resolvedMsgs = msgs.map((m) => {
             const qid = m?.questionId ? String(m.questionId) : '';
-            if (qid && m?.pendingLocalAgent && curByQid.has(qid)) {
+            if (qid && curByQid.has(qid)) {
               const finalMsg = curByQid.get(qid);
-              upgradedOldMsgs.push(finalMsg);
-              return finalMsg;
+              if (m?.pendingLocalAgent || finalMsg.text !== m?.text) {
+                upgradedOldMsgs.push(finalMsg);
+                upgradedQids.add(qid);
+                return finalMsg;
+              }
             }
             return m;
           });
@@ -4196,11 +4228,18 @@
               mergedNewer.unshift(up);
             }
           }
-          const trimmedToArchive = clearAfter ? resolvedMsgs : resolvedMsgs.slice(0, Math.max(0, resolvedMsgs.length - 6));
+          const baseRecentSlice = clearAfter ? [] : resolvedMsgs.slice(-6);
+          const recentKeepQids = new Set(baseRecentSlice.filter((m) => m?.questionId).map((m) => String(m.questionId)));
+          const extraVisibleUpgraded = clearAfter
+            ? []
+            : upgradedOldMsgs.filter((up) => up?.questionId && !recentKeepQids.has(String(up.questionId)));
+          const trimmedToArchive = clearAfter
+            ? resolvedMsgs
+            : resolvedMsgs.slice(0, Math.max(0, resolvedMsgs.length - 6)).filter((m) => !(m?.questionId && upgradedQids.has(String(m.questionId))));
           const archivedMsgs = [...(bState.memory?.chatArchive || []), ...trimmedToArchive];
           const nextChatMsgs = clearAfter
             ? mergedNewer
-            : [...resolvedMsgs.slice(-6), ...newerMsgs];
+            : [...baseRecentSlice, ...extraVisibleUpgraded, ...newerMsgs];
           const savedOk = await persistMemoryPatch({
             dreamNotes: res.dreamNotes || bState.memory?.dreamNotes || [],
             ...(Array.isArray(res.decisions) ? { decisions: res.decisions } : {}),
@@ -4226,6 +4265,7 @@
         if (bState.build?.characterName === origChar && savedBuildLoadSeq === startLoadSeq) showToast('Memory Save Failed', err?.message || 'Could not reach server.');
       } finally {
         dreamSaveInFlight = false;
+        renderGoalUpdateBanner();
       }
     }
 
@@ -4328,7 +4368,7 @@
         await refreshStatus();
         if (loadSeq !== savedBuildLoadSeq || !bState.build) return { ok: false, stale: true, reply: '', modelLabel: 'Build Coach' };
       }
-      if (bState.loadingChat) {
+      if (bState.loadingChat || clearChatInFlight) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
       }
 
@@ -4339,10 +4379,11 @@
       const turnImportedAt = turnBuild.importedAt;
       const turnLoadSeq = savedBuildLoadSeq;
       const turnClearGen = coachChatClearGen;
+      const turnPersistedClearGen = Number(bState.memory?.chatClearGen || 0);
       const campCtx = detectCampaignContext();
       const liveLevel = Number(state.autoCharacter?.level || turnBuild.level || 0) || undefined;
       const turnPlaystyle = { ...bState.playstyle, waystoneTier: getEffectiveWaystoneTier(bState.playstyle) };
-      const turnPobLab = bState.pobLab;
+      const turnPobLab = (bState.pobLab && bState.pobLabCalcRev === calcRev) ? bState.pobLab : null;
       const turnDreamNotes = (bState.memory?.dreamNotes || []).slice(-16);
       const turnCharacterMemory = coachingMemoryContext();
       const turnGoalExpected = goalMemorySnapshot();
@@ -4399,6 +4440,13 @@
           : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
 
         const useCouncilNow = Boolean($('build-council-enabled-chk')?.checked);
+        const getCurrentProviderSnap = () => JSON.stringify({
+          aiMode: state.hubSettings?.aiMode || '',
+          aiProvider: state.hubSettings?.aiProvider || '',
+          aiModel: state.hubSettings?.aiModel || '',
+          useCouncil: Boolean($('build-council-enabled-chk')?.checked),
+        });
+        const turnProviderSnap = getCurrentProviderSnap();
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
         const councilSlotsNow = useCouncilNow
@@ -4572,6 +4620,14 @@
           if (savedBuildLoadSeq !== turnLoadSeq || bState.build?.characterName !== turnChar || bState.build?.importedAt !== turnImportedAt) {
             return { ok: false, stale: true, reply: '', modelLabel: res?.modelLabel || 'Build Coach' };
           }
+          if (getCurrentProviderSnap() !== turnProviderSnap) {
+            return {
+              ok: false,
+              error: 'AI provider settings changed mid-turn; simulation follow-up was cancelled so screenshots are never sent to a different provider.',
+              reply: 'AI provider settings changed mid-turn; simulation follow-up was cancelled.',
+              modelLabel: res?.modelLabel || 'Build Coach',
+            };
+          }
           simRound += 1;
           setStatus('🧠 Synthesizing answer with your verified local PoB2 numbers...');
           res = await hubFetch('/api/build/chat', {
@@ -4677,6 +4733,7 @@
         const legacyStillCurrent = JSON.stringify(bState.memory?.playstyle || {}) === JSON.stringify(turnGoalExpected.playstyle);
         const saved = await persistMemoryPatch({
           ...latestTurnHistoryPatch(),
+          expectedChatClearGen: turnPersistedClearGen,
           ...(mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length ? { playstyle: legacyPlaystylePatch } : {}),
           ...pendingGoalUpdate,
         }, turnChar);
@@ -4725,7 +4782,10 @@
         renderCoachThread();
 
         const clarifyingReplyFallback = Array.isArray(assistantEntry.clarifyingQuestions) && assistantEntry.clarifyingQuestions.length
-          ? assistantEntry.clarifyingQuestions.map((cq) => `**Quick question:** ${cq.question}${Array.isArray(cq.options) && cq.options.length ? `\n- ${cq.options.join('\n- ')}` : ''}`).join('\n\n')
+          ? assistantEntry.clarifyingQuestions.map((cq) => {
+              const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length ? cq.quickReplies : (Array.isArray(cq.options) ? cq.options : []);
+              return `**Quick question:** ${cq.question}${choices.length ? `\n- ${choices.join('\n- ')}` : ''}`;
+            }).join('\n\n')
           : '';
         return {
           ok: true,
@@ -5629,20 +5689,20 @@
             // If it's still a pending waiting stub, it has NOT been delivered yet!
             if (existingRecent.pendingLocalAgent) return false;
             if (String(existingRecent.questionId || '').trim() === qid) {
-              // Allow revised/corrected non-replay answers with updated text!
-              return existingRecent.text === text || isReplay;
+              // Allow genuinely revised/corrected answers EVEN on reconnect replay!
+              return existingRecent.text === text;
             }
           }
           // Check archived entries — NEVER treat an archived pending waiting stub as delivered!
           const arc = Array.isArray(mem.chatArchive) ? mem.chatArchive : [];
           const archivedFinal = arc.find((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid);
           if (archivedFinal) {
-            return archivedFinal.text === text || isReplay;
+            return archivedFinal.text === text;
           }
           const delivered = Array.isArray(mem.deliveredAgentQuestionIds) ? mem.deliveredAgentQuestionIds : [];
           if (delivered.some((id) => String(id || '').trim() === qid)) {
-            if (!isReplay && mem.deliveredAgentAnswerVersions && typeof mem.deliveredAgentAnswerVersions === 'object') {
-              // Let pob-bridge compare exact revision hash for live revised answers!
+            if (mem.deliveredAgentAnswerVersions && typeof mem.deliveredAgentAnswerVersions === 'object' && mem.deliveredAgentAnswerVersions[qid]) {
+              // Let pob-bridge compare exact revision SHA-1 hash even on SSE reconnect replay!
               return false;
             }
             return true;

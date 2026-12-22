@@ -738,11 +738,11 @@ class AgentInboxManager extends EventEmitter {
           continue;
         }
         const q = this.getQuestion(baseId);
-        if (!q || q.status === 'answered') {
+        if (!q) {
           this.processedFiles.add(mtimeKey);
           continue;
         }
-
+        // If already answered, still allow a newly modified answer file (new mtimeKey) to update the answer if text changed!
         try {
           const raw = fs.readFileSync(fullPath, 'utf8').trim();
           if (!raw) continue;
@@ -759,6 +759,10 @@ class AgentInboxManager extends EventEmitter {
               agentName: 'Local AI Agent',
               saveToKb: true,
             };
+          }
+          if (q.status === 'answered' && String(q.answer?.answer || '').trim() === String(payload.answer || '').trim()) {
+            this.processedFiles.add(mtimeKey);
+            continue;
           }
           const rec = this.recordAnswer(payload.questionId, payload);
           this.processedFiles.add(mtimeKey);

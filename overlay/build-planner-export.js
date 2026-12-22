@@ -151,14 +151,15 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     );
     if (idx >= 0) {
       const prev = out.inventory_slots[idx];
-      const prevNote = stripPoE2MarkupBraces(prev.additional_text || '');
-      const combinedNote = !prevNote
-        ? note
-        : (prevNote === note || prevNote.includes(note))
-          ? prevNote
-          : `${prevNote}\n---\n${note}`;
+      const rawPrevNote = String(prev.additional_text || '');
+      const prevNoteNorm = stripPoE2MarkupBraces(rawPrevNote);
+      if (prevNoteNorm === note || prevNoteNorm.includes(note)) {
+        // True no-op: do not mutate or strip braces from existing player note when recommendation is already present!
+        continue;
+      }
+      const combinedNote = !prevNoteNorm ? note : `${prevNoteNorm}\n---\n${note}`;
       out.inventory_slots[idx] = { ...prev, inventory_id: invId, slot_x: slotX, additional_text: combinedNote };
-      if (combinedNote !== prevNote) addedItems += 1;
+      addedItems += 1;
     } else {
       out.inventory_slots.push({ inventory_id: invId, slot_x: slotX, additional_text: note });
       addedItems += 1;

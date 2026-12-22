@@ -1281,7 +1281,7 @@ function createLocalHubServer({
       const pobLabForAsk = req.body?.pobLab || null;
       const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk });
-      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
+      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
@@ -1391,10 +1391,11 @@ function createLocalHubServer({
         ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
         : null;
       const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
-      let triageDivineRate = 120;
+      const liveCurrencyExMap = { exalted: 1 };
+      const unavailableLiveCurrencies = new Set();
+      const nonExRe = /\b(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?|vaal|alch(?:emy)?|regals?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
       const needsLiveTriageRate = (() => {
         if (g !== 'budget' || !budgetText) return false;
-        const nonExRe = /\b(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
         if (nonExRe.test(String(budgetText))) return true;
         for (const opt of Object.values(shopOpts || {})) {
           if (nonExRe.test(String(opt?.totalEstimatedCost || opt?.totalEstimate || ''))) return true;
@@ -1406,48 +1407,129 @@ function createLocalHubServer({
       if (needsLiveTriageRate) {
         let rateTimer = null;
         try {
+          const lgStr = String(league || 'Conquerors of Wraeclast').slice(0, 60);
+          const fetchRatesPromise = typeof currency.getCategory === 'function'
+            ? currency.getCategory(lgStr, 'Currency')
+            : currency.getRates(lgStr);
           const rates = await Promise.race([
-            currency.getRates(String(league || 'Conquerors of Wraeclast').slice(0, 60)),
+            fetchRatesPromise,
             new Promise((resolve) => { rateTimer = setTimeout(() => resolve(null), 2500); rateTimer.unref?.(); }),
           ]);
-          if (rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 10) {
-            triageDivineRate = Number(rates.divineExaltedRate);
+          if (rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 0) {
+            liveCurrencyExMap.divine = Number(rates.divineExaltedRate);
           }
-        } catch { /* fallback 120 */ } finally {
+          for (const row of (Array.isArray(rates?.rates) ? rates.rates : [])) {
+            const nm = String(row?.name || '').trim().toLowerCase();
+            const exVal = Number(row?.exaltedValue);
+            if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
+            if (nm === 'mirror of kalandra') liveCurrencyExMap.mirror = exVal;
+            else if (nm === 'divine orb') liveCurrencyExMap.divine = exVal;
+            else if (nm === 'chaos orb') liveCurrencyExMap.chaos = exVal;
+            else if (nm === 'orb of annulment') liveCurrencyExMap.annul = exVal;
+            else if (nm === 'vaal orb') liveCurrencyExMap.vaal = exVal;
+            else if (nm === 'orb of alchemy') liveCurrencyExMap.alchemy = exVal;
+            else if (nm === 'regal orb') liveCurrencyExMap.regal = exVal;
+          }
+        } catch { /* live rates unavailable — handled fail-closed below */ } finally {
           if (rateTimer) clearTimeout(rateTimer);
         }
       }
-      const parseCostToEx = (rawCost) => {
+      const normalizeCurrencyUnit = (rawUnit) => {
+        const u = String(rawUnit || '').toLowerCase();
+        if (u.startsWith('mir')) return 'mirror';
+        if (u.startsWith('d')) return 'divine';
+        if (u.startsWith('c')) return 'chaos';
+        if (u.startsWith('annul')) return 'annul';
+        if (u.startsWith('vaal')) return 'vaal';
+        if (u.startsWith('alch')) return 'alchemy';
+        if (u.startsWith('regal')) return 'regal';
+        return 'exalted';
+      };
+      // Parse full compound monetary expressions like "5 ex + 1 div", "10-20 ex", or "15 vaal".
+      const parseCostTerms = (rawCost) => {
         const s = String(rawCost || '').replace(/,/g, '').replace(/[–—]/g, '-').toLowerCase().trim();
         if (!s) return null;
-        const m = s.match(/(\d+(?:\.\d+)?)(?:\s*(?:-|to)\s*(\d+(?:\.\d+)?))?\s*(mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|e\b|chaos|c\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)/i);
-        if (!m) return null;
-        const amt = Number(m[2] || m[1]);
-        if (!Number.isFinite(amt) || amt <= 0) return null;
-        const unit = m[3].toLowerCase();
-        if (unit.startsWith('mir')) return amt * 450 * triageDivineRate;
-        if (unit.startsWith('d')) return amt * triageDivineRate;
-        if (unit.startsWith('c')) return amt * 2.5;
-        if (unit.startsWith('annul')) return amt * 6;
-        if (unit.startsWith('vaal')) return amt * 0.5;
-        if (unit.startsWith('alch')) return amt * 0.25;
-        if (unit.startsWith('regal')) return amt * 0.15;
-        return amt;
+        const termRe = /(\d+(?:\.\d+)?)(?:\s*(?:-|to)\s*(\d+(?:\.\d+)?))?\s*(mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|e\b|chaos|c\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)/gi;
+        const terms = [];
+        let m;
+        while ((m = termRe.exec(s)) !== null) {
+          const amt = Number(m[2] || m[1]);
+          if (!Number.isFinite(amt) || amt <= 0) return null;
+          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[3]) });
+        }
+        if (!terms.length) return null;
+        // Reject compound expressions with unparsed trailing "+" or "&" currency segments (e.g. "5 ex + unknown")
+        const plusCount = (s.match(/[+&]|\band\b/gi) || []).length;
+        if (plusCount > 0 && terms.length <= plusCount) return null;
+        return terms;
+      };
+      const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText) : null;
+      const singleBudgetUnit = budgetTerms && budgetTerms.length === 1 ? budgetTerms[0].unit : null;
+      const parseCostToEx = (rawCost) => {
+        const terms = parseCostTerms(rawCost);
+        if (!terms) return null;
+        let total = 0;
+        for (const t of terms) {
+          const rate = liveCurrencyExMap[t.unit];
+          if (!Number.isFinite(rate) || rate <= 0) {
+            unavailableLiveCurrencies.add(t.unit);
+            return null;
+          }
+          total += t.amount * rate;
+        }
+        return total;
       };
       const requestedBudgetEx = g === 'budget' && budgetText ? parseCostToEx(budgetText) : null;
-      const optionFitsBudget = (opt) => {
-        if (!requestedBudgetEx || !opt) return true;
-        const optCostEx = parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate);
-        if (optCostEx !== null) return optCostEx <= requestedBudgetEx;
-        if (Array.isArray(opt.items) && opt.items.length) {
-          let sum = 0;
-          for (const it of opt.items) {
-            const c = parseCostToEx(it?.estimatedCost);
-            // Incomplete / unpriced items cannot silently pass an explicit budget cap!
-            if (c === null) return false;
-            sum += c;
+      const costFitsBudget = (rawCost) => {
+        if (g !== 'budget' || !budgetText) return true;
+        if (requestedBudgetEx !== null) {
+          const c = parseCostToEx(rawCost);
+          return c !== null && c <= requestedBudgetEx;
+        }
+        // Offline / missing-rate fallback: only allow exact same-unit comparison (e.g., "5 regal" <= "10 regal")!
+        if (singleBudgetUnit) {
+          const terms = parseCostTerms(rawCost);
+          if (terms && terms.length === 1 && terms[0].unit === singleBudgetUnit) {
+            return terms[0].amount <= budgetTerms[0].amount;
           }
-          return sum <= requestedBudgetEx;
+        }
+        return false;
+      };
+      const optionFitsBudget = (opt) => {
+        if (g !== 'budget' || !budgetText || !opt) return true;
+        const hasAgg = Boolean(String(opt.totalEstimatedCost || opt.totalEstimate || '').trim());
+        const hasItems = Array.isArray(opt.items) && opt.items.length > 0;
+        if (requestedBudgetEx !== null) {
+          const aggCostEx = hasAgg ? parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate) : null;
+          if (hasAgg && aggCostEx === null) return false;
+          if (hasItems) {
+            let sum = 0;
+            for (const it of opt.items) {
+              const c = parseCostToEx(it?.estimatedCost);
+              // Incomplete / unpriced items can NEVER pass an explicit budget cap, even when totalEstimatedCost is declared!
+              if (c === null) return false;
+              sum += c;
+            }
+            const effectiveTotal = aggCostEx !== null ? Math.max(aggCostEx, sum) : sum;
+            return effectiveTotal <= requestedBudgetEx;
+          }
+          return aggCostEx !== null && aggCostEx <= requestedBudgetEx;
+        }
+        // Offline same-unit reconciliation (e.g., budget "10 regal" when live rates are unavailable)
+        if (singleBudgetUnit) {
+          const aggTerms = hasAgg ? parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate) : null;
+          if (hasAgg && (!aggTerms || aggTerms.length !== 1 || aggTerms[0].unit !== singleBudgetUnit)) return false;
+          if (hasItems) {
+            let sum = 0;
+            for (const it of opt.items) {
+              const itTerms = parseCostTerms(it?.estimatedCost);
+              if (!itTerms || itTerms.length !== 1 || itTerms[0].unit !== singleBudgetUnit) return false;
+              sum += itTerms[0].amount;
+            }
+            const effectiveAmt = aggTerms ? Math.max(aggTerms[0].amount, sum) : sum;
+            return effectiveAmt <= budgetTerms[0].amount;
+          }
+          return Boolean(aggTerms && aggTerms[0].amount <= budgetTerms[0].amount);
         }
         return false;
       };
@@ -1518,6 +1600,38 @@ function createLocalHubServer({
       };
       const labScenarioStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
       const stats = labScenarioStats || build?.stats || {};
+      const rawBlockedAnointNames = [];
+      const rawBlockedSupportNames = [];
+      const eligibleAnointNames = new Set();
+      const eligibleSupportNames = new Set();
+      if (Array.isArray(pobLab?.anointments)) {
+        for (const a of pobLab.anointments) {
+          const nm = String(a?.name || '').trim().toLowerCase();
+          if (!nm) continue;
+          const numericEx = Number(a?.totalEx ?? a?.costExalted);
+          const fits = (g !== 'budget' || !budgetText)
+            ? true
+            : (Number.isFinite(numericEx) && numericEx > 0
+                ? (requestedBudgetEx !== null && numericEx <= requestedBudgetEx)
+                : costFitsBudget(a?.costLabel || a?.costText || ''));
+          if (fits) eligibleAnointNames.add(nm);
+          else rawBlockedAnointNames.push(nm);
+        }
+      }
+      const maxSupportTierNow = Number(req.body?.playstyle?.maxSupportTier || 0);
+      for (const list of [pobLab?.supportGems?.availableNow, pobLab?.supportGems?.normal]) {
+        if (!Array.isArray(list)) continue;
+        for (const sg of list) {
+          const nm = String(sg?.name || '').trim().toLowerCase();
+          if (!nm) continue;
+          const okDps = Number(sg?.dpsDeltaPct) > 0;
+          const okTier = !(maxSupportTierNow > 0) || (!sg?.lineage && Number(sg?.tier) >= 1 && Number(sg.tier) <= maxSupportTierNow);
+          if (okDps && okTier) eligibleSupportNames.add(nm);
+          else rawBlockedSupportNames.push(nm);
+        }
+      }
+      const blockedLabItemNames = [...new Set([...rawBlockedAnointNames, ...rawBlockedSupportNames])]
+        .filter((nm) => nm.length >= 4 && !eligibleAnointNames.has(nm) && !eligibleSupportNames.has(nm) && !eligibleItemTitles.has(nm));
       const recs = [];
       if (g === 'dying') {
         const { getEffectiveActResistances } = require('./pob-parser');
@@ -1557,23 +1671,22 @@ function createLocalHubServer({
         const recKey = effectiveShopperPlan?.recommendedOption;
         const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
         if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
-        const getAnointEx = (a) => {
-          const num = Number(a?.totalEx ?? a?.costExalted);
-          if (Number.isFinite(num) && num > 0) return num;
-          return parseCostToEx(a?.costLabel || a?.costText || '');
-        };
         const anointList = Array.isArray(pobLab?.anointments) ? pobLab.anointments : [];
-        const affordableAnoints = requestedBudgetEx
+        const affordableAnoints = (g === 'budget' && budgetText)
           ? anointList.filter((a) => {
-              const c = getAnointEx(a);
-              return c !== null && c <= requestedBudgetEx;
+              const num = Number(a?.totalEx ?? a?.costExalted);
+              if (Number.isFinite(num) && num > 0) return requestedBudgetEx !== null && num <= requestedBudgetEx;
+              return costFitsBudget(a?.costLabel || a?.costText || '');
             })
           : anointList;
         const anoint = affordableAnoints.find((a) => a.badge === 'budget') || affordableAnoints[0];
         if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (${fmtSignedPct(anoint.dpsDeltaPct)} DPS / ${fmtSignedPct(anoint.ehpDeltaPct)} EHP)`, detail: anoint.costLabel || anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
       if (!recs.length) {
-        recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: 'Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.', actionTab: g === 'budget' ? 'shopper' : 'lab' });
+        const missingRatesNote = unavailableLiveCurrencies.size
+          ? ` Live exchange rates were unavailable for ${[...unavailableLiveCurrencies].join(', ')}, so cross-currency options could not be verified against your budget.`
+          : '';
+        recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: `Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.${missingRatesNote}`, actionTab: g === 'budget' ? 'shopper' : 'lab' });
       }
 
       const fallback = {
@@ -1633,16 +1746,32 @@ function createLocalHubServer({
         const referencesDisallowedOptionOrTitle = (text) => {
           const s = String(text || '');
           const sLower = s.toLowerCase();
-          // Match ONLY explicit capitalized "Option A/B/C/D" labels so normal prose like "the best option a Ranger has" is never misread as Option A!
-          for (const bk of blockedOptionKeys) {
-            if (new RegExp(`\\bOption\\s+${bk}\\b`).test(s)) return true;
-          }
-          for (const m of s.matchAll(/\bOption\s+([A-D])\b/g)) {
-            const refKey = m[1];
-            if (!eligibleOptionKeys.has(refKey)) return true;
+          const extractReferencedOptionKeys = (str) => {
+            const keys = new Set();
+            // Case-insensitive "option B/C/D" always refers to a Shopper Option letter
+            for (const m of str.matchAll(/\boption\s+([b-d])\b/gi)) {
+              keys.add(m[1].toUpperCase());
+            }
+            // Case-insensitive "option" + capital "A" ("Choose option A", "Option A")
+            if (/\b[Oo][Pp][Tt][Ii][Oo][Nn]\s+A\b/.test(str)) {
+              keys.add('A');
+            }
+            // Lowercase "option a" when used as a standalone label (end of clause or followed by verb/punctuation/conjunction),
+            // while sparing ordinary English prose like "good option a player can take"!
+            if (/\boption\s+a(?=$|[.,;:!?)}\-\/–—]|\s+(?:is|was|will|would|costs?|gives?|offers?|provides?|beats?|wins?|fits?|for|with|from|to|in|on|at|or|and|vs\.?|versus|—|-|:|\(|\[))/i.test(str)) {
+              keys.add('A');
+            }
+            return keys;
+          };
+          const refKeys = extractReferencedOptionKeys(s);
+          for (const rk of refKeys) {
+            if (blockedOptionKeys.has(rk) || !eligibleOptionKeys.has(rk)) return true;
           }
           for (const bt of blockedOptionTitles) {
             if (bt.length >= 4 && sLower.includes(bt)) return true;
+          }
+          for (const bl of blockedLabItemNames) {
+            if (bl.length >= 4 && sLower.includes(bl)) return true;
           }
           return false;
         };
@@ -1691,6 +1820,43 @@ function createLocalHubServer({
   function safeParseCoachJson(rawText = '') {
     return parseStructuredCoachJson(rawText);
   }
+  const coachSimTurnBindings = new Map();
+  function computeCoachProviderFingerprint(cfg, { useCouncil = false, councilCheck = null, feat = null } = {}) {
+    if (useCouncil === true && councilCheck) {
+      const activeSlots = (councilCheck.slots || []).slice(0, councilCheck.slotCount).map((s) => ({
+        provider: s.provider,
+        model: s.model,
+        effort: s.effort || '',
+      }));
+      return JSON.stringify({
+        aiMode: cfg?.aiMode || '',
+        useCouncil: true,
+        slotCount: councilCheck.slotCount,
+        arbiterSlotIndex: councilCheck.arbiterSlotIndex,
+        slots: activeSlots,
+      });
+    }
+    const f = feat || resolveFeatureAi(cfg, 'buildCoach');
+    return JSON.stringify({
+      aiMode: cfg?.aiMode || '',
+      useCouncil: false,
+      provider: f?.provider || '',
+      model: f?.model || '',
+      baseUrl: f?.baseUrl || '',
+      reasoningEffort: f?.reasoningEffort || '',
+    });
+  }
+  function pruneCoachSimTurnBindings() {
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    for (const [tok, entry] of coachSimTurnBindings.entries()) {
+      if (!entry || entry.createdAt < cutoff) coachSimTurnBindings.delete(tok);
+    }
+    while (coachSimTurnBindings.size > 200) {
+      const firstKey = coachSimTurnBindings.keys().next().value;
+      if (!firstKey) break;
+      coachSimTurnBindings.delete(firstKey);
+    }
+  }
 
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
     try {
@@ -1711,6 +1877,8 @@ function createLocalHubServer({
         question = '',
         simulationResults = [],
         simRound = 0,
+        isSimFollowup = false,
+        simFollowupToken = '',
         pobEngineAvailable = true,
         focusTick = 4,
         budget = '1-5 div',
@@ -1855,6 +2023,22 @@ function createLocalHubServer({
       ].filter(Boolean).join('\n\n');
 
       const feat = resolveFeatureAi(cfg, 'buildCoach');
+      const currentProviderFingerprint = computeCoachProviderFingerprint(cfg, {
+        useCouncil: useCouncil === true,
+        councilCheck,
+        feat,
+      });
+      if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim())) {
+        pruneCoachSimTurnBindings();
+        const cleanTok = String(simFollowupToken || '').trim();
+        const bound = cleanTok ? coachSimTurnBindings.get(cleanTok) : null;
+        if (!bound || bound.fingerprint !== currentProviderFingerprint || bound.hasKey !== hasKey) {
+          return res.status(409).json({
+            error: 'AI provider settings changed while local PoB2 simulations were running; follow-up cancelled so your prompt and screenshots are never sent to a different provider.',
+            code: 'PROVIDER_CHANGED',
+          });
+        }
+      }
       const activeProvider = feat.provider;
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
@@ -2021,14 +2205,34 @@ Return STRICT JSON ONLY (no markdown fences):
         ? parsed.clarifyingQuestions
             .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
             .slice(0, 2)
-            .map((cq) => ({
-              question: String(cq.question).trim().slice(0, 220),
-              profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
-              quickReplies: Array.isArray(cq.quickReplies)
-                ? cq.quickReplies.map((r) => String(r || '').trim().slice(0, 80)).filter(Boolean).slice(0, 4)
-                : [],
-            }))
+            .map((cq) => {
+              const rawChoices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
+                ? cq.quickReplies
+                : (Array.isArray(cq.options) ? cq.options : []);
+              const cleanChoices = rawChoices.map((r) => String(r || '').trim().slice(0, 80)).filter(Boolean).slice(0, 4);
+              return {
+                question: String(cq.question).trim().slice(0, 220),
+                profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
+                quickReplies: cleanChoices,
+                options: cleanChoices,
+              };
+            })
         : [];
+      let nextSimFollowupToken = '';
+      if (rawSims.length > 0 && canRequestMoreSims) {
+        pruneCoachSimTurnBindings();
+        const reuseTok = String(simFollowupToken || '').trim();
+        nextSimFollowupToken = (reuseTok && coachSimTurnBindings.has(reuseTok))
+          ? reuseTok
+          : require('node:crypto').randomUUID();
+        coachSimTurnBindings.set(nextSimFollowupToken, {
+          fingerprint: currentProviderFingerprint,
+          hasKey,
+          createdAt: Date.now(),
+        });
+      } else if (String(simFollowupToken || '').trim()) {
+        coachSimTurnBindings.delete(String(simFollowupToken).trim());
+      }
       if (!answer && !safeClarifying.length && !rawSims.length) {
         throw new Error('Build Coach returned an empty answer after completing all calculation rounds.');
       }
@@ -2057,6 +2261,7 @@ Return STRICT JSON ONLY (no markdown fences):
         clarifyingQuestions: safeClarifying,
         simRequests: rawSims,
         simRound: safeRound,
+        ...(nextSimFollowupToken ? { simFollowupToken: nextSimFollowupToken } : {}),
         recommendedMainSkills: normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),

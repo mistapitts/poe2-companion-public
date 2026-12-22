@@ -252,7 +252,7 @@ test('actual renderer intake controller cancels drafts, syncs Guidance both ways
     bState: { build: { characterName: 'Pivot' }, memory: original, playstyle: { ...original.playstyle } },
     savedBuildLoadSeq: 1, memorySaveSeq: 0, memorySaveAppliedSeq: 0,
     intakeFormCharacter: null, intakeEditing: false, intakeEditExpected: null, intakeSavingCharacter: null,
-    goalUndo: null, goalUndoBusy: false,
+    goalUndo: null, goalUndoBusy: false, dreamSaveInFlight: false,
     $: elements,
     document: { createElement() { return { dataset: {} }; } },
     api: { pobSaveMemory(character, patch) { saves++; return bridge.saveCharacterMemory(character, JSON.parse(JSON.stringify(patch))); } },

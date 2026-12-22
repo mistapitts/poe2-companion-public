@@ -992,7 +992,7 @@ class Poe2TradeClient {
         frameType: typeof entryItem.frameType === 'number' ? entryItem.frameType : null,
         itemName: entryItem.name || entryItem.typeLine || '',
         baseType: entryItem.baseType || entryItem.typeLine || '',
-        isFoil: Boolean(entryItem.foilVariation || /\b(?:reliquary|foil)\b/i.test(`${entryItem.typeLine || ''} ${entryItem.baseType || ''}`)),
+        isFoil: Boolean(entryItem.frameType === 9 || entryItem.frameType === 10 || entryItem.foilVariation || /\b(?:reliquary|foil)\b/i.test(`${entryItem.typeLine || ''} ${entryItem.baseType || ''}`)),
         sellerTradeUrl,
       };
     });
@@ -1450,12 +1450,15 @@ class Poe2TradeClient {
       const rawItemText = rawBlocks.join('\n--------\n');
 
       const accountName = entry?.listing?.account?.name || '';
+      const rawSellerType = cleanPoe2Markup(itemObj.baseType || itemObj.typeLine);
+      const isSpecialVariantBase = isUniqueObj && /\b(?:runemastered|runeforged|foulborn|replica)\b/i.test(rawSellerType);
       const sellerTradeUrl = buildSellerListingTradeUrl({
         league,
         accountName,
         itemName: cleanPoe2Markup(itemObj.name),
-        itemType: cleanPoe2Markup(itemObj.baseType || itemObj.typeLine),
+        itemType: isSpecialVariantBase ? '' : rawSellerType,
         isUnique: isUniqueObj,
+        clearType: isSpecialVariantBase,
         fallbackUrl: actualSearchUrl,
       });
 
@@ -1569,7 +1572,13 @@ class Poe2TradeClient {
       return { ok: false, error: 'Invalid Trade pagination parameters.', listings: [] };
     }
     const tokenCont = cleanToken ? (this._continuationByToken?.get(cleanToken) || null) : null;
-    const useTokenCont = Boolean(tokenCont && tokenCont.queryId === cleanQid);
+    if (cleanToken) {
+      if (!tokenCont || tokenCont.queryId !== cleanQid || Date.now() - tokenCont.createdAt > 30 * 60 * 1000) {
+        if (tokenCont && !tokenCont.pendingIds.size) this._continuationByToken?.delete(cleanToken);
+        return { ok: false, expired: true, error: 'This Trade search expired — click Shop & Generate Plan for fresh live listings.', listings: [] };
+      }
+    }
+    const useTokenCont = Boolean(cleanToken && tokenCont);
     const cont = useTokenCont ? tokenCont : (this._continuationCache?.get(cleanQid) || null);
     if (!cont || Date.now() - cont.createdAt > 30 * 60 * 1000) {
       if (useTokenCont && !cont?.pendingIds.size) this._continuationByToken?.delete(cleanToken);
@@ -1676,7 +1685,8 @@ class Poe2TradeClient {
 
     const runSearch = async (payload) => {
       const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
-      return this._fetchJson(url, { method: 'POST', body: JSON.stringify(payload) });
+      // Post ONLY official PoE2 Trade fields { query, sort } — never internal bookkeeping counters!
+      return this._fetchJson(url, { method: 'POST', body: JSON.stringify({ query: payload.query, sort: payload.sort }) });
     };
 
     let searchRes = await runSearch(primaryPayload);

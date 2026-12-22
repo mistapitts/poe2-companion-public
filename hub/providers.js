@@ -530,7 +530,7 @@ async function callAiProvider({
     : /^grok-3-mini\b/i.test(bareModel)
       ? (effort === 'low' ? 'low' : 'high')
       : /^grok-4\.3\b/i.test(bareModel)
-        ? (effort === 'low' ? 'low' : 'medium')
+        ? (effort === 'low' || effort === 'medium' || effort === 'high' ? effort : 'high')
         : (effort === 'max' ? 'high' : effort);
   const mappedOpenRouterEffort = !hasExplicitEffort
     ? ''

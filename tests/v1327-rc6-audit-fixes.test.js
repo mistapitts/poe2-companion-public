@@ -331,6 +331,8 @@ test('RC6 Server & Council: final-round empty answer rejected, Council truncatio
     aiProvider: 'ollama',
     goalTriageMode: 'api',
     aiModels: { ollama: 'llama3.2' },
+    agentInboxDir: path.join(tmpDir, 'inbox'),
+    agentAnswersDir: path.join(tmpDir, 'answers'),
   }));
   const srv = createLocalHubServer({
     kbDir: path.join(__dirname, '..', 'kb'),

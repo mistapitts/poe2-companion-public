@@ -504,6 +504,7 @@ class ClientLogWatcher extends EventEmitter {
       this.character = null;
       this.currentZone = '';
       this.offset = 0;
+      if (prevPath) this.emit('character-reset', { path: resolved || null });
     }
     this.filePath = resolved;
     if (this.filePath) {
@@ -517,6 +518,7 @@ class ClientLogWatcher extends EventEmitter {
       this.character = null;
       this.currentZone = '';
       this.offset = 0;
+      this.emit('character-reset', { path: newPath || null });
     }
     this.customPath = newPath;
     return this.start();
@@ -533,9 +535,11 @@ class ClientLogWatcher extends EventEmitter {
         if (myGen !== this._generation || this.filePath !== polledPath) return;
         if (discovered) {
           if (discovered !== this.filePath) {
+            const hadPrev = Boolean(this.filePath || this.character);
             this.character = null;
             this.currentZone = '';
             this.offset = 0;
+            if (hadPrev) this.emit('character-reset', { path: discovered });
           }
           this.filePath = discovered;
           this._readTailAndParse(discovered);
