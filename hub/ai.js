@@ -201,8 +201,8 @@ async function consolidateBuildMemory({
 
 const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:quality\s+of\s+life|(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never|no\s+longer)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|strip\w*|scour\w*|sell\w*|unsocket\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|drop\w*\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?(?!\s+(?:in(?:to)?|on(?:to)?)\b)|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
 const CI_MINION_LIFE_PHRASE_RE = /\bminions?(?:['’]s?|['’])?(?:\s+have)?\s+(?:(?:\+?\d+%?\s+)?(?:increased|more|reduced|less|to)\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:regen(?:eration)?|leech\w*|recovery))?\b|\b(?:max(?:imum)?\s+)?life\s+(?:of|for)\s+(?:your\s+)?minions?\b/gi;
-const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|replace\w*[^.!;\n]{0,45}\bwith\s+(?:a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b|stop\s+(?:skipping|avoiding|ignoring|dropping)\s+(?:max(?:imum)?\s+)?life\b|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
-const CI_LIFE_GAIN_RE = /\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip\w*|ignor\w*|forget\w*|neglect\w*|drop\w*|avoid\w*))\w*\b[^.!;\n]{0,60}\blife\b/i;
+const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)replace\w*[^.!;\n]{0,45}\bwith\s+(?:a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)swap\w*[^.!;\n]{0,45}\b(?:for|to|with)\s+(?:a\s+|an\s+|more\s+)?(?:max(?:imum)?\s+)?life\b|stop\s+(?:skipping|avoiding|ignoring|dropping)\s+(?:max(?:imum)?\s+)?life\b|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
+const CI_LIFE_GAIN_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|keep(?:s|ing)?|retain(?:s|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\w*\b[^.!;\n]{0,60}\blife\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip\w*|ignor\w*|forget\w*|neglect\w*|drop\w*|avoid\w*|remove\w*|replace\w*)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b/i;
 
 function isCasterWeaponSlotContext(slotContext = '') {
   return /\b(?:wands?|staves|staff)\b/i.test(String(slotContext || ''));
@@ -251,17 +251,18 @@ function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
       return true;
     }
   }
+  let placingBodyRuneIntoWeaponOnly = false;
   if (CI_AFFIRMATIVE_NAMED_PLACE_RE.test(raw) || CI_COMPOUND_NAMED_RELOCATE_RE.test(raw)) {
-    const placingBodyRuneIntoCasterOnly =
+    placingBodyRuneIntoWeaponOnly =
       /\b(?:lesser|greater)?\s*body\s+runes?\b/i.test(raw) &&
       !/\b(?:soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i.test(raw) &&
-      /\b(?:in(?:to)?|on(?:to)?|to)\s+(?:your\s+|the\s+|a\s+)?(?:wands?|staves|staff)\b/i.test(raw) &&
+      /\b(?:in(?:to)?|on(?:to)?|to)\s+(?:your\s+|the\s+|a\s+)?(?:wands?|staves|staff|weapons?|main\s+hand|off\s+hand|sceptres?|bows?|crossbows?|spears?|quarterstaves|quarterstaff|maces?|axes?|swords?|daggers?|claws?|flails?)\b/i.test(raw) &&
       !/\b(?:in(?:to)?|on(?:to)?|to)\s+(?:your\s+|the\s+|a\s+)?(?:helmet|armour|armor|chest|body\s+armour|gloves|boots|shield|focus|toolbar|belt|ring|amulet)\b/i.test(raw);
-    if (!placingBodyRuneIntoCasterOnly) return true;
+    if (!placingBodyRuneIntoWeaponOnly) return true;
   }
   let scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_NAMED_REMOVAL_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
-  if (isCasterWandOrStaff) {
-    // In PoE 2 1.0, Body Runes socketed into Wands/Staves grant Energy Shield, not Life.
+  if (isCasterWandOrStaff || placingBodyRuneIntoWeaponOnly) {
+    // In PoE 2 1.0, Body Runes socketed into weapons/wands/staves do not grant Life (wands/staves grant Energy Shield, martial weapons grant leech).
     scrubbed = scrubbed.replace(/\b(?:lesser|greater)?\s*body\s+runes?\b/gi, ' ');
   }
   if (CI_NAMED_LIFE_UPGRADE_RE.test(scrubbed)) return true;
@@ -418,6 +419,61 @@ function filterCiShoppingPlan(plan) {
   return plan;
 }
 
+function scanBalancedJson(str, startIdx) {
+  const open = str[startIdx];
+  const close = open === '[' ? ']' : '}';
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = startIdx; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function hasDisallowedStructuredJsonArray(rawText = '') {
+  const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!cleaned) return false;
+  if (cleaned.startsWith('[')) return true;
+  const firstObj = cleaned.indexOf('{');
+  if (firstObj > 0 && /\[\s*$/.test(cleaned.slice(0, firstObj))) return true;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    if (cleaned[i] !== '[') continue;
+    const arrEnd = scanBalancedJson(cleaned, i);
+    if (arrEnd > i) {
+      try {
+        const parsedArr = JSON.parse(cleaned.slice(i, arrEnd + 1));
+        if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
+          return true;
+        }
+      } catch { /* ordinary bracketed text like [1] or - [ ] */ }
+    } else if (firstObj > i && /^\[\s*(?:(?:\{[^{}]*\}|\d+|"[^"]*"|true|false|null)\s*,\s*)*$/.test(cleaned.slice(i, firstObj))) {
+      // Truncated JSON array wrapper opened before firstObj without a closing `]`
+      return true;
+    }
+  }
+  return false;
+}
+
+function looksLikeMalformedStructuredJson(rawText = '') {
+  const cleaned = String(rawText || '').trim();
+  if (!cleaned) return true;
+  if (/^[\[{]/.test(cleaned) || /^```(?:json)?\s*[\[{]/i.test(cleaned)) return true;
+  return hasDisallowedStructuredJsonArray(cleaned);
+}
+
 function parseStructuredCoachJson(rawText = '') {
   const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   if (!cleaned) return null;
@@ -435,52 +491,9 @@ function parseStructuredCoachJson(rawText = '') {
     const valid = validateObj(direct);
     if (valid) return valid;
   } catch { /* try fenced/embedded object extraction below */ }
-  const scanBalancedJson = (str, startIdx) => {
-    const open = str[startIdx];
-    const close = open === '[' ? ']' : '}';
-    let depth = 0;
-    let inStr = false;
-    let esc = false;
-    for (let i = startIdx; i < str.length; i += 1) {
-      const ch = str[i];
-      if (inStr) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
-        continue;
-      }
-      if (ch === '"') { inStr = true; continue; }
-      if (ch === open) depth += 1;
-      else if (ch === close) {
-        depth -= 1;
-        if (depth === 0) return i;
-      }
-    }
-    return -1;
-  };
-  // Scan ALL balanced OR truncated JSON array candidates before the first object so prose with
-  // 'Notes [1]: [{"answer":"wrapped"}]' OR truncated 'Notes: [{"answer":"wrapped"}' is rejected!
+  // Reject ANY prose-prefixed balanced OR truncated JSON array wrapping objects (never extract inner object from array)!
+  if (hasDisallowedStructuredJsonArray(cleaned)) return null;
   const firstObj = cleaned.indexOf('{');
-  if (firstObj > 0 && /\[\s*$/.test(cleaned.slice(0, firstObj))) {
-    return null;
-  }
-  for (let i = 0; i < cleaned.length; i += 1) {
-    if (cleaned[i] !== '[') continue;
-    if (firstObj >= 0 && i > firstObj) break;
-    const arrEnd = scanBalancedJson(cleaned, i);
-    if (arrEnd > i) {
-      try {
-        const parsedArr = JSON.parse(cleaned.slice(i, arrEnd + 1));
-        if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
-          return null;
-        }
-      } catch { /* ordinary bracketed text like [1] */ }
-    } else if (firstObj > i && /^\[\s*(?:(?:\{[^{}]*\}|\d+|"[^"]*"|true|false|null)\s*,\s*)*$/.test(cleaned.slice(i, firstObj))) {
-      // Truncated JSON array wrapper opened before firstObj without a closing `]`
-      return null;
-    }
-  }
-  if (cleaned.startsWith('[')) return null;
   if (firstObj >= 0) {
     const objEnd = scanBalancedJson(cleaned, firstObj);
     if (objEnd > firstObj) {
@@ -821,6 +834,7 @@ module.exports = {
   filterCiShoppingPlan,
   isForbiddenCiLifeProse,
   parseStructuredCoachJson,
+  looksLikeMalformedStructuredJson,
   runPublicModelCouncil,
   POE2_SYSTEM_PROMPT,
 };

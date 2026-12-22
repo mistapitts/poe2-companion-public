@@ -980,13 +980,17 @@ local function loadBuildXml(xmlText, name, opts)
   -- Commit active state ONLY after PoB2 validates & computes the build cleanly!
   currentRawXml = xmlText
   currentCharName = nextCharName
-  -- Snapshot the player's ORIGINAL build.configTab.input BEFORE any scenario (unbuffed/mapping/bossing) mutates it!
+  -- Snapshot the player's ORIGINAL build.configTab.input & main skill selection BEFORE any scenario mutates them!
   originalConfigInput = {}
   if build.configTab and build.configTab.input then
     for k, v in pairs(build.configTab.input) do
       originalConfigInput[k] = v
     end
   end
+  originalSkillSelection = {
+    mainSocketGroup = build.mainSocketGroup,
+    mainActiveSkill = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number or nil,
+  }
 
   local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
   local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
@@ -2270,13 +2274,6 @@ local function simulateBundle(itemsList, selectedSkillGroups)
   local afterSnaps, afterPrimaryRaw = nil, nil
 
   local okSim, simErr = pcall(function()
-    if req.exportXml and build.configTab and build.configTab.input then
-      local snap = {}
-      for k, v in pairs(build.configTab.input) do
-        snap[k] = v
-      end
-      req._savedConfigInput = snap
-    end
     pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
 
     -- Always process Weapon 1 before Weapon 2 so 2H weapons cleanly guard against conflicting offhands!
@@ -2542,13 +2539,6 @@ local function simulateWhatIf(req)
   local charLvl = num(build.characterLevel, 1)
 
   local okSim, simErr = pcall(function()
-    if req.exportXml and build.configTab and build.configTab.input then
-      local snap = {}
-      for k, v in pairs(build.configTab.input) do
-        snap[k] = v
-      end
-      req._savedConfigInput = snap
-    end
     pinnedGroups, beforeSnaps, beforePrimaryRaw = pinTargetSkillGroups(targetGroups)
 
     -- 1. Verified PoB2 Config overrides (mapped to real ConfigOptions.lua keys; unsupported keys reported honestly!)
@@ -2918,16 +2908,16 @@ local function simulateWhatIf(req)
       if (req._requestedItemCount or 0) > 0 and (req._appliedItemCount or 0) == 0 then
         exportErr = "No valid PoE 2 item could be parsed and equipped into " .. tostring(req.slot or "the target slot")
       else
-        local restoreSrc = (type(originalConfigInput) == "table" and next(originalConfigInput) ~= nil)
-          and originalConfigInput
-          or req._savedConfigInput
-        if type(restoreSrc) == "table" and build.configTab and build.configTab.input then
+        if type(originalConfigInput) == "table" and build.configTab and build.configTab.input then
           local cfgTbl = build.configTab.input
           for k in pairs(cfgTbl) do
-            if restoreSrc[k] == nil then cfgTbl[k] = nil end
+            if originalConfigInput[k] == nil then cfgTbl[k] = nil end
           end
-          for k, v in pairs(restoreSrc) do
+          for k, v in pairs(originalConfigInput) do
             cfgTbl[k] = v
+          end
+          if type(originalSkillSelection) == "table" and originalSkillSelection.mainSocketGroup ~= nil then
+            build.mainSocketGroup = originalSkillSelection.mainSocketGroup
           end
           rebuildCalcs()
         end

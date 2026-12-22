@@ -474,9 +474,31 @@ class ClientLogWatcher extends EventEmitter {
     return findClientLogPath(this.customPath, exePath);
   }
 
+  _readFileHeaderFingerprint(filePath, size) {
+    try {
+      const len = Math.min(256, Math.max(0, Number(size || 0)));
+      if (!len) return '';
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const buf = Buffer.alloc(len);
+        const read = fs.readSync(fd, buf, 0, len, 0);
+        return buf.subarray(0, read).toString('base64');
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return '';
+    }
+  }
+
   _readTailAndParse(filePath) {
     try {
       const stat = fs.statSync(filePath);
+      this._fileIdentity = {
+        ino: stat.ino || 0,
+        birthtimeMs: Math.round(stat.birthtimeMs || 0),
+        head: this._readFileHeaderFingerprint(filePath, stat.size),
+      };
       // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
       const startPos = Math.max(0, stat.size - 524288);
       const fd = fs.openSync(filePath, 'r');
@@ -487,6 +509,7 @@ class ClientLogWatcher extends EventEmitter {
       this._parseChunk(buf.toString('utf8'), true);
     } catch {
       this.offset = 0;
+      this._fileIdentity = null;
     }
   }
 
@@ -566,16 +589,34 @@ class ClientLogWatcher extends EventEmitter {
 
       const stat = await fs.promises.stat(polledPath);
       if (myGen !== this._generation || this.filePath !== polledPath) return;
-      if (stat.size < this.offset) {
+      // Detect equal-or-larger same-path file replacement (e.g. swapping Client.txt with another log)
+      // via inode / header fingerprint in addition to size truncation!
+      const curHead = stat.size > 0 ? this._readFileHeaderFingerprint(polledPath, stat.size) : '';
+      const fileReplaced = Boolean(
+        this._fileIdentity && (
+          (this._fileIdentity.ino && stat.ino && stat.ino !== this._fileIdentity.ino) ||
+          (this._fileIdentity.head && curHead && !curHead.startsWith(this._fileIdentity.head.slice(0, 64)) && !this._fileIdentity.head.startsWith(curHead.slice(0, 64)))
+        )
+      );
+      if (stat.size < this.offset || fileReplaced) {
         // Log rotated/truncated/replaced at same path: invalidate prior character identity before reading new content
         // so rewards/zones in the replaced log can NEVER be credited to the previous character!
         const hadPrev = Boolean(this.character || this.currentZone);
         this.character = null;
         this.currentZone = '';
+        this._fileIdentity = {
+          ino: stat.ino || 0,
+          birthtimeMs: Math.round(stat.birthtimeMs || 0),
+          head: curHead,
+        };
         this.offset = Math.max(0, stat.size - 256 * 1024);
         this._lineRemainder = '';
         this._utf8Decoder = new StringDecoder('utf8');
-        if (hadPrev) this.emit('character-reset', { path: polledPath, reason: 'truncated' });
+        if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
+        if (fileReplaced && stat.size > 0) {
+          this._readTailAndParse(polledPath);
+          return;
+        }
       }
       if (stat.size === this.offset) return;
 

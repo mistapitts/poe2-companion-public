@@ -31,7 +31,7 @@ test('v1.3.8 Perf: Ctrl+D skips blocking 1080p Ritual OCR, timeout-safe pause ch
   assert.ok(priceCheckFn, 'Expected triggerPriceCheck function');
   assert.doesNotMatch(priceCheckFn[0], /captureCursorRegionOcr\(/, 'triggerPriceCheck must not block empty Ctrl+D with 1080p OCR');
   assert.match(priceCheckFn[0], /const identity = await winInput\.getForegroundPoe2Identity\(\)/);
-  assert.match(priceCheckFn[0], /identity \? await captureItemFromCursor\('price', identity\) : ''/);
+  assert.match(priceCheckFn[0], /identity \? await captureItemFromCursor\('price', identity(?:, [^)]+)?\) :/);
   assert.match(priceCheckFn[0], /maybePausePoe2BeforeOpening\(\{\s*expectedIdentity:\s*identity\s*\}\)/);
   assert.match(mainJs, /if \(!identity \|\| await winInput\.getForegroundPoe2Identity\(\) !== identity\)/);
   assert.match(mainJs, /if \(ocrText === null \|\| !String\(ocrText\)\.trim\(\)\) return 'unknown';/);

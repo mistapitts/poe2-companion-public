@@ -1268,6 +1268,10 @@
       }
       const lo = Math.min(prev, next);
       const hi = Math.max(prev, next);
+      // Lua inferCampaignActFromLevel resistance penalty thresholds (Acts 2..6 + Endgame: 17, 33, 46, 56, 65)
+      for (const actLvl of [17, 33, 46, 56, 65]) {
+        if (lo < actLvl && hi >= actLvl) return true;
+      }
       // Support gem tier unlock levels (T2=22, T3=41, T4/5=52) matter only when Max Gem Tier is Auto (0)
       if (!Number(ps?.maxSupportTier || 0)) {
         for (const tLvl of [22, 41, 52]) {
@@ -1328,13 +1332,27 @@
       }
     }
 
+    const EMOTION_PRICES_TTL_MS = 15 * 60 * 1000;
     async function fetchEmotionPricesIfNeeded() {
       const league = getCurrentLeague();
-      if (bState.emotionPrices && bState.emotionPrices.league === league) return bState.emotionPrices;
+      if (
+        bState.emotionPrices &&
+        bState.emotionPrices.league === league &&
+        bState.emotionPrices.exaltedConversionVerified !== false &&
+        Number(bState.emotionPrices.fetchedAt || 0) > 0 &&
+        (Date.now() - Number(bState.emotionPrices.fetchedAt)) < EMOTION_PRICES_TTL_MS
+      ) {
+        return bState.emotionPrices;
+      }
       try {
         const res = await hubFetch(`/api/build/emotion-prices?league=${encodeURIComponent(league)}`);
         if (res?.ok) {
-          bState.emotionPrices = { ...res, league };
+          bState.emotionPrices = {
+            ...res,
+            league,
+            exaltedConversionVerified: res.exaltedConversionVerified !== false,
+            fetchedAt: Date.now(),
+          };
           return bState.emotionPrices;
         }
       } catch {
@@ -1344,7 +1362,8 @@
     }
 
     function priceAnointments(list = []) {
-      const ep = bState.emotionPrices?.emotions || {};
+      const conversionOk = bState.emotionPrices?.exaltedConversionVerified !== false;
+      const ep = conversionOk ? (bState.emotionPrices?.emotions || {}) : {};
       const divRate = bState.emotionPrices?.divineExaltedRate || 100;
       return (list || []).map((a) => {
         const emotions = Array.isArray(a.emotions) ? a.emotions : [];
@@ -1697,6 +1716,7 @@
       const selectedLabelsNow = getResolvedSelectedSkillLabels();
       const subtitleSkill = selectedLabelsNow.length ? selectedLabelsNow.join(', ') : (b.mainSkillName || 'Unknown');
       $('build-char-summary').innerHTML = `
+        ${b.quickSwapPendingReimport ? `<div class="build-trap-warn" style="margin-bottom:6px;padding:4px 6px;border-radius:4px;">⚠ Quick Update saved as notes only — re-import PoB2 before relying on Lab, Shopper, or Coach simulations.</div>` : ''}
         <div class="build-char-title-row">
           <strong class="gold-text" style="font-size:13.5px;">${esc(b.characterName)}</strong>
           <span class="muted" style="font-size:10px;">${esc(importedAgo)}</span>
@@ -4472,20 +4492,28 @@
           : '⚙️ Checking your local PoB2 Lab, Upgrade Shopper & memory...');
 
         const useCouncilNow = Boolean($('build-council-enabled-chk')?.checked);
-        const getCurrentProviderSnap = () => JSON.stringify({
-          aiMode: state.hubSettings?.aiMode || '',
-          aiProvider: state.hubSettings?.aiProvider || '',
-          aiModel: state.hubSettings?.aiModel || '',
-          useCouncil: Boolean($('build-council-enabled-chk')?.checked),
-        });
+        const getLiveCouncilSlots = () => (typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
+          ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
+          : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null));
+        const getCurrentProviderSnap = () => {
+          const liveUseCouncil = Boolean($('build-council-enabled-chk')?.checked);
+          return JSON.stringify({
+            settingsRevision: Number(state.hubSettings?.settingsRevision || 0),
+            aiMode: state.hubSettings?.aiMode || '',
+            aiProvider: state.hubSettings?.aiProvider || '',
+            aiModel: state.hubSettings?.aiModel || '',
+            useCouncil: liveUseCouncil,
+            ...(liveUseCouncil ? {
+              councilSlotCount: Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2),
+              councilArbiter: Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0),
+              councilSlots: getLiveCouncilSlots(),
+            } : {}),
+          });
+        };
         const turnProviderSnap = getCurrentProviderSnap();
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
-        const councilSlotsNow = useCouncilNow
-          ? (typeof window.POE2_GET_ACTIVE_COUNCIL_SLOTS === 'function'
-            ? window.POE2_GET_ACTIVE_COUNCIL_SLOTS()
-            : (Array.isArray(state.hubSettings?.modelCouncil?.slots) ? state.hubSettings.modelCouncil.slots.map((s) => ({ ...s })) : null))
-          : null;
+        const councilSlotsNow = useCouncilNow ? getLiveCouncilSlots() : null;
 
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
@@ -4847,6 +4875,14 @@
           bState.memory.chatMessages = bState.memory.chatMessages.filter((m) => !(m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text));
           renderCoachThread();
         }
+        if (err?.status === 409 || err?.code === 'PROVIDER_CHANGED') {
+          return {
+            ok: false,
+            error: err.message || 'AI provider settings changed mid-turn; request was cancelled.',
+            reply: err.message || 'AI provider settings changed mid-turn; request was cancelled.',
+            modelLabel: 'Build Coach',
+          };
+        }
         throw err;
       } finally {
         bState.loadingChat = false;
@@ -4903,6 +4939,7 @@
           traceEl.classList.add('hidden');
         }
       } catch (err) {
+        if (input && !input.value.trim()) input.value = q;
         if (traceEl) {
           traceEl.textContent = `Error: ${err.message}`;
           traceEl.classList.remove('hidden');
@@ -5083,11 +5120,20 @@
               showToast('Invalid Item Text — Gear Not Changed', swapSim?.exportErr || 'Could not parse a valid PoE 2 item from the pasted text.');
               return;
             }
+            const prevPending = (origBuild.pendingQuickEdits && typeof origBuild.pendingQuickEdits === 'object')
+              ? origBuild.pendingQuickEdits
+              : { gear: {}, skills: [] };
+            const nextPendingGear = { ...(prevPending.gear || {}) };
+            const nextPendingSkills = Array.isArray(prevPending.skills) ? [...prevPending.skills] : [];
             if (swapSim?.ok && swapSim.exportedXml) {
+              delete nextPendingGear[slot];
               nextBuild.rawXml = swapSim.exportedXml;
-              nextBuild.quickSwapPendingReimport = Boolean(origBuild.quickSwapPendingReimport);
+              nextBuild.pendingQuickEdits = { gear: nextPendingGear, skills: nextPendingSkills };
+              nextBuild.quickSwapPendingReimport = Boolean(Object.keys(nextPendingGear).length > 0 || nextPendingSkills.length > 0);
               xmlUpdated = true;
             } else {
+              nextPendingGear[slot] = nextBuild.equipped[slot];
+              nextBuild.pendingQuickEdits = { gear: nextPendingGear, skills: nextPendingSkills };
               nextBuild.quickSwapPendingReimport = true;
             }
           } catch {
@@ -5095,9 +5141,23 @@
               showToast('Quick Update Cancelled', 'Active build changed while updating this slot — no gear was overwritten.');
               return;
             }
+            const prevPending = (origBuild.pendingQuickEdits && typeof origBuild.pendingQuickEdits === 'object')
+              ? origBuild.pendingQuickEdits
+              : { gear: {}, skills: [] };
+            nextBuild.pendingQuickEdits = {
+              gear: { ...(prevPending.gear || {}), [slot]: nextBuild.equipped[slot] },
+              skills: Array.isArray(prevPending.skills) ? [...prevPending.skills] : [],
+            };
             nextBuild.quickSwapPendingReimport = true;
           }
         } else if (origBuild.rawXml) {
+          const prevPending = (origBuild.pendingQuickEdits && typeof origBuild.pendingQuickEdits === 'object')
+            ? origBuild.pendingQuickEdits
+            : { gear: {}, skills: [] };
+          nextBuild.pendingQuickEdits = {
+            gear: { ...(prevPending.gear || {}), [slot]: nextBuild.equipped[slot] },
+            skills: Array.isArray(prevPending.skills) ? [...prevPending.skills] : [],
+          };
           nextBuild.quickSwapPendingReimport = true;
         }
         if (!isSameOrigBuild()) {
@@ -5160,6 +5220,13 @@
         };
         if (existingIdx >= 0) bState.build.skills[existingIdx] = group;
         else bState.build.skills.unshift(group);
+        const prevPendingSk = (bState.build.pendingQuickEdits && typeof bState.build.pendingQuickEdits === 'object')
+          ? bState.build.pendingQuickEdits
+          : { gear: {}, skills: [] };
+        const nextPendingSkills = (Array.isArray(prevPendingSk.skills) ? prevPendingSk.skills : [])
+          .filter((sk) => String(sk?.activeSkill?.name || sk?.label || '').toLowerCase() !== skillName.toLowerCase());
+        nextPendingSkills.unshift(group);
+        bState.build.pendingQuickEdits = { gear: { ...(prevPendingSk.gear || {}) }, skills: nextPendingSkills };
         if (bState.build.rawXml) {
           bState.build.quickSwapPendingReimport = true;
         }
@@ -5653,9 +5720,17 @@
       },
       onZoneChanged(zoneName) {
         syncPlaystyleControlsFromState();
+        const campNow = detectCampaignContext();
+        const actKeyNow = campNow.inCampaign ? `act:${campNow.actNumber || campNow.actLabel || 'campaign'}` : 'endgame';
+        const actSwitched = Boolean(bState.lastLabCampaignActKey && bState.lastLabCampaignActKey !== actKeyNow);
+        bState.lastLabCampaignActKey = actKeyNow;
         const effTierNow = getEffectiveWaystoneTier();
         const tierSwitched = Boolean(bState.lastLabWaystoneTier && bState.lastLabWaystoneTier !== effTierNow);
-        if ((bState.labDeferredUntilTown || tierSwitched) && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
+        if (actSwitched || tierSwitched) {
+          bumpCalcRev();
+          bState.pobLabCalcRev = -1;
+        }
+        if ((bState.labDeferredUntilTown || tierSwitched || actSwitched) && isTownZoneName(zoneName) && bState.build?.rawXml && bState.engineStatus?.available) {
           runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
         }
       },
@@ -5829,6 +5904,10 @@
             text: String(rec.answer || ''),
             modelLabel: `🤖 ${rec.agentName || 'Local AI Agent'}`,
             at: rec.answeredAt || new Date().toISOString(),
+            answeredAt: rec.answeredAt || new Date().toISOString(),
+            ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
+              ? { answerRevision: Number(rec.answerRevision) }
+              : {}),
             questionId: qid || null,
             pendingLocalAgent: false,
           };

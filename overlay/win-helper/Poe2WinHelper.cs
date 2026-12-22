@@ -1273,25 +1273,31 @@ namespace Poe2WinHelper
             return Native.GetClipboardSequenceNumber() != seqBefore;
         }
 
-        private static string CopyHoveredPoe2Item(string identity)
+        private static string CopyHoveredPoe2Item(string rawArg)
         {
-            // 1. Wait cleanly for trigger keys (D/Q/A + Alt/Shift) to release; abort cleanly if still physically held
-            int waited = 0;
-            while (waited < 240 && (
-                IsKeyPhysicallyDown(Native.VK_D) ||
-                IsKeyPhysicallyDown(Native.VK_Q) ||
-                IsKeyPhysicallyDown(Native.VK_A) ||
+            var argParts = (rawArg ?? "").Split(new[] { ';' }, 2);
+            string identity = argParts[0];
+            string triggerKey = argParts.Length > 1 ? (argParts[1] ?? "").Trim().ToUpperInvariant() : "";
+            bool isFunctionKeyTrigger = triggerKey.StartsWith("F", StringComparison.Ordinal) && triggerKey.Length >= 2 && triggerKey.Length <= 3;
+
+            // 1. Wait cleanly for trigger keys to release (chord-aware: function keys like F2 do NOT reject held WASD A/D movement keys!)
+            Func<bool> triggerKeysHeld = () =>
                 IsKeyPhysicallyDown(Native.VK_LMENU) ||
                 IsKeyPhysicallyDown(Native.VK_RMENU) ||
                 IsKeyPhysicallyDown(Native.VK_LSHIFT) ||
-                IsKeyPhysicallyDown(Native.VK_RSHIFT)))
+                IsKeyPhysicallyDown(Native.VK_RSHIFT) ||
+                (!isFunctionKeyTrigger && (
+                    IsKeyPhysicallyDown(Native.VK_D) ||
+                    IsKeyPhysicallyDown(Native.VK_Q) ||
+                    IsKeyPhysicallyDown(Native.VK_A)));
+
+            int waited = 0;
+            while (waited < 240 && triggerKeysHeld())
             {
                 Thread.Sleep(12);
                 waited += 12;
             }
-            if (IsKeyPhysicallyDown(Native.VK_D) || IsKeyPhysicallyDown(Native.VK_Q) || IsKeyPhysicallyDown(Native.VK_A) ||
-                IsKeyPhysicallyDown(Native.VK_LMENU) || IsKeyPhysicallyDown(Native.VK_RMENU) ||
-                IsKeyPhysicallyDown(Native.VK_LSHIFT) || IsKeyPhysicallyDown(Native.VK_RSHIFT))
+            if (triggerKeysHeld())
             {
                 return "KEYS_HELD";
             }

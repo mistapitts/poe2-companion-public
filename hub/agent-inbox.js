@@ -773,7 +773,8 @@ class AgentInboxManager extends EventEmitter {
 
     for (const cand of candidates) {
       const { fullPath, ext, baseId, mtimeMs, mtimeKey } = cand;
-      const q = this.getQuestion(baseId);
+      const found = this._findQuestionRecord(baseId);
+      const q = found ? found.meta : null;
       if (!q) {
         this.processedFiles.add(mtimeKey);
         continue;
@@ -812,6 +813,12 @@ class AgentInboxManager extends EventEmitter {
           continue;
         }
         if (q.status === 'answered' && String(q.answer?.answer || '').trim() === incomingAnswerText) {
+          // Advance & persist the newest valid file's mtime watermark even when text is identical
+          // so an older sibling (.md/.json) file can never overwrite it on a subsequent scan or restart!
+          if (mtimeMs > savedSourceMtimeMs && q.answer && typeof q.answer === 'object' && found?.jsonPath) {
+            q.answer.sourceMtimeMs = mtimeMs;
+            fs.writeFileSync(found.jsonPath, JSON.stringify(q, null, 2), 'utf8');
+          }
           this.processedFiles.add(mtimeKey);
           continue;
         }

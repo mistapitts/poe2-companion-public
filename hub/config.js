@@ -48,10 +48,23 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
   },
 });
 
+function isOllamaTagStyleModel(modelId) {
+  const m = String(modelId || '').trim().toLowerCase();
+  if (!m) return false;
+  if (/^hf\.co\//i.test(m)) return true;
+  const colonIdx = m.lastIndexOf(':');
+  if (colonIdx <= 0) return false;
+  const tag = m.slice(colonIdx + 1);
+  // OpenRouter routing suffixes (:free, :beta, :extended, :nitro, :exacto, :floor, :online) are NOT Ollama tags;
+  // local Ollama quantization/size/latest tags (:latest, :20b, :8b-instruct, :q4_k_m, :fp16, etc.) ARE Ollama models!
+  if (/^(?:free|beta|extended|nitro|exacto|floor|online|thinking)$/.test(tag)) return false;
+  return /^[a-z0-9][a-z0-9._-]{0,40}$/.test(tag);
+}
+
 function inferModelProviderFamily(modelId) {
   const m = String(modelId || '').trim().toLowerCase();
   if (!m) return null;
-  if (/^hf\.co\//i.test(m)) return 'ollama';
+  if (isOllamaTagStyleModel(m)) return 'ollama';
   if (m.includes('/')) return 'openrouter';
   if (/^claude-/.test(m)) return 'anthropic';
   if (/^gemini-/.test(m)) return 'gemini';
@@ -70,11 +83,9 @@ function isModelCompatibleWithProvider(modelId, providerId, { explicitProviderBo
     return true;
   }
   if (providerId === 'ollama') {
-    // Honor explicitly provider-bound local Ollama model IDs (including namespaced/HuggingFace tags like
-    // "my-org/qwen-local:latest", "mannix/llama3.1-8b-abliterated", and "hf.co/...").
-    // Reserve slash/vendor heuristics for ambiguous legacy overrides with no explicit provider binding.
-    if (explicitProviderBound) return true;
-    if (/^hf\.co\//i.test(clean)) return true;
+    // Honor explicitly provider-bound local Ollama model IDs AND Ollama-tagged / HuggingFace IDs
+    // (e.g. "my-org/qwen-local:latest", "gpt-oss:20b", "mannix/llama3.1-8b-abliterated", "hf.co/...").
+    if (explicitProviderBound || isOllamaTagStyleModel(clean)) return true;
     if (family === 'anthropic' || family === 'gemini' || family === 'xai' || family === 'openrouter') return false;
     return true;
   }
@@ -218,22 +229,26 @@ function loadConfig(settingsPath) {
         const merged = { ...defOv, ...(savedOv || {}) };
         if (merged.model) {
           const modelStr = String(merged.model || '').trim();
-          const isHfOllamaModel = /^hf\.co\//i.test(modelStr);
-          // Clean up persisted RC7 Hugging Face overrides that were erroneously stamped with inferredProvider openrouter!
-          if (isHfOllamaModel && merged.provider === 'openrouter' && (merged.inferredProvider === true || savedProvider === 'ollama' || String(saved.aiModels?.ollama || '').trim() === modelStr)) {
+          const isLocalOllamaAlias = isOllamaTagStyleModel(modelStr);
+          // Clean up persisted legacy Ollama aliases (hf.co/..., my-org/qwen-local:latest, gpt-oss:20b)
+          // that were erroneously stamped with inferredProvider openrouter/openai!
+          if (isLocalOllamaAlias && merged.provider && merged.provider !== 'ollama' && (merged.inferredProvider === true || savedProvider === 'ollama' || String(saved.aiModels?.ollama || '').trim() === modelStr)) {
             delete merged.provider;
             delete merged.inferredProvider;
           }
           const explicitProv = PROVIDERS[merged.provider] ? merged.provider : null;
-          const matchesSavedOllamaModel = !explicitProv && (savedProvider === 'ollama' || isHfOllamaModel)
-            && (String(saved.aiModels?.ollama || '').trim() === modelStr || isHfOllamaModel);
+          const matchesSavedOllamaModel = !explicitProv && (savedProvider === 'ollama' || isLocalOllamaAlias)
+            && (String(saved.aiModels?.ollama || '').trim() === modelStr || isLocalOllamaAlias);
           const inferredCloudFamily = (!explicitProv && !matchesSavedOllamaModel) ? inferModelProviderFamily(merged.model) : null;
-          // Preserve explicit provider bindings (and custom Ollama / hf.co/ model aliases),
+          // Preserve explicit provider bindings (and custom Ollama / hf.co/ / :tag model aliases),
           // while NEVER stamping an unbound legacy cloud override (e.g. claude-*) onto ollama!
-          const ovProv = explicitProv || inferredCloudFamily || savedProvider;
+          const ovProv = explicitProv || (matchesSavedOllamaModel ? 'ollama' : null) || inferredCloudFamily || savedProvider;
           merged.model = migrateRetiredModelId(merged.model, ovProv);
           if (!explicitProv) {
-            if (inferredCloudFamily) {
+            if (matchesSavedOllamaModel) {
+              merged.provider = 'ollama';
+              merged.inferredProvider = true;
+            } else if (inferredCloudFamily) {
               merged.provider = inferredCloudFamily;
               merged.inferredProvider = true;
             } else {

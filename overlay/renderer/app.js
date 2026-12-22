@@ -369,6 +369,7 @@ async function localFetch(endpoint, opts = {}) {
   if (!res.ok) {
     const error = new Error(data.error || `HTTP ${res.status}`);
     error.status = res.status;
+    error.code = data.code || '';
     error.rateLimit = data.rateLimit;
     throw error;
   }
@@ -2897,6 +2898,10 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
     if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
     if (!requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)))) return false;
+    // Reject extra unrequested non-foil special variants (e.g. Runemastered Foil must NEVER satisfy an ordinary Foil query!)
+    const nonFoilSpecialRe = /\b(runemastered|runeforged|foulborn|replica)\b/gi;
+    const rowExtraSpecials = [...new Set([...hay.matchAll(nonFoilSpecialRe)].map((hit) => hit[1].toLowerCase()))];
+    if (rowExtraSpecials.some((sp) => !requestedSpecialTokens.includes(sp))) return false;
     // When OCR includes an explicit base type line (e.g. "Foil Runemastered Trimmed Greaves"),
     // require m.baseType to exist and match so missing or different bases cannot suppress mismatch warnings!
     const explicitBase = findExplicitBaseForRow(m);

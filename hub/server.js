@@ -8,7 +8,7 @@ const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeature
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, runPublicModelCouncil } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, looksLikeMalformedStructuredJson, runPublicModelCouncil } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const {
   parsePoe2Item,
@@ -53,8 +53,10 @@ function createLocalHubServer({
   safeStorage,
   isLegalAccepted = () => true,
 } = {}) {
+  const { buildUpgradeTradeQuery } = require('./pob-parser');
   const settingsPath = path.join(dataDir, 'settings.json');
   const configStore = createConfigStore(settingsPath, safeStorage);
+  let settingsRevision = 0;
   const personalNotesPath = path.join(dataDir, 'personal_notes.md');
   const liveCampaignZonesPath = path.join(dataDir, 'campaign_zones_live.json');
   const cacheDir = path.join(dataDir, 'cache');
@@ -522,6 +524,7 @@ function createLocalHubServer({
       return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
     }
     const next = configStore.save(body);
+    settingsRevision += 1;
     if (
       body.agentInboxDir !== undefined ||
       body.agentAnswersDir !== undefined ||
@@ -535,7 +538,7 @@ function createLocalHubServer({
         featureInboxes: next.agentFeatureInboxes,
       });
     }
-    res.json({ ok: true, settings: toPublicConfig(next) });
+    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision } });
   });
 
   // ==========================================================
@@ -983,7 +986,7 @@ function createLocalHubServer({
               title: 'Multi-Slot Resist & Speed Bundle',
               why: 'Fixes multiple bottlenecks together inside your budget.',
               totalEstimatedCost: budgetCap.label,
-              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${Math.max(1, Math.floor(budgetCap.maxAmount / 2))} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
+              items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : Number((budgetCap.maxAmount / 2).toFixed(2))} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'], maxPrice: budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : Number((budgetCap.maxAmount / 2).toFixed(2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
             },
             C: {
               title: 'Save Up for an Endgame Core Breakpoint',
@@ -1128,7 +1131,7 @@ function createLocalHubServer({
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
         let remainingBundleEx = key === 'B' && opt.items.length > 1
-          ? Math.max(1, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * divineExaltedRate : budgetCap.maxAmount)))
+          ? Math.max(0, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * divineExaltedRate : budgetCap.maxAmount)))
           : null;
         for (let idx = 0; idx < opt.items.length; idx += 1) {
           const item = opt.items[idx];
@@ -1143,8 +1146,8 @@ function createLocalHubServer({
             divineExaltedRate,
           });
           if (remainingBundleEx !== null) {
-            const usedEx = priceCurrency === 'divine' ? Math.round(Number(maxPrice || 0) * divineExaltedRate) : Number(maxPrice || 0);
-            remainingBundleEx = Math.max(1, remainingBundleEx - usedEx);
+            const usedEx = priceCurrency === 'divine' ? Number((Number(maxPrice || 0) * divineExaltedRate).toFixed(2)) : Number(maxPrice || 0);
+            remainingBundleEx = Math.max(0, Number((remainingBundleEx - usedEx).toFixed(2)));
           }
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
@@ -1174,6 +1177,20 @@ function createLocalHubServer({
             continue;
           }
 
+          const prebuiltQuery = buildUpgradeTradeQuery({
+            uniqueName: itemIsUnique && cleanUnique ? cleanUnique : '',
+            category: !itemIsUnique ? (item.tradeCategory || '') : '',
+            title: item.title || '',
+            targetMods,
+            targetStats,
+            maxPrice,
+            minPrice,
+            priceCurrency,
+            tradeMode,
+            statsIndex: trade?.statsIndex || null,
+          });
+          const preUnresolved = Array.isArray(prebuiltQuery?.unresolvedTargetMods) ? prebuiltQuery.unresolvedTargetMods : [];
+          item.unresolvedTargetMods = preUnresolved;
           item.tradeUrl = buildTradeSearchUrl({
             league,
             itemName: itemIsUnique && cleanUnique ? cleanUnique : null,
@@ -1193,7 +1210,10 @@ function createLocalHubServer({
           item.tradeSearchStatus = 'pending';
           if (rateLimited) {
             item.tradeSearchStatus = 'rate_limited';
-            item.tradeSearchNote = 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.';
+            const unresSuffix = item.unresolvedTargetMods.length
+              ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
+              : '';
+            item.tradeSearchNote = `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
             continue;
           }
           if (tradeCalls > 0) {
@@ -1223,10 +1243,13 @@ function createLocalHubServer({
             item.extraListingIds = res?.extraListingIds || [];
             item.relaxedSearch = Boolean(res?.relaxed);
             item.statlessFallback = Boolean(res?.statlessFallback);
-            item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : [];
+            item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : preUnresolved;
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
             if (!item.liveListings.length) {
-              item.tradeSearchNote = 'No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.';
+              const unresSuffix = item.unresolvedTargetMods.length
+                ? ` Also note: requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}).`
+                : '';
+              item.tradeSearchNote = `No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.${unresSuffix}`;
             } else if (item.statlessFallback && item.unresolvedTargetMods.length) {
               item.tradeSearchNote = `Requested mod(s) could not be filtered on Trade (${item.unresolvedTargetMods.join('; ')}) — showing unfiltered category/price results; verify rolls carefully.`;
             } else if (item.unresolvedTargetMods.length) {
@@ -1236,9 +1259,12 @@ function createLocalHubServer({
             const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
             if (is429) rateLimited = true;
             item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
+            const unresSuffix = item.unresolvedTargetMods.length
+              ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
+              : '';
             item.tradeSearchNote = is429
-              ? 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.'
-              : 'Live preview unavailable — click Open Trade Listing ↗ to view directly.';
+              ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
+              : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
           }
         }
       }
@@ -1364,11 +1390,13 @@ function createLocalHubServer({
     const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     try {
-      const del = await currency.getCategory(league, 'Delirium');
+      const del = await currency.getCategory(league, 'Delirium', { requireConversionEvidence: true });
+      const conversionVerified = del?.exaltedConversionVerified !== false;
       const emotions = {};
       const shortNames = ['Ire', 'Guilt', 'Greed', 'Paranoia', 'Envy', 'Disgust', 'Despair', 'Fear', 'Suffering', 'Isolation', 'Contempt', 'Ferocity', 'Melancholy'];
-      const rows = Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : []);
+      const rows = conversionVerified ? (Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : [])) : [];
       for (const item of rows) {
+        if (item?.exaltedConversionVerified === false) continue;
         const name = String(item.name || '');
         if (/ancient|splinter|simulacrum/i.test(name)) continue;
         for (const s of shortNames) {
@@ -1383,9 +1411,9 @@ function createLocalHubServer({
           }
         }
       }
-      res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, emotions });
+      res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, exaltedConversionVerified: conversionVerified, emotions });
     } catch (err) {
-      res.json({ ok: true, league, divineExaltedRate: 100, emotions: {}, error: err.message });
+      res.json({ ok: true, league, divineExaltedRate: 100, exaltedConversionVerified: false, emotions: {}, error: err.message });
     }
   });
 
@@ -1492,10 +1520,12 @@ function createLocalHubServer({
         const s = String(rawCost || '')
           .replace(/,/g, '')
           .replace(/[–—]/g, '-')
+          // Strip leading approximation prefixes ("≈90 ex", "= 90 ex", "~90 ex") BEFORE stripping secondary alternatives!
+          .replace(/^\s*(?:~|≈|=|approx\.?|about)\s*/i, '')
           // Strip ALL parenthetical notes/equivalents like "(~25 ex)", "(~1.5 div / 72 chaos)", "(ring + amulet)"
           .replace(/\([^)]*\)/g, ' ')
           // Strip alternative currency representations joined by "or", "=", "≈", or "/" (keep primary price only!)
-          .replace(new RegExp(`(?:\\s+(?:or)\\s+|\\s*(?:=|≈|\\/)\\s*)${pricePat}`, 'gi'), ' ')
+          .replace(new RegExp(`(?<!^\\s*)(?:\\s+(?:or)\\s+|\\s*(?:=|≈|\\/)\\s*)${pricePat}`, 'gi'), ' ')
           // Normalize open-ended presets like "20+ div" without treating trailing "+" as an additive operator
           .replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1')
           .toLowerCase()
@@ -1604,7 +1634,7 @@ function createLocalHubServer({
       };
       const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate);
       const isOptionAlreadyEquippedOnCurrentBuild = (opt) => {
-        if (!isStaleShopperPlan || !opt || !Array.isArray(opt.items) || !build?.equipped) return false;
+        if (!opt || !Array.isArray(opt.items) || !build?.equipped) return false;
         return opt.items.some((it) => {
           const uName = String(it?.uniqueName || '').trim().toLowerCase();
           if (!uName) return false;
@@ -1919,6 +1949,10 @@ function createLocalHubServer({
   }
   const coachSimTurnBindings = new Map();
   function computeCoachProviderFingerprint(cfg, { useCouncil = false, councilCheck = null, feat = null } = {}) {
+    const keyTag = (prov) => {
+      const k = String(cfg?.apiKeys?.[prov] || '').trim();
+      return k ? `${k.length}:${k.slice(0, 4)}:${k.slice(-4)}` : '';
+    };
     if (useCouncil === true && councilCheck) {
       const activeSlots = (councilCheck.slots || []).slice(0, councilCheck.slotCount).map((s, idx) => ({
         index: idx,
@@ -1926,9 +1960,11 @@ function createLocalHubServer({
         model: s.model,
         effort: s.effort || '',
         ready: Boolean(s.provider === 'ollama' || String(cfg?.apiKeys?.[s.provider] || '').trim()),
+        keySig: s.provider === 'ollama' ? '' : keyTag(s.provider),
         baseUrl: s.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '',
       }));
       return JSON.stringify({
+        settingsRevision,
         aiMode: cfg?.aiMode || '',
         useCouncil: true,
         slotCount: councilCheck.slotCount,
@@ -1939,12 +1975,14 @@ function createLocalHubServer({
     }
     const f = feat || resolveFeatureAi(cfg, 'buildCoach');
     return JSON.stringify({
+      settingsRevision,
       aiMode: cfg?.aiMode || '',
       useCouncil: false,
       provider: f?.provider || '',
       model: f?.model || '',
       baseUrl: f?.baseUrl || '',
       ready: Boolean(f?.provider === 'ollama' || String(f?.apiKey || '').trim()),
+      keySig: f?.provider === 'ollama' ? '' : keyTag(f?.provider || ''),
       reasoningEffort: f?.reasoningEffort || '',
     });
   }
@@ -2255,43 +2293,7 @@ Return STRICT JSON ONLY (no markdown fences):
         throw new Error('Model Council did not return a valid structured Build Coach answer.');
       }
       const rawFallbackText = String(raw.text || '').trim();
-      let looksLikeProsePrefixedJsonArray = false;
-      if (!parsed && rawFallbackText.includes('[')) {
-        // Scan balanced JSON arrays and reject ONLY arrays containing structured objects (never plain-text [1] citations or - [ ] checkboxes!).
-        for (let i = 0; i < rawFallbackText.length; i += 1) {
-          if (rawFallbackText[i] !== '[') continue;
-          let depth = 0;
-          let inStr = false;
-          let esc = false;
-          let endIdx = -1;
-          for (let j = i; j < rawFallbackText.length; j += 1) {
-            const ch = rawFallbackText[j];
-            if (inStr) {
-              if (esc) esc = false;
-              else if (ch === '\\') esc = true;
-              else if (ch === '"') inStr = false;
-              continue;
-            }
-            if (ch === '"') { inStr = true; continue; }
-            if (ch === '[') depth += 1;
-            else if (ch === ']') {
-              depth -= 1;
-              if (depth === 0) { endIdx = j; break; }
-            }
-          }
-          if (endIdx > i) {
-            try {
-              const parsedArr = JSON.parse(rawFallbackText.slice(i, endIdx + 1));
-              if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
-                looksLikeProsePrefixedJsonArray = true;
-                break;
-              }
-            } catch { /* ordinary bracketed text like [1] or - [ ] */ }
-          }
-        }
-      }
-      const looksLikeMalformedJson = /^[\[{]/.test(rawFallbackText) || /^```(?:json)?\s*[\[{]/i.test(rawFallbackText) || looksLikeProsePrefixedJsonArray;
-      if (!parsed && (!rawFallbackText || looksLikeMalformedJson)) {
+      if (!parsed && (!rawFallbackText || looksLikeMalformedStructuredJson(rawFallbackText))) {
         throw new Error('Build Coach returned an incomplete or malformed structured response.');
       }
       const answer = parsed

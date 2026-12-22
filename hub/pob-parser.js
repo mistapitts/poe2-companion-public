@@ -1809,11 +1809,19 @@ function buildUpgradeTradeQuery({
     }
   };
   if (uName) {
-    // Name-only Unique searches do not emit explicit roll or variant filters — report any requested roll/variant targets honestly!
+    // Name-only Unique searches do not emit explicit roll or variant filters — flag actual roll/variant constraints
+    // (numeric thresholds/ranges, corrupted/foil/runemastered/socket/anoint requirements), without flagging generic
+    // descriptive stats that merely describe the Unique itself!
+    const isRollOrVariantConstraint = (rawMod, lbl) => {
+      if (rawMod && typeof rawMod === 'object' && (Number.isFinite(Number(rawMod.min)) || Number.isFinite(Number(rawMod.max)))) return true;
+      return /\b(?:roll(?:ed)?|high\s+roll|near[- ]max|corrupted|uncorrupted|foil|reliquary|runemastered|runeforged|foulborn|socket(?:s|ed)?|anoint(?:ed)?|enchant(?:ed)?|variant|implicit|double\s+corrupt|quality)\b/i.test(lbl) ||
+        /(?:\bmin\s*\d|\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);
+    };
     for (const m of [...(Array.isArray(targetMods) ? targetMods : []), ...(Array.isArray(targetStats) ? targetStats : [])]) {
       const lbl = labelOf(m);
       if (!lbl) continue;
       if (lbl.toLowerCase() === uName.toLowerCase()) continue;
+      if (!isRollOrVariantConstraint(m, lbl)) continue;
       requestedModCount += 1;
       recordUnresolved(lbl);
     }
@@ -1830,28 +1838,42 @@ function buildUpgradeTradeQuery({
       if (Number.isFinite(reqMax) && reqMax > 0 && !(Number.isFinite(emMax) && emMax <= reqMax)) return false;
       return true;
     };
-    const isCoveredByEquipmentFilter = (lbl, resolved) => {
+    const isCoveredByEquipmentFilter = (rawMod, lbl) => {
       const s = String(lbl || '').trim();
-      const numMatch = s.match(/(\d+(?:\.\d+)?)/);
-      const reqMin = numMatch ? Number(numMatch[1]) : 0;
-      if (eq.es && (/\b(?:total\s*)?(?:es|energy\s+shield)\b/i.test(s) || (resolved && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')))) {
-        return !reqMin || Number(eq.es.min || 0) >= reqMin;
+      if (!s) return false;
+      // Explicit modifier rolls (e.g. "+100 to maximum Energy Shield", "80% increased Energy Shield",
+      // "+50 to Armour", "Adds 10 to 20 Physical Damage") are DISTINCT from total equipment defense/DPS
+      // and MUST NOT be marked covered by equipment_filters!
+      if (/^[+-]\s*\d/.test(s) || /%|\b(?:increased|reduced|more|less|to\s+maximum|adds?\s+\d|local\s+mod|explicit)\b/i.test(s)) {
+        return false;
       }
-      if (eq.ev && /\b(?:total\s*)?(?:ev|evasion)\b/i.test(s)) {
-        return !reqMin || Number(eq.ev.min || 0) >= reqMin;
+      const reqMin = Number.isFinite(Number(rawMod?.min)) && Number(rawMod.min) > 0
+        ? Number(rawMod.min)
+        : (s.match(/(\d+(?:\.\d+)?)/) ? Number(s.match(/(\d+(?:\.\d+)?)/)[1]) : 0);
+      const reqMax = Number.isFinite(Number(rawMod?.max)) && Number(rawMod.max) > 0 ? Number(rawMod.max) : null;
+      const checkEq = (f) => {
+        if (!f) return false;
+        if (reqMin > 0 && !(Number(f.min || 0) >= reqMin)) return false;
+        if (reqMax !== null && !(Number.isFinite(Number(f.max)) && Number(f.max) <= reqMax)) return false;
+        return true;
+      };
+      if (eq.es && /\b(?:(?:high|total|flat)?\s*)?(?:es|energy\s+shield)\b/i.test(s)) {
+        return checkEq(eq.es);
       }
-      if (eq.ar && /\b(?:total\s*)?armour\b/i.test(s)) {
-        return !reqMin || Number(eq.ar.min || 0) >= reqMin;
+      if (eq.ev && /\b(?:(?:high|total|flat)?\s*)?(?:ev|evasion(?:\s+rating)?)\b/i.test(s)) {
+        return checkEq(eq.ev);
+      }
+      if (eq.ar && /\b(?:(?:high|total|flat)?\s*)?armou?r\b/i.test(s)) {
+        return checkEq(eq.ar);
       }
       if (eq.pdps && /\bp(?:hys(?:ical)?)?\s*dps\b/i.test(s)) {
-        return !reqMin || Number(eq.pdps.min || 0) >= reqMin;
+        return checkEq(eq.pdps);
       }
       if (eq.edps && /\be(?:le(?:mental)?)?\s*dps\b/i.test(s)) {
-        return !reqMin || Number(eq.edps.min || 0) >= reqMin;
+        return checkEq(eq.edps);
       }
       if ((eq.dps || eq.pdps || eq.edps) && /\bdps\b/i.test(s) && !/\bp(?:hys(?:ical)?)?\s*dps\b|\be(?:le(?:mental)?)?\s*dps\b/i.test(s)) {
-        const bestMin = Math.max(Number(eq.dps?.min || 0), Number(eq.pdps?.min || 0), Number(eq.edps?.min || 0));
-        return !reqMin || bestMin >= reqMin;
+        return checkEq(eq.dps) || checkEq(eq.pdps) || checkEq(eq.edps);
       }
       return false;
     };
@@ -1859,7 +1881,7 @@ function buildUpgradeTradeQuery({
       for (const m of list) {
         const lbl = labelOf(m);
         const resolved = resolveTradeStatFilter(m, statsIndex, { category, baseType, title });
-        if (isCoveredByEquipmentFilter(lbl, resolved)) {
+        if (isCoveredByEquipmentFilter(m, lbl)) {
           if (lbl) {
             requestedModCount += 1;
             resolvedModCount += 1;
@@ -2379,15 +2401,18 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
     const val = Math.max(0.1, Number(numMatch[1]));
     const unit = String(numMatch[2] || 'ex').toLowerCase();
     if (/^mir/.test(unit)) {
-      const divEq = Math.max(1, Math.round(val * 450));
+      const liveMirrorEx = Number(currencyRatesExMap?.mirror);
+      const mirrorEx = Number.isFinite(liveMirrorEx) && liveMirrorEx > 0 ? liveMirrorEx : (450 * rate);
+      const maxEx = Math.max(1, Number((val * mirrorEx).toFixed(2)));
+      const divEq = Math.max(1, Number((maxEx / rate).toFixed(1)));
       return {
         label: `${val} mirror${val === 1 ? '' : 's'}`,
         currency: 'divine',
         maxAmount: divEq,
-        maxExalted: Math.round(divEq * rate),
+        maxExalted: maxEx,
         saveUpCurrency: 'divine',
-        saveUpMin: Math.round(divEq * 1.1),
-        saveUpMax: Math.round(divEq * 1.5),
+        saveUpMin: Number((divEq * 1.1).toFixed(1)),
+        saveUpMax: Number((divEq * 1.5).toFixed(1)),
       };
     }
     if (/^d/.test(unit)) {
@@ -2583,17 +2608,20 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
       minPrice = null;
     }
   } else {
-    const budgetEx = Math.max(1, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount)));
+    const budgetEx = Math.max(0.01, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount) || 1));
     // For Option B multi-item bundles, cap each individual slot so the combined bundle NEVER exceeds total budgetEx!
     const nItems = Math.max(1, Number(itemCount || 1));
     const remCount = Math.max(1, Number(remainingItems || nItems));
-    const availEx = Number.isFinite(Number(remainingBudgetEx)) && Number(remainingBudgetEx) > 0
-      ? Math.min(budgetEx, Number(remainingBudgetEx))
+    const hasRem = remainingBudgetEx !== null && remainingBudgetEx !== undefined && Number.isFinite(Number(remainingBudgetEx));
+    const availEx = hasRem
+      ? Math.max(0, Math.min(budgetEx, Number(remainingBudgetEx)))
       : budgetEx;
-    const perSlotEvenEx = Math.max(1, Math.floor(availEx / remCount));
+    const perSlotEvenEx = availEx >= remCount ? Math.floor(availEx / remCount) : Number((availEx / remCount).toFixed(2));
     const maxAllowedEx = key === 'B' && nItems > 1
-      ? (Number.isFinite(Number(remainingBudgetEx))
-          ? Math.max(1, remCount > 1 ? Math.floor(availEx - (remCount - 1) * Math.max(1, Math.floor(budgetEx * 0.2))) : Math.floor(availEx))
+      ? (hasRem
+          ? (remCount > 1
+              ? Math.max(0, Number((availEx - (remCount - 1) * Math.min(availEx / remCount, Math.max(0, budgetEx * 0.2))).toFixed(2)))
+              : availEx)
           : perSlotEvenEx)
       : budgetEx;
     const defaultShareEx = key === 'B' && nItems > 1
@@ -2606,10 +2634,10 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
     if ((itemCur === 'divine' || targetEx >= rate * 1.2) && targetEx >= rate) {
       currency = 'divine';
       // Floor to 1 decimal place so converted cap NEVER exceeds the player's stated budget!
-      maxPrice = Math.max(1, Math.floor((targetEx / rate) * 10) / 10);
+      maxPrice = Math.max(0.1, Math.floor((targetEx / rate) * 10) / 10);
     } else {
       currency = 'exalted';
-      maxPrice = Math.max(1, Math.floor(targetEx));
+      maxPrice = targetEx >= 1 ? Math.floor(targetEx) : Math.max(0, Number(targetEx.toFixed(2)));
     }
   }
 

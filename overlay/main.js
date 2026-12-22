@@ -44,6 +44,7 @@ const {
 } = require('./pause-guard');
 const {
   detectPoe2WasdMode,
+  detectPoe2BoundKey,
   resolveEffectivePriceCheckHotkey,
   formatHotkeyDisplay,
 } = require('./wasd-guard');
@@ -462,12 +463,13 @@ function isLikelyPoeItemText(txt) {
   return isLikelyPoeItem(txt);
 }
 
-async function captureItemFromCursor(mode = 'price', expectedIdentity = null) {
+async function captureItemFromCursor(mode = 'price', expectedIdentity = null, triggerKey = '') {
   const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
-  if (!identity) return '';
-  const res = await winInput.copyHoveredItem(mode, identity);
+  if (!identity) return { text: '', status: 'not-focused' };
+  const res = await winInput.copyHoveredItem(mode, identity, triggerKey);
   const normalized = normalizeRawPoeItemText(res?.ok ? res.text : '');
-  return normalized && isLikelyPoeItem(normalized) ? normalized : '';
+  const itemText = normalized && isLikelyPoeItem(normalized) ? normalized : '';
+  return { text: itemText, status: itemText ? 'ok' : (res?.status || 'empty') };
 }
 
 async function captureGameFrame(expectedIdentity = null) {
@@ -915,7 +917,9 @@ async function triggerPriceCheck() {
   if (fromHotkey && !identity && (isAutoF2 || cfg.onlyShowInPoe2 !== false)) {
     return;
   }
-  const itemText = identity ? await captureItemFromCursor('price', identity) : '';
+  const copyResult = identity ? await captureItemFromCursor('price', identity, activeRegisteredPriceCheckHotkey || '') : { text: '', status: 'not-focused' };
+  const itemText = typeof copyResult === 'string' ? copyResult : (copyResult?.text || '');
+  const copyStatus = typeof copyResult === 'string' ? (itemText ? 'ok' : 'empty') : (copyResult?.status || 'empty');
   // Re-verify PoE 2 still owns foreground focus after item copy so a mid-copy Alt-Tab never lets F2 steal desktop focus!
   if (fromHotkey && identity) {
     const postCopyIdentity = await winInput.getForegroundPoe2Identity();
@@ -933,6 +937,7 @@ async function triggerPriceCheck() {
   }
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
+    copyStatus,
     ocrRitualText: '',
     zone: logWatcher ? logWatcher.currentZone : null,
     gamePaused: pauseInfo.paused,
@@ -1053,10 +1058,12 @@ function notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey) {
 
 function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChanged = false } = {}) {
   const wasdDetected = detectPoe2WasdMode();
+  const f2BoundInGame = wasdDetected === true ? detectPoe2BoundKey('F2') : false;
   const effectivePriceCheckKey = resolveEffectivePriceCheckHotkey({
     wasdDetected,
     savedHotkey: cfg.hotkeys?.priceCheck,
     customized: Boolean(cfg.priceCheckHotkeyCustomized),
+    f2BoundInGame,
   });
   let currentCfg = cfg;
   let hotkeyChanged = false;
@@ -1606,8 +1613,17 @@ async function initializeAcceptedServices(cfg) {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     mainWindow?.webContents.send('overlay:zone-changed', { zone, initial });
   });
-  logWatcher.on('character-reset', ({ path: nextPath } = {}) => {
-    diagLog?.record('log', 'char:reset', { path: nextPath || null });
+  logWatcher.on('character-reset', ({ path: nextPath, reason } = {}) => {
+    diagLog?.record('log', 'char:reset', { path: nextPath || null, reason: reason || 'reset' });
+    const cur = loadClientConfig();
+    if ((reason === 'startup-unverified' || reason === 'discovered-unverified') && cur.autoCharacter?.name) {
+      // Do NOT wipe a saved character at startup just because the last 512 KB of Client.txt has no level-up line!
+      // Keep the saved character visible with identityConfirmed: false so automatic reward credit waits until confirmed.
+      const unconfirmed = { ...cur.autoCharacter, identityConfirmed: false };
+      saveClientConfig({ autoCharacter: unconfirmed });
+      mainWindow?.webContents.send('overlay:character-updated', unconfirmed);
+      return;
+    }
     saveClientConfig({ autoCharacter: null });
     mainWindow?.webContents.send('overlay:character-updated', null);
   });
@@ -1616,7 +1632,7 @@ async function initializeAcceptedServices(cfg) {
     const cur = loadClientConfig();
     const previous = cur.autoCharacter || {};
     const sameCharacter = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
-    const merged = { ...(sameCharacter ? previous : {}), ...ch };
+    const merged = { ...(sameCharacter ? previous : {}), ...ch, identityConfirmed: true };
     saveClientConfig({ autoCharacter: merged });
     mainWindow?.webContents.send('overlay:character-updated', merged);
   });
@@ -1699,7 +1715,11 @@ function registerAcceptedRuntimeIpc() {
     rendererReady = true;
     const cfg = loadClientConfig();
     if (logWatcher?.character) {
-      sendToRenderer('overlay:character-updated', logWatcher.character);
+      sendToRenderer('overlay:character-updated', { ...logWatcher.character, identityConfirmed: true });
+    } else if (cfg.autoCharacter?.name) {
+      sendToRenderer('overlay:character-updated', { ...cfg.autoCharacter, identityConfirmed: false });
+    } else {
+      sendToRenderer('overlay:character-updated', null);
     }
     if (logWatcher?.currentZone) {
       sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
@@ -2057,19 +2077,55 @@ function registerAcceptedRuntimeIpc() {
     let toSave = { ...build };
     const shouldReparse = Boolean(toSave._reparseFromRawXml && toSave.rawXml);
     delete toSave._reparseFromRawXml;
+    const prevSaved = toSave.characterName ? pobBridge.loadSavedBuild(toSave.characterName) : null;
     if (shouldReparse) {
       const reparsed = parsePobXml(toSave.rawXml, { characterNameHint: toSave.characterName || '' });
-      if (reparsed) {
-        toSave = {
-          ...reparsed,
-          targetBuildInput: toSave.targetBuildInput || '',
-          targetBuildLabel: toSave.targetBuildLabel || '',
-          selectedMainSkills: Array.isArray(toSave.selectedMainSkills) ? toSave.selectedMainSkills : reparsed.selectedMainSkills,
-          selectedSkillGroups: Array.isArray(toSave.selectedSkillGroups) ? toSave.selectedSkillGroups : reparsed.selectedSkillGroups,
-          quickSwapPendingReimport: Boolean(toSave.quickSwapPendingReimport),
-          importedAt: toSave.importedAt || new Date().toISOString(),
-        };
+      if (!reparsed) {
+        return { ok: false, error: 'Updated PoB2 XML could not be reparsed cleanly — previous build preserved.' };
       }
+      // Preserve pending note-only quick edits (gear & skills) + provenance (source, league, pobFilePath) across XML reparse!
+      const pendingEdits = toSave.pendingQuickEdits && typeof toSave.pendingQuickEdits === 'object'
+        ? toSave.pendingQuickEdits
+        : (prevSaved?.pendingQuickEdits && typeof prevSaved.pendingQuickEdits === 'object' ? prevSaved.pendingQuickEdits : null);
+      const mergedEquipped = { ...(reparsed.equipped || {}) };
+      if (pendingEdits?.gear && typeof pendingEdits.gear === 'object') {
+        for (const [slotKey, gearObj] of Object.entries(pendingEdits.gear)) {
+          if (gearObj && typeof gearObj === 'object') mergedEquipped[slotKey] = gearObj;
+        }
+      }
+      const mergedSkills = Array.isArray(reparsed.skills) ? [...reparsed.skills] : [];
+      if (Array.isArray(pendingEdits?.skills)) {
+        for (const pSk of pendingEdits.skills) {
+          const pName = String(pSk?.activeSkill?.name || pSk?.label || '').toLowerCase();
+          if (!pName) continue;
+          const exIdx = mergedSkills.findIndex((sk) => String(sk?.activeSkill?.name || '').toLowerCase() === pName);
+          if (exIdx >= 0) mergedSkills[exIdx] = pSk;
+          else mergedSkills.unshift(pSk);
+        }
+      }
+      const hasPending = Boolean(
+        (pendingEdits?.gear && Object.keys(pendingEdits.gear).length > 0) ||
+        (Array.isArray(pendingEdits?.skills) && pendingEdits.skills.length > 0)
+      );
+      toSave = {
+        ...reparsed,
+        equipped: mergedEquipped,
+        skills: mergedSkills,
+        source: toSave.source || prevSaved?.source || reparsed.source || '',
+        league: toSave.league || prevSaved?.league || reparsed.league || '',
+        importSource: toSave.importSource || prevSaved?.importSource || '',
+        importedFrom: toSave.importedFrom || prevSaved?.importedFrom || '',
+        pobFilePath: toSave.pobFilePath || prevSaved?.pobFilePath || '',
+        targetBuildInput: toSave.targetBuildInput ?? prevSaved?.targetBuildInput ?? '',
+        targetBuildLabel: toSave.targetBuildLabel ?? prevSaved?.targetBuildLabel ?? '',
+        selectedMainSkills: Array.isArray(toSave.selectedMainSkills) ? toSave.selectedMainSkills : reparsed.selectedMainSkills,
+        selectedSkillGroups: Array.isArray(toSave.selectedSkillGroups) ? toSave.selectedSkillGroups : reparsed.selectedSkillGroups,
+        ...(pendingEdits ? { pendingQuickEdits: pendingEdits } : {}),
+        quickSwapPendingReimport: Boolean(hasPending || toSave.quickSwapPendingReimport),
+        importedAt: toSave.importedAt || new Date().toISOString(),
+      };
+    } else if (prevSaved && !toSave.source && prevSaved.source) {
+      toSave.source = prevSaved.source;
     }
     pobBridge.saveBuild(toSave);
     return { ok: true, build: toSave, analysis: analyzeBuild(toSave) };

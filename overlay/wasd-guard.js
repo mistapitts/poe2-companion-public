@@ -151,11 +151,58 @@ function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
   return fallback;
 }
 
-function resolveEffectivePriceCheckHotkey({ wasdDetected, savedHotkey, customized } = {}) {
+function isPoe2KeyBoundInIni(iniText, keyName = 'F2') {
+  if (!iniText || typeof iniText !== 'string') return false;
+  const cleanKey = String(keyName || '').trim().toUpperCase();
+  const vkByFn = { F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, F7: 118, F8: 119 };
+  const targetVk = vkByFn[cleanKey] || null;
+  let inActionKeys = false;
+  for (const rawLine of iniText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    if (/^\[/.test(line)) {
+      inActionKeys = /^\[ACTION_KEYS\]$/i.test(line);
+      continue;
+    }
+    if (!inActionKeys) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const val = line.slice(eqIdx + 1).trim();
+    if (!val || val === '0' || val === '-1') continue;
+    if (val.toUpperCase() === cleanKey) return true;
+    if (targetVk && new RegExp(`(?:^|\\D)${targetVk}(?:\\D|$)`).test(val)) return true;
+  }
+  return false;
+}
+
+function detectPoe2BoundKey(keyName = 'F2', configPathOrOptions = null) {
+  let pathsToCheck;
+  if (typeof configPathOrOptions === 'string' && configPathOrOptions.trim()) {
+    pathsToCheck = [configPathOrOptions];
+  } else {
+    const opts = configPathOrOptions && typeof configPathOrOptions === 'object' ? configPathOrOptions : {};
+    const best = getDefaultPoe2ConfigPath(opts);
+    const all = getCandidatePoe2ConfigPaths(opts);
+    pathsToCheck = [best, ...all.filter((p) => p !== best)];
+  }
+  for (const candidate of pathsToCheck) {
+    if (!candidate) continue;
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      return isPoe2KeyBoundInIni(raw, keyName);
+    } catch { /* try next */ }
+  }
+  return false;
+}
+
+function resolveEffectivePriceCheckHotkey({ wasdDetected, savedHotkey, customized, f2BoundInGame = false } = {}) {
   const defaultHotkey = 'CommandOrControl+D';
   const normalized = normalizePriceCheckHotkey(savedHotkey, defaultHotkey);
   if (customized === true && savedHotkey) return normalized;
-  if (wasdDetected === true && normalized === defaultHotkey) return 'F2';
+  if (wasdDetected === true && normalized === defaultHotkey) {
+    // Do NOT auto-steal F2 if the player already bound F2 to an in-game action in poe2_production_Config.ini!
+    return f2BoundInGame ? defaultHotkey : 'F2';
+  }
   if (wasdDetected === false && customized === false && normalized === 'F2') return defaultHotkey;
   return normalized;
 }
@@ -171,6 +218,8 @@ module.exports = {
   getDefaultPoe2ConfigPath,
   parsePoe2WasdFromIni,
   detectPoe2WasdMode,
+  isPoe2KeyBoundInIni,
+  detectPoe2BoundKey,
   hotkeyUsesWasdMoveKey,
   normalizePriceCheckHotkey,
   resolveEffectivePriceCheckHotkey,

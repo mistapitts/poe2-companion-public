@@ -119,7 +119,10 @@ class KnowledgeBase {
       const tagsMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Tags:\*\*|Tags:)\s*([^\n]+)/i);
       const qidMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
       const sourceQuestionId = qidMatch ? qidMatch[1].trim() : null;
-      const id = sha256(`${filename}::${sourceQuestionId || currentHeading}`).slice(0, 12);
+      const baseIdSeed = sourceQuestionId
+        ? `${filename}::qid::${sourceQuestionId}`
+        : `${filename}::${currentHeading}::${this.sections.filter((s) => s.sourceFile === filename && s.heading.toLowerCase() === currentHeading.toLowerCase()).length}`;
+      const id = sha256(baseIdSeed).slice(0, 12);
       const entry = {
         id,
         sourceFile: filename,
@@ -130,13 +133,11 @@ class KnowledgeBase {
         ...(sourceQuestionId ? { sourceQuestionId } : {}),
         digest: sha256(body).slice(0, 16),
       };
-      // Later personal_notes entries with the same QuestionId or heading supersede earlier obsolete entries!
-      const dupIdx = this.sections.findIndex((s) =>
-        s.sourceFile === filename && (
-          (sourceQuestionId && s.sourceQuestionId === sourceQuestionId) ||
-          s.heading.toLowerCase() === currentHeading.toLowerCase()
-        )
-      );
+      // Only supersede an earlier section when both share the EXACT same QuestionId!
+      // Never delete or collapse unrelated handwritten notes or distinct Q&As just because they share a heading.
+      const dupIdx = sourceQuestionId
+        ? this.sections.findIndex((s) => s.sourceFile === filename && s.sourceQuestionId === sourceQuestionId)
+        : -1;
       if (dupIdx >= 0) {
         this.sections[dupIdx] = entry;
       } else {
@@ -243,8 +244,9 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|is\s+my\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*\s+(?:good|high|enough|ready|capped)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|ready\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
-      /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery);
+      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong|safe)|is\s+my\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*\s+(?:good|high|enough|ready|capped|safe|fine|ok|okay)|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|ready)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe)\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery) ||
+      (/\b\d+\s*%/.test(effectiveQuery) && /\b(?:safe|enough|survive|ready|ok|okay|fine|tank)\b/i.test(effectiveQuery) && /\b(?:res|resist(?:ance)?|fire|cold|lightning|chaos|life|es|energy\s+shield|armour|armor|evasion)\b/i.test(effectiveQuery));
     if (isPersonalBuildOrReadinessQuestion) {
       return [];
     }
@@ -418,12 +420,13 @@ class KnowledgeBase {
     }
     if (curBlock) blocks.push(curBlock);
 
+    // Supersede an earlier personal_notes section ONLY when both carry the exact same QuestionId!
+    // Never delete unrelated handwritten notes or distinct Q&As that happen to share a heading.
     const keptBlocks = blocks.filter((b) => {
       const bText = b.lines.join('\n');
       const bQidMatch = bText.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
       const bQid = bQidMatch ? bQidMatch[1].trim() : '';
       if (cleanQid && bQid && bQid === cleanQid) return false;
-      if (b.heading.toLowerCase() === cleanTitle.toLowerCase()) return false;
       return true;
     });
 
@@ -431,12 +434,13 @@ class KnowledgeBase {
     atomicWriteText(this.personalNotesPath, `${parts.join('\n\n')}\n`);
     this.reload();
 
-    const created = this.sections.find((s) =>
+    const matchingCreated = this.sections.filter((s) =>
       s.sourceFile === 'personal_notes.md' && (
         (cleanQid && s.sourceQuestionId === cleanQid) ||
-        s.heading === cleanTitle
+        (!cleanQid && s.heading === cleanTitle)
       )
     );
+    const created = matchingCreated.length ? matchingCreated[matchingCreated.length - 1] : null;
     return created || {
       id: sha256(`personal_notes.md::${cleanQid || cleanTitle}`).slice(0, 12),
       sourceFile: 'personal_notes.md',

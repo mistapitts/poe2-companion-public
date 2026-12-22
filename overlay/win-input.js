@@ -88,17 +88,20 @@ class WindowsInputBridge {
     const wasNative = this.usingNativeHelper;
     spawnedProc.stdin.on('error', () => {});
     spawnedProc.on('error', (err) => {
-      if (this.proc === spawnedProc) this.proc = null;
+      const isCurrent = this.proc === spawnedProc;
+      if (isCurrent) this.proc = null;
       if (wasNative) {
         this.nativeFailed = true;
         // Transient spawn failures cool down for 15s instead of permanently disabling native F2 recovery for the whole session!
         this.nativeRetryAfter = err?.code === 'ENOENT' ? Number.MAX_SAFE_INTEGER : (Date.now() + 15000);
-        this.usingNativeHelper = false;
+        if (isCurrent) this.usingNativeHelper = false;
       }
-      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
+      if (isCurrent && this._activeForegroundKey) this._emitForegroundWatchLost('helper-error');
     });
 
-    this.proc.stdout.on('data', (chunk) => {
+    spawnedProc.stdout.on('data', (chunk) => {
+      // Ignore stale output from a retired/replaced helper process so events like F2 never double-fire!
+      if (this.proc !== spawnedProc) return;
       this.buffer += this.decoder.write(chunk);
       let idx;
       while ((idx = this.buffer.indexOf('\n')) !== -1) {
@@ -115,7 +118,7 @@ class WindowsInputBridge {
           continue;
         }
         const entry = this.pending.get(idStr);
-        if (entry) {
+        if (entry && (!entry.proc || entry.proc === spawnedProc)) {
           this.pending.delete(idStr);
           clearTimeout(entry.timer);
           entry.resolve({ ok: status === 'OK', value: rest.join('|') });
@@ -123,14 +126,21 @@ class WindowsInputBridge {
       }
     });
 
-    this.proc.on('exit', () => {
-      this.proc = null;
-      for (const [idStr, entry] of this.pending) {
-        this.pending.delete(idStr);
-        clearTimeout(entry.timer);
-        entry.resolve({ ok: false, value: 'bridge exited' });
+    spawnedProc.on('exit', () => {
+      const isCurrent = this.proc === spawnedProc;
+      if (isCurrent) {
+        this.proc = null;
+        this.usingNativeHelper = false;
       }
-      if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
+      // Only settle pending requests belonging to THIS exited process — never wipe a replacement process's queue!
+      for (const [idStr, entry] of [...this.pending.entries()]) {
+        if (entry.proc === spawnedProc || isCurrent) {
+          this.pending.delete(idStr);
+          clearTimeout(entry.timer);
+          entry.resolve({ ok: false, value: 'bridge exited' });
+        }
+      }
+      if (isCurrent && this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
     });
 
     this.ready = true;
@@ -305,16 +315,28 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     );
   }
 
+  _shouldUpgradeToNative() {
+    if (this.usingNativeHelper) return false;
+    if (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) return false;
+    // Never kill a working PowerShell fallback unless the native helper binary actually exists on disk!
+    return Boolean(resolveNativeHelperPath());
+  }
+
   _send(cmd, arg = '', timeoutMs = 1500) {
     if (process.platform !== 'win32') {
       return Promise.resolve({ ok: false, value: 'non-windows' });
     }
-    if (!this.proc || (!this.usingNativeHelper && (!this.nativeFailed || Date.now() >= (this.nativeRetryAfter || 0)))) {
+    if (!this.proc || this._shouldUpgradeToNative()) {
       if (this.proc && !this.usingNativeHelper) {
-        try { this.proc.kill(); } catch { /* ignore */ }
+        const oldProc = this.proc;
         this.proc = null;
+        try { oldProc.kill(); } catch { /* ignore */ }
       }
       this.start();
+    }
+    const activeProc = this.proc;
+    if (!activeProc) {
+      return Promise.resolve({ ok: false, value: 'bridge-unavailable' });
     }
     const idStr = String(++this.reqSeq);
     return new Promise((resolve) => {
@@ -322,11 +344,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         this.pending.delete(idStr);
         resolve({ ok: false, value: 'timeout' });
       }, timeoutMs);
-      this.pending.set(idStr, { resolve, timer });
+      this.pending.set(idStr, { resolve, timer, proc: activeProc });
       try {
         const cleanCmd = String(cmd || '').replace(/[\r\n|]+/g, '').trim();
         const cleanArg = String(arg || '').replace(/[\r\n]+/g, ' ');
-        this.proc.stdin.write(`${idStr}|${cleanCmd}|${cleanArg}\n`);
+        activeProc.stdin.write(`${idStr}|${cleanCmd}|${cleanArg}\n`);
       } catch {
         clearTimeout(timer);
         this.pending.delete(idStr);
@@ -357,10 +379,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (process.platform !== 'win32') {
       return { ok: !clean, value: clean ? 'non-windows' : 'off' };
     }
-    if (!this.proc || (!this.usingNativeHelper && (!this.nativeFailed || Date.now() >= (this.nativeRetryAfter || 0)))) {
+    if (!this.proc || this._shouldUpgradeToNative()) {
       if (this.proc && !this.usingNativeHelper) {
-        try { this.proc.kill(); } catch { /* ignore */ }
+        const oldProc = this.proc;
         this.proc = null;
+        try { oldProc.kill(); } catch { /* ignore */ }
       }
       this.start();
     }
@@ -503,10 +526,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Boolean(res.ok && String(res.value || '').trim() === '1');
   }
 
-  async copyHoveredItem(mode = 'price', expectedIdentity = null) {
+  async copyHoveredItem(mode = 'price', expectedIdentity = null, triggerKey = '') {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, status: 'not-focused', text: '' };
-    const res = await this._send('COPY_ITEM', identity, 1600);
+    const cleanTrigger = String(triggerKey || '').replace(/[^A-Za-z0-9+_-]/g, '').slice(0, 24);
+    const arg = cleanTrigger ? `${identity};${cleanTrigger}` : identity;
+    const res = await this._send('COPY_ITEM', arg, 1600);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
     const val = String(res.value || '');
     if (val.startsWith('ITEM:')) {

@@ -660,8 +660,16 @@ class Pob2Bridge {
             recordRevMeta();
           }
         } else if (alreadyDelivered && !isRevisedAnswer) {
-          // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect!
-          return cur;
+          // Replay or exact duplicate of an already-delivered (and possibly cleared/archived) answer: do not resurrect,
+          // but STILL persist an advancing revision/timestamp watermark so an older revision cannot overwrite it later!
+          const advancesWatermark = Boolean(
+            qid && (
+              incomingRevNum > Number(prevRevMeta?.rev || 0) ||
+              incomingAnsweredMs > Number(prevRevMeta?.answeredAtMs || 0)
+            )
+          );
+          if (!advancesWatermark) return cur;
+          recordRevMeta();
         } else {
           // If an archived answer is being revised, replace its older archived entry so history stays consistent
           if (qid && isRevisedAnswer) {
@@ -728,6 +736,20 @@ class Pob2Bridge {
         if (m?.pendingLocalAgent && qid && deliveredSet.has(qid)) return false;
         return true;
       });
+      // For Dream consolidation: if a pending Local Agent waiting stub was in Dream's archived snapshot
+      // and finalized on disk during Dream, keep the final answer in active chat (NOT silently archived or duplicated!).
+      if (isDreamConsolidation && diskFinalByQid.size > 0) {
+        const hadPendingInIncomingArchive = new Set(
+          (Array.isArray(patch.chatArchive) ? patch.chatArchive : [])
+            .filter((m) => m && m.role === 'assistant' && m.pendingLocalAgent && m.questionId)
+            .map((m) => String(m.questionId).trim())
+        );
+        for (const qid of hadPendingInIncomingArchive) {
+          if (diskFinalByQid.has(qid)) {
+            nextArchive = nextArchive.filter((a) => !(a && a.role === 'assistant' && String(a.questionId || '').trim() === qid));
+          }
+        }
+      }
       const mergedQids = new Set(incomingSwapped.filter((m) => m && m.role === 'assistant' && !m.pendingLocalAgent).map((m) => String(m.questionId || '').trim()).filter(Boolean));
       const archivedFinalQids = new Set(
         nextArchive
@@ -875,28 +897,57 @@ class Pob2Bridge {
         changedGoalTopics.add('general');
       }
       if (patch.coreProfile && typeof patch.coreProfile === 'object') {
-        if (JSON.stringify(patch.coreProfile.archetype || '') !== JSON.stringify(cur.coreProfile?.archetype || '')) changedGoalTopics.add('archetype');
+        if (JSON.stringify(patch.coreProfile.archetype || '') !== JSON.stringify(cur.coreProfile?.archetype || '') ||
+            JSON.stringify(patch.coreProfile.plannedGoal || '') !== JSON.stringify(cur.coreProfile?.plannedGoal || '') ||
+            JSON.stringify(patch.coreProfile.buildStyle || '') !== JSON.stringify(cur.coreProfile?.buildStyle || '')) changedGoalTopics.add('archetype');
         if (JSON.stringify(patch.coreProfile.playstyle || '') !== JSON.stringify(cur.coreProfile?.playstyle || '') ||
-            JSON.stringify(patch.coreProfile.targetContent || '') !== JSON.stringify(cur.coreProfile?.targetContent || '')) changedGoalTopics.add('playstyle');
-        if (JSON.stringify(patch.coreProfile.economy || '') !== JSON.stringify(cur.coreProfile?.economy || '')) changedGoalTopics.add('economy');
+            JSON.stringify(patch.coreProfile.targetContent || '') !== JSON.stringify(cur.coreProfile?.targetContent || '') ||
+            JSON.stringify(patch.coreProfile.buttonComfort || '') !== JSON.stringify(cur.coreProfile?.buttonComfort || '')) changedGoalTopics.add('playstyle');
+        if (JSON.stringify(patch.coreProfile.economy || '') !== JSON.stringify(cur.coreProfile?.economy || '') ||
+            JSON.stringify(patch.coreProfile.economyMode || '') !== JSON.stringify(cur.coreProfile?.economyMode || '')) changedGoalTopics.add('economy');
         if (JSON.stringify(patch.coreProfile.keepSkills || []) !== JSON.stringify(cur.coreProfile?.keepSkills || []) ||
-            JSON.stringify(patch.coreProfile.avoidMechanics || []) !== JSON.stringify(cur.coreProfile?.avoidMechanics || '')) changedGoalTopics.add('general');
+            JSON.stringify(patch.coreProfile.mustKeep || '') !== JSON.stringify(cur.coreProfile?.mustKeep || '') ||
+            JSON.stringify(patch.coreProfile.avoidSkills || []) !== JSON.stringify(cur.coreProfile?.avoidSkills || []) ||
+            JSON.stringify(patch.coreProfile.avoidThings || '') !== JSON.stringify(cur.coreProfile?.avoidThings || '') ||
+            JSON.stringify(patch.coreProfile.avoidMechanics || []) !== JSON.stringify(cur.coreProfile?.avoidMechanics || '') ||
+            JSON.stringify(patch.coreProfile.extraNotes || '') !== JSON.stringify(cur.coreProfile?.extraNotes || '')) {
+          changedGoalTopics.add('skill');
+          changedGoalTopics.add('general');
+        }
       }
       if (patch.playstyle && typeof patch.playstyle === 'object') {
         if (patch.playstyle.farmingGoal !== undefined && patch.playstyle.farmingGoal !== cur.playstyle?.farmingGoal) changedGoalTopics.add('playstyle');
-        if (patch.playstyle.buttons !== undefined && patch.playstyle.buttons !== cur.playstyle?.buttons) changedGoalTopics.add('playstyle');
+        if ((patch.playstyle.buttonComfort !== undefined && patch.playstyle.buttonComfort !== cur.playstyle?.buttonComfort) ||
+            (patch.playstyle.buttons !== undefined && patch.playstyle.buttons !== cur.playstyle?.buttons)) changedGoalTopics.add('playstyle');
         if (patch.playstyle.budget !== undefined && patch.playstyle.budget !== cur.playstyle?.budget) changedGoalTopics.add('economy');
       }
       if (Array.isArray(patch.decisions)) {
+        const curById = new Map((cur.decisions || []).filter((d) => d?.id).map((d) => [d.id, d]));
+        const patchById = new Map(patch.decisions.filter((d) => d?.id).map((d) => [d.id, d]));
         for (const d of patch.decisions) {
-          if (d?.topic) changedGoalTopics.add(d.topic);
+          const prev = d?.id ? curById.get(d.id) : null;
+          if (!prev || prev.statement !== d.statement || prev.status !== d.status || prev.topic !== d.topic) {
+            if (d?.topic) changedGoalTopics.add(d.topic);
+          }
+        }
+        for (const prev of (cur.decisions || [])) {
+          if (prev?.id && !patchById.has(prev.id) && prev.topic) changedGoalTopics.add(prev.topic);
         }
       }
     }
     const didGoalMutate = changedGoalTopics.size > 0;
     const nextLastGoalMutationAt = didGoalMutate ? nextUpdatedIso : (cur.lastGoalMutationAt || null);
-    const nextLastGoalMutationTopics = didGoalMutate ? [...changedGoalTopics] : (Array.isArray(cur.lastGoalMutationTopics) ? cur.lastGoalMutationTopics : []);
+    const nextLastGoalMutationByTopic = (cur.lastGoalMutationByTopic && typeof cur.lastGoalMutationByTopic === 'object')
+      ? { ...cur.lastGoalMutationByTopic }
+      : {};
+    if (didGoalMutate) {
+      for (const topic of changedGoalTopics) nextLastGoalMutationByTopic[topic] = nextUpdatedIso;
+    }
+    const nextLastGoalMutationTopics = didGoalMutate
+      ? [...new Set([...(Array.isArray(cur.lastGoalMutationTopics) ? cur.lastGoalMutationTopics : []), ...changedGoalTopics])]
+      : (Array.isArray(cur.lastGoalMutationTopics) ? cur.lastGoalMutationTopics : []);
     baseMerged.lastGoalMutationTopics = nextLastGoalMutationTopics;
+    baseMerged.lastGoalMutationByTopic = nextLastGoalMutationByTopic;
     // Protect newer explicit user goal/decision edits AND explicit goal Undos from being overwritten by a stale Dream consolidation!
     let mergedDecisions = cur.decisions;
     if (!isAtomicLocalAgentUpsert) {
@@ -917,21 +968,52 @@ class Pob2Bridge {
           cur.updatedAt !== patch.expectedMemoryUpdatedAt
         );
         if (goalMutatedSinceDreamStart) {
-          // Explicit goal edit or Undo occurred after Dream started: cur.decisions is authoritative!
-          // Keep ALL non-conflicting new Dream notes; only skip notes on topics that actually changed!
-          const curKeys = new Set((cur.decisions || []).map((d) => d?.id || `${d?.topic || ''}:${d?.statement || ''}`).filter(Boolean));
-          const mutatedTopics = new Set(Array.isArray(cur.lastGoalMutationTopics) && cur.lastGoalMutationTopics.length
-            ? cur.lastGoalMutationTopics
-            : ['archetype', 'playstyle', 'economy', 'general']);
-          const safeNewDreamOnly = patch.decisions.filter((d) => {
-            if (!d || typeof d !== 'object') return false;
-            if (d.source !== 'dream' || d.status === 'superseded') return false;
+          // Explicit goal edit(s) or Undo occurred after Dream started:
+          // Collect EVERY topic mutated since baselineMs (not just the latest edit!),
+          // keep cur.decisions authoritative for mutated topics, AND preserve ALL non-conflicting
+          // Dream updates/retirements/additions on unmutated topics!
+          const mutatedTopics = new Set();
+          for (const [topic, iso] of Object.entries(nextLastGoalMutationByTopic)) {
+            const tMs = Date.parse(iso || '') || 0;
+            if (!baselineMs || tMs > baselineMs) mutatedTopics.add(topic);
+          }
+          if (!mutatedTopics.size) {
+            for (const t of (Array.isArray(cur.lastGoalMutationTopics) && cur.lastGoalMutationTopics.length
+              ? cur.lastGoalMutationTopics
+              : ['archetype', 'playstyle', 'economy', 'general'])) {
+              mutatedTopics.add(t);
+            }
+          }
+          const curUnmutatedIds = new Set(
+            (cur.decisions || [])
+              .filter((d) => d && (!d.topic || !mutatedTopics.has(d.topic)))
+              .map((d) => d.id)
+              .filter(Boolean)
+          );
+          const dreamUnmutatedById = new Map();
+          const dreamNewUnmutated = [];
+          for (const d of patch.decisions) {
+            if (!d || typeof d !== 'object') continue;
+            if (d.topic && mutatedTopics.has(d.topic)) continue;
+            if (d.id && curUnmutatedIds.has(d.id)) {
+              dreamUnmutatedById.set(d.id, d);
+            } else if (d.source === 'dream' && d.status !== 'superseded') {
+              dreamNewUnmutated.push(d);
+            }
+          }
+          const reconciledCur = (cur.decisions || []).map((d) => {
+            if (!d || typeof d !== 'object') return d;
+            if (d.topic && mutatedTopics.has(d.topic)) return d;
+            return (d.id && dreamUnmutatedById.has(d.id)) ? dreamUnmutatedById.get(d.id) : d;
+          });
+          const seenKeys = new Set(reconciledCur.map((d) => d?.id || `${d?.topic || ''}:${d?.statement || ''}`).filter(Boolean));
+          const safeAdds = dreamNewUnmutated.filter((d) => {
             const key = d.id || `${d.topic || ''}:${d.statement || ''}`;
-            if (curKeys.has(key)) return false;
-            if (d.topic && mutatedTopics.has(d.topic)) return false;
+            if (!key || seenKeys.has(key)) return false;
+            seenKeys.add(key);
             return true;
           });
-          mergedDecisions = [...(cur.decisions || []), ...safeNewDreamOnly];
+          mergedDecisions = [...reconciledCur, ...safeAdds];
         } else if (dreamRevMismatch) {
           const newerExplicit = (cur.decisions || []).filter((d) => {
             if (!d || typeof d !== 'object') return false;
