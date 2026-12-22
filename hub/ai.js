@@ -228,10 +228,10 @@ function isForbiddenCiLife(entry, allowHybrid = false, { slotContext = '' } = {}
 }
 
 const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
-// Strict direct-object removal guard: allows "Replace your Body Rune with an Iron Rune",
-// "Replace the Body Rune in your Helmet with an Iron Rune", or "Swap your Life Flask for a Mana Flask",
-// while BLOCKING "Replace the Iron Rune with a Body Rune" or "Socket a Body Rune into your Helmet"!
-const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:replace|remove|swap(?:\s+out)?|strip|ditch|avoid|skip|drop(?:\s+the|\s+your|\s+any)?|don['’]?t\s+(?:use|socket|equip|run|keep)|do\s+not\s+(?:use|socket|equip|run|keep)|never\s+(?:use|socket|equip|run|keep))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b(?:\s+(?:in|on|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?/gi;
+// Strict direct-object removal / negation guard: allows "Replace the Body Rune in your Helmet with an Iron Rune",
+// "Do not use Body Runes in armour", "Swap out your Body Rune for a Desert Rune",
+// while BLOCKING affirmative socketing like "Swap a Body Rune into your Helmet" or "Drop the Body Rune into your Helmet"!
+const CI_SAFE_NAMED_REMOVAL_RE = /\b(?:(?:replace|remove|swap\s+out|strip|ditch|avoid|skip)\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead)\s+){1,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:use|socket|equip|run|keep|put|slot|drop|swap)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:your|the|any|existing|old)\s+(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b/gi;
 
 function isForbiddenCiLifeProse(text, { slotContext = '' } = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
@@ -413,25 +413,61 @@ function parseStructuredCoachJson(rawText = '') {
     const valid = validateObj(direct);
     if (valid) return valid;
   } catch { /* try fenced/embedded object extraction below */ }
+  const scanBalancedJson = (str, startIdx) => {
+    const open = str[startIdx];
+    const close = open === '[' ? ']' : '}';
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = startIdx; i < str.length; i += 1) {
+      const ch = str[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === open) depth += 1;
+      else if (ch === close) {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  };
+  // Scan balanced JSON candidates so prose-prefixed JSON arrays like
+  // 'Here is the response: [{"answer":"wrapped"}] [done]' are rejected instead of extracting the inner object!
   const firstArr = cleaned.indexOf('[');
   const firstObj = cleaned.indexOf('{');
-  // Reject bare OR prose-prefixed JSON arrays (e.g. 'Here is the response: [{"answer":"wrapped"}]').
   if (firstArr >= 0 && (firstObj < 0 || firstArr < firstObj)) {
-    const lastArr = cleaned.lastIndexOf(']');
-    if (lastArr > firstArr) {
+    const arrEnd = scanBalancedJson(cleaned, firstArr);
+    if (arrEnd > firstArr) {
       try {
-        const parsedArr = JSON.parse(cleaned.slice(firstArr, lastArr + 1));
-        if (Array.isArray(parsedArr)) return null;
-      } catch { /* continue */ }
+        const parsedArr = JSON.parse(cleaned.slice(firstArr, arrEnd + 1));
+        if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
+          return null;
+        }
+      } catch { /* not a JSON array of objects */ }
     }
     if (cleaned.startsWith('[')) return null;
   }
-  const end = cleaned.lastIndexOf('}');
-  if (firstObj >= 0 && end > firstObj) {
-    try {
-      return validateObj(JSON.parse(cleaned.slice(firstObj, end + 1)));
-    } catch {
-      return null;
+  if (firstObj >= 0) {
+    const objEnd = scanBalancedJson(cleaned, firstObj);
+    if (objEnd > firstObj) {
+      try {
+        const parsedObj = JSON.parse(cleaned.slice(firstObj, objEnd + 1));
+        const valid = validateObj(parsedObj);
+        if (valid) return valid;
+      } catch { /* fallback to lastIndexOf */ }
+    }
+    const end = cleaned.lastIndexOf('}');
+    if (end > firstObj) {
+      try {
+        return validateObj(JSON.parse(cleaned.slice(firstObj, end + 1)));
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -693,8 +729,8 @@ async function runPublicModelCouncil({
       throw new Error(`All Model Council slots failed (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
     }
     const fallbackDraft = expectJson
-      ? specialistDrafts.find((d) => d.validStructured)
-      : (specialistDrafts.find((d) => d.validStructured) || specialistDrafts[0]);
+      ? (specialistDrafts.find((d) => d.validStructured && !d.truncated) || specialistDrafts.find((d) => d.validStructured))
+      : (specialistDrafts.find((d) => d.validStructured && !d.truncated) || specialistDrafts.find((d) => !d.truncated) || specialistDrafts.find((d) => d.validStructured) || specialistDrafts[0]);
     if (!fallbackDraft) {
       throw new Error(`All Model Council slots returned invalid structured JSON (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
     }

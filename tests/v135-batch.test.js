@@ -67,6 +67,11 @@ test('v1.3.5: Verisium tracker auto-detects Farrow NPC lines, honors manual_off,
 test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grotto collisions, saves all 4 Agent Inbox screenshots & enforces local token on dictation', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-v135-'));
   const token = 'test-local-session-token';
+  fs.writeFileSync(
+    path.join(tmpDir, 'settings.json'),
+    JSON.stringify({ aiMode: 'agent-inbox', agentInboxDir: path.join(tmpDir, 'agent-inbox') }),
+    'utf8'
+  );
   const { server, agentInbox } = createLocalHubServer({
     dataDir: tmpDir,
     watchAnswers: false,
@@ -91,11 +96,12 @@ test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grot
     assert.equal(cats.categories.length, 24);
 
     // Agent Inbox saves ALL pasted screenshots (not just 1!)
-    await fetch(`${base}/api/settings`, {
+    const setRes = await fetch(`${base}/api/settings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-poe2-local-token': token },
       body: JSON.stringify({ aiMode: 'agent-inbox', agentInboxDir: path.join(tmpDir, 'agent-inbox') }),
     });
+    assert.equal(setRes.status, 200);
     const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const askRes = await fetch(`${base}/api/ask`, {
       method: 'POST',

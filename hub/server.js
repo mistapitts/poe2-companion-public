@@ -925,7 +925,7 @@ function createLocalHubServer({
         if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
       } catch { /* fallback */ }
       const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
-      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle, req.body?.pobLab || null);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const feat = resolveFeatureAi(cfg, 'upgradeShopper');
@@ -1187,9 +1187,16 @@ function createLocalHubServer({
             item.liveQueryId = res?.queryId || '';
             item.continuationToken = res?.continuationToken || '';
             item.extraListingIds = res?.extraListingIds || [];
+            item.relaxedSearch = Boolean(res?.relaxed);
+            item.statlessFallback = Boolean(res?.statlessFallback);
+            item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : [];
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
             if (!item.liveListings.length) {
               item.tradeSearchNote = 'No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.';
+            } else if (item.statlessFallback && item.unresolvedTargetMods.length) {
+              item.tradeSearchNote = `Requested mod(s) could not be filtered on Trade (${item.unresolvedTargetMods.join('; ')}) — showing unfiltered category/price results; verify rolls carefully.`;
+            } else if (item.unresolvedTargetMods.length) {
+              item.tradeSearchNote = `Some requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`;
             }
           } catch (err) {
             const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
@@ -1385,39 +1392,64 @@ function createLocalHubServer({
         : null;
       const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
       let triageDivineRate = 120;
-      if (g === 'budget' && budgetText) {
+      const needsLiveTriageRate = (() => {
+        if (g !== 'budget' || !budgetText) return false;
+        const nonExRe = /\b(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
+        if (nonExRe.test(String(budgetText))) return true;
+        for (const opt of Object.values(shopOpts || {})) {
+          if (nonExRe.test(String(opt?.totalEstimatedCost || opt?.totalEstimate || ''))) return true;
+          if (Array.isArray(opt?.items) && opt.items.some((it) => nonExRe.test(String(it?.estimatedCost || '')))) return true;
+        }
+        if (Array.isArray(pobLab?.anointments) && pobLab.anointments.some((a) => nonExRe.test(String(a?.costLabel || a?.costText || '')))) return true;
+        return false;
+      })();
+      if (needsLiveTriageRate) {
+        let rateTimer = null;
         try {
-          const rates = await currency.getRates(String(league || 'Conquerors of Wraeclast').slice(0, 60));
-          if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) triageDivineRate = Math.round(rates.divineExaltedRate);
-        } catch { /* fallback 120 */ }
+          const rates = await Promise.race([
+            currency.getRates(String(league || 'Conquerors of Wraeclast').slice(0, 60)),
+            new Promise((resolve) => { rateTimer = setTimeout(() => resolve(null), 2500); rateTimer.unref?.(); }),
+          ]);
+          if (rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 10) {
+            triageDivineRate = Number(rates.divineExaltedRate);
+          }
+        } catch { /* fallback 120 */ } finally {
+          if (rateTimer) clearTimeout(rateTimer);
+        }
       }
       const parseCostToEx = (rawCost) => {
-        const s = String(rawCost || '').replace(/,/g, '').toLowerCase().trim();
+        const s = String(rawCost || '').replace(/,/g, '').replace(/[–—]/g, '-').toLowerCase().trim();
         if (!s) return null;
-        const m = s.match(/(\d+(?:\.\d+)?)(?:\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?))?\s*(div(?:ine)?s?|ex(?:alt(?:ed)?)?s?|chaos|c\b)/i);
+        const m = s.match(/(\d+(?:\.\d+)?)(?:\s*(?:-|to)\s*(\d+(?:\.\d+)?))?\s*(mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|e\b|chaos|c\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)/i);
         if (!m) return null;
         const amt = Number(m[2] || m[1]);
         if (!Number.isFinite(amt) || amt <= 0) return null;
         const unit = m[3].toLowerCase();
-        if (unit.startsWith('div')) return amt * triageDivineRate;
+        if (unit.startsWith('mir')) return amt * 450 * triageDivineRate;
+        if (unit.startsWith('d')) return amt * triageDivineRate;
         if (unit.startsWith('c')) return amt * 2.5;
+        if (unit.startsWith('annul')) return amt * 6;
+        if (unit.startsWith('vaal')) return amt * 0.5;
+        if (unit.startsWith('alch')) return amt * 0.25;
+        if (unit.startsWith('regal')) return amt * 0.15;
         return amt;
       };
       const requestedBudgetEx = g === 'budget' && budgetText ? parseCostToEx(budgetText) : null;
       const optionFitsBudget = (opt) => {
         if (!requestedBudgetEx || !opt) return true;
-        const optCostEx = parseCostToEx(opt.totalEstimatedCost);
+        const optCostEx = parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate);
         if (optCostEx !== null) return optCostEx <= requestedBudgetEx;
         if (Array.isArray(opt.items) && opt.items.length) {
           let sum = 0;
-          let foundAny = false;
           for (const it of opt.items) {
             const c = parseCostToEx(it?.estimatedCost);
-            if (c !== null) { sum += c; foundAny = true; }
+            // Incomplete / unpriced items cannot silently pass an explicit budget cap!
+            if (c === null) return false;
+            sum += c;
           }
-          if (foundAny) return sum <= requestedBudgetEx;
+          return sum <= requestedBudgetEx;
         }
-        return true;
+        return false;
       };
       const hasShopperPlan = Boolean(shopperPlan && typeof shopperPlan === 'object' && Object.keys(rawShopOpts).length > 0);
       const isOptionEligible = (opt) => Boolean(
@@ -1506,7 +1538,8 @@ function createLocalHubServer({
         }
       } else if (g === 'bosses') {
         const maxTier = Number(req.body?.playstyle?.maxSupportTier || 0);
-        const allSups = pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [];
+        const allSups = (pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [])
+          .filter((x) => Number(x?.dpsDeltaPct) > 0);
         const tierSups = maxTier > 0
           ? allSups.filter((x) => !x?.lineage && Number(x?.tier) >= 1 && Number(x.tier) <= maxTier)
           : allSups;
@@ -1524,8 +1557,20 @@ function createLocalHubServer({
         const recKey = effectiveShopperPlan?.recommendedOption;
         const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
         if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
-        const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
-        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (${fmtSignedPct(anoint.dpsDeltaPct)} DPS / ${fmtSignedPct(anoint.ehpDeltaPct)} EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
+        const getAnointEx = (a) => {
+          const num = Number(a?.totalEx ?? a?.costExalted);
+          if (Number.isFinite(num) && num > 0) return num;
+          return parseCostToEx(a?.costLabel || a?.costText || '');
+        };
+        const anointList = Array.isArray(pobLab?.anointments) ? pobLab.anointments : [];
+        const affordableAnoints = requestedBudgetEx
+          ? anointList.filter((a) => {
+              const c = getAnointEx(a);
+              return c !== null && c <= requestedBudgetEx;
+            })
+          : anointList;
+        const anoint = affordableAnoints.find((a) => a.badge === 'budget') || affordableAnoints[0];
+        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (${fmtSignedPct(anoint.dpsDeltaPct)} DPS / ${fmtSignedPct(anoint.ehpDeltaPct)} EHP)`, detail: anoint.costLabel || anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
       if (!recs.length) {
         recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: 'Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.', actionTab: g === 'budget' ? 'shopper' : 'lab' });
@@ -1544,7 +1589,7 @@ function createLocalHubServer({
       if (chosenMode !== 'api' || !hasKey) {
         let agentQuestionId = null;
         if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.goalTriage) {
-          const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
+          const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLab);
           const queued = agentInbox.createQuestion({
             feature: 'goalTriage',
             question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
@@ -1566,7 +1611,7 @@ function createLocalHubServer({
       }
 
       const feat = resolveFeatureAi(cfg, 'goalTriage');
-      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
+      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLab);
       const raw = await callAiProvider({
         provider: feat.provider,
         apiKey: feat.apiKey,
@@ -1588,11 +1633,12 @@ function createLocalHubServer({
         const referencesDisallowedOptionOrTitle = (text) => {
           const s = String(text || '');
           const sLower = s.toLowerCase();
+          // Match ONLY explicit capitalized "Option A/B/C/D" labels so normal prose like "the best option a Ranger has" is never misread as Option A!
           for (const bk of blockedOptionKeys) {
-            if (new RegExp(`\\boption\\s+${bk}\\b`, 'i').test(s)) return true;
+            if (new RegExp(`\\bOption\\s+${bk}\\b`).test(s)) return true;
           }
-          for (const m of s.matchAll(/\boption\s+([A-D])\b/gi)) {
-            const refKey = m[1].toUpperCase();
+          for (const m of s.matchAll(/\bOption\s+([A-D])\b/g)) {
+            const refKey = m[1];
             if (!eligibleOptionKeys.has(refKey)) return true;
           }
           for (const bt of blockedOptionTitles) {
@@ -1609,7 +1655,8 @@ function createLocalHubServer({
           if (!r.title.trim()) return false;
           const hay = `${r.source} ${r.title} ${r.detail}`;
           if (referencesDisallowedOptionOrTitle(hay)) return false;
-          if (r.actionTab === 'shopper' && hasShopperPlan && eligibleOptionKeys.size === 0) return false;
+          // Allow general Shopper refresh advice (e.g. "Run Upgrade Shopper again with a 20 ex budget") even when all saved options were over budget,
+          // while still blocking any recommendation that names a blocked option/title!
           if (isCiTriage && isForbiddenCiLifeProse(hay)) return false;
           return true;
         }).slice(0, 3);
@@ -1680,7 +1727,7 @@ function createLocalHubServer({
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab });
-      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
       const simText = formatSimulationResultsForCoach(simulationResults);
@@ -1845,6 +1892,9 @@ function createLocalHubServer({
         });
       }
 
+      const ciCoachRule = isCiCoach
+        ? '\n9. CHAOS INOCULATION (CONFIRMED): This character has Chaos Inoculation active (Max Life locked to 1, immune to Chaos damage / 100% Chaos Resistance). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour; scale Energy Shield instead.'
+        : '';
       const publicCoachSystemPrompt = `You are an expert Path of Exile 2 (1.0 "Conquerors of Wraeclast") Build Coach backed by FULL direct access to the player's LIVE local Path of Building 2 calculation engine, their Upgrade Shopper recommendations, and their unified conversation history.
 1. PATH OF EXILE 2 (1.0) ONLY — never mix in PoE 1 mechanics.
 2. CALCULATE IN LOCAL PoB2 FIRST — NEVER GUESS DPS/EHP NUMBERS! When Local PoB2 Engine is AVAILABLE and exact verified numbers aren't already provided, include up to 6 entries in "simRequests" (up to 2 rounds):
@@ -1858,7 +1908,7 @@ function createLocalHubServer({
 5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).
 6. SHARED CHARACTER MEMORY: Respect the supplied core character goals, hard constraints, and active decisions before recommending changes. Do not revive superseded decisions. Explicitly call out any conflict and ask the player before overriding a constraint.
 7. Distinguish confirmed player choices from your suggestions and hypothetical build advice.
-8. CHARACTER GOAL CORRECTIONS: ONLY when the player explicitly says their initial goals are wrong or explicitly chooses a new build path or preference, return a "coreProfilePatch" containing only the changed fields plus a brief plain-English "reason". Do not invent or infer a new goal from gear, recommendations, ordinary optimization, or an exploratory question. Otherwise return null. Allowed fields are targetContent (balanced|mapping|bossing), buttonComfort (chill|medium|combo), buildStyle (guided|diy|hybrid), economyMode (trade-budget|trade-high|ssf), plannedGoal, mustKeep, avoidThings and extraNotes. An explicitly requested removal can use an empty string for a text field. Keep plannedGoal and mustKeep at most 400 characters, avoidThings and extraNotes at most 300, and reason at most 200.
+8. CHARACTER GOAL CORRECTIONS: ONLY when the player explicitly says their initial goals are wrong or explicitly chooses a new build path or preference, return a "coreProfilePatch" containing only the changed fields plus a brief plain-English "reason". Do not invent or infer a new goal from gear, recommendations, ordinary optimization, or an exploratory question. Otherwise return null. Allowed fields are targetContent (balanced|mapping|bossing), buttonComfort (chill|medium|combo), buildStyle (guided|diy|hybrid), economyMode (trade-budget|trade-high|ssf), plannedGoal, mustKeep, avoidThings and extraNotes. An explicitly requested removal can use an empty string for a text field. Keep plannedGoal and mustKeep at most 400 characters, avoidThings and extraNotes at most 300, and reason at most 200.${ciCoachRule}
 
 Return STRICT JSON ONLY (no markdown fences):
 {
@@ -1919,15 +1969,40 @@ Return STRICT JSON ONLY (no markdown fences):
         throw new Error('Model Council did not return a valid structured Build Coach answer.');
       }
       const rawFallbackText = String(raw.text || '').trim();
-      const firstArrIdx = rawFallbackText.indexOf('[');
-      const lastArrIdx = rawFallbackText.lastIndexOf(']');
       let looksLikeProsePrefixedJsonArray = false;
-      if (!parsed && firstArrIdx > 0 && lastArrIdx > firstArrIdx) {
-        try {
-          if (Array.isArray(JSON.parse(rawFallbackText.slice(firstArrIdx, lastArrIdx + 1)))) {
-            looksLikeProsePrefixedJsonArray = true;
+      if (!parsed && rawFallbackText.includes('[')) {
+        // Scan balanced JSON arrays and reject ONLY arrays containing structured objects (never plain-text [1] citations or - [ ] checkboxes!).
+        for (let i = 0; i < rawFallbackText.length; i += 1) {
+          if (rawFallbackText[i] !== '[') continue;
+          let depth = 0;
+          let inStr = false;
+          let esc = false;
+          let endIdx = -1;
+          for (let j = i; j < rawFallbackText.length; j += 1) {
+            const ch = rawFallbackText[j];
+            if (inStr) {
+              if (esc) esc = false;
+              else if (ch === '\\') esc = true;
+              else if (ch === '"') inStr = false;
+              continue;
+            }
+            if (ch === '"') { inStr = true; continue; }
+            if (ch === '[') depth += 1;
+            else if (ch === ']') {
+              depth -= 1;
+              if (depth === 0) { endIdx = j; break; }
+            }
           }
-        } catch { /* not a JSON array */ }
+          if (endIdx > i) {
+            try {
+              const parsedArr = JSON.parse(rawFallbackText.slice(i, endIdx + 1));
+              if (Array.isArray(parsedArr) && parsedArr.some((el) => el && typeof el === 'object')) {
+                looksLikeProsePrefixedJsonArray = true;
+                break;
+              }
+            } catch { /* ordinary bracketed text like [1] or - [ ] */ }
+          }
+        }
       }
       const looksLikeMalformedJson = /^[\[{]/.test(rawFallbackText) || /^```(?:json)?\s*[\[{]/i.test(rawFallbackText) || looksLikeProsePrefixedJsonArray;
       if (!parsed && (!rawFallbackText || looksLikeMalformedJson)) {

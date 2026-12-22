@@ -1515,6 +1515,9 @@
           if (api.saveClientConfig) {
             state.clientConfig = await api.saveClientConfig({ pobLastRunMs: elapsedMs }).catch(() => state.clientConfig);
           }
+          if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev) {
+            return;
+          }
           const memPatch = { lastLabAt: finishedIso };
           if (labRes.passiveTreeOutline || loadRes?.passiveTreeOutline) {
             memPatch.passiveTreeOutline = labRes.passiveTreeOutline || loadRes.passiveTreeOutline;
@@ -1523,7 +1526,7 @@
             memPatch.cachedAnointments = pricedAnoints;
             memPatch.cachedAnointmentsAt = finishedIso;
           }
-          await persistMemoryPatch(memPatch);
+          await persistMemoryPatch(memPatch, runChar);
         }
       } catch {
         // non-fatal
@@ -2574,7 +2577,13 @@
               <span class="small">${esc(l.itemName)}</span>
               ${l.ilvl ? `<span class="muted small">ilvl ${esc(l.ilvl)}</span>` : ''}
               ${typeBadge}
-              ${l.relaxed ? '<span class="pill" title="Exact mod combo had 0 listings; broadened to match most mods">Broadened match</span>' : ''}
+              ${l.statlessFallback
+                ? `<span class="pill" style="background:rgba(217,119,6,0.22);color:#fbbf24;" title="Requested target mods could not be filtered on Trade${Array.isArray(l.unresolvedTargetMods) && l.unresolvedTargetMods.length ? ': ' + esc(l.unresolvedTargetMods.join('; ')) : ''} — category/price search only; verify rolls before buying">⚠ Unfiltered (check rolls)</span>`
+                : Array.isArray(l.unresolvedTargetMods) && l.unresolvedTargetMods.length
+                  ? `<span class="pill" style="background:rgba(217,119,6,0.22);color:#fbbf24;" title="Could not filter target mod(s): ${esc(l.unresolvedTargetMods.join('; '))}">⚠ Partial filter (check rolls)</span>`
+                  : l.relaxed
+                    ? '<span class="pill" title="Exact mod combo had 0 listings; broadened to match fewer mods — verify rolls before buying">⚠ Broadened match</span>'
+                    : ''}
               <span class="muted small">${esc(l.age || '')}</span>
             </div>
             <div class="form-actions" style="align-items:flex-start;">
@@ -3295,7 +3304,7 @@
         return true;
       }
       const nextArchive = [...(bState.memory?.chatArchive || []), ...curMsgs];
-      await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive });
+      await persistMemoryPatch({ chatMessages: [], chatArchive: nextArchive, clearChatExplicit: true });
       renderCoachThread();
       if (!silent) showToast('Build Coach Chat Cleared', 'Earlier messages were archived (searchable anytime) and your Memory Notes stay intact.');
       return true;
@@ -4128,14 +4137,19 @@
       const origChar = bState.build.characterName;
       const startLoadSeq = savedBuildLoadSeq;
       const startClearGen = coachChatClearGen;
+      const startMemUpdatedAt = bState.memory?.updatedAt || '';
       const msgs = [...(bState.memory?.chatMessages || [])];
       if (!msgs.length) {
         showToast('No Chat to Save Yet', 'Have a conversation with Build Coach first, then click Save Memory to remember your decisions.');
         return;
       }
-      const lastSavedMarker = msgs[msgs.length - 1];
-      const lastMarkerAt = lastSavedMarker?.at || '';
-      const lastMarkerText = lastSavedMarker?.text || '';
+      const msgKeyOf = (m) => {
+        if (!m || typeof m !== 'object') return '';
+        if (m.msgId) return `id:${m.msgId}`;
+        if (m.questionId && m.role === 'assistant') return `qid:${String(m.questionId).trim()}`;
+        return `raw:${m.role || ''}|${m.at || ''}|${String(m.text || '').slice(0, 120)}`;
+      };
+      const snapKeySet = new Set(msgs.map(msgKeyOf).filter(Boolean));
       const existingMemory = coachingMemoryContext();
       if (allowProvider) showToast('Saving Build Memory...', `Distilling ${msgs.length} Build Coach messages for ${origChar}.`);
       dreamSaveInFlight = true;
@@ -4154,13 +4168,6 @@
         if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq || coachChatClearGen !== startClearGen) return;
         if (res?.ok) {
           const curMsgs = bState.memory?.chatMessages || [];
-          let cutIdx = -1;
-          for (let i = curMsgs.length - 1; i >= 0; i -= 1) {
-            if (lastMarkerAt ? curMsgs[i]?.at === lastMarkerAt : curMsgs[i]?.text === lastMarkerText) {
-              cutIdx = i;
-              break;
-            }
-          }
           // Preserve any Local Agent pending stubs that received final delivered answers IN-PLACE while Dream was running!
           const curByQid = new Map();
           for (const cm of curMsgs) {
@@ -4178,7 +4185,11 @@
             }
             return m;
           });
-          const newerMsgs = cutIdx >= 0 ? curMsgs.slice(cutIdx + 1) : curMsgs.slice(msgs.length);
+          // Identify newer turns strictly by membership NOT in the snapshotted message set (survives 24-msg overflow and in-place pending replacements!)
+          const newerMsgs = curMsgs.filter((cm) => {
+            const k = msgKeyOf(cm);
+            return k && !snapKeySet.has(k);
+          });
           const mergedNewer = [...newerMsgs];
           for (const up of upgradedOldMsgs) {
             if (!mergedNewer.some((m) => m && m.questionId === up.questionId)) {
@@ -4197,6 +4208,8 @@
             ...(!bState.memory?.coreProfile && intakeSavingCharacter !== origChar && res.coreProfile ? { coreProfile: res.coreProfile } : {}),
             chatMessages: nextChatMsgs,
             chatArchive: archivedMsgs,
+            isDreamConsolidation: true,
+            expectedMemoryUpdatedAt: startMemUpdatedAt,
           }, origChar);
           if (bState.build?.characterName !== origChar || savedBuildLoadSeq !== startLoadSeq) return;
           renderCoachIntake();
@@ -4565,7 +4578,7 @@
             method: 'POST',
             body: JSON.stringify({
               ...basePayload,
-              screenshots: [],
+              screenshots: Array.isArray(basePayload.screenshots) ? basePayload.screenshots : [],
               simulationResults: allSimResults,
               simRound,
               isSimFollowup: true,
@@ -4711,11 +4724,14 @@
 
         renderCoachThread();
 
+        const clarifyingReplyFallback = Array.isArray(assistantEntry.clarifyingQuestions) && assistantEntry.clarifyingQuestions.length
+          ? assistantEntry.clarifyingQuestions.map((cq) => `**Quick question:** ${cq.question}${Array.isArray(cq.options) && cq.options.length ? `\n- ${cq.options.join('\n- ')}` : ''}`).join('\n\n')
+          : '';
         return {
           ok: true,
           edition: assistantEntry.edition,
           answerId: assistantEntry.answerId,
-          reply: assistantEntry.text || 'No response from Build Coach.',
+          reply: assistantEntry.text || clarifyingReplyFallback || 'No response from Build Coach.',
           modelLabel: assistantEntry.modelLabel,
           clarifyingQuestions: assistantEntry.clarifyingQuestions,
           verifiedSims,
@@ -5605,19 +5621,32 @@
           });
           return next;
         };
-        const isAlreadyDurablyDelivered = (mem, qid, text) => {
+        const isAlreadyDurablyDelivered = (mem, qid, text, { isReplay = false } = {}) => {
           if (!qid || !mem || typeof mem !== 'object') return false;
           const msgs = Array.isArray(mem.chatMessages) ? mem.chatMessages : [];
           const existingRecent = msgs.find((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid)));
           if (existingRecent) {
             // If it's still a pending waiting stub, it has NOT been delivered yet!
             if (existingRecent.pendingLocalAgent) return false;
-            if (String(existingRecent.questionId || '').trim() === qid && existingRecent.text === text) return true;
+            if (String(existingRecent.questionId || '').trim() === qid) {
+              // Allow revised/corrected non-replay answers with updated text!
+              return existingRecent.text === text || isReplay;
+            }
+          }
+          // Check archived entries — NEVER treat an archived pending waiting stub as delivered!
+          const arc = Array.isArray(mem.chatArchive) ? mem.chatArchive : [];
+          const archivedFinal = arc.find((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid);
+          if (archivedFinal) {
+            return archivedFinal.text === text || isReplay;
           }
           const delivered = Array.isArray(mem.deliveredAgentQuestionIds) ? mem.deliveredAgentQuestionIds : [];
-          if (delivered.some((id) => String(id || '').trim() === qid)) return true;
-          const arc = Array.isArray(mem.chatArchive) ? mem.chatArchive : [];
-          if (arc.some((m) => m && m.role === 'assistant' && String(m.questionId || '').trim() === qid)) return true;
+          if (delivered.some((id) => String(id || '').trim() === qid)) {
+            if (!isReplay && mem.deliveredAgentAnswerVersions && typeof mem.deliveredAgentAnswerVersions === 'object') {
+              // Let pob-bridge compare exact revision hash for live revised answers!
+              return false;
+            }
+            return true;
+          }
           return false;
         };
         return async (rec, { isReplay = false } = {}) => {
@@ -5654,7 +5683,7 @@
                 : hasMatchingPendingInLoaded)
             );
             if (matchesLoaded) {
-              if (qid && isAlreadyDurablyDelivered(bState.memory, qid, msg.text)) {
+              if (qid && isAlreadyDurablyDelivered(bState.memory, qid, msg.text, { isReplay })) {
                 return true;
               }
               if (api.pobSaveMemory) {
@@ -5696,7 +5725,7 @@
               try {
                 const loaded = await api.pobLoadMemory(targetChar);
                 const targetMem = (loaded && typeof loaded === 'object' ? (loaded.memory || loaded) : {}) || {};
-                if (qid && isAlreadyDurablyDelivered(targetMem, qid, msg.text)) {
+                if (qid && isAlreadyDurablyDelivered(targetMem, qid, msg.text, { isReplay })) {
                   return true;
                 }
                 const saved = await api.pobSaveMemory(targetChar, {

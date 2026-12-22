@@ -493,10 +493,18 @@ class ClientLogWatcher extends EventEmitter {
   async start() {
     this.stop();
     const myGen = ++this._generation;
+    const prevPath = this.filePath;
     this._lineRemainder = '';
     this._utf8Decoder = new StringDecoder('utf8');
     const resolved = await this._resolveFilePath();
     if (myGen !== this._generation) return;
+    if (resolved !== prevPath) {
+      // Invalidate source-bound character identity & zone when switching Client.txt files
+      // so reward events in the new log can NEVER be credited to the previous log's character!
+      this.character = null;
+      this.currentZone = '';
+      this.offset = 0;
+    }
     this.filePath = resolved;
     if (this.filePath) {
       this._readTailAndParse(this.filePath);
@@ -505,8 +513,13 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   setPath(newPath) {
+    if (newPath !== this.customPath) {
+      this.character = null;
+      this.currentZone = '';
+      this.offset = 0;
+    }
     this.customPath = newPath;
-    this.start();
+    return this.start();
   }
 
   async _poll() {
@@ -519,6 +532,11 @@ class ClientLogWatcher extends EventEmitter {
         const discovered = await this._resolveFilePath();
         if (myGen !== this._generation || this.filePath !== polledPath) return;
         if (discovered) {
+          if (discovered !== this.filePath) {
+            this.character = null;
+            this.currentZone = '';
+            this.offset = 0;
+          }
           this.filePath = discovered;
           this._readTailAndParse(discovered);
         }

@@ -2825,11 +2825,20 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   const wantsSpecialQuery = specialVariantRe.test(queryJoined);
   const wantsFoilQuery = foilTokenRe.test(queryJoined);
   const requestedSpecialTokens = [...new Set([...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase()))];
+  const normBaseForRitual = (s) => String(s || '').trim().replace(/^superior\s+/i, '').replace(/\b(?:reliquary|foil|relic)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const explicitSecondLineBase = cleaned.length >= 2 ? normBaseForRitual(cleaned[1]) : '';
   const matchesRequestedSpecial = (m) => {
     if (!requestedSpecialTokens.length) return false;
     const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
     if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
-    return requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)));
+    if (!requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)))) return false;
+    // When a second OCR line specifies a full base type (e.g. "Foil Runemastered Trimmed Greaves"),
+    // verify the row's normalized base actually matches so a different Runemastered base cannot suppress mismatch warnings!
+    if (explicitSecondLineBase && m.baseType) {
+      const rowNormBase = normBaseForRitual(m.baseType);
+      if (rowNormBase && rowNormBase !== explicitSecondLineBase) return false;
+    }
+    return true;
   };
   const seen = new Set();
   const uniqueMatches = matches
@@ -2952,11 +2961,16 @@ async function submitAsk() {
         showToast('Build Coach Error', errMsg);
         return;
       }
+      const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
+        ? res.clarifyingQuestions.map((cq) => `**Quick question:** ${cq.question}${Array.isArray(cq.options) && cq.options.length ? `\n- ${cq.options.join('\n- ')}` : ''}`).join('\n\n')
+        : '';
+      const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
       appendAskChatMessage({
         role: 'assistant',
         badge: '⚔️ Build Coach',
         meta: res.modelLabel || 'Build Coach',
-        text: res.reply || '',
+        text: displayCoachReply,
+        clarifyingQuestions: res.clarifyingQuestions || [],
         verifiedSims: res.verifiedSims || [],
         recommendedMainSkills: res.recommendedMainSkills || null,
         forChar: res.forChar || '',
@@ -3626,9 +3640,13 @@ async function saveAiSettings() {
       }
       continue;
     }
+    const prevEffort = String(state.hubSettings?.aiFeatureOverrides?.[fk]?.effort || '').trim();
+    const resolvedEffort = effortEl
+      ? (effortEdited ? effortEl.value : (effortEl.value || prevEffort))
+      : prevEffort;
     aiFeatureOverrides[fk] = {
       model: cleanModel,
-      effort: effortEl ? effortEl.value : '',
+      effort: resolvedEffort,
       ...(cleanModel ? { provider } : {}),
     };
   }
@@ -5495,16 +5513,31 @@ async function init() {
     if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getPriceCheckHotkeyDisplay()} or check the pasted item again for a new automatic estimate.`);
     if (state.parsedItem?.raw) {
       const targetLeague = $('price-league-select')?.value || 'Conquerors of Wraeclast';
-      const refreshSeq = ++state.priceParseSeq;
       const activeItem = state.parsedItem;
       const dangerFilter = getActiveDangerFilter();
+      const ninjaRefreshSeq = (state.priceNinjaRefreshSeq = (state.priceNinjaRefreshSeq || 0) + 1);
       localFetch('/api/item/parse', {
         method: 'POST',
         body: JSON.stringify({ itemText: activeItem.raw, avoidMods: dangerFilter.rules, league: targetLeague }),
       }).then((refreshed) => {
-        if (refreshSeq !== state.priceParseSeq || state.parsedItem !== activeItem) return;
-        if (refreshed?.item) {
-          renderParsedItem(refreshed.item, refreshed.waystoneDanger, dangerFilter.name, refreshed.craftEval, refreshed.ninjaMatch);
+        // Refresh ONLY the poe.ninja banner without replacing state.parsedItem or wiping manual filters / in-flight Trade searches!
+        if (ninjaRefreshSeq !== state.priceNinjaRefreshSeq || state.parsedItem !== activeItem || ($('price-league-select')?.value || '') !== targetLeague) return;
+        const nb = $('price-ninja-banner');
+        if (!nb) return;
+        const nm = refreshed?.ninjaMatch || null;
+        if (nm) {
+          const unitHtml = formatCurrencyRateDisplay(nm, nm.divineExaltedRate);
+          const trendHtml = formatTrendBadge(nm.changePct);
+          const stackHtml = nm.stackCount > 1
+            ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${nm.stackCount}x):</strong> ${formatCurrencyRateDisplay({ exaltedValue: nm.stackTotalExalted, divineValue: nm.stackTotalDivine }, nm.divineExaltedRate)}</div>`
+            : '';
+          nb.innerHTML = `<div><div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(nm.categoryLabel || nm.category)}):</strong> ${unitHtml} ${trendHtml}</div>${stackHtml}</div><div class="form-actions"><button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button></div>`;
+          nb.classList.remove('hidden');
+          const chartBtn = $('price-ninja-chart-btn');
+          if (chartBtn && nm.ninjaUrl) chartBtn.onclick = () => api.openExternal(nm.ninjaUrl);
+        } else {
+          nb.classList.add('hidden');
+          nb.innerHTML = '';
         }
       }).catch(() => {});
     }
@@ -5880,6 +5913,10 @@ async function init() {
     });
   });
   $('price-ritual-lookup-btn')?.addEventListener('click', () => lookupRitualItemByName($('price-ritual-name-input')?.value || ''));
+  $('price-ritual-name-input')?.addEventListener('input', () => {
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  });
   $('price-ritual-name-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookupRitualItemByName(e.target.value || ''); } });
   $('price-ritual-ocr-btn')?.addEventListener('click', async () => {
     if (!api.scanRitualOcr) { showToast('Type Item Name', 'Enter the Ritual Reward name to check live prices!'); return; }

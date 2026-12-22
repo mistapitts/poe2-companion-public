@@ -12,14 +12,21 @@ const STOP_WORDS = new Set([
   'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had', 'into', 'onto',
   'your', 'you', 'our', 'their', 'they', 'them', 'there', 'here', 'about', 'only',
   'just', 'also', 'work', 'works', 'get', 'gets', 'make', 'use', 'using', 'used',
-  'poe', 'poe2', 'path', 'exile', 'game', 'any', 'all', 'not', 'but', 'out',
+  'poe', 'poe2', 'path', 'exile', 'game', 'any', 'all', 'not', 'but', 'out', 'much',
 ]);
 
 function hasUnsupportedActReference(text) {
   const str = String(text || '').toLowerCase();
   if (!/\bacts?\s*\d/.test(str)) return false;
   if (/\bacts?\s*(?:0\b|[7-9]\d*\b|[1-9]\d+\b)/.test(str)) return true;
-  if (/\bacts?\s*[1-6]\s*(?:[-–—]|\bto\b|\bthrough\b|\bthru\b)\s*(?:acts?\s*)?(?:[7-9]\d*|[1-9]\d+)\b/.test(str)) return true;
+  // Validate EVERY number inside any "Acts ..." list or range (e.g. "Acts 1, 2, and 10" or "Acts 1-7")!
+  const anyActClauseRe = /\bacts?\s*(\d+(?:\s*(?:,\s*(?:and\b|or\b|&)|,|&|\band\b|\bor\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?\d+)*)/g;
+  for (const m of str.matchAll(anyActClauseRe)) {
+    for (const numMatch of m[1].matchAll(/\d+/g)) {
+      const n = Number(numMatch[0]);
+      if (!Number.isInteger(n) || n < 1 || n > 6) return true;
+    }
+  }
   return false;
 }
 
@@ -214,20 +221,27 @@ class KnowledgeBase {
   selectAutoAnswerHits(query, { zone = null, maxSections = 2 } = {}) {
     const effectiveQuery = String(query || '').trim();
     if (!effectiveQuery) return [];
-    // Static personal KB notes must never hijack live economy/pricing, trade, build-threshold, or dynamic gear/gem advice questions.
-    // Explicitly reject unsupported PoE 1 Acts (e.g. "Act 10 permanent buffs") so they route to AI instead of returning Act 1!
+    // Static personal KB notes must only auto-answer affirmative factual lookups (locations, quest rewards,
+    // permanent buff lists, mechanics summaries) and NEVER hijack survival/readiness checks, recommended level
+    // questions, personal build-choice questions, or live market/gear advice!
     if (hasUnsupportedActReference(effectiveQuery)) {
+      return [];
+    }
+    const isPersonalBuildOrReadinessQuestion =
+      /\b(?:can\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong)|what\s+level\s+should\s+i\s+be|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res|enough\s+(?:life|es|energy\s+shield|res|resist|dps|damage)|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery);
+    if (isPersonalBuildOrReadinessQuestion) {
       return [];
     }
     const isExplicitStaticRewardQuantity =
       /\bhow\s+much\s+(?:permanent\s+)?(?:spirit|cold|fire|lightning|chaos|elemental|resist(?:ance)?|life|mana|passive|skill\s+points?|charm|stun|ailment)\b/i.test(effectiveQuery) &&
-      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\b)\b/i.test(effectiveQuery) &&
-      !/\b(?:should\s+i\s+(?:have|get|aim|stack|bring)|before\s+(?:fighting|facing|entering)?|enough|need\s+(?:for|before|to\s+beat)|for\s+the\b)\b/i.test(effectiveQuery);
+      /\b(?:do\s+i\s+get|does\s+[^?]{1,50}\s+(?:give|grant|reward)|gives?|grants?|rewards?|from\b|for\s+(?:the\s+)?[a-z])/i.test(effectiveQuery) &&
+      !/\b(?:should\s+i\s+(?:have|get|aim|stack|bring)|before\s+(?:fighting|facing|entering)?|enough|need\s+(?:for|before|to\s+beat))\b/i.test(effectiveQuery);
     const isLiveMarketOrGearAdvice =
       /\b(?:prices?|pricing|costs?|worth|value|divine\s+orb|exalted\s+orb|chaos\s+orb|mirror\s+of|trade|buy|sell|market|economy|poe\.ninja)\b/i.test(effectiveQuery) ||
       /\bhow\s+much\s+(?:for|is|are)\b/i.test(effectiveQuery) ||
       /\b(?:best|which|what)\s+(?:of\s+(?:these|those|the|my)\s+)?(?:rare|magic|unique|normal|crafted|base|skill|support|spirit|meta)?\s*(?:weapon|gear|item|ring|belt|boots|gloves|helmet|armour|armor|amulet|wand|bow|spear|staff|quarterstaff|crossbow|mace|sword|axe|sceptre|shield|focus|flask|support\s+gems?|skill\s+gems?|spirit\s+gems?|gems?|build)s?\b/i.test(effectiveQuery) ||
-      /\b(?:to\s+equip|should\s+i\s+(?:equip|use|wear|pick|take|buy|craft|run|have)|equip\s+in\s+the)\b/i.test(effectiveQuery) ||
+      /\b(?:to\s+equip|equip\s+in\s+the)\b/i.test(effectiveQuery) ||
       (/\bhow\s+much\b/i.test(effectiveQuery) && !isExplicitStaticRewardQuantity);
     if (isLiveMarketOrGearAdvice) {
       return [];
@@ -242,12 +256,13 @@ class KnowledgeBase {
     if (!hits.length) return [];
 
     const qualifies = (hit) => {
-      if (!hit || hit.score < 6) return false;
+      if (!hit) return false;
       const topicalScore = hit.topicalScore ?? hit.score;
       const topicalHits = hit.topicalHits ?? 0;
       if (topicalScore < 3 || topicalHits < 2) return false;
       const coverage = topicalHits / nonActTokens.length;
       if (coverage < 0.45) return false;
+      if (hit.score < 6 && !(topicalHits >= 3 && coverage >= 0.75 && topicalScore >= 3)) return false;
       const secTokens = tokenize(`${hit.heading} ${hit.body} ${(hit.tags || []).join(' ')}`);
       const nonZoneMatched = nonActTokens.filter((tok) => !zoneTokens.has(tok) && secTokens.has(tok)).length;
       if (zoneTokens.size > 0 && nonZoneMatched < 1 && coverage < 0.8) return false;
@@ -301,7 +316,23 @@ class KnowledgeBase {
   formatAutoAnswerResponse(hits, effectiveQuery) {
     if (!Array.isArray(hits) || !hits.length) return null;
     const primary = hits[0];
-    const firstBullet = primary.body.split('\n').find((l) => l.trim().startsWith('-')) || primary.body.slice(0, 140);
+    const qTokens = tokenize(effectiveQuery || '');
+    const bullets = primary.body.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('-'));
+    let bestBullet = bullets[0] || primary.body.slice(0, 140);
+    if (bullets.length > 1 && qTokens.size > 0) {
+      let bestScore = -1;
+      for (const b of bullets) {
+        const bTokens = tokenize(b);
+        let sc = 0;
+        for (const tok of qTokens) {
+          if (bTokens.has(tok)) sc += 2;
+        }
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestBullet = b;
+        }
+      }
+    }
     const answer = hits.length === 1
       ? `**From Your PoE2 Knowledge Base — ${primary.heading}**\n\n${primary.body}`
       : hits.map((sec) => `**From Your PoE2 Knowledge Base — ${sec.heading}**\n\n${sec.body}`).join('\n\n---\n\n');
@@ -312,7 +343,7 @@ class KnowledgeBase {
       kbCitations: hits.map((sec) => sec.heading),
       transcript: effectiveQuery,
       answer,
-      tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
+      tldr: bestBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
       sources: [],
     };
   }

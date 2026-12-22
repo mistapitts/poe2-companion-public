@@ -158,10 +158,11 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
           ? prevNote
           : `${prevNote}\n---\n${note}`;
       out.inventory_slots[idx] = { ...prev, inventory_id: invId, slot_x: slotX, additional_text: combinedNote };
+      if (combinedNote !== prevNote) addedItems += 1;
     } else {
       out.inventory_slots.push({ inventory_id: invId, slot_x: slotX, additional_text: note });
+      addedItems += 1;
     }
-    addedItems += 1;
   }
 
   return { merged: out, counts: { addedPassives, addedSupports, addedItems, skippedSupports } };

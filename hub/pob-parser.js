@@ -1784,21 +1784,37 @@ function buildUpgradeTradeQuery({
     query.filters.trade_filters = { filters: { price: priceFilter } };
   }
 
+  const unresolvedTargetMods = [];
+  let requestedModCount = 0;
+  let resolvedModCount = 0;
   if (!uName) {
     const primaryMods = Array.isArray(targetMods) ? targetMods : [];
     const fallbackStats = Array.isArray(targetStats) ? targetStats : [];
     const seenIds = new Set();
+    const seenUnresolved = new Set();
+    const labelOf = (m) => String(typeof m === 'object' ? (m?.template || m?.text || m?.mod || m?.label || m?.id || '') : (m || '')).trim();
     const pushFromList = (list) => {
       for (const m of list.slice(0, 8)) {
+        const lbl = labelOf(m);
+        if (lbl) requestedModCount += 1;
         const resolved = resolveTradeStatFilter(m, statsIndex, { category, baseType, title });
-        if (!resolved || seenIds.has(resolved.id)) continue;
+        if (!resolved) {
+          if (lbl && !seenUnresolved.has(lbl.toLowerCase())) {
+            seenUnresolved.add(lbl.toLowerCase());
+            unresolvedTargetMods.push(lbl);
+          }
+          continue;
+        }
+        if (seenIds.has(resolved.id)) continue;
         // When total ES equipment filter is already set from e.g. "450+ ES Robe", avoid redundant local flat/% ES mods
         // that would hide valid 450+ ES robes with a different flat/% roll split!
         if (eq.es && (resolved.id === 'explicit.stat_3489782002' || resolved.id === 'explicit.stat_4052037485' || resolved.id === 'explicit.stat_4015621042')) {
+          resolvedModCount += 1;
           continue;
         }
         seenIds.add(resolved.id);
         query.stats[0].filters.push(resolved);
+        resolvedModCount += 1;
         if (query.stats[0].filters.length >= 5) break;
       }
     };
@@ -1809,7 +1825,13 @@ function buildUpgradeTradeQuery({
     }
   }
 
-  return { query, sort: { price: 'asc' } };
+  return {
+    query,
+    sort: { price: 'asc' },
+    requestedModCount,
+    resolvedModCount,
+    unresolvedTargetMods,
+  };
 }
 
 function encodeTradeStateToken(queryObj) {
@@ -1868,8 +1890,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const gemChecks = [];
   const quickGearUpgrades = [];
 
-  // 1. Resistance gaps — use PoB2's actual <Config> resistancePenalty (never guess from sign alone!)
-  const eff = getEffectiveActResistances(build);
+  const labScenarioStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
+  // 1. Resistance gaps — prefer authoritative PoB2 Lab scenario resistances when available!
+  const eff = getEffectiveActResistances(build, labScenarioStats);
   const resCap = eff.target;
   const resChecks = [
     { name: 'Fire', val: eff.fireRes, cap: resCap, rune: 'Desert Rune (+12% Fire Res)' },
@@ -1891,11 +1914,12 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     });
   }
   const isCi = Boolean(isCiOverride === true || isChaosInoculationBuild(build, pobLab) || build?.stats?.isCi || build?.isCi);
-  if (!isCi && level >= 60 && Number.isFinite(s.chaosRes) && s.chaosRes < 35) {
+  const effectiveChaosRes = Number.isFinite(Number(labScenarioStats?.chaosRes)) ? Number(labScenarioStats.chaosRes) : s.chaosRes;
+  if (!isCi && level >= 60 && Number.isFinite(effectiveChaosRes) && effectiveChaosRes < 35) {
     bottlenecks.push({
-      severity: s.chaosRes < 0 ? 'high' : 'medium',
+      severity: effectiveChaosRes < 0 ? 'high' : 'medium',
       category: 'defense',
-      title: `Low Chaos Resistance (${s.chaosRes}%)`,
+      title: `Low Chaos Resistance (${effectiveChaosRes}%)`,
       detail: 'Endgame maps & Ritual/Abyss hit hard with Chaos. Aim for 40%+ Chaos Res on Rings, Amulet, or Amethyst Charm.',
     });
   }
@@ -2114,8 +2138,27 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   };
 }
 
-function summarizeBuildForAi(build, analysis, playstyle = null) {
-  const s = build.stats || {};
+function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
+  const xmlStats = build.stats || {};
+  const labStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
+  const isCi = Boolean(isChaosInoculationBuild(build, pobLab));
+  const pickStat = (labVal, xmlVal) => (Number.isFinite(Number(labVal)) ? Number(labVal) : xmlVal);
+  const s = {
+    ...xmlStats,
+    ...(labStats ? {
+      combinedDps: Number(labStats.combinedDps) > 0 ? Number(labStats.combinedDps) : xmlStats.combinedDps,
+      totalEhp: Number(labStats.totalEhp) > 0 ? Number(labStats.totalEhp) : xmlStats.totalEhp,
+      life: pickStat(labStats.life, xmlStats.life),
+      energyShield: pickStat(labStats.energyShield, xmlStats.energyShield),
+      mana: pickStat(labStats.mana, xmlStats.mana),
+      spirit: pickStat(labStats.spirit, xmlStats.spirit),
+      fireRes: pickStat(labStats.fireRes, xmlStats.fireRes),
+      coldRes: pickStat(labStats.coldRes, xmlStats.coldRes),
+      lightningRes: pickStat(labStats.lightningRes, xmlStats.lightningRes),
+      chaosRes: pickStat(labStats.chaosRes, xmlStats.chaosRes),
+    } : {}),
+    ...(isCi ? { life: 1, chaosRes: 100 } : {}),
+  };
   const toSafeStrings = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
   const selectedPrimary = toSafeStrings(playstyle?.primarySkills).length
     ? toSafeStrings(playstyle?.primarySkills)
@@ -2140,7 +2183,8 @@ function summarizeBuildForAi(build, analysis, playstyle = null) {
   const lines = [
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
     mainSkillLine,
-    `PoB2 XML Snapshot Stats: DPS=${s.combinedDps?.toLocaleString()}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}`,
+    ...(isCi ? ['KEYSTONE ACTIVE — CHAOS INOCULATION (CONFIRMED): Max Life is locked to 1 and Chaos Resistance is 100% (immune to Chaos damage). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour!'] : []),
+    `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: DPS=${s.combinedDps?.toLocaleString()}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}`,
     `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%`,
     `Resistances: Fire ${s.fireRes}% / Cold ${s.coldRes}% / Lightning ${s.lightningRes}% / Chaos ${s.chaosRes}%`,
     `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosMaxHit}`,

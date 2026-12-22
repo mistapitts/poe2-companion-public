@@ -69,6 +69,7 @@ These are suggested tiers for running the overlay alongside PoE 2 1.0. Enable Sl
 git clone https://github.com/mistapitts/poe2-companion-public.git
 cd poe2-companion-public
 npm install
+npm run build:win-helper   # required on Windows for native foreground verification & auto-WASD F2
 npm start
 ```
 

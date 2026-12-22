@@ -331,17 +331,17 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   const hasPassiveHeader = upperRows.some((row) =>
     /\bPASSI?[A-Z0-9]{1,4}\s+SKILLS?\b(?!\s+(?:POINTS?|IN\s+RADIUS)\b)|(?<!\bATLAS\s+)\bPASSIVE\s+TREE\b/.test(row)
   );
-  const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
+  const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row) && !/\b(?:QUEST\s+REWARD|BOOK\s+OF\s+SPECIALISATION|PASSIVE\s+SKILL\s+POINTS?)\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
   // stripEdgeMarks strips trailing ')' from "I Weapon Set 6 (6)" -> "I WEAPON SET 6 (6", so ')' must be optional.
-  // Also recognize OCR '0' -> 'O' (e.g., "I Weapon Set 6 (O)") and isolated numeric weapon set rows ("I Weapon Set 6").
+  // Recognize both Roman (I/II) and OCR numeric (1/2) Weapon Set headers and OCR '0' -> 'O'.
   const weaponSetRowRe = /\bWEAPON\s+SET(?:\s*:|\s+(?:1|2|I|II)\b|\s+\d+(?:\s*\([\dO]+\)?)?|\s*$)/;
-  const passiveWeaponSetCountRowRe = /\b(?:I|II)\s+WEAPON\s+SET(?:\s*:)?\s+\d+(?:\s*\([\dO]+\)?)?/;
+  const passiveWeaponSetCountRowRe = /\b(?:1|2|I|II)\s+WEAPON\s+SET(?:\s*:)?\s+\d+(?:\s*\([\dO]+\)?)?/;
   const weaponSetRowCount = upperRows.filter((row) => weaponSetRowRe.test(row)).length;
   const hasWeaponSetPanel = weaponSetRowCount > 0;
   const hasDualWeaponSetRows =
-    upperRows.some((row) => /\bI\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row)) &&
-    upperRows.some((row) => /\bII\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row));
+    upperRows.some((row) => /\b(?:1|I)\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row)) &&
+    upperRows.some((row) => /\b(?:2|II)\s+WEAPON\s+SET\b/.test(row) && passiveWeaponSetCountRowRe.test(row));
   const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
   const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
   const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));

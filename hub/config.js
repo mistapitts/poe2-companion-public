@@ -217,10 +217,21 @@ function loadConfig(settingsPath) {
         const merged = { ...defOv, ...(savedOv || {}) };
         if (merged.model) {
           const explicitProv = PROVIDERS[merged.provider] ? merged.provider : null;
-          // Preserve custom Ollama model aliases (e.g. a local Ollama model named "gpt-4o-mini") without cloud migration!
-          const ovProv = explicitProv || (savedProvider === 'ollama' ? 'ollama' : (inferModelProviderFamily(merged.model) || savedProvider));
+          const matchesSavedOllamaModel = !explicitProv && savedProvider === 'ollama'
+            && String(saved.aiModels?.ollama || '').trim() === String(merged.model || '').trim();
+          const inferredCloudFamily = (!explicitProv && !matchesSavedOllamaModel) ? inferModelProviderFamily(merged.model) : null;
+          // Preserve explicit provider bindings (and custom Ollama model aliases matching saved aiModels.ollama),
+          // while NEVER stamping an unbound legacy cloud override (e.g. claude-*) onto ollama!
+          const ovProv = explicitProv || inferredCloudFamily || savedProvider;
           merged.model = migrateRetiredModelId(merged.model, ovProv);
-          if (!merged.provider && ovProv) merged.provider = ovProv;
+          if (!explicitProv) {
+            if (inferredCloudFamily) {
+              merged.provider = inferredCloudFamily;
+              merged.inferredProvider = true;
+            } else {
+              delete merged.provider;
+            }
+          }
         }
         return merged;
       };
@@ -472,7 +483,7 @@ function resolveFeatureAi(cfg, featureKey = 'askAi') {
   const defaultModel = cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '';
   const override = cfg.aiFeatureOverrides?.[featureKey] || {};
   const rawOverrideModel = String(override.model || '').trim();
-  const explicitProviderBound = Boolean(override.provider && override.provider === provider);
+  const explicitProviderBound = Boolean(override.provider && override.provider === provider && override.inferredProvider !== true);
   const overrideProviderMatches = !override.provider || override.provider === provider;
   const usableOverrideModel = rawOverrideModel && overrideProviderMatches && isModelCompatibleWithProvider(rawOverrideModel, provider, { explicitProviderBound })
     ? rawOverrideModel

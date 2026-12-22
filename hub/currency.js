@@ -535,6 +535,14 @@ class CurrencyRatesClient {
 
     const rawBase = String(baseType || '').trim().toLowerCase();
     const cleanBase = rawBase && rawBase !== cleanName.toLowerCase() ? rawBase : '';
+    const normalizeBaseForNinja = (b) => String(b || '')
+      .trim()
+      .replace(/^superior\s+/i, '')
+      .replace(/\b(?:reliquary|foil)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const normQueryBase = cleanBase ? normalizeBaseForNinja(cleanBase) : '';
     const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
     const foilVariantRe = /\b(?:reliquary|foil)\b/i;
     const isSpecialRow = (it) => specialVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
@@ -556,10 +564,14 @@ class CurrencyRatesClient {
         if (!matches.length) continue;
         let hit = null;
         if (cleanBase) {
-          const exactMatches = matches.filter((it) => String(it.baseType || '').trim().toLowerCase() === cleanBase);
+          const exactMatches = matches.filter((it) => {
+            const rowRaw = String(it.baseType || '').trim().toLowerCase();
+            if (!rowRaw) return false;
+            return rowRaw === cleanBase || (normQueryBase && normalizeBaseForNinja(rowRaw) === normQueryBase);
+          });
           if (exactMatches.length) {
             const scoped = wantsSpecialBase
-              ? (wantsFoilBase ? exactMatches : exactMatches.filter((it) => !isFoilRow(it)))
+              ? (wantsFoilBase ? exactMatches.filter((it) => isFoilRow(it)) : exactMatches.filter((it) => !isFoilRow(it) && isSpecialRow(it)))
               : exactMatches.filter((it) => !isSpecialRow(it));
             const hasNamedVariantsOrSpecials = exactMatches.some((it) => Boolean(String(it.variant || '').trim()) || isSpecialRow(it));
             if (wantsSpecialBase) {

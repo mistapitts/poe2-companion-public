@@ -172,7 +172,15 @@ function normalizeCharacterMemory(raw, characterName) {
       deliveredClean.push(cleanId);
     }
   }
-  memory.deliveredAgentQuestionIds = deliveredClean.slice(-400);
+  memory.deliveredAgentQuestionIds = deliveredClean.slice(-5000);
+  const rawVers = isRecord(saved.deliveredAgentAnswerVersions) ? saved.deliveredAgentAnswerVersions : {};
+  const cleanVers = {};
+  for (const id of memory.deliveredAgentQuestionIds) {
+    if (typeof rawVers[id] === 'string' && rawVers[id].trim()) {
+      cleanVers[id] = rawVers[id].trim().slice(0, 120);
+    }
+  }
+  memory.deliveredAgentAnswerVersions = cleanVers;
   memory.dreamNotes = projectDreamNotes(memory);
   return memory;
 }
