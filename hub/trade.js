@@ -681,6 +681,12 @@ class Poe2TradeClient {
       return { baseType: exactHit.type, matched: true, groupId: exactHit.groupId, catalogLoaded: true };
     }
 
+    // Never replace a special-variant Unique base (e.g. "Runemastered Trimmed Greaves" or "Foil ...")
+    // with the ordinary base via substring matching — preserve original variant identity for exact pricing!
+    if (String(parsedItem?.rarity || '').toLowerCase() === 'unique' && /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i.test(rawBase)) {
+      return { baseType: rawBase, matched: false, groupId: null, catalogLoaded: true };
+    }
+
     // For Magic items (e.g. "Revitalising Amphora Relic", "Cruel Expert Dualstring Bow of the Lynx")
     // or any affixed single-line item name, find the longest official GGG PoE2 base type at word boundaries.
     const preferredGroup = itemClassToTradeGroup(parsedItem?.itemClass);

@@ -629,6 +629,7 @@
                   <select id="build-council-arbiter-select" style="width:auto;padding:2px 6px;font-size:11px;"></select>
                 </label>
                 <button type="button" id="build-council-customize-btn" class="btn btn-secondary btn-sm" title="Configure Model Council slots, providers, models, and effort in AI Setup">⚙ Customize</button>
+                <span class="small muted" style="font-size:10.5px;">Uses 1 BYOK request per active slot per turn/sim round; drafts go to your Arbiter.</span>
               </div>
               <div class="build-coach-composer">
                 <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
@@ -1072,7 +1073,7 @@
 
             <details id="ai-council-settings-details" style="margin-top:8px;">
               <summary class="small gold-text" style="cursor:pointer;">🏛️ Model Council (1–5 Models &amp; Selectable Arbiter) ▾</summary>
-              <div class="muted" style="font-size:10.5px;margin-top:3px;">Run 1 to 5 configured models on your Build Coach questions, then let your chosen <strong>Arbiter</strong> reconcile disagreements and give the final answer.</div>
+              <div class="muted" style="font-size:10.5px;margin-top:3px;">Run 1 to 5 configured models on your Build Coach questions, then let your chosen <strong>Arbiter</strong> reconcile disagreements and give the final answer. <strong>Billing &amp; privacy:</strong> each active slot makes 1 BYOK API call per turn and per PoB2 follow-up round (sending prompts/screenshots to each active provider and specialist drafts to the Arbiter).</div>
               <div class="form-row" style="gap:8px;margin-top:6px;">
                 <label style="flex:1;">Council Size (1–5 Models)
                   <select id="ai-council-slot-count">
@@ -1164,7 +1165,6 @@
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
               <select id="set-pause-key">
                 <option value="p">P — Passive Tree (pauses cleanly without closing Inventory)</option>
-                <option value="u">U — World Map (full-screen solo pause)</option>
                 <option value="esc">Esc — Pause Menu</option>
               </select>
             </label>
@@ -1216,7 +1216,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.26</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.27</span>
       </div>
     </div>
   </div>

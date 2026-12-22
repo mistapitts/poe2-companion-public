@@ -28,6 +28,10 @@ test('Act-aware KB search prevents Act 4 query from returning Act 1 and reflects
 
   const mechHits = kb.search('Spirit campaign bosses Blighted Crypt', { maxSections: 3 });
   assert.match(mechHits.map((h) => h.body).join('\n'), /100 permanent campaign Spirit/i);
+
+  // Unrelated Act 4 economy query must NOT get boosted into Act 4 Permanent Buffs!
+  const unrelatedHits = kb.search('How much does a Divine Orb cost in Act 4?', { maxSections: 3 });
+  assert.ok(!unrelatedHits.length || unrelatedHits[0].score < 6, 'Unrelated Act 4 economy query must not trigger KB auto-answer');
 });
 
 test('CurrencyRatesClient.lookupItem matches exact baseType and excludes Runemastered/Foil variants', async () => {
@@ -135,7 +139,7 @@ test('Public 1-5 Model Council config normalization and multi-model Arbiter exec
       slots: [
         { provider: 'gemini', model: 'gemini-2.5-flash', effort: 'high' },
         { provider: 'openai', model: 'gpt-5-mini', effort: 'xhigh' },
-        { provider: 'anthropic', model: 'claude-sonnet-4-5-20250929', effort: 'max' },
+        { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'max' },
         { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
         { provider: 'openrouter', model: 'google/gemini-2.5-flash', effort: 'medium' },
       ],
@@ -197,6 +201,8 @@ test('Public 1-5 Model Council config normalization and multi-model Arbiter exec
 
 test('Public server /api/build/chat runs user-configured Model Council when useCouncil=true and /api/build/advise guards broken imports', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-srv-'));
+  const prevInboxEnv = process.env.POE2_AGENT_INBOX_DIR;
+  process.env.POE2_AGENT_INBOX_DIR = path.join(tmpDir, 'agent-inbox');
   const fakeFetch = async (url) => {
     if (url.includes('generativelanguage.googleapis.com')) {
       return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Specialist 1 view' }] } }] }) };
@@ -210,19 +216,19 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {
-    // Save 2-slot council with Slot 2 (OpenAI) as Arbiter
+    // Save 2-slot council with Slot 2 (OpenAI) as Arbiter and NO global Gemini key -> Council must STILL run!
     const setRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         aiMode: 'api',
         aiProvider: 'gemini',
-        apiKeys: { gemini: 'gem-key', openai: 'oa-key' },
+        apiKeys: { gemini: '', openai: 'oa-key' },
         modelCouncil: {
           slotCount: 2,
           arbiterSlotIndex: 1,
           slots: [
-            { provider: 'gemini', model: 'gemini-2.5-flash', effort: 'high' },
+            { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
             { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
           ],
         },
@@ -230,12 +236,12 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
     });
     assert.equal(setRes.status, 200);
 
-    // 1. Broken import guard returns 200 importIncomplete at $0 without calling provider
+    // 1. Broken import guard catches real parser shape `build.equipped = {}` at $0 without calling provider
     const brokenRes = await fetch(`${baseUrl}/api/build/advise`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        build: { characterName: 'EmptyChar', level: 40, equippedItems: [] },
+        build: { characterName: 'EmptyChar', level: 40, equipped: {} },
         budget: '1-5 div',
         league: 'Conquerors of Wraeclast',
       }),
@@ -244,12 +250,12 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
     assert.equal(brokenRes.status, 200);
     assert.equal(brokenJson.importIncomplete, true);
 
-    // 2. Council chat runs Gemini specialist + OpenAI Arbiter
+    // 2. Ready OpenAI Council runs even when global aiProvider='gemini' has no key!
     const chatRes = await fetch(`${baseUrl}/api/build/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        build: { characterName: 'TestHero', level: 85, className: 'Witch', stats: { life: 1, energyShield: 5000, chaosRes: 100 }, equippedItems: [{ slot: 'Belt', name: 'Belt' }] },
+        build: { characterName: 'TestHero', level: 85, className: 'Witch', stats: { life: 1, energyShield: 5000, chaosRes: 100 }, equipped: { Belt: { slot: 'Belt', name: 'Belt' } } },
         question: 'How do I scale DPS?',
         useCouncil: true,
         councilSlotCount: 2,
@@ -263,5 +269,54 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
     assert.match(chatJson.answer, /OpenAI Arbiter final verdict/);
   } finally {
     await new Promise((r) => server.close(r));
+    if (prevInboxEnv === undefined) delete process.env.POE2_AGENT_INBOX_DIR;
+    else process.env.POE2_AGENT_INBOX_DIR = prevInboxEnv;
   }
+});
+
+test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base preservation, Arbiter fallback & version 1.3.27 sync', async () => {
+  const { resolveTradeStatFilter } = require('../hub/pob-parser');
+  assert.equal(resolveTradeStatFilter('+60 Life/ES', null), null, 'Hybrid Life/ES must not resolve to pure Maximum Life');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-r2-'));
+  const tradeClient = new Poe2TradeClient(tmpDir);
+  tradeClient.itemsCatalog = {
+    exactMap: new Map([['trimmed greaves', { type: 'Trimmed Greaves', groupId: 'armour' }]]),
+    entries: [{ type: 'Trimmed Greaves', lower: 'trimmed greaves', groupId: 'armour', len: 15 }],
+  };
+  const resolved = await tradeClient.resolveCanonicalBaseType({ rarity: 'Unique', name: 'Trampletoe', baseType: 'Runemastered Trimmed Greaves', itemClass: 'Boots' });
+  assert.equal(resolved.baseType, 'Runemastered Trimmed Greaves');
+  assert.equal(resolved.matched, false);
+
+  // Arbiter failure falls back cleanly to surviving specialist draft instead of returning empty success
+  const fallbackOut = await runPublicModelCouncil({
+    cfg: {
+      aiMode: 'api',
+      apiKeys: { openai: 'oa', anthropic: 'ant' },
+      modelCouncil: {
+        slotCount: 2,
+        arbiterSlotIndex: 1,
+        slots: [
+          { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
+          { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
+        ],
+      },
+    },
+    systemPrompt: 'Coach',
+    userPrompt: 'Check build',
+    fetchImpl: async (url) => {
+      if (url.includes('api.openai.com')) {
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Surviving Specialist Draft' } }] }) };
+      }
+      return { ok: false, status: 503, text: async () => 'Overloaded' };
+    },
+  });
+  assert.match(fallbackOut.text, /Surviving Specialist Draft/);
+  assert.match(fallbackOut.arbiterFallbackNotice, /failed/i);
+  assert.equal(fallbackOut.failedStages.length, 1);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const html = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'index.html'), 'utf8');
+  assert.equal(pkg.version, '1.3.27');
+  assert.match(html, /PoE2 Companion v1\.3\.27/);
 });

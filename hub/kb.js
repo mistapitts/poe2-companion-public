@@ -142,19 +142,29 @@ class KnowledgeBase {
       const sec = this.sections[idx];
       const headingLower = sec.heading.toLowerCase();
       const secActs = extractActNumbers(`${sec.heading} ${(sec.tags || []).join(' ')}`);
-      let actBoost = 0;
+      let sharesAct = false;
       if (queryActs.size > 0 && secActs.size > 0) {
-        const sharesAct = [...queryActs].some((a) => secActs.has(a));
+        sharesAct = [...queryActs].some((a) => secActs.has(a));
         if (!sharesAct) continue;
-        actBoost = 4;
       }
       const secTokens = tokenize(`${sec.heading} ${sec.body} ${(sec.tags || []).join(' ')}`);
 
       let overlap = 0;
+      let topicalHits = 0;
       for (const tok of qTokens) {
-        if (secTokens.has(tok)) overlap += 1;
-        if (headingLower.includes(tok)) overlap += 2;
+        if (tok === 'act' || /^[1-6]$/.test(tok)) continue;
+        if (secTokens.has(tok)) {
+          overlap += 1;
+          topicalHits += 1;
+        }
+        if (headingLower.includes(tok)) {
+          overlap += 2;
+          topicalHits += 1;
+        }
       }
+      // Require substantive non-Act topical relevance before applying the Act boost,
+      // so e.g. "How much does a Divine Orb cost in Act 4?" never matches Act 4 permanent buffs!
+      const actBoost = sharesAct && topicalHits >= 1 ? 4 : 0;
 
       let zoneBoost = 0;
       if (zoneLower) {

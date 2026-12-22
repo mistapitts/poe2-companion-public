@@ -51,8 +51,8 @@ const PERMANENT_SWAPPABLE_BUFFS = [
   {
     id: 'act3-venom-draught',
     name: "Act 3 — Servi's Venom Draught",
-    swappable: true,
-    location: 'The Venom Crypts · Swappable anytime from your Passive Skill screen in 1.0!',
+    swappable: false,
+    location: 'The Venom Crypts → turn in to Servi · Verify respec availability in-game before locking your choice!',
     options: [
       { label: '+25% Increased Stun Threshold', bestFor: 'stun', note: 'Great for melee / low-Life ES builds that get interrupted.' },
       { label: '+30% Increased Elemental Ailment Threshold', bestFor: 'defense', note: 'Strongest all-around defensive pick against Freeze, Shock & Ignite.' },
@@ -1555,7 +1555,7 @@ function resolveTradeStatFilter(entry, statsIndex = null) {
   if (!statId && key) {
     // Handle shorthand phrases like "+60 Maximum Life", "25% Movement Speed", "+30% Elemental Res"
     if (/movement speed/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
-    else if (/maximum life|\blife\b/i.test(key) && !/minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
+    else if (/maximum life|\blife\b/i.test(key) && !/energy shield|\bes\b|minion|leech|regen|flask|overflow|on kill|per second|increased|reduced|cost|recoup/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
     else if (/spirit/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
     else if (/fire res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
     else if (/cold res/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
@@ -1778,13 +1778,14 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   // 2. Weakest Max-Hit element
+  const isCi = Boolean(isChaosInoculationBuild(build) || build?.stats?.isCi || build?.isCi);
   const maxHits = [
     { name: 'Physical', val: s.physMaxHit },
     { name: 'Fire', val: s.fireMaxHit },
     { name: 'Cold', val: s.coldMaxHit },
     { name: 'Lightning', val: s.lightningMaxHit },
     { name: 'Chaos', val: s.chaosMaxHit },
-  ].filter((x) => x.val > 0);
+  ].filter((x) => x.val > 0 && (!isCi || x.name !== 'Chaos'));
   let weakestHit = null;
   if (maxHits.length) {
     weakestHit = maxHits.sort((a, b) => a.val - b.val)[0];
@@ -1798,15 +1799,19 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     }
   }
 
-  // 3. Life + ES pool check
-  const pool = (s.life || 0) + (s.energyShield || 0);
+  // 3. Life + ES pool check (Energy Shield only for Chaos Inoculation builds!)
+  const pool = isCi ? (s.energyShield || 0) : ((s.life || 0) + (s.energyShield || 0));
   const expectedPool = level >= 70 ? 2800 : level >= 45 ? 1400 : level * 25;
   if (pool > 0 && pool < expectedPool) {
     bottlenecks.push({
       severity: 'high',
       category: 'defense',
-      title: `Low Life + ES Pool (${pool.toLocaleString()} total at Level ${level})`,
-      detail: `Aim for at least ~${expectedPool.toLocaleString()} combined Life + ES by prioritizing +Maximum Life / ES on Body Armour, Helmet, Belt & Rings.`,
+      title: isCi
+        ? `Low Energy Shield Pool (${pool.toLocaleString()} ES at Level ${level})`
+        : `Low Life + ES Pool (${pool.toLocaleString()} total at Level ${level})`,
+      detail: isCi
+        ? `Aim for at least ~${expectedPool.toLocaleString()} Energy Shield by prioritizing +Maximum Energy Shield and % Increased ES on Body Armour, Helmet, Focus/Shield & Rings (Life is locked to 1 under CI).`
+        : `Aim for at least ~${expectedPool.toLocaleString()} combined Life + ES by prioritizing +Maximum Life / ES on Body Armour, Helmet, Belt & Rings.`,
     });
   }
 
@@ -1824,7 +1829,9 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     quickGearUpgrades.push({
       slot: 'Boots',
       kind: 'Rare Blueprint',
-      title: `30%+ Movement Speed Boots + Life/ES + ${uncappedEle[0]?.name || 'Elemental'} Res`,
+      title: isCi
+        ? `30%+ Movement Speed Boots + Energy Shield + ${uncappedEle[0]?.name || 'Elemental'} Res`
+        : `30%+ Movement Speed Boots + Life/ES + ${uncappedEle[0]?.name || 'Elemental'} Res`,
       reason: `Current boots only have ${bootsMsVal}% Movement Speed.`,
       tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots' }),
     });
@@ -1848,7 +1855,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
     if (emptyRuneCount > 0 && !item.mirrored && !/Ring|Amulet|Belt|Flask/i.test(item.slot)) {
       const suggestedRune = /Weapon/i.test(item.slot)
         ? 'Iron Rune (+20% Phys) or Elemental Damage Rune'
-        : (uncappedEle[0]?.rune || 'Body Rune (+25 Life) or Resistance Rune');
+        : (uncappedEle[0]?.rune || (isCi ? 'Energy Shield or Resistance Rune' : 'Body Rune (+25 Life) or Resistance Rune'));
       issues.push(`${emptyRuneCount > 1 ? `${emptyRuneCount} empty rune sockets` : 'Empty rune socket'} — drop in ${suggestedRune}`);
     }
     if (issues.length) {
@@ -1893,7 +1900,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
       });
     }
   }
-  if (level >= 50 && flasksList.length > 0) {
+  if (!isCi && level >= 50 && flasksList.length > 0) {
     const lifeFlask = flasksList.find((f) => /life/i.test(`${f.slot} ${f.baseType} ${f.name}`));
     if (lifeFlask && /lesser|medium|greater|grand|giant/i.test(`${lifeFlask.baseType} ${lifeFlask.name}`) && !/ultimate|colossal|gargantuan/i.test(`${lifeFlask.baseType} ${lifeFlask.name}`)) {
       bottlenecks.push({

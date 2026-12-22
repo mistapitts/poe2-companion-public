@@ -2590,15 +2590,15 @@
       "act": 3,
       "areaLevel": 41,
       "stepOrder": 27.65,
-      "questName": "Treasures of Utzaal (Reforging Bench)",
-      "requiredObjective": "Defeat Mektul, the Forgemaster to retrieve Oswald's Hammer and unlock the Reforging Bench (3-to-1 item/waystone upgrading)!",
+      "questName": "Treasures of Utzaal (Forgemaster's Bench)",
+      "requiredObjective": "Defeat Mektul, the Forgemaster to retrieve Oswald's Hammer and unlock the Forgemaster's Bench (Varric's Reforging Bench is unlocked in Act 1 in 1.0)!",
       "nextZone": "The Drowned City",
       "exitTip": "Pull the molten gold lever to open the boss arena; DPS Mektul before the advancing lava wall reaches the end of the corridor!",
       "bossTips": {
         "boss": "Mektul, the Forgemaster",
         "damageType": "Fire / Physical",
         "watchOut": "DPS race against the advancing molten gold wall! Pull Mektul OUT of the lava toward dry ground, dodge his fiery wave slams, and watch his delayed explosive mark.",
-        "special": "Turn in Hammer of Kamasa to Oswald in Ziggurat Encampment to unlock the Reforging Bench.",
+        "special": "Turn in Hammer of Kamasa to Oswald in Ziggurat Encampment to unlock the Forgemaster's Bench (Varric's Reforging Bench is now in Act 1).",
         "familyId": "mektul",
         "attacks": [
           {

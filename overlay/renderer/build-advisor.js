@@ -2719,6 +2719,7 @@
             ${p.summary ? `<div class="small muted" style="margin-top:3px;">${esc(p.summary)}</div>` : ''}
             ${bState.tradeModeChangedNotice ? `<div class="shopper-notice-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>ℹ Trade Purchase Type filter changed — results below are filtered locally from your previous search. Click <strong>Re-Shop Now</strong> to query PoE 2 Trade directly with this filter.</span><button type="button" id="build-shopper-reshop-mode-btn" class="btn btn-secondary btn-sm">↻ Re-Shop Now</button></div>` : ''}
             ${bState.planSkillMismatchNotice ? `<div class="shopper-notice-bar">ℹ ${esc(bState.planSkillMismatchNotice)}</div>` : ''}
+            ${p.ciFilterNotice ? `<div class="shopper-notice-bar">🛡 ${esc(p.ciFilterNotice)}</div>` : ''}
             ${p.parseWarning ? `<div class="shopper-warn-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span>⚠ ${esc(p.parseWarning)}</span><button type="button" id="build-shopper-retry-btn" class="btn btn-secondary btn-sm">↻ Retry Plan</button></div>` : ''}
             <div id="shopper-sim-progress-bar" class="shopper-sim-progress ${bState.shopperSimActive && bState.shopperSimProgress ? '' : 'hidden'}">${bState.shopperSimActive && bState.shopperSimProgress ? `⚙️ Testing live Trade listings in your local Path of Building 2 (${bState.shopperSimProgress.done}/${bState.shopperSimProgress.total}) — DPS &amp; EHP badges appear automatically as each finishes...` : ''}</div>
             ${bState.aiModelLabel ? `<div class="muted small" style="margin-top:3px;">Powered by ${esc(bState.aiModelLabel)}</div>` : ''}
@@ -4538,11 +4539,25 @@
           }
         }
 
+        const councilNotes = [];
+        if (typeof res.arbiterFallbackNotice === 'string' && res.arbiterFallbackNotice.trim()) {
+          councilNotes.push(`> ⚠ **Council Notice:** ${res.arbiterFallbackNotice.trim()}`);
+        }
+        if (Array.isArray(res.failedStages) && res.failedStages.length) {
+          const failedList = res.failedStages.map((st) => `${st.label || 'Slot'}: ${st.error || 'failed'}`).join('; ');
+          councilNotes.push(`> ⚠ **Some Council slots failed:** ${failedList}`);
+        }
+        const finalAnswerText = councilNotes.length
+          ? `${councilNotes.join('\n')}\n\n${res.answer || ''}`
+          : (res.answer || '');
+
         const assistantEntry = {
           role: 'assistant',
-          text: res.answer || '',
+          text: finalAnswerText,
           edition: res.edition || '',
           modelLabel: res.modelLabel || 'Build Coach',
+          arbiterFallbackNotice: res.arbiterFallbackNotice || '',
+          failedStages: Array.isArray(res.failedStages) ? res.failedStages : [],
           answerId: res.answerId || null,
           canRetrySmarter: Boolean(res.canRetrySmarter),
           smarterRetryLabel: res.smarterRetryLabel || 'Smarter AI',

@@ -2735,8 +2735,33 @@ async function lookupRitualItemByName(rawInput = '') {
     if (nm.includes(ql) && ql.length >= 4) return lineIdx * 10 + 3;
     return null;
   };
+  const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/i;
+  const scoreItemMatch = (it, q, lineIdx) => {
+    const baseScore = scoreMatch(it.name, q, lineIdx);
+    if (baseScore !== null) return baseScore;
+    const ql = String(q || '').toLowerCase();
+    const strippedVariantQ = ql.replace(/\b(?:runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (strippedVariantQ && strippedVariantQ !== ql && strippedVariantQ.length >= 3) {
+      const strippedScore = scoreMatch(it.name, strippedVariantQ, lineIdx);
+      if (strippedScore !== null) {
+        const hay = `${it.name || ''} ${it.baseType || ''} ${it.variant || ''} ${it.subLabel || ''} ${it.detailsId || ''}`.toLowerCase();
+        const wantedTokens = [...ql.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase());
+        return wantedTokens.some((tok) => hay.includes(tok)) ? strippedScore : strippedScore + 5;
+      }
+    }
+    const combinedLabels = [
+      [it.variant, it.name].filter(Boolean).join(' '),
+      [it.baseType, it.name].filter(Boolean).join(' '),
+      [it.name, it.baseType, it.variant].filter(Boolean).join(' '),
+    ];
+    for (const lbl of combinedLabels) {
+      const sc = scoreMatch(lbl, q, lineIdx);
+      if (sc !== null) return sc + 1;
+    }
+    return null;
+  };
+  const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
   try {
-    const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
     const results = await Promise.all(
       cats.map((cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat)}`).catch(() => null))
     );
@@ -2749,7 +2774,7 @@ async function lookupRitualItemByName(rawInput = '') {
       for (const it of list) {
         let bestScore = null;
         for (let idx = 0; idx < candidateLines.length; idx += 1) {
-          const sc = scoreMatch(it.name, candidateLines[idx], idx);
+          const sc = scoreItemMatch(it, candidateLines[idx], idx);
           if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
         }
         if (bestScore !== null) {
@@ -2761,19 +2786,28 @@ async function lookupRitualItemByName(rawInput = '') {
 
   if (priceSeq !== state.priceParseSeq) return;
 
-  const isSpecialVariantRow = (m) => /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(`${m.baseType || ''} ${m.variant || ''} ${m.detailsId || ''}`);
-  const wantsSpecialQuery = /\b(?:runemastered|runeforged|foulborn|reliquary|foil)\b/i.test(bestQuery);
+  const queryJoined = candidateLines.join(' ');
+  const isSpecialVariantRow = (m) => specialVariantRe.test(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`);
+  const wantsSpecialQuery = specialVariantRe.test(queryJoined);
+  const requestedSpecialTokens = [...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase());
+  const matchesRequestedSpecial = (m) => {
+    if (!requestedSpecialTokens.length) return false;
+    const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
+    return requestedSpecialTokens.some((tok) => hay.includes(tok));
+  };
   const seen = new Set();
   const uniqueMatches = matches
     .sort((a, b) =>
       a._score - b._score ||
-      (!wantsSpecialQuery ? (Number(isSpecialVariantRow(a)) - Number(isSpecialVariantRow(b))) : 0) ||
+      (wantsSpecialQuery
+        ? (Number(!matchesRequestedSpecial(a)) - Number(!matchesRequestedSpecial(b)))
+        : (Number(isSpecialVariantRow(a)) - Number(isSpecialVariantRow(b)))) ||
       Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
       Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length) ||
       Number(b.volume || 0) - Number(a.volume || 0)
     )
     .filter((m) => {
-      const k = `${String(m.name || '').toLowerCase()}|${String(m.baseType || '').toLowerCase()}|${String(m.variant || '').toLowerCase()}`;
+      const k = `${String(m.name || '').toLowerCase()}|${String(m.baseType || '').toLowerCase()}|${String(m.variant || '').toLowerCase()}|${String(m.detailsId || '').toLowerCase()}`;
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
@@ -3192,7 +3226,7 @@ function renderPublicCouncilSettingsEditor() {
     slots: [
       { provider: 'gemini', model: 'gemini-2.5-flash', effort: 'high' },
       { provider: 'openai', model: 'gpt-4o-mini', effort: 'high' },
-      { provider: 'anthropic', model: 'claude-sonnet-4-5-20250929', effort: 'high' },
+      { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
       { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
       { provider: 'openrouter', model: 'google/gemini-2.5-flash', effort: 'medium' },
     ],
@@ -3204,25 +3238,38 @@ function renderPublicCouncilSettingsEditor() {
   const providersList = state.providers.length
     ? state.providers
     : [
-        { id: 'gemini', name: 'Google Gemini' },
-        { id: 'openai', name: 'OpenAI' },
-        { id: 'anthropic', name: 'Anthropic Claude' },
-        { id: 'xai', name: 'xAI Grok' },
-        { id: 'openrouter', name: 'OpenRouter' },
-        { id: 'ollama', name: 'Ollama Local' },
+        { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
+        { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+        { id: 'anthropic', name: 'Anthropic Claude', defaultModel: 'claude-sonnet-5-6' },
+        { id: 'xai', name: 'xAI Grok', defaultModel: 'grok-3-mini' },
+        { id: 'openrouter', name: 'OpenRouter', defaultModel: 'google/gemini-2.5-flash' },
+        { id: 'ollama', name: 'Ollama Local', defaultModel: 'llama3.2' },
       ];
+  const defaultModelForProvider = (pid) => {
+    const saved = state.hubSettings?.aiModels?.[pid];
+    if (saved) return saved;
+    return providersList.find((p) => p.id === pid)?.defaultModel || '';
+  };
 
+  // Preserve unsaved edits across all 5 slots even when shrinking from 5 -> 2 -> 5!
+  if (!Array.isArray(state._draftCouncilSlots) || state._draftCouncilSlots.length !== 5) {
+    state._draftCouncilSlots = Array.from({ length: 5 }, (_, i) => ({
+      ...(mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' }),
+    }));
+  }
   const currentDomSlots = [];
   for (let i = 0; i < 5; i += 1) {
     const pEl = $(`ai-council-slot-${i}-provider`);
     const mEl = $(`ai-council-slot-${i}-model`);
     const eEl = $(`ai-council-slot-${i}-effort`);
-    const base = mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
-    currentDomSlots.push({
-      provider: pEl ? pEl.value : base.provider,
-      model: mEl ? mEl.value.trim() : base.model,
-      effort: eEl ? eEl.value : base.effort,
-    });
+    const draft = state._draftCouncilSlots[i] || mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const slotObj = {
+      provider: pEl ? pEl.value : draft.provider,
+      model: mEl ? mEl.value.trim() : draft.model,
+      effort: eEl ? eEl.value : draft.effort,
+    };
+    state._draftCouncilSlots[i] = slotObj;
+    currentDomSlots.push(slotObj);
   }
 
   editor.innerHTML = '';
@@ -3252,6 +3299,27 @@ function renderPublicCouncilSettingsEditor() {
     aOpt.textContent = `Slot ${i + 1} (${slot.provider} · ${slot.model || 'default'})`;
     if (i === prevArb) aOpt.selected = true;
     arbSel.appendChild(aOpt);
+
+    // Switching a slot's provider updates its model input to that provider's saved/default model immediately!
+    const pSel = $(`ai-council-slot-${i}-provider`);
+    const mInp = $(`ai-council-slot-${i}-model`);
+    const eSel = $(`ai-council-slot-${i}-effort`);
+    if (pSel && mInp) {
+      pSel.addEventListener('change', () => {
+        const nextProv = pSel.value;
+        const nextModel = defaultModelForProvider(nextProv);
+        mInp.value = nextModel;
+        state._draftCouncilSlots[i] = { provider: nextProv, model: nextModel, effort: eSel ? eSel.value : '' };
+        aOpt.textContent = `Slot ${i + 1} (${nextProv} · ${nextModel || 'default'})`;
+      });
+      mInp.addEventListener('input', () => {
+        state._draftCouncilSlots[i] = { provider: pSel.value, model: mInp.value.trim(), effort: eSel ? eSel.value : '' };
+        aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${mInp.value.trim() || 'default'})`;
+      });
+      eSel?.addEventListener('change', () => {
+        state._draftCouncilSlots[i] = { provider: pSel.value, model: mInp.value.trim(), effort: eSel.value };
+      });
+    }
   }
   arbSel.value = String(prevArb);
 }
@@ -4366,6 +4434,7 @@ async function init() {
     state.providers = pRes.providers || [];
     state.hubSettings = sRes.settings;
     updateActiveProviderPill();
+    syncInlineBuildCouncilControls();
   } catch { /* ignore */ }
 
   if (!state.clientConfig?.slimMode) loadKbList();

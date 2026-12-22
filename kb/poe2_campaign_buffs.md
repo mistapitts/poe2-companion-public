@@ -2,12 +2,13 @@
 
 ## Act 1 - Clearfell, Freythorn & Ogham Manor Permanent Buffs
 Zone: Clearfell, Hunting Grounds, Freythorn, Ogham Farmlands, Ogham Village, Ogham Manor
-Tags: act 1, spirit, cold resistance, life, passive points, salvage bench
+Tags: act 1, spirit, cold resistance, life, passive points, salvage bench, reforging bench, varric
 - **Beira of the Rotten Pack (Clearfell):** +10% Cold Resistance (Permanent).
 - **The Crowbell (Hunting Grounds):** +2 Weapon Set Passive Skill Points.
 - **The King in the Mists (Freythorn):** Gembloom Skull → **+30 Permanent Maximum Spirit**.
 - **Una's Lute (Ogham Farmlands → turn in to Una):** +2 Weapon Set Passive Skill Points.
 - **Renly's Tools / Finding the Forge (Ogham Village → turn in to Renly):** Unlocks the **Salvage Bench**.
+- **Varric's Reforging Bench (Act 1 Conquerors 1.0):** Unlocks in Act 1 (Mektul in Act 3 now unlocks the **Forgemaster's Bench**).
 - **Candlemass, the Living Rite (Ogham Manor):** +20 Flat Maximum Life (Permanent).
 
 ## Act 2 - Vastiri Desert Permanent Buffs & Ancient Vows

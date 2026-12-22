@@ -578,12 +578,13 @@ class CurrencyRatesClient {
             }
           }
         } else {
-          const pool = matches.filter((it) => !isSpecialRow(it));
-          const preferred = pool.length ? pool : matches;
-          if (preferred.length) {
-            preferred.sort((a, b) => Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
+          // Name-only lookup: NEVER silently fall back to a Runemastered/Foil special variant
+          // when normal listings are absent (unless the caller explicitly queried a special variant).
+          const pool = wantsSpecialBase ? matches : matches.filter((it) => !isSpecialRow(it));
+          if (pool.length) {
+            pool.sort((a, b) => Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
               Number(b.volume || 0) - Number(a.volume || 0));
-            hit = preferred[0];
+            hit = pool[0];
           }
         }
         if (hit) {

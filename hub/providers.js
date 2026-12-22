@@ -49,7 +49,7 @@ const PROVIDERS = {
     supportsVision: true,
     supportsAudio: false,
     supportsSearchGrounding: false,
-    defaultModel: 'claude-sonnet-4-5-20250929',
+    defaultModel: 'claude-sonnet-5-6',
     notes: 'Supports item text and screenshots (type your question or use browser dictation).',
   },
   xai: {
@@ -425,14 +425,22 @@ async function callAiProvider({
     content.push({ type: 'text', text: userPrompt });
 
     const effort = String(reasoningEffort || '').toLowerCase();
+    const supportsEffort = /claude-(?:opus|sonnet)-(?:4(?:-[56]|\.[56])|5)/i.test(chosenModel);
+    const supportsMaxEffort = /claude-(?:opus|sonnet)-5|claude-opus-4(?:-[6]|\.6)/i.test(chosenModel);
     const anthropicBody = {
       model: chosenModel,
-      max_tokens: 4096,
+      max_tokens: supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? 16384 : 4096,
       system: systemPrompt,
       messages: [{ role: 'user', content }],
     };
-    if (['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) && /claude-(?:opus|sonnet)-(?:4|5)/i.test(chosenModel)) {
-      const anthropicEffortMap = { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'max' };
+    if (supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
+      const anthropicEffortMap = {
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: supportsMaxEffort ? 'xhigh' : 'high',
+        max: supportsMaxEffort ? 'max' : 'high',
+      };
       anthropicBody.output_config = { effort: anthropicEffortMap[effort] };
     }
     const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
@@ -489,13 +497,18 @@ async function callAiProvider({
       ]
     : effectiveUserPrompt;
 
-  const isReasoningModel = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(chosenModel);
+  const bareModel = chosenModel.includes('/') ? chosenModel.split('/').pop() : chosenModel;
+  const isReasoningModel = /^(?:o1|o3|o4|gpt-5|gpt-6)/i.test(bareModel);
+  const supportsXhighEffort = /^(?:gpt-6|gpt-5(?:\.[2-9]|-pro))/i.test(bareModel) && !/mini|nano/i.test(bareModel);
+  const supportsMaxEffortOpenAi = /^gpt-6/i.test(bareModel) && !/mini|nano/i.test(bareModel);
   const effort = String(reasoningEffort || '').toLowerCase();
   const mappedOpenAiEffort = ['low', 'medium', 'high'].includes(effort)
     ? effort
-    : (effort === 'xhigh' || effort === 'max')
-      ? (/^(?:gpt-5|gpt-6)/i.test(chosenModel) ? 'xhigh' : 'high')
-      : '';
+    : effort === 'xhigh'
+      ? (supportsXhighEffort ? 'xhigh' : 'high')
+      : effort === 'max'
+        ? (supportsMaxEffortOpenAi ? 'max' : (supportsXhighEffort ? 'xhigh' : 'high'))
+        : '';
   const body = {
     model: chosenModel,
     ...(provider === 'openai' ? { store: false } : {}),

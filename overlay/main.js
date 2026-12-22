@@ -42,6 +42,10 @@ const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
 } = require('./pause-guard');
+const {
+  detectPoe2WasdMode,
+  resolveEffectivePriceCheckHotkey,
+} = require('./wasd-guard');
 
 const pobEngine = new Pob2HeadlessEngine();
 let mainWindow = null;
@@ -675,7 +679,10 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
 
     const ocrText = await winInput.ocrImageFile(tmpPath, 1050);
     if (ocrText === null || !String(ocrText).trim()) return 'unknown';
-    return detectPoe2PausedFromOcrText(ocrText).paused;
+    const pausedInfo = detectPoe2PausedFromOcrText(ocrText);
+    if (pausedInfo.paused) return true;
+    if (pausedInfo.uncertain) return 'unknown';
+    return false;
   } catch {
     return 'unknown';
   } finally {
@@ -901,10 +908,16 @@ function registerPrimaryHotkeys(cfg) {
     }
   };
 
+  const wasdDetected = detectPoe2WasdMode();
+  const effectivePriceCheckKey = resolveEffectivePriceCheckHotkey({
+    wasdDetected,
+    savedHotkey: hk.priceCheck,
+    customized: Boolean(cfg.priceCheckHotkeyCustomized),
+  });
   tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false }));
   tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true }));
   tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true }));
-  tryReg('Price Check', hk.priceCheck, () => triggerPriceCheck());
+  tryReg('Price Check', effectivePriceCheckKey, () => triggerPriceCheck());
   tryReg('Open Overlay', hk.drawer, async () => {
     const pauseInfo = await maybePausePoe2BeforeOpening();
     dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });

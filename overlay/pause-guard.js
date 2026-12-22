@@ -1,8 +1,8 @@
 /**
- * Local Auto-Pause heuristics:
- * 1) Recognizes Town & Hideout zones to skip unnecessary pause attempts.
- * 2) Recognizes PoE2 pause screens (Escape menu, Passive Tree, Atlas Tree, World Map)
- *    from Windows built-in offline OCR text to reduce accidental unpause risk.
+ * Smart Auto-Pause safety checks (100% read-only & GGG-safe):
+ * 1) Recognizes safe Town & Hideout zones so Auto-Pause skips when you can't die.
+ * 2) Recognizes PoE2 pause screens (Escape menu, Passive Tree, Atlas Tree) from
+ *    Windows built-in offline OCR text so Auto-Pause never accidentally unpauses!
  */
 
 const SAFE_TOWN_NAMES = new Set([
@@ -15,7 +15,6 @@ const SAFE_TOWN_NAMES = new Set([
   'kingsmarch',
   'ruins of kingsmarch',
   'the ruins of kingsmarch',
-  'oriath harbour',
   'the hideaway',
   'all that remains',
   'ziggurat refuge',
@@ -41,8 +40,8 @@ function normalizePauseKey(raw = 'p') {
 }
 
 const ESCAPE_MENU_MARKERS = [
-  /\bRESUME\b/,
-  /\bOPTIONS\b/,
+  /\bRESUME(?:\s+GAME)?\b/,
+  /\bOPTIONS(?:\s+MENU)?\b/,
   /\bCHARACTER\s+SELECT(?:ION)?\b/,
   /\bEXIT\s+TO\s+LOG\s*IN\b/,
   /\bEXIT\s+PATH\s+OF\s+EXILE\b/,
@@ -50,15 +49,26 @@ const ESCAPE_MENU_MARKERS = [
   /\bMICROTRANSACTIONS\b/,
 ];
 
-const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME|OPTIONS|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b)/i;
+const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-|./\\[\]():\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b|[.!|•·\-–—\s]*$)/i;
 
-const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME|OPTIONS|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?\s*$/i;
+// Canonical standalone PoE 2 pause & panel labels recognized in ANY capitalization (UPPER / Title / Sentence / lower)
+// BEFORE generic lowercase-prose rejection, so chat-context ambiguity checks never miss sentence/lowercase controls
+// while still ignoring ordinary conversational fragments like "any options?" or "resume later".
+const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-|./\\[\]()\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN|\s+PATH\s+OF\s+EXILE)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?[.!|•·\-–—\]\[()~\s]*$/i;
 
 const STRONG_CHAT_STARTER_RE = /^(?:\[(?:Global|Trade|Party|Guild|Whisper|Local)\b|(?:C|I|l|\()\s*(?:Global|Trade|Party|Guild|Whisper|Local)\s*[\])]|<[\p{L}\p{M}0-9_ -]{1,16}>\s*[^:]+:|(?:From|To)\s+[^:]+:|\d{1,2}:\d{2}(?::\d{2})?\s+|:?\s*(?:YOU\s+HAVE\s+RECEIVED|QUEST\s+(?:UPDATED|COMPLETE))\b)/iu;
 const PREFIX_OR_SPEAKER_CHAT_STARTER_RE = /^(?:[@#$%&]|[\p{L}][\p{L}\p{M}0-9_ -]{1,28}:\s+)/iu;
 
 function normalizeLexicalOcrLine(line) {
   return String(line || '').normalize('NFC').trim();
+}
+
+function stripEdgeMarks(line) {
+  return normalizeLexicalOcrLine(line)
+    .replace(/^[+•·@#*~\-|./\\[\]():!'"`<>_=,\s]+/, '')
+    .replace(/[+•·@#*~\-|./\\[\]():!'"`<>_=,\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function isChatStarterLine(line) {
@@ -72,16 +82,18 @@ function isChatStarterLine(line) {
 const CONVERSATIONAL_PROSE_RE = /\b(?:WTS|WTB|LFG|QUEST\s+UPDATED|COMPLETE\s+THE\s+TRIAL|EARN\s+ASCENDANCY|YOU\s+HAVE\s+RECEIVED|AFTER\s+THAT|LAST\s+TIME|FROM\s+THE|DOES\s+ANYONE|HOW\s+TO|HEADING\s+LAST|AND\s+GET|TRY\s+CLICKING|LOOK\s+UNDER|I\s+(?:CHECKED|THINK|WANT|FINISHED|AM|WAS|JUST))\b/i;
 
 function isMenuControlClusterLine(line) {
-  const t = normalizeLexicalOcrLine(line);
+  const t = stripEdgeMarks(line);
   if (!t || CONVERSATIONAL_PROSE_RE.test(t)) return false;
   const upper = t.toUpperCase();
   let escHits = 0;
   for (const re of ESCAPE_MENU_MARKERS) {
     if (re.test(upper)) escHits += 1;
   }
-  if ((/\bGAME\s+PAUSED\b/.test(upper) && escHits >= 1) || escHits >= 2) {
+  if ((/\b(?:GAME\s+PAUSED|PAUSED)\b/.test(upper) && escHits >= 1) || escHits >= 2) {
+    // Reject natural chat sentences mentioning pause/menu words ("my game paused itself, hit resume twice")
+    // while accepting merged OCR menu rows ("Game paused resume options", "PAUSED RESUME").
     const stripped = upper
-      .replace(/\b(?:GAME\s+PAUSED|PAUSED|RESUME|OPTIONS|CHARACTER\s+SELECT(?:ION)?|EXIT\s+TO\s+LOG\s*IN|EXIT\s+PATH\s+OF\s+EXILE|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS)\b/g, ' ')
+      .replace(/\b(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT\s+TO\s+LOG\s*IN|EXIT\s+PATH\s+OF\s+EXILE|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS)\b/g, ' ')
       .replace(/[^A-Z0-9]+/g, ' ').trim();
     return stripped.length === 0;
   }
@@ -95,21 +107,26 @@ function isLikelyProseSentence(line) {
   if (CONVERSATIONAL_PROSE_RE.test(t)) return true;
   const words = t.split(/\s+/).filter(Boolean);
   const lowercaseWords = words.filter((w) => /^[a-z]{2,}[.,!?]?$/.test(w));
+  // Natural chat sentences have multiple lowercase words (whereas PoE 2 UI menus/headers are Title/UPPER case).
   return lowercaseWords.length >= 3;
 }
 
 function isPauseUiCandidateLine(line) {
   const t = normalizeLexicalOcrLine(line);
   if (!t) return false;
+  // 1. Exact canonical menu / partial-panel labels and merged menu clusters match in ANY capitalization before prose rejection.
   if (EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || isMenuControlClusterLine(t)) return true;
   if (isLikelyProseSentence(t)) return false;
   if (PAUSE_UI_LABEL_PREFIX_RE.test(t)) return true;
   const upper = t.toUpperCase();
+  // 2. Multi-button Escape menu lines (require 2+ distinct menu controls so single-word chat fragments
+  //    like "any options?" or "resume later" never block Auto-Pause).
   let escHits = 0;
   for (const re of ESCAPE_MENU_MARKERS) {
     if (re.test(upper)) escHits += 1;
   }
   if (escHits >= 2) return true;
+  // 3. Uppercase World Map act headings (e.g. "ACT 1 THE GRELWOOD") or multi-token panel headers.
   if (/^ACT\s+[1-6]\s+[A-Z][A-Z'\s-]{2,32}$/.test(t)) return true;
   return /\b(?:GAME\s+PAUSED|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+PASSIVE|SHOW\s+POINTS\s+OF\s+INTEREST|REFUND\s+PASSIVES?|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE)\b/i.test(upper);
 }
@@ -130,9 +147,12 @@ function normalizePauseOcrRows(ocrInput, options = {}) {
   }
 
   const kept = [];
+  // Persist active spatial chat columns across the entire frame so interleaved HUD rows
+  // in another column can be accepted cleanly without erasing left-column chat provenance.
   const chatColumns = [];
   let unlocatedChatActive = false;
   let ambiguousChatOverlap = false;
+  let noisyMenuAmbiguous = false;
   const hasGeometry = Boolean(imageSize && Number(imageSize.width) > 0 && Number(imageSize.height) > 0);
   const isInBottomLeftChatRegion = (bounds) => Boolean(
     hasGeometry && bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) &&
@@ -169,11 +189,13 @@ function normalizePauseOcrRows(ocrInput, options = {}) {
   for (const row of rawRows) {
     const rawTrimmed = String(row.text || '').trim();
     const t = normalizeLexicalOcrLine(row.text);
+    // Never treat a blank separator line as proof that chat context ended.
     if (!t) continue;
     const rowHasBounds = Boolean(row.bounds && Number.isFinite(row.bounds.x) && Number.isFinite(row.bounds.y));
     const inChatRegion = isInBottomLeftChatRegion(row.bounds);
     const starter = isChatStarterLine(t);
 
+    // 1. Bottom-left chat box region: never confirm pause; flag genuine UI overlaps as uncertain.
     if (inChatRegion) {
       if (!starter && isPauseUiCandidateLine(t)) {
         ambiguousChatOverlap = true;
@@ -187,6 +209,7 @@ function normalizePauseOcrRows(ocrInput, options = {}) {
       continue;
     }
 
+    // 2. Unequivocal chat starters (ignoring decorative UI prefixes like "@ SKILL POIéTS:", "# PASSIVE SKILLS", "II Weapon Set:").
     if (starter) {
       if (hasGeometry && rowHasBounds) {
         recordBoundedChatStarter(row.bounds);
@@ -196,6 +219,12 @@ function normalizePauseOcrRows(ocrInput, options = {}) {
       continue;
     }
 
+    // 3. Spatial chat-column matching & degraded/text-only chat context protection:
+    //    - Bounded rows adjacent to any active spatial chat column stay attributed to that chat column
+    //      even when unrelated center/right HUD rows were interleaved earlier in OCR order.
+    //    - Unbounded rows (plain-text fallback or missing '-' bounds) cannot prove separation once any
+    //      chat starter has been seen, and mark unlocatedChatActive so later rows cannot claim separation either.
+    //    - Independent bounded rows (when no unlocated chat is active) are accepted WITHOUT destroying chatColumns.
     if (hasGeometry && rowHasBounds) {
       const matchedCol = findMatchingChatColumn(row.bounds);
       if (matchedCol) {
@@ -213,33 +242,54 @@ function normalizePauseOcrRows(ocrInput, options = {}) {
       continue;
     }
 
-    if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(t)) && !isLikelyProseSentence(t)) {
-      kept.push(rawTrimmed);
+    // 4. Preserve genuine PoE 2 UI panel labels (e.g. "@ SKILL POIéTS:", "# PASSIVE SKILLS", "II Weapon Set:", "| GAME PAUSED", "GAME PAUSED.").
+    const cleaned = stripEdgeMarks(t);
+    if ((EXACT_CANONICAL_PAUSE_LABEL_RE.test(t) || EXACT_CANONICAL_PAUSE_LABEL_RE.test(cleaned) || isMenuControlClusterLine(cleaned) || PAUSE_UI_LABEL_PREFIX_RE.test(t) || PAUSE_UI_LABEL_PREFIX_RE.test(cleaned)) && !isLikelyProseSentence(t)) {
+      kept.push(cleaned || rawTrimmed);
       continue;
     }
 
+    // 5. Drop standalone conversational prose lines (including ALL-CAPS chat sentences that mention
+    //    pause/menu words like "MY GAME PAUSED ITSELF, HIT RESUME TWICE" or "RESUME OPTIONS LATER").
+    //    If a non-prose HUD/menu row carries a pause/menu keyword alongside extra non-chat HUD text
+    //    (e.g. "GAME PAUSED THE GRELWOOD"), flag noisyMenuAmbiguous so Auto-Pause returns uncertain
+    //    instead of blindly dispatching a pause key into an already-paused screen.
     if (isLikelyProseSentence(t)) {
+      continue;
+    }
+    const upperLine = cleaned.toUpperCase();
+    const mentionsMenuTerm = /\b(?:GAME\s+PAUSED|PAUSED)\b/.test(upperLine) || ESCAPE_MENU_MARKERS.some((re) => re.test(upperLine));
+    if (mentionsMenuTerm && !EXACT_CANONICAL_PAUSE_LABEL_RE.test(cleaned) && !isMenuControlClusterLine(cleaned)) {
+      const hasAllCapsChatWords = /\b(?:MY|ITSELF|TWICE|LATER|PLEASE|THANKS|SORRY|BRO|DUDE|LOL|LMAO|WAIT|WHY|DID|WAS|WERE|JUST|ALREADY|HOLD|STOP|HIT|PRESS|CLICK|TRY|CHECK|ANY|SOME)\b/.test(upperLine);
+      if (!hasAllCapsChatWords) {
+        noisyMenuAmbiguous = true;
+      }
       continue;
     }
     kept.push(rawTrimmed);
   }
-  return { kept, ambiguousChatOverlap };
+  return { kept, ambiguousChatOverlap, noisyMenuAmbiguous };
 }
 
 function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   if (!ocrInput || (typeof ocrInput !== 'string' && typeof ocrInput !== 'object')) {
     return { paused: false, reason: null };
   }
-  const { kept: uiLines, ambiguousChatOverlap } = normalizePauseOcrRows(ocrInput, options);
-  const nonChatNorm = uiLines.join(' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  const { kept: uiLines, ambiguousChatOverlap, noisyMenuAmbiguous } = normalizePauseOcrRows(ocrInput, options);
+  const upperRows = uiLines.map((row) => String(row || '').replace(/\s+/g, ' ').trim().toUpperCase()).filter(Boolean);
+  const nonChatNorm = upperRows.join(' ').trim();
   if (!nonChatNorm) {
-    return ambiguousChatOverlap ? { paused: false, uncertain: true, reason: 'chat-overlap-ambiguous' } : { paused: false, reason: null };
+    if (ambiguousChatOverlap) return { paused: false, uncertain: true, reason: 'chat-overlap-ambiguous' };
+    if (noisyMenuAmbiguous) return { paused: false, uncertain: true, reason: 'noisy-menu-ambiguous' };
+    return { paused: false, reason: null };
   }
 
+  // 1. Explicit PoE2 pause banner
   if (/\bGAME\s+PAUSED\b/.test(nonChatNorm)) {
     return { paused: true, reason: 'game-paused-banner' };
   }
 
+  // 2. Escape menu button cluster (require 2+ distinct menu items to avoid item-tooltip false positives)
   let escMatches = 0;
   for (const re of ESCAPE_MENU_MARKERS) {
     if (re.test(nonChatNorm)) escMatches += 1;
@@ -248,24 +298,34 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
     return { paused: true, reason: 'escape-menu' };
   }
 
+  // 3. Explicit PAUSED word paired with at least one Escape menu button
   if (/\bPAUSED\b/.test(nonChatNorm) && escMatches >= 1) {
     return { paused: true, reason: 'paused-with-menu' };
   }
 
+  // 4. Full-screen solo pause trees & World Map (opening P or U pauses solo combat cleanly!)
   if (
     /\bATLAS\s+(?:PASSIVE|SKILL)\s+TREE\b|\bATLAS\s+PASSIVE\b/.test(nonChatNorm) ||
     (/\bATLAS\s+TREE\b/.test(nonChatNorm) && /\b(?:POINTS?|PASSIVE|SEARCH)\b|\b\d+\s*\/\s*\d+\b/.test(nonChatNorm))
   ) {
     return { paused: true, reason: 'atlas-tree' };
   }
+  if (/\bATLAS\s+TREE\b/.test(nonChatNorm)) {
+    return { paused: false, uncertain: true, reason: 'atlas-tree-partial' };
+  }
 
-  const hasPassiveHeader = /\bPASSI?[A-Z0-9]{1,4}\s+SKILLS?\b(?!\s+(?:POINTS?|IN\s+RADIUS)\b)|(?<!\bATLAS\s+)\bPASSIVE\s+TREE\b/.test(nonChatNorm);
-  const hasSkillPointsPanel = /\bSKILL\s+POI\S{0,3}TS?\b/.test(nonChatNorm);
-  const hasAscendancyPointsPanel = /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(nonChatNorm);
-  const hasWeaponSetPanel = /\bWEAPON\s+SET\s*(?::|\b(?:1|2|I|II)\b)/.test(nonChatNorm);
-  const hasRefundPassives = /\bREFUND\s+PASSIVES?\b/.test(nonChatNorm);
-  const hasPointsAvailable = /\bPOINTS?\s+AVAILABLE\b/.test(nonChatNorm);
-  const hasSearchHere = /\bSEARCH\s+HERE\b/.test(nonChatNorm);
+  // Evaluate independent OCR rows so separate rows ("PASSIVE SKILLS" + "POINTS AVAILABLE")
+  // never collide into "PASSIVE SKILLS POINTS" when joined across line boundaries, while still
+  // rejecting single-row "Weapon Set Passive Skill Points" and Time-Lost Jewel "Passive Skills in Radius".
+  const hasPassiveHeader = upperRows.some((row) =>
+    /\bPASSI?[A-Z0-9]{1,4}\s+SKILLS?\b(?!\s+(?:POINTS?|IN\s+RADIUS)\b)|(?<!\bATLAS\s+)\bPASSIVE\s+TREE\b/.test(row)
+  );
+  const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row));
+  const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
+  const hasWeaponSetPanel = upperRows.some((row) => /\bWEAPON\s+SET\s*(?::|\b(?:1|2|I|II)\b)/.test(row));
+  const hasRefundPassives = upperRows.some((row) => /\bREFUND\s+PASSIVES?\b/.test(row));
+  const hasPointsAvailable = upperRows.some((row) => /\bPOINTS?\s+AVAILABLE\b/.test(row));
+  const hasSearchHere = upperRows.some((row) => /\bSEARCH\s+HERE\b/.test(row));
 
   const distinctPanelHits =
     Number(hasSkillPointsPanel) +
@@ -280,7 +340,7 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   ) {
     return { paused: true, reason: 'passive-tree' };
   }
-  if (hasPassiveHeader || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
+  if (hasPassiveHeader || hasRefundPassives || distinctPanelHits >= 2 || (distinctPanelHits >= 1 && (hasSearchHere || hasPointsAvailable))) {
     return { paused: false, uncertain: true, reason: 'passive-tree-partial' };
   }
 
@@ -295,6 +355,9 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   if (ambiguousChatOverlap) {
     return { paused: false, uncertain: true, reason: 'chat-overlap-ambiguous' };
   }
+  if (noisyMenuAmbiguous) {
+    return { paused: false, uncertain: true, reason: 'noisy-menu-ambiguous' };
+  }
 
   return { paused: false, reason: null };
 }
@@ -308,6 +371,12 @@ const CHAR_DEF_MARKERS = [
   /\bRESISTANCES\b/,
 ];
 
+/**
+ * Detects whether Path of Exile 2 currently has a left-side or full-screen UI panel open
+ * (Stash, Vendor/Merchant, Salvage, Reforge, Currency Exchange, Trade, World Map,
+ * Character Sheet, Skills, Passive/Atlas Tree, Social, Cosmetics) so the top-left
+ * Zone Guide can automatically collapse into a slim single-row bar out of the way!
+ */
 function detectPoe2LeftPanelFromOcrText(ocrText) {
   if (!ocrText || typeof ocrText !== 'string') {
     return { open: false, panel: null };
@@ -315,6 +384,8 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
   const norm = ocrText.replace(/\s+/g, ' ').trim().toUpperCase();
   if (!norm) return { open: false, panel: null };
 
+  // 1. Check specific Stash / Vendor / Bench panels BEFORE generic Inventory so screens
+  //    showing both STASH and INVENTORY classify specifically as 'stash' / 'vendor-or-bench'.
   if (/\b(?:GUILD\s+)?STASH\b/.test(norm)) {
     return { open: true, panel: 'stash' };
   }
@@ -325,6 +396,7 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
     return { open: true, panel: 'stash-or-inventory' };
   }
 
+  // 2. World Map (U)
   if (
     (/\bWORLD\b/.test(norm) && /\bQUESTS\b/.test(norm)) ||
     /\bSHOW\s+POINTS\s+OF\s+INTEREST\b/.test(norm)
@@ -332,16 +404,19 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
     return { open: true, panel: 'world-map' };
   }
 
+  // 3. Passive Tree / Atlas Tree
   if (/\bPASSIVE\s+SKILLS?\b/.test(norm) || /\bATLAS\s+(?:PASSIVE|SKILL)\b/.test(norm)) {
     return { open: true, panel: 'passive-tree' };
   }
 
+  // 4. Character Sheet (C) — require 2+ attributes + 1+ defence stat (zero combat/guide false positives)
   const attrCount = CHAR_ATTR_MARKERS.filter((re) => re.test(norm)).length;
   const defCount = CHAR_DEF_MARKERS.filter((re) => re.test(norm)).length;
   if (attrCount >= 2 && defCount >= 1) {
     return { open: true, panel: 'character-sheet' };
   }
 
+  // 5. Skills Panel (G)
   if (
     /\bSKILL\s+GEMS\b/.test(norm) ||
     /\bEQUIPPED\s+SKILLS\b/.test(norm) ||
@@ -350,6 +425,7 @@ function detectPoe2LeftPanelFromOcrText(ocrText) {
     return { open: true, panel: 'skills' };
   }
 
+  // 6. Social (S) / Cosmetics (K)
   if (/\bSOCIAL\b/.test(norm) && (/\bFRIENDS\b/.test(norm) || /\bPARTY\b/.test(norm) || /\bGUILD\b/.test(norm))) {
     return { open: true, panel: 'social' };
   }

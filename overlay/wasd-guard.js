@@ -12,8 +12,28 @@ const PRICE_CHECK_PRESETS = new Set([
   'CommandOrControl+D',
 ]);
 
+function getCandidatePoe2ConfigPaths() {
+  const candidates = [];
+  const addDocs = (docsDir) => {
+    if (!docsDir || typeof docsDir !== 'string') return;
+    const full = path.join(docsDir, 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini');
+    if (!candidates.includes(full)) candidates.push(full);
+  };
+  const home = os.homedir();
+  addDocs(path.join(home, 'Documents'));
+  if (process.env.USERPROFILE) addDocs(path.join(process.env.USERPROFILE, 'Documents'));
+  for (const envKey of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
+    if (process.env[envKey]) addDocs(path.join(process.env[envKey], 'Documents'));
+  }
+  addDocs(path.join(home, 'OneDrive', 'Documents'));
+  return candidates;
+}
+
 function getDefaultPoe2ConfigPath() {
-  return path.join(os.homedir(), 'Documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini');
+  const candidates = getCandidatePoe2ConfigPaths();
+  return candidates.find((p) => {
+    try { return fs.existsSync(p); } catch { return false; }
+  }) || candidates[0];
 }
 
 function parsePoe2WasdFromIni(iniText) {
@@ -21,15 +41,25 @@ function parsePoe2WasdFromIni(iniText) {
   return /^\s*user_input_mode\s*=\s*wasd\b/im.test(iniText);
 }
 
-function detectPoe2WasdMode(configPath = getDefaultPoe2ConfigPath()) {
-  try {
-    if (!configPath || !fs.existsSync(configPath)) return null;
-    const raw = fs.readFileSync(configPath, 'utf8');
-    if (!/^\s*user_input_mode\s*=/im.test(raw)) return null;
-    return parsePoe2WasdFromIni(raw);
-  } catch {
-    return null;
+function detectPoe2WasdMode(configPath = null) {
+  const pathsToCheck = configPath ? [configPath] : getCandidatePoe2ConfigPaths();
+  for (const candidate of pathsToCheck) {
+    try {
+      if (!candidate || !fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const m = raw.match(/^\s*user_input_mode\s*=\s*([^\r\n;#]*)/im);
+      if (!m) return null;
+      const val = String(m[1] || '').trim().toLowerCase();
+      if (!val) return null;
+      if (val === 'wasd') return true;
+      if (/^(?:mouse|click(?:_to_move)?|keyboard_and_mouse|keyboard|controller|gamepad)$/.test(val)) return false;
+      // Unknown / incomplete value: treat as uncertain (null) rather than confirmed non-WASD.
+      return null;
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 function hotkeyUsesWasdMoveKey(accelerator) {
@@ -73,6 +103,7 @@ function formatHotkeyDisplay(accelerator) {
 
 module.exports = {
   PRICE_CHECK_PRESETS,
+  getCandidatePoe2ConfigPaths,
   getDefaultPoe2ConfigPath,
   parsePoe2WasdFromIni,
   detectPoe2WasdMode,

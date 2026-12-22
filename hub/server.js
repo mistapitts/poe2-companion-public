@@ -4,7 +4,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig } = require('./config');
+const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
@@ -698,7 +698,9 @@ function createLocalHubServer({
     let ninjaMatch = null;
     try {
       const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
-      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, enriched.baseType);
+      // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
+      const lookupBase = parsed.baseType || enriched.baseType;
+      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, lookupBase);
       if (hit) {
         const stackCount = craftEval.stackCount || 1;
         const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
@@ -887,8 +889,14 @@ function createLocalHubServer({
         return res.status(400).json({ error: 'Invalid budget, league, or targetBuildInput format.' });
       }
 
-      const equippedItems = Array.isArray(build.equippedItems) ? build.equippedItems : (Array.isArray(build.items) ? build.items : null);
-      if (Number(build.level || 0) >= 5 && Array.isArray(equippedItems) && equippedItems.length === 0) {
+      const equippedCount = Array.isArray(build.equippedItems)
+        ? build.equippedItems.length
+        : Array.isArray(build.items)
+          ? build.items.length
+          : (build.equipped && typeof build.equipped === 'object' && !Array.isArray(build.equipped))
+            ? Object.values(build.equipped).filter(Boolean).length
+            : null;
+      if (Number(build.level || 0) >= 5 && equippedCount === 0) {
         return res.json({
           ok: true,
           mode: 'import-incomplete',
@@ -1042,6 +1050,7 @@ function createLocalHubServer({
       const normalizeShoppingOptions = (rawOpts) => {
         const clean = {};
         if (!rawOpts || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) return clean;
+        const genericUniqueRe = /^(?:unique|best|budget|recommended|upgrade|bis|endgame|cheap)\b/i;
         for (const k of ['A', 'B', 'C', 'D']) {
           const opt = rawOpts[k];
           if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue;
@@ -1049,12 +1058,22 @@ function createLocalHubServer({
             ? opt.items
                 .filter((it) => it && typeof it === 'object' && !Array.isArray(it))
                 .map((it) => {
-                  const uniqueName = normalizeUniqueName(it.uniqueName);
-                  return {
+                  const rawTitle = String(it.title || it.name || '').trim();
+                  let uniqueName = normalizeUniqueName(it.uniqueName);
+                  const isUniqueKind = /^unique(?:\b|$)/i.test(String(it.kind || '').trim());
+                  if (!uniqueName && isUniqueKind && rawTitle && normalizeUniqueName(rawTitle) && !genericUniqueRe.test(rawTitle)) {
+                    uniqueName = rawTitle.replace(/\s*\([^)]{1,30}\)\s*$/, '').trim();
+                  }
+                  const next = {
                     ...it,
                     uniqueName,
-                    kind: isUniqueItemCard({ ...it, uniqueName }) ? 'Unique' : (it.kind || 'Rare Blueprint'),
+                    kind: (uniqueName || isUniqueKind) ? 'Unique' : (it.kind || 'Rare Blueprint'),
                   };
+                  if (isUniqueKind && !uniqueName) {
+                    next.tradeSearchStatus = 'invalid_unique';
+                    next.tradeSearchNote = 'Unique item name was missing or a placeholder, so no generic Trade search was run.';
+                  }
+                  return next;
                 })
             : [];
           clean[k] = { ...opt, items };
@@ -1101,6 +1120,29 @@ function createLocalHubServer({
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
           const cleanUnique = normalizeUniqueName(item.uniqueName);
           const itemIsUnique = isUniqueItemCard(item);
+          const hasCiIncompatibleFilter = [targetMods, targetStats, item.targetMods]
+            .some((arr) => Array.isArray(arr) && arr.some((e) => e && typeof e === 'object' && e.ciIncompatible === true));
+
+          if (isCiBuild && hasCiIncompatibleFilter) {
+            item.tradeUrl = null;
+            item.liveListings = [];
+            item.extraListingIds = [];
+            item.liveQueryId = '';
+            item.tradeMode = tradeMode;
+            item.tradeSearchStatus = 'ci_blocked';
+            item.tradeSearchNote = 'Contains a required Life modifier incompatible with Chaos Inoculation, so no Trade search was run.';
+            continue;
+          }
+          if (itemIsUnique && !cleanUnique) {
+            item.tradeUrl = null;
+            item.liveListings = [];
+            item.extraListingIds = [];
+            item.liveQueryId = '';
+            item.tradeMode = tradeMode;
+            item.tradeSearchStatus = 'invalid_unique';
+            item.tradeSearchNote = 'Unique item name was missing or a placeholder, so no generic Trade search was run.';
+            continue;
+          }
 
           item.tradeUrl = buildTradeSearchUrl({
             league,
@@ -1572,7 +1614,24 @@ function createLocalHubServer({
       if (pobLab?.nextPassives?.length) {
         labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
       }
-      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const councilCheck = useCouncil === true && cfg.aiMode === 'api'
+        ? normalizeModelCouncil({
+            ...cfg.modelCouncil,
+            ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
+            ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
+          }, cfg)
+        : null;
+      const hasReadyCouncilSlot = Boolean(
+        councilCheck &&
+        councilCheck.slots.slice(0, councilCheck.slotCount).some((slot) =>
+          slot.provider === 'ollama' || Boolean(String(cfg.apiKeys?.[slot.provider] || '').trim())
+        )
+      );
+      const hasKey = cfg.aiMode === 'api' && (
+        hasReadyCouncilSlot ||
+        cfg.aiProvider === 'ollama' ||
+        Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim())
+      );
       const localToolsAvailable = Boolean(pobService) && pobEngineAvailable !== false;
       const agentBase = agentInbox.apiBaseUrl || 'http://127.0.0.1:4829';
       const localCoachHarnessBlock = !hasKey
@@ -1743,6 +1802,7 @@ Return STRICT JSON ONLY (no markdown fences):
         arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : null,
         arbiterLabel: councilMeta?.arbiterLabel || null,
         arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
+        failedStages: councilMeta?.failedStages || [],
         answer,
         clarifyingQuestions: safeClarifying,
         simRequests: rawSims,

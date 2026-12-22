@@ -212,10 +212,13 @@ function isForbiddenCiLife(entry, allowHybrid = false) {
   return CI_LIFE_RECOMMENDATION_RE.test(scrubbed) || CI_LIFE_GAIN_RE.test(scrubbed);
 }
 
+const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
+
 function isForbiddenCiLifeProse(text) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
   if (!raw) return false;
   const scrubbed = raw.replace(CI_MINION_LIFE_PHRASE_RE, ' ').replace(CI_SAFE_LIFE_PHRASE_RE, ' ');
+  if (CI_NAMED_LIFE_UPGRADE_RE.test(scrubbed)) return true;
   if (CI_LIFE_RECOMMENDATION_RE.test(scrubbed) || CI_LIFE_GAIN_RE.test(scrubbed)) return true;
   return /\b(?:prioriti[sz]\w*|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|buy|scale|boost|add(?:s|ed)?|aim(?:\s+for)?|look(?:\s+for)?|pick(?:\s+up)?|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\b(?:[ \t]+(?:as\s+much|more|extra|flat|high|good|some|your|the|any|all)){0,3}[ \t]*\n[ \t]*(?:(?:more|extra|flat|high|good)\s+)?(?:max(?:imum)?\s+)?life\b(?!\s*(?:cost|:))/i.test(scrubbed);
 }
@@ -327,9 +330,16 @@ function filterCiShoppingPlan(plan) {
     removed = true;
   }
   const hasCiCompatibleItem = (opt) => Array.isArray(opt?.items) && opt.items.length > 0 && opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)));
-  if (removed && !hasCiCompatibleItem(plan.shoppingOptions?.[plan.recommendedOption])) {
-    const fallbackKey = ['A', 'B', 'C', 'D'].find((key) => hasCiCompatibleItem(plan.shoppingOptions?.[key]));
-    if (fallbackKey) plan.recommendedOption = fallbackKey;
+  if (!hasCiCompatibleItem(plan.shoppingOptions?.[plan.recommendedOption])) {
+    const fallbackKey = ['A', 'B', 'C', 'D'].find((key) => hasCiCompatibleItem(plan.shoppingOptions?.[key])) || null;
+    if (fallbackKey) {
+      plan.recommendedOption = fallbackKey;
+      plan.noEligibleRecommendation = false;
+    } else if (removed || Object.values(plan.shoppingOptions || {}).some((opt) => Array.isArray(opt?.items) && opt.items.length > 0)) {
+      plan.recommendedOption = null;
+      plan.noEligibleRecommendation = true;
+      plan.recommendedReason = 'No CI-compatible upgrade option remained after removing Life-focused recommendations.';
+    }
   }
   if (removed) {
     plan.ciFilterNotice = 'Life-focused recommendations were removed because this character uses Chaos Inoculation (Maximum Life is locked to 1).';
@@ -353,6 +363,7 @@ async function runPublicModelCouncil({
   arbiterSlotIndex = null,
   slots = null,
   fetchImpl = fetch,
+  slotTimeoutMs = 90_000,
 }) {
   const baseCouncil = normalizeModelCouncil(cfg?.modelCouncil, cfg);
   const effectiveCouncil = normalizeModelCouncil({
@@ -386,7 +397,7 @@ async function runPublicModelCouncil({
   const callSlot = async (slot, sPrompt, uPrompt) => {
     const apiKey = cfg?.apiKeys?.[slot.provider] || '';
     const baseUrl = slot.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
-    return callAiProvider({
+    const work = callAiProvider({
       provider: slot.provider,
       apiKey,
       model: slot.model,
@@ -398,20 +409,38 @@ async function runPublicModelCouncil({
       enableGeminiSearch: cfg?.geminiSearchGrounding !== false,
       fetchImpl,
     });
+    if (!Number.isFinite(slotTimeoutMs) || slotTimeoutMs <= 0) return work;
+    let timer;
+    try {
+      return await Promise.race([
+        work,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${slot.label} timed out after ${Math.round(slotTimeoutMs / 1000)}s`)), slotTimeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   // Single-model path (slotCount === 1 or only 1 ready provider configured)
   if (readySlots.length === 1) {
     const raw = await callSlot(arbiterSlot, systemPrompt, userPrompt);
+    const outText = String(raw?.text || '').trim();
+    if (!outText) {
+      throw new Error(`${arbiterSlot.label} returned an empty response.`);
+    }
     return {
       councilUsed: false,
       slotCount: effectiveCouncil.slotCount,
       readyCount: 1,
+      succeededCount: 1,
       arbiterSlotIndex: arbiterSlot.index,
       arbiterLabel: arbiterSlot.label,
       arbiterFallbackNotice,
+      failedStages: [],
       modelLabel: `${arbiterSlot.label}`,
-      text: raw.text,
+      text: outText,
       sources: raw.sources || [],
       searchEntryPoint: raw.searchEntryPoint || null,
       stages: [{ slotIndex: arbiterSlot.index, role: 'arbiter', label: arbiterSlot.label, provider: arbiterSlot.provider, model: arbiterSlot.model, effort: arbiterSlot.effort, ok: true }],
@@ -431,24 +460,19 @@ async function runPublicModelCouncil({
 
   const stages = [];
   const specialistDrafts = [];
-  const allSources = [];
-  const seenUris = new Set();
-  const mergeSources = (srcs) => {
-    for (const s of Array.isArray(srcs) ? srcs : []) {
-      if (s?.uri && !seenUris.has(s.uri)) {
-        seenUris.add(s.uri);
-        allSources.push(s);
-      }
-    }
-  };
+  const specialistSources = [];
 
   settled.forEach((res, idx) => {
     const slot = specialists[idx];
-    if (res.status === 'fulfilled' && res.value?.out?.text) {
-      mergeSources(res.value.out.sources);
+    const cleanText = res.status === 'fulfilled' ? String(res.value?.out?.text || '').trim() : '';
+    if (cleanText) {
+      specialistSources.push(...(Array.isArray(res.value.out.sources) ? res.value.out.sources : []));
       specialistDrafts.push({
+        slot,
         label: slot.label,
-        text: String(res.value.out.text || '').slice(0, 6000),
+        text: cleanText.slice(0, 6000),
+        sources: Array.isArray(res.value.out.sources) ? res.value.out.sources : [],
+        searchEntryPoint: res.value.out.searchEntryPoint || null,
       });
       stages.push({
         slotIndex: slot.index,
@@ -478,29 +502,78 @@ async function runPublicModelCouncil({
     : '';
   const arbiterSystemPrompt = `${systemPrompt}\n\n[COUNCIL ARBITER ROLE — FINAL SAY]\nYou are the user-selected Arbiter for this ${readySlots.length}-model Path of Exile 2 Council. Review every specialist draft below, catch contradictions or PoE 1 hallucinations, keep the strongest verified insights, and return ONLY the final response in the exact required schema.`;
 
-  const arbiterOut = await callSlot(arbiterSlot, arbiterSystemPrompt, `${userPrompt}${draftsBlock}`);
-  mergeSources(arbiterOut.sources);
-  stages.push({
-    slotIndex: arbiterSlot.index,
-    role: 'arbiter',
-    label: arbiterSlot.label,
-    provider: arbiterSlot.provider,
-    model: arbiterSlot.model,
-    effort: arbiterSlot.effort,
-    ok: true,
-  });
+  let finalText = '';
+  let arbiterSources = [];
+  let searchEntryPoint = null;
+  let arbiterSucceeded = false;
+  try {
+    const arbiterOut = await callSlot(arbiterSlot, arbiterSystemPrompt, `${userPrompt}${draftsBlock}`);
+    const trimmed = String(arbiterOut?.text || '').trim();
+    if (!trimmed) throw new Error('Arbiter returned an empty response.');
+    finalText = trimmed;
+    arbiterSources = Array.isArray(arbiterOut?.sources) ? arbiterOut.sources : [];
+    searchEntryPoint = arbiterOut?.searchEntryPoint || null;
+    arbiterSucceeded = true;
+    stages.push({
+      slotIndex: arbiterSlot.index,
+      role: 'arbiter',
+      label: arbiterSlot.label,
+      provider: arbiterSlot.provider,
+      model: arbiterSlot.model,
+      effort: arbiterSlot.effort,
+      ok: true,
+    });
+  } catch (arbErr) {
+    stages.push({
+      slotIndex: arbiterSlot.index,
+      role: 'arbiter',
+      label: arbiterSlot.label,
+      provider: arbiterSlot.provider,
+      model: arbiterSlot.model,
+      effort: arbiterSlot.effort,
+      ok: false,
+      error: String(arbErr?.message || arbErr || 'Arbiter failed'),
+    });
+    if (!specialistDrafts.length) {
+      throw new Error(`All Model Council slots failed (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
+    }
+    const fallbackDraft = specialistDrafts[0];
+    finalText = fallbackDraft.text;
+    arbiterSources = fallbackDraft.sources;
+    searchEntryPoint = fallbackDraft.searchEntryPoint;
+    const note = `Arbiter (${arbiterSlot.label}) failed (${String(arbErr?.message || 'error').slice(0, 100)}); showing response from ${fallbackDraft.label}.`;
+    arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${note}` : note;
+  }
+
+  // Always prioritize the final Arbiter's citations BEFORE specialist sources so specialist links never displace Arbiter citations!
+  const allSources = [];
+  const seenUris = new Set();
+  for (const s of [...arbiterSources, ...specialistSources]) {
+    if (s?.uri && !seenUris.has(s.uri)) {
+      seenUris.add(s.uri);
+      allSources.push(s);
+    }
+  }
+  const failedStages = stages.filter((s) => !s.ok);
+  const succeededCount = stages.filter((s) => s.ok).length;
+  const countTag = failedStages.length > 0 ? `${succeededCount}/${readySlots.length} models` : `${succeededCount} models`;
+  const arbiterTag = arbiterSucceeded
+    ? `${PROVIDERS[arbiterSlot.provider]?.badge || arbiterSlot.provider} ${arbiterSlot.model}`
+    : `Fallback: ${specialistDrafts[0]?.label || 'Specialist'}`;
 
   return {
     councilUsed: true,
     slotCount: effectiveCouncil.slotCount,
     readyCount: readySlots.length,
+    succeededCount,
     arbiterSlotIndex: arbiterSlot.index,
     arbiterLabel: arbiterSlot.label,
     arbiterFallbackNotice,
-    modelLabel: `Model Council (${readySlots.length} models · Arbiter: ${PROVIDERS[arbiterSlot.provider]?.badge || arbiterSlot.provider} ${arbiterSlot.model})`,
-    text: arbiterOut.text,
+    failedStages,
+    modelLabel: `Model Council (${countTag} · Arbiter: ${arbiterTag})`,
+    text: finalText,
     sources: allSources.slice(0, 8),
-    searchEntryPoint: arbiterOut.searchEntryPoint || null,
+    searchEntryPoint,
     stages,
   };
 }
