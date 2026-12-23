@@ -7,7 +7,7 @@ const MAX_DETAIL_LEN = 320;
 const MAX_BUNDLE_JSON_BYTES = 110_000;
 
 const SECRET_KEY_RE =
-  /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret|whisper|email|account|charactername|playername|buildcard|notes|customurl|huburl|webhook)/i;
+  /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret|whisper|email|account|charactername|playername|charname|activechar|buildcard|notes|customurl|huburl|webhook|savedbuildpath|savedbuildfile|buildfile|buildsdir|pobfilepath|clientlogpath|installdir|customdir|filePath)/i;
 const SAFE_METADATA_KEYS = new Set(['hasrawxml', 'rawxmllength']);
 
 const ALLOWLISTED_CONFIG_KEYS = new Set([
@@ -50,9 +50,11 @@ function redactSecretStrings(raw) {
     /((?:ownerToken|squadPassphrase|passphrase|password|passwd|pwd|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,}\]\s]+)/gi,
     '$1[REDACTED]'
   );
-  // Anonymize ANY Windows / macOS / Linux username inside file paths for privacy
-  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"',}\]]+/gi, '$1<USER>');
-  s = s.replace(/(\/Users\/|\/home\/)[^/\s"',}\]]+/g, '$1<USER>');
+  // Anonymize ANY Windows / macOS / Linux username (including usernames with spaces!) inside file paths for privacy
+  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/:\r\n"',}\]]+/gi, '$1<USER>');
+  s = s.replace(/(\/Users\/|\/home\/)[^/:\r\n"',}\]]+/g, '$1<USER>');
+  // Redact character-identifying saved build filenames (e.g. builds/MyHero.json or Builds\MyHero.xml)
+  s = s.replace(/((?:^|[\\/])builds[\\/])[^\\/:\r\n"',}\]]+\.(?:json|xml)/gi, '$1<BUILD_FILE>');
   try {
     const user = os.userInfo()?.username;
     if (user && user.length >= 2) {
@@ -264,6 +266,43 @@ function fitBundleToByteCap(bundle, maxBytes = MAX_BUNDLE_JSON_BYTES) {
   });
 }
 
+function sanitizeRuntimeForLog(runtime = {}) {
+  if (!runtime || typeof runtime !== 'object') return {};
+  const pobSt = runtime.pobStatus && typeof runtime.pobStatus === 'object' ? runtime.pobStatus : null;
+  const engSt = runtime.pobEngineStatus && typeof runtime.pobEngineStatus === 'object' ? runtime.pobEngineStatus : null;
+  return {
+    currentZone: runtime.currentZone ? redactSecretStrings(String(runtime.currentZone)).slice(0, 120) : null,
+    clientLogFound: Boolean(runtime.clientLogFound),
+    poe2Running: Boolean(runtime.poe2Running),
+    poe2Focused: Boolean(runtime.poe2Focused),
+    usingNativeHelper: Boolean(runtime.usingNativeHelper),
+    pobStatus: pobSt ? {
+      installed: Boolean(pobSt.installed),
+      authenticated: Boolean(pobSt.authenticated),
+      hasSavedBuild: Boolean(pobSt.hasSavedBuild || pobSt.savedBuild),
+      stateCode: pobSt.stateCode ? String(pobSt.stateCode) : null,
+      version: pobSt.version ? String(pobSt.version) : null,
+    } : null,
+    pobEngineStatus: engSt ? {
+      available: Boolean(engSt.available),
+      version: engSt.version ? String(engSt.version) : null,
+      reason: engSt.reason ? redactSecretStrings(String(engSt.reason)).slice(0, 200) : null,
+    } : null,
+  };
+}
+
+function sanitizeRendererStateForLog(rendererState = {}) {
+  if (!rendererState || typeof rendererState !== 'object') return {};
+  const allowed = {};
+  const safeKeys = ['activeTab', 'guideSubTab', 'modalOpen', 'hudEditMode', 'currentZone', 'league', 'aiMode', 'aiProvider', 'pobLabLoaded', 'shopperLoaded', 'hasBuild'];
+  for (const k of safeKeys) {
+    if (rendererState[k] !== undefined) {
+      allowed[k] = sanitizeValue(rendererState[k], 1, k);
+    }
+  }
+  return allowed;
+}
+
 class DiagnosticLogRecorder {
   constructor({ persistPath = null, maxEvents = MAX_DIAGNOSTIC_EVENTS } = {}) {
     this.persistPath = persistPath;
@@ -357,10 +396,10 @@ class DiagnosticLogRecorder {
         node: process.versions?.node || null,
         uptimeSec: Math.round(process.uptime()),
       },
-      runtime: sanitizeValue(runtime || {}, 0),
+      runtime: sanitizeRuntimeForLog(runtime || {}),
       savedConfig: sanitizeClientConfigForLog(clientConfig || {}),
       savedBuild: summarizeSavedBuild(savedBuild),
-      rendererState: sanitizeValue(rendererState || {}, 0),
+      rendererState: sanitizeRendererStateForLog(rendererState || {}),
       recentActions: this.getEvents(200),
     };
 

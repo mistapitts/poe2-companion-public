@@ -130,11 +130,12 @@ function offlineMemoryOps(memory, recentMessages) {
   // never promote questions (even without a trailing '?') or tentative musings into active decisions!
   const known = new Set(memory.decisions.map((d) => d.statement));
   const INTERROGATIVE_START_RE = /^(?:should|could|would|can|may|might|do|does|did|is|are|am|was|were|have|has|had|will|won['’]?t|what|which|who|where|when|why|how|any\s+idea|wondering\s+(?:if|whether))\b/i;
-  const AFFIRMATIVE_COMMITMENT_RE = /\b(?:i\s+(?:want|prefer|like|love|hate|dislike|avoid|refuse|plan|intend|decided|chose|choose|need\s+to\s+keep|must\s+keep|am\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping|committed)|['’]m\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping)|will\s+(?:use|keep|play|run|stay|stick|swap|switch|go)|won['’]?t\s+(?:use|play|run|touch|drop)|don['’]?t\s+(?:want|like)|never\s+want|always\s+want)|my\s+(?:goal|plan|build|priority|preference)\s+is|(?:focus(?:ing)?\s+on|prioriti[sz](?:e|ing)|build(?:ing)?\s+around|go(?:ing)?\s+for|keep\s+using|stick(?:ing)?\s+with|stay(?:ing)?\s+(?:on|with)|playing\s+(?:ssf|hc|hardcore|trade)|no\s+piano|chill\s+(?:build|playstyle)))\b/i;
+  const TENTATIVE_OR_HYPOTHETICAL_RE = /\b(?:maybe|perhaps|might|may\s+(?:want|try|switch|go|use|prefer)|could\s+(?:try|go|use|switch)|would\s+(?:it|that|this|be)|if\s+i\b|suppose|hypothetically|wondering|thinking\s+about|considering|not\s+sure|unsure|possibly|probably|what\s+if|just\s+curious|curious\s+(?:if|whether|about)|or\s+should\s+i)\b/i;
+  const AFFIRMATIVE_COMMITMENT_RE = /\b(?:i\s+(?:want|prefer|like|love|hate|dislike|avoid|refuse|plan|intend|decided|chose|choose|need\s+to\s+keep|must\s+keep|am\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping|committed)|['’]m\s+(?:going|playing|building|staying|sticking|using|running|keeping|switching|swapping)|will\s+(?:use|keep|play|run|stay|stick|swap|switch|go)|won['’]?t\s+(?:use|play|run|touch|drop)|don['’]?t\s+(?:want|like)|never\s+want|always\s+want)|my\s+(?:goal|plan|build|priority|preference)\s+is|(?:keep\s+using|stick(?:ing)?\s+with|stay(?:ing)?\s+(?:on|with)|playing\s+(?:ssf|hc|hardcore|trade)|no\s+piano|chill\s+(?:build|playstyle)))\b|^(?:focus\s+on|prioritize|scale\s+|build\s+around|avoid\s+|never\s+use|always\s+use|keep\s+|switch\s+to|go\s+for)\b/i;
   const ops = [];
   for (const message of recentMessages.filter((m) => m.role === 'user').slice(-4)) {
     const text = message.text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
-    if (!text || text.endsWith('?') || INTERROGATIVE_START_RE.test(text)) continue;
+    if (!text || text.includes('?') || INTERROGATIVE_START_RE.test(text) || TENTATIVE_OR_HYPOTHETICAL_RE.test(text)) continue;
     if (!AFFIRMATIVE_COMMITMENT_RE.test(text)) continue;
     const statement = `Player said: ${text}`;
     if (known.has(statement) || known.has(text)) continue;
@@ -204,8 +205,8 @@ async function consolidateBuildMemory({
 
 const CI_SAFE_LIFE_PHRASE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:quality\s+of\s+life|(?:chaos inoculation\s+locks?|locks?|sets?|fixes?)\s+(?:your\s+)?(?:max(?:imum)?\s+)?life\s+(?:to|at)\s+1|(?:your\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:flasks?|rolls?|mods?|prefix|suffix|affix|regen(?:eration)?|leech\w*|nodes?))?\s+(?:(?:is|are|remains?|becomes?|stays?)\s+(?:locked\s+(?:to|at)\s+1|fixed\s+(?:to|at)\s+1|set\s+(?:to|at)\s+1|(?:at\s+)?1\b|useless|dead|wasted|irrelevant)|(?:does|do)\s+nothing|(?:gives?|provides?)\s+(?:no|zero)\s+(?:value|benefit|ehp)|(?:has|have)\s+no\s+(?:effect|value|benefit)|(?:blocks?|wastes?|occupies?|takes?\s+up)\b)|(?:don['’]?t|do\s+not|shouldn['’]?t|should\s+not|never|no\s+longer)\s+(?:(?:even|ever|really|bother\s+to)\s+)?(?:need|want|stack|roll|craft|buy|take|use|keep|value|bother\s+with)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|have\s+no\s+(?:use|need)\s+for\s+(?:any\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|if\s+it\s+rolls?\s+(?:max(?:imum)?\s+)?life(?:,\s*(?:annul|remove|scour|recomb\w*)(?:\s+it)?)?|(?:annul\w*|remove\w*|replace\w*|strip\w*|scour\w*|sell\w*|unsocket\w*|recomb(?:in\w*)?\s+(?:off|away)|roll\s+off|get\s+rid\s+of|ditch\w*|dump\w*|cut\w*|avoid\w*|skip\w*|ignore\w*|no(?:\s+(?:wasted|dead|any))?|not(?:\s+(?:need\w*|want\w*|stack\w*))?|without(?:\s+(?:any|wasted))?|zero|wasted|dead|useless|rather\s+than|instead\s+of|over)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?|drop\w*\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+|wasted\s+|dead\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:roll|mod|mods|affix|suffix|prefix|regen(?:eration)?|leech\w*|flasks?|tattoos?|nodes?))?(?!\s+(?:in(?:to)?|on(?:to)?)\b)|(?<![+-])\b1\s+(?:max(?:imum)?\s+)?life)\b/gi;
 const CI_MINION_LIFE_PHRASE_RE = /\bminions?(?:['’]s?|['’])?(?:\s+have)?\s+(?:(?:\+?\d+%?\s+)?(?:increased|more|reduced|less|to)\s+)?(?:max(?:imum)?\s+)?life(?:\s+(?:regen(?:eration)?|leech\w*|recovery))?\b|\b(?:max(?:imum)?\s+)?life\s+(?:of|for)\s+(?:your\s+)?minions?\b/gi;
-const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)replace\w*[^.!;\n]{0,45}\bwith\s+(?:a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)swap\w*[^.!;\n]{0,45}\b(?:for|to|with)\s+(?:a\s+|an\s+|more\s+)?(?:max(?:imum)?\s+)?life\b|stop\s+(?:skipping|avoiding|ignoring|dropping)\s+(?:max(?:imum)?\s+)?life\b|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
-const CI_LIFE_GAIN_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|keep(?:s|ing)?|retain(?:s|ing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\w*\b[^.!;\n]{0,60}\blife\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip\w*|ignor\w*|forget\w*|neglect\w*|drop\w*|avoid\w*|remove\w*|replace\w*)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b/i;
+const CI_LIFE_RECOMMENDATION_RE = /\b(?:max(?:imum)?\s+life|life\s*(?:regen(?:eration)?|leech\w*|flasks?|recovery|recoup|on\s+hit|on\s+kill|nodes?|clusters?|wheels?|passives?|notables?)|life\s*(?:\/|or|\+|,|&)\s*(?:es|energy shield|spirit|resist\w*|fire|cold|lightning|chaos|ele(?:mental)?)|\bwith\s+\+?\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)replace\w*[^.!;\n]{0,45}\bwith\s+(?:a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b|(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:ever|blindly|accidentally)\s+)?)swap\w*[^.!;\n]{0,45}\b(?:for|to|with)\s+(?:a\s+|an\s+|more\s+)?(?:max(?:imum)?\s+)?life\b|stop\s+(?:skipping|avoiding|ignoring|dropping)\s+(?:max(?:imum)?\s+)?life\b|(?:^|[\s,/+&])\+\s*\d+%?\s+(?:to\s+)?(?:max(?:imum)?\s+)?life)\b/i;
+const CI_LIFE_GAIN_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:regen(?:erate|eration)?|leech(?:es|ed)?|recover(?:s|ed)?|recoup(?:s|ed)?|increase|gain(?:s|ed)?|grant(?:s|ed)?|add(?:s|ed)?|stack(?:s|ed|ing)?|roll(?:s|ed|ing)?|craft(?:s|ed|ing)?|keep(?:s|ing)?|retain(?:s|ing)?|allocate(?:s|d|ing)?|path(?:s|ed|ing)?(?:\s+to)?|invest(?:s|ed|ing)?(?:\s+in)?|spec(?:s|ced|cing|king)?(?:\s+into)?|take(?:s|n)?|taking|grab(?:s|bed|bing)?|aim(?:\s+for)?|prioriti[sz]\w*|look(?:\s+for)?|pick(?:\s+up)?|buy|scale|boost|get(?:\s+(?:more|extra|some|higher|additional|flat))?|want(?:\s+(?:more|extra|some|higher))?|need(?:\s+(?:more|extra|some|higher))?)\w*\b[^.!;\n]{0,60}\blife\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|stop)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?(?:skip\w*|ignor\w*|forget\w*|neglect\w*|drop\w*|avoid\w*|remove\w*|replace\w*)\s+(?:the\s+|your\s+|any\s+|a\s+|an\s+)?(?:max(?:imum)?\s+)?life\b/i;
 
 function isCasterWeaponSlotContext(slotContext = '') {
   return /\b(?:wands?|staves|staff)\b/i.test(String(slotContext || ''));
@@ -237,15 +238,15 @@ const CI_NAMED_LIFE_UPGRADE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+
 const CI_NEGATED_NAMED_REMOVAL_RE = /\b(?:(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?|(?:mistake|wrong|bad\s+idea|regret)\s+to\s+)(?:remove|replace|drop|strip|ditch|sell|unsocket|skip|avoid|swap(?:\s+out)?|cut|dump|scour|annul)\s+(?:(?:the|your|any|all|a|an|existing|current|old|wasted|dead)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b/i;
 // Block affirmative placement or relocation (including "Move a Body Rune from your Wand to your Helmet")
 // while allowing "Swap out your Body Rune from your Helmet and put an Iron Rune in your Helmet"!
-const CI_AFFIRMATIVE_NAMED_PLACE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:drop|put|place|slot|move|socket|insert|swap|transfer|re-?socket)\s+(?:(?:the|your|any|all|a|an|existing|current|old)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+from\s+(?:your\s+|the\s+|a\s+|an\s+)?[a-z][a-z\s]{0,20}?)?\s+(?:in(?:to)?|on(?:to)?|to)\b/i;
-const CI_COMPOUND_NAMED_RELOCATE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b[^.!;\n]{0,80}(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:put|place|socket|move|insert|slot|equip|drop|transfer|re-?socket)\s+(?:it|them|that|those|(?:the\s+|your\s+|a\s+|an\s+)?(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?))\s+(?:in(?:to)?|on(?:to)?|to)\b/i;
+const CI_AFFIRMATIVE_NAMED_PLACE_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:drop(?:ping)?|put(?:ting)?|plac(?:e|ing)|slot(?:ting)?|mov(?:e|ing)|socket(?:ing)?|insert(?:ing)?|swap(?:ping)?|transfer(?:ring)?|re-?socket(?:ing)?)\s+(?:(?:the|your|any|all|a|an|existing|current|old)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+from\s+(?:your\s+|the\s+|a\s+|an\s+)?[a-z][a-z\s]{0,20}?)?\s+(?:in(?:to)?|on(?:to)?|to)\b/i;
+const CI_COMPOUND_NAMED_RELOCATE_RE = /\b(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)\b[^.!;\n]{0,80}(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:put(?:ting)?|plac(?:e|ing)|socket(?:ing)?|mov(?:e|ing)|insert(?:ing)?|slot(?:ting)?|equip(?:ping)?|drop(?:ping)?|transfer(?:ring)?|re-?socket(?:ing)?)\s+(?:it|them|that|those|(?:the\s+|your\s+|a\s+|an\s+)?(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?))\s+(?:in(?:to)?|on(?:to)?|to)\b/i;
 // Strict direct-object removal / negation guard: allows "Replace the Body Rune in your Helmet with an Iron Rune",
 // "Sell your Life Flask", "Unsocket Body Runes", "You no longer need a Life Flask", "Do not use Body Runes in armour",
 // while NEVER matching negated removals or affirmative placement into gear/toolbar!
 const CI_SAFE_NAMED_REMOVAL_RE = /(?<!\b(?:don['’]?t|do\s+not|never|not|shouldn['’]?t|should\s+not)\s+(?:(?:just|simply|merely|blindly|even|ever|actually|only|always|automatically|accidentally)\s+)?)\b(?:(?:replace|remove|swap\s+out|strip|ditch|sell|unsocket|avoid|skip|stop\s+(?:using|running|wearing|equipping|carrying|keeping))\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in|from)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|drop\s+(?:(?:the|your|any|all|existing|current|old|wasted|dead|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)(?:\s+from\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?|swap\s+(?:(?:your|the|any|all|existing|old|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?!\s+(?:in(?:to)?|on(?:to)?)\b)\s+(?:for|with)\b)\b|\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|no\s+longer)\s+(?:(?:even|ever|really)\s+)?(?:use|need|want|socket|equip|run|keep|put|slot)\s+(?:(?:the|your|any|all|a|an)\s+){0,2}(?:(?:lesser|greater|iron\s+body)?\s*body\s+runes?|soul\s+core\s+of\s+jiquani|jiquani(?:'s)?\s+soul\s+core|life\s+flasks?)(?:\s+(?:in(?:to)?|on(?:to)?)\s+(?:your\s+|the\s+)?[a-z][a-z\s]{0,20}?)?\b/gi;
 const CI_NEGATED_NON_STACKING_LIFE_RE = /\b(?:not|never)\s+(?:stacking|taking|using|rolling|buying|getting|having|building|scaling)\s+(?:(?:your|any|more|extra|high|flat)\s+)?(?:max(?:imum)?\s+)?life\s+(?:is\s+(?:a\s+)?(?:mistake|bad\s+idea|wrong|risky|fatal)|will\s+(?:get\s+you\s+killed|hurt\s+your\s+build))\b/i;
 
-const CI_NON_WEAPON_ARMOUR_SLOT_RE = /\b(?:helm(?:et)?s?|armour|armor|chests?|body\s+armours?|gloves?|boots?|(?<!energy\s+)shields?|focus(?:es)?|toolbars?|belts?|rings?|amulets?|flasks?)\b/i;
+const CI_NON_WEAPON_ARMOUR_SLOT_RE = /\b(?:helm(?:et)?s?|armour|armor|chests?|body\s+armours?|gloves?|boots?|(?<!energy\s+)shields?|foci|(?:a|an|the|your|new|es|spell|rare|unique|offhand|equipped|current)\s+focus\b|toolbars?|belts?|rings?|amulets?|flasks?)\b/i;
 
 function isForbiddenCiLifeClause(clause, { slotContext = '' } = {}) {
   const raw = String(clause || '').trim();
@@ -478,22 +479,26 @@ function isValidCoachSimRequest(sr) {
       (typeof it.listingId === 'string' && it.listingId.trim().length > 0)
     )
   );
-  const isValidGemChange = (gc) => Boolean(
-    gc && typeof gc === 'object' && !Array.isArray(gc) && (
-      (typeof gc.name === 'string' && gc.name.trim().length > 0) ||
-      (typeof gc.add === 'string' && gc.add.trim().length > 0) ||
-      (typeof gc.remove === 'string' && gc.remove.trim().length > 0) ||
-      (typeof gc.replace === 'string' && gc.replace.trim().length > 0) ||
-      (typeof gc.skill === 'string' && gc.skill.trim().length > 0) ||
-      (typeof gc.support === 'string' && gc.support.trim().length > 0) ||
-      (typeof gc.action === 'string' && gc.action.trim().length > 0)
-    )
-  );
+  const ALLOWED_QUERY_TYPES = new Set(['skills', 'gems', 'nodes', 'uniques', 'stats']);
+  const ALLOWED_GEM_ACTIONS = new Set(['add', 'remove', 'swap', 'toggle', 'setlevel']);
+  const isValidGemChange = (gc) => {
+    if (!gc || typeof gc !== 'object' || Array.isArray(gc)) return false;
+    const act = gc.action !== undefined && gc.action !== null ? String(gc.action).trim().toLowerCase() : '';
+    if (act && !ALLOWED_GEM_ACTIONS.has(act)) return false;
+    const primaryGem = [gc.gemName, gc.name, gc.add, gc.remove, gc.skill, gc.support]
+      .find((v) => typeof v === 'string' && v.trim().length > 0);
+    const replaceGem = [gc.replaceGemName, gc.replace]
+      .find((v) => typeof v === 'string' && v.trim().length > 0);
+    if (act === 'swap') return Boolean(primaryGem && replaceGem);
+    if (act === 'setlevel') return Boolean(primaryGem && Number.isFinite(Number(gc.level)) && Number(gc.level) >= 1);
+    return Boolean(primaryGem || replaceGem);
+  };
   if (kind === 'history') {
     return typeof sr.query === 'string' && sr.query.trim().length > 0;
   }
   if (kind === 'query') {
-    return typeof sr.queryType === 'string' && sr.queryType.trim().length > 0;
+    const qt = typeof sr.queryType === 'string' ? sr.queryType.trim().toLowerCase() : '';
+    return ALLOWED_QUERY_TYPES.has(qt);
   }
   if (kind === 'bundle') {
     return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.every(isValidItemEntry);
@@ -552,9 +557,9 @@ function scanOuterJsonEnvelope(rawText = '') {
           continue;
         }
       } else {
-        // Unclosed `[` — check if it opens a truncated JSON array containing an object or JSON literals
+        // Unclosed `[` — fail closed immediately if it appears to open JSON (never step inside to accept a nested object!)
         const rest = cleaned.slice(i);
-        if (/^\[\s*(?:\{|"(?:[^"\\]|\\.)*"\s*,|\d+\s*,)/.test(rest)) {
+        if (/^\[\s*(?:\{|\[|"(?:[^"\\]|\\.)*"|\d+\s*,|null\b|true\b|false\b)/.test(rest) || rest.includes('{')) {
           return { kind: 'disallowed-array', parsed: null, malformed: true };
         }
         i += 1;
@@ -566,6 +571,11 @@ function scanOuterJsonEnvelope(rawText = '') {
       try {
         const parsedObj = JSON.parse(cleaned.slice(i, end + 1));
         if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
+          // Reject trailing malformed or competing top-level JSON objects/arrays after the first balanced object
+          const trailing = cleaned.slice(end + 1).trim();
+          if (trailing && (/^\{/.test(trailing) || /^\[\s*(?:\{|\[|"(?:[^"\\]|\\.)*"|\d+\s*,|null\b|true\b|false\b)/.test(trailing) || /^[\],:]/.test(trailing))) {
+            return { kind: 'truncated-object', parsed: null, malformed: true };
+          }
           return { kind: 'object', parsed: parsedObj, malformed: false };
         }
       } catch {
@@ -575,8 +585,9 @@ function scanOuterJsonEnvelope(rawText = '') {
       i = end + 1;
       continue;
     } else {
-      // Unclosed outer `{` — fail closed immediately if it looks like JSON so inner objects can NEVER be mistaken for the outer envelope!
-      if (/^\{\s*"[^"]+"\s*:/.test(cleaned.slice(i))) {
+      // Unclosed outer `{` — fail closed immediately if it starts the payload or contains JSON structure so inner objects can NEVER be accepted!
+      const rest = cleaned.slice(i);
+      if (i === 0 || /^\{\s*(?:"[^"]+"\s*:|[a-zA-Z_][\w-]*\s*:)/.test(rest) || rest.includes('{') || rest.includes(':')) {
         return { kind: 'truncated-object', parsed: null, malformed: true };
       }
       sawTruncatedJson = true;

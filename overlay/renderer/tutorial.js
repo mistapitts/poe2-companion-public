@@ -87,7 +87,7 @@ const TUTORIAL_SLIDES = [
   {
     id: 'zone-guide',
     title: 'Step 3 of 4 — Zone Guide, Boss Dodge Tips & Chase Drops',
-    subtitle: 'Auto-detects your exact PoE2 zone across Acts 1–4, Interludes & Endgame!',
+    subtitle: 'Auto-detects your exact PoE2 zone across all 6 Campaign Acts & Endgame!',
     svg: `<svg viewBox="0 0 640 190" xmlns="http://www.w3.org/2000/svg">
       <rect width="640" height="190" rx="10" fill="#121012" stroke="#d4a24c" stroke-opacity="0.45"/>
       <rect x="20" y="18" width="292" height="154" rx="8" fill="#141822" stroke="#66b3ff" stroke-width="1.5"/>

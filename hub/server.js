@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -281,6 +282,25 @@ function createLocalHubServer({
     return headerTok === localAuthToken || (queryTok && queryTok === localAuthToken);
   }
 
+  function requireLocalTokenIfSet(req, res, next) {
+    if (!localAuthToken) return next();
+    if (!hasValidLocalToken(req)) {
+      return res.status(403).json({ error: 'Local app session token required.' });
+    }
+    return next();
+  }
+
+  function validateScreenshotAttachments(shots, maxEachBytes = 5 * 1024 * 1024) {
+    for (const rawShot of shots) {
+      const b64 = String(rawShot || '').replace(/^data:[^;]+;base64,/i, '');
+      const decodedBytes = Buffer.byteLength(b64, 'base64');
+      if (decodedBytes > maxEachBytes) {
+        return `Each attached screenshot must be ${Math.round(maxEachBytes / (1024 * 1024))} MB or smaller.`;
+      }
+    }
+    return null;
+  }
+
   // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes,
   // no-preflight cross-site POSTs, and unauthenticated browser access in standalone mode!)
   app.use((req, res, next) => {
@@ -525,7 +545,7 @@ function createLocalHubServer({
     res.json({ ok: true, providers: listProviderMetadata() });
   });
 
-  app.post('/api/providers/models', async (req, res) => {
+  app.post('/api/providers/models', requireLocalTokenIfSet, async (req, res) => {
     const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
@@ -540,7 +560,7 @@ function createLocalHubServer({
     }
   });
 
-  app.post('/api/providers/test', async (req, res) => {
+  app.post('/api/providers/test', requireLocalTokenIfSet, async (req, res) => {
     const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
@@ -662,7 +682,7 @@ function createLocalHubServer({
   // ==========================================================
   // ASK AI (LOCAL KB FIRST -> LOCAL AGENT INBOX OR DIRECT API KEY)
   // ==========================================================
-  app.post('/api/ask', async (req, res) => {
+  app.post('/api/ask', requireLocalTokenIfSet, async (req, res) => {
     const cfg = configStore.load();
     const {
       question = '',
@@ -684,6 +704,13 @@ function createLocalHubServer({
       const shotList = rawShotList.filter((s) => typeof s === 'string' && s.trim());
       if (shotList.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
         return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
+      }
+      const singleShotList = screenshotBase64 && typeof screenshotBase64 === 'string' && !shotList.includes(screenshotBase64)
+        ? [screenshotBase64, ...shotList]
+        : shotList;
+      const shotSizeErr = validateScreenshotAttachments(singleShotList);
+      if (shotSizeErr) {
+        return res.status(400).json({ error: shotSizeErr });
       }
       const primaryShot = screenshotBase64 || shotList[0] || null;
       // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
@@ -748,61 +775,69 @@ function createLocalHubServer({
   // PRICE CHECK, WAYSTONE DANGER & CURRENCY RATES
   // ==========================================================
   app.post('/api/item/parse', async (req, res) => {
-    const rawText = String(req.body?.itemText || '');
-    const avoidMods = Array.isArray(req.body?.avoidMods) ? req.body.avoidMods : DEFAULT_DANGER_MODS;
-    const parsed = parsePoe2Item(rawText);
-    if (!parsed) {
-      return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
-    }
-    const cfg = configStore.load();
-    const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
-    const enriched = await trade.matchItemMods(parsed);
-    const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
-    const craftEval = evaluateItemCraftAndValue(enriched);
-
-    let ninjaMatch = null;
     try {
-      const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
-      // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
-      const lookupBase = parsed.baseType || enriched.baseType;
-      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, lookupBase);
-      if (hit) {
-        const stackCount = craftEval.stackCount || 1;
-        const hasVerifiedEx = hit.exaltedConversionVerified === true && hit.exaltedValue != null && Number.isFinite(Number(hit.exaltedValue)) && Number(hit.exaltedValue) > 0;
-        const unitEx = hasVerifiedEx ? Number(hit.exaltedValue) : null;
-        const stackTotalExalted = hasVerifiedEx
-          ? (stackCount > 1 ? Number((unitEx * stackCount).toFixed(1)) : unitEx)
-          : null;
-        const divRate = hit.divineExaltedRate && Number(hit.divineExaltedRate) > 0 ? Number(hit.divineExaltedRate) : null;
-        const stackTotalDivine = hasVerifiedEx && divRate && stackTotalExalted >= divRate
-          ? Number((stackTotalExalted / divRate).toFixed(2))
-          : (hit.divineValue != null && Number.isFinite(Number(hit.divineValue)) && Number(hit.divineValue) > 0
-            ? Number((Number(hit.divineValue) * stackCount).toFixed(2))
-            : null);
-        const origVal = hit.originalValue != null && Number.isFinite(Number(hit.originalValue)) && Number(hit.originalValue) > 0
-          ? Number(hit.originalValue)
-          : null;
-        const stackTotalOriginalValue = origVal != null
-          ? Number((origVal * stackCount).toFixed(2))
-          : null;
-        ninjaMatch = {
-          ...hit,
-          exaltedValue: unitEx,
-          exaltedConversionVerified: hasVerifiedEx,
-          stackCount,
-          stackTotalExalted,
-          stackTotalDivine,
-          originalCurrency: hit.originalCurrency || (hit.divineValue != null ? 'divine' : null),
-          originalValue: origVal,
-          stackTotalOriginalValue,
-        };
+      const rawText = String(req.body?.itemText || '');
+      const avoidMods = Array.isArray(req.body?.avoidMods) ? req.body.avoidMods : DEFAULT_DANGER_MODS;
+      const parsed = parsePoe2Item(rawText);
+      if (!parsed) {
+        return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
       }
-    } catch {
-      // non-fatal
-    }
+      const cfg = configStore.load();
+      const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
+      const enriched = await trade.matchItemMods(parsed);
+      const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
+      const craftEval = evaluateItemCraftAndValue(enriched);
 
-    const { isAutoPriceEligible } = require('./rare-auto-pricer');
-    res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch, autoPriceEligible: isAutoPriceEligible(enriched) });
+      let ninjaMatch = null;
+      try {
+        const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
+        // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
+        const lookupBase = parsed.baseType || enriched.baseType;
+        const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity, lookupBase);
+        if (hit) {
+          const roundKeepSmall = (v, decimals = 2) => {
+            if (!Number.isFinite(v) || v <= 0) return 0;
+            return v >= 0.05 ? Number(v.toFixed(decimals)) : Number(v.toPrecision(3));
+          };
+          const stackCount = craftEval.stackCount || 1;
+          const hasVerifiedEx = hit.exaltedConversionVerified === true && hit.exaltedValue != null && Number.isFinite(Number(hit.exaltedValue)) && Number(hit.exaltedValue) > 0;
+          const unitEx = hasVerifiedEx ? Number(hit.exaltedValue) : null;
+          const stackTotalExalted = hasVerifiedEx
+            ? (stackCount > 1 ? roundKeepSmall(unitEx * stackCount, 1) : unitEx)
+            : null;
+          const divRate = hit.divineExaltedRate && Number(hit.divineExaltedRate) > 0 ? Number(hit.divineExaltedRate) : null;
+          const stackTotalDivine = hasVerifiedEx && divRate && stackTotalExalted >= divRate
+            ? roundKeepSmall(stackTotalExalted / divRate, 2)
+            : (hit.divineValue != null && Number.isFinite(Number(hit.divineValue)) && Number(hit.divineValue) > 0
+              ? roundKeepSmall(Number(hit.divineValue) * stackCount, 2)
+              : null);
+          const origVal = hit.originalValue != null && Number.isFinite(Number(hit.originalValue)) && Number(hit.originalValue) > 0
+            ? Number(hit.originalValue)
+            : null;
+          const stackTotalOriginalValue = origVal != null
+            ? roundKeepSmall(origVal * stackCount, 2)
+            : null;
+          ninjaMatch = {
+            ...hit,
+            exaltedValue: unitEx,
+            exaltedConversionVerified: hasVerifiedEx,
+            stackCount,
+            stackTotalExalted,
+            stackTotalDivine,
+            originalCurrency: hit.originalCurrency || (hit.divineValue != null ? 'divine' : null),
+            originalValue: origVal,
+            stackTotalOriginalValue,
+          };
+        }
+      } catch {
+        // non-fatal
+      }
+
+      const { isAutoPriceEligible } = require('./rare-auto-pricer');
+      res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch, autoPriceEligible: isAutoPriceEligible(enriched) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to parse item.' });
+    }
   });
 
   app.get('/api/trade/leagues', async (_req, res) => {
@@ -953,7 +988,7 @@ function createLocalHubServer({
   });
 
   // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
-  app.post('/api/build/advise', async (req, res) => {
+  app.post('/api/build/advise', requireLocalTokenIfSet, async (req, res) => {
     try {
       const cfg = configStore.load();
       const {
@@ -1044,12 +1079,13 @@ function createLocalHubServer({
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
         let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.upgradeShopper) {
+        if (cfg.aiMode !== 'api' && (cfg.agentSingleInbox !== false || cfg.agentFeatureInboxes?.upgradeShopper)) {
           const queued = agentInbox.createQuestion({
             feature: 'upgradeShopper',
             question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName} in ${league} (Budget: ${budgetCap.label}, Focus: ${safeFocus}/7 ${FOCUS_LABELS[safeFocus]}).\n\n${snapshot}`,
             zone: 'Upgrade Shopper',
             buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+            characterName: build.characterName || '',
           });
           agentQuestionId = queued.id;
           emitEvent('agent:question', queued);
@@ -1333,6 +1369,16 @@ function createLocalHubServer({
             tradeMode,
             statsIndex: trade?.statsIndex || null,
           });
+          if (prebuiltQuery?.insufficientBudget) {
+            item.tradeUrl = null;
+            item.liveListings = [];
+            item.extraListingIds = [];
+            item.liveQueryId = '';
+            item.tradeMode = tradeMode;
+            item.tradeSearchStatus = 'insufficient_budget';
+            item.tradeSearchNote = `Budget (${budgetCap.label}) is below the minimum enforceable Trade price cap; no live Trade search was run.`;
+            continue;
+          }
           const preUnresolved = Array.isArray(prebuiltQuery?.unresolvedTargetMods) ? prebuiltQuery.unresolvedTargetMods : [];
           item.unresolvedTargetMods = preUnresolved;
           item.tradeUrl = buildTradeSearchUrl({
@@ -1478,7 +1524,7 @@ function createLocalHubServer({
   });
 
   // Build Advisor: "💬 Ask About This" contextual what-if question
-  app.post('/api/build/ask', async (req, res) => {
+  app.post('/api/build/ask', requireLocalTokenIfSet, async (req, res) => {
     try {
       const cfg = configStore.load();
       const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
@@ -1544,7 +1590,7 @@ function createLocalHubServer({
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     try {
       const del = await currency.getCategory(league, 'Delirium', { requireConversionEvidence: true });
-      const conversionVerified = del?.exaltedConversionVerified !== false;
+      const conversionVerified = del?.exaltedConversionVerified === true && !del?.error;
       const emotions = {};
       const shortNames = ['Ire', 'Guilt', 'Greed', 'Paranoia', 'Envy', 'Disgust', 'Despair', 'Fear', 'Suffering', 'Isolation', 'Contempt', 'Ferocity', 'Melancholy'];
       const rows = conversionVerified ? (Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : [])) : [];
@@ -1571,7 +1617,7 @@ function createLocalHubServer({
   });
 
   // Goal-First Quick Actions (Public Edition: Instant PoB2 Math ($0) OR user's API key with goalTriage model/effort!)
-  app.post('/api/build/goal-triage', async (req, res) => {
+  app.post('/api/build/goal-triage', requireLocalTokenIfSet, async (req, res) => {
     try {
       const cfg = configStore.load();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -1671,7 +1717,8 @@ function createLocalHubServer({
       // against a finite budget!
       const parseCostTerms = (rawCost, { allowOpenEnded = false } = {}) => {
         const unitPat = '(?:mirrors?|mir\\b|div(?:ine)?s?|d\\b|ex(?:alt(?:ed)?)?s?|exa\\b|ex\\b|e\\b|chaos|c\\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)';
-        const pricePat = `(?:~|≈)?\\s*\\d+(?:\\.\\d+)?(?:\\s*(?:-|to)\\s*\\d+(?:\\.\\d+)?)?\\s*${unitPat}`;
+        const numPat = '(?:\\d+(?:\\.\\d+)?|\\.\\d+)';
+        const pricePat = `(?:~|≈)?\\s*${numPat}(?:\\s*(?:-|to)\\s*${numPat})?\\s*${unitPat}`;
         let s = String(rawCost || '')
           .replace(/,/g, '')
           .replace(/[–—]/g, '-')
@@ -1687,21 +1734,23 @@ function createLocalHubServer({
           .toLowerCase()
           .trim();
         if (!s) return null;
+        // Reject negative prices/budgets ("-10 ex", "-.5 div", "5 ex + -2 ex") while still allowing valid ranges like "10-20 ex"
+        if (/(?:^|[\s(+&])-\s*(?:\d|\.\d)/.test(s)) return null;
         const openEndedCostRe = new RegExp(
-          `(?:\\d+(?:\\.\\d+)?\\s*\\+\\s*${unitPat}|\\d+(?:\\.\\d+)?\\s*${unitPat}\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+\\d+(?:\\.\\d+)?\\s*${unitPat})`,
+          `(?:${numPat}\\s*\\+\\s*${unitPat}|${numPat}\\s*${unitPat}\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+${numPat}\\s*${unitPat})`,
           'i'
         );
         if (openEndedCostRe.test(s)) {
           if (!allowOpenEnded) return null;
           s = s
-            .replace(new RegExp(`(\\d+(?:\\.\\d+)?)\\+(?=\\s*${unitPat})`, 'gi'), '$1')
-            .replace(new RegExp(`(\\d+(?:\\.\\d+)?\\s*${unitPat})\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)`, 'gi'), '$1');
+            .replace(new RegExp(`(${numPat})\\+(?=\\s*${unitPat})`, 'gi'), '$1')
+            .replace(new RegExp(`(${numPat}\\s*${unitPat})\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)`, 'gi'), '$1');
         }
         // Reject unpriced additive crafting/currency suffixes (e.g., "25 ex + craft", "80 ex + crafting cost") under finite budgets!
         if (!allowOpenEnded && /(?:[+&]|\band\b|\bplus\b)\s*(?:craft(?:ing)?|rolling|annul(?:ling)?|fractur(?:e|ing)|omen|currency|extra|more|fees?|costs?|unknown|unpriced|tbd)\b/i.test(s)) {
           return null;
         }
-        const termRe = new RegExp(`(?:(\\d+(?:\\.\\d+)?)\\s*[x×]\\s*)?(\\d+(?:\\.\\d+)?)(?:\\s*(?:-|to)\\s*(\\d+(?:\\.\\d+)?))?\\s*(${unitPat})`, 'gi');
+        const termRe = new RegExp(`(?:(${numPat})\\s*[x×]\\s*)?(${numPat})(?:\\s*(?:-|to)\\s*(${numPat}))?\\s*(${unitPat})`, 'gi');
         const terms = [];
         let m;
         while ((m = termRe.exec(s)) !== null) {
@@ -1712,13 +1761,13 @@ function createLocalHubServer({
           terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[4]) });
         }
         if (!terms.length) return null;
-        const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*\d+/gi;
+        const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*(?:\d|\.\d)/gi;
         const numericPlusCount = (s.match(unparsedCompoundNumericRe) || []).length;
         if (numericPlusCount > 0 && terms.length <= numericPlusCount) return null;
         if (/(?:[+&]|\band\b|\bplus\b)\s*(?:unknown|unpriced|tbd)\b/i.test(s)) return null;
         return terms;
       };
-      const isOpenEndedBudget = g === 'budget' && /\b\d+(?:\.\d+)?\s*\+\s*(?:mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|chaos)/i.test(String(budgetText || ''));
+      const isOpenEndedBudget = g === 'budget' && !/^\s*-/.test(String(budgetText || '')) && /\b(?:\d+(?:\.\d+)?|\.\d+)\s*\+\s*(?:mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|chaos)/i.test(String(budgetText || ''));
       const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText, { allowOpenEnded: isOpenEndedBudget }) : null;
       const singleBudgetUnit = budgetTerms && budgetTerms.every((t) => t.unit === budgetTerms[0].unit) ? budgetTerms[0].unit : null;
       const singleBudgetTotal = singleBudgetUnit ? budgetTerms.reduce((s, t) => s + t.amount, 0) : null;
@@ -1803,7 +1852,12 @@ function createLocalHubServer({
         }
         return false;
       };
-      const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate);
+      const shopperLeague = String(shopperPlan?._league || shopperPlan?.league || '').trim().toLowerCase();
+      const currentLeagueNorm = String(league || '').trim().toLowerCase();
+      const isStaleShopperPlan = Boolean(
+        shopperPlan?.staleAfterBuildUpdate ||
+        (shopperLeague && currentLeagueNorm && shopperLeague !== currentLeagueNorm)
+      );
       const normEquipSlot = (raw) => {
         const s = String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
         if (!s) return '';
@@ -1848,10 +1902,9 @@ function createLocalHubServer({
           ...eqModLines,
         ].filter(Boolean).join(' ').toLowerCase();
         const reqLower = reqText.toLowerCase();
-        // If equipped item is corrupted and recommendation asks for an uncorrupted/non-corrupted/clean variant (or doesn't ask for corrupted while explicitly wanting uncorrupted/clean/craftable), treat as an upgrade!
+        // If equipped item is corrupted, ONLY treat as an upgrade when recommendation explicitly asks for an uncorrupted/clean copy!
         const wantsUncorrupted = /\b(?:uncorrupted|non[- ]corrupted|not\s+corrupted|clean\s+copy|clean\s+base)\b/i.test(reqLower);
-        const wantsCorrupted = /\b(?:double\s+corrupted|corrupted)\b/i.test(reqLower) && !wantsUncorrupted;
-        if (eq.corrupted && (wantsUncorrupted || !wantsCorrupted)) {
+        if (eq.corrupted && wantsUncorrupted) {
           return true;
         }
         for (const tok of variantTokens) {
@@ -1860,24 +1913,32 @@ function createLocalHubServer({
             return true;
           }
         }
-        // Check explicit roll-upgrade wording or numeric roll targets in tradeStatFilters/targetMods/targetStats
+        // Check explicit roll-upgrade wording
         if (/\b(?:better\s+roll|higher\s+roll|well[- ]rolled|max[- ]roll|near[- ]max|roll\s+upgrade|upgrade\s+roll)\b/i.test(reqLower)) {
           return true;
         }
         const hasFinite = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-        for (const arr of [it.tradeStatFilters, it.targetMods]) {
-          if (!Array.isArray(arr)) continue;
-          if (arr.some((m) => m && typeof m === 'object' && (hasFinite(m.min) || hasFinite(m.max)))) {
-            return true;
-          }
-        }
-        // Compare numeric roll thresholds in string targetStats (e.g. "+60% Fire Resistance" vs equipped "+40% Fire Resistance")
         const normModShape = (line) => String(line || '').toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '#').replace(/\s+/g, ' ').trim();
         const extractFirstNum = (line) => {
           const mm = String(line || '').match(/([+-]?\d+(?:\.\d+)?)/);
           return mm ? Number(mm[1]) : null;
         };
+        for (const arr of [it.tradeStatFilters, it.targetMods]) {
+          if (!Array.isArray(arr)) continue;
+          for (const m of arr) {
+            if (!m || typeof m !== 'object' || (!hasFinite(m.min) && !hasFinite(m.max))) continue;
+            const shape = normModShape(m.template || m.text || m.label || '');
+            const matchedEq = shape ? eqModLines.find((el) => normModShape(el) === shape || (shape.length >= 8 && normModShape(el).includes(shape.replace(/^#\s*/, '')))) : null;
+            if (!matchedEq) return true;
+            const eqVal = extractFirstNum(matchedEq);
+            if (eqVal === null) return true;
+            if (hasFinite(m.min) && eqVal < Number(m.min)) return true;
+            if (hasFinite(m.max) && eqVal > Number(m.max)) return true;
+          }
+        }
+        // Compare numeric roll thresholds in string targetStats (e.g. "+60% Fire Resistance" vs equipped "+40% Fire Resistance")
         for (const rawEntry of reqEntries) {
+          if (rawEntry && typeof rawEntry === 'object') continue;
           const txt = safeStrEntry(rawEntry).trim();
           const reqVal = extractFirstNum(txt);
           if (reqVal === null || !Number.isFinite(reqVal)) continue;
@@ -1989,16 +2050,28 @@ function createLocalHubServer({
       const rawBlockedSupportNames = [];
       const eligibleAnointNames = new Set();
       const eligibleSupportNames = new Set();
+      const isAnointPriceValid = (a) => {
+        if (!a || typeof a !== 'object') return false;
+        if (a.priceStale === true || a.priceVerified === false || a.exaltedConversionVerified === false) return false;
+        const pLeague = String(a.pricedLeague || a.league || '').trim().toLowerCase();
+        if (pLeague && currentLeagueNorm && pLeague !== currentLeagueNorm) return false;
+        const tsRaw = a.pricedAt ?? a.quotedAtMs ?? a.pricedAtMs;
+        if (tsRaw !== undefined && tsRaw !== null && tsRaw !== '') {
+          const ts = Number(tsRaw);
+          if (!Number.isFinite(ts) || ts <= 0 || (Date.now() - ts) >= 15 * 60 * 1000) return false;
+        }
+        return true;
+      };
       if (Array.isArray(pobLab?.anointments)) {
         for (const a of pobLab.anointments) {
           const nm = String(a?.name || '').trim().toLowerCase();
           if (!nm) continue;
           const numericEx = Number(a?.totalEx ?? a?.costExalted);
           const fits = (g !== 'budget' || !budgetText)
-            ? true
-            : (Number.isFinite(numericEx) && numericEx > 0
+            ? isAnointPriceValid(a)
+            : (isAnointPriceValid(a) && (Number.isFinite(numericEx) && numericEx > 0
                 ? (requestedBudgetEx !== null && numericEx <= requestedBudgetEx)
-                : costFitsBudget(a?.costLabel || a?.costText || ''));
+                : costFitsBudget(a?.costLabel || a?.costText || '')));
           if (fits) eligibleAnointNames.add(nm);
           else rawBlockedAnointNames.push(nm);
         }
@@ -2066,7 +2139,7 @@ function createLocalHubServer({
         const recKey = effectiveShopperPlan?.recommendedOption;
         const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
         if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
-        const anointList = Array.isArray(pobLab?.anointments) ? pobLab.anointments : [];
+        const anointList = (Array.isArray(pobLab?.anointments) ? pobLab.anointments : []).filter(isAnointPriceValid);
         const affordableAnoints = (g === 'budget' && budgetText)
           ? anointList.filter((a) => {
               const num = Number(a?.totalEx ?? a?.costExalted);
@@ -2096,13 +2169,14 @@ function createLocalHubServer({
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       if (chosenMode !== 'api' || !hasKey) {
         let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.goalTriage) {
+        if (cfg.aiMode !== 'api' && (cfg.agentSingleInbox !== false || cfg.agentFeatureInboxes?.goalTriage)) {
           const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLab);
           const queued = agentInbox.createQuestion({
             feature: 'goalTriage',
             question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
             zone: 'Quick Goal Help',
             buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+            characterName: build.characterName || '',
           });
           agentQuestionId = queued.id;
           emitEvent('agent:question', queued);
@@ -2464,6 +2538,10 @@ function createLocalHubServer({
       if (safeCoachShots.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
         return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
       }
+      const coachShotErr = validateScreenshotAttachments(safeCoachShots);
+      if (coachShotErr) {
+        return res.status(400).json({ error: coachShotErr });
+      }
       if (!hasKey) {
         if (cfg.aiMode === 'api') {
           return res.status(400).json({
@@ -2663,14 +2741,6 @@ Return STRICT JSON ONLY (no markdown fences):
     }
   });
 
-  function requireLocalTokenIfSet(req, res, next) {
-    if (!localAuthToken) return next();
-    if (!hasValidLocalToken(req)) {
-      return res.status(403).json({ error: 'Local app session token required.' });
-    }
-    return next();
-  }
-
   // BYOK GPT Live Streaming Dictation (uses the user's own OpenAI API key saved locally, 60s ephemeral TTL!)
   app.post('/api/transcribe/realtime-token', requireLocalTokenIfSet, async (req, res) => {
     const cfg = configStore.load();
@@ -2783,12 +2853,18 @@ Return STRICT JSON ONLY (no markdown fences):
 
 if (require.main === module) {
   const cfg = loadConfig();
-  const standaloneToken = String(process.env.POE2_LOCAL_AUTH_TOKEN || '').trim() || crypto.randomBytes(24).toString('hex');
+  const hasExplicitEnvToken = Boolean(String(process.env.POE2_LOCAL_AUTH_TOKEN || '').trim());
+  const standaloneToken = hasExplicitEnvToken
+    ? String(process.env.POE2_LOCAL_AUTH_TOKEN).trim()
+    : crypto.randomBytes(24).toString('hex');
   const { server, agentInbox } = createLocalHubServer({ localAuthToken: standaloneToken });
   server.listen(cfg.port, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: url });
-    console.log(`[poe2-companion-public] Local API listening on ${url} (browser-origin access requires session token)`);
+    console.log(`[poe2-companion-public] Local API listening on ${url} (browser-origin & AI requests require x-poe2-local-token)`);
+    if (!hasExplicitEnvToken) {
+      console.log(`[poe2-companion-public] Generated standalone session token (x-poe2-local-token): ${standaloneToken}`);
+    }
   });
 }
 

@@ -1381,11 +1381,11 @@
       }
       try {
         const res = await hubFetch(`/api/build/emotion-prices?league=${encodeURIComponent(league)}`);
-        if (res?.ok) {
+        if (res?.ok && res.exaltedConversionVerified === true && !res.error) {
           bState.emotionPrices = {
             ...res,
             league,
-            exaltedConversionVerified: res.exaltedConversionVerified !== false,
+            exaltedConversionVerified: true,
             fetchedAt: Date.now(),
           };
           return bState.emotionPrices;
@@ -2131,6 +2131,13 @@
         (Number(an?.pricedAt || 0) > 0 && (Date.now() - Number(an.pricedAt)) >= EMOTION_PRICES_TTL_MS)
       );
       const anoints = anointsNeedReprice ? priceAnointments(rawLabAnoints) : rawLabAnoints;
+      if (anointsNeedReprice) {
+        // Persist repriced/expired-stripped anointments back onto shared Lab data so Quick Help & Coach never see expired prices!
+        lab.anointments = anoints;
+        if (bState.pobLab && bState.pobLab === lab) {
+          bState.pobLab = { ...bState.pobLab, anointments: anoints };
+        }
+      }
       const statWeights = (lab.statWeights || []).slice(0, 8);
       const jewelPriority = (lab.jewelPriority || []).slice(0, 6);
 
@@ -2177,7 +2184,8 @@
           ? Number(groupIndexOverride)
           : (skillLabelOverride ? undefined : primaryGroupIdxForExport);
         const gKey = String(g.name || '').toLowerCase();
-        const key = `${targetSkillLabel.toLowerCase()}::${gKey}`;
+        const tipKey = `${targetSkillLabel.toLowerCase()}::${gKey}`;
+        const key = `${targetSkillLabel.toLowerCase()}::${targetGroupIdx || 0}::${gKey}`;
         const checked = bState.exportSelections.supports.has(key) ? 'checked' : '';
         const suppMetric = g.metricLabel || 'DPS';
         const tierLabel = isLineage || g?.lineage ? 'Lineage' : (Number(g?.tier) > 0 ? `Tier ${g.tier}` : '');
@@ -2192,7 +2200,7 @@
               <input type="checkbox" class="export-select-chk" style="margin-top:2px;" data-exp-kind="supports" data-exp-key="${esc(key)}" data-exp-name="${esc(g.name)}" data-exp-target-skill="${esc(targetSkillLabel)}" data-exp-target-group-index="${esc(targetGroupIdx || '')}" data-exp-note="${esc(note)}" ${checked} title="Check to Ask Build Coach or Export to Build" />
               <div style="display:flex;flex-direction:column;min-width:0;line-height:1.22;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <strong class="gem-name-tip" data-gem-key="${esc(key)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
+                  <strong class="gem-name-tip" data-gem-key="${esc(tipKey)}" title="Hover or click to view full gem tooltip">${esc(g.name)}</strong>
                   ${renderTierBadge(g, isLineage)}
                   ${g.synergyReason ? '<span class="pill" style="font-size:9.5px;padding:0 5px;border-color:rgba(247,217,150,0.6);color:#f7d996;">Charge Synergy</span>' : ''}
                 </div>
@@ -4094,14 +4102,11 @@
         bState.targetBuildInput = '';
         bState.targetBuildLabel = '';
         if (origBuild) {
-          const nextBuild = {
-            ...origBuild,
-            targetBuildInput: '',
-            targetBuildLabel: '',
-            _atomicPatch: true,
+          const saved = await api.pobSaveBuild({
+            characterName: origBuild.characterName,
+            _atomicPatch: { targetBuildInput: '', targetBuildLabel: '' },
             _expectedSaveRev: origBuild.saveRev,
-          };
-          const saved = await api.pobSaveBuild(nextBuild);
+          });
           if (!isSameOrigBuild()) return;
           if ((saved?.stale || saved?.conflict) && saved?.currentBuild) {
             bState.build = saved.currentBuild;
@@ -4110,8 +4115,10 @@
             renderAll();
             return;
           }
-          if (saved?.ok !== false) {
-            bState.build = saved?.build || nextBuild;
+          if (saved?.ok !== false && saved?.build) {
+            bState.build = saved.build;
+          } else if (saved?.ok !== false) {
+            bState.build = { ...origBuild, targetBuildInput: '', targetBuildLabel: '' };
           }
         }
         syncTargetUi();
@@ -4130,14 +4137,11 @@
         }
         const nextLabel = res?.target?.label || raw.slice(0, 60);
         if (origBuild) {
-          const nextBuild = {
-            ...origBuild,
-            targetBuildInput: raw,
-            targetBuildLabel: nextLabel,
-            _atomicPatch: true,
+          const saved = await api.pobSaveBuild({
+            characterName: origBuild.characterName,
+            _atomicPatch: { targetBuildInput: raw, targetBuildLabel: nextLabel },
             _expectedSaveRev: origBuild.saveRev,
-          };
-          const saved = await api.pobSaveBuild(nextBuild);
+          });
           if (!isSameOrigBuild()) {
             showToast('Target Build Cancelled', 'Active build changed while saving the target guide.');
             return;
@@ -4153,7 +4157,7 @@
             st.textContent = `Could not save target guide/PoB: ${saved?.error || 'Save failed'}`;
             return;
           }
-          bState.build = saved?.build || nextBuild;
+          bState.build = saved?.build || { ...origBuild, targetBuildInput: raw, targetBuildLabel: nextLabel };
         }
         bState.targetBuildInput = raw;
         bState.targetBuildLabel = nextLabel;
@@ -4306,10 +4310,11 @@
           bState.build.targetBuildLabel = res.targetBuildInfo.label;
           api.pobSaveBuild({
             characterName: turnChar,
-            _atomicPatch: true,
+            _atomicPatch: {
+              targetBuildInput: targetInput,
+              targetBuildLabel: res.targetBuildInfo.label,
+            },
             _expectedSaveRev: bState.build.saveRev,
-            targetBuildInput: targetInput,
-            targetBuildLabel: res.targetBuildInfo.label,
           }).then((saved) => {
             if (saved?.ok && saved.build && bState.build?.characterName === turnChar && bState.build?.importedAt === turnImportedAt) {
               bState.build = saved.build;
@@ -4757,19 +4762,32 @@
         const verifiedSims = [];
         let simRound = 0;
 
+        const ALLOWED_CLIENT_QUERY_TYPES = new Set([
+          'stats', 'skills', 'skill', 'items', 'item', 'passives', 'passive', 'tree',
+          'gems', 'gem', 'supports', 'support', 'notables', 'notable', 'keystones', 'keystone',
+          'anoints', 'anoint', 'mods', 'mod', 'jewels', 'jewel', 'flasks', 'flask',
+          'config', 'spirit', 'resists', 'defenses', 'dps', 'buffs', 'all',
+        ]);
         const isValidClientSimRequest = (sr) => {
           if (!sr || typeof sr !== 'object' || Array.isArray(sr)) return false;
           const kind = String(sr.kind || 'whatif').trim().toLowerCase();
           if (!['history', 'query', 'bundle', 'item', 'whatif'].includes(kind)) return false;
           if (kind === 'history') return typeof sr.query === 'string' && sr.query.trim().length > 0;
-          if (kind === 'query') return typeof sr.queryType === 'string' && sr.queryType.trim().length > 0;
+          if (kind === 'query') {
+            const qt = typeof sr.queryType === 'string' ? sr.queryType.trim().toLowerCase() : '';
+            return Boolean(qt && ALLOWED_CLIENT_QUERY_TYPES.has(qt));
+          }
           if (kind === 'bundle') return Array.isArray(sr.items) && sr.items.length > 0 && sr.items.some((it) => it && typeof it === 'object' && ((typeof it.itemText === 'string' && it.itemText.trim()) || (typeof it.listingId === 'string' && it.listingId.trim())));
           if (kind === 'item') return (typeof sr.itemText === 'string' && sr.itemText.trim().length > 0) || (typeof sr.listingId === 'string' && sr.listingId.trim().length > 0);
-          // whatif requires at least one concrete non-null change or exportCode
-          const hasValidGemChange = Array.isArray(sr.gemChanges) && sr.gemChanges.some((gc) =>
-            gc && typeof gc === 'object' && !Array.isArray(gc) &&
-            Object.values(gc).some((v) => v !== null && v !== undefined && String(v).trim() !== '')
-          );
+          // whatif requires at least one concrete supported non-empty mutation or exportCode
+          const hasValidGemChange = Array.isArray(sr.gemChanges) && sr.gemChanges.some((gc) => {
+            if (!gc || typeof gc !== 'object' || Array.isArray(gc)) return false;
+            const hasTarget = [gc.gemName, gc.name, gc.skillName, gc.add, gc.remove, gc.replace, gc.supportName]
+              .some((v) => typeof v === 'string' && v.trim().length > 0);
+            const hasMutation = [gc.action, gc.add, gc.remove, gc.replace, gc.level, gc.quality, gc.enabled, gc.count]
+              .some((v) => v !== null && v !== undefined && String(v).trim() !== '');
+            return hasTarget && hasMutation;
+          });
           const hasValidConfigOverride = Boolean(
             sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) &&
             Object.values(sr.configOverrides).some((v) => v !== null && v !== undefined && String(v).trim() !== '')
@@ -4797,6 +4815,7 @@
         while (simRound < 2 && Array.isArray(res?.simRequests) && res.simRequests.length) {
           const validSims = res.simRequests.filter(isValidClientSimRequest).slice(0, 6);
           if (!validSims.length) break;
+          const roundStartIdx = allSimResults.length;
           setStatus(`⚙️ Running ${validSims.length} local Path of Building 2 calculation${validSims.length > 1 ? 's' : ''} (pass ${simRound + 1})...`);
 
           for (const sr of validSims) {
@@ -4926,6 +4945,11 @@
               reply: 'AI provider settings changed mid-turn; simulation follow-up was cancelled.',
               modelLabel: res?.modelLabel || 'Build Coach',
             };
+          }
+          // Do NOT trigger a metered AI follow-up round if every local simulation in this pass failed!
+          const roundResults = allSimResults.slice(roundStartIdx);
+          if (!roundResults.some((r) => r && r.ok)) {
+            break;
           }
           simRound += 1;
           setStatus('🧠 Synthesizing answer with your verified local PoB2 numbers...');
@@ -5230,11 +5254,20 @@
         }
         // Tag manual Paste Code imports as 'pob2-paste' and persist so pasted guide builds NEVER auto-sync onto the player's own Permanent Buffs checklist!
         res.build.source = 'pob2-paste';
+        res.build.importSource = 'pob2-paste';
         if (bState.targetBuildInput) {
           res.build.targetBuildInput = bState.targetBuildInput;
           res.build.targetBuildLabel = bState.targetBuildLabel;
         }
-        const savedPaste = await api.pobSaveBuild(res.build);
+        const prevLoadedChar = String(bState.build?.characterName || '').trim().toLowerCase();
+        const incomingPasteChar = String(res.build?.characterName || '').trim().toLowerCase();
+        const pasteSavePayload = {
+          ...res.build,
+          ...(prevLoadedChar && incomingPasteChar && prevLoadedChar === incomingPasteChar && bState.build?.saveRev !== undefined
+            ? { _expectedSaveRev: bState.build.saveRev }
+            : {}),
+        };
+        const savedPaste = await api.pobSaveBuild(pasteSavePayload);
         const currentCharAfterSave = getActiveCharHint();
         if (
           myImportGen !== importSessionGen ||
@@ -5262,7 +5295,7 @@
           const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
           bState.shopperPlanStale = true;
           bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
-          bState.planOutdatedCharNotice = `Your character (${res.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+          bState.planOutdatedCharNotice = `Your character (${finalPasteBuild.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
         } else {
           bState.aiPlan = null;
           bState.bundleSimB = null;
@@ -5275,8 +5308,8 @@
         bState.playstyle = createDefaultPlaystyle();
         clearExportSelections();
         if (api.pobLoadMemory) {
-          const memory = await api.pobLoadMemory(res.build.characterName);
-          if (savedBuildLoadSeq !== importSeq || bState.build !== res.build) return;
+          const memory = await api.pobLoadMemory(finalPasteBuild.characterName);
+          if (savedBuildLoadSeq !== importSeq || bState.build !== finalPasteBuild) return;
           bState.memory = memory;
           if (bState.memory?.playstyle) {
             bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
@@ -5287,7 +5320,7 @@
         syncPlaystyleControlsFromState();
         $('build-paste-input').value = '';
         $('build-paste-box').classList.add('hidden');
-        st.textContent = `✅ Loaded ${res.build.characterName}! ${hasSelectedMainSkills() ? (slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Running local PoB2 Lab...') : 'Select your Main Damage Skill(s) on the left panel to begin!'}`;
+        st.textContent = `✅ Loaded ${finalPasteBuild.characterName}! ${hasSelectedMainSkills() ? (slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Running local PoB2 Lab...') : 'Select your Main Damage Skill(s) on the left panel to begin!'}`;
         renderAll();
         await refreshStatus();
         runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
@@ -5975,21 +6008,27 @@
           if (expectedChar && activeHint && expectedChar.toLowerCase() !== activeHint.toLowerCase()) {
             return;
           }
-          if (!expectedChar && activeHint && incomingChar && incomingChar.toLowerCase() !== activeHint.toLowerCase() && data.importGeneration) {
+          if (activeHint && incomingChar && incomingChar.toLowerCase() !== activeHint.toLowerCase()) {
+            showToast('Build Saved for Another Character', `Saved ${incomingChar} without replacing your active character (${activeHint}).`);
             return;
           }
           const myImportGen = ++importSessionGen;
           const importSeq = ++savedBuildLoadSeq;
           let importedBuild = data.build;
+          let importedAnalysis = data.analysis || null;
           if (bState.targetBuildInput && incomingChar && (!activeHint || incomingChar.toLowerCase() === activeHint.toLowerCase())) {
             const savedTarget = await api.pobSaveBuild({
-              ...data.build,
-              targetBuildInput: bState.targetBuildInput,
-              targetBuildLabel: bState.targetBuildLabel,
-              _atomicPatch: true,
+              characterName: data.build.characterName,
+              _atomicPatch: {
+                targetBuildInput: bState.targetBuildInput,
+                targetBuildLabel: bState.targetBuildLabel,
+              },
               _expectedSaveRev: data.build.saveRev,
             });
-            if (savedTarget?.ok && savedTarget.build) importedBuild = savedTarget.build;
+            if (savedTarget?.ok && savedTarget.build) {
+              importedBuild = savedTarget.build;
+              if (savedTarget.analysis) importedAnalysis = savedTarget.analysis;
+            }
           }
           if (savedBuildLoadSeq !== importSeq || myImportGen !== importSessionGen) return;
           cancelActiveShopperUi();
@@ -5997,16 +6036,16 @@
           const nextCharName = String(importedBuild?.characterName || '').trim().toLowerCase();
           const isSameCharUpdate = Boolean(prevCharName && nextCharName && prevCharName === nextCharName);
           bState.build = importedBuild;
-          bState.analysis = data.analysis || null;
+          bState.analysis = importedAnalysis;
           bState.memory = null;
           intakeFormCharacter = null;
           renderCoachIntake();
-          window.POE2_SYNC_POB_QUEST_BUFFS?.(data.build);
+          window.POE2_SYNC_POB_QUEST_BUFFS?.(importedBuild);
           if (isSameCharUpdate && bState.aiPlan) {
             const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
             bState.shopperPlanStale = true;
             bState.aiPlan = { ...bState.aiPlan, staleAfterBuildUpdate: true };
-            bState.planOutdatedCharNotice = `Your character (${data.build.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
+            bState.planOutdatedCharNotice = `Your character (${importedBuild.characterName}) was updated at ${updatedTime} since this Shop & Generate Plan ran — recommendations below are preserved for reference, or click Re-Shop Now for fresh picks.`;
           } else {
             bState.aiPlan = null;
             bState.bundleSimB = null;
@@ -6023,8 +6062,8 @@
           $('build-export-drawer')?.classList.add('hidden');
           $('build-goal-result')?.classList.add('hidden');
           if (api.pobLoadMemory) {
-            const memory = await api.pobLoadMemory(data.build.characterName);
-            if (savedBuildLoadSeq !== importSeq || bState.build !== data.build) return;
+            const memory = await api.pobLoadMemory(importedBuild.characterName);
+            if (savedBuildLoadSeq !== importSeq || bState.build !== importedBuild) return;
             bState.memory = memory;
             if (bState.memory?.playstyle) {
               bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
@@ -6035,7 +6074,7 @@
           syncPlaystyleControlsFromState();
           const st = $('build-pob-progress');
           if (st) {
-            st.textContent = data.message || `✅ Imported ${data.build.characterName}!`;
+            st.textContent = data.message || `✅ Imported ${importedBuild.characterName}!`;
             st.classList.remove('hidden');
           }
           renderAll();
@@ -6043,8 +6082,8 @@
           showToast(
             'Character Imported from PoB2!',
             hasSelectedMainSkills()
-              ? `${data.build.characterName} · ${slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Syncing local PoB2 Lab...'}`
-              : `${data.build.characterName} · Select your Main Damage Skill(s) on the left panel!`
+              ? `${importedBuild.characterName} · ${slimModeEnabled() ? 'Slim Mode: click Refresh in PoB2 Lab to calculate.' : 'Syncing local PoB2 Lab...'}`
+              : `${importedBuild.characterName} · Select your Main Damage Skill(s) on the left panel!`
           );
           runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
         }
@@ -6106,7 +6145,11 @@
       },
       onCharacterChanged(ch) {
         const nextName = String(ch?.name || '').trim();
-        if (!nextName) return;
+        if (!nextName) {
+          importSessionGen += 1; savedBuildLoadSeq += 1; adviceRev += 1;
+          bumpCalcRev(); cancelActiveShopperUi(); clearCurrentBuild(); renderAll();
+          return;
+        }
         importSessionGen += 1;
         syncPlaystyleControlsFromState();
         if (!bState.build || String(bState.build.characterName || '').toLowerCase() !== nextName.toLowerCase()) {
@@ -6143,6 +6186,9 @@
             renderInstantAnalysisAndPlan();
           }
           if (bState.pobLab && Array.isArray(bState.pobLab.anointments) && bState.pobLab.anointments.length) {
+            // Immediately strip stale prior-league anointment prices before fetching fresh league quotes!
+            bState.pobLab = { ...bState.pobLab, anointments: priceAnointments(bState.pobLab.anointments) };
+            renderLabView();
             fetchEmotionPricesIfNeeded().then(() => {
               if (bState.pobLab && Array.isArray(bState.pobLab.anointments)) {
                 bState.pobLab = { ...bState.pobLab, anointments: priceAnointments(bState.pobLab.anointments) };
@@ -6232,6 +6278,46 @@
           runDreamConsolidation({ clearAfter: false }).catch(() => {});
         }
         return res;
+      },
+      receiveFeatureAgentAnswer: (rec, { isReplay = false } = {}) => {
+        if (!rec || !rec.answer) return false;
+        const feature = String(rec.feature || '').trim();
+        const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
+        if (feature === 'goalTriage') {
+          const box = $('build-goal-result');
+          if (box) {
+            box.innerHTML = `<div class="build-goal-card"><div class="small muted">${esc(badge)} · Quick Goal Help</div><div>${renderCleanMarkdown(rec.answer)}</div></div>`;
+            box.classList.remove('hidden');
+          }
+          if (!isReplay) {
+            window.POE2_NOTIFY_AI_READY?.({
+              badge: `${badge} · Goal Help`,
+              meta: rec.title || 'Quick Goal Help',
+              preview: rec.tldr || rec.answer || '',
+              targetTab: 'build',
+              targetSubTab: 'lab',
+            });
+          }
+          return true;
+        }
+        if (feature === 'upgradeShopper') {
+          const st = $('build-advisor-status');
+          if (st) {
+            st.innerHTML = `<strong>${esc(badge)} · Upgrade Shopper Reply:</strong> ${renderCleanMarkdown(rec.answer)}`;
+            st.classList.remove('hidden');
+          }
+          if (!isReplay) {
+            window.POE2_NOTIFY_AI_READY?.({
+              badge: `${badge} · Upgrade Shopper`,
+              meta: rec.title || 'Upgrade Plan Reply',
+              preview: rec.tldr || rec.answer || '',
+              targetTab: 'build',
+              targetSubTab: 'shopper',
+            });
+          }
+          return true;
+        }
+        return false;
       },
       receiveLocalAgentAnswer: (() => {
         // Serialize Local Agent answer writes per character so concurrent arrivals NEVER clobber

@@ -65,17 +65,17 @@ These are suggested tiers for running the overlay alongside PoE 2 1.0. Enable Sl
 3. Launch **PoE2 Companion**, review and accept the Terms of Use and Privacy Notice, then start the Setup Guide. Open **🔑 AI Setup** if you want to connect a local agent, API key or local Ollama model.
 
 ### Option 2: Run From Source
-```bash
+```powershell
 git clone https://github.com/mistapitts/poe2-companion-public.git
 cd poe2-companion-public
 npm install
-npm run build:helper       # required on Windows for native foreground verification & auto-WASD F2
+$env:ALLOW_UNSIGNED_DEV='1'; npm run build:helper  # local unsigned dev build on Windows
 npm start
 ```
 
-Build your own Windows installers locally:
-```bash
-npm run dist:win
+Build your own Windows installers locally (release builds require signing credentials; pass `ALLOW_UNSIGNED_DEV=1` only for unsigned local development testing):
+```powershell
+$env:ALLOW_UNSIGNED_DEV='1'; npm run dist:win
 ```
 
 ---
@@ -96,7 +96,7 @@ npm run dist:win
 ---
 
 ## Game interaction and third-party terms
-- **Game data:** The overlay reads PoE2's plain-text `Client.txt` log file, relevant keybind settings and clipboard item text. It does not inject code into the game or read game process memory. Build exports default to `Documents\PoE2 Companion Exports`. You may deliberately choose a different folder, including the game's watched BuildPlanner folder.
+- **Game data:** The overlay reads PoE2's plain-text `Client.txt` log file, relevant keybind settings and clipboard item text. It does not inject code into the game or read game process memory. Build exports are written to `Documents\PoE2 Companion Exports` (you can manually copy or move `.build` files from there into the game's BuildPlanner folder if desired).
 - **1-action-per-keypress rule:** Auto-pause, `F5`–`F8` chat commands, and Trade Whisper buttons each send at most one single game action per user keypress/click and only fire while Path of Exile 2 is the active window.
 
 Review the [GGG Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy) and [Developer Docs](https://www.pathofexile.com/developer/docs). GGG has not endorsed or certified this application, and users are responsible for their own use.

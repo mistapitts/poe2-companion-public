@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 
@@ -75,6 +76,15 @@ function generateNotices() {
   const electronDir = path.join(root, 'node_modules', 'electron');
   const electron = readJson(path.join(electronDir, 'package.json'));
   const chromiumNotices = path.join(electronDir, 'dist', 'LICENSES.chromium.html');
+  if (!fs.existsSync(chromiumNotices)) {
+    const installScript = path.join(electronDir, 'install.js');
+    if (fs.existsSync(installScript)) {
+      const res = spawnSync(process.execPath, [installScript], { stdio: 'inherit', windowsHide: true });
+      if (res.status !== 0) {
+        throw new Error('Electron runtime download failed while preparing third-party notices.');
+      }
+    }
+  }
   if (!fs.existsSync(chromiumNotices)) {
     throw new Error('Electron runtime Chromium notices are missing. Run npm ci before packaging.');
   }

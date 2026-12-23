@@ -686,7 +686,7 @@ test('RC11 Opus P1-1 / P2-1 / Sol P1-01 / P1-04 / P1-05 / P1-06 / P2-04 / P2-07 
   assert.match(advSrc, /targetSkillGroupIndex:/);
   assert.match(advSrc, /rollbackOptimisticCoachTurn/);
   assert.match(appSrc, /removeAskChatMessageByOptimisticId/);
-  assert.match(mainSrc, /build\.source = 'pob2-paste';[\s\S]{0,200}pobBridge\.saveBuild\(build\)/);
+  assert.match(mainSrc, /build\.source = 'pob2-paste';[\s\S]{0,120}build\.importSource = 'pob2-paste';/);
   assert.match(luaSrc, /originalSkillSelection = saveSkillSelectionState\(\)/);
   assert.match(luaSrc, /restoreSkillSelectionState\(originalSkillSelection, true\)/);
   assert.match(luaSrc, /skillIdByGroupIndex\[targetGroupIdx\]/);

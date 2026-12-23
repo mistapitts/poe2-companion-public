@@ -20,4 +20,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:helper
+        env:
+          ALLOW_UNSIGNED_DEV: '1'
       - run: npm test

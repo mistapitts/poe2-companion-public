@@ -79,14 +79,29 @@ test('v1.3.3 PoB2 XML Parser & UI Harness: active SkillSet/Spec, Charms/Jewels, 
   assert.match(workerLua, /CHARGE_LOOP_GAP/);
   assert.match(workerLua, /synergySupports/);
 
-  if (process.platform === 'win32') {
-    const winInput = new WindowsInputBridge();
-    winInput.start();
-    try {
-      const seq = await winInput.getClipboardSequenceNumber();
-      assert.equal(typeof seq, 'number');
-    } finally {
-      winInput.stop();
-    }
+  // Verify clipboard sequence bridge cleanly via mocked helper process (never touches live desktop clipboard!)
+  const { EventEmitter } = require('events');
+  const fakeProc = new EventEmitter();
+  fakeProc.stdout = new EventEmitter();
+  fakeProc.stdin = {
+    on() {},
+    write(line) {
+      const [id, cmd] = String(line).trim().split('|');
+      if (cmd === 'CLIP_SEQ') {
+        setImmediate(() => fakeProc.stdout.emit('data', Buffer.from(`OK|${id}|4242\n`, 'utf8')));
+      }
+    },
+  };
+  fakeProc.kill = () => {};
+  const winInput = new WindowsInputBridge({
+    spawnImpl: () => fakeProc,
+    resolveNativeHelperPathImpl: () => 'C:\\fake\\poe2-win-helper.exe',
+  });
+  winInput.start();
+  try {
+    const seq = await winInput.getClipboardSequenceNumber();
+    assert.equal(seq, 4242);
+  } finally {
+    winInput.stop();
   }
 });

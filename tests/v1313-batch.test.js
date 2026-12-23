@@ -91,7 +91,7 @@ test('v1.3.13 Cross-Model Audit Fixes: HWND_MESSAGE clipboard owner, multi-forma
   const cs = fs.readFileSync(path.join(ROOT, 'overlay', 'win-helper', 'Poe2WinHelper.cs'), 'utf8');
   assert.ok(cs.includes('HWND_MESSAGE') && cs.includes('GetClipboardOwnerHwnd'), 'Clipboard write must use a real HWND_MESSAGE owner window');
   assert.ok(cs.includes('SnapshotClipboardFormatsWithRetry') && cs.includes('RestoreClipboardFormatsIfUnchanged'), 'Chat macro must preserve & restore all HGLOBAL clipboard formats');
-  assert.ok(cs.includes('ExcludeClipboardContentFromMonitorProcessing') && cs.includes('Thread.Sleep(450)'), 'Chat macro must exclude from clipboard history and wait 450ms before restore');
+  assert.ok(cs.includes('ExcludeClipboardContentFromMonitorProcessing') && cs.includes('SleepWithMessagePump(450)'), 'Chat macro must exclude from clipboard history and wait 450ms before restore');
   assert.ok(!cs.includes('"SnippingTool"'), 'IsSnipToolProcessActive must check only ScreenClippingHost');
 
   const winInputSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'win-input.js'), 'utf8');

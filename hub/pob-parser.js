@@ -1180,10 +1180,32 @@ function getEffectiveActResistances(build, overrideStats = null) {
   };
 }
 
+function stripXmlCommentsAndNotes(xmlText = '') {
+  let s = String(xmlText || '');
+  // Strip XML comments linearly (never backtracking)
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const start = s.indexOf('<!--', i);
+    if (start === -1) {
+      out += s.slice(i);
+      break;
+    }
+    out += s.slice(i, start);
+    const end = s.indexOf('-->', start + 4);
+    if (end === -1) break;
+    i = end + 3;
+  }
+  // Strip <Notes>...</Notes> and CDATA sections so player notes / XML examples inside Notes can NEVER overwrite real <Build>/<PlayerStat> values!
+  out = out.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+  out = out.replace(/<Notes\b[^>]*>[\s\S]*?<\/Notes>/gi, '');
+  return out;
+}
+
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   if (!isPob2BuildXml(xmlText)) return null;
-  // Strip XML comments before regex extraction so commented-out <Build>/<Item>/<Skill>/<Config> tags are never interpreted!
-  const cleanXml = stripXmlComments(xmlText);
+  // Strip XML comments, CDATA, and <Notes> before extraction so notes or commented tags can NEVER overwrite actual build stats!
+  const cleanXml = stripXmlCommentsAndNotes(xmlText);
 
   // 1. <Build ...> attributes
   const buildMatch = cleanXml.match(/<Build\b([^>]*)>/i);
@@ -1662,7 +1684,12 @@ function parseTargetModEntry(entry) {
   if (!entry) return null;
   if (typeof entry === 'object') {
     const template = String(entry.template || entry.text || '').trim();
+    const hasExplicitIdField = entry.id !== undefined && entry.id !== null && String(entry.id).trim() !== '';
     const rawId = typeof entry.id === 'string' && /^[a-z]+\.[a-z0-9_]+$/i.test(entry.id.trim()) ? entry.id.trim() : null;
+    if (hasExplicitIdField && !rawId) {
+      // Explicit malformed stat ID must fail closed instead of silently substituting another stat from template!
+      return null;
+    }
     if (!template && !rawId) return null;
     const min = entry.min !== undefined && entry.min !== null && entry.min !== '' && Number.isFinite(Number(entry.min))
       ? Number(entry.min)
@@ -1676,16 +1703,16 @@ function parseTargetModEntry(entry) {
   if (!raw) return null;
   let min = null;
   let text = raw;
-  const minParen = raw.match(/\(\s*min\s+(\d+(?:\.\d+)?)\s*\)/i);
+  const minParen = raw.match(/\(\s*min\s+([+-]?\d+(?:\.\d+)?)\s*\)/i);
   if (minParen) {
     min = Number(minParen[1]);
     text = raw.replace(minParen[0], '').trim();
   } else {
-    const inlineNum = raw.match(/[+-]?(\d+(?:\.\d+)?)\+?\s*%?/);
+    const inlineNum = raw.match(/([+-]?\d+(?:\.\d+)?)\+?\s*%?/);
     if (inlineNum) min = Number(inlineNum[1]);
   }
   const template = text.replace(/[+-]?\d+(?:\.\d+)?\+?/g, '#').replace(/\s+/g, ' ').trim();
-  return { template, id: null, min: Number.isFinite(min) && min > 0 ? min : null, max: null };
+  return { template, id: null, min: Number.isFinite(min) ? min : null, max: null };
 }
 
 const POE2_FALLBACK_LOCAL_ID_FOR_KEY = {
@@ -1782,20 +1809,30 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
 
   let statId = null;
   if (parsed.id) {
-    // Explicit stat ID provided by caller: NEVER silently substitute a DIFFERENT stat ID!
-    if (statsIndex && typeof statsIndex.get === 'function') {
+    // Explicit stat ID provided by caller: NEVER silently substitute a DIFFERENT stat ID or accept an unknown ID!
+    if (statsIndex && typeof statsIndex.get === 'function' && statsIndex.size > 0) {
       const candidates = key ? (statsIndex.get(key) || []) : [];
       if (candidates.length > 0) {
         if (candidates.some((c) => c.id === parsed.id)) {
           statId = parsed.id;
         } else {
-          // Explicit ID disagrees with the indexed stat template — fail closed rather than substituting another stat!
           return null;
         }
       } else {
+        // Verify parsed.id actually exists somewhere in the live statsIndex before accepting it!
+        let foundInIndex = false;
+        for (const list of statsIndex.values()) {
+          if (Array.isArray(list) && list.some((c) => c && c.id === parsed.id)) {
+            foundInIndex = true;
+            break;
+          }
+        }
+        if (!foundInIndex) return null;
         statId = parsed.id;
       }
     } else {
+      const knownIds = new Set([...Object.values(POE2_FALLBACK_STAT_IDS), ...Object.values(POE2_FALLBACK_LOCAL_ID_FOR_KEY)]);
+      if (!knownIds.has(parsed.id)) return null;
       statId = parsed.id;
     }
   } else if (statsIndex && typeof statsIndex.get === 'function') {
@@ -1953,9 +1990,11 @@ function buildUpgradeTradeQuery({
     query.name = uName;
   } else {
     if (baseType) query.type = String(baseType).trim();
+    const typeFilters = { rarity: { option: 'nonunique' } };
     if (category) {
-      query.filters.type_filters = { filters: { category: { option: String(category).trim() } } };
+      typeFilters.category = { option: String(category).trim() };
     }
+    query.filters.type_filters = { filters: typeFilters };
   }
 
   const eq = inferEquipmentFilters({ title, category, minDps, equipmentFilters, targetMods, targetStats });
@@ -2596,10 +2635,14 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   return lines.join('\n');
 }
 
-function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, currencyRatesExMap = null) {
+function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, currencyRatesExMap = null, options = {}) {
   // Preserve ANY positive finite verified exchange rate (never inflate e.g. 12.6 ex/div up to 20!)
+  const requireVerifiedRates = options && typeof options === 'object' && options.verifiedRates !== undefined
+    ? !Boolean(options.verifiedRates)
+    : false;
   const parsedRate = Number(divineExaltedRate);
-  const rate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120;
+  const hasExplicitDivineMap = Number.isFinite(Number(currencyRatesExMap?.divine)) && Number(currencyRatesExMap.divine) > 0;
+  const rate = hasExplicitDivineMap ? Number(currencyRatesExMap.divine) : (Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120);
   const s = String(budgetStr || '1-5 div').trim().toLowerCase();
 
   // Preset tiers
@@ -2617,6 +2660,22 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
   }
   if (s === '20+ div') {
     return { label: '20+ div', currency: 'divine', maxAmount: 50, maxExalted: 50 * rate, saveUpCurrency: 'divine', saveUpMin: 51, saveUpMax: 120 };
+  }
+
+  // Reject negative budgets immediately
+  if (/^\s*-\s*(?:\d|\.\d)/.test(s)) {
+    return {
+      label: budgetStr || 'Invalid budget',
+      currency: 'exalted',
+      maxAmount: 0,
+      maxExalted: 0,
+      insufficientForTradeCap: true,
+      insufficientBudget: true,
+      invalidBudget: true,
+      saveUpCurrency: 'exalted',
+      saveUpMin: 1,
+      saveUpMax: 10,
+    };
   }
 
   // Custom user budgets supporting Mirror, Divine, Exalted, Chaos, Annul, Vaal, Regal, Alchemy!
@@ -2642,6 +2701,20 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
     const fmtFrac = (n) => String(Number(Number(n).toFixed(2)));
     if (/^mir/.test(unit)) {
       const liveMirrorEx = Number(currencyRatesExMap?.mirror);
+      if (!(Number.isFinite(liveMirrorEx) && liveMirrorEx > 0) && (requireVerifiedRates || (options && options.verifiedRates === false))) {
+        return {
+          label: `${val} mirror${val === 1 ? '' : 's'} (unverified rate)`,
+          currency: 'mirror',
+          maxAmount: 0,
+          maxExalted: 0,
+          insufficientForTradeCap: true,
+          insufficientBudget: true,
+          unverifiedRate: true,
+          saveUpCurrency: 'divine',
+          saveUpMin: 1,
+          saveUpMax: 2,
+        };
+      }
       const mirrorEx = Number.isFinite(liveMirrorEx) && liveMirrorEx > 0 ? liveMirrorEx : (450 * rate);
       const maxEx = Number((val * mirrorEx).toFixed(4));
       // Floor to 1 decimal place so converted Divine cap NEVER exceeds maxEx!
@@ -2687,14 +2760,31 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
     // Convert secondary PoE 2 currencies into honest Exalted-Orb equivalents (prefer live verified rates when provided!)
     const liveRateOf = (k, fallback) => {
       const n = Number(currencyRatesExMap?.[k]);
-      return Number.isFinite(n) && n > 0 ? n : fallback;
+      if (Number.isFinite(n) && n > 0) return n;
+      if (requireVerifiedRates || (options && options.verifiedRates === false)) return null;
+      return fallback;
     };
+    const isSecondary = /^c|^annul|^vaal|^regal|^alch/.test(unit);
     const exMultiplier =
       /^c/.test(unit) ? liveRateOf('chaos', 2.5) : // PoE 2 Chaos Orbs typically trade above Exalted (~2–4 ex each)
       /^annul/.test(unit) ? liveRateOf('annul', 8) :
       /^vaal/.test(unit) ? liveRateOf('vaal', 0.5) :
       /^regal/.test(unit) ? liveRateOf('regal', 0.15) :
       /^alch/.test(unit) ? liveRateOf('alchemy', 0.25) : 1;
+    if (isSecondary && (!Number.isFinite(exMultiplier) || exMultiplier <= 0)) {
+      return {
+        label: `${val} ${unit} (unverified rate)`,
+        currency: unit,
+        maxAmount: 0,
+        maxExalted: 0,
+        insufficientForTradeCap: true,
+        insufficientBudget: true,
+        unverifiedRate: true,
+        saveUpCurrency: 'exalted',
+        saveUpMin: 1,
+        saveUpMax: 5,
+      };
+    }
     // Preserve exact fractional Exalted value and floor the Trade search cap so purchasing power is NEVER exceeded!
     const rawEx = Number((val * exMultiplier).toFixed(4));
     const capEx = Math.floor(rawEx);
@@ -2897,28 +2987,34 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
     const availEx = hasRem
       ? Math.max(0, Math.min(budgetEx, Number(remainingBudgetEx)))
       : budgetEx;
-    const perSlotEvenEx = availEx >= remCount ? Math.floor(availEx / remCount) : Number((availEx / remCount).toFixed(2));
+    if (availEx <= 0) {
+      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
+    }
+    const perSlotEvenEx = Math.floor((availEx * 100) / remCount) / 100;
     const maxAllowedEx = !isSaveUp && nItems > 1
       ? (hasRem
           ? (remCount > 1
-              ? Math.max(0, Number((availEx - (remCount - 1) * Math.min(availEx / remCount, Math.max(0, budgetEx * 0.2))).toFixed(2)))
+              ? Math.max(0, Math.floor((availEx - (remCount - 1) * Math.min(availEx / remCount, Math.max(0, budgetEx * 0.2))) * 100) / 100)
               : availEx)
           : perSlotEvenEx)
-      : budgetEx;
-    const defaultShareEx = key === 'B' && nItems > 1
+      : availEx;
+    const defaultShareEx = nItems > 1
       ? perSlotEvenEx
-      : budgetEx;
+      : availEx;
     const targetEx = (Number.isFinite(rawMax) && rawMax > 0 && itemCur)
       ? Math.min(itemCur === 'divine' ? rawMax * rate : rawMax, maxAllowedEx)
-      : defaultShareEx;
+      : Math.min(defaultShareEx, maxAllowedEx);
 
     if ((itemCur === 'divine' || targetEx >= rate * 1.2) && targetEx >= rate) {
       currency = 'divine';
       // Floor to 1 decimal place so converted cap NEVER exceeds the player's stated budget!
-      maxPrice = Math.max(0.1, Math.floor((targetEx / rate) * 10) / 10);
+      maxPrice = Math.floor((targetEx / rate) * 10) / 10;
     } else {
       currency = 'exalted';
-      maxPrice = targetEx >= 1 ? Math.floor(targetEx) : Math.max(0, Number(targetEx.toFixed(2)));
+      maxPrice = targetEx >= 1 ? Math.floor(targetEx) : Number((Math.floor(targetEx * 100) / 100).toFixed(2));
+    }
+    if (!Number.isFinite(maxPrice) || maxPrice <= 0) {
+      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
     }
   }
 

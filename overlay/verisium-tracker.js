@@ -272,6 +272,31 @@ const VERISIUM_BOUNDARY_SCENES = new Set([
   'login', 'character select', 'characterselect', 'character selection', 'characterselection', 'selectcharacter', 'title',
 ]);
 
+// Canonical PoE 2 Client.txt character-select / login / disconnect boundary detector shared by BOTH
+// the live watcher (client-log.js) and the historical scanner (verisium-tracker.js)!
+function isCharacterSelectOrLoginBoundary(line) {
+  const s = String(line || '');
+  const env = s.match(CLIENT_LOG_ENVELOPE_RE);
+  if (!env) return false;
+  const payload = String(env[1] || '').trim();
+  if (!payload || /^[#$%&@]/.test(payload)) return false;
+  const ls = payload.match(LOADING_ZONE_RE);
+  if (ls && VERISIUM_BOUNDARY_SCENES.has(ls[1].trim().toLowerCase())) return true;
+  const sc = payload.match(SCENE_ZONE_RE);
+  if (sc && VERISIUM_BOUNDARY_SCENES.has(sc[1].trim().toLowerCase())) return true;
+  if (/^\[(?:LOGIN|CHARACTER\s*SELECT|SCENE)\b[^\]]*\]\s*(?:.*(?:character\s*select|returning\s+to\s+login|logged\s+out|disconnected\s+from\s+game))/i.test(payload)) {
+    return true;
+  }
+  // Real PoE 2 Client.txt login-server & disconnect lifecycle lines (character select returns to login server / disconnects instance)
+  if (/^(?:Connecting\s+to\s+login\s+server|Connected\s+to\s+login\s+server|Got\s+Instance\s+Details\s+from\s+login\s+server|Abnormal\s+disconnect|Disconnected\s+from\s+(?:game|instance)|Returning\s+to\s+login|Logged\s+out)/i.test(payload)) {
+    return true;
+  }
+  if (/^\[(?:NETWORK|CLIENT|INSTANCE)\b[^\]]*\]\s*(?:Connecting\s+to\s+login\s+server|Connected\s+to\s+login\s+server|Got\s+Instance\s+Details\s+from\s+login\s+server|Abnormal\s+disconnect|Disconnected\s+from\s+(?:game|instance))/i.test(payload)) {
+    return true;
+  }
+  return false;
+}
+
 function normZone(z) {
   return String(z || '').trim().toLowerCase().replace(/^the\s+/, '');
 }
@@ -407,6 +432,12 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
 
     rl.on('line', (line) => {
       scannedLines += 1;
+      if (isCharacterSelectOrLoginBoundary(line)) {
+        // Character-select / login / disconnect boundary invalidates active character identity until the next verified level-up!
+        curChar = '';
+        curZone = '';
+        return;
+      }
       const env = line.match(CLIENT_LOG_ENVELOPE_RE);
       if (!env) return;
       const msg = env[1];
@@ -421,12 +452,6 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       if (zMatch) {
         const z = zMatch[1].trim();
         const zLower = z.toLowerCase();
-        if (VERISIUM_BOUNDARY_SCENES.has(zLower)) {
-          // Character-select / login boundary invalidates active character identity until the next verified level-up!
-          curChar = '';
-          curZone = '';
-          return;
-        }
         if (z && !IGNORED_ZONES.has(zLower)) {
           curZone = z;
           const catEntry = findCatalogEntryByZone(curZone);
@@ -745,6 +770,7 @@ module.exports = {
   STATUS_RANK,
   getVerisiumScopeKey,
   findCatalogEntryByZone,
+  isCharacterSelectOrLoginBoundary,
   parseVerisiumLine,
   mergeEntryStatus,
   mergeVerisiumMaps,

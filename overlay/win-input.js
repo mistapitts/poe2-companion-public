@@ -49,6 +49,7 @@ class WindowsInputBridge {
     this._poe2KeyListeners = new Set();
     this._foregroundWatchLostListeners = new Set();
     this._activeForegroundKey = '';
+    this._shuttingDown = false;
   }
 
   onForegroundWatchLost(cb) {
@@ -67,7 +68,7 @@ class WindowsInputBridge {
   }
 
   start() {
-    if (process.platform !== 'win32' || this.proc) return;
+    if (process.platform !== 'win32' || this.proc || this._shuttingDown) return;
     this.buffer = '';
     this.decoder = new StringDecoder('utf8');
 
@@ -335,6 +336,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (process.platform !== 'win32') {
       return Promise.resolve({ ok: false, value: 'non-windows' });
     }
+    if (this._shuttingDown) {
+      return Promise.resolve({ ok: false, value: 'shutting-down' });
+    }
     if (!this.proc || this._shouldUpgradeToNative()) {
       if (this.proc && !this.usingNativeHelper) {
         const oldProc = this.proc;
@@ -457,6 +461,33 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       .filter((s) => /^\d+$/.test(s));
   }
 
+  async listBrowserWindowsDetailed() {
+    const res = await this._send('LIST_BROWSER_WINDOWS_DETAILED', '', 1000);
+    if (!res.ok || !res.value) return [];
+    const out = [];
+    for (const rawEntry of String(res.value).split(',')) {
+      const entry = rawEntry.trim();
+      if (!entry) continue;
+      const firstSep = entry.indexOf(':');
+      const secondSep = firstSep > 0 ? entry.indexOf(':', firstSep + 1) : -1;
+      if (firstSep <= 0 || secondSep <= firstSep + 1) continue;
+      const hwnd = entry.slice(0, firstSep).trim();
+      const pid = Number(entry.slice(firstSep + 1, secondSep).trim());
+      const titleB64 = entry.slice(secondSep + 1).trim();
+      if (!/^\d+$/.test(hwnd) || !Number.isInteger(pid) || pid <= 0) continue;
+      let title = '';
+      if (titleB64) {
+        try {
+          title = Buffer.from(titleB64, 'base64').toString('utf8');
+        } catch {
+          title = '';
+        }
+      }
+      out.push({ hwnd, pid, title });
+    }
+    return out;
+  }
+
   async closeBrowserWindowHandle(hWnd) {
     if (!hWnd) return false;
     const res = await this._send('CLOSE_BROWSER_HWND', String(hWnd), 1000);
@@ -540,7 +571,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, status: 'not-focused', text: '' };
     const cleanTrigger = String(triggerKey || '').replace(/[^A-Za-z0-9+_-]/g, '').slice(0, 24);
     const arg = cleanTrigger ? `${identity};${cleanTrigger}` : identity;
-    const res = await this._send('COPY_ITEM', arg, 1600);
+    // Wait comfortably past native helper's 1200ms monotonic queue+input expiry so timed-out requests never fire late!
+    const res = await this._send('COPY_ITEM', arg, 2200);
     if (!res.ok) return { ok: false, status: 'helper-error', text: '' };
     const val = String(res.value || '');
     if (val.startsWith('ITEM:')) {
@@ -564,7 +596,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, value: 'not-focused' };
     const normalized = String(pauseKey || 'esc').toLowerCase() === 'p' ? 'p' : 'esc';
-    return this._send('PAUSE', identity + '|' + normalized);
+    return this._send('PAUSE', identity + '|' + normalized, 1500);
   }
 
   async sendChatCommand(command) {
@@ -574,18 +606,55 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     try {
       // Safety: only fire chat commands when Path of Exile 2 is focused
       const identity = await this.getForegroundPoe2Identity();
-      if (!identity) return { ok: false, value: 'Path of Exile 2 is not focused' };
-      const res = await this._send('CHAT', identity + '|' + command);
+      if (!identity) return { ok: false, value: 'not-focused' };
+      // Wait past native 1200ms expiry + 450ms post-paste settle + clipboard restore retries so response is always authoritative!
+      const res = await this._send('CHAT', identity + '|' + command, 2600);
+      const sentOk = Boolean(res?.ok && (res?.value === 'sent' || res?.value === 'sent-clipboard-restore-failed'));
       return {
-        ok: Boolean(res?.ok && res?.value === 'sent'),
+        ok: sentOk,
         value: res?.value || 'failed',
+        clipboardRestoreFailed: res?.value === 'sent-clipboard-restore-failed' || res?.value === 'clipboard-restore-failed',
       };
     } finally {
       this._chatInFlight = false;
     }
   }
 
+  async stopGracefully(timeoutMs = 2000) {
+    this._shuttingDown = true;
+    const p = this.proc;
+    if (!p) return { ok: true, clipboardRecoveryFailed: false };
+    let clipboardRecoveryFailed = false;
+    const exitResult = await new Promise((resolve) => {
+      let done = false;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        try { p.kill(); } catch { /* ignore */ }
+        finish({ ok: false, forcedKill: true, clipboardRecoveryFailed: true });
+      }, Math.max(300, Number(timeoutMs || 2000)));
+      p.once('exit', (code) => {
+        if (code === 3) clipboardRecoveryFailed = true;
+        finish({ ok: !clipboardRecoveryFailed, forcedKill: false, clipboardRecoveryFailed });
+      });
+      try {
+        p.stdin?.end();
+      } catch {
+        try { p.kill(); } catch { /* ignore */ }
+        finish({ ok: false, forcedKill: true, clipboardRecoveryFailed: true });
+      }
+    });
+    if (this.proc === p) this.proc = null;
+    this.usingNativeHelper = false;
+    return exitResult;
+  }
+
   stop() {
+    this._shuttingDown = true;
     if (this.proc) {
       try {
         this.proc.kill();
@@ -593,6 +662,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         // ignore
       }
       this.proc = null;
+      this.usingNativeHelper = false;
     }
   }
 }

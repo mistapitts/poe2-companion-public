@@ -118,37 +118,46 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
         ? Number(s.target_skill_occurrence)
         : null;
       const getSkillId = (sk) => (typeof sk === 'string' ? sk : String(sk?.id || ''));
-      let targetIdx = -1;
-      // 1) Explicit group metadata match (e.g. group_index / socket_group_index)
+      let byGroupIdx = -1;
       if (desiredGroupIdx !== null) {
-        targetIdx = out.skills.findIndex((sk) =>
+        byGroupIdx = out.skills.findIndex((sk) =>
           sk && typeof sk === 'object' &&
           Number(sk.group_index || sk.socket_group_index || 0) === desiredGroupIdx &&
           (!desiredSkillId || getSkillId(sk) === desiredSkillId)
         );
+        // Positional 1-based fallback ONLY when no metadata group_index exists on entries and no explicit occurrence disagrees
+        if (byGroupIdx < 0 && desiredOccurrence === null && desiredGroupIdx <= out.skills.length) {
+          const hasAnyGroupMeta = out.skills.some((sk) => sk && typeof sk === 'object' && Number(sk.group_index || sk.socket_group_index || 0) > 0);
+          const candidate = out.skills[desiredGroupIdx - 1];
+          if (!hasAnyGroupMeta && (!desiredSkillId || getSkillId(candidate) === desiredSkillId)) {
+            byGroupIdx = desiredGroupIdx - 1;
+          }
+        }
       }
-      // 2) Exact N-th occurrence among duplicate skill IDs (so 2nd Lightning Spear group never attaches to the 1st!)
-      if (targetIdx < 0 && desiredSkillId && desiredOccurrence !== null) {
+      let byOccurrence = -1;
+      if (desiredOccurrence !== null && desiredSkillId) {
         let occ = 0;
         for (let i = 0; i < out.skills.length; i += 1) {
           if (getSkillId(out.skills[i]) === desiredSkillId) {
             occ += 1;
             if (occ === desiredOccurrence) {
-              targetIdx = i;
+              byOccurrence = i;
               break;
             }
           }
         }
       }
-      // 3) Direct 1-based positional index if its skill ID matches
-      if (targetIdx < 0 && desiredGroupIdx !== null && desiredGroupIdx <= out.skills.length) {
-        const candidate = out.skills[desiredGroupIdx - 1];
-        if (!desiredSkillId || getSkillId(candidate) === desiredSkillId) {
-          targetIdx = desiredGroupIdx - 1;
+      let targetIdx = -1;
+      if (desiredGroupIdx !== null && desiredOccurrence !== null) {
+        // Both explicit group index and explicit occurrence supplied: require exact agreement; reject contradictions!
+        if (byGroupIdx >= 0 && byOccurrence >= 0 && byGroupIdx === byOccurrence) {
+          targetIdx = byGroupIdx;
         }
-      }
-      // 4) Fallback to skill ID ONLY when no explicit disambiguating occurrence/group index was specified!
-      if (targetIdx < 0 && desiredGroupIdx === null && desiredOccurrence === null) {
+      } else if (desiredGroupIdx !== null) {
+        targetIdx = byGroupIdx;
+      } else if (desiredOccurrence !== null) {
+        targetIdx = byOccurrence;
+      } else {
         targetIdx = desiredSkillId
           ? out.skills.findIndex((sk) => getSkillId(sk) === desiredSkillId)
           : 0;

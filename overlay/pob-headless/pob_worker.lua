@@ -991,9 +991,13 @@ local function loadBuildXml(xmlText, name, opts)
   originalSkillSelection = saveSkillSelectionState()
   originalSkillSelection.calcsSkillNumber = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number or nil
 
+  local hasExplicitSkills = opts and type(opts.selectedSkillGroups) == "table" and #opts.selectedSkillGroups > 0
   local targetGroups = resolveTargetSkillGroups(opts and opts.selectedSkillGroups)
+  if hasExplicitSkills and #targetGroups == 0 then
+    return { ok = false, error = "Requested skill group not found in loaded PoB2 build" }
+  end
   local rawUnbuffed = buildScenarioStatsWithPerSkill(targetGroups)
-  local liveLvl = opts and num(opts.liveCharacterLevel or opts.characterLevelOverride, 0) or 0
+  local liveLvl = opts and num(opts.liveCharLevel or opts.liveCharacterLevel or opts.characterLevelOverride, 0) or 0
   activeScenarioLiveLevel = (liveLvl >= 1 and liveLvl <= 100) and liveLvl or nil
   local charLvl = activeScenarioLiveLevel or num(build.characterLevel, 1)
   local actGuess, actResPen = inferCampaignActFromLevel(charLvl)
@@ -2543,7 +2547,10 @@ local function simulateWhatIf(req)
   local afterSnaps, afterPrimaryRaw = nil, nil
   local exportedXml = nil
   local exportErr = nil
-  local liveLvlWhatIf = num(req and (req.liveCharacterLevel or req.characterLevelOverride), 0)
+  local liveLvlWhatIf = num(req and (req.liveCharLevel or req.liveCharacterLevel or req.characterLevelOverride), 0)
+  if liveLvlWhatIf >= 1 and liveLvlWhatIf <= 100 then
+    activeScenarioLiveLevel = liveLvlWhatIf
+  end
   local charLvl = (liveLvlWhatIf >= 1 and liveLvlWhatIf <= 100) and liveLvlWhatIf or ((type(activeScenarioLiveLevel) == "number" and activeScenarioLiveLevel >= 1 and activeScenarioLiveLevel <= 100) and activeScenarioLiveLevel or num(build.characterLevel, 1))
 
   local okSim, simErr = pcall(function()
@@ -3417,10 +3424,34 @@ while true do
             if not loaded.ok then return loaded end
           end
           if not currentRawXml then return { ok = false, error = "No build XML loaded" } end
+          local liveLvlLab = num(req and (req.liveCharLevel or req.liveCharacterLevel or req.characterLevelOverride), 0)
+          if liveLvlLab >= 1 and liveLvlLab <= 100 then
+            activeScenarioLiveLevel = liveLvlLab
+          elseif req and (req.liveCharLevel == nil and req.liveCharacterLevel == nil and req.characterLevelOverride == nil) then
+            activeScenarioLiveLevel = nil
+          end
           local savedSel = saveSkillSelectionState()
+          local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
           local reqGroup = tonumber(req.socketGroupIndex)
-          local targetGroups = resolveTargetSkillGroups(req.selectedSkillGroups)
-          local primaryGroup = (reqGroup and build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[reqGroup])
+          if req.socketGroupIndex ~= nil and (not reqGroup or not sgList[reqGroup]) then
+            restoreSkillSelectionState(savedSel)
+            return { ok = false, error = "Requested socketGroupIndex not found in loaded PoB2 build" }
+          end
+          local hasExplicitLabGroups = type(req.selectedSkillGroups) == "table" and #req.selectedSkillGroups > 0
+          local validExplicitGroups = {}
+          if hasExplicitLabGroups then
+            for _, rawG in ipairs(req.selectedSkillGroups) do
+              local gIdx = tonumber(rawG)
+              if gIdx and sgList[gIdx] then
+                table.insert(validExplicitGroups, gIdx)
+              else
+                restoreSkillSelectionState(savedSel)
+                return { ok = false, error = "Requested skill group not found in loaded PoB2 build" }
+              end
+            end
+          end
+          local targetGroups = hasExplicitLabGroups and validExplicitGroups or resolveTargetSkillGroups(nil)
+          local primaryGroup = (reqGroup and sgList[reqGroup])
             and reqGroup
             or (targetGroups[1] or num(build.mainSocketGroup, 1))
           local labPayload = nil

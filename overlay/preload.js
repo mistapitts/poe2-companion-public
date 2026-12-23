@@ -77,4 +77,5 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   onWhisper: (cb) => ipcRenderer.on('overlay:whisper', (_e, data) => cb(data)),
   onHotkeyErrors: (cb) => ipcRenderer.on('overlay:hotkey-errors', (_e, list) => cb(list)),
   onClientConfigUpdated: (cb) => ipcRenderer.on('overlay:client-config-updated', (_e, cfg) => cb(cfg)),
+  onToast: (cb) => ipcRenderer.on('overlay:toast', (_e, data) => cb(data)),
 });

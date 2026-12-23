@@ -1433,7 +1433,44 @@ function renderWhisperBar(w) {
         return;
       }
       const res = await api.sendChatCommand(cmd);
-      showToast(res.ok ? `Sent: ${rep.label}` : 'Copied to Clipboard', res.ok ? cmd : 'Paste in PoE2 chat (Ctrl+V)');
+      if (res?.ok) {
+        if (res.clipboardRestoreFailed) {
+          showToast(`Sent: ${rep.label} (Clipboard Warning)`, 'Command sent, but Windows clipboard could not be restored while another app held it.');
+        } else {
+          showToast(`Sent: ${rep.label}`, cmd);
+        }
+        return;
+      }
+      const reason = String(res?.value || '').toLowerCase();
+      let detail = 'Could not send directly to PoE 2 chat. Click Copy below if you want to copy it manually.';
+      if (reason === 'clipboard-preserve-unsafe') {
+        detail = 'Skipped auto-send to protect unsupported or large data on your Windows clipboard. Click Copy below only if you want to replace your clipboard.';
+      } else if (reason === 'clipboard-changed') {
+        detail = 'Your Windows clipboard changed during send — kept your newer clipboard content. Try again or click Copy below.';
+      } else if (reason === 'clipboard-busy' || reason === 'clipboard-recovery-pending') {
+        detail = 'Windows clipboard was busy — skipped send to protect your clipboard.';
+      } else if (reason === 'not-focused' || reason === 'focus-lost-after-copy') {
+        detail = 'Path of Exile 2 was not focused — your clipboard was NOT overwritten.';
+      } else if (reason === 'modifiers-held') {
+        detail = 'Release Ctrl/Alt/Shift cleanly and try again.';
+      } else if (reason === 'stale') {
+        detail = 'Whisper send timed out while queued — click again if still needed.';
+      }
+      showToast(`Not Sent: ${rep.label}`, detail);
+      // Offer an explicit, user-activated manual Copy button instead of overwriting protected clipboard automatically!
+      let manualCopyBtn = actionsEl.querySelector('.whisper-manual-copy-btn');
+      if (!manualCopyBtn) {
+        manualCopyBtn = document.createElement('button');
+        manualCopyBtn.type = 'button';
+        manualCopyBtn.className = 'btn btn-secondary btn-sm whisper-manual-copy-btn';
+        actionsEl.appendChild(manualCopyBtn);
+      }
+      manualCopyBtn.textContent = `📋 Copy "${rep.label}"`;
+      manualCopyBtn.title = `Explicitly copy "${cmd}" to your clipboard`;
+      manualCopyBtn.onclick = async () => {
+        await api.copyClipboard?.(cmd);
+        showToast('Copied to Clipboard', 'Paste in PoE2 chat (Ctrl+V)');
+      };
     };
     actionsEl.appendChild(btn);
   });
@@ -1604,7 +1641,12 @@ function openModal(tab = 'ask') {
   switchTab(tab);
 }
 
+function closeFeedbackReviewModal() {
+  $('feedback-review-modal')?.classList.add('hidden');
+}
+
 function closeModal(keepInteractive = false) {
+  closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
   $('voice-dictation-notice').classList.add('hidden');
   buildAdvisor?.onHidden?.();
@@ -1649,6 +1691,14 @@ function switchTab(tab) {
 // ==========================================
 // CURRENCY RATES
 // ==========================================
+function formatQuoteNumber(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 10) return String(Number(n.toFixed(1)));
+  if (n >= 0.05) return String(Number(n.toFixed(2)));
+  return String(Number(n.toPrecision(3)));
+}
+
 function formatCurrencyRateDisplay(r, divineRate) {
   const hasVerifiedEx =
     r?.exaltedConversionVerified === true &&
@@ -1661,7 +1711,7 @@ function formatCurrencyRateDisplay(r, divineRate) {
     const rawCur = String(r?.originalCurrency || r?.primaryCurrency || (Number(r?.divineValue) > 0 ? 'divine' : '')).trim().toLowerCase();
     const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : (rawCur || 'unverified');
     if (Number.isFinite(rawVal) && rawVal > 0 && rawCur) {
-      const valStr = rawVal >= 10 ? Number(rawVal.toFixed(1)) : Number(rawVal.toFixed(2));
+      const valStr = formatQuoteNumber(rawVal);
       return rawCur === 'divine'
         ? `<span style="color:#f5d08a;font-weight:700;">${valStr} div</span>`
         : `${valStr} ${escapeHtml(curShort)}`;
@@ -1669,15 +1719,14 @@ function formatCurrencyRateDisplay(r, divineRate) {
     return 'Price unavailable';
   }
   const ex = Number(r.exaltedValue);
-  const exStr = `${ex >= 10 ? Number(ex.toFixed(1)) : Number(ex.toFixed(2))} ex`;
+  const exStr = `${formatQuoteNumber(ex)} ex`;
   const effectiveDivRate = Number(divineRate || 0);
   let divVal = Number(r?.divineValue || 0);
   if (!divVal && effectiveDivRate > 0 && ex >= effectiveDivRate) {
-    const rawDiv = ex / effectiveDivRate;
-    divVal = rawDiv >= 10 ? Number(rawDiv.toFixed(1)) : Number(rawDiv.toFixed(2));
+    divVal = ex / effectiveDivRate;
   }
   if (divVal >= 1) {
-    return `<span style="color:#f5d08a;font-weight:700;">${divVal} div</span> <span class="muted">(${exStr})</span>`;
+    return `<span style="color:#f5d08a;font-weight:700;">${formatQuoteNumber(divVal)} div</span> <span class="muted">(${exStr})</span>`;
   }
   return exStr;
 }
@@ -1837,7 +1886,10 @@ function renderNinjaList() {
     listEl.innerHTML = `<div class="muted small">No items matched "${escapeHtml(q)}". Type 2+ characters to search across ALL 24 poe.ninja categories!</div>`;
     return;
   }
-  const divRate = data.divineExaltedRate || state.ninjaData?.divineExaltedRate || 0;
+  const sameLeagueNinjaRate = (state.ninjaData && data && String(state.ninjaData.league || '').toLowerCase() === String(data.league || '').toLowerCase())
+    ? state.ninjaData.divineExaltedRate
+    : 0;
+  const divRate = data.divineExaltedRate || sameLeagueNinjaRate || 0;
   listEl.innerHTML = '';
   for (const r of filtered.slice(0, 150)) {
     const row = document.createElement('div');
@@ -2318,6 +2370,7 @@ function startFallbackDictationRecorder(stream, sid) {
   startMicLevelVisualizer(stream);
 
   const recSubmitSeq = state.askSubmitSeq || 0;
+  const recDictationSeq = sid;
   recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data); };
   recorder.onstop = () => {
     const shouldDiscard = ld.discardOnStop || sid !== ld.seq;
@@ -2334,12 +2387,13 @@ function startFallbackDictationRecorder(stream, sid) {
     const reader = new FileReader();
     reader.onloadend = async () => {
       const audioDataUrl = reader.result;
+      const canApplyToDraft = () => (state.askSubmitSeq || 0) === recSubmitSeq && !ld.discardOnStop;
       try {
         const res = await localFetch('/api/transcribe', {
           method: 'POST',
           body: JSON.stringify({ audioBase64: audioDataUrl, audioMimeType: mimeType.split(';')[0] }),
         });
-        if (res?.ok && res.text && (state.askSubmitSeq || 0) === recSubmitSeq) {
+        if (res?.ok && res.text && canApplyToDraft()) {
           const inp = $('ask-input');
           const prefix = inp.value.trim();
           inp.value = prefix ? `${prefix} ${res.text}` : res.text;
@@ -2350,7 +2404,7 @@ function startFallbackDictationRecorder(stream, sid) {
           return;
         }
       } catch { /* fallback to attached audio clip */ }
-      if ((state.askSubmitSeq || 0) === recSubmitSeq) {
+      if (canApplyToDraft() && recDictationSeq) {
         state.askAttachments.audioBase64 = audioDataUrl;
         state.askAttachments.audioMimeType = mimeType.split(';')[0];
         state.askAttachments.audioDurationSec = Math.max(1, Math.round((Date.now() - state.recordStartedAt) / 1000));
@@ -3084,206 +3138,211 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
 
 async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {}) {
   if (state.askInFlight) return;
-  if (state.liveDictation.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
-    await finishLiveDictation({ waitForFinalMs: 1200 });
-  }
-  const usingOverride = typeof overrideQuestion === 'string' && overrideQuestion.trim().length > 0;
-  const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
-  const shots = getAskScreenshotsList();
-  if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !shots.length) {
-    $('ask-status').textContent = 'Type a question, dictate voice, or paste/attach a screenshot or item first.';
-    $('ask-status').classList.remove('hidden');
-    return;
-  }
+  // Acquire submission lock BEFORE awaiting voice dictation finalization so double-Enter / double-click can NEVER duplicate requests!
   state.askInFlight = true;
-  state.askSubmitSeq = (state.askSubmitSeq || 0) + 1;
-  const submittedDraftId = state.askDraftId;
-  logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
-
-  const addThinkingBubble = (label) => {
-    const thread = $('ask-chat-thread');
-    if (!thread) return null;
-    thread.classList.remove('hidden');
-    const el = document.createElement('div');
-    el.className = 'ask-thinking-bubble';
-    el.innerHTML = `<span>⏳</span><span>${escapeHtml(label)}</span>`;
-    thread.appendChild(el);
-    thread.scrollTop = thread.scrollHeight;
-    return el;
-  };
-
-  const shouldUseCoach = !state.askAttachments.audioBase64 && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
-  if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
-    const enteringNow = !state.askCoachMode;
-    enterAskCoachMode();
-    if (enteringNow) {
-      appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
+  if ($('ask-send-btn')) $('ask-send-btn').disabled = true;
+  let handledByBranch = false;
+  try {
+    if (state.liveDictation.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording') || state.liveDictation.finishPromise) {
+      await finishLiveDictation({ waitForFinalMs: 1200 });
     }
-    const optimisticAskCoachId = `ask_coach_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    appendAskChatMessage({ optimisticId: optimisticAskCoachId, role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
-    const thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
-    if (!usingOverride) $('ask-input').value = '';
-    $('ask-send-btn').disabled = true;
-    $('ask-send-btn').textContent = '⏳ Thinking...';
-    $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
-    $('ask-status').classList.remove('hidden');
-    touchAskCoachIdleTimer();
-    try {
-      const extraChips = [...(state.askCoachChips || [])];
-      if (state.askAttachments.itemText) {
-        extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: state.askAttachments.itemText });
+    const usingOverride = typeof overrideQuestion === 'string' && overrideQuestion.trim().length > 0;
+    const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
+    const shots = getAskScreenshotsList();
+    if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !shots.length) {
+      $('ask-status').textContent = 'Type a question, dictate voice, or paste/attach a screenshot or item first.';
+      $('ask-status').classList.remove('hidden');
+      return;
+    }
+    state.askSubmitSeq = (state.askSubmitSeq || 0) + 1;
+    const submittedDraftId = state.askDraftId;
+    const reqZone = state.currentZone || '';
+    logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
+
+    const addThinkingBubble = (label) => {
+      const thread = $('ask-chat-thread');
+      if (!thread) return null;
+      thread.classList.remove('hidden');
+      const el = document.createElement('div');
+      el.className = 'ask-thinking-bubble';
+      el.innerHTML = `<span>⏳</span><span>${escapeHtml(label)}</span>`;
+      thread.appendChild(el);
+      thread.scrollTop = thread.scrollHeight;
+      return el;
+    };
+
+    const shouldUseCoach = !state.askAttachments.audioBase64 && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
+    if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
+      handledByBranch = true;
+      const enteringNow = !state.askCoachMode;
+      enterAskCoachMode();
+      if (enteringNow) {
+        appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
       }
-      const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
-        message: question,
-        extraChips,
-        screenshots: shots,
-        onStatus: (txt) => {
-          $('ask-status').textContent = txt;
-          if (thinkingEl) thinkingEl.textContent = txt;
-        },
+      const optimisticAskCoachId = `ask_coach_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      appendAskChatMessage({ optimisticId: optimisticAskCoachId, role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
+      const thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
+      if (!usingOverride) $('ask-input').value = '';
+      $('ask-send-btn').disabled = true;
+      $('ask-send-btn').textContent = '⏳ Thinking...';
+      $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
+      $('ask-status').classList.remove('hidden');
+      touchAskCoachIdleTimer();
+      try {
+        const extraChips = [...(state.askCoachChips || [])];
+        if (state.askAttachments.itemText) {
+          extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: state.askAttachments.itemText });
+        }
+        const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
+          message: question,
+          extraChips,
+          screenshots: shots,
+          onStatus: (txt) => {
+            $('ask-status').textContent = txt;
+            if (thinkingEl) thinkingEl.textContent = txt;
+          },
+        });
+        thinkingEl?.remove();
+        if (res && res.ok === false) {
+          removeAskChatMessageByOptimisticId(optimisticAskCoachId);
+          const errMsg = res.error || res.reply || 'Build Coach could not answer right now.';
+          $('ask-status').textContent = `Build Coach error: ${errMsg}`;
+          $('ask-status').classList.remove('hidden');
+          if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
+          showToast('Build Coach Error', errMsg);
+          return;
+        }
+        const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
+          ? res.clarifyingQuestions.map((cq) => {
+              const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length ? cq.quickReplies : (Array.isArray(cq.options) ? cq.options : []);
+              return `**Quick question:** ${cq.question}${choices.length ? `\n- ${choices.join('\n- ')}` : ''}`;
+            }).join('\n\n')
+          : '';
+        const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
+        appendAskChatMessage({
+          role: 'assistant',
+          badge: '⚔️ Build Coach',
+          meta: res.modelLabel || 'Build Coach',
+          text: displayCoachReply,
+          clarifyingQuestions: res.clarifyingQuestions || [],
+          verifiedSims: res.verifiedSims || [],
+          recommendedMainSkills: res.recommendedMainSkills || null,
+          forChar: res.forChar || '',
+          forImportedAt: res.forImportedAt || '',
+          pobShareCode: res.pobShareCode || '',
+          appFeedback: res.appFeedback || null,
+          searchEntryPoint: res.searchEntryPoint,
+          sources: res.sources,
+        });
+        notifyAiResponseReady({
+          badge: '⚔️ Build Coach Replied',
+          meta: res.modelLabel || 'Build Coach',
+          preview: res.reply || '',
+          targetTab: 'ask',
+        });
+        if (state.askDraftId === submittedDraftId) {
+          state.askCoachChips = [];
+          renderAskCoachChips();
+          state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
+          renderAskChips();
+        }
+        $('ask-status').classList.add('hidden');
+        touchAskCoachIdleTimer();
+      } catch (err) {
+        thinkingEl?.remove();
+        removeAskChatMessageByOptimisticId(optimisticAskCoachId);
+        logAction('error', 'ask:coach-error', err.message);
+        $('ask-status').textContent = `Build Coach error: ${err.message}`;
+        if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
+        showToast('Build Coach Error', err.message);
+      }
+      return;
+    }
+
+    handledByBranch = true;
+    $('ask-send-btn').disabled = true;
+    $('ask-send-btn').textContent = '⏳ Asking...';
+    $('ask-status').textContent = '⏳ Asking your configured AI model...';
+    $('ask-status').classList.remove('hidden');
+    const thinkingEl = addThinkingBubble(shots.length ? `⏳ Analyzing your question + ${shots.length} screenshot${shots.length === 1 ? '' : 's'}...` : '⏳ Asking your configured AI model...');
+
+    try {
+      const res = await localFetch('/api/ask', {
+        method: 'POST',
+        body: JSON.stringify({
+          question,
+          zone: reqZone,
+          buildCard: getEffectiveBuildContext(),
+          itemText: state.askAttachments.itemText,
+          screenshots: shots,
+          audioBase64: state.askAttachments.audioBase64,
+          audioMimeType: state.askAttachments.audioMimeType,
+        }),
       });
       thinkingEl?.remove();
-      if (res && res.ok === false) {
-        removeAskChatMessageByOptimisticId(optimisticAskCoachId);
-        const errMsg = res.error || res.reply || 'Build Coach could not answer right now.';
-        $('ask-status').textContent = `Build Coach error: ${errMsg}`;
-        $('ask-status').classList.remove('hidden');
-        if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
-        showToast('Build Coach Error', errMsg);
+
+      if (res.needsSetup) {
+        $('ask-status').textContent = 'No API key set up yet — opening AI Setup tab!';
+        switchTab('aiSetup');
         return;
       }
-      const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
-        ? res.clarifyingQuestions.map((cq) => {
-            const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length ? cq.quickReplies : (Array.isArray(cq.options) ? cq.options : []);
-            return `**Quick question:** ${cq.question}${choices.length ? `\n- ${choices.join('\n- ')}` : ''}`;
-          }).join('\n\n')
-        : '';
-      const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
-      appendAskChatMessage({
-        role: 'assistant',
-        badge: '⚔️ Build Coach',
-        meta: res.modelLabel || 'Build Coach',
-        text: displayCoachReply,
-        clarifyingQuestions: res.clarifyingQuestions || [],
-        verifiedSims: res.verifiedSims || [],
-        recommendedMainSkills: res.recommendedMainSkills || null,
-        forChar: res.forChar || '',
-        forImportedAt: res.forImportedAt || '',
-        pobShareCode: res.pobShareCode || '',
-        appFeedback: res.appFeedback || null,
-        searchEntryPoint: res.searchEntryPoint,
-        sources: res.sources,
-      });
+
+      const badge = res.answeredFromKb
+        ? 'Personal KB (Instant · $0)'
+        : res.queuedToInbox
+          ? `🤖 Local Agent Inbox (${res.questionId})`
+          : `${res.provider.toUpperCase()} · ${res.model}`;
+      state.lastAskQA = {
+        title: (res.transcript || question || `${reqZone || 'PoE2'} Note`).slice(0, 72),
+        body: res.answer,
+        zone: reqZone,
+        tsMs: Date.now(),
+      };
+
+      $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
+      $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
+      $('ask-last-answer-box').classList.remove('hidden');
+      const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
+      appendAskChatMessage({ role: 'user', text: `${res.transcript || question || 'PoE 2 Question'}${userShotNote}` });
+      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
       notifyAiResponseReady({
-        badge: '⚔️ Build Coach Replied',
-        meta: res.modelLabel || 'Build Coach',
-        preview: res.reply || '',
+        badge: `✨ ${badge}`,
+        meta: res.model || '',
+        preview: res.tldr || res.answer || '',
         targetTab: 'ask',
       });
+      $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
+      $('ask-save-kb-btn').textContent = res.answeredFromKb
+        ? '✓ Already in Knowledge Base'
+        : res.queuedToInbox
+          ? '⏳ Waiting for Agent Reply...'
+          : '★ Save to Knowledge Base';
+
+      if (state.clientConfig?.voiceTldrEnabled && res.tldr && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(res.tldr);
+          u.rate = 1.08;
+          u.volume = 0.65;
+          window.speechSynthesis.speak(u);
+        } catch { /* ignore */ }
+      }
+
       if (state.askDraftId === submittedDraftId) {
-        state.askCoachChips = [];
-        renderAskCoachChips();
+        if ($('ask-input').value.trim() === question) $('ask-input').value = '';
         state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
         renderAskChips();
       }
       $('ask-status').classList.add('hidden');
-      touchAskCoachIdleTimer();
     } catch (err) {
       thinkingEl?.remove();
-      removeAskChatMessageByOptimisticId(optimisticAskCoachId);
-      logAction('error', 'ask:coach-error', err.message);
-      $('ask-status').textContent = `Build Coach error: ${err.message}`;
-      if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
-      showToast('Build Coach Error', err.message);
-    } finally {
-      state.askInFlight = false;
-      $('ask-send-btn').disabled = false;
-      renderAskChips();
+      $('ask-status').textContent = `Error: ${err.message}`;
+      showToast('Ask AI Error', err.message);
     }
-    return;
-  }
-
-  $('ask-send-btn').disabled = true;
-  $('ask-send-btn').textContent = '⏳ Asking...';
-  $('ask-status').textContent = '⏳ Asking your configured AI model...';
-  $('ask-status').classList.remove('hidden');
-  const thinkingEl = addThinkingBubble(shots.length ? `⏳ Analyzing your question + ${shots.length} screenshot${shots.length === 1 ? '' : 's'}...` : '⏳ Asking your configured AI model...');
-
-  try {
-    const res = await localFetch('/api/ask', {
-      method: 'POST',
-      body: JSON.stringify({
-        question,
-        zone: state.currentZone,
-        buildCard: getEffectiveBuildContext(),
-        itemText: state.askAttachments.itemText,
-        screenshots: shots,
-        audioBase64: state.askAttachments.audioBase64,
-        audioMimeType: state.askAttachments.audioMimeType,
-      }),
-    });
-    thinkingEl?.remove();
-
-    if (res.needsSetup) {
-      $('ask-status').textContent = 'No API key set up yet — opening AI Setup tab!';
-      switchTab('aiSetup');
-      return;
-    }
-
-    const badge = res.answeredFromKb
-      ? 'Personal KB (Instant · $0)'
-      : res.queuedToInbox
-        ? `🤖 Local Agent Inbox (${res.questionId})`
-        : `${res.provider.toUpperCase()} · ${res.model}`;
-    state.lastAskQA = {
-      title: (res.transcript || question || `${state.currentZone || 'PoE2'} Note`).slice(0, 72),
-      body: res.answer,
-      zone: state.currentZone || '',
-    };
-
-    $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
-    $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
-    $('ask-last-answer-box').classList.remove('hidden');
-    const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
-    appendAskChatMessage({ role: 'user', text: `${res.transcript || question || 'PoE 2 Question'}${userShotNote}` });
-    appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
-    notifyAiResponseReady({
-      badge: `✨ ${badge}`,
-      meta: res.model || '',
-      preview: res.tldr || res.answer || '',
-      targetTab: 'ask',
-    });
-    $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
-    $('ask-save-kb-btn').textContent = res.answeredFromKb
-      ? '✓ Already in Knowledge Base'
-      : res.queuedToInbox
-        ? '⏳ Waiting for Agent Reply...'
-        : '★ Save to Knowledge Base';
-
-    if (state.clientConfig?.voiceTldrEnabled && res.tldr && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(res.tldr);
-        u.rate = 1.08;
-        u.volume = 0.65;
-        window.speechSynthesis.speak(u);
-      } catch { /* ignore */ }
-    }
-
-    if (state.askDraftId === submittedDraftId) {
-      if ($('ask-input').value.trim() === question) $('ask-input').value = '';
-      state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
-      renderAskChips();
-    }
-    $('ask-status').classList.add('hidden');
-  } catch (err) {
-    thinkingEl?.remove();
-    $('ask-status').textContent = `Error: ${err.message}`;
-    showToast('Ask AI Error', err.message);
   } finally {
     state.askInFlight = false;
-    $('ask-send-btn').disabled = false;
-    renderAskChips();
+    if ($('ask-send-btn')) $('ask-send-btn').disabled = false;
+    if (handledByBranch || $('ask-send-btn')) renderAskChips();
   }
 }
 
@@ -3886,6 +3945,37 @@ async function saveAiSettings() {
   showToast('AI Settings Saved', `${provider} · ${state.hubSettings.aiModel}`);
 }
 
+const ASK_DELIVERED_VERSIONS_KEY = 'poe2_public_delivered_ask_v1';
+
+function loadDurableDeliveredAskVersions() {
+  try {
+    const raw = localStorage.getItem(ASK_DELIVERED_VERSIONS_KEY);
+    if (!raw) return { initialized: false, map: new Map() };
+    const parsed = JSON.parse(raw);
+    const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+    const map = new Map();
+    for (const pair of entries) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+        map.set(pair[0], pair[1]);
+      }
+    }
+    return { initialized: Boolean(parsed?.initialized), map };
+  } catch {
+    return { initialized: false, map: new Map() };
+  }
+}
+
+function saveDurableDeliveredAskVersions(map) {
+  try {
+    const entries = Array.from(map.entries()).slice(-500);
+    localStorage.setItem(ASK_DELIVERED_VERSIONS_KEY, JSON.stringify({ initialized: true, entries }));
+  } catch { /* ignore */ }
+}
+
+function makeAskAnswerVersionKey(rec) {
+  return `${Number(rec?.answerRevision || 0)}|${String(rec?.answeredAt || '')}|${String(rec?.answer || '').length}|${String(rec?.answer || '').slice(0, 64)}`;
+}
+
 function connectLocalEventStream() {
   if (state.eventSource) {
     try { state.eventSource.close(); } catch { /* ignore */ }
@@ -3893,29 +3983,43 @@ function connectLocalEventStream() {
   const tokenParam = state.localApiToken ? `?token=${encodeURIComponent(state.localApiToken)}` : '';
   const es = new EventSource(`${state.apiBase}/api/events${tokenParam}`);
   state.eventSource = es;
-  if (!state.deliveredAskQuestionVersions) state.deliveredAskQuestionVersions = new Map();
-  const deliverAskAgentAnswer = (rec, { isReplay = false } = {}) => {
+  const loadedDurable = loadDurableDeliveredAskVersions();
+  if (!state.deliveredAskQuestionVersions) {
+    state.deliveredAskQuestionVersions = loadedDurable.map;
+    state.deliveredAskInitialized = loadedDurable.initialized;
+  }
+  const deliverAskAgentAnswer = (rec, { isReplay = false, seedOnly = false } = {}) => {
     if (!rec || !rec.answer) return;
     const qid = String(rec.questionId || '').trim();
-    const verKey = `${Number(rec.answerRevision || 0)}|${String(rec.answeredAt || '')}|${String(rec.answer || '').length}|${String(rec.answer || '').slice(0, 64)}`;
+    const verKey = makeAskAnswerVersionKey(rec);
     if (qid && state.deliveredAskQuestionVersions.get(qid) === verKey) return;
-    if (qid) state.deliveredAskQuestionVersions.set(qid, verKey);
+    if (qid) {
+      state.deliveredAskQuestionVersions.set(qid, verKey);
+      saveDurableDeliveredAskVersions(state.deliveredAskQuestionVersions);
+    }
+    if (seedOnly) return;
 
     const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
-    state.lastAskQA = {
-      title: rec.title,
-      body: rec.answer,
-      zone: rec.zone || '',
-      sourceQuestionId: qid || undefined,
-      ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
-        ? { answerRevision: Number(rec.answerRevision) }
-        : {}),
-    };
-    $('ask-last-title').textContent = `${badge} — ${rec.title}`;
-    $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
-    $('ask-last-answer-box').classList.remove('hidden');
-    $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
-    $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+    const recTsMs = rec.answeredAt ? new Date(rec.answeredAt).getTime() : 0;
+    const curLastTsMs = Number(state.lastAskQA?.tsMs || 0);
+    const shouldUpdateLastAsk = !isReplay || !state.lastAskQA || (Number.isFinite(recTsMs) && recTsMs >= curLastTsMs);
+    if (shouldUpdateLastAsk) {
+      state.lastAskQA = {
+        title: rec.title,
+        body: rec.answer,
+        zone: rec.zone || '',
+        tsMs: Number.isFinite(recTsMs) && recTsMs > 0 ? recTsMs : Date.now(),
+        sourceQuestionId: qid || undefined,
+        ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
+          ? { answerRevision: Number(rec.answerRevision) }
+          : {}),
+      };
+      $('ask-last-title').textContent = `${badge} — ${rec.title}`;
+      $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
+      $('ask-last-answer-box').classList.remove('hidden');
+      $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
+      $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+    }
 
     // Avoid duplicating the same answered questionId in persisted Ask chat history across reconnect/restart replays
     const store = loadAskChatStore();
@@ -3931,11 +4035,12 @@ function connectLocalEventStream() {
         badge,
         meta: rec.zone || qid || '',
         text: rec.answer || '',
+        ts: rec.answeredAt || new Date().toISOString(),
         sourceQuestionId: qid || undefined,
         answerVersionKey: verKey,
       });
     }
-    if (!isReplay || !alreadyInStore) {
+    if (!isReplay) {
       notifyAiResponseReady({
         badge: `${badge} Replied`,
         meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${qid}`,
@@ -3947,25 +4052,51 @@ function connectLocalEventStream() {
   const replayAnsweredInboxQuestions = async () => {
     try {
       const qRes = await localFetch('/api/agent/questions');
-      for (const q of (qRes?.questions || [])) {
-        if (q?.status !== 'answered' || !q.answer) continue;
+      // Sort chronologically OLDEST -> NEWEST so chat order and "Last Answer" reflect true timeline (newest last)!
+      const answeredList = (qRes?.questions || [])
+        .filter((q) => q?.status === 'answered' && q.answer)
+        .sort((a, b) => {
+          const ta = new Date(a?.answer?.answeredAt || a?.answeredAt || a?.createdAt || 0).getTime() || 0;
+          const tb = new Date(b?.answer?.answeredAt || b?.answeredAt || b?.createdAt || 0).getTime() || 0;
+          return ta - tb;
+        });
+      const isInitialBaselineSeed = !state.deliveredAskInitialized;
+      if (isInitialBaselineSeed) {
+        state.deliveredAskInitialized = true;
+      }
+      for (let i = 0; i < answeredList.length; i += 1) {
+        const q = answeredList[i];
         const payload = {
           ...q.answer,
           questionId: q.answer.questionId || q.id,
           feature: q.feature || q.answer.feature || '',
           zone: q.zone || q.answer.zone || '',
           title: q.answer.title || q.question || q.id,
+          answeredAt: q.answer.answeredAt || q.answeredAt || q.createdAt || '',
           characterName: q.characterName || q.answer.characterName || '',
         };
         const isCoach = payload.feature === 'buildCoach' || String(payload.zone || '').trim().toLowerCase() === 'build coach';
+        const isBuildFeature = payload.feature === 'upgradeShopper' || payload.feature === 'goalTriage';
         if (isCoach) {
           if (typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer === 'function') {
             await window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer(payload, { isReplay: true });
           }
+        } else if (isBuildFeature) {
+          const qid = String(payload.questionId || '').trim();
+          const verKey = makeAskAnswerVersionKey(payload);
+          if (!qid || state.deliveredAskQuestionVersions.get(qid) !== verKey) {
+            if (qid) state.deliveredAskQuestionVersions.set(qid, verKey);
+            if (!isInitialBaselineSeed || i === answeredList.length - 1) {
+              window.POE2_BUILD_COACH_BRIDGE?.receiveFeatureAgentAnswer?.(payload, { isReplay: true });
+            }
+          }
         } else {
-          deliverAskAgentAnswer(payload, { isReplay: true });
+          // On first upgrade/launch with many historical answers, seed all older IDs durably without evicting chat history or firing popups!
+          const seedOnly = isInitialBaselineSeed && i < answeredList.length - 1;
+          deliverAskAgentAnswer(payload, { isReplay: true, seedOnly });
         }
       }
+      saveDurableDeliveredAskVersions(state.deliveredAskQuestionVersions);
     } catch { /* non-fatal */ }
   };
   es.addEventListener('open', () => { replayAnsweredInboxQuestions(); });
@@ -3977,6 +4108,7 @@ function connectLocalEventStream() {
       const isCoachReply =
         rec.feature === 'buildCoach' ||
         String(rec.zone || '').trim().toLowerCase() === 'build coach';
+      const isBuildFeature = rec.feature === 'upgradeShopper' || rec.feature === 'goalTriage';
 
       if (isCoachReply && typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer === 'function') {
         window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer(rec);
@@ -3986,6 +4118,18 @@ function connectLocalEventStream() {
           preview: rec.tldr || rec.answer || rec.title || '',
           targetTab: 'build',
         });
+        loadKbList();
+        return;
+      }
+
+      if (isBuildFeature && typeof window.POE2_BUILD_COACH_BRIDGE?.receiveFeatureAgentAnswer === 'function') {
+        const qid = String(rec.questionId || '').trim();
+        const verKey = makeAskAnswerVersionKey(rec);
+        if (qid) {
+          state.deliveredAskQuestionVersions.set(qid, verKey);
+          saveDurableDeliveredAskVersions(state.deliveredAskQuestionVersions);
+        }
+        window.POE2_BUILD_COACH_BRIDGE.receiveFeatureAgentAnswer(rec, { isReplay: false });
         loadKbList();
         return;
       }
@@ -5076,10 +5220,14 @@ async function init() {
   $('beta-feedback-jump-btn')?.addEventListener('click', () => $('open-feedback-btn')?.click());
   $('close-btn').addEventListener('click', () => closeModal());
   $('open-feedback-btn').addEventListener('click', async () => {
-    const ver = await api.getAppVersion().catch(() => '1.1.2');
-    const body = encodeURIComponent(`**App Version:** v${ver}\n**Current Zone:** ${state.currentZone || 'Unknown'}\n\n### Idea or Bug Description\nDescribe your suggestion or issue here...`);
-    const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent('[Idea / Feedback] ')}&body=${body}`;
-    api.openExternal(url);
+    const ver = await api.getAppVersion().catch(() => state.appVersion || '1.3.27');
+    openPublicFeedbackReviewModal({
+      kind: 'suggestion',
+      area: 'overlay',
+      severity: 'low',
+      title: 'Idea / Feedback',
+      detail: `**App Version:** v${ver}\n**Current Zone:** ${state.currentZone || 'Unknown'}\n\n### Idea or Bug Description\nDescribe your suggestion or issue here...`,
+    });
   });
   function toggleZoneHudMinimize() {
     const currentlyMinimized = state.zoneHudManualMinimized || state.zoneHudAutoMinimized;
@@ -5241,7 +5389,9 @@ async function init() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.tutorialOpen) closeTutorial(true);
+      if ($('feedback-review-modal') && !$('feedback-review-modal').classList.contains('hidden')) {
+        closeFeedbackReviewModal();
+      } else if (state.tutorialOpen) closeTutorial(true);
       else if (state.hudEditMode) setHudEditMode(false);
       else if (state.modalOpen) closeModal();
     } else if (state.tutorialOpen && e.key === 'ArrowRight') {
@@ -5718,9 +5868,10 @@ async function init() {
   });
   $('ai-clear-key-btn').addEventListener('click', async () => {
     const provider = $('ai-provider-select').value;
+    // Clear ONLY the selected provider's credential without switching the active AI provider!
     const res = await localFetch('/api/settings', {
       method: 'POST',
-      body: JSON.stringify({ aiProvider: provider, apiKey: '' }),
+      body: JSON.stringify({ apiKeys: { [provider]: '' } }),
     });
     state.hubSettings = res.settings;
     updateActiveProviderPill();
@@ -5917,7 +6068,12 @@ async function init() {
 
   // KB & PoE Ninja
   $('ninja-refresh-btn').addEventListener('click', () => { state.ninjaSearchSeq += 1; loadNinjaHub(true); });
-  $('ninja-league-select').addEventListener('change', () => { state.ninjaSearchSeq += 1; loadNinjaHub(false); });
+  $('ninja-league-select').addEventListener('change', () => {
+    state.ninjaSearchSeq += 1;
+    state.ninjaSearchResults = null;
+    state.ninjaData = null;
+    loadNinjaHub(false);
+  });
   $('ninja-search-input').addEventListener('input', () => {
     const q = ($('ninja-search-input')?.value || '').trim();
     if (state.ninjaSearchTimer) clearTimeout(state.ninjaSearchTimer);
@@ -6106,8 +6262,15 @@ async function init() {
       pre.textContent = `Could not build log: ${err.message}`;
     }
   });
-  $('settings-report-bug-btn')?.addEventListener('click', () => {
-    api.openExternal('https://github.com/mistapitts/poe2-companion-public/issues/new');
+  $('settings-report-bug-btn')?.addEventListener('click', async () => {
+    const ver = await api.getAppVersion().catch(() => state.appVersion || '1.3.27');
+    openPublicFeedbackReviewModal({
+      kind: 'bug',
+      area: 'settings',
+      severity: 'medium',
+      title: 'Bug Report',
+      detail: `**App Version:** v${ver}\n\n### What happened?\nDescribe the issue and steps to reproduce...`,
+    });
   });
 
   function updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason } = {}) {
@@ -6141,17 +6304,17 @@ async function init() {
     if (s === 'keys_held') {
       return 'Modifier or trigger keys were still held down when copying the item. Tap and release the hotkey cleanly while hovering over the item.';
     }
-    if (s === 'clipboard-preserve-unsafe') {
-      return 'Skipped item copy to avoid overwriting an unsupported or large item currently on your Windows clipboard. Copy plain text or clear the clipboard, then try again.';
+    if (s === 'stale') {
+      return 'Item copy request expired while queued — hover over the item and press the hotkey again.';
     }
-    if (s === 'clipboard-changed') {
-      return 'Your Windows clipboard changed during item copy, so your newer clipboard contents were kept. Try the Price Check hotkey again.';
+    if (s === 'clipboard_recovery_pending') {
+      return 'Waiting for previous Windows clipboard restoration to finish before copying. Try again in a moment.';
     }
     if (s === 'dispatch_failed') {
       return 'Windows blocked sending the item copy shortcut to Path of Exile 2. Check that the game is focused and not running with higher administrator privileges.';
     }
-    if (s === 'clipboard-locked' || s === 'clipboard-failed' || s === 'copy-failed') {
-      return 'Windows clipboard was busy while copying the hovered item. Try again in a moment.';
+    if (s === 'clipboard-locked' || s === 'clipboard-failed' || s === 'copy-failed' || s === 'helper-error') {
+      return 'Windows clipboard or helper bridge was busy while copying the hovered item. Try again in a moment.';
     }
     if (s === 'timeout') {
       return 'Timed out waiting for Path of Exile 2 to copy the hovered item. Make sure your cursor is directly over an item tooltip.';
@@ -6280,10 +6443,16 @@ async function init() {
     if (typeof gamePaused === 'boolean' || pauseReason) updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
   });
   api.onForceCloseModal?.(() => {
+    closeFeedbackReviewModal();
     if (state.modalOpen) closeModal();
     if (state.hudEditMode) setHudEditMode(false);
     if (state.tutorialOpen && typeof closeTutorial === 'function') closeTutorial();
     $('not-paused-warning-banner')?.classList.add('hidden');
+  });
+  api.onToast?.((payload) => {
+    if (payload?.title || payload?.detail) {
+      showToast(payload.title || 'PoE2 Companion', payload.detail || '');
+    }
   });
   api.onToggleConnectedZones(() => { state.showConnectedZones = !state.showConnectedZones; renderZoneGuideWidget(); });
   if (api.onToggleZoneMinimize) {

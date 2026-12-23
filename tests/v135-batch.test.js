@@ -105,7 +105,7 @@ test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grot
     const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const askRes = await fetch(`${base}/api/ask`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-poe2-local-token': token },
       body: JSON.stringify({ question: 'Inspect both screenshots', screenshots: [tinyPng, `${tinyPng} `] }),
     });
     const askJson = await askRes.json();

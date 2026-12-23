@@ -107,7 +107,8 @@ function roundPrice(val) {
   if (!Number.isFinite(val) || val <= 0) return 0;
   if (val >= 100) return Number(val.toFixed(0));
   if (val >= 10) return Number(val.toFixed(1));
-  return Number(val.toFixed(2));
+  if (val >= 0.05) return Number(val.toFixed(2));
+  return Number(val.toPrecision(3));
 }
 
 function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
@@ -430,6 +431,8 @@ class CurrencyRatesClient {
         browseUrl: `https://poe.ninja/poe2/economy/${leagueToSlug(league)}/${cat.slug}`,
         source: 'offline-fallback',
         updatedAt: new Date().toISOString(),
+        exaltedConversionVerified: false,
+        verified: false,
         error: `Live poe.ninja API unavailable (${err.message}). Refresh when online.`,
         totalItems: 0,
         rates: [],
@@ -676,4 +679,5 @@ module.exports = {
   NINJA_CATEGORIES,
   NINJA_LEAGUES,
   guessNinjaCategories,
+  roundPrice,
 };

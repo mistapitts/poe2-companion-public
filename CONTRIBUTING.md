@@ -33,11 +33,12 @@ Every contribution to this repository **must** follow these rules:
 ## Submitting a Pull Request (Code Changes)
 
 1. **Fork** this repository on GitHub and clone your fork locally.
-2. Install dependencies and build the Windows helper (Windows contributors):
-   ```bash
+2. Install dependencies and build the local unsigned dev Windows helper (Windows contributors):
+   ```powershell
    npm install
-   npm run build:helper
+   $env:ALLOW_UNSIGNED_DEV='1'; npm run build:helper
    ```
+   *(Official release builds enforce mandatory code signing via `REQUIRE_CODE_SIGN=1`.)*
 3. Create a branch for your change:
    ```bash
    git checkout -b fix/your-short-description

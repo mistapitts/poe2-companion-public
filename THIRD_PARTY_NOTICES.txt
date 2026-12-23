@@ -30,7 +30,7 @@ Copyright (c) 2016 David Gowor
 The application uses the user's separately installed Path of Building Community (PoE2). Its program and game data are not distributed with PoE2 Companion.
 Upstream MIT and component license notices: https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/dev/LICENSE.md
 
-===== Electron 35.7.5 (MIT License) =====
+===== Electron 45.8.2 (MIT License) =====
 Copyright (c) Electron contributors
 Copyright (c) 2013-2020 GitHub Inc.
 

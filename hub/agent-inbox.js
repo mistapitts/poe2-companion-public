@@ -339,11 +339,25 @@ class AgentInboxManager extends EventEmitter {
     apiBaseUrl = 'http://127.0.0.1:4829',
   } = {}) {
     super();
-    this.inboxDir = path.resolve(inboxDir || getDefaultInboxDir());
-    this.answersDir = answersDir ? path.resolve(answersDir) : path.join(this.inboxDir, 'answers');
+    const rawInbox = String(inboxDir || getDefaultInboxDir()).trim();
+    if (!this._isSafeLocalPath(rawInbox)) {
+      throw new Error('Invalid inbox directory: UNC network paths and NUL bytes are not allowed.');
+    }
+    const rawAnswers = String(answersDir || '').trim();
+    if (rawAnswers && !this._isSafeLocalPath(rawAnswers)) {
+      throw new Error('Invalid answers directory: UNC network paths and NUL bytes are not allowed.');
+    }
+    const cleanFeatures = normalizeFeatureInboxes(featureInboxes);
+    for (const fk of AGENT_FEATURE_KEYS) {
+      if (cleanFeatures[fk] && !this._isSafeLocalPath(cleanFeatures[fk])) {
+        throw new Error(`Invalid feature inbox directory for ${fk}: UNC network paths and NUL bytes are not allowed.`);
+      }
+    }
+    this.inboxDir = path.resolve(rawInbox);
+    this.answersDir = rawAnswers ? path.resolve(rawAnswers) : path.join(this.inboxDir, 'answers');
     this.questionsDir = path.join(this.inboxDir, 'questions');
     this.singleInbox = singleInbox !== false;
-    this.featureInboxes = normalizeFeatureInboxes(featureInboxes);
+    this.featureInboxes = cleanFeatures;
     this.apiBaseUrl = apiBaseUrl;
     this.pollTimer = null;
     this.processedFiles = new Set();
@@ -567,7 +581,13 @@ class AgentInboxManager extends EventEmitter {
       this.singleInbox = Boolean(singleInbox);
     }
     if (featureInboxes && typeof featureInboxes === 'object') {
-      this.featureInboxes = normalizeFeatureInboxes({ ...this.featureInboxes, ...featureInboxes });
+      const candidateFeatures = normalizeFeatureInboxes({ ...this.featureInboxes, ...featureInboxes });
+      for (const fk of AGENT_FEATURE_KEYS) {
+        if (candidateFeatures[fk] && !this._isSafeLocalPath(candidateFeatures[fk])) {
+          throw new Error(`Invalid feature inbox directory for ${fk}: UNC network paths and NUL bytes are not allowed.`);
+        }
+      }
+      this.featureInboxes = candidateFeatures;
     }
     this._loadPersistedTargets();
     this._savePersistedTargets();
@@ -657,7 +677,12 @@ class AgentInboxManager extends EventEmitter {
       const extMatch = rawShot.match(/^data:image\/(png|jpeg|jpg|webp);base64,/i);
       const ext = extMatch ? (extMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : extMatch[1].toLowerCase()) : 'png';
       const buf = Buffer.from(stripDataUrlPrefix(rawShot), 'base64');
-      if (!buf.length || buf.length > 5 * 1024 * 1024) continue;
+      if (!buf.length) continue;
+      if (buf.length > 5 * 1024 * 1024) {
+        const err = new Error('Each attached screenshot must be 5 MB or smaller.');
+        err.statusCode = 400;
+        throw err;
+      }
       const idx = files.screenshots.length + 1;
       const fname = idx === 1 && rawShots.length === 1 ? `screenshot.${ext}` : `screenshot_${idx}.${ext}`;
       const imgPath = path.join(qDir, fname);

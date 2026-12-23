@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
-const { parseVerisiumLine } = require('./verisium-tracker');
+const { parseVerisiumLine, isCharacterSelectOrLoginBoundary } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
   'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
@@ -54,19 +54,6 @@ const CHARACTER_BOUNDARY_SCENES = new Set([
   'selectcharacter',
   'title',
 ]);
-
-function isCharacterSelectOrLoginBoundary(line) {
-  const payload = extractClientLogPayload(line);
-  if (!payload || /^[#$%&@]/.test(payload)) return false;
-  const ls = payload.match(LOADING_SCREEN_ZONE_RE);
-  if (ls && CHARACTER_BOUNDARY_SCENES.has(ls[1].trim().toLowerCase())) return true;
-  const sc = payload.match(SCENE_SOURCE_ZONE_RE);
-  if (sc && CHARACTER_BOUNDARY_SCENES.has(sc[1].trim().toLowerCase())) return true;
-  if (/^\[(?:LOGIN|CHARACTER\s*SELECT|SCENE)\b[^\]]*\]\s*(?:.*(?:character\s*select|returning\s+to\s+login|logged\s+out|disconnected\s+from\s+game))/i.test(payload)) {
-    return true;
-  }
-  return false;
-}
 
 // Area code fallback for any zones that only emit Generating level X area "..."
 const AREA_CODE_MAP = {
@@ -550,7 +537,26 @@ class ClientLogWatcher extends EventEmitter {
     return false;
   }
 
+  _resetStreamBuffer() {
+    this._lineRemainder = '';
+    this._utf8Decoder = new StringDecoder('utf8');
+  }
+
+  _feedBuffer(buf, initial = false) {
+    if (!buf || !buf.length) return;
+    if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
+    const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
+    const lines = combined.split(/\r?\n/);
+    // Always preserve any unfinished trailing line across ALL read paths (initial tail, replacement tail, and live poll)!
+    this._lineRemainder = lines.pop() || '';
+    if (lines.length) {
+      this._parseChunk(lines.join('\n'), initial);
+    }
+  }
+
   _readTailAndParse(filePath) {
+    this._resetStreamBuffer();
+    this._sawStartupBoundary = false;
     try {
       const fd = fs.openSync(filePath, 'r');
       try {
@@ -566,13 +572,22 @@ class ClientLogWatcher extends EventEmitter {
         const buf = Buffer.alloc(stat.size - startPos);
         fs.readSync(fd, buf, 0, buf.length, startPos);
         this.offset = stat.size;
-        this._parseChunk(buf.toString('utf8'), true);
+        if (startPos > 0) {
+          // Discard leading mid-line fragment when starting mid-file
+          const firstNl = buf.indexOf(0x0a);
+          if (firstNl >= 0 && firstNl + 1 < buf.length) {
+            this._feedBuffer(buf.subarray(firstNl + 1), true);
+          }
+        } else {
+          this._feedBuffer(buf, true);
+        }
       } finally {
         fs.closeSync(fd);
       }
     } catch {
       this.offset = 0;
       this._fileIdentity = null;
+      this._resetStreamBuffer();
     }
   }
 
@@ -580,8 +595,7 @@ class ClientLogWatcher extends EventEmitter {
     this.stop();
     const myGen = ++this._generation;
     const prevPath = this.filePath;
-    this._lineRemainder = '';
-    this._utf8Decoder = new StringDecoder('utf8');
+    this._resetStreamBuffer();
     const resolved = await this._resolveFilePath();
     if (myGen !== this._generation) return;
     if (resolved !== prevPath) {
@@ -596,8 +610,9 @@ class ClientLogWatcher extends EventEmitter {
     if (this.filePath) {
       this._readTailAndParse(this.filePath);
       if (!this.character) {
-        // Discovered log contains no level-up line: explicitly signal unverified identity so renderer clears any stale cached character!
-        this.emit('character-reset', { path: this.filePath, reason: 'startup-unverified' });
+        // Distinguish explicit character-select/login boundary at startup from generic unverified log!
+        const reason = this._sawStartupBoundary ? 'character-select' : 'startup-unverified';
+        this.emit('character-reset', { path: this.filePath, reason });
       }
     } else {
       this.character = null;
@@ -649,12 +664,14 @@ class ClientLogWatcher extends EventEmitter {
             this.currentZone = '';
             this.offset = 0;
             this._fileIdentity = null;
+            this._resetStreamBuffer();
             if (hadPrev) this.emit('character-reset', { path: discovered, reason: discovered === this.filePath ? 'replaced' : 'path-changed' });
           }
           this.filePath = discovered;
           this._readTailAndParse(discovered);
           if (!this.character) {
-            this.emit('character-reset', { path: discovered, reason: 'discovered-unverified' });
+            const reason = this._sawStartupBoundary ? 'character-select' : 'discovered-unverified';
+            this.emit('character-reset', { path: discovered, reason });
           }
         } else if (polledPath || this.character) {
           this.filePath = null;
@@ -662,6 +679,7 @@ class ClientLogWatcher extends EventEmitter {
           this.currentZone = '';
           this.offset = 0;
           this._fileIdentity = null;
+          this._resetStreamBuffer();
           this.emit('character-reset', { path: null, reason: 'source-lost' });
         }
         return;
@@ -701,17 +719,25 @@ class ClientLogWatcher extends EventEmitter {
             head: curHead,
           };
           this.offset = Math.max(0, stat.size - 256 * 1024);
-          this._lineRemainder = '';
-          this._utf8Decoder = new StringDecoder('utf8');
+          this._resetStreamBuffer();
           if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
           if (fileReplaced && stat.size > 0) {
-            // Read tail directly from this verified open handle instead of reopening path
+            // Read tail directly from this verified open handle through the shared streaming decoder + line buffer
             const startPos = Math.max(0, stat.size - 524288);
             const tBuf = Buffer.alloc(stat.size - startPos);
             const tRes = await fh.read(tBuf, 0, tBuf.length, startPos);
             if (myGen !== this._generation || this.filePath !== polledPath) return;
-            this.offset = startPos + (tRes.bytesRead || 0);
-            this._parseChunk(tBuf.subarray(0, tRes.bytesRead || 0).toString('utf8'), true);
+            const nBytes = tRes.bytesRead || 0;
+            this.offset = startPos + nBytes;
+            const slice = tBuf.subarray(0, nBytes);
+            if (startPos > 0) {
+              const firstNl = slice.indexOf(0x0a);
+              if (firstNl >= 0 && firstNl + 1 < slice.length) {
+                this._feedBuffer(slice.subarray(firstNl + 1), true);
+              }
+            } else {
+              this._feedBuffer(slice, true);
+            }
             return;
           }
         }
@@ -728,12 +754,7 @@ class ClientLogWatcher extends EventEmitter {
       if (myGen !== this._generation || this.filePath !== polledPath) return;
       if (bytesRead <= 0 || !chunkBuf) return;
       this.offset += bytesRead;
-      if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
-      const combined = (this._lineRemainder || '') + this._utf8Decoder.write(chunkBuf.subarray(0, bytesRead));
-      const lines = combined.split(/\r?\n/);
-      // Keep any incomplete trailing line until the next write finishes it (prevents split whispers!)
-      this._lineRemainder = lines.pop() || '';
-      if (lines.length) this._parseChunk(lines.join('\n'), false);
+      this._feedBuffer(chunkBuf.subarray(0, bytesRead), false);
     } catch {
       // Ignore transient lock
     } finally {
@@ -746,7 +767,8 @@ class ClientLogWatcher extends EventEmitter {
     let lastChar = null;
     let runningZone = this.currentZone || '';
     let runningChar = this.character || null;
-    let sawBoundaryReset = false;
+    let sawAnyBoundary = false;
+    let sawUnconfirmedBoundary = false;
     const deferredVerisium = [];
     const deferredQuest = [];
 
@@ -756,7 +778,8 @@ class ClientLogWatcher extends EventEmitter {
         lastChar = null;
         runningZone = '';
         lastZone = null;
-        sawBoundaryReset = true;
+        sawAnyBoundary = true;
+        sawUnconfirmedBoundary = true;
         continue;
       }
 
@@ -770,7 +793,7 @@ class ClientLogWatcher extends EventEmitter {
       if (ch) {
         lastChar = ch;
         runningChar = ch;
-        sawBoundaryReset = false;
+        sawUnconfirmedBoundary = false;
       }
 
       if (!initial) {
@@ -803,12 +826,19 @@ class ClientLogWatcher extends EventEmitter {
       }
     }
 
-    // Invalidate previous character identity immediately if a character-select/login boundary occurred with no subsequent verified level-up!
-    if (sawBoundaryReset) {
-      const hadChar = Boolean(this.character || this.currentZone);
+    if (initial && sawUnconfirmedBoundary) {
+      this._sawStartupBoundary = true;
+    }
+
+    // Track boundary occurrence independently of subsequent character confirmation!
+    // Always clear previous character & zone BEFORE applying any post-boundary character/zone so:
+    //  1) A newly confirmed character NEVER inherits the previous character's zone, and
+    //  2) A post-boundary zone change ALWAYS emits 'zone' (never suppressed by pre-assigning this.currentZone!).
+    if (sawAnyBoundary) {
+      const hadPrev = Boolean(this.character || this.currentZone);
       this.character = null;
-      this.currentZone = lastZone || '';
-      if (hadChar) {
+      this.currentZone = '';
+      if (sawUnconfirmedBoundary && hadPrev) {
         this.emit('character-reset', { path: this.filePath, reason: 'character-select' });
       }
     }
@@ -828,11 +858,11 @@ class ClientLogWatcher extends EventEmitter {
       }
     }
 
-    if (lastZone && (lastZone !== this.currentZone || characterBecameVerified)) {
+    if (lastZone && (lastZone !== this.currentZone || characterBecameVerified || sawAnyBoundary)) {
       this.currentZone = lastZone;
       this.emit('zone', { zone: lastZone, initial });
-    } else if (characterBecameVerified && this.currentZone) {
-      // Re-emit active zone after character identity verification so renderer doesn't stay stuck with a cleared zone guide!
+    } else if (characterBecameVerified && this.currentZone && !sawAnyBoundary) {
+      // Re-emit active zone after character identity verification (ONLY when no boundary invalidated that zone!)
       this.emit('zone', { zone: this.currentZone, initial });
     }
 
@@ -857,6 +887,7 @@ class ClientLogWatcher extends EventEmitter {
 module.exports = {
   ClientLogWatcher,
   CLIENT_LOG_HEADER_RE,
+  isCharacterSelectOrLoginBoundary,
   findClientLogPath,
   parseZoneFromLine,
   parseCharacterLevelLine,

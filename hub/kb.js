@@ -15,8 +15,17 @@ const STOP_WORDS = new Set([
   'poe', 'poe2', 'path', 'exile', 'game', 'any', 'all', 'not', 'but', 'out', 'much',
 ]);
 
+const ROMAN_ACT_MAP = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
+
+function normalizeRomanActRefs(text) {
+  return String(text || '').replace(/\b(acts?)\s+(viii|vii|vi|iv|iii|ii|ix|x|v|i)\b/gi, (_m, word, rom) => {
+    const n = ROMAN_ACT_MAP[String(rom || '').toLowerCase()];
+    return n ? `${word} ${n}` : _m;
+  });
+}
+
 function hasUnsupportedActReference(text) {
-  const str = String(text || '').toLowerCase();
+  const str = normalizeRomanActRefs(text).toLowerCase();
   if (!/\bacts?\s*\d/.test(str)) return false;
   if (/\bacts?\s*(?:0\b|[7-9]\d*\b|[1-9]\d+\b)/.test(str)) return true;
   // Validate EVERY number inside any "Acts ..." list or range (e.g. "Acts 1, 2, and 10", "Acts 1 plus 10", or "Acts 1-7")!
@@ -32,7 +41,7 @@ function hasUnsupportedActReference(text) {
 
 function extractActNumbers(text) {
   const acts = new Set();
-  const str = String(text || '').toLowerCase();
+  const str = normalizeRomanActRefs(text).toLowerCase();
   // Match compact & spaced Acts ("Act3", "Act 3", "Acts1-3"), lists ("Acts 1, 2, and 3", "Act 1 or 2"),
   // and ranges ("Acts 1-3", "Acts 1 to 3", "Acts 1 through 3") while rejecting multi-digit numbers like "Act 10".
   const clauseRe = /\bacts?\s*([1-6](?!\d)(?:\s*(?:,\s*(?:and\b|or\b|plus\b|&)|,|&|\+|\band\b|\bor\b|\bplus\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?[1-6](?!\d))*)/g;
@@ -244,7 +253,7 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle)|am\s+i\s+(?:ready|tanky|strong|safe)|(?:is|are)\s+(?:my\s+)?(?:fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|defen[cs]es?)\s+(?:good|high|high\s+enough|enough|ready|capped|safe|fine|ok|okay|sufficient|adequate)|whether\s+(?:my\s+)?(?:fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|level)\s+(?:is|are)\s+(?:sufficient|adequate|enough|good|high\s+enough|ready|capped|safe)|(?:sufficient|adequate|enough|ready|safe)\s+(?:for|against|to\s+(?:beat|fight|face|kill|clear|survive|tank|handle))\s+(?:[a-z0-9'’-]+\s*){1,4}|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|adequate|ready)|what\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:should\s+i\s+(?:be|have|get|aim|target|bring)|is\s+(?:recommended|suggested|needed|safe|enough|required|ideal|good)|do\s+i\s+need)|(?:recommended|suggested|target|minimum|safe)\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:for|to\s+(?:beat|fight|kill|clear|survive|tank|handle)|before)|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe)\s+for\s+(?:act\s*\d|the\s+(?:act|boss|maps?))|better\s+for\s+my\s+build)\b/i.test(effectiveQuery) ||
+      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle|run|enter|start|fight|face)|am\s+i\s+(?:ready|tanky|strong|safe|underleveled|overleveled|good\s+enough|strong\s+enough|prepared)|(?:is|are)\s+(?:my\s+)?(?:character|build|level|fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|defen[cs]es?|gear|stats?)\s+(?:good|high|high\s+enough|enough|ready|capped|safe|fine|ok|okay|sufficient|adequate|too\s+low|low)|whether\s+(?:my\s+)?(?:fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|level)\s+(?:is|are)\s+(?:sufficient|adequate|enough|good|high\s+enough|ready|capped|safe)|(?:sufficient|adequate|enough|ready|safe|prepared)\s+(?:for|against|to\s+(?:beat|fight|face|kill|clear|survive|tank|handle|start|enter))\s+(?:[a-z0-9'’-]+\s*){1,4}|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|adequate|ready)|what\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:should\s+i\s+(?:be|have|get|aim|target|bring)|is\s+(?:recommended|suggested|needed|safe|enough|required|ideal|good)|do\s+i\s+need)|(?:recommended|suggested|target|minimum|safe)\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:for|to\s+(?:beat|fight|kill|clear|survive|tank|handle)|before)|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for|fight|face|try|farm|level)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage|levels?)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe|prepared)\s+for\s+(?:act\s*(?:\d|i|ii|iii|iv|v|vi)\b|the\s+(?:act|boss|maps?|endgame|trial))|better\s+for\s+my\s+build|on\s+my\s+(?:build|character)|my\s+(?:current\s+)?(?:character|build|level\s+\d+))\b/i.test(effectiveQuery) ||
       /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery) ||
       (/\b\d+\s*%/.test(effectiveQuery) && /\b(?:safe|enough|sufficient|adequate|survive|ready|ok|okay|fine|tank)\b/i.test(effectiveQuery) && /\b(?:res|resist(?:ance)?|fire|cold|lightning|chaos|life|es|energy\s+shield|armour|armor|evasion)\b/i.test(effectiveQuery));
     if (isPersonalBuildOrReadinessQuestion) {

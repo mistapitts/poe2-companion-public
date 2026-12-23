@@ -613,9 +613,11 @@ class Poe2TradeClient {
     }
 
     const index = new Map();
-    for (const group of rawGroups) {
+    for (const group of (Array.isArray(rawGroups) ? rawGroups : [])) {
+      if (!group || typeof group !== 'object') continue;
       const groupType = group.id || 'explicit';
-      for (const entry of group.entries || []) {
+      for (const entry of (Array.isArray(group.entries) ? group.entries : [])) {
+        if (!entry || typeof entry !== 'object') continue;
         const key = normalizeKey(entry.text);
         if (!key) continue;
         if (!index.has(key)) index.set(key, []);
@@ -649,9 +651,11 @@ class Poe2TradeClient {
     const exactMap = new Map();
     const seenPairs = new Set();
     const entries = [];
-    for (const group of rawGroups) {
+    for (const group of (Array.isArray(rawGroups) ? rawGroups : [])) {
+      if (!group || typeof group !== 'object') continue;
       const groupId = String(group.id || '').toLowerCase();
-      for (const entry of group.entries || []) {
+      for (const entry of (Array.isArray(group.entries) ? group.entries : [])) {
+        if (!entry || typeof entry !== 'object') continue;
         const type = String(entry?.type || '').trim();
         if (!type) continue;
         const lower = type.toLowerCase();
@@ -1702,6 +1706,20 @@ class Poe2TradeClient {
     };
     const primaryPayload = buildUpgradeTradeQuery(baseOpts);
     const fullFilterUrl = buildTradeSearchUrl({ league, ...baseOpts });
+    if (primaryPayload?.insufficientBudget) {
+      return {
+        league,
+        queryId: '',
+        total: 0,
+        tradeUrl: null,
+        relaxed: false,
+        statlessFallback: false,
+        insufficientBudget: true,
+        unresolvedTargetMods: Array.isArray(primaryPayload?.unresolvedTargetMods) ? primaryPayload.unresolvedTargetMods : [],
+        listings: [],
+        extraListingIds: [],
+      };
+    }
 
     const runSearch = async (payload) => {
       const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
@@ -1754,13 +1772,17 @@ class Poe2TradeClient {
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
     const fetchRes = await this._fetchJson(fetchUrl);
-    let listings = this._mapFetchedUpgradeEntries(fetchRes?.result || [], {
+    let listings = this._mapFetchedUpgradeEntries(Array.isArray(fetchRes?.result) ? fetchRes.result : [], {
       actualSearchUrl,
       usedRelaxedSearch,
       usedStatlessFallback,
       unresolvedTargetMods,
       league,
     });
+    if (!uniqueName) {
+      // Rare / non-unique upgrade searches must never return Unique items!
+      listings = listings.filter((l) => String(l?.rarity || '').toLowerCase() !== 'unique');
+    }
     scoreWhisperPriceFixRisk(listings, { divineExaltedRate });
     const page1Anchor = listings.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
       || listings.map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate)).filter((v) => v !== null).sort((a, b) => a - b)[Math.floor(listings.length * 0.5)]

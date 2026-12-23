@@ -428,10 +428,17 @@ class Pob2Bridge {
     let changed = false;
     if (saved.rawXml && Number(saved.parserVersion || 0) < 2) {
       try {
-        const reparsed = parsePobXml(saved.rawXml, { characterNameHint: saved.characterName || '' });
+        // Explicitly preserve saved.characterName during legacy migration so an XML with a different
+        // characterName attribute can NEVER overwrite another character's independently saved build!
+        const preservedCharName = String(saved.characterName || '').trim();
+        const reparsed = parsePobXml(saved.rawXml, {
+          characterNameHint: preservedCharName,
+          overrideCharacterName: preservedCharName,
+        });
         if (reparsed) {
           const upgraded = {
             ...reparsed,
+            characterName: preservedCharName || reparsed.characterName,
             importedAt: saved.importedAt || reparsed.importedAt,
             source: saved.source || reparsed.source,
             importSource: saved.importSource || '',
@@ -698,8 +705,27 @@ class Pob2Bridge {
         : 0;
       const incomingAnsweredMs = incomingMsg.answeredAt ? (Date.parse(incomingMsg.answeredAt) || 0) : 0;
       const prevRevMeta = qid ? deliveredRevs[qid] : null;
+      const hasFinalStoredNow = Boolean(
+        qid && (
+          nextMsgs.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid && String(m.text || '').trim()) ||
+          nextArchive.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid && String(m.text || '').trim())
+        )
+      );
+      const hasPendingStubNow = Boolean(
+        qid && (
+          nextMsgs.some((m) => m && m.role === 'assistant' && m.pendingLocalAgent && String(m.questionId || '').trim() === qid) ||
+          nextArchive.some((m) => m && m.role === 'assistant' && m.pendingLocalAgent && String(m.questionId || '').trim() === qid)
+        )
+      );
+      const equalRevisionNeedsRepair = Boolean(
+        !isPendingIncoming && qid && prevRevMeta &&
+        incomingRevNum === Number(prevRevMeta.rev || 0) &&
+        incomingVer === prevRevMeta.versionKey &&
+        !hasFinalStoredNow &&
+        (hasPendingStubNow || Number(cur.chatClearGen || 0) === 0)
+      );
       const isSupersededRevision = Boolean(
-        !isPendingIncoming && qid && prevRevMeta && (
+        !isPendingIncoming && qid && prevRevMeta && !equalRevisionNeedsRepair && (
           (incomingRevNum > 0 && Number(prevRevMeta.rev || 0) > incomingRevNum) ||
           (incomingRevNum === Number(prevRevMeta.rev || 0) && incomingRevNum > 0 && incomingVer === prevRevMeta.versionKey && !(incomingAnsweredMs > Number(prevRevMeta.answeredAtMs || 0))) ||
           (incomingAnsweredMs > 0 && Number(prevRevMeta.answeredAtMs || 0) > incomingAnsweredMs && !(incomingRevNum > Number(prevRevMeta.rev || 0))) ||
@@ -1399,7 +1425,8 @@ class Pob2Bridge {
         }
         return { ok: true, sha256, verifiedBy: 'github-release-sha256' };
       }
-      // Fallback: verify valid Authenticode signature if GitHub release metadata omitted a digest
+      // Fallback: verify valid Authenticode signature ONLY from the expected Path of Building Community publisher
+      // if GitHub release metadata omitted an official SHA-256 digest!
       if (process.platform === 'win32') {
         const { execFileSync } = require('child_process');
         const rawOut = execFileSync(
@@ -1413,11 +1440,12 @@ class Pob2Bridge {
           { encoding: 'utf8', windowsHide: true, timeout: 10000, env: { ...process.env, POE2_VERIFY_INSTALLER: filePath } }
         ).trim();
         const parsed = JSON.parse(rawOut || '{}');
-        if (parsed.Status === 'Valid' && parsed.Subject) {
+        const expectedPublisherRe = /\b(?:Path\s+of\s+Building|PathOfBuildingCommunity|SignPath\s+Foundation|Open\s+Source\s+Developer)/i;
+        if (parsed.Status === 'Valid' && typeof parsed.Subject === 'string' && expectedPublisherRe.test(parsed.Subject)) {
           return { ok: true, sha256, verifiedBy: 'authenticode', signer: parsed.Subject };
         }
       }
-      return { ok: false, error: 'Could not verify the Path of Building 2 installer digest or publisher signature. Please install directly from github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases.' };
+      return { ok: false, error: 'Could not verify the Path of Building 2 installer digest or expected publisher signature. Please install directly from github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases.' };
     } catch (err) {
       return { ok: false, error: `Installer verification failed: ${err.message || err}` };
     }
@@ -1439,79 +1467,97 @@ class Pob2Bridge {
       emit('Checking latest official Path of Building (PoE2) release...', 2);
       let downloadUrl = POB_LATEST_INSTALLER_URL;
       let expectedDigest = '';
+      const dlAbort = new AbortController();
+      const dlTimeout = setTimeout(() => dlAbort.abort(new Error('Path of Building 2 download timed out.')), 120_000);
       try {
-        const relRes = await fetch('https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest', {
-          headers: { 'User-Agent': 'poe2-companion', Accept: 'application/vnd.github+json' },
-        });
-        if (relRes.ok) {
-          const relJson = await relRes.json();
-          const setupAsset = (Array.isArray(relJson?.assets) ? relJson.assets : []).find(
-            (a) => /^PathOfBuildingCommunity-PoE2-Setup.*\.exe$/i.test(String(a?.name || '')) &&
-              /^https:\/\/github\.com\/PathOfBuildingCommunity\/PathOfBuilding-PoE2\/releases\/download\//i.test(String(a?.browser_download_url || ''))
-          );
-          if (setupAsset) {
-            downloadUrl = setupAsset.browser_download_url;
-            if (typeof setupAsset.digest === 'string' && setupAsset.digest.trim()) {
-              expectedDigest = setupAsset.digest.trim();
+        try {
+          const relRes = await fetch('https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest', {
+            headers: { 'User-Agent': 'poe2-companion', Accept: 'application/vnd.github+json' },
+            signal: AbortSignal.timeout ? AbortSignal.timeout(15_000) : undefined,
+          });
+          if (relRes.ok) {
+            const relJson = await relRes.json();
+            const setupAsset = (Array.isArray(relJson?.assets) ? relJson.assets : []).find(
+              (a) => /^PathOfBuildingCommunity-PoE2-Setup.*\.exe$/i.test(String(a?.name || '')) &&
+                /^https:\/\/github\.com\/PathOfBuildingCommunity\/PathOfBuilding-PoE2\/releases\/download\//i.test(String(a?.browser_download_url || ''))
+            );
+            if (setupAsset) {
+              downloadUrl = setupAsset.browser_download_url;
+              if (typeof setupAsset.digest === 'string' && setupAsset.digest.trim()) {
+                expectedDigest = setupAsset.digest.trim();
+              }
             }
           }
+        } catch {
+          // Proceed with canonical URL; verification gate below will still fail closed if digest & signature are missing
         }
-      } catch {
-        // Proceed with canonical URL; verification gate below will still fail closed if digest & signature are missing
-      }
 
-      emit('Downloading official Path of Building (PoE2) installer...', 5);
-      const res = await fetch(downloadUrl, {
-        headers: { 'User-Agent': 'poe2-companion' },
-        redirect: 'follow',
-      });
-      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
-      const finalUrl = String(res.url || downloadUrl);
-      if (!/^https:\/\/(?:github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(finalUrl)) {
-        throw new Error('Unexpected download origin for Path of Building 2 installer.');
-      }
-      const total = Number(res.headers.get('content-length') || 0);
-      if (total > 300 * 1024 * 1024) {
-        throw new Error('Installer download exceeds safety size limit.');
-      }
-      outFile = path.join(os.tmpdir(), `PathOfBuildingCommunity-PoE2-Setup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.exe`);
-      writer = fs.createWriteStream(outFile, { flags: 'wx' });
-      let streamErr = null;
-      const writerDone = new Promise((resolve, reject) => {
-        writer.once('error', (err) => {
-          streamErr = err;
-          reject(err);
+        emit('Downloading official Path of Building (PoE2) installer...', 5);
+        const res = await fetch(downloadUrl, {
+          headers: { 'User-Agent': 'poe2-companion' },
+          redirect: 'follow',
+          signal: dlAbort.signal,
         });
-        writer.once('finish', resolve);
-      });
-      const reader = res.body.getReader();
-      let received = 0;
-
-      while (true) {
-        if (streamErr) throw streamErr;
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        received += buf.length;
-        if (received > 300 * 1024 * 1024) {
-          throw new Error('Installer download exceeded safety size limit.');
+        if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+        const finalUrl = String(res.url || downloadUrl);
+        if (!/^https:\/\/(?:github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(finalUrl)) {
+          throw new Error('Unexpected download origin for Path of Building 2 installer.');
         }
-        if (!writer.write(buf)) {
-          await new Promise((resolve, reject) => {
-            const onDrain = () => { writer.removeListener('error', onErr); resolve(); };
-            const onErr = (err) => { writer.removeListener('drain', onDrain); reject(err); };
-            writer.once('drain', onDrain);
-            writer.once('error', onErr);
+        const total = Number(res.headers.get('content-length') || 0);
+        if (total > 300 * 1024 * 1024) {
+          throw new Error('Installer download exceeds safety size limit.');
+        }
+        outFile = path.join(os.tmpdir(), `PathOfBuildingCommunity-PoE2-Setup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.exe`);
+        writer = fs.createWriteStream(outFile, { flags: 'wx' });
+        let streamErr = null;
+        const writerDone = new Promise((resolve, reject) => {
+          writer.once('error', (err) => {
+            streamErr = err;
+            reject(err);
           });
+          writer.once('finish', resolve);
+        });
+        // Attach immediate rejection observer so early stream write failures NEVER trigger Node unhandledRejection!
+        writerDone.catch(() => {});
+        const reader = res.body.getReader();
+        let received = 0;
+
+        try {
+          while (true) {
+            if (streamErr) throw streamErr;
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (streamErr) throw streamErr;
+            const buf = Buffer.from(value);
+            received += buf.length;
+            if (received > 300 * 1024 * 1024) {
+              throw new Error('Installer download exceeded safety size limit.');
+            }
+            if (!writer.write(buf)) {
+              await new Promise((resolve, reject) => {
+                if (streamErr) return reject(streamErr);
+                const onDrain = () => { writer.removeListener('error', onErr); resolve(); };
+                const onErr = (err) => { writer.removeListener('drain', onDrain); reject(err); };
+                writer.once('drain', onDrain);
+                writer.once('error', onErr);
+              });
+            }
+            if (total > 0) {
+              const pct = Math.min(92, Math.round((received / total) * 87) + 5);
+              emit(`Downloading Path of Building (PoE2)... ${pct}%`, pct);
+            }
+          }
+          if (streamErr) throw streamErr;
+          writer.end();
+          await writerDone;
+          writer = null;
+        } catch (pipeErr) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw pipeErr;
         }
-        if (total > 0) {
-          const pct = Math.min(92, Math.round((received / total) * 87) + 5);
-          emit(`Downloading Path of Building (PoE2)... ${pct}%`, pct);
-        }
+      } finally {
+        clearTimeout(dlTimeout);
       }
-      writer.end();
-      await writerDone;
-      writer = null;
 
       emit('Verifying Path of Building (PoE2) installer integrity...', 95);
       const verification = await this._verifyDownloadedInstaller(outFile, expectedDigest);
@@ -1759,12 +1805,15 @@ class Pob2Bridge {
     // 1. Track PoB2 window bounds & snap guide overlay right onto it (ONLY while sessionActive!)
     if (this.trackTimer) clearInterval(this.trackTimer);
     let lostCount = 0;
+    const trackedGuideWin = this.guideWindow;
     this.trackTimer = setInterval(async () => {
-      if (!this.sessionActive || !this.guideWindow || this.guideWindow.isDestroyed()) return;
-      const b = await this.winInput.getPobWindowBounds();
+      if (!this.sessionActive || activeGen !== this.sessionGen || this.guideWindow !== trackedGuideWin || !trackedGuideWin || trackedGuideWin.isDestroyed()) return;
+      const b = await this.winInput.getPobWindowBounds().catch(() => ({ found: false }));
+      // Revalidate session generation AND exact guideWindow identity AFTER await!
+      if (!this.sessionActive || activeGen !== this.sessionGen || this.guideWindow !== trackedGuideWin || !trackedGuideWin || trackedGuideWin.isDestroyed()) return;
       if (!b.found) {
         lostCount += 1;
-        if (this.guideWindow.isVisible()) this.guideWindow.hide();
+        if (trackedGuideWin.isVisible()) trackedGuideWin.hide();
         // If PoB2 has been closed for > 15s after we saw it once, end session cleanly
         if (this.lastBoundsKey && lostCount > 30) {
           this.stopGuideSession();
@@ -1775,7 +1824,7 @@ class Pob2Bridge {
       const key = `${b.x},${b.y},${b.width},${b.height}`;
       if (key !== this.lastBoundsKey) {
         this.lastBoundsKey = key;
-        this.guideWindow.setBounds({
+        trackedGuideWin.setBounds({
           x: Math.round(b.x),
           y: Math.round(b.y),
           width: Math.max(520, Math.round(b.width)),
@@ -1783,13 +1832,13 @@ class Pob2Bridge {
         });
       }
       if (b.focused) {
-        if (!this.guideWindow.isVisible()) {
-          this.guideWindow.showInactive();
+        if (!trackedGuideWin.isVisible()) {
+          trackedGuideWin.showInactive();
           this._pushGuideState();
         }
-      } else if (this.guideWindow.isVisible()) {
+      } else if (trackedGuideWin.isVisible()) {
         // Hide guide when user switches back to browser/PoE2 so it never blocks other windows!
-        this.guideWindow.hide();
+        trackedGuideWin.hide();
       }
     }, 450);
 
