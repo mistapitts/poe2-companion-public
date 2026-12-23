@@ -29,7 +29,8 @@ test('RC17 town navigation starts with the first quest and a HUD preview cannot 
 });
 
 test('RC17 side rewards are in order, Oriath is a boss zone and returning to Jungle Ruins explains the altar', async (t) => {
-  const page = await openPage(t, playing('Jungle Ruins', "Jiquani's Sanctum", 'Jungle Ruins'));
+  const page = await openPage(t, { ...playing('Jungle Ruins', "Jiquani's Sanctum", 'Jungle Ruins'),
+    config: { characterProgress: { hero: { completedDialogueZones: ["Jiquani's Sanctum"] } } } });
   assert.match(guide(page), /Place Zicoatl's Large Soul Core/);
   const zones = page.evaluate('state.allCampaignZones');
   const zone = (name) => zones.find((z) => z.name === name);

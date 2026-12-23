@@ -256,7 +256,8 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     else if (/^\d+% increased Movement Speed$/i.test(line) && /boots?/i.test(item?.itemClass || '')) add('movementSpeed', 'Boot movement speed', first, mod);
     else if (/^\d+% increased Attack Speed$/i.test(line)) add('attackSpeed', 'Attack speed', first, mod);
     else if (/^\d+% increased Cast Speed$/i.test(line)) add('castSpeed', 'Cast speed', first, mod);
-    else if (/Critical (?:Hit |Strike )?Damage Bonus|Critical Damage Bonus/i.test(line)) add('critBonus', 'Critical damage bonus', first, mod);
+    else if (/Hits against you have [\d.]+% reduced Critical Damage Bonus/i.test(line)) add('critProtection', 'Reduced critical damage taken', first, mod);
+    else if (/Critical (?:Hit |Strike )?Damage Bonus/i.test(line)) add('critBonus', 'Critical damage bonus', first, mod);
     else if (/Critical (?:Hit |Strike )?Chance against you/i.test(line)) add('critProtection', 'Reduced chance to take a critical hit', first, mod);
     else if (/Critical (?:Hit |Strike )?Chance/i.test(line)) add('critChance', 'Critical chance', first, mod);
     else if (/^\+?\d+ to Spirit$/i.test(line) && !positive(normalized.spirit)) add('spirit', 'Spirit', first, mod);
@@ -470,7 +471,7 @@ function detectCraftingChassis(item, { comparables = [] } = {}) {
   const rarity = lower(item?.rarity), slot = slotOf(item);
   const ilvl = finite(item?.itemLevel) || 0;
   const alerts = [];
-  if (!slot || item?.corrupted || item?.mirrored || item?.sanctified) return alerts;
+  if (!slot || item?.corrupted || item?.mirrored || item?.sanctified || item?.unmodifiable) return alerts;
   if (['normal', 'magic'].includes(rarity) && ilvl >= 65 && !item.fractured && !item.desecrated) {
     alerts.push({ kind: 'clean-base', title: 'High item-level crafting base',
       detail: `Item level ${ilvl}; compare like-for-like ${rarity} bases before pricing as a crafted Rare.` });

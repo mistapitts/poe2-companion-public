@@ -754,6 +754,7 @@ class ClientLogWatcher extends EventEmitter {
    */
   _parseChunk(text, initial, unnamedReason = '') {
     const before = this.character;
+    const previousAreaId = this.currentAreaId;
     let resetReason = unnamedReason;
     let loggedOut = false;
     let zone = '';
@@ -779,6 +780,7 @@ class ClientLogWatcher extends EventEmitter {
         zone = '';
         this.currentZone = '';
         this._forgetLogin();
+        if (initial) earned.length = 0;
         earnedBeforeLogin = earned.length;
         continue;
       }
@@ -811,8 +813,11 @@ class ClientLogWatcher extends EventEmitter {
       const here = zone || this.currentZone;
       const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
       if (initial) {
-        // Only carry unassigned books in this login forward. Never replay old whispers or prompts.
-        if (questEvent && !this.character && PASSIVE_BOOK_GRANT_RE.test(message)) this._rewards.push({ type: 'quest-progress', event: questEvent });
+        // Replay confirmed books from the current login only, including grants after the level-up.
+        if (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message)) {
+          this._rewards.push({ type: 'quest-progress', event: questEvent });
+          if (this.character) earned.push({ type: 'quest-progress', event: { ...questEvent, characterName: this.character.name, unverifiedCharacter: false } });
+        }
         continue;
       }
 
@@ -845,11 +850,11 @@ class ClientLogWatcher extends EventEmitter {
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
-    if (here && (here !== this.currentZone || newlyNamed || wasMistaken)) {
+    if (here && (here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken)) {
       this.currentZone = here;
       this.emit('zone', { zone: here, initial });
     }
-    for (const { type, event } of earned) this.emit(type, event);
+    for (const { type, event } of earned) this.emit(initial ? 'startup-book' : type, event);
     // An English game is only worth a word after another language.
     if (isEnglish !== null && isEnglish !== this._isToldEnglish) {
       this._isToldEnglish = isEnglish;

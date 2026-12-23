@@ -961,3 +961,47 @@ test('RC17 AI cards for currency never issue a rare gear search, and craft caps 
   assert.equal(filters.req_filters.filters.lvl.max, BUILD.level);
   assert.equal(filters.trade_filters.filters.price.max, 5);
 });
+
+test('RC18 Shopper uses the selected weapon set and omits unavailable skill levels from both the card and link', async (t) => {
+  const { call } = await startHub(t);
+  const build = { ...BUILD, level: 62, mainSkillName: 'Lightning Arrow',
+    skills: [{ ...skill(1, 'Lightning Arrow'), weaponSets: [1] }, { ...skill(2, 'Tempest Flurry'), weaponSets: [2] }],
+    equipped: { 'Weapon 1': { baseType: 'Crude Bow' }, 'Weapon 1 Swap': { baseType: 'Wrapped Quarterstaff' } } };
+  const item = (plan) => plan.shoppingOptions.A.items[0];
+  const selected = item(await instantPlan(call, { build, playstyle: { selectedSkillGroups: [2] } }));
+  assert.equal(selected.tradeCategory, 'weapon.warstaff');
+  assert.equal(queryOf(selected.tradeUrl).filters.req_filters.filters.lvl.max, 62);
+  for (const [name, baseType] of [['Raise Zombie', 'Bone Wand'], ['Skeletal Arsonist', 'Ashen Staff'],
+    ['Spark', 'Rattling Sceptre'], ['Fireball', 'Crude Bow'], ['Comet', 'Wrapped Quarterstaff']]) {
+    const card = item(await instantPlan(call, { build: { ...BUILD, mainSkillName: name,
+      skills: [skill(1, name)], equipped: { 'Weapon 1': { baseType } } } }));
+    assert.equal(card.slot, 'Weapon 1');
+    assert.doesNotMatch(card.title, /Level of all/);
+    assert.deepEqual(filtersOf(queryOf(card.tradeUrl)), {});
+  }
+});
+
+test('RC18 AI Shopper reserves a parenthesized Omen and searches conditional free offers at the current level', async (t) => {
+  const { net, call } = await startHub(t, WITH_AI);
+  for (const estimatedCost of ['10 ex base (15 ex for an Omen)', 'Free provided you already own it']) {
+    net.log.length = 0;
+    net.ai = aiJson(planWith([rare('Ring 1', { estimatedCost })]));
+    await instantPlan(call, { build: { ...BUILD, level: 62 }, budget: '20 ex' });
+    const queries = net.searches().map(({ body }) => body.query);
+    assert.ok(queries.length);
+    for (const { filters } of queries) {
+      assert.equal(filters.req_filters.filters.lvl.max, 62);
+      assert.equal(filters.trade_filters.filters.price.max, estimatedCost.startsWith('Free') ? 20 : 5);
+    }
+  }
+});
+
+test('RC18 Quick Help and rune advice share the explicit Act 4 scenario before the Lab runs', async (t) => {
+  const { call } = await startHub(t);
+  const build = { ...BUILD, level: 44, campaignAct: 4, configResistancePenalty: -30,
+    stats: { life: 900, fireRes: 50, coldRes: 50, lightningRes: 50 } };
+  const result = await triage(call, { build, goal: 'dying' });
+  assert.match(JSON.stringify(result.recommendations), /Fire \(50%\).*Cold \(50%\).*Lightning \(50%\)/);
+  const analysis = (await call('/api/build/advise', { build, budget: '5 ex' })).body.analysis;
+  assert.match(JSON.stringify(analysis), /Raises Fire Res from 50%/);
+});

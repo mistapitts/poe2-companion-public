@@ -473,8 +473,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return res.ok ? res.value : whenUnknown;
   }
 
-  async getForegroundPoe2Identity() {
+  async getForegroundPoe2Identity({ onTimeout = null } = {}) {
     const res = await this._send('POE_FOREGROUND_ID');
+    if (!res.ok && res.value === 'timeout') return onTimeout;
     this.gameRunsAsAdmin = Boolean(res.ok && res.value === 'runs-as-admin');
     this.isNativeHelperMissing = !res.ok && res.value === 'verified-native-helper-required';
     return res.ok && /^\d+:\d+$/.test(res.value) ? res.value : null;

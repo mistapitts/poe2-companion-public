@@ -653,7 +653,8 @@ function detectEquippedWeaponProfile(build) {
     if (family) types.add(family);
     labels.push(label);
   };
-  const classes = mainWeapons(build).map(weaponClassOf);
+  const weapons = mainWeapons(build);
+  const classes = weapons.map(weaponClassOf);
   classes.filter(Boolean).forEach(add);
 
   // Also infer weapon hint from main skill name only if NO weapon item was imported at all
@@ -670,6 +671,7 @@ function detectEquippedWeaponProfile(build) {
 
   return {
     types,
+    weapons,
     // A trap has no sockets, so nothing about weapon runes applies to it.
     hasAnyWeapon: classes.some((found) => found?.[0] !== 'trap') || (!classes.length && types.size > 0),
     isMartial: types.has('martial'),
@@ -1124,6 +1126,7 @@ function parsePobItemBlock(rawBody = '') {
   let corrupted = false;
   let mirrored = false;
   let sanctified = false;
+  let customAffixes = 0;
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
@@ -1218,6 +1221,7 @@ function parsePobItemBlock(rawBody = '') {
       continue;
     }
     if (isImplicit) implicits.push(cleaned);
+    else if (/\{custom\}/i.test(line)) customAffixes++;
     mods.push(cleaned);
   }
 
@@ -1228,7 +1232,7 @@ function parsePobItemBlock(rawBody = '') {
   const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
   // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if nothing can be added any more)!
   // A hybrid affix has multiple display lines, but only one PoB affix record.
-  const explicitModCount = prefixes + suffixes || Math.max(0, mods.length - implicits.length);
+  const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes : Math.max(0, mods.length - implicits.length);
   const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified ? Math.max(0, 6 - explicitModCount) : 0;
 
   return {
@@ -1275,8 +1279,11 @@ function getEffectiveActResistances(build, overrideStats = null) {
   const level = Number(build?.level || 1);
   // Canonical PoE 2 campaign resistance boundaries matching pob_worker.lua inferCampaignActFromLevel:
   // <=16 (Act 1, 0), <=31 (Act 2, -10), <=44 (Act 3, -20), <=54 (Act 4, -30), <=60 (Act 5, -40), <=65 (Act 6, -50), >=66 (Endgame, -60)
-  const actPenalty = level <= 16 ? 0 : level <= 31 ? -10 : level <= 44 ? -20 : level <= 54 ? -30 : level <= 60 ? -40 : level <= 65 ? -50 : -60;
-  const target = level <= 16 ? 25 : level <= 31 ? 40 : level <= 44 ? 55 : 75;
+  const scenarioAct = Number(build?.campaignAct);
+  const act = Number.isInteger(scenarioAct) && scenarioAct >= 1 && scenarioAct <= 7
+    ? scenarioAct : 1 + CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS.filter((start) => level >= start).length;
+  const actPenalty = act === 1 ? 0 : -10 * (act - 1);
+  const target = [25, 40, 55][act - 1] || 75;
 
   const cfgPenalty = Number.isFinite(build?.configResistancePenalty)
     ? Number(build.configResistancePenalty)
@@ -1318,6 +1325,8 @@ function getEffectiveActResistances(build, overrideStats = null) {
 
   return result(adj('fireRes'), adj('coldRes'), adj('lightningRes'), shouldAdjust && cfgPenalty === -60);
 }
+
+const SKILL_LEVEL_TYPES = require('./skill-level-types.json');
 
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   const root = readPob2BuildRoot(xmlText);
@@ -1395,6 +1404,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     // Check explicit active gem identifiers BEFORE name heuristics so active skills ending in Roman numerals are never misclassified!
     if (/SkillGem/i.test(gid) && !/Support/i.test(gid)) return false;
     if (/Player$/i.test(sid) && !/^Support/i.test(sid)) return false;
+    if (Object.hasOwn(SKILL_LEVEL_TYPES, gName.toLowerCase())) return false;
     if (/\bsupport\b/i.test(gName)) return true;
     // PoE 2 Tiered Support Gems end in Roman numerals (e.g. "Efficiency II", "Overabundance II", "Boundless Energy II")
     if (/\s+(?:I|II|III|IV|V)$/i.test(gName)) return true;
@@ -1428,8 +1438,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
     if (gems.length) {
       const activeGems = gems.filter((g) => !g.isSupport);
-      const primaryActive = activeGems[0] || gems[0];
-      primaryActive.isSupport = false;
+      if (!activeGems.length) continue;
+      const primaryActive = activeGems.find((g) => g.enabled) || activeGems[0];
       const isMetaGroup = isMetaTriggerGem(primaryActive);
       // The skill inside a meta gem or a totem is no support, although it shares the group.
       const triggeredActiveGems = gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false);
@@ -1536,7 +1546,22 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const coldRes = Number(stats.ColdResist ?? -60);
   const lightningRes = Number(stats.LightningResist ?? -60);
   const chaosRes = Number(stats.ChaosResist ?? 0);
-  const capWhenReached = (element) => (Number(stats[`${element}ResistOverCap`]) > 0 ? Math.round(Number(stats[`${element}Resist`])) : null);
+  const activeWeaponSet = Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1);
+  const wornMods = Object.values(equipped).filter(({ slot }) => !/^Weapon /.test(slot)
+    || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === activeWeaponSet).flatMap((item) => item.mods);
+  const resistanceCap = (element) => {
+    const value = Number(stats[element + 'Resist']);
+    if (Number(stats[element + 'ResistOverCap']) > 0) return Math.round(value);
+    const missing = Number(stats['Missing' + element + 'Resist']);
+    if (Number.isFinite(missing + value)) return Math.round(value + missing);
+    // Saved builds may omit the missing amount. Only unconditional, equipped modifiers are known here.
+    let bonus = 0;
+    for (const line of wornMods) {
+      const mod = line.match(/^([+-]\d+)% to (?:all )?Maximum (Fire|Cold|Lightning|Elemental) Resistances?$/i);
+      if (mod && ['elemental', element.toLowerCase()].includes(mod[2].toLowerCase())) bonus += Number(mod[1]);
+    }
+    return bonus ? Math.min(90, 75 + bonus) : null;
+  };
   const physMaxHit = Number(stats.PhysicalMaximumHitTaken || 0);
   const fireMaxHit = Number(stats.FireMaximumHitTaken || 0);
   const coldMaxHit = Number(stats.ColdMaximumHitTaken || 0);
@@ -1567,7 +1592,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainGroupIdx,
-    activeWeaponSet: Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1),
+    activeWeaponSet,
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
@@ -1597,9 +1622,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       fireResOverCap: Number(stats.FireResistOverCap || 0),
       coldResOverCap: Number(stats.ColdResistOverCap || 0),
       lightningResOverCap: Number(stats.LightningResistOverCap || 0),
-      fireResMax: capWhenReached('Fire'),
-      coldResMax: capWhenReached('Cold'),
-      lightningResMax: capWhenReached('Lightning'),
+      fireResMax: resistanceCap('Fire'),
+      coldResMax: resistanceCap('Cold'),
+      lightningResMax: resistanceCap('Lightning'),
       physMaxHit: Math.round(physMaxHit),
       fireMaxHit: Math.round(fireMaxHit),
       coldMaxHit: Math.round(coldMaxHit),
@@ -2499,7 +2524,8 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const eff = getEffectiveActResistances(build, labScenarioStats);
   // The plain runes need level 15.
   const lowLevel = level < 15;
-  const resRune = (name, element) => (lowLevel ? `Lesser ${name} Rune (+10% ${element} Res)` : `${name} Rune (+14% ${element} Res)`);
+  const resRuneGain = lowLevel ? 10 : 14;
+  const resRune = (name, element) => `${lowLevel ? 'Lesser ' : ''}${name} Rune (+${resRuneGain}% ${element} Res)`;
   const resChecks = [
     { name: 'Fire', val: eff.fire.value, cap: eff.fire.cap, target: eff.fire.target, rune: resRune('Desert', 'Fire') },
     { name: 'Cold', val: eff.cold.value, cap: eff.cold.cap, target: eff.cold.target, rune: resRune('Glacial', 'Cold') },
@@ -2707,7 +2733,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   for (const r of uncappedEle) {
     runeRecs.push({
       label: r.rune,
-      reason: `Raises ${r.name} Res from ${r.val}% to ${Math.min(r.cap, r.val + 14)}% (${r.target}% target)`,
+      reason: `Raises ${r.name} Res from ${r.val}% to ${Math.min(r.cap, r.val + resRuneGain)}% (${r.target}% target)`,
     });
   }
   if (!runeRecs.length) {
@@ -3251,7 +3277,7 @@ function pricesInText(text, currencies = PROSE_CURRENCIES) {
 
 const CURRENCY_WORD_RE = new RegExp(`^\\s*(?:${COST_CURRENCIES})\\b`, 'i');
 // "Almost free", "free, but needs an omen", "no cost known" and "0+ ex" do not say what somebody has to pay.
-const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|(?<!\bno |n['\u2019]t )\b(?:almost|nearly|mostly|practically|virtually|or|but|if|unless|except|varies|extra|needs?|requires?|omens?|slams?|craft\w*)\b|\bno cost\W+(?:(?:is|was|yet)\W+)?(?:listed|known|given|found|available|estimate\w*|info\w*|data)\b/i;
+const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|(?<!\bno |n['\u2019]t )\b(?:almost|nearly|mostly|practically|virtually|or|but|if|unless|provided|assuming|except|varies|extra|needs?|requires?|omens?|slams?|craft\w*)\b|\bno cost\W+(?:(?:is|was|yet)\W+)?(?:listed|known|given|found|available|estimate\w*|info\w*|data)\b/i;
 
 /**
  * Reads what a plan writes as a cost, part by part: "Free base + 50 ex crafting" is a free part and one of 50 ex. Every
@@ -3262,7 +3288,7 @@ function readCostParts(raw) {
   const text = plainNumbers(raw);
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
-  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omen|essence|craft)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;(](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omen|essence|craft)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
     const rest = text.slice(m.index + m[0].length);
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
@@ -3330,7 +3356,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
     const parts = readCostParts(inner);
     if (!first || !parts.every((part) => part.prices)) return whole;
-    const isPart = /\bincl/i.test(inner) || Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
+    const isPart = /\bincl/i.test(inner) || parts.length > 1 && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
     return isPart ? '' : whole;
   });
   /** The part of these prices that can be counted in the currency of the budget. */
@@ -3424,7 +3450,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
         budgetCap,
         divineExaltedRate,
       });
-      limits.set(item, limit);
+      limits.set(item, { ...limit, isFree: false });
       const most = { amount: limit.maxPrice, currency: limit.currency };
       const staysUnpriced = isUnpriced && !limit.insufficientBudget;
       const isKept = Boolean(estimate) && isWithin(estimate, most, ROUNDING) && (!limit.minPrice || isWithin({ ...most, amount: limit.minPrice }, estimate));

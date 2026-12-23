@@ -1,9 +1,8 @@
 // What the lines of Path of Exile 2's Client.txt mean. Shared by the live watcher and the Verisium
 // history scan, so both always agree on who is playing and where.
 
-// Engine messages, with or without the timestamp. Only the INFO level counts: on every area change the
-// game writes "[DEBUG Client ...] Got Instance Details from login server".
-const INFO_LINE_RE = /^(?:\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d+(?:\s+[0-9a-f]+)?)?\s+)?\[INFO Client \d+\]\s*(.+)$/i;
+// Engine messages, with or without the timestamp. DEBUG is trusted only for the generated area ID.
+const ENGINE_LINE_RE = /^(?:\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d+(?:\s+[0-9a-f]+)?)?\s+)?\[(INFO|DEBUG) Client \d+\]\s*(.+)$/i;
 // Global, trade, party, guild and whisper text. Players can type anything there, so it proves nothing.
 const PLAYER_CHAT_RE = /^[#$%&@]/;
 
@@ -48,7 +47,10 @@ function readLogTime(line) {
 
 /** The message of an engine line, or '' for anything else. */
 function readLogMessage(line) {
-  return String(line || '').trim().match(INFO_LINE_RE)?.[1].trim() || '';
+  const match = String(line || '').trim().match(ENGINE_LINE_RE);
+  if (!match) return '';
+  const message = match[2].trim();
+  return /^INFO$/i.test(match[1]) || /^(?:\[.+?\]\s*)?Generating level \d+ area "[^"]+"/i.test(message) ? message : '';
 }
 
 function readScene(message) {

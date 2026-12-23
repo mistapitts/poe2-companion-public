@@ -67,6 +67,7 @@ const state = {
   zoneReqSeq: 0,
   ninjaReqSeq: 0, // shared by the overview and the search: only the newest request may fill the tab
   priceParseSeq: 0,
+  ritualEditVersion: 0,
   priceSearchSeq: 0,
   priceAutoSeq: 0,
   priceRequests: null, // the AbortController of everything running for the item and league on screen
@@ -201,7 +202,7 @@ function getRendererDiagState() {
 function getActiveVerisiumScopeKey(characterName = '') {
   const toKey = (value) => String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_');
   const lg = toKey(state.hubSettings?.poe2League || 'Conquerors of Wraeclast') || 'default';
-  const chName = characterName || state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || 'all';
+  const chName = characterName || getShownCharacterName() || 'all';
   return `${lg}|${toKey(chName) || 'all'}`;
 }
 
@@ -892,6 +893,7 @@ function getLoadedBuildCharacterName() {
 // The character on screen, or '' if none is known. Without a game log that is the one of the loaded build.
 function getShownCharacterName() {
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
+  if (ch?.identityConfirmed === false) return '';
   return String(ch?.name || getLoadedBuildCharacterName()).trim();
 }
 
@@ -1026,7 +1028,8 @@ async function assignUnnamedActions(name) {
 
 function applyCharacterUpdate(update) {
   const { startedOver = false, zonesSinceLogin = [], newLogin = false, ...ch } = update || {};
-  if (newLogin) unnamedActions.clear();
+  if (newLogin || ch.reason === 'character-select' || ch.reason === 'path-changed') unnamedActions.clear();
+  const wasUnverified = state.autoCharacterUnverified;
   const previous = state.autoCharacter;
   if (!String(ch?.name || '').trim()) {
     unnamedActions.clear();
@@ -1071,7 +1074,7 @@ function applyCharacterUpdate(update) {
   renderAutoCharacterStrip();
   buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
   if (state.askCoachChips.length) renderAskCoachChips();
-  if (!sameCharacter || startedOver) {
+  if (!sameCharacter || startedOver || wasUnverified !== state.autoCharacterUnverified) {
     renderZoneGuideWidget();
     renderGuideTabIfOpen();
   }
@@ -1117,7 +1120,17 @@ async function patchCharProgressAtomic(charKey, patch, { replay = false } = {}) 
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
   if (safeKey === 'default' && !getShownCharacterName()) {
     if (patch.manualToggle) unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch });
-    else if (patch.allowQuestRewind || patch.stepsMarkedDone) unnamedActions.set('quest', { patch });
+    else if (patch.allowQuestRewind || patch.stepsMarkedDone) {
+      const previous = unnamedActions.get('quest')?.patch;
+      const pending = { ...previous, ...patch };
+      if (patch.stepsMarkedDone) {
+        // Keep only marks added this login. Back can undo those marks without removing saved progress.
+        const before = state.clientConfig?.characterProgress?.default?.stepsMarkedDone || [];
+        pending.stepsMarkedDone = patch.stepsMarkedDone.filter((zone) => !before.includes(zone) || previous?.stepsMarkedDone?.includes(zone));
+        pending.mergeStepsMarkedDone = true;
+      }
+      unnamedActions.set('quest', { patch: pending });
+    }
   }
   const unnamed = !replay && getUnnamedProgressFor(safeKey);
   if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
@@ -1356,7 +1369,7 @@ function renderPoE2GuideView() {
   // The list stays on screen while the log may name another character. Its controls work for the one it was drawn for.
   const ownerKey = getActiveCharKey() || getManualCharKey();
   const verisiumScope = getActiveVerisiumScopeKey();
-  const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
+  const charName = getShownCharacterName();
 
   // Drawing the same list again must not close what the player has opened. Counts in the titles change, so they do not
   // identify a section.
@@ -7350,6 +7363,7 @@ async function init() {
   });
   $('price-ritual-lookup-btn')?.addEventListener('click', () => lookupRitualItemByName($('price-ritual-name-input')?.value || ''));
   $('price-ritual-name-input')?.addEventListener('input', () => {
+    state.ritualEditVersion++;
     state.ritualLastFullInput = '';
     state.ritualLastBaseQuery = '';
   });
@@ -7360,9 +7374,10 @@ async function init() {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Snipping...'; }
     try {
       const scan = state.priceParseSeq;
+      const editVersion = state.ritualEditVersion;
       const input = $('price-ritual-name-input').value;
       const res = await api.scanRitualOcr();
-      if (scan !== state.priceParseSeq || input !== $('price-ritual-name-input').value) return;
+      if (editVersion !== state.ritualEditVersion || scan !== state.priceParseSeq || input !== $('price-ritual-name-input').value) return;
       if (res?.ok) {
         lookupRitualItemByName(res.text, { isFreshScan: true });
       } else if (res?.needsManualPaste) {
@@ -7399,6 +7414,7 @@ async function init() {
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone, inSafeZone }) => {
+    if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;
     state.lastZoneSafety = { zone, inSafeZone };
     // A window that was opened in town did not pause the game. By now the player can be outside.
     if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
@@ -7494,7 +7510,7 @@ async function init() {
       if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
         renderPoE2GuideView();
       }
-      showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
+      if (!ev.initial) showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
       return;
     }
     if (ev.kind === 'quest-complete' && ev.completedZone) {

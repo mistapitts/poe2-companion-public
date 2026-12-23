@@ -709,7 +709,7 @@ test('RC16 a saved price follows the exchange rates, and keeps a rate that is mi
 test('RC17 defensive filtering excludes wrong item states even when the site returns them', async (t) => {
   const gem = (id, price, quality, sockets, twiceCorrupted = false) => listing(id, price, { item: {
     typeLine: 'Spark', baseType: 'Spark', frameType: 4, corrupted: true, twiceCorrupted,
-    properties: [{ name: 'Quality', values: [['+' + quality + '%', 1]] }], sockets: Array(sockets).fill({ sColour: 'G' }),
+    properties: [{ name: id === 'right' ? '[Quality]' : 'Quality', values: [['+' + quality + '%', 1]] }], sockets: Array(sockets).fill({ sColour: 'G' }),
   } });
   tradeSite(t, [[listing('hidden', 7, { item: { identified: false } }), listing('shown', 81)],
     [gem('low', 10, 0, 5), gem('few', 12, 20, 3), gem('twice', 15, 20, 5, true), gem('right', 100, 20, 5)]]);

@@ -1369,6 +1369,7 @@ function syncPoe2FocusAndMacros() {
 }
 
 let unansweredTitles = 0;
+let unansweredIdentities = 0;
 let hasOverlayBeenInFront = false; // since it was opened
 
 async function checkFrontWindow() {
@@ -1379,7 +1380,11 @@ async function checkFrontWindow() {
   unansweredTitles = answer === null ? unansweredTitles + 1 : 0;
   if (answer === null && unansweredTitles < 4) return;
   const title = String(answer || '').trim();
-  const inPoe2 = isPoe2GameTitle(title) && Boolean(await winInput.getForegroundPoe2Identity() || winInput.gameRunsAsAdmin || winInput.isNativeHelperMissing);
+  const gameTitle = isPoe2GameTitle(title);
+  const identity = gameTitle && await winInput.getForegroundPoe2Identity({ onTimeout: 'timeout' });
+  unansweredIdentities = identity === 'timeout' ? unansweredIdentities + 1 : 0;
+  if (unansweredIdentities && unansweredIdentities < 4) return;
+  const inPoe2 = gameTitle && !unansweredIdentities && Boolean(identity || winInput.gameRunsAsAdmin || winInput.isNativeHelperMissing);
   if (shutdownInProgress) return;
   const inOverlay = isOverlayTitle(title);
   const inTradeWin = /poe2 trade/i.test(title) || tradeBrowser.isTradeWindowFocused();
@@ -1395,6 +1400,7 @@ async function checkFrontWindow() {
   if (nowMs - lastHotkeyCheckAt >= 2500) {
     lastHotkeyCheckAt = nowMs;
     cfg = syncHotkeys(cfg).cfg;
+    syncSavedSettings(cfg);
     if (configFile.unsavedForMs() > 10000) {
       warnAboutSettings('Settings Not Saved', 'Windows does not let PoE2 Companion write its settings file. Until that works, your settings and campaign progress are lost when you close the app. Check that the disk is not full and that no other program has the file open.');
     }
@@ -1526,7 +1532,7 @@ async function followGameMonitor() {
 
 function createWindow() {
   rendererReady = false;
-  pendingRendererEvents = [];
+  // Startup book grants may already be queued by the accepted services.
 
   mainWindow = new BrowserWindow({
     show: false,
@@ -1674,10 +1680,32 @@ function recoverPage(reason) {
   mainWindow.webContents.reload();
 }
 
-function applyAutoStartSetting(enabled) {
+let appliedAutoStart;
+function syncSavedSettings(cfg, checkPortable = false) {
+  if (configFile.hasPendingWrite()) return;
+  if (logWatcher && String(logWatcher.customPath || '').trim() !== String(cfg.clientLogPath || '').trim()) {
+    logWatcher.setPath(cfg.clientLogPath);
+  }
+  const enabled = Boolean(cfg.autoStartWithPoe2);
+  if (enabled !== appliedAutoStart) {
+    applyAutoStartSetting(enabled);
+    updateTrayStatusMenu();
+  } else if (checkPortable && enabled && process.env.PORTABLE_EXECUTABLE_FILE) {
+    applyAutoStartSetting(true, true);
+  }
+}
+
+function applyAutoStartSetting(enabled, refreshPath = false) {
+  appliedAutoStart = Boolean(enabled);
   if ((process.platform !== 'win32' && process.platform !== 'darwin') || !app.isPackaged) return;
   try {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    // Leave a matching entry alone even when the player disabled it in Windows.
+    if (refreshPath) {
+      let registered;
+      try { registered = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).launchItems; } catch {}
+      if (registered?.some((item) => item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart'))) return;
+    }
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
       enabled: Boolean(enabled),
@@ -1764,7 +1792,7 @@ function updateTrayStatusMenu() {
       checked: Boolean(cfg.autoStartWithPoe2),
       click: (item) => {
         const next = saveClientConfig({ autoStartWithPoe2: Boolean(item.checked) });
-        applyAutoStartSetting(next.autoStartWithPoe2);
+        syncSavedSettings(next, true);
         updateTrayStatusMenu();
       },
     },
@@ -1837,6 +1865,8 @@ async function initializeAcceptedServices(cfg) {
     });
   }
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
+  appliedAutoStart = Boolean(cfg.autoStartWithPoe2);
+  syncSavedSettings(cfg, true);
   await startEmbeddedLocalApi();
   winInput.cancelShutdown();
   winInput.start();
@@ -1934,6 +1964,7 @@ async function initializeAcceptedServices(cfg) {
     diagLog?.record('log', 'verisium:detected', { id: ev?.id, status: ev?.status, zone: ev?.zone });
     dispatchToRenderer('overlay:verisium-event', ev);
   });
+  logWatcher.on('startup-book', (ev) => dispatchToRenderer('overlay:quest-progress', { ...ev, initial: true }));
   logWatcher.on('quest-progress', (ev) => {
     diagLog?.record('log', 'quest:progress', { kind: ev?.kind, zone: ev?.completedZone || ev?.zone, rewardId: ev?.rewardId || null });
     dispatchToRenderer('overlay:quest-progress', ev);
@@ -2183,7 +2214,9 @@ function registerAcceptedRuntimeIpc() {
       nextEntry.manualStepOrder = patch.manualStepOrder;
     }
     if (Array.isArray(patch.stepsMarkedDone)) {
-      nextEntry.stepsMarkedDone = patch.stepsMarkedDone.filter((name) => typeof name === 'string' && name.trim());
+      const marks = patch.stepsMarkedDone.filter((name) => typeof name === 'string' && name.trim());
+      nextEntry.stepsMarkedDone = patch.mergeStepsMarkedDone && Array.isArray(prev.stepsMarkedDone)
+        ? [...new Set([...prev.stepsMarkedDone, ...marks])] : marks;
     }
 
     const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry } });
@@ -2315,19 +2348,12 @@ function registerAcceptedRuntimeIpc() {
       safePatch.autoCheckUpdatesAndGuides = safePatch.autoCheckUpdatesAndGuides === true;
     }
     const prevCfg = loadClientConfig();
-    const prevLogPath = String(prevCfg.clientLogPath || '').trim();
     if (safePatch.hotkeys) Object.assign(safePatch, readAskHotkeys(safePatch.hotkeys, prevCfg.askHotkeysCustomized));
     const next = saveClientConfig(safePatch);
     if (configFile.hasPendingWrite() || readClientConfig().isUnread) {
       throw new Error('Windows is blocking the settings file. Close any program using it and save again before quitting.');
     }
-    if (safePatch.clientLogPath !== undefined && logWatcher && String(next.clientLogPath || '').trim() !== prevLogPath) {
-      logWatcher.setPath(next.clientLogPath);
-    }
-    if (safePatch.autoStartWithPoe2 !== undefined && next.autoStartWithPoe2 !== prevCfg.autoStartWithPoe2) {
-      applyAutoStartSetting(next.autoStartWithPoe2);
-      updateTrayStatusMenu();
-    }
+    syncSavedSettings(next, safePatch.autoStartWithPoe2 !== undefined);
     const hasNewKeys = safePatch.hotkeys !== undefined || safePatch.quickChatHotkeys !== undefined;
     const { cfg, keys } = hasNewKeys && acceptedServicesStarted ? registerPrimaryHotkeys(next) : syncHotkeys(next);
     return toPageConfig(cfg, keys);

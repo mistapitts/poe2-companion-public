@@ -2073,6 +2073,7 @@
       "questStages": [
         {
           "ifVisited": ["Jiquani's Sanctum"],
+          "ifCompleted": ["Jiquani's Sanctum"],
           "unlessVisited": ["The Matlan Waterways"],
           "label": "Legacy of the Vaal",
           "objective": "Place Zicoatl's Large Soul Core on the Stone Altar in Jungle Ruins.",

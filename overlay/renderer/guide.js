@@ -493,7 +493,10 @@
     // Once the player has moved past the last step, a choice of that step means it is done.
     const lastOrder = campaignSteps[campaignSteps.length - 1]?.stepOrder;
     const afterCampaign = allOrderedSteps.find((z) => z.stepOrder > lastOrder && (visited.has(norm(z.name)) || norm(z.name) === norm(guide?.name)));
-    const manualStepOrder = Number(charProgress?.manualStepOrder) || 0;
+    // RC16 pinned Blighted Crypt at 45. No current step occupies that position.
+    const savedOrder = Number(charProgress?.manualStepOrder) || 0;
+    const manualStepOrder = savedOrder === 45
+      ? allOrderedSteps.find((z) => z.name === 'Blighted Crypt')?.stepOrder ?? savedOrder : savedOrder;
     const hasManualOverride = manualStepOrder > 0 && !(afterCampaign && manualStepOrder >= lastOrder);
     const effectiveOrder = hasManualOverride ? manualStepOrder : Math.max(autoFurthestOrder, afterCampaign?.stepOrder || 0);
 
@@ -533,17 +536,21 @@
       for (const st of guide.questStages) {
         const reqList = st.ifVisited || [];
         const blockerList = st.unlessVisited || [];
-        const reqMet = reqList.length > 0 && reqList.every((zName) => visited.has(norm(zName)));
+        const reqMet = reqList.length > 0 && reqList.every((zName) => visited.has(norm(zName)))
+          && (st.ifCompleted || []).every((zName) => completed.has(norm(zName)));
+        // Completion dialogue can point to the next zone before the player opens its entrance.
+        const openingNextZone = st.ifCompleted?.length && effectiveOrder === zoneOrderByName.get(norm(st.nextZone));
         const blockersClear = blockerList.every((zName) => {
           const k = norm(zName);
-          if (visited.has(k)) return false;
+          if (visited.has(k) || completed.has(k)) return false;
+          if (openingNextZone && k === norm(st.nextZone)) return true;
           const bOrder = zoneOrderByName.get(k);
           if (typeof bOrder === 'number' && effectiveOrder >= bOrder) return false;
           return true;
         });
         // Also ensure the character hasn't already progressed beyond the stage's own trigger/target
         const maxReqOrder = reqList.reduce((mx, zName) => Math.max(mx, zoneOrderByName.get(norm(zName)) || 0), 0);
-        const notPastStage = maxReqOrder === 0 || effectiveOrder <= maxReqOrder;
+        const notPastStage = openingNextZone || maxReqOrder === 0 || effectiveOrder <= maxReqOrder;
         if (reqMet && blockersClear && notPastStage) {
           stageOverride = st;
           break;

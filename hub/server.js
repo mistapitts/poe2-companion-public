@@ -195,10 +195,10 @@ const easyRoll = (kind, level) => EASY_ROLLS[kind].filter(([from]) => from <= le
 
 /** The Trade category of the kind of weapon the build fights with, or '' when that is not known. */
 function weaponCategoryOf(build) {
-  const type = [...detectEquippedWeaponProfile(build).types].find((name) => toTradeCategory(name).startsWith('weapon'));
+  const { types, weapons } = detectEquippedWeaponProfile(build);
+  const type = [...types].find((name) => toTradeCategory(name).startsWith('weapon'));
   if (!type) return '';
-  const [, item] = Object.entries(build.equipped || {}).find(([name, worn]) => (
-    /^weapon/i.test(name) && worn && detectEquippedWeaponProfile({ equipped: { 'Weapon 1': worn } }).types.has(type))) || [];
+  const item = weapons.find((worn) => detectEquippedWeaponProfile({ equipped: { 'Weapon 1': worn } }).types.has(type));
   const base = String(item?.baseType || item?.name || '');
   const category = [base, type].map((name) => toTradeCategory(name)).find((id) => id.startsWith('weapon.'));
   if (category) return category;
@@ -231,13 +231,13 @@ function isKeptSlot(build, playstyle, slot) {
  */
 // Active gem level families from the PoB2 0.27 gem tags, with minion and spell before projectile.
 const skillLevelTypes = require('./skill-level-types.json');
-function describeRareTarget(slot, { build, isCi, skillName, labStats }) {
+function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats }) {
   const level = Number(build.level) || 1;
   const lifeRoll = (kind) => (isCi ? '' : `+${easyRoll(kind, level)} to maximum Life`);
   const life = lifeRoll('life');
   const missing = elementalResistances(build, labStats).filter(({ value, target }) => value < target).sort((a, b) => (a.value - a.target) - (b.value - b.target));
   const resistances = missing.map(({ name }) => `+${easyRoll('resistance', level)}% to ${name} Resistance`);
-  const weapon = weaponCategoryOf({ ...build, mainSkillName: skillName });
+  const weapon = weaponCategoryOf({ ...build, mainSkillName: skillName, mainSocketGroup: skillGroup?.index ?? build.mainSocketGroup });
   const skillKind = skillLevelTypes[skillName.toLowerCase().split(' → ')[0]] || { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
     || (/^weapon\.(?:one|two|flail)/.test(weapon) ? 'Melee' : '');
   const skillLevels = (roll) => (roll && skillKind ? `+${roll} to Level of all ${skillKind} Skills` : '');
@@ -249,6 +249,11 @@ function describeRareTarget(slot, { build, isCi, skillName, labStats }) {
   const target = {
     'Weapon 1': () => {
       if (!weapon) return null;
+      if ((skillKind === 'Spell' && !['weapon.wand', 'weapon.staff'].includes(weapon)) ||
+          (skillKind === 'Minion' && weapon !== 'weapon.sceptre')) {
+        const source = skillKind === 'Spell' ? 'wands and staves' : 'sceptres';
+        return { category: weapon, name: `${skillName} Weapon`, stats: [], why: `Compare your weapon type within budget. The +${skillKind} Skills modifier rolls on ${source}.` };
+      }
       if (['Spell', 'Minion'].includes(skillKind)) return { category: weapon, name: `${skillName} Weapon`, stats: [skillLevels(easyRoll('weaponSkillLevel', level))], why: 'Skill levels raise the base damage of everything you cast.' };
       const dps = easyRoll('weaponDps', level);
       return { category: weapon, name: `${skillName} Weapon`, stats: [`${dps}+ DPS`], minDps: dps, why: 'Attacks scale with the damage of the weapon. Compare it with the DPS of yours.' };
@@ -262,7 +267,7 @@ function describeRareTarget(slot, { build, isCi, skillName, labStats }) {
     Belt: () => ({ category: 'accessory.belt', name: 'Belt', stats: [resistances[0], life], why: 'A cheap slot for defence.' }),
   }[slot]();
   const stats = target?.stats.filter(Boolean);
-  return stats?.length ? { ...target, slot, stats } : null;
+  return stats?.length || target?.stats.length === 0 ? { ...target, slot, stats } : null;
 }
 
 const SELF_FOUND_NOTE = 'You play self-found, so there is no Trade search. Look for these modifiers on drops and crafts.';
@@ -1430,17 +1435,18 @@ function createLocalHubServer({
           : { agentQuestionId: null };
         const isInsufficientOfflineBudget = !selfFound && budgetCap.insufficientBudget;
         const skillName = pickedSkillName(build, playstyle);
+        const skillGroup = adviceSkillGroup(build, playstyle?.primarySkills, playstyle?.selectedSkillGroups);
         const usedSlots = new Set();
         const makeOfflineItem = (slots, { maxPrice, isSaveUp = false }) => {
           const target = slots.filter((slot) => !usedSlots.has(slot) && !isKeptSlot(build, playstyle, slot))
-            .map((slot) => describeRareTarget(slot, { build, isCi: isCiBuild, skillName, labStats: pobLab?.scenarios?.bossing || pobLab?.stats || null }))
+            .map((slot) => describeRareTarget(slot, { build, isCi: isCiBuild, skillName, skillGroup, labStats: pobLab?.scenarios?.bossing || pobLab?.stats || null }))
             .find(Boolean);
           if (!target) return null;
           usedSlots.add(target.slot);
           const card = {
             slot: target.slot,
             kind: 'Rare Blueprint',
-            title: `${target.name} with ${target.stats.join(', ')}`,
+            title: target.stats.length ? `${target.name} with ${target.stats.join(', ')}` : target.name,
             targetStats: target.stats,
             tradeCategory: target.category,
             estimatedCost: selfFound ? 'Self-found' : isSaveUp ? saveUpText : priceText(maxPrice, budgetCap.currency),

@@ -422,7 +422,8 @@
     }
 
     function getEnabledSkillGroups() {
-      return (bState.build?.skills || []).filter((sk) => sk && sk.enabled !== false && sk.activeSkill && sk.activeSkill.enabled !== false && !sk.pendingNoteOnly);
+      return (bState.build?.skills || []).filter((sk) => sk && sk.enabled !== false && sk.activeSkill && !sk.pendingNoteOnly
+        && (sk.gems?.length ? sk.gems.some((gem) => !gem.isSupport && gem.enabled !== false) : sk.activeSkill.enabled !== false));
     }
 
     function skillMatchesName(sk, targetName) {
@@ -698,6 +699,7 @@
 
     let drawerRequest = 0;
     async function openBuildPlannerExportDrawer() {
+      if (bState.exportingBuild) return;
       const request = ++drawerRequest;
       const drawer = $('build-export-drawer');
       if (!drawer) return;
@@ -883,6 +885,7 @@
           drawer.classList.add('hidden');
           return;
         }
+        ++drawerRequest; // Invalidate pending file lists so they cannot detach the save result.
         bState.exportingBuild = true;
         $('build-exp-save-btn').disabled = true;
         skippedEl?.classList.add('hidden');
@@ -1590,7 +1593,13 @@
       const { inCampaign, actNum } = detectCampaignContext();
       const actByLevel = ACT_START_LEVELS.filter((start) => level >= start).length + 1;
       const act = FIXED_ENEMY_LEVELS[tier] ? 7 : tier === 'campaign' && inCampaign && actNum ? actNum : actByLevel;
-      return { act: act <= 6 ? act : 0, penalty: act > 1 ? -10 * (act - 1) : 0, target: [25, 40, 55][actByLevel - 1] || 75 };
+      return { act: act <= 6 ? act : 0, penalty: act > 1 ? -10 * (act - 1) : 0, target: [25, 40, 55][act - 1] || 75 };
+    }
+
+    function currentBuildPayload(build, playstyle) {
+      const level = getPobCharLevel();
+      const { act } = getResistanceContext(level, playstyle);
+      return { ...buildPayloadForAi(build, playstyle), level, campaignAct: act || 7 };
     }
 
     function getPobLevelInputs(level, ps) {
@@ -2235,6 +2244,7 @@
         <div class="muted" style="font-size:11px;line-height:1.3;">
           Lvl ${b.level} ${esc(b.ascendClassName || b.className)} · <strong>${esc(subtitleSkill)}</strong> · ${b.passiveNodeCount || 0} pts
         </div>
+        ${bState.scenarios?.unapplied?.length ? `<div class="build-trap-warn">⚠ ${esc(bState.scenarios.unapplied.join(' · '))}</div>` : ''}
         ${numbersNote ? `<div class="build-trap-warn" style="margin-top:4px;">⚠ ${esc(numbersNote)}</div>` : ''}
         <div class="build-stat-mini-grid">
           <div class="build-stat-tile"><span class="k">${esc(unbuffedMetric)}</span><span class="v">${isDamageUnknown ? 'Unknown' : fmtNum(isHitOnly ? s.averageHit : s.combinedDps)}</span></div>
@@ -4288,7 +4298,7 @@
             goal,
             mode: goalMode,
             budgetText,
-            build: buildPayloadForAi(bState.build, bState.playstyle),
+            build: currentBuildPayload(bState.build, bState.playstyle),
             pobLab: getCurrentLab(),
             shopperPlan: getPlanForAi(),
             playstyle: getPlaystyleForAi(),
@@ -4857,7 +4867,7 @@
           body: JSON.stringify({
             askedBy: state.clientConfig?.playerName || 'Exile',
             clientId: state.clientConfig?.clientId || null,
-            build: buildPayloadForAi(turnBuild, turnPlaystyle),
+            build: currentBuildPayload(turnBuild, turnPlaystyle),
             pobLab: freshPobLab,
             playstyle: turnPlaystyle,
             focusTick: turnPlaystyle.focusTick,
@@ -5428,7 +5438,7 @@
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',
           clientId: state.clientConfig?.clientId || null,
-          build: buildPayloadForAi(turnBuild, turnPlaystyle),
+          build: currentBuildPayload(turnBuild, turnPlaystyle),
           pobLab: turnPobLab,
           shopperPlan: turnShopperPlan,
           bundleSimB: turnBundleSimB,
@@ -5571,7 +5581,7 @@
               return { ok: false, cancelled: true, reply: 'Build Coach calculation was cancelled.', modelLabel: 'Build Coach' };
             }
 
-            if (simRes?.pobShareCode) {
+            if (simRes?.ok && simRes.pobShareCode) {
               const isNameTaken = shareCodes.some((c) => c.label === label);
               shareCodes.push({ label: isNameTaken ? `${label} (${shareCodes.length + 1})` : label, code: simRes.pobShareCode });
             }

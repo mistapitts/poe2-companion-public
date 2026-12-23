@@ -495,7 +495,9 @@ namespace Poe2WinHelper
                 if (hdr.dwType != Native.RIM_TYPEKEYBOARD) return;
                 var kb = (Native.RAWKEYBOARD)Marshal.PtrToStructure(IntPtr.Add(buf, (int)hdrSize), typeof(Native.RAWKEYBOARD));
                 if ((kb.Flags & Native.RI_KEY_BREAK) == 0 &&
-                    (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U))
+                    (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U ||
+                     kb.VKey == (ushort)Keys.I || kb.VKey == (ushort)Keys.C || kb.VKey == (ushort)Keys.G ||
+                     kb.VKey == (ushort)Keys.M || kb.VKey == (ushort)Keys.O || kb.VKey == (ushort)Keys.J))
                     Interlocked.Increment(ref _menuVersion);
                 if (vkWant == 0 || kb.VKey != vkWant) return;
                 bool isUp = (kb.Flags & Native.RI_KEY_BREAK) != 0;

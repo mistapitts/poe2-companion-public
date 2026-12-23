@@ -206,6 +206,18 @@ local function abbreviateTriggerName(triggerName)
   return ""
 end
 
+local function isSupportGem(gemData)
+  return gemData ~= nil and gemData.grantedEffect ~= nil and gemData.grantedEffect.support == true
+end
+
+local function hasActiveGem(grp)
+  for _, gem in ipairs(grp.gemList or {}) do
+    if gem.enabled ~= false and gem.gemData and not isSupportGem(gem.gemData) then return true end
+  end
+  -- Item-granted skills can have a calculated effect without a gem record.
+  return grp.source and grp.displaySkillList and grp.displaySkillList[1] ~= nil
+end
+
 local function formatGroupSkillLabels(grp, activeIdx)
   if not grp or not grp.gemList or not grp.gemList[1] then
     return "Main Skill", "Main Skill"
@@ -581,6 +593,8 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         seen[gIdx] = true
         if grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
           table.insert(leftOut, describeSkillGroup(gIdx) .. " is switched off in this build")
+        elseif not hasActiveGem(grp) and not (type(allowDisabled) == "table" and allowDisabled[gIdx]) then
+          table.insert(leftOut, "Path of Building 2 cannot calculate " .. describeSkillGroup(gIdx) .. ". Check that an active gem is switched on and recognised")
         elseif #list >= MAX_TARGET_GROUPS then
           table.insert(leftOut, string.format("%s, because at most %d skills are calculated at once", describeSkillGroup(gIdx), MAX_TARGET_GROUPS))
         else
@@ -594,7 +608,18 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
 
   -- Fallback when no explicit selection provided: check current mainSocketGroup first; if 0 dmg, find best damaging enabled group
   local curIdx = num(build.mainSocketGroup, 1)
-  if sgList[curIdx] and sgList[curIdx].gemList and sgList[curIdx].gemList[1] then
+  local function eligible(i)
+    local grp = sgList[i]
+    local enabling = type(allowDisabled) == "table" and allowDisabled[i]
+    return grp and grp.gemList and grp.gemList[1] and (hasActiveGem(grp) or enabling)
+      and (i == curIdx or grp.enabled ~= false or enabling)
+  end
+  if not eligible(curIdx) then
+    for i in ipairs(sgList) do
+      if eligible(i) then curIdx = i break end
+    end
+  end
+  if eligible(curIdx) then
     local saved = saveSkillSelectionState()
     local bestG = curIdx
     local bestDps = 0
@@ -605,8 +630,8 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
       bestDps = sc.rawDps
       bestAvg = sc.rawAvg
       if bestDps < 1.0 and bestAvg < 1.0 then
-        for i, grp in ipairs(sgList) do
-          if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] and i ~= curIdx then
+        for i in ipairs(sgList) do
+          if i ~= curIdx and eligible(i) then
             activateBestSubSkillForGroup(i)
             local gsc = extractSkillScore(build.calcsTab and build.calcsTab.mainOutput)
             if (gsc.rawDps > bestDps + 0.01) or (bestDps < 1.0 and gsc.rawDps < 1.0 and gsc.rawAvg > bestAvg + 0.01) then
@@ -622,12 +647,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
     return { bestG }, leftOut
   end
 
-  for i, grp in ipairs(sgList) do
-    if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1] then
-      return { i }, leftOut
-    end
-  end
-  return list, leftOut
+  return list, { "Path of Building 2 cannot calculate " .. describeSkillGroup(curIdx) .. ". Check that an active gem is switched on and recognised" }
 end
 
 -- What PoB2 itself warns about in the build as it is calculated right now. Free weapon set points are no problem.
@@ -674,7 +694,7 @@ local function addToMeasurement(m, p, lost)
 end
 
 -- Pin each target group's exact active sub-skill ONCE before item mutations (prevents comparing two different sub-skills & cuts recalcs by 50%+!)
-local function pinTargetSkillGroups(targetGroups)
+local function pinTargetSkillGroups(targetGroups, enabledBeforePin)
   local pinned = {}
   local before = { snaps = {}, pobWarnings = {} }
   for _, gIdx in ipairs(targetGroups) do
@@ -682,11 +702,11 @@ local function pinTargetSkillGroups(targetGroups)
     if grp then
       local p = { gIdx = gIdx, group = grp, activeIdx = activeIdx, skillName = fullLabel, shortName = shortLabel, isEnabled = grp.enabled ~= false }
       p.measured = build.calcsTab.mainEnv.player.mainSkill.socketGroup == grp
-      if not p.measured and grp.gemList[1] and (not grp.gemList[1].gemData or grp.gemList[1].enabled == false) then
+      if not p.measured and not hasActiveGem(grp) then
         error("Path of Building 2 cannot calculate " .. fullLabel .. ". Check that the gem is switched on and recognised.", 0)
       end
       table.insert(pinned, p)
-      addToMeasurement(before, p)
+      addToMeasurement(before, p, enabledBeforePin and enabledBeforePin[gIdx] ~= nil)
     end
   end
   -- A build without skills still has defences to compare.
@@ -730,8 +750,13 @@ local function measurePinnedGroups(pinned)
       rebuildCalcs()
     end
     addToMeasurement(after, p, whyLost(p, group))
-    local newName = group ~= p.group and group.gemList[1].nameSpec or p.skillName
-    if newName ~= p.skillName then after.snaps[#after.snaps].becomes = newName end
+    local snap = after.snaps[#after.snaps]
+    if not snap.lost then
+      local newName, shortName = formatGroupSkillLabels(group, p.activeIdx)
+      if newName ~= p.skillName then
+        snap.becomes, snap.newShortName, snap.changedWeapon = newName, shortName, group ~= p.group
+      end
+    end
   end
   if #pinned == 0 then
     rebuildCalcs()
@@ -742,9 +767,10 @@ end
 
 local function buildScenarioStatsWithPerSkill(targetGroups)
   local saved = saveSkillSelectionState()
-  local okM, _, measured = pcall(pinTargetSkillGroups, targetGroups)
+  local okM, result, measured = pcall(pinTargetSkillGroups, targetGroups)
   restoreSkillSelectionState(saved)
-  if not okM or #measured.snaps == 0 then
+  if not okM then error(result, 0) end
+  if #measured.snaps == 0 then
     local out = extractOutput(build.calcsTab.mainOutput)
     out.primaryMetricLabel = "DPS"
     return out
@@ -793,8 +819,8 @@ local function compareMultiSkillSnaps(beforeSnaps, afterSnaps)
       end
       table.insert(perSkill, {
         socketGroupIndex = bSnap.socketGroupIndex,
-        skillName = bSnap.skillName,
-        shortName = bSnap.shortName,
+        skillName = aSnap.becomes or bSnap.skillName,
+        shortName = aSnap.newShortName or bSnap.shortName,
         metricLabel = delta.metricLabel,
         before = delta.beforeVal,
         after = delta.afterVal,
@@ -1622,10 +1648,6 @@ local function gemInstanceName(g)
   return tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
 end
 
-local function isSupportGem(gemData)
-  return gemData ~= nil and gemData.grantedEffect ~= nil and gemData.grantedEffect.support == true
-end
-
 local function newGemInstance(gemData)
   return {
     level = build.skillsTab:ProcessGemLevel(gemData) or gemData.naturalMaxLevel or 1,
@@ -1648,9 +1670,11 @@ local function gemLevelRequirement(gem)
 end
 
 -- Whether a support gem works with a skill of the group. PoB2 has only calculated the skills of a group that was measured.
-local function canSupportGroup(gemData, grp)
+local function canSupportGroup(gemData, grp, exportedId)
   for _, activeSkill in ipairs(grp.displaySkillList or {}) do
-    if calcLib.canGrantedEffectSupportActiveSkill(gemData.grantedEffect, activeSkill) then return true end
+    local source = activeSkill.activeEffect and activeSkill.activeEffect.srcInstance
+    if (not exportedId or source and source.gemData and source.gemData.gameId == exportedId)
+      and calcLib.canGrantedEffectSupportActiveSkill(gemData.grantedEffect, activeSkill) then return true end
   end
   return false
 end
@@ -2520,7 +2544,7 @@ local function describeChange(before, after, test)
     if snap.lost then
       warn(snap.skillName .. " " .. snap.lost .. ", so its damage is gone")
     elseif snap.becomes then
-      warn(snap.skillName .. " becomes " .. snap.becomes .. " with this weapon, and the damage after the change is of that skill")
+      warn(snap.skillName .. " becomes " .. snap.becomes .. (snap.changedWeapon and " with this weapon" or "") .. ", and the damage after the change is of that skill")
     elseif snap.disableReason and snap.rawDps <= 0 and snap.rawAvg <= 0 then
       warn(snap.skillName .. " deals no damage: " .. snap.disableReason)
     end
@@ -2902,19 +2926,19 @@ local function damageSkillOf(gems)
   return nil
 end
 
+local function gemChangeGroupIndex(ch, targetGroups)
+  if ch.skillGroupIndex ~= nil then return tonumber(ch.skillGroupIndex) end
+  if trimmed(ch.skillGroupName) ~= "" then return findSocketGroupByName(ch.skillGroupName, targetGroups) end
+  local first = targetGroups and targetGroups[1]
+  return tonumber(first) or (first and findSocketGroupByName(first))
+end
+
 -- Applies one gem change to its skill group. Returns the group and the new or changed gem, for the checks after the calculation.
 -- `takenOut` remembers the supports that made room for another one of their family.
 local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
   local act = tostring(ch.action or "add"):lower()
   local gemName, groupName = trimmed(ch.gemName), trimmed(ch.skillGroupName)
-  local gIdx
-  if ch.skillGroupIndex ~= nil then
-    gIdx = tonumber(ch.skillGroupIndex)
-  elseif groupName ~= "" then
-    gIdx = findSocketGroupByName(groupName, targetGroups)
-  else
-    gIdx = targetGroups[1]
-  end
+  local gIdx = gemChangeGroupIndex(ch, targetGroups)
   local grp = gIdx and build.skillsTab.socketGroupList[gIdx]
   if not grp or not grp.gemList then
     local wanted = ch.skillGroupIndex or groupName
@@ -3036,6 +3060,10 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
       local before, had = countPoints(), {}
       for id, n in pairs(spec.allocNodes) do had[id] = n.dn end
       local title = allocPassive(node, name, weaponSet)
+      local _, ascUsed = spec:CountAllocNodes()
+      if node.ascendancyName and ascUsed > ASCENDANCY_POINTS then
+        error("This change would use more than eight Ascendancy points.", 0)
+      end
       if title then
         -- Of some passives only one can be taken, so PoB2 gives back the other: an option, or a mastery of the same weapon set.
         local gone = {}
@@ -3090,11 +3118,23 @@ local function simulateWhatIf(req)
     wantedGroups = req.skillGroupIndex and { req.skillGroupIndex } or trimmed(req.skillGroupName) ~= "" and { req.skillGroupName } or nil
   end
   -- What was asked for but is not in the numbers.
-  local enable = {}
+  local enable, enabledBeforePin = {}, {}
   for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
-    if ch.action == "toggle" and ch.enabled ~= false and trimmed(ch.gemName) == "" then
-      local target = tonumber(ch.skillGroupIndex or req.skillGroupIndex) or findSocketGroupByName(ch.skillGroupName or req.skillGroupName or "")
-      if target then enable[target] = true end
+    -- A change that names no skill is for the one the request names.
+    if ch.skillGroupIndex == nil and trimmed(ch.skillGroupName) == "" then
+      ch.skillGroupIndex, ch.skillGroupName = req.skillGroupIndex, req.skillGroupName
+    end
+    if ch.action == "toggle" and ch.enabled ~= false then
+      local target = gemChangeGroupIndex(ch, wantedGroups or { build.mainSocketGroup })
+      local grp = target and build.skillsTab.socketGroupList[target]
+      local name = trimmed(ch.gemName)
+      local at = grp and name ~= "" and findGemInGroup(grp, name, ch.supportsOnly)
+      local gem = at and grp.gemList[at]
+      if grp and name == "" and hasActiveGem(grp) then
+        enable[target] = true
+      elseif ch.enabled == true and gem and gem.gemData and not isSupportGem(gem.gemData) and not hasActiveGem(grp) then
+        enable[target], enabledBeforePin[target] = true, gem
+      end
     end
   end
   local targetGroups, unapplied = resolveTargetSkillGroups(wantedGroups, enable)
@@ -3108,7 +3148,12 @@ local function simulateWhatIf(req)
     or trimmed(req.itemText) ~= "" and { { slot = req.slot, itemText = req.itemText } } or {}
   buildChanged = true
   local test = readTestItems(entries)
-  local pinned, before = pinTargetSkillGroups(targetGroups)
+  -- A disabled active gem has no calculable baseline. Enable only that requested gem before pinning
+  -- and use zero for its previous damage. Support changes must still be measured against the original group.
+  for _, idx in ipairs(targetGroups) do
+    if enabledBeforePin[idx] then enabledBeforePin[idx].enabled = true end
+  end
+  local pinned, before = pinTargetSkillGroups(targetGroups, enabledBeforePin)
 
   local configChanges = readConfigOverrides(type(req.configOverrides) == "table" and req.configOverrides or {}, notes, leaveOut)
   for k, v in pairs(configChanges) do build.configTab.input[k] = v end
@@ -3126,10 +3171,6 @@ local function simulateWhatIf(req)
     })
   end
   for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
-    -- A change that names no skill is for the one the request names.
-    if ch.skillGroupIndex == nil and trimmed(ch.skillGroupName) == "" then
-      ch.skillGroupIndex, ch.skillGroupName = req.skillGroupIndex, req.skillGroupName
-    end
     table.insert(gemChanges, ch)
   end
   local changedGroups, changedGems, takenOut = {}, {}, {}
@@ -3173,7 +3214,10 @@ local function simulateWhatIf(req)
   end
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end
   for _, left in ipairs(test.leftOut) do leaveOut((left.slot ~= "" and left.slot or "item " .. left.index) .. " (" .. left.reason .. ")") end
-  if trimmed(req.anointNotable) ~= "" then applyAnoint(req.anointNotable, test, notes, leaveOut, req.focusTick) end
+  if trimmed(req.anointNotable) ~= "" then
+    if pinned[1] then activateBestSubSkillForGroup(socketGroupIndexOf(pinned[1].group)) end
+    applyAnoint(req.anointNotable, test, notes, leaveOut, req.focusTick)
+  end
   if #notes == 0 and #unapplied > 0 then
     local reason = table.concat(unapplied, "; ") .. "."
     -- Zero worn items is how the page knows that a gear update has to be refused instead of being saved as a note.
@@ -3565,10 +3609,36 @@ local function exportPoe2BuildPayload(req)
   -- the way to a new one is in it as well.
   local respecRows, passiveRows, ascendancyRows = tickedRows(req.selectedRespecs), tickedRows(req.selectedPassives), tickedRows(req.selectedAscendancy)
   if #respecRows + #passiveRows + #ascendancyRows > 0 then buildChanged = true end
+  local remote = {}
+  local function hasSocket()
+    for _, node in pairs(spec.allocNodes) do
+      if node.isJewelSocket or node.type == "Socket" then return true end
+    end
+  end
   if buildChanged and type(req.destinationTree) == "table" then
+    -- A .build stores the socket and passives but not the jewel roll. The loaded character's jewels
+    -- must never unlock paths in another file.
+    spec.jewels = {}
     local unknown, disconnected, hasAscendancy = expMod.ImportTree(spec, req.destinationTree)
     if trimmed(req.destinationTree.ascendancy) ~= "" and not hasAscendancy then
       return { ok = false, error = "Path of Building 2 does not recognise the file's Ascendancy." }
+    end
+    if disconnected > 0 and hasSocket() then
+      -- From Nothing permits remote passives in one small keystone radius. Keep these entries in
+      -- the file without making them starting points for any new path.
+      for _, entry in ipairs(req.destinationTree.passives) do
+        local id = spec.tree.nodeIdByStringId[type(entry) == "string" and entry or entry.id]
+        local node = spec.nodes[id]
+        if node and not spec.allocNodes[id] and not node.ascendancyName and node.type ~= "Socket" then remote[id] = true end
+      end
+      for _, key in pairs(spec.tree.keystoneMap) do
+        local radius = key.nodesInRadius and key.nodesInRadius[1]
+        local covered = 0
+        for id in pairs(remote) do
+          if radius and radius[id] then covered = covered + 1 end
+        end
+        if covered == disconnected then disconnected = 0 break end
+      end
     end
     if #unknown > 0 or disconnected > 0 then
       return { ok = false, error = "Path of Building 2 could not connect every passive in the selected file. Check its tree before merging." }
@@ -3604,7 +3674,7 @@ local function exportPoe2BuildPayload(req)
       local node = findTicked(row)
       if not node then
         leaveOut(row.name, "Path of Building 2 does not know this passive.")
-      elseif hadBefore[node.id] and isAllocated(node) then
+      elseif remote[node.id] or hadBefore[node.id] and isAllocated(node) then
         leaveOut(row.name, "You already have it.")
       else
         local saved = node.ascendancyName and spec:CreateUndoState()
@@ -3628,6 +3698,9 @@ local function exportPoe2BuildPayload(req)
   takePassives(passiveRows, "PoE2 Companion Recommended Passive")
   takePassives(ascendancyRows, "PoE2 Companion Recommended Ascendancy")
 
+  if next(remote) and not hasSocket() then
+    return { ok = false, error = "This respec removes the jewel socket needed for the file's unconnected passives." }
+  end
   local addedPassives, removedPassives, ascendancyIds = {}, {}, {}
   for id, node in pairs(spec.allocNodes) do
     if not hadBefore[id] and node.stringId then
@@ -3683,7 +3756,7 @@ local function exportPoe2BuildPayload(req)
       target = exportedByGroup[groupByName[targetSkillName:lower()] or 0]
     end
     local g = supportByName[row.name:lower()]
-    if g and target and not canSupportGroup(g, target.group) then
+    if g and target and not canSupportGroup(g, target.group, target.id) then
       table.insert(skippedSupports, { name = row.name, targetSkill = targetSkillName, reason = "This support does not work with the selected skill." })
     elseif g and target then
       table.insert(addedSupports, {
@@ -3812,9 +3885,12 @@ while true do
           if #targetGroups == 0 and #unapplied > 0 then
             return { ok = false, error = table.concat(unapplied, "; ") .. "." }
           end
-          local primaryGroup = (reqGroup and sgList[reqGroup])
+          local primaryGroup = (reqGroup and sgList[reqGroup] and hasActiveGem(sgList[reqGroup]))
             and reqGroup
             or (targetGroups[1] or num(build.mainSocketGroup, 1))
+          if sgList[primaryGroup] and not hasActiveGem(sgList[primaryGroup]) then
+            return { ok = false, error = "Path of Building 2 cannot calculate " .. describeSkillGroup(primaryGroup) .. "." }
+          end
           local labPayload = nil
           local okLab, labErr = pcall(function()
             local goal = tostring(req.farmingGoal or "balanced"):lower()

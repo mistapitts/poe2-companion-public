@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
+const { finalPassives } = require('./build-planner-export');
 const { USABLE_TEMP_PS } = require('./powershell-temp');
 const { isPob2BuildXml } = require('../hub/pob-parser');
 const { QUERY_TYPES, findSimProblem, normalizeGemChange, normalizeQueryType, withLists } = require('../hub/coach-sim-schema');
@@ -779,7 +780,7 @@ if ($rc -ne 0) {
   async exportPoe2Build(xml, req = {}) {
     return this.sendCommand({
       cmd: 'EXPORT_POE2_BUILD',
-      destinationTree: req.destinationTree,
+      destinationTree: req.destinationTree && { ...req.destinationTree, passives: finalPassives(req.destinationTree.passives) },
       xml,
       characterName: req.characterName || '',
       buildName: req.buildName || req.characterName || 'PoE2 Companion Build',

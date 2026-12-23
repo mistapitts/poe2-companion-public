@@ -588,6 +588,13 @@ class KnowledgeBase {
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
     // Life recovery from flasks isn't a bonus to maximum Life.
     const wantsLife = /\bpermanent\b/i.test(effectiveQuery) && /\blife\b/i.test(effectiveQuery) && !/\b(?:flasks?|recovery|regen\w*)\b/i.test(effectiveQuery);
+    if (wantsLife && !queryActs.size && facts.flat().every((word) => ['maximum', 'life'].includes(word))) {
+      // A broad reward question can score below a nearby flask note. Match the reward lines themselves.
+      const rewards = this.sections.filter((note) => note.sourceFile === 'poe2_campaign_buffs.md')
+        .map((note) => ({ ...note, body: note.body.split('\n').filter((line) => !NOTE_META_RE.test(line) && /\bmaximum life\b/i.test(line)).join('\n') }))
+        .filter((note) => note.body);
+      if (rewards.length && !topical.some((hit) => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) return rewards;
+    }
     const complete = topical.filter((hit) => holdsAnswer([hit]) && (!wantsLife || /\bmax(?:imum)? life\b/i.test(hit.body)));
     if (wantsLife && !complete.length) return [];
     const qualified = complete.length && queryActs.size < 2 ? complete : topical;
@@ -643,7 +650,7 @@ class KnowledgeBase {
     // "Which permanent bonuses give Life?" asks for the campaign too: what the endgame adds is only the last part of the answer.
     // Its Acts give Fire, Cold and Lightning Resistance one by one.
     const campaignFacts = facts.map((fact) => (fact.includes('resistance') ? fact.filter((word) => word !== 'elemental') : fact));
-    const actNotes = this.sections.filter((note) => note.sourceFile === best.sourceFile && isNoteFor(note, characterName) && extractActNumbers(`${note.heading} ${(note.tags || []).join(' ')}`).size && !findMissingFacts(campaignFacts, [note]).length);
+    const actNotes = this.sections.filter((note) => note.sourceFile === best.sourceFile && (!wantsLife || /\bmax(?:imum)? life\b/i.test(note.body)) && isNoteFor(note, characterName) && extractActNumbers(`${note.heading} ${(note.tags || []).join(' ')}`).size && !findMissingFacts(campaignFacts, [note]).length);
     return [...actNotes, best];
   }
 

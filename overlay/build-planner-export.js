@@ -117,6 +117,14 @@ function findTargetSkill(skills, { skillId, label, group, occurrence }) {
   return same[0];
 }
 
+// PoB2's finalEntries keeps open-ended entries and every interval ending at the last specified level.
+function finalPassives(passives) {
+  const entries = listOf(passives);
+  const endLevel = (p) => Number(p?.level_interval?.[1]) || Infinity;
+  const lastLevel = entries.reduce((last, p) => Number.isFinite(endLevel(p)) ? Math.max(last, endLevel(p)) : last, 0);
+  return entries.filter((p) => endLevel(p) >= lastLevel);
+}
+
 function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const out = {
     ...(existing && typeof existing === 'object' ? existing : {}),
@@ -141,9 +149,12 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const notAdded = [];
   const alreadyThere = ({ name }) => { if (name) notAdded.push({ name, reason: 'This file already has it.' }); };
 
+  // Match PoB2's finalEntries. Earlier intervals remain in the guide but cannot supply a final prerequisite.
+  const final = new Set(finalPassives(out.passives));
+
   // 1. Take out respecced passives, then merge new ones (preserve BOTH string-form and object-form entries without duplicating!)
   for (const { name, ids } of listOf(added.removedPassives)) {
-    const kept = out.passives.filter((p) => !ids.includes(passiveIdOf(p)));
+    const kept = out.passives.filter((p) => !final.has(p) || !ids.includes(passiveIdOf(p)));
     if (kept.length === out.passives.length) notAdded.push({ name, reason: 'This file does not have this passive.' });
     removedPassives += out.passives.length - kept.length;
     out.passives = kept;
@@ -151,7 +162,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const passiveIdx = new Map();
   out.passives.forEach((p, idx) => {
     const pid = passiveIdOf(p);
-    if (pid) passiveIdx.set(pid, idx);
+    if (pid && final.has(p)) passiveIdx.set(pid, idx);
   });
   for (const p of listOf(added.passives)) {
     if (!p || !p.id) continue;
@@ -409,6 +420,7 @@ module.exports = {
   sanitizeBuildFileBase,
   stripPoE2MarkupBraces,
   listExistingBuildFiles,
+  finalPassives,
   mergeAdditionsIntoBuildJson,
   writeOrMergeBuildFile,
 };

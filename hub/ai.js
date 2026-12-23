@@ -800,7 +800,7 @@ async function runPublicModelCouncil({
     ...(slotCount !== null && slotCount !== undefined ? { slotCount } : {}),
     ...(arbiterSlotIndex !== null && arbiterSlotIndex !== undefined ? { arbiterSlotIndex } : {}),
     ...(Array.isArray(slots) ? { slots } : {}),
-  }, cfg);
+  }, { ...cfg, modelChoicesSaved: true }); // Explicit request slots and already-normalized defaults need no migration.
 
   const activeSlots = effectiveCouncil.slots
     .slice(0, effectiveCouncil.slotCount)

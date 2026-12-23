@@ -603,7 +603,7 @@ function matchesListingState(item, parsed, corrupted) {
   if (typeof parsed.mirrored === 'boolean' && parsed.mirrored !== Boolean(item.mirrored || item.duplicated)) return false;
   if (typeof parsed.sanctified === 'boolean' && parsed.sanctified !== Boolean(item.sanctified)) return false;
   if (isGemItem(parsed)) {
-    const prop = item.properties?.find((p) => /^Quality/i.test(p.name));
+    const prop = item.properties?.find((p) => /^Quality/i.test(cleanPoe2Markup(p.name)));
     const quality = item.quality ?? prop?.values?.[0]?.[0];
     if (parseFloat(quality ?? 0) !== Number(parsed.quality || 0)) return false;
     const count = gemSocketCount(parsed);
