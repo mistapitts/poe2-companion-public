@@ -21,6 +21,8 @@ const MANIFEST_NAME = 'SHA256SUMS.txt';
 const BUILD_ONLY_FIELDS = ['scripts', 'keywords', 'devDependencies', 'build'];
 // Never packaged by electron-builder, so never expected in the build.
 const IGNORED_SOURCE_NAMES = /^(?:\.DS_Store|Thumbs\.db)$/i;
+// The same for the files of a dependency: its tests and examples, hidden files and a few others.
+const IGNORED_DEPENDENCY_FILES = /^(?:test|tests|powered-test|example|examples)\/|^karma\.conf\.js$|(?:^|\/)(?:\.[^/]*|node_modules|__tests__|package-lock\.json|electron-builder\.json)(?:\/|$)/;
 
 function fail(message) {
   throw new Error(`[verify-dist] ${message}`);
@@ -223,6 +225,15 @@ function entryPoints(dir) {
   return [...new Set([mains.find(isFile), ...exported].filter(Boolean))];
 }
 
+/**
+ * Every file of this installed package that Node could load. Code also reads data files next to it, so the entry
+ * points alone would not do.
+ */
+function loadableFiles(dir) {
+  const files = listFiles(dir).filter((file) => /\.(?:[cm]?js|json|node)$/.test(file) && !IGNORED_DEPENDENCY_FILES.test(file));
+  return new Set([...entryPoints(dir), ...files]);
+}
+
 function verifyAppResources({ rootDir, unpackedDir }) {
   const pkg = readJson(path.join(rootDir, 'package.json'));
   const asarPath = requireFile(path.join(unpackedDir, 'resources', 'app.asar'), 'packaged app');
@@ -248,7 +259,7 @@ function verifyAppResources({ rootDir, unpackedDir }) {
   const included = new Set(packagedIds.values());
   for (const id of installed.keys()) if (!included.has(id)) fail(`The packaged app is missing the dependency ${id}.`);
   for (const [dir, id] of packagedIds) {
-    for (const file of installed.has(id) ? entryPoints(path.join(rootDir, installed.get(id))) : []) {
+    for (const file of installed.has(id) ? loadableFiles(path.join(rootDir, installed.get(id))) : []) {
       if (!packaged.has(`${dir}/${file}`)) fail(`The packaged app is missing ${file} of the dependency ${id}.`);
     }
   }

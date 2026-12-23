@@ -144,7 +144,7 @@ test('RC4 Model Migration, Provider-Scoped Overrides, Providers Effort & Council
         json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"answer":"malformed' }] } }] }),
       }),
     }),
-    /valid structured JSON/i
+    /No answer of the Model Council could be read|could not be read/
   );
 
   const singleWithSkip = await runPublicModelCouncil({

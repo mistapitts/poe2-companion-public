@@ -73,7 +73,7 @@ function fakeImage(bytes, size = null) {
   return strict('NativeImage', {
     isEmpty: () => width === 0,
     getSize: () => ({ width, height }),
-    resize: (options) => fakeImage(bytes, { width: options.width, height: options.height || Math.round((height * options.width) / width) }),
+    resize: (options) => (width ? fakeImage(bytes, { width: options.width, height: options.height || Math.round((height * options.width) / width) }) : fakeImage(bytes)),
     crop: (rect) => fakeImage(bytes, rect),
     toPNG: () => bytes,
     // Names its source picture, so a test can tell which one the app used.
@@ -84,9 +84,15 @@ function fakeImage(bytes, size = null) {
 
 const jpegDataUrlOf = (bytes) => `data:image/jpeg;base64,${fakeImage(bytes).toJPEG().toString('base64')}`;
 
+// What a test can see of a fake window and the app cannot ask for: visible, ignoresMouse, onTop, bounds, destroyed.
+const AS_SEEN = Symbol('as seen');
+const look = (win) => win[AS_SEEN];
+
+// Like the real one, it does not know SVG: such a picture is empty.
 const fakeNativeImage = {
   createFromBuffer: (bytes) => fakeImage(bytes),
-  createFromDataURL: (url) => fakeImage(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'), /^data:image\/svg/.test(url) ? { width: 32, height: 32 } : null),
+  createFromDataURL: (url) => fakeImage(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')),
+  createFromPath: (file) => fakeImage(fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0)),
 };
 
 /** The native helper as a process: answers commands on stdout and exits when its input is closed. */
@@ -95,14 +101,17 @@ function createFakeHelper(clipboard) {
     commands: [],
     procs: [],
     foreground: 'Path of Exile 2',
+    monitor: '0,0,1920,1080',
     // command -> answer, or a function of its argument. `undefined` means the helper never answers.
     replies: {
       TITLE: () => helper.foreground,
       POE_FOREGROUND_ID: () => (helper.foreground === 'Path of Exile 2' ? '100:200' : ''),
       POE_RUNNING: '1',
       POE_PATH: '',
+      POE_MONITOR: () => (helper.foreground === 'Path of Exile 2' ? helper.monitor : 'not-found'),
       POB_WINDOW: 'not-found',
       CLIP_SEQ: () => String(clipboard.state.sequence),
+      CLIP_STATE: () => `${clipboard.state.sequence},0,0`,
       IS_SNIP_ACTIVE: '0',
       WATCH_POE2_KEY: (arg) => (arg === 'OFF' ? 'off' : 'watching'),
       CHAT: 'sent',
@@ -143,8 +152,9 @@ function createFakeHelper(clipboard) {
 /**
  * Starts the app as a returning player and resolves once its services run and the renderer is ready.
  * `files` are written into the data folder first, e.g. { 'builds/hero.json': '...' }.
+ * With `untilTerms` it resolves as soon as the app can ask the player to accept the terms.
  */
-async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true } = {}) {
+async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true, untilTerms = false, refusedPorts = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(isolated.root, 'main-app-'));
   const userData = path.join(dir, 'appdata', 'poe2-companion-public');
   const logPath = path.join(dir, 'Client.txt');
@@ -179,6 +189,10 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
   const listeners = new Map();
   const app = {
     dir, userData, logPath, pobBuilds, clipboard, helper, messages: [], hotkeys: new Map(), errorBoxes: [], opened: [], windows: [], quits: 0, hubServer: null, intervals: [],
+    hotkeysOfOthers: new Set(), // keys that Windows refuses, because another program has them
+    questions: [], // what the app asked in message boxes
+    triedPorts: [],
+    displays: [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
     pob: { closes: 0, closeResult: { ok: true, workerExited: true, profileRemoved: true }, exportResult: null },
   };
 
@@ -202,8 +216,10 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
       Object.assign(contents, {
         mainFrame: {}, session: { setPermissionRequestHandler() {} }, setWindowOpenHandler() {},
         send: (channel, payload) => app.messages.push({ channel, payload: payload === undefined ? payload : structuredClone(payload) }),
+        reloads: 0,
+        reload: () => { contents.reloads += 1; },
       });
-      Object.assign(this, { webContents: contents, visible: false, destroyed: false, isFocusable: () => true, isFocused: () => false });
+      Object.assign(this, { [AS_SEEN]: this, webContents: contents, visible: false, destroyed: false, isFocusable: () => true, isFocused: () => false, ignoresMouse: false, onTop: false, bounds: null });
       const win = strict('BrowserWindow', this);
       app.windows.push(win);
       return win;
@@ -216,16 +232,22 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     close() { this.destroyed = true; this.emit('closed'); }
     destroy() { this.close(); }
     async loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
-    async loadURL() { if (app.pageError) throw app.pageError; }
+    async loadURL(url) {
+      for (const next of [url, app.pageInstead]) if (next) this.webContents.emit('did-start-navigation', { url: next, isSameDocument: false, isMainFrame: true });
+      if (app.pageError) throw app.pageError;
+    }
+    setIgnoreMouseEvents(ignore) { this.ignoresMouse = ignore; }
+    setAlwaysOnTop(onTop) { this.onTop = onTop; }
+    setBounds(bounds) { this.bounds = { ...bounds }; }
   }
-  for (const name of ['setMenu', 'setMenuBarVisibility', 'setVisibleOnAllWorkspaces', 'setIgnoreMouseEvents', 'setFocusable', 'setAlwaysOnTop',
-    'setSkipTaskbar', 'setBounds', 'focus', 'blur']) BrowserWindow.prototype[name] = function noop() {};
+  for (const name of ['setMenu', 'setMenuBarVisibility', 'setVisibleOnAllWorkspaces', 'setFocusable', 'setSkipTaskbar', 'focus', 'blur']) BrowserWindow.prototype[name] = function noop() {};
   class Tray extends EventEmitter {
-    constructor() { super(); }
+    constructor(icon) { super(); app.trayIcon = icon; }
     setToolTip() {}
-    setContextMenu() {}
+    setContextMenu(items) { app.trayMenu = items; }
     popUpContextMenu() {}
   }
+  const overlap = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
   const electron = strictElectron({
     app: electronApp,
     BrowserWindow,
@@ -239,19 +261,31 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
       on: (channel, fn) => listeners.set(channel, fn),
       removeListener: (channel) => listeners.delete(channel),
     },
-    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
+    screen: Object.assign(new EventEmitter(), {
+      getPrimaryDisplay: () => app.displays[0],
+      getDisplayMatching: (rect) => app.displays.reduce((best, display) => (overlap(display.bounds, rect) > overlap(best.bounds, rect) ? display : best)),
+      screenToDipRect: (_window, rect) => app.toDipRect?.(rect) || rect,
+    }),
     shell: {
       openExternal: async (url) => { app.opened.push(url); app.onOpenExternal?.(url); },
       openPath: async (target) => { app.opened.push(target); return ''; },
     },
     globalShortcut: {
-      register: (key, fn) => { app.hotkeys.set(key, fn); return true; },
+      register: (key, fn) => {
+        if (app.hotkeysOfOthers.has(key) || app.hotkeys.has(key)) return false;
+        app.hotkeys.set(key, fn);
+        return true;
+      },
       unregister: (key) => { app.hotkeys.delete(key); },
       unregisterAll: () => app.hotkeys.clear(),
     },
     dialog: {
       showErrorBox: (title, content) => { app.errorBoxes.push({ title, content }); },
-      showMessageBox: async () => ({ response: 0 }),
+      showMessageBox: async (...args) => {
+        const options = args.at(-1);
+        app.questions.push({ parent: args.length > 1 ? args[0] : null, ...options });
+        return app.answerQuestion ? app.answerQuestion(options) : { response: 0 };
+      },
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
     },
     safeStorage: { isEncryptionAvailable: () => false },
@@ -306,7 +340,12 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     createLocalHubServer: (options) => {
       const hub = createLocalHubServer(options);
       const listen = hub.server.listen.bind(hub.server);
-      hub.server.listen = (_port, host, done) => listen(0, host, done);
+      hub.server.listen = (port, host, done) => {
+        app.triedPorts.push(port);
+        const code = refusedPorts[port];
+        if (code) setImmediate(() => hub.server.emit('error', Object.assign(new Error(`listen ${code}: 127.0.0.1:${port}`), { code })));
+        else listen(0, host, done);
+      };
       Object.assign(app, { hubServer: hub.server, agentInbox: hub.agentInbox });
       return hub;
     },
@@ -322,7 +361,6 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     if (isFocusPoll) app.focusPoll = { run: fn, timer };
     return timer;
   };
-  delete globalThis._poe2MacroLastAt;
 
   t.after(async () => {
     electronApp.emit('will-quit');
@@ -339,13 +377,13 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
 
   require('../../overlay/main.js');
   const waitFor = async (check, what) => {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 30_000; // only reached when something hangs, also on a computer at full load
     while (!check()) {
       if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}; errors shown: ${JSON.stringify(app.errorBoxes)}`);
       await new Promise((resolve) => realTimeout(resolve, 5));
     }
   };
-  await waitFor(() => handles.has('overlay:capture-now') && app.windows.length > 0, 'the app to start');
+  await waitFor(() => handles.has(untilTerms ? 'overlay:accept-legal-terms' : 'overlay:capture-now') && app.windows.length > 0, 'the app to start');
 
   const trustedEvent = () => { const { webContents } = app.windows[0]; return { sender: webContents, senderFrame: webContents.mainFrame }; };
   Object.assign(app, {
@@ -360,7 +398,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     /** The game writes these lines, and the app looks at its log. */
     async gameLogs(...lines) {
       fs.appendFileSync(logPath, lines.flat().map((line) => `${line}\r\n`).join(''));
-      await app.logWatcher._poll();
+      await app.logWatcher.refreshNow();
     },
     quit() {
       let prevented = false;
@@ -368,8 +406,31 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
       return prevented;
     },
   });
-  if (rendererReady) app.send('overlay:renderer-ready');
+  if (rendererReady && !untilTerms) app.send('overlay:renderer-ready');
   return app;
 }
 
-module.exports = { createFakeClipboard, createFakeHelper, fakeNativeImage, jpegDataUrlOf, makePng, startMainApp };
+/** Another window comes to the front, and the helper reports it at once. */
+async function bringToFront(app, title) {
+  app.helper.foreground = title;
+  app.helper.emit('EVENT|FOREGROUND|');
+  await app.pollFocus();
+}
+
+const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
+const HELMET = 'Item Class: Helmets\nRarity: Rare\nNew Crown\nIron Crown\n--------\nArmour: 40\n--------\nItem Level: 80\n--------\n+90 to maximum Life';
+
+/** The game shows this text, and an item lies under the cursor. */
+function showInGame(app, { screen = 'Life 1200 / 1200', item = HELMET } = {}) {
+  app.winInput.captureForegroundPoe2Frame = async () => ({ ok: true, dataUrl: `data:image/png;base64,${makePng(192, 108).toString('base64')}` });
+  app.helper.replies.OCR_FILE = `B64:${base64(screen)}`;
+  app.helper.replies.COPY_ITEM = item ? `ITEM:${base64(item)}` : 'empty';
+}
+
+function movePlayerWithWasd(app) {
+  const file = path.join(app.dir, 'documents', 'My Games', 'Path of Exile 2', 'poe2_production_Config.ini');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '[ACTION_KEYS]\nuser_input_mode=wasd\n');
+}
+
+module.exports = { bringToFront, createFakeClipboard, createFakeHelper, fakeNativeImage, jpegDataUrlOf, look, makePng, movePlayerWithWasd, showInGame, startMainApp };

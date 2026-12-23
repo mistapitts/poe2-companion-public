@@ -23,15 +23,15 @@ function getDefaultInboxDir() {
   return path.join(os.homedir(), 'Documents', 'PoE2-Companion-Inbox');
 }
 
-/** Folders to use, best first, when the saved main inbox cannot be used. */
+/** Folders to use, best first, when the saved main inbox cannot be used. Also carries the app's data folder along. */
 function fallbackInboxDirs(dataDir) {
-  return [
+  return Object.assign([
     getDefaultInboxDir(),
     path.join(dataDir, 'agent-inbox'),
     path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'PoE2-Companion-Inbox'),
     // Always a drive of this PC, even when Windows keeps every user folder on a server.
     path.join(process.env.SystemDrive ? `${process.env.SystemDrive}\\` : os.tmpdir(), 'PoE2-Companion-Inbox'),
-  ];
+  ], { dataDir });
 }
 
 /**
@@ -61,6 +61,11 @@ function unsupportedFolderReason(raw) {
     // The drive is missing or locked. Whoever uses the folder finds that out and says so.
   }
   return '';
+}
+
+/** Why one of these folders can never be used, or ''. A folder inside an inbox can be a link to the network. */
+function unsupportedDirsReason(dirs) {
+  return dirs.reduce((found, dir) => found || unsupportedFolderReason(dir), '');
 }
 
 /** Creates the folder if needed and tries to write to it. Returns why that is not possible, or ''. */
@@ -107,6 +112,15 @@ function folderKey(dir) {
   }
 }
 
+/** Whether two folders are the same, or one of them is inside the other. */
+function foldersOverlap(a, b) {
+  const isWithin = (child, parent) => {
+    const rel = path.relative(folderKey(parent), folderKey(child));
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+  };
+  return isWithin(a, b) || isWithin(b, a);
+}
+
 function removeCreatedFolder({ dir, firstCreated }) {
   for (let current = dir; current.length >= firstCreated.length; current = path.dirname(current)) {
     try { fs.rmdirSync(current); } catch { return; }
@@ -141,7 +155,7 @@ function findInvalidInboxes(cfg) {
   const folders = listConfiguredFolders(cfg);
   const describe = ({ field, feature, path: folder }, reason) => ({ field, feature, path: folder, reason });
   // Nothing on disk is touched until every path is known to be local.
-  const unsupported = folders.map((folder) => describe(folder, unsupportedFolderReason(folder.path))).filter((folder) => folder.reason);
+  const unsupported = folders.map((folder) => describe(folder, unsupportedDirsReason([folder.path, ...folder.use]))).filter((folder) => folder.reason);
   if (unsupported.length) return unsupported;
 
   const created = [];
@@ -158,34 +172,53 @@ function findInvalidInboxes(cfg) {
  * Turns saved settings into ones the app can start with, whatever they contain. The main inbox falls back to a
  * local folder. A feature with its own folder is paused instead: its questions were meant for one agent only.
  * It is not paused for a folder that is only missing right now, because that one works again once it is back.
+ * `alsoWatch` names the folders that may still hold questions or answers although they are not in use right now.
  */
 function resolveInboxSettings(cfg, fallbackDirs) {
   const notices = [];
   const pausedFeatures = {};
-  let inboxDir = String(cfg.agentInboxDir || '').trim() || getDefaultInboxDir();
-  let answersDir = String(cfg.agentAnswersDir || '').trim();
+  const chosenInbox = String(cfg.agentInboxDir || '').trim() || getDefaultInboxDir();
+  const chosenAnswers = String(cfg.agentAnswersDir || '').trim();
+  const singleInbox = cfg.agentSingleInbox !== false;
+  const isLocal = (dir) => !unsupportedFolderReason(dir);
+  const isChosenInboxLocal = isLocal(chosenInbox);
 
+  const featureInboxes = {};
+  const savedFeatureDirs = [];
+  const otherAgentDirs = [];
+  for (const key of AGENT_FEATURE_KEYS) {
+    const root = String(cfg.agentFeatureInboxes?.[key] || '').trim();
+    const reason = root ? unsupportedDirsReason(inboxDirs(root)) : '';
+    // Naming the main inbox means the main agent, also while another folder stands in for it.
+    const isMain = Boolean(root && !reason && isChosenInboxLocal && folderKey(root) === folderKey(chosenInbox));
+    featureInboxes[key] = reason || isMain ? '' : root;
+    if (root && !reason) savedFeatureDirs.push(root);
+    if (featureInboxes[key] && !singleInbox) otherAgentDirs.push(root);
+    if (reason && !singleInbox) pausedFeatures[key] = `The folder ${root} cannot be used. ${reason}`;
+  }
+
+  let inboxDir = chosenInbox;
+  let answersDir = chosenAnswers;
   const answersProblem = answersDir ? folderProblem(answersDir) : '';
   if (answersProblem) answersDir = '';
   const inboxProblem = folderProblem(...inboxDirs(inboxDir, answersDir));
   if (inboxProblem) {
-    inboxDir = fallbackDirs.find((dir) => !folderProblem(...inboxDirs(dir, answersDir))) || fallbackDirs.find((dir) => !unsupportedFolderReason(dir));
+    // A stand-in must not be a folder that another agent reads.
+    const standIns = fallbackDirs.filter((dir) => !otherAgentDirs.some((root) => foldersOverlap(dir, root)));
+    inboxDir = standIns.find((dir) => !folderProblem(...inboxDirs(dir, answersDir))) || standIns.find(isLocal) || fallbackDirs.find(isLocal);
     notices.push({ feature: 'global', message: `Agent inbox: ${inboxProblem} Until that is fixed, questions go to ${inboxDir}.` });
   }
   if (answersProblem) {
     notices.push({ feature: 'global', message: `Answers folder: ${answersProblem} Until that is fixed, answers are read from ${path.join(inboxDir, 'answers')}.` });
   }
 
-  const singleInbox = cfg.agentSingleInbox !== false;
-  const featureInboxes = {};
-  for (const key of AGENT_FEATURE_KEYS) {
-    featureInboxes[key] = String(cfg.agentFeatureInboxes?.[key] || '').trim();
-    const reason = featureInboxes[key] ? unsupportedFolderReason(featureInboxes[key]) : '';
-    if (!reason) continue;
-    if (!singleInbox) pausedFeatures[key] = `The folder ${featureInboxes[key]} cannot be used. ${reason}`;
-    featureInboxes[key] = '';
-  }
-  return { inboxDir, answersDir, singleInbox, featureInboxes, pausedFeatures, notices };
+  // A folder known to be on the network is left out here, so that it is not probed at every look for answers. So is the
+  // last stand-in: every Windows user can write to it, and the app has a record of it if it ever used it.
+  const alsoWatch = {
+    inboxDirs: [chosenInbox, ...savedFeatureDirs, ...fallbackDirs.slice(0, -1)].filter(isLocal),
+    answersDirs: [chosenAnswers].filter(isLocal),
+  };
+  return { inboxDir, answersDir, singleInbox, featureInboxes, pausedFeatures, notices, alsoWatch, dataDir: fallbackDirs.dataDir };
 }
 
 module.exports = {
@@ -194,6 +227,7 @@ module.exports = {
   getDefaultInboxDir,
   fallbackInboxDirs,
   unsupportedFolderReason,
+  unsupportedDirsReason,
   unusableFolderReason,
   folderProblem,
   inboxDirs,

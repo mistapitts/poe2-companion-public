@@ -26,11 +26,11 @@ const TUTORIAL_SLIDES = [
       <rect x="130" y="138" width="38" height="16" rx="3" fill="#322c28"/><text x="149" y="149" text-anchor="middle" fill="#ddd" font-size="9">Sold</text>
       <rect x="174" y="138" width="30" height="16" rx="3" fill="#322c28"/><text x="189" y="149" text-anchor="middle" fill="#ddd" font-size="9">Ty</text>
       <rect x="404" y="114" width="212" height="50" rx="6" fill="#181515" stroke="#d4a24c"/>
-      <text x="416" y="135" fill="#f5d48e" font-size="10.5" font-weight="700">TIP: Press {{PRICE_CHECK_KEY}} Anytime!</text>
+      <text x="416" y="135" fill="#f5d48e" font-size="10.5" font-weight="700">TIP: Press {priceCheck} Anytime!</text>
       <text x="416" y="151" fill="#ccc" font-size="9.5">Auto-pauses PoE2 &amp; opens overlay</text>
     </svg>`,
     bullets: [
-      '<b>Your Main Price Check Key:</b> Press <b>{{PRICE_CHECK_KEY}}</b> on any hovered item (or Ritual/chat item) to open &amp; price check!{{WASD_KEY_NOTE}}',
+      '<b>Your Main Price Check Key:</b> Press <b>{priceCheck}</b> on any hovered item (or Ritual/chat item) to open &amp; price check!{{WASD_KEY_NOTE}}',
       '<b>No API Key Needed by Default:</b> Drops questions (with screenshots, items &amp; voice) into a local Inbox folder for your own AI agent — with a 1-click "Copy Setup Prompt" so your agent wires up its own watcher! Or switch to Direct API Key mode anytime.',
       '<b>Smart 6-Act Quest Tracker &amp; 📖 PoE2 Guide Tab:</b> Tracks your quest step per character (never reverts in town!), searchable Boss Directory &amp; Permanent Buffs Checklist, and auto-updates Act 5 &amp; Act 6 details with NO reinstall required.',
       '<b>Auto-Pause on Open &amp; Zero Injection:</b> Attempts to pause PoE2 (Esc or P) before opening and warns when pause cannot be confirmed. Keep watching the game in combat.',
@@ -48,13 +48,13 @@ const TUTORIAL_SLIDES = [
       <text x="40" y="45" fill="#f5d48e" font-size="12" font-weight="700">🔑 AI Setup Tab — Pick Provider → Paste Key → Pick Live Model</text>
       <rect x="40" y="60" width="265" height="28" rx="5" fill="#0d0b0c" stroke="#66553b"/><text x="50" y="78" fill="#eee" font-size="10.5">Platform: Google Gemini / OpenAI / Claude ▾</text>
       <rect x="320" y="60" width="280" height="28" rx="5" fill="#0d0b0c" stroke="#66553b"/><text x="330" y="78" fill="#8fe3a3" font-size="10.5">Model: Live dropdown fetched from API ▾</text>
-      <rect x="40" y="102" width="128" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="104" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">⚔ Item (Alt+Q)</text>
-      <rect x="176" y="102" width="136" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="244" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">📷 Screen (Alt+S)</text>
-      <rect x="320" y="102" width="126" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="383" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">⚡ Both (Alt+A)</text>
+      <rect x="40" y="102" width="128" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="104" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">⚔ Item ({itemAsk})</text>
+      <rect x="176" y="102" width="136" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="244" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">📷 Screen ({screenAsk})</text>
+      <rect x="320" y="102" width="126" height="24" rx="12" fill="#3b2e19" stroke="#d4a24c"/><text x="383" y="118" text-anchor="middle" fill="#f5d48e" font-size="10">⚡ Both ({bothAsk})</text>
       <text x="40" y="152" fill="#a9d0ff" font-size="10">★ Click "Save to Knowledge Base" on any answer to make repeat lookups instant &amp; $0!</text>
     </svg>`,
     bullets: [
-      '<b>Alt+Q</b> grabs the hovered item. <b>Alt+S</b> snaps your screen. <b>Alt+A</b> grabs BOTH together.',
+      '<b>{itemAsk}</b> grabs the hovered item. <b>{screenAsk}</b> snaps your screen. <b>{bothAsk}</b> grabs BOTH together.',
       '<b>Auto-Tracked Character:</b> Your character name, class, level, and furthest Act update automatically from PoE2\'s log so the AI knows your build stage.',
       '<b>Built-In PoE2 Knowledge Base:</b> Pre-loaded with PoE2 campaign buffs &amp; mechanics — and you can save any AI answer for instant $0 lookups later.',
     ],
@@ -62,7 +62,7 @@ const TUTORIAL_SLIDES = [
   {
     id: 'price-regex',
     title: 'Step 2 of 4 — Price Check, Waystone Danger & Regex Creator',
-    subtitle: '{{PRICE_CHECK_KEY}} checks live PoE2 Trade prices (including chat-linked items!) and shows Waystone Danger right underneath.',
+    subtitle: '{priceCheck} checks live PoE2 Trade prices (including chat-linked items!) and shows Waystone Danger right underneath.',
     svg: `<svg viewBox="0 0 640 190" xmlns="http://www.w3.org/2000/svg">
       <rect width="640" height="190" rx="10" fill="#121012" stroke="#d4a24c" stroke-opacity="0.45"/>
       <rect x="20" y="16" width="295" height="102" rx="6" fill="#1a1716" stroke="#f0d067"/>
@@ -80,7 +80,7 @@ const TUTORIAL_SLIDES = [
       <text x="342" y="128" fill="#ffb4b4" font-size="9.5">⚠ Auto-warns at PoE2's 250-char search limit!</text>
     </svg>`,
     bullets: [
-      '<b>Works on Chat Items Too:</b> Hover any item in inventory, stash, or PoE2 chat and press <b>{{PRICE_CHECK_KEY}}</b>.',
+      '<b>Works on Chat Items Too:</b> Hover any item in inventory, stash, or PoE2 chat and press <b>{priceCheck}</b>.',
       '<b>Custom Regex Creator:</b> Search or browse item-type dropdowns with shortest safe phrasings, 250-char limit warnings, and multiple saved Waystone Danger Filters.',
     ],
   },
@@ -96,7 +96,7 @@ const TUTORIAL_SLIDES = [
       <text x="34" y="76" fill="#a9d0ff" font-size="10.5" font-weight="700">→ Next: The Grelwood (Top-Right Corner)</text>
       <rect x="32" y="88" width="268" height="24" rx="4" fill="#3a2f18" stroke="#f5d48e"/><text x="42" y="104" fill="#f5d48e" font-size="10" font-weight="700">★ Beira: +10% Permanent Cold Resistance</text>
       <rect x="32" y="120" width="268" height="38" rx="4" fill="#2c1616" stroke="#e05252"/><text x="42" y="136" fill="#ffb8b8" font-size="9.5" font-weight="700">☠ BOSS TIPS: Watch &amp; Dodge slams &amp; cones</text>
-      <text x="42" y="151" fill="#ffd2d2" font-size="9">Press Alt+C anytime to peek connected zones!</text>
+      <text x="42" y="151" fill="#ffd2d2" font-size="9">Press {connectedZones} anytime to peek connected zones!</text>
       <rect x="330" y="18" width="290" height="154" rx="8" fill="#211b10" stroke="#ffcf5c" stroke-width="2"/>
       <text x="344" y="38" fill="#ffcf5c" font-size="11.5" font-weight="700">🔥 SPECIAL BOSS DROP MAP</text>
       <text x="344" y="56" fill="#fff" font-size="12" font-weight="700">THE JADE ISLES · Manoki, the Chosen</text>
@@ -109,17 +109,17 @@ const TUTORIAL_SLIDES = [
     bullets: [
       '<b>Fastest Campaign Path &amp; Permanent Buffs:</b> Highlights every permanent buff (Spirit, Resistances, Passive Points) with a gold ★.',
       '<b>Boss Mechanics &amp; Dodge Tips:</b> Shows what attacks to dodge and special mechanics for campaign bosses &amp; endgame chase maps.',
-      '<b>Connected Zones (Alt+C):</b> Toggle connected-zone rewards anytime without opening the full popup.',
+      '<b>Connected Zones ({connectedZones}):</b> Toggle connected-zone rewards anytime without opening the full popup.',
     ],
   },
   {
     id: 'hud-macros',
-    title: 'Step 4 of 4 — Move HUD (Alt+L), Custom Hotkeys & Trade Bar',
+    title: 'Step 4 of 4 — Move HUD ({editHud}), Custom Hotkeys & Trade Bar',
     subtitle: 'Drag & resize every floating HUD block, customize F5–F8 chat commands, and reply to trade whispers in 1 click.',
     svg: `<svg viewBox="0 0 640 190" xmlns="http://www.w3.org/2000/svg">
       <rect width="640" height="190" rx="10" fill="#121012" stroke="#d4a24c" stroke-opacity="0.45"/>
       <rect x="24" y="20" width="286" height="150" rx="8" fill="#1b1818" stroke="#f5d48e" stroke-width="2" stroke-dasharray="6,4"/>
-      <rect x="34" y="30" width="266" height="24" rx="4" fill="#3a2f1b"/><text x="44" y="46" fill="#f5d48e" font-size="10.5" font-weight="700">✋ Alt+L: Drag Headers &amp; Resize Corners</text>
+      <rect x="34" y="30" width="266" height="24" rx="4" fill="#3a2f1b"/><text x="44" y="46" fill="#f5d48e" font-size="10.5" font-weight="700">✋ {editHud}: Drag Headers &amp; Resize Corners</text>
       <text x="44" y="78" fill="#ccc" font-size="10">Click empty space or press Esc to lock.</text>
       <text x="44" y="98" fill="#ccc" font-size="10">Turn any block on/off anytime in Settings.</text>
       <rect x="330" y="20" width="286" height="150" rx="8" fill="#1a1716" stroke="#d4a24c"/>
@@ -130,7 +130,7 @@ const TUTORIAL_SLIDES = [
       <text x="344" y="148" fill="#aaa" font-size="9.5">Reopen this guide anytime via ? Guide or the system tray icon.</text>
     </svg>`,
     bullets: [
-      'Press <b>Alt+L</b> to drag and resize any floating HUD widget; click outside or press <b>Esc</b> to lock.',
+      'Press <b>{editHud}</b> to drag and resize any floating HUD widget; click outside or press <b>Esc</b> to lock.',
       'Customize <b>F5 / F6 / F7 / F8</b> chat hotkeys and all 4 Trade Whisper quick-reply buttons in Settings.',
     ],
     actionButton: { id: 'try-hud-edit', label: '✋ Try Moving & Resizing HUD Now!' },

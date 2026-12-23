@@ -55,7 +55,7 @@ Every contribution to this repository **must** follow these rules:
 
 ## Building a Release (Maintainers)
 
-1. `npm run dist:win` builds and signs the installer, portable app and `.zip`. It never publishes. It then compares every file with the source tree, checks the signatures, creates the download names used in the README, and writes their checksums to `dist/SHA256SUMS.txt`.
+1. `npm run dist:win` builds and signs the x64 installer, portable app and `.zip`. It first downloads the x64 Electron runtime if it is missing (on an ARM64 PC it replaces the ARM64 one). It never publishes. It then compares every file with the source tree, checks the signatures, creates the download names used in the README, and writes their checksums to `dist/SHA256SUMS.txt`.
 2. Run `npm run verify:dist` again right before uploading, and upload only `SHA256SUMS.txt` and the files it lists.
 
 Both commands stop with an error on any missing, unsigned, changed or unexpected file.

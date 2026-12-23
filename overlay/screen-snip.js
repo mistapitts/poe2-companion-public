@@ -12,7 +12,8 @@ const PICTURE_AFTER_CLOSE_MS = 1500;
  * Any app can put a picture on the clipboard while the picker is open, so a new picture alone proves
  * nothing. It only counts when the picker was seen open, has closed again, and the picture first
  * appeared at that moment. Anything else is reported as 'unconfirmed' and is never used, and so is a
- * picture that may be older than the snip because the clipboard could not be read before it.
+ * picture that may be older than the snip because the clipboard could not be read before it. A picture that
+ * this app put back after a chat command is what the player had before, so it is never the snip either.
  *
  * Resolves { status: 'captured', image } or { status: 'unconfirmed' | 'cancelled' | 'superseded' }.
  */
@@ -20,13 +21,13 @@ async function waitForScreenSnip({
   openPicker,
   isPickerOpen,
   isBackInFront,
-  getClipboardSequence,
+  getClipboardState,
   readClipboardImage,
   isSuperseded = () => false,
   now = Date.now,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
-  const firstSequence = await getClipboardSequence();
+  const { sequence: firstSequence } = await getClipboardState();
   // What is already on the clipboard is never the snip, even if some program copies it again.
   // undefined: nobody knows yet, because the clipboard could not be read.
   let oldPicture = await readClipboardImage().catch(() => undefined);
@@ -49,13 +50,16 @@ async function waitForScreenSnip({
     if (isSuperseded()) return { status: 'superseded' };
 
     const polledAt = now();
-    const nextSequence = await getClipboardSequence();
+    const { sequence: nextSequence } = await getClipboardState();
     // The sequence number only saves work: when it is unavailable, every poll looks at the picture itself.
     if (nextSequence === null || nextSequence !== sequence || unreadSince) {
       if (nextSequence !== sequence) sequenceSince = sequence === null ? unreadSince || polledAt : polledAt;
       sequence = nextSequence;
       try {
         const found = await readClipboardImage();
+        const { sequence: sequenceAfter, ownWrite, recoveryPending } = await getClipboardState();
+        // Something new arrived while we looked, or what the player had before is still on its way back.
+        if (sequenceAfter !== nextSequence || recoveryPending) throw new Error('The clipboard is still changing');
         if (oldPicture === undefined) {
           // Only the sequence number can tell a picture that was copied since from one that was there before.
           const isComparable = sequence !== null && firstSequence !== null;
@@ -64,13 +68,18 @@ async function waitForScreenSnip({
           isOldPictureGuessed = Boolean(found) && !isComparable;
           latest = oldPicture;
         }
+        if (ownWrite && found) {
+          oldPicture = found;
+          latest = found;
+          isOldPictureGuessed = false;
+        }
         if (found?.sha256 !== latest?.sha256) {
           latest = found;
           latestSince = sequence === null ? unreadSince || polledAt : sequenceSince;
         }
         unreadSince = 0;
       } catch {
-        // Another program has the clipboard open. Try again on the next poll.
+        // Another program has the clipboard open, or it is still changing. Try again on the next poll.
         unreadSince = unreadSince || polledAt;
       }
     }

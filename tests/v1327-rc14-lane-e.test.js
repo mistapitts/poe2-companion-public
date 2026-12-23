@@ -91,7 +91,7 @@ test('RC14 a calculation the app cannot run is reported, not ignored', async (t)
   });
   await page.type('build-ask-input', 'Which passive should I take next?');
   await page.click('build-ask-send-btn');
-  assert.match(page.text('build-coach-live-trace'), /checks failed \(the AI asked for a check this app cannot run\)\. Your question was kept/);
+  assert.match(page.text('build-coach-live-trace'), /checks failed \(weather: Not calculated: the request was incomplete\.\)\. Your question was kept/);
 });
 
 // ------------------------------------------------------------------------------------------------------------
@@ -141,7 +141,7 @@ test('RC14 a folder the app cannot use is named, nothing is saved, and the playe
 test('RC14 P1 the player is told at startup, once, that an Agent Inbox folder cannot be used', { skip: eWindowsOnly }, async (t) => {
   const settings = { aiMode: 'agent-inbox', agentInboxDir: E_NAS, agentSingleInbox: false, agentFeatureInboxes: { buildCoach: E_NAS } };
   const page = await openPage(t, { files: { 'data/settings.json': settings } });
-  assert.deepEqual(page.toasts.map(([title]) => title), ['Agent Inbox Folder Problem']);
+  assert.deepEqual(page.toasts.map(([title]) => title), ['Agent Inbox Problem']);
   assert.match(page.toasts[0][1], /\\\\nas\\games\\inbox.*Open AI Setup to see the other problems\.$/);
   await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
   assert.match(page.text('agent-inbox-warnings'), /questions go to.*Build Coach questions are paused/);
@@ -1211,6 +1211,7 @@ test('RC14 the Copy button for a whisper never appears on the next whisper', asy
   const sending = page.hold('overlay:chat-command');
   await eReplyWith(page, 'Invite');
   await eWhisperFrom(page, 'BuyerTwo');
+  await page.click('whisper-close-btn');
   await sending[0].go();
   sending.stop();
   assert.equal(page.text('whisper-sender'), 'BuyerTwo');
@@ -1403,7 +1404,8 @@ test('RC14 the export says where the file is and which supports are not in it', 
       },
     },
   });
-  const exportsDir = path.join(process.env.USERPROFILE, 'Documents', 'PoE2 Companion Exports');
+  // The Documents folder Windows names, not one guessed from the user folder.
+  const exportsDir = path.join(page.app.dir, 'documents', 'PoE2 Companion Exports');
   t.after(() => fs.rmSync(exportsDir, { recursive: true, force: true }));
   await page.click('#build-sub-lab .build-export-open-btn');
   assert.match(page.text('build-export-drawer'), /Saves to Documents\\PoE2 Companion Exports\. To use it in game, copy the file into PoE 2's BuildPlanner folder or import it there\./);

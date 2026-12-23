@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-22T14:15:00.000Z",
+  "updatedAt": "2026-12-23T12:00:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -86,7 +86,7 @@
             "Cemetery of the Eternals"
           ],
           "label": "Secrets in the Dark → The Mysterious Shade",
-          "objective": "Turn in/prep in town (Renly / Una), then waypoint back to The Grelwood → stab the Tree of Souls with your Runed Spikes to free The Hooded One!",
+          "objective": "If you have what you need from The Red Vale, see Renly for the Runed Spikes, then waypoint to The Grelwood and use them on the Tree of Souls to free The Hooded One. If not, finish The Red Vale first.",
           "nextZone": "The Grelwood"
         },
         {
@@ -96,8 +96,8 @@
           "unlessVisited": [
             "Ogham Manor"
           ],
-          "label": "Una's Lute & Salvage Bench Turn-In",
-          "objective": "Turn in Una's Lute to Una (+2 Weapon Set Skill Points) and Renly's Tools if grabbed (Salvage Bench), then push through Ogham Village → Ogham Manor!",
+          "label": "Una's Lute & Renly's Tools",
+          "objective": "If you found them, give Una's Lute to Una (+2 Weapon Set Skill Points) and Renly's Tools to Renly (Salvage Bench). Then go on through Ogham Village to Ogham Manor.",
           "nextZone": "Ogham Village"
         }
       ],
@@ -269,7 +269,7 @@
             "Cemetery of the Eternals"
           ],
           "label": "Free The Hooded One (Tree of Souls)",
-          "objective": "Use the Runed Spikes on the Tree of Souls to free The Hooded One, talk to Una, then enter The Grim Tangle!",
+          "objective": "Use the Runed Spikes on the Tree of Souls to free The Hooded One, talk to Una, then enter The Grim Tangle. Missing the spikes? Finish The Red Vale and see Renly in town.",
           "nextZone": "The Grim Tangle"
         },
         {
@@ -652,8 +652,8 @@
           "unlessVisited": [
             "Ogham Farmlands"
           ],
-          "label": "Freythorn Complete → Ogham Farmlands",
-          "objective": "You've visited Freythorn (+30 Spirit)! Make sure The Crowbell (+2 Skill Points) is down, then head to Ogham Farmlands.",
+          "label": "Freythorn & The Crowbell → Ogham Farmlands",
+          "objective": "Before you move on: The King in the Mists in Freythorn gives +30 Spirit and The Crowbell here gives +2 Skill Points. Then head to Ogham Farmlands.",
           "nextZone": "Ogham Farmlands"
         }
       ],
@@ -964,7 +964,7 @@
           }
         ]
       },
-      "endgameForeshadow": "Count Geonor returns in Endgame Iron Citadels to drop the Weathered Crisis Fragment (Arbiter of Ash Pinnacle key).",
+      "endgameForeshadow": "Count Geonor returns in Endgame Iron Citadels to drop the Ancient Crisis Fragment (Arbiter of Ash Pinnacle key).",
       "rewards": [
         {
           "id": "a1_candlemass_life",
@@ -1049,8 +1049,8 @@
       "stepOrder": 14,
       "isTown": true,
       "questName": "Act 2 Town Hub (The Trail of Corruption)",
-      "requiredObjective": "Use the Caravan Desert Map next to Asala to travel to Traitor's Passage, Keth, Valley of the Titans, or Deshar.",
-      "nextZone": "Traitor's Passage",
+      "requiredObjective": "Use the Caravan Desert Map next to Asala to travel: first Mawdun Quarry, then Traitor's Passage and The Halani Gates. After that Mastodon Badlands, Keth and Valley of the Titans open, in any order.",
+      "nextZone": "Mawdun Quarry",
       "exitTip": "Click the Desert Map at the front of the Caravan to move to new Act 2 zones.",
       "questStages": [
         {
@@ -1058,11 +1058,11 @@
             "Traitor's Passage"
           ],
           "unlessVisited": [
-            "Keth"
+            "The Halani Gates"
           ],
-          "label": "Ascent to Power → Keth",
-          "objective": "You can run Trial of the Sekhemas (1st Ascendancy) with Balbala's Djinn Barya, or head to Keth for +2 Skill Points & the Kabala Relic!",
-          "nextZone": "Keth"
+          "label": "The Trail of Corruption → The Halani Gates",
+          "objective": "With Balbala's Djinn Barya you can run Trial of the Sekhemas now (1st Ascendancy). Then go through Traitor's Passage to The Halani Gates; Keth, Mastodon Badlands and Valley of the Titans open after Jamanra is defeated there.",
+          "nextZone": "The Halani Gates"
         },
         {
           "ifVisited": [
@@ -1071,8 +1071,8 @@
           "unlessVisited": [
             "Dreadnought"
           ],
-          "label": "Final Letter Turn-In → Spires of Deshar",
-          "objective": "Turn in the Final Letter to Shambrin (+2 Skill Points), then push Spires of Deshar (+10% Lightning Res) → The Dreadnought!",
+          "label": "Final Letter → The Spires of Deshar",
+          "objective": "If you found the Final Letter in Deshar, give it to Shambrin (+2 Skill Points). Then go on through Deshar and Path of Mourning to The Spires of Deshar (+10% Lightning Res).",
           "nextZone": "The Spires of Deshar"
         }
       ],
@@ -1195,7 +1195,7 @@
       "areaLevel": 19,
       "stepOrder": 15,
       "questName": "Ascent to Power / The Trail of Corruption",
-      "requiredObjective": "Kill Balbala for the Djinn Barya (unlocks Trial of the Sekhemas for 1st Ascendancy), exit to The Halani Gates, and return here later to sound the Horn of the Vastiri to unlock Deshar.",
+      "requiredObjective": "Kill Balbala for the Djinn Barya (unlocks Trial of the Sekhemas for 1st Ascendancy), then find the exit to The Halani Gates.",
       "nextZone": "The Halani Gates",
       "exitTip": "Look for the glowing yellow rune seals on pillars leading to Balbala's prison room.",
       "bossTips": {
@@ -1339,7 +1339,7 @@
       "stepOrder": 15.2,
       "questName": "The Trail of Corruption",
       "requiredObjective": "Push across the bridge and defeat Jamanra, the Risen King (first encounter) to open the rest of Act 2.",
-      "nextZone": "Keth",
+      "nextZone": "Mastodon Badlands",
       "exitTip": "Mostly linear canyon push toward the main gate bridge — talk to Asala to open the sealed gate.",
       "bossTips": {
         "boss": "Jamanra, the Risen King",
@@ -1708,7 +1708,7 @@
       "areaLevel": 22,
       "stepOrder": 17.5,
       "questName": "A Crown of Stone",
-      "requiredObjective": "Defeat Zalmarath, the Colossus to obtain the Flame Ruby.",
+      "requiredObjective": "Defeat Zalmarath, the Colossus to obtain the Flame Ruby. Once Zarka has it, the Mastodon Tusks and the Essence of Water, sound the Horn of the Vastiri at the front of The Ardura Caravan to open the way to Deshar.",
       "nextZone": "Deshar",
       "exitTip": "Follow the carved stone walkways into the subterranean cliff platform for Zalmarath.",
       "bossTips": {
@@ -1778,8 +1778,7 @@
       ],
       "connectedZones": [
         "The Ardura Caravan",
-        "Path of Mourning",
-        "The Spires of Deshar"
+        "Path of Mourning"
       ],
       "sources": [
         "poe2db",
@@ -1873,7 +1872,6 @@
       ],
       "connectedZones": [
         "Path of Mourning",
-        "Deshar",
         "The Ardura Caravan"
       ],
       "bossName": "Tor Gul, the Defiler",
@@ -1981,7 +1979,7 @@
             "Jiquani's Machinarium"
           ],
           "label": "Slithering Dead — Servi's Venom Draught",
-          "objective": "Turn in Corpse-snake Venom to Servi for your PERMANENT buff (Stun / Ailment / Mana Regen — verify respec availability in-game!), then push Infested Barrens → Azak Bog (+30 Spirit)!",
+          "objective": "If you have the Corpse-snake Venom, give it to Servi for a permanent bonus (Stun Threshold, Ailment Threshold or Mana Regeneration; check in the game whether you can change it later). Then go on to Infested Barrens.",
           "nextZone": "Infested Barrens"
         }
       ],
@@ -2173,22 +2171,9 @@
       "areaLevel": 35,
       "stepOrder": 24,
       "questName": "Legacy of the Vaal / Tribal Vengeance",
-      "requiredObjective": "Connect waypoints to The Azak Bog (+30 Spirit), Chimeral Wetlands (Trial of Chaos), and Matlan Waterways.",
+      "requiredObjective": "Cross Infested Barrens to Chimeral Wetlands (Trial of Chaos).",
       "nextZone": "Chimeral Wetlands",
-      "exitTip": "Hub zone — grab the waypoint and branch to Azak Bog & Chimeral Wetlands.",
-      "questStages": [
-        {
-          "ifVisited": [
-            "The Azak Bog"
-          ],
-          "unlessVisited": [
-            "Chimeral Wetlands"
-          ],
-          "label": "Azak Bog Done → Chimeral Wetlands",
-          "objective": "Azak Bog (+30 Spirit) visited! Next head to Chimeral Wetlands for Trial of Chaos & Jiquani's Machinarium.",
-          "nextZone": "Chimeral Wetlands"
-        }
-      ],
+      "exitTip": "Grab the waypoint, then look for the exit to Chimeral Wetlands.",
       "rewards": [],
       "connectedZones": [
         "Jungle Ruins",
@@ -2338,6 +2323,9 @@
     },
     {
       "name": "The Temple of Chaos",
+      "aliases": [
+        "The Trial of Chaos"
+      ],
       "act": 3,
       "areaLevel": 38,
       "stepOrder": 26.5,
@@ -2490,7 +2478,7 @@
         "boss": "Zicoatl, Warden of the Core",
         "damageType": "Lightning / Physical",
         "watchOut": "Step clear of glowing triangle EDGES before they detonate, sidestep his snake-beam cascade, and watch crisscrossing lightning walls/grids!",
-        "special": "Drops the Large Soul Core needed to unlock The Matlan Waterways from The Infested Barrens.",
+        "special": "Drops the Large Soul Core needed to unlock The Matlan Waterways at the Stone Altar in Jungle Ruins.",
         "familyId": "zicoatl",
         "attacks": [
           {
@@ -2895,7 +2883,7 @@
           }
         ]
       },
-      "endgameForeshadow": "Doryani returns in Endgame Stone Citadels to drop the Ancient Crisis Fragment (Arbiter of Ash Pinnacle key).",
+      "endgameForeshadow": "Doryani returns in Endgame Stone Citadels to drop the Weathered Crisis Fragment (Arbiter of Ash Pinnacle key).",
       "rewards": [
         {
           "id": "a3_doryani",
@@ -2955,14 +2943,14 @@
       "areaLevel": 46,
       "stepOrder": 31,
       "questName": "The Karui Archipelago",
-      "requiredObjective": "Defeat The Blind Beast for the Sulphite Potion (+10% Permanent Lightning Resistance), grab the Map Piece from the Flayed Sailor, and enter Volcanic Warrens.",
+      "requiredObjective": "Grab the Map Piece from the Flayed Sailor and enter Volcanic Warrens. The Blind Beast is an optional boss.",
       "nextZone": "Volcanic Warrens",
       "exitTip": "Follow the island shoreline and cliff paths; watch for the Skull+ icon for the Blind Beast.",
       "bossTips": {
         "boss": "The Blind Beast",
         "damageType": "Physical / Lightning",
         "watchOut": "Physical & Lightning beast! Watch its lightning-infused ground fissures (initial crack → delayed detonation!), lunging leaps, and sulfur gas.",
-        "special": "Awards the Sulphite Potion (★ +10% Permanent Lightning Resistance).",
+        "special": "Optional boss. Quest reward: Sulphite Potion and an Uncut Skill Gem (Level 12).",
         "id": "blind-beast-act4",
         "familyId": "blind-beast",
         "attacks": [
@@ -2986,11 +2974,10 @@
       },
       "rewards": [
         {
-          "id": "a4_blind_beast_res",
-          "target": "The Blind Beast (Sulphite Potion)",
-          "reward": "+10% Permanent Lightning Resistance",
-          "permanent": true,
-          "priority": "must-grab"
+          "target": "The Blind Beast (optional)",
+          "reward": "Sulphite Potion and Uncut Skill Gem (Level 12). Path of Building 2 does not count it as a permanent bonus.",
+          "permanent": false,
+          "priority": "optional"
         }
       ],
       "connectedZones": [
@@ -3134,7 +3121,7 @@
         "boss": "Diamora, Song of Death",
         "damageType": "Cold / Physical",
         "watchOut": "Break line of sight during her petrifying siren gaze, NEVER stand inside her lethal floating water orbs/geysers, and weave through wave-smash chains!",
-        "special": "Drops the Frayed Map Piece for Kingsmarch.",
+        "special": "Freeing Matiki here opens the Eye of Hinekora.",
         "id": "diamora-act4",
         "familyId": "diamora",
         "attacks": [
@@ -3170,10 +3157,40 @@
       ]
     },
     {
+      "name": "Eye of Hinekora",
+      "act": 4,
+      "areaLevel": 46,
+      "stepOrder": 32,
+      "questName": "Eye of Hinekora",
+      "requiredObjective": "Claim +5% Permanent Maximum Mana at Navali's Rest, then descend into Halls of the Dead.",
+      "nextZone": "Halls of the Dead",
+      "exitTip": "Linear ancestral path — make sure to talk to Hinekora before portaling out!",
+      "rewards": [
+        {
+          "id": "a4_navali_mana",
+          "target": "Navali's Rest (Eye of Hinekora)",
+          "reward": "+5% Permanent Maximum Mana",
+          "permanent": true,
+          "priority": "must-grab"
+        }
+      ],
+      "connectedZones": [
+        "Kingsmarch",
+        "Halls of the Dead"
+      ],
+      "sources": [
+        "poe2db",
+        "poe2wiki",
+        "maxroll",
+        "mobalytics",
+        "poevault"
+      ]
+    },
+    {
       "name": "Halls of the Dead",
       "act": 4,
       "areaLevel": 47,
-      "stepOrder": 32,
+      "stepOrder": 33,
       "questName": "Trials of the Ancestors",
       "requiredObjective": "Claim the 3 Ancestral Tattoos (Tawhoa: +5 Dex/+5% Light Res; Tasalio: +5 Int/+5% Cold Res; Ngamahu: +5 Str/+5% Fire Res — all swappable on Passive Tree!), defeat Yama The White for his Silver Coin, and enter Trial of the Ancestors!",
       "nextZone": "Trial of the Ancestors",
@@ -3239,7 +3256,7 @@
       "name": "Trial of the Ancestors",
       "act": 4,
       "areaLevel": 51,
-      "stepOrder": 32.5,
+      "stepOrder": 33.2,
       "questName": "Trial of the Ancestors",
       "requiredObjective": "Bring Yama The White's Silver Coin here and speak to Navali for the Tattoo of Hinekora (+2 Weapon Set Passive Skill Points)!",
       "nextZone": "Kingsmarch",
@@ -3256,36 +3273,6 @@
       "connectedZones": [
         "Halls of the Dead",
         "Kingsmarch"
-      ],
-      "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
-      ]
-    },
-    {
-      "name": "Eye of Hinekora",
-      "act": 4,
-      "areaLevel": 46,
-      "stepOrder": 33,
-      "questName": "Eye of Hinekora",
-      "requiredObjective": "Claim +5% Permanent Maximum Mana at Navali's Rest, then descend into Halls of the Dead.",
-      "nextZone": "Halls of the Dead",
-      "exitTip": "Linear ancestral path — make sure to talk to Hinekora before portaling out!",
-      "rewards": [
-        {
-          "id": "a4_navali_mana",
-          "target": "Navali's Rest (Eye of Hinekora)",
-          "reward": "+5% Permanent Maximum Mana",
-          "permanent": true,
-          "priority": "must-grab"
-        }
-      ],
-      "connectedZones": [
-        "Kingsmarch",
-        "Halls of the Dead"
       ],
       "sources": [
         "poe2db",
@@ -3541,13 +3528,16 @@
     },
     {
       "name": "Plunder's Point",
+      "aliases": [
+        "Deserted Post"
+      ],
       "act": 4,
       "areaLevel": 53,
       "stepOrder": 35.2,
       "questName": "Island Map Pieces (Runeforging Route)",
-      "requiredObjective": "Turn in all 4 Map Pieces (Isle of Kin, Whakapanu, Shrike Island, Kedge Bay) to Makoru in Kingsmarch to sail to Plunder's Point for the Runeforging route & treasure.",
+      "requiredObjective": "Give all 4 Map Pieces (Isle of Kin, Whakapanu, Shrike Island, Kedge Bay) to Dannig in Kingsmarch, then sail with Makoru to Plunder's Point for the Runeforging route & treasure.",
       "nextZone": "Kingsmarch",
-      "exitTip": "Sail here via Makoru once all 4 Map Pieces are assembled.",
+      "exitTip": "Makoru sails here once all 4 Map Pieces are handed in.",
       "rewards": [],
       "connectedZones": [
         "Kingsmarch"
@@ -3811,25 +3801,31 @@
       "exitTip": "Return to Elwynian after clearing Roach Nests in The Cisterns for your Mysterious Vial (+5% permanent Max Life)!",
       "questStages": [
         {
-          "whenCompleted": "The Cisterns",
-          "questName": "Turn In: Restoring the Supply (+5% Max Life!)",
-          "requiredObjective": "Talk to Elwynian in The Hideaway to claim the Mysterious Vial (+5% Permanent Maximum Life), then push into Plaza of Patrons!",
+          "ifVisited": [
+            "The Cisterns"
+          ],
+          "questName": "Restoring the Supply (+5% Max Life)",
+          "requiredObjective": "Are all Roach Nests in The Cisterns destroyed? Then get the Mysterious Vial from Elwynian here (+5% Permanent Maximum Life). If not, finish that first. After that, push into Plaza of Patrons.",
           "nextZone": "Plaza of Patrons",
-          "exitTip": "Drink the Mysterious Vial from your inventory right away for +5% permanent Max Life."
+          "exitTip": "Drink the Mysterious Vial from your inventory to get the bonus."
         },
         {
-          "whenCompleted": "The Grand Arena",
-          "questName": "Turn In: Rescue Veronica (+2 Skill Points!)",
-          "requiredObjective": "Speak with Veronica in The Hideaway to claim your +2 Weapon Set Passive Skill Points, then continue into Eternal Pantheon!",
+          "ifVisited": [
+            "The Grand Arena"
+          ],
+          "questName": "Dear Veronica (+2 Skill Points)",
+          "requiredObjective": "Did you rescue Veronica in The Grand Arena? Then speak with her here for the Book of Specialisation (+2 Weapon Set Passive Skill Points). If not, finish the arena first. After that, continue into Eternal Pantheon.",
           "nextZone": "Eternal Pantheon",
           "exitTip": "Make sure you collect and right-click the Book of Specialisation."
         },
         {
-          "whenCompleted": "Blighted Crypt",
-          "questName": "Turn In: The Blighted (Varric)",
-          "requiredObjective": "Make sure you consumed the Gemcrust Skull (+40 Spirit!) and turn in The Blighted to Varric, then continue through Oriath toward Lumerius.",
+          "ifVisited": [
+            "Blighted Crypt"
+          ],
+          "questName": "The Blighted (+40 Spirit)",
+          "requiredObjective": "Is the Heart of the Blight in Blighted Crypt destroyed? Then use the Gemcrust Skull (+40 Spirit) and turn in The Blighted here. If not, finish the crypt first. After that, continue toward Estate of the High Templar.",
           "nextZone": "Estate of the High Templar",
-          "exitTip": "Verify you now have 100 base Spirit from campaign skulls (Act 1 +30, Act 3 +30, Act 5 +40)."
+          "exitTip": "With all three campaign skulls you have 100 Spirit (Act 1 +30, Act 3 +30, Act 5 +40)."
         }
       ],
       "rewards": [],
@@ -4252,7 +4248,7 @@
       "areaLevel": 58,
       "stepOrder": 45,
       "questName": "Act 5 — The Blighted (+40 Spirit!)",
-      "requiredObjective": "Destroy the Heart of the Blight, defeat the Blighted Revulsion, consume the Gemcrust Skull (+40 Permanent Spirit), and turn in The Blighted to Elwynian!",
+      "requiredObjective": "Destroy the Heart of the Blight, defeat the Blighted Revulsion, consume the Gemcrust Skull (+40 Permanent Spirit), and turn in The Blighted in The Hideaway!",
       "nextZone": "The Hallowed Tombs",
       "exitTip": "Side area off The Hallowed Tombs — pick up and right-click the Gemcrust Skull for +40 Spirit!",
       "bossTips": {
@@ -5195,7 +5191,7 @@
         ]
       },
       "chaseDrops": [
-        "Weathered Crisis Fragment (Arbiter of Ash Pinnacle Boss Key)"
+        "Ancient Crisis Fragment (Arbiter of Ash Pinnacle Boss Key)"
       ],
       "requiredObjective": "Defeat Count Geonor to drop the Ancient Crisis Fragment (additional fragment chance scales with the Waystone's own Waystone Drop Chance modifier!).",
       "nextZone": "Atlas Map",
@@ -5305,7 +5301,7 @@
         ]
       },
       "chaseDrops": [
-        "Ancient Crisis Fragment (Arbiter of Ash Pinnacle Boss Key)"
+        "Weathered Crisis Fragment (Arbiter of Ash Pinnacle Boss Key)"
       ],
       "requiredObjective": "Defeat Doryani, Royal Thaumaturge to drop the Weathered Crisis Fragment (additional fragment chance scales with the Waystone's own Waystone Drop Chance modifier!).",
       "nextZone": "Atlas Map",
@@ -5796,7 +5792,7 @@
       "bossName": "Vorana, Last to Fall",
       "questName": "Expedition Boss — Vorana's Saga / Logbook",
       "requiredObjective": "Defeat Vorana, Last to Fall on the cliffside plateau (Expedition Logbook / Vorana's Saga).",
-      "nextZone": "Ruins of Kingsmarch",
+      "nextZone": "Atlas Map",
       "exitTip": "Keep moving out of void ground zones and dodge-roll through her projectile crossfire spreads.",
       "bossTips": {
         "boss": "Vorana, Last to Fall",
@@ -5828,7 +5824,7 @@
       "bossName": "Medved, the Fallen Seer",
       "questName": "Expedition Boss — Medved's Saga / Logbook",
       "requiredObjective": "Defeat Medved, the Fallen Seer (Expedition Logbook / Medved's Saga).",
-      "nextZone": "Ruins of Kingsmarch",
+      "nextZone": "Atlas Map",
       "exitTip": "Clear his Kalguuran buff totems immediately so he cannot overpower you in close quarters.",
       "bossTips": {
         "boss": "Medved, the Fallen Seer",
@@ -5859,7 +5855,7 @@
       "bossName": "Uhtred, the Stardrinker",
       "questName": "Expedition Boss — Uhtred's Saga / Logbook",
       "requiredObjective": "Defeat Uhtred, the Stardrinker (Expedition Logbook / Uhtred's Saga).",
-      "nextZone": "Ruins of Kingsmarch",
+      "nextZone": "Atlas Map",
       "exitTip": "Keep mana/flasks ready — Uhtred drains resources and teleports frequently around the temple.",
       "bossTips": {
         "boss": "Uhtred, the Stardrinker",
@@ -5909,14 +5905,14 @@
       "isEndgameBossMap": true,
       "bossName": "Olroth, Origin of the Fall",
       "questName": "Expedition Pinnacle — Olroth's Saga / Logbook",
-      "requiredObjective": "Defeat Olroth, Origin of the Fall (2 phases!) to drop the Shattered Triskelion (unlocks Verisium Crater) and Expedition Atlas Points.",
-      "nextZone": "Verisium Crater",
+      "requiredObjective": "Defeat Olroth, Origin of the Fall (2 phases!) to drop the Shattered Triskelion (key to The Aberration) and Expedition Atlas Points.",
+      "nextZone": "Ruins of Kingsmarch",
       "exitTip": "Bring strong Cold Res & steady DPS so his Ward does not constantly recharge.",
       "bossTips": {
         "boss": "Olroth, Origin of the Fall",
         "damageType": "Cold / Physical",
         "watchOut": "P1: STOP dumping burst into his raised shield + dodge wide cleaves. P2 (Resurrected): sprint continuously during Falling Sword Rain & roll over expanding circular shockwaves!",
-        "special": "Drops Shattered Triskelion (reforge at Verisium Anvil → talk to Makoru at Ruins of Kingsmarch to unlock Verisium Crater!), Olroth's Resolve & Svalinn.",
+        "special": "Drops Shattered Triskelion (reforge at Verisium Anvil → talk to Makoru at Ruins of Kingsmarch to reach The Aberration!), Olroth's Resolve & Svalinn.",
         "id": "olroth-pinnacle",
         "familyId": "olroth",
         "attacks": [
@@ -5940,7 +5936,7 @@
         ]
       },
       "chaseDrops": [
-        "Shattered Triskelion (Verisium Crater Key)",
+        "Shattered Triskelion (key to The Aberration)",
         "Olroth's Resolve",
         "Svalinn",
         "Expedition Atlas Points"
@@ -5955,50 +5951,68 @@
       ]
     },
     {
-      "name": "Verisium Crater",
+      "name": "Ruins of Kingsmarch",
       "aliases": [
+        "Verisium Crater",
         "The Verisium Crater"
       ],
       "act": "Endgame Pinnacle",
       "isEndgameBossMap": true,
       "bossName": "The Aberration",
       "questName": "Expedition Ultimate Pinnacle — The Aberration",
-      "requiredObjective": "Place The Triskelion Reforged in the Verisium Crater and defeat The Aberration (multi-phase Expedition Pinnacle Boss!).",
-      "nextZone": "Ruins of Kingsmarch",
+      "requiredObjective": "Speak to Makoru to reach the Fallen Star, use The Triskelion Reforged there and defeat The Aberration (multi-phase Expedition Pinnacle Boss!).",
+      "nextZone": "Atlas Map",
       "exitTip": "Pinnacle-tier damage — do NOT get greedy; take safe 1-2 hit punish windows between mechanics.",
       "bossTips": {
         "boss": "The Aberration",
         "damageType": "Elemental / Physical / Chaos (Pinnacle)",
         "watchOut": "Multi-phase cyclops-spider pinnacle with dense bullet-hell projectile waves, arena floor sections becoming disabled/hazardous, and lethal telegraphed slams — weave calmly through projectile gaps and never overcommit during recovery.",
-        "special": "Unlocked by reforging Olroth's Shattered Triskelion into The Triskelion Reforged and sailing via Captain Makoru in Ruins of Kingsmarch."
+        "special": "Reforge Olroth's Shattered Triskelion into The Triskelion Reforged at a Verisium Anvil first."
       },
       "chaseDrops": [
         "Expedition Pinnacle Uniques",
         "High-Tier Verisium Crafting Rewards"
       ],
-      "rewards": [],
+      "rewards": [
+        {
+          "id": "eg_olroth_boon",
+          "target": "Olroth's Boon (very rare Expedition remnant with 10 rune slots, one choice each time)",
+          "reward": "+1 Passive Skill Point (Permanent)",
+          "permanent": true,
+          "notFromBoss": true,
+          "priority": "optional"
+        },
+        {
+          "id": "eg_vorana_boon",
+          "target": "Vorana's Boon (very rare Expedition remnant with 10 rune slots, one choice each time)",
+          "reward": "+5% to all Elemental Resistances (Permanent)",
+          "permanent": true,
+          "notFromBoss": true,
+          "priority": "optional"
+        },
+        {
+          "id": "eg_uhtred_boon",
+          "target": "Uhtred's Boon (very rare Expedition remnant with 10 rune slots, one choice each time)",
+          "reward": "+10 Spirit (Permanent)",
+          "permanent": true,
+          "notFromBoss": true,
+          "priority": "optional"
+        },
+        {
+          "id": "eg_medved_boon",
+          "target": "Medved's Boon (very rare Expedition remnant with 10 rune slots, one choice each time)",
+          "reward": "5% increased maximum Life and Mana (Permanent)",
+          "permanent": true,
+          "notFromBoss": true,
+          "priority": "optional"
+        }
+      ],
       "connectedZones": [],
       "sources": [
         "poe2db",
         "poe2wiki",
         "maxroll",
         "mobalytics"
-      ]
-    },
-    {
-      "name": "Ruins of Kingsmarch",
-      "act": "Endgame Hub",
-      "isTown": true,
-      "questName": "Endgame Expedition Hub",
-      "requiredObjective": "Expedition hub for Dannig, Tujen, Rog, Gwennen, Farrow (Verisium Anvil) & Captain Makoru (sail to Expedition Bosses & Verisium Crater).",
-      "nextZone": "Atlas Map",
-      "exitTip": "Reforge the Shattered Triskelion at the Verisium Anvil here, then talk to Makoru to sail to Verisium Crater.",
-      "rewards": [],
-      "connectedZones": [],
-      "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll"
       ]
     },
     {
@@ -6681,18 +6695,28 @@
     },
     {
       "name": "Abyssal Depths",
-      "aliases": [
-        "Lightless Void"
-      ],
+      "act": 2,
+      "areaLevel": 22,
+      "questName": "Abyss Side Area",
+      "requiredObjective": "Optional side area below an Abyss. Defeat the strong rare monster at the end to open the chests nearby.",
+      "exitTip": "At higher levels these depths can lead to a boss fight.",
+      "rewards": [],
+      "connectedZones": [],
+      "optionalBranch": true,
+      "sources": [
+        "poe2db"
+      ]
+    },
+    {
+      "name": "Lightless Void",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Abyssal Lich / Subterranean Boss",
-      "questName": "Abyssal Sub-Zone Encounter",
-      "requiredObjective": "Clear the Abyssal Depths cavern and defeat the subterranean Abyss boss for Desecrated / Abyssal loot.",
+      "questName": "Abyss Boss Encounter",
+      "requiredObjective": "Clear the way through Lightless Void and defeat the Abyss boss for Desecrated / Abyssal loot.",
       "nextZone": "Atlas Map",
       "exitTip": "Watch for sudden green Abyssal fissure eruptions and burrowing ambushes in tight tunnels.",
       "bossTips": {
-        "boss": "Abyssal Depths Boss",
+        "boss": "Abyss boss",
         "damageType": "Chaos / Physical",
         "watchOut": "Tracking green Abyssal ground fissures & explosive spore pools — keep moving laterally and cap Chaos Resistance.",
         "special": "Drops Desecrated crafting items & Abyssal Jewels."
@@ -6980,7 +7004,7 @@
         ],
         "id": "grudgelash-burial-bog"
       },
-      "requiredObjective": "Defeat Grudgelash, Vile Ent.",
+      "requiredObjective": "Defeat Grudgelash, Vile Thorn.",
       "nextZone": "Atlas Map",
       "exitTip": "Marsh layout — hug one perimeter wall.",
       "rewards": [],
@@ -7741,7 +7765,7 @@
         ],
         "id": "vorrik-mineshaft"
       },
-      "requiredObjective": "Defeat Veynar, the Frostbane.",
+      "requiredObjective": "Defeat Vorrik, The Infernal Engineer.",
       "nextZone": "Atlas Map",
       "exitTip": "Underground rail tunnels.",
       "rewards": [],
@@ -8330,58 +8354,7 @@
       ]
     },
     {
-      "name": "Vaal Factory",
-      "act": "Endgame Map",
-      "isEndgameBossMap": false,
-      "bossName": "Tetzcatl, the Blazing Guardian",
-      "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Tetzcatl, the Blazing Guardian",
-        "damageType": "Lightning / Physical",
-        "watchOut": "Step clear of glowing triangle EDGES before they detonate, sidestep his snake-beam cascade, and watch crisscrossing lightning walls/grids!",
-        "special": "Legacy map name for The Assembly — Physical & Lightning (Zicoatl kit). Cap 75% Lightning Res!",
-        "familyId": "zicoatl",
-        "attacks": [
-          {
-            "id": "triangle-cage",
-            "name": "Expanding Triangle Shockwave Cage",
-            "risk": "lethal_risk",
-            "cue": "Draws a glowing triangular rune cage on the floor around you.",
-            "response": "Roll completely OUT of the triangle edges before the delayed lightning blast detonates!",
-            "effect": "Massive Lightning detonation + Shock."
-          },
-          {
-            "id": "laser-grid",
-            "name": "Crisscross Lasers & Tethered Lightning Orbs",
-            "risk": "lethal_risk",
-            "cue": "Projects sweeping beam lanes or spawns linked lightning orbs pulsing across the room.",
-            "response": "Watch beam intersection points and move into clean safe quadrants.",
-            "effect": "High Lightning burst + Shock."
-          },
-          {
-            "id": "snake-cascade",
-            "name": "Frontal Snake-Beam Cascade",
-            "risk": "danger",
-            "cue": "Fires sequential jagged lightning beams forward.",
-            "response": "Strafe laterally out of the frontal corridor.",
-            "effect": "Multi-hit Lightning damage."
-          }
-        ],
-        "id": "tetzcatl-assembly-legacy"
-      },
-      "requiredObjective": "Defeat Tetzcatl, the Blazing Guardian.",
-      "nextZone": "Atlas Map",
-      "exitTip": "Vaal industrial halls — watch doorways.",
-      "rewards": [],
-      "connectedZones": [],
-      "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll"
-      ]
-    },
-    {
-      "name": "Vaal Foundry",
+      "name": "Molten Vault",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
       "bossName": "Gulzal, the Living Furnace",
@@ -8389,7 +8362,7 @@
       "bossTips": {
         "boss": "Gulzal, the Living Furnace",
         "damageType": "Fire / Physical",
-        "watchOut": "DPS race against the advancing molten gold wall! Pull Mektul OUT of the lava toward dry ground, dodge his fiery wave slams, and watch his delayed explosive mark.",
+        "watchOut": "DPS race against the advancing molten gold wall! Pull Gulzal OUT of the lava toward dry ground, dodge his fiery wave slams, and watch his delayed explosive mark.",
         "special": "Mektul archetype Atlas Map boss — pull him out of advancing molten gold and cap 75% Fire Res!",
         "familyId": "mektul",
         "attacks": [
@@ -8418,7 +8391,7 @@
             "effect": "Physical + Fire AoE."
           }
         ],
-        "id": "gulzal-vaal-foundry"
+        "id": "gulzal-molten-vault"
       },
       "requiredObjective": "Defeat Gulzal, the Living Furnace.",
       "nextZone": "Atlas Map",
@@ -8433,25 +8406,15 @@
     },
     {
       "name": "Vaal Ruins",
-      "act": "Endgame Map",
-      "isEndgameBossMap": false,
-      "bossName": "Xipocado, Royal Architect",
-      "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Xipocado, Royal Architect",
-        "damageType": "Fire / Lightning / Physical",
-        "watchOut": "Vaal temple beams, blood/elemental circles & guardian slams — keep circling and dodge out of floor sigils.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Xipocado, Royal Architect.",
-      "nextZone": "Atlas Map",
-      "exitTip": "Ruined Vaal stonework.",
+      "act": 3,
+      "questName": "Fate of the Vaal",
+      "requiredObjective": "Optional area of the Fate of the Vaal quests with Alva and Doryani. It opens in Act 3 and again in endgame.",
+      "exitTip": "You do not need this area to complete the campaign.",
       "rewards": [],
       "connectedZones": [],
+      "optionalBranch": true,
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll"
+        "poe2db"
       ]
     },
     {
@@ -8527,15 +8490,8 @@
       "name": "Barren Atoll",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Coastal Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Coastal Map Boss",
-        "damageType": "Physical / Cold",
-        "watchOut": "Watch wide coastal wave slams & leaping charges across the sandy ring — keep moving along the shoreline.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Coastal Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Circular island loop — fast clear layout.",
       "rewards": [],
@@ -8550,15 +8506,8 @@
       "name": "Bleached Shoals",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Coastal Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Coastal Map Boss",
-        "damageType": "Cold / Physical",
-        "watchOut": "Watch freezing tidal surges and wide melee sweeps — bring Cold Res.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Coastal Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Open bleached sandbars.",
       "rewards": [],
@@ -8573,15 +8522,8 @@
       "name": "Craggy Peninsula",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Cliffside Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Cliffside Map Boss",
-        "damageType": "Physical / Lightning",
-        "watchOut": "Watch narrow cliff choke points during heavy boss slams — pull the boss into an open clearing.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Cliffside Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Peninsula loop layout.",
       "rewards": [],
@@ -8596,15 +8538,8 @@
       "name": "Exhumed Ruins",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Crypt Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Crypt Map Boss",
-        "damageType": "Physical / Bone / Chaos",
-        "watchOut": "Watch bone cages and delayed ground slams in cramped ruins.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Crypt Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Ruined stone courtyards.",
       "rewards": [],
@@ -8617,40 +8552,24 @@
     },
     {
       "name": "Forest Outpost",
-      "act": "Endgame Map",
-      "isEndgameBossMap": false,
-      "bossName": "Ezomyte Map Boss",
-      "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Ezomyte Map Boss",
-        "damageType": "Physical / Bleed",
-        "watchOut": "Watch leaping cleaves and pack ambushes near wooden barricades.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Ezomyte Map Boss.",
-      "nextZone": "Atlas Map",
-      "exitTip": "Woodland camp layout.",
+      "act": 1,
+      "areaLevel": 5,
+      "questName": "Conquerors of Wraeclast Mission",
+      "requiredObjective": "Optional mission area. Finish the mission here, then go back to your main quest.",
+      "exitTip": "You do not need this area to complete the campaign.",
       "rewards": [],
       "connectedZones": [],
+      "optionalBranch": true,
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll"
+        "poe2db"
       ]
     },
     {
       "name": "Frigid Bluffs",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Winter Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Winter Map Boss",
-        "damageType": "Cold / Physical",
-        "watchOut": "Stack 75% Cold Res & Thawing Charm — watch freezing ground cones and dive slams.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Winter Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Snowy mountain cliffs.",
       "rewards": [],
@@ -8665,15 +8584,8 @@
       "name": "Grazed Prairie",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Plains Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Plains Map Boss",
-        "damageType": "Physical / Fire",
-        "watchOut": "Wide open field — watch fast leaping charges and pack swarms.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Plains Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Wide open prairie — top-tier layout for Breach & Delirium!",
       "rewards": [],
@@ -8688,15 +8600,8 @@
       "name": "Lush Isle",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Karui Island Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Karui Island Boss",
-        "damageType": "Physical / Elemental",
-        "watchOut": "Watch water ripples, sweeping cleaves & coastal slams.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Karui Island Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Tropical island shoreline.",
       "rewards": [],
@@ -8748,7 +8653,7 @@
         ],
         "id": "elvara-razed-fields"
       },
-      "requiredObjective": "Defeat Ogham Map Boss.",
+      "requiredObjective": "Defeat Elvara and Rael.",
       "nextZone": "Atlas Map",
       "exitTip": "Open burnt farmlands.",
       "rewards": [],
@@ -8791,7 +8696,7 @@
           }
         ]
       },
-      "requiredObjective": "Defeat Fortress Map Boss.",
+      "requiredObjective": "Defeat Thariel, the Umbral Wraith.",
       "nextZone": "Atlas Map",
       "exitTip": "Fortified river crossings.",
       "rewards": [],
@@ -8834,7 +8739,7 @@
           }
         ]
       },
-      "requiredObjective": "Defeat Overgrown Map Boss.",
+      "requiredObjective": "Defeat Syvora, Daughter of the Deep.",
       "nextZone": "Atlas Map",
       "exitTip": "Dense overgrown cliffs.",
       "rewards": [],
@@ -8849,15 +8754,8 @@
       "name": "Scorched Cay",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Volcanic Island Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Volcanic Island Boss",
-        "damageType": "Fire / Physical",
-        "watchOut": "Cap 75% Fire Res — dodge molten boulders and burning ground waves.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Volcanic Island Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Volcanic coast layout.",
       "rewards": [],
@@ -8959,7 +8857,7 @@
         ],
         "id": "brughor-sinter-rift"
       },
-      "requiredObjective": "Defeat Volcanic Map Boss.",
+      "requiredObjective": "Defeat Brughor, the Insatiable.",
       "nextZone": "Atlas Map",
       "exitTip": "Geothermal rift layout.",
       "rewards": [],
@@ -8994,7 +8892,7 @@
           }
         ]
       },
-      "requiredObjective": "Defeat Forest Map Boss.",
+      "requiredObjective": "Defeat The Black Crow.",
       "nextZone": "Atlas Map",
       "exitTip": "Logged forest trails.",
       "rewards": [],
@@ -9009,15 +8907,8 @@
       "name": "Sloughed Gully",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Cavern Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Cavern Map Boss",
-        "damageType": "Chaos / Poison / Physical",
-        "watchOut": "Watch toxic puddles and burrowing lunges in tight gully bends.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Cavern Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Winding canyon gully.",
       "rewards": [],
@@ -9032,15 +8923,8 @@
       "name": "Stagnant Basin",
       "act": "Endgame Map",
       "isEndgameBossMap": false,
-      "bossName": "Swamp Map Boss",
       "questName": "Atlas Waystone Map",
-      "bossTips": {
-        "boss": "Swamp Map Boss",
-        "damageType": "Chaos / Poison / Physical",
-        "watchOut": "Watch explosive bog bubbles & lingering poison pools — bring Chaos Res.",
-        "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
-      },
-      "requiredObjective": "Defeat Swamp Map Boss.",
+      "requiredObjective": "Complete the objectives the game shows for this map. No boss is known for it.",
       "nextZone": "Atlas Map",
       "exitTip": "Marshy basin layout.",
       "rewards": [],
@@ -9091,7 +8975,7 @@
         ],
         "id": "tetzcatl-assembly"
       },
-      "requiredObjective": "Defeat Oriath Map Boss.",
+      "requiredObjective": "Defeat Tetzcatl, the Blazing Guardian.",
       "nextZone": "Atlas Map",
       "exitTip": "Grand Oriath hall layout.",
       "rewards": [],
@@ -9100,28 +8984,6 @@
         "poe2db",
         "poe2wiki",
         "maxroll"
-      ]
-    },
-    {
-      "name": "Academy",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Academy Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Mortin, the Sworn Guardian",
-      "bossTips": {
-        "boss": "Mortin, the Sworn Guardian",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Specific move set is not yet verified.",
-        "id": "map-academy",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
       ]
     },
     {
@@ -9135,11 +8997,29 @@
       "bossName": "Incarnation of Death",
       "bossTips": {
         "boss": "Incarnation of Death",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Specific move set is not yet verified.",
+        "damageType": "Physical / Fire",
+        "watchOut": "Executioner archetype (NOT Chaos scythe!) — dodge his red-flash called-down Execution strike (\"Guilty!\"), 2H overhead fire slams, and leap → reverse-slam combo!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-amphitheatre",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "guilty-execution",
+            "name": "Red-Flash Execution Strike (\"Guilty!\")",
+            "risk": "lethal_risk",
+            "cue": "Red warning flash and marked impact zone (Executioner guillotine variant).",
+            "response": "Dodge-roll SIDEWAYS immediately out of the marked strike!",
+            "effect": "Extreme Physical/Fire hit."
+          },
+          {
+            "id": "leap-reverse-combo",
+            "name": "Leap Impact → Reverse Follow-Up & Shockwave",
+            "risk": "danger",
+            "cue": "Leaps onto you, then chains a reverse slam and straight shockwave.",
+            "response": "Wait for the reverse follow-up before punishing.",
+            "effect": "2-hit heavy combo."
+          }
+        ],
+        "familyId": "executioner"
       },
       "sources": [
         "poe2db",
@@ -9154,12 +9034,12 @@
       "requiredObjective": "Clear Archives Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Archivist Construct (Archives Boss)",
+      "bossName": "Acheron, Priest of the Damned",
       "bossTips": {
-        "boss": "Archivist Construct (Archives Boss)",
+        "boss": "Acheron, Priest of the Damned",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-archives",
         "attacks": []
       },
@@ -9176,14 +9056,40 @@
       "requiredObjective": "Clear Ashlands Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Ashlands Warlord",
+      "bossName": "The Queen of Filth",
       "bossTips": {
-        "boss": "Ashlands Warlord",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "The Queen of Filth",
+        "damageType": "Physical / Chaos / Fire",
+        "watchOut": "Dodge her rolling belly-flop slam, wait for BOTH hits of her double club slam, and stay OUT of colored mushroom/curse puddles!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-ashlands",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "rolling-vault-slam",
+            "name": "Rolling Slam & Overhead Vault Crush",
+            "risk": "lethal_risk",
+            "cue": "Rolls forward into a heavy impact or vaults high overhead to belly-flop onto you.",
+            "response": "Roll sideways out of her landing shadow and don't rush back in until dust settles.",
+            "effect": "Massive Physical AoE."
+          },
+          {
+            "id": "double-club-slam",
+            "name": "Double Club Slam (Wait for Hit #2!)",
+            "risk": "danger",
+            "cue": "Slams her giant club once, then immediately follows with a heavier 2nd slam.",
+            "response": "Hold your punish window until the 2nd slam lands.",
+            "effect": "2-hit heavy Physical combo."
+          },
+          {
+            "id": "mushroom-curses",
+            "name": "Mushroom Puffs, Curse Circles & Corpse Ball",
+            "risk": "danger",
+            "cue": "Detonates mushrooms into toxic clouds, paints colored curse rings, and lobs corpse globs.",
+            "response": "Stay completely out of colored circles and toxic mist.",
+            "effect": "Curses + Chaos/Fire ground DoT."
+          }
+        ],
+        "familyId": "queen-of-filth"
       },
       "sources": [
         "poe2db",
@@ -9198,12 +9104,12 @@
       "requiredObjective": "Clear Asylum Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Warden of the Asylum",
+      "bossName": "Margot, the Castrator",
       "bossTips": {
-        "boss": "Warden of the Asylum",
+        "boss": "Margot, the Castrator",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-asylum",
         "attacks": []
       },
@@ -9220,12 +9126,12 @@
       "requiredObjective": "Clear Catacombs Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Catacombs Lich",
+      "bossName": "Core of the Blight",
       "bossTips": {
-        "boss": "Catacombs Lich",
+        "boss": "Core of the Blight",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-catacombs",
         "attacks": []
       },
@@ -9242,14 +9148,32 @@
       "requiredObjective": "Clear Chasm Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Chasm Behemoth",
+      "bossName": "Diamora, the Song of Death",
       "bossTips": {
-        "boss": "Chasm Behemoth",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Diamora, the Song of Death",
+        "damageType": "Cold / Physical",
+        "watchOut": "Break line of sight during her petrifying siren gaze, NEVER stand inside her lethal floating water orbs/geysers, and weave through wave-smash chains!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-chasm",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "siren-gaze",
+            "name": "Petrifying Siren Gaze & Screech",
+            "risk": "lethal_risk",
+            "cue": "Channels a glowing siren stare across the room.",
+            "response": "Immediately break line of sight behind cavern stalagmites/pillars or look/move out of the cone!",
+            "effect": "Petrification → lethal follow-up."
+          },
+          {
+            "id": "water-orbs-geysers",
+            "name": "Lethal Water Orbs, Geyser Chase & Wave Chains",
+            "risk": "lethal_risk",
+            "cue": "Conjures hovering water spheres and chasing floor geysers while sweeping tidal waves.",
+            "response": "NEVER linger inside water orbs/pools — keep moving in wide arcs and clear coastal adds.",
+            "effect": "Massive stacking Cold/Phys DoT."
+          }
+        ],
+        "familyId": "diamora"
       },
       "sources": [
         "poe2db",
@@ -9264,12 +9188,12 @@
       "requiredObjective": "Clear Circuit Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Circuit Construct",
+      "bossName": "Netor, the Gem-Crusted",
       "bossTips": {
-        "boss": "Circuit Construct",
+        "boss": "Netor, the Gem-Crusted",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-circuit",
         "attacks": []
       },
@@ -9291,7 +9215,7 @@
         "boss": "Chetza, the Feathered Plague",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Specific move set is not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-colony",
         "attacks": []
       },
@@ -9308,35 +9232,13 @@
       "requiredObjective": "Clear Crossing Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Crossing Marauder",
+      "bossName": "Remius, Auria's Chosen Son",
       "bossTips": {
-        "boss": "Crossing Marauder",
+        "boss": "Remius, Auria's Chosen Son",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-crossing",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Divine Heights",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Divine Heights Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Templar Seraph (Divine Heights Boss)",
-      "bossTips": {
-        "boss": "Templar Seraph (Divine Heights Boss)",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-divine-heights",
         "attacks": []
       },
       "sources": [
@@ -9352,12 +9254,12 @@
       "requiredObjective": "Clear Docks Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Docks Reaver",
+      "bossName": "Ultor, Reckoning's Hammer",
       "bossTips": {
-        "boss": "Docks Reaver",
+        "boss": "Ultor, Reckoning's Hammer",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-docks",
         "attacks": []
       },
@@ -9374,35 +9276,13 @@
       "requiredObjective": "Clear Domes Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Domes Arbiter",
+      "bossName": "Trividon, the One-Eyed",
       "bossTips": {
-        "boss": "Domes Arbiter",
+        "boss": "Trividon, the One-Eyed",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-domes",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Kingdom's Edge",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Kingdom's Edge Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Borderland Champion",
-      "bossTips": {
-        "boss": "Borderland Champion",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-kingdom-s-edge",
         "attacks": []
       },
       "sources": [
@@ -9418,35 +9298,13 @@
       "requiredObjective": "Clear Lost Towers Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Tower Sentinel",
+      "bossName": "Chetza, the Feathered Plague",
       "bossTips": {
-        "boss": "Tower Sentinel",
+        "boss": "Chetza, the Feathered Plague",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-lost-towers",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Marooned",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Marooned Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Marooned Captain",
-      "bossTips": {
-        "boss": "Marooned Captain",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-marooned",
         "attacks": []
       },
       "sources": [
@@ -9462,12 +9320,12 @@
       "requiredObjective": "Clear Marrow Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Bone Colossus (Marrow Boss)",
+      "bossName": "Zar Wali, the Bone Tyrant",
       "bossTips": {
-        "boss": "Bone Colossus (Marrow Boss)",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Zar Wali, the Bone Tyrant",
+        "damageType": "Fire / Physical (High Fire Res)",
+        "watchOut": "Tor Gul-style bone wall & sweeping fire breath — roll behind him when he rears up for the wide bone slam or burning corridor cone.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-marrow",
         "attacks": []
       },
@@ -9484,35 +9342,13 @@
       "requiredObjective": "Clear Mesa Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Mesa Sun-Lord",
+      "bossName": "Karash, The Dune Dweller",
       "bossTips": {
-        "boss": "Mesa Sun-Lord",
+        "boss": "Karash, The Dune Dweller",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mesa",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Molten Vault (Map)",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Molten Vault (Map) Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Mektul, the Forgemaster (Map Variant)",
-      "bossTips": {
-        "boss": "Mektul, the Forgemaster (Map Variant)",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-molten-vault-map-",
         "attacks": []
       },
       "sources": [
@@ -9528,12 +9364,12 @@
       "requiredObjective": "Clear Mortuary Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Mortuary Necromancer",
+      "bossName": "Micata, the Remade",
       "bossTips": {
-        "boss": "Mortuary Necromancer",
+        "boss": "Micata, the Remade",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mortuary",
         "attacks": []
       },
@@ -9550,12 +9386,12 @@
       "requiredObjective": "Clear Orbala's Crossing Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Orbala Sentinel",
+      "bossName": "Serath, the Scaled One",
       "bossTips": {
-        "boss": "Orbala Sentinel",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Serath, the Scaled One",
+        "damageType": "Fire / Physical",
+        "watchOut": "Sweeping tail/flame attacks & heavy melee strikes — circle tightly behind his flank.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-orbala-s-crossing",
         "attacks": []
       },
@@ -9572,36 +9408,40 @@
       "requiredObjective": "Clear Overgrown Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Overgrown Stalker",
+      "bossName": "Tetzcatl, the Blazing Guardian",
       "bossTips": {
-        "boss": "Overgrown Stalker",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Tetzcatl, the Blazing Guardian",
+        "damageType": "Lightning / Physical",
+        "watchOut": "Step clear of glowing triangle EDGES before they detonate, sidestep his snake-beam cascade, and watch crisscrossing lightning walls/grids!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-overgrown",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Overlook",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Overlook Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Overlook Watchmaster",
-      "bossTips": {
-        "boss": "Overlook Watchmaster",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-overlook",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "triangle-cage",
+            "name": "Expanding Triangle Shockwave Cage",
+            "risk": "lethal_risk",
+            "cue": "Draws a glowing triangular rune cage on the floor around you.",
+            "response": "Roll completely OUT of the triangle edges before the delayed lightning blast detonates!",
+            "effect": "Massive Lightning detonation + Shock."
+          },
+          {
+            "id": "laser-grid",
+            "name": "Crisscross Lasers & Tethered Lightning Orbs",
+            "risk": "lethal_risk",
+            "cue": "Projects sweeping beam lanes or spawns linked lightning orbs pulsing across the room.",
+            "response": "Watch beam intersection points and move into clean safe quadrants.",
+            "effect": "High Lightning burst + Shock."
+          },
+          {
+            "id": "snake-cascade",
+            "name": "Frontal Snake-Beam Cascade",
+            "risk": "danger",
+            "cue": "Fires sequential jagged lightning beams forward.",
+            "response": "Strafe laterally out of the frontal corridor.",
+            "effect": "Multi-hit Lightning damage."
+          }
+        ],
+        "familyId": "zicoatl"
       },
       "sources": [
         "poe2db",
@@ -9616,35 +9456,13 @@
       "requiredObjective": "Clear Plantation Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Plantation Overseer",
+      "bossName": "Varloch, the Ashen Lord",
       "bossTips": {
-        "boss": "Plantation Overseer",
+        "boss": "Varloch, the Ashen Lord",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-plantation",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Precipice",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Precipice Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Precipice Harpy",
-      "bossTips": {
-        "boss": "Precipice Harpy",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-precipice",
         "attacks": []
       },
       "sources": [
@@ -9660,14 +9478,40 @@
       "requiredObjective": "Clear Reservoir Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Reservoir Leviathan",
+      "bossName": "Grudgelash, Vile Thorn",
       "bossTips": {
-        "boss": "Reservoir Leviathan",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Grudgelash, Vile Thorn",
+        "damageType": "Physical / Fire / Chaos",
+        "watchOut": "DEADLY CORPSE EXPLOSIONS! Keep moving away from dead zombies when he raises his staff for Detonate Dead, dodge homing Volatile Corpse Missiles at the last second, and walk out of Quicksand.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-reservoir",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "corpse-detonate-slam",
+            "name": "Staff Slam → Chain Detonate Dead",
+            "risk": "lethal_risk",
+            "cue": "Raises and slams his staff near dead zombie piles.",
+            "response": "Sprint IMMEDIATELY away from EVERY nearby corpse — chain Detonate Dead will one-shot you!",
+            "effect": "Massive Fire/Physical corpse detonation."
+          },
+          {
+            "id": "volatile-corpse-missile",
+            "name": "Homing Volatile Corpse Missile",
+            "risk": "danger",
+            "cue": "Empowers a small minion into a glowing homing bomb that chases you.",
+            "response": "Let it approach, then dodge-roll THROUGH or sideways right as it reaches you to clear the blast.",
+            "effect": "High Fire explosion."
+          },
+          {
+            "id": "quicksand-swarms",
+            "name": "Quicksand Slow Pools & Zombie Swarms",
+            "risk": "normal",
+            "cue": "Paints a sinking quicksand circle under your feet while raising undead.",
+            "response": "Keep moving continuously out of the pool so stacking slows don't trap you near corpses.",
+            "effect": "Stacking movement slow."
+          }
+        ],
+        "familyId": "rootdredge"
       },
       "sources": [
         "poe2db",
@@ -9682,14 +9526,40 @@
       "requiredObjective": "Clear Riverside Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Riverside Ravager",
+      "bossName": "Zekoa, the Headcrusher",
       "bossTips": {
-        "boss": "Riverside Ravager",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Zekoa, the Headcrusher",
+        "damageType": "Physical",
+        "watchOut": "ALWAYS dodge-roll SIDEWAYS (perpendicular) on his heavy pillar slams and forward body roll — rolling straight backward gets flattened by the shockwave!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-riverside",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "pillar-slam-fissure",
+            "name": "Heavy Pillar Slam + Sunder Fissure",
+            "risk": "lethal_risk",
+            "cue": "Red flash / raises giant stone pillar high overhead.",
+            "response": "Dodge-roll SIDEWAYS (never backward!) — the linear shockwave extends far down the slam lane.",
+            "effect": "Massive Physical burst + directional wake."
+          },
+          {
+            "id": "body-roll-charge",
+            "name": "Forward Rolling Charge",
+            "risk": "lethal_risk",
+            "cue": "Curls/tucks and barrels forward across the arena.",
+            "response": "Step or roll perpendicular to his travel line and wait for recovery.",
+            "effect": "Multi-hit crushing Physical damage."
+          },
+          {
+            "id": "cyclone-sunder",
+            "name": "Double Cyclone → Sunder Finisher",
+            "risk": "danger",
+            "cue": "Beats chest, spins twice with the pillar, then finishes with a directional slam.",
+            "response": "Keep distance during the spin and save your dodge roll for the final slam.",
+            "effect": "Spinning cleave + Sunder finisher."
+          }
+        ],
+        "familyId": "silverfist"
       },
       "sources": [
         "poe2db",
@@ -9704,36 +9574,32 @@
       "requiredObjective": "Clear Snowfall Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Frostbound Alpha (Snowfall Boss)",
+      "bossName": "Thariel, the Umbral Wraith",
       "bossTips": {
-        "boss": "Frostbound Alpha (Snowfall Boss)",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Thariel, the Umbral Wraith",
+        "damageType": "Lightning / Physical / Chaos",
+        "watchOut": "Watch his fast teleports into dual strikes, dash impacts, and cyclone lightning beams — track each blink before casting slow skills!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-snowfall",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Suburb",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Suburb Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Suburb Enforcer",
-      "bossTips": {
-        "boss": "Suburb Enforcer",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-suburb",
-        "attacks": []
+        "attacks": [
+          {
+            "id": "cyclone-beams",
+            "name": "Cyclone Beams & Lightning Strike",
+            "risk": "lethal_risk",
+            "cue": "Spins into sweeping cyclone beams paired with lightning strikes.",
+            "response": "Keep wide clearance around the cyclone and step cleanly out of beam gaps.",
+            "effect": "High Lightning/Phys burst."
+          },
+          {
+            "id": "umbral-teleports",
+            "name": "Fast Teleports & Dash-Impact Slash",
+            "risk": "danger",
+            "cue": "Blinks rapidly into dual strikes or lunging dashes.",
+            "response": "Wait for the teleport arrival before committing to slow animations.",
+            "effect": "Fast burst combo."
+          }
+        ],
+        "familyId": "thariel"
       },
       "sources": [
         "poe2db",
@@ -9748,12 +9614,12 @@
       "requiredObjective": "Clear Swarm Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Swarm Broodmother",
+      "bossName": "Gorian, the Moving Earth",
       "bossTips": {
-        "boss": "Swarm Broodmother",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
+        "boss": "Gorian, the Moving Earth",
+        "damageType": "Physical / Bleed",
+        "watchOut": "Earth-shattering slams & boulder waves — dodge laterally out of trench slam lanes.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-swarm",
         "attacks": []
       },
@@ -9763,64 +9629,20 @@
       ]
     },
     {
-      "name": "Trail",
+      "name": "Pit",
       "act": "Endgame Map",
       "mapCategory": "regular",
       "areaLevel": 65,
-      "requiredObjective": "Clear Trail Waystone objectives and defeat the map boss.",
+      "requiredObjective": "Clear Pit Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Trail Hunter",
+      "bossName": "Brakkus, the Juggernaut",
       "bossTips": {
-        "boss": "Trail Hunter",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-trail",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "Urban Park",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear Urban Park Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Park Stalker",
-      "bossTips": {
-        "boss": "Park Stalker",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-urban-park",
-        "attacks": []
-      },
-      "sources": [
-        "poe2db",
-        "pathofexilegg"
-      ]
-    },
-    {
-      "name": "The Pit Map",
-      "act": "Endgame Map",
-      "mapCategory": "regular",
-      "areaLevel": 65,
-      "requiredObjective": "Clear The Pit Map Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0 Atlas Map — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Endgame Atlas Map — scale resists and watch Waystone danger mods before engaging the boss arena.",
-      "bossName": "Pit Executioner",
-      "bossTips": {
-        "boss": "Pit Executioner",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "1.0 Atlas Map encounter (exact move damage scales with Waystone Tier & modifiers). Boss name and specific move set are not yet verified.",
-        "id": "map-the-pit-map",
+        "boss": "Brakkus, the Juggernaut",
+        "damageType": "Physical (Heavy Slams)",
+        "watchOut": "Colossal juggernaut charges & earth-shattering overhead slams — NEVER tank his red-flash slam; roll laterally!",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
+        "id": "map-pit",
         "attacks": []
       },
       "sources": [
@@ -9836,12 +9658,12 @@
       "requiredObjective": "Clear Ghetto Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath slums tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Ghetto Map Boss (Act 5 Tileset)",
+      "bossName": "Margot, the Castrator",
       "bossTips": {
-        "boss": "Ghetto Map Boss (Act 5 Tileset)",
+        "boss": "Margot, the Castrator",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-ghetto",
         "attacks": []
       },
@@ -9858,12 +9680,12 @@
       "requiredObjective": "Clear Mezzanine Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Mezzanine Map Boss (Act 5 Tileset)",
+      "bossName": "Acheron, Priest of the Damned",
       "bossTips": {
-        "boss": "Mezzanine Map Boss (Act 5 Tileset)",
+        "boss": "Acheron, Priest of the Damned",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mezzanine",
         "attacks": []
       },
@@ -9880,12 +9702,12 @@
       "requiredObjective": "Clear Septic Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cistern/sewer tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Septic Map Boss (Act 5 Tileset)",
+      "bossName": "The Rabid King",
       "bossTips": {
-        "boss": "Septic Map Boss (Act 5 Tileset)",
+        "boss": "The Rabid King",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-septic",
         "attacks": []
       },
@@ -9902,12 +9724,12 @@
       "requiredObjective": "Clear Cabaret Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath entertainment-district tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Cabaret Map Boss (Act 5 Tileset)",
+      "bossName": "Valentino, the Bohemian",
       "bossTips": {
-        "boss": "Cabaret Map Boss (Act 5 Tileset)",
+        "boss": "Valentino, the Bohemian",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-cabaret",
         "attacks": []
       },
@@ -9924,12 +9746,12 @@
       "requiredObjective": "Clear Cloister Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cathedral/cloister tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Cloister Map Boss (Act 5 Tileset)",
+      "bossName": "Remius, Auria's Chosen Son",
       "bossTips": {
-        "boss": "Cloister Map Boss (Act 5 Tileset)",
+        "boss": "Remius, Auria's Chosen Son",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-cloister",
         "attacks": []
       },
@@ -9946,12 +9768,12 @@
       "requiredObjective": "Clear Domicile Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath estates tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Domicile Map Boss (Act 5 Tileset)",
+      "bossName": "Netor, the Gem-Crusted",
       "bossTips": {
-        "boss": "Domicile Map Boss (Act 5 Tileset)",
+        "boss": "Netor, the Gem-Crusted",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-domicile",
         "attacks": []
       },
@@ -9968,12 +9790,12 @@
       "requiredObjective": "Clear Mausoleum Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tombs tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Mausoleum Map Boss (Act 5 Tileset)",
+      "bossName": "Core of the Blight",
       "bossTips": {
-        "boss": "Mausoleum Map Boss (Act 5 Tileset)",
+        "boss": "Core of the Blight",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mausoleum",
         "attacks": []
       },
@@ -9990,12 +9812,12 @@
       "requiredObjective": "Clear Wharf Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath harbour/wharf tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Wharf Map Boss (Act 5 Tileset)",
+      "bossName": "Raynor, the Subjugator",
       "bossTips": {
-        "boss": "Wharf Map Boss (Act 5 Tileset)",
+        "boss": "Raynor, the Subjugator",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-wharf",
         "attacks": []
       },
@@ -10012,12 +9834,12 @@
       "requiredObjective": "Clear Plaza Waystone objectives and defeat the map boss.",
       "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath plaza tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
       "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
-      "bossName": "Plaza Map Boss (Act 5 Tileset)",
+      "bossName": "The Heinous Violation",
       "bossTips": {
-        "boss": "Plaza Map Boss (Act 5 Tileset)",
+        "boss": "The Heinous Violation",
         "damageType": "Boss-specific damage not yet verified",
         "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
-        "special": "Added in Patch 1.0.0c (Act 5 Oriath Endgame map pool). Boss name and specific move set are not yet verified.",
+        "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-plaza",
         "attacks": []
       },
@@ -10381,10 +10203,10 @@
     {
       "boss": "The Aberration",
       "category": "Endgame Pinnacle Bosses",
-      "location": "Verisium Crater (The Triskelion Reforged via Makoru)",
+      "location": "Ruins of Kingsmarch (The Triskelion Reforged via Makoru)",
       "damageType": "Elemental / Physical / Chaos (Pinnacle)",
       "watchOut": "Multi-phase cyclops-spider bullet-hell waves, shrinking arena floor safe zones & one-shot slams — take safe short punish windows and never get greedy.",
-      "special": "Reforge Olroth's Shattered Triskelion at a Verisium Anvil, then sail from Ruins of Kingsmarch via Captain Makoru.",
+      "special": "Reforge Olroth's Shattered Triskelion at a Verisium Anvil, then speak to Makoru in Ruins of Kingsmarch.",
       "drops": [
         "Expedition Pinnacle Uniques",
         "Top-Tier Verisium Rewards"

@@ -12,9 +12,7 @@ const SAFE_TOWN_NAMES = new Set([
   'ziggurat encampment',
   'the ziggurat encampment',
   'ziggurat encampment (past)',
-  'kingsmarch',
-  'ruins of kingsmarch',
-  'the ruins of kingsmarch',
+  'kingsmarch', // not "Ruins of Kingsmarch", where a boss is fought
   'the hideaway',
   'all that remains',
   'ziggurat refuge',
@@ -407,6 +405,27 @@ const CHAR_DEF_MARKERS = [
   /\bRESISTANCES\b/,
 ];
 
+// Headings of the panels that Escape closes instead of opening the game menu. Two panels side by side can be read as
+// one line. The text around a heading never counts: an item, the zone guide or the chat can mention a stash as well.
+const GAME_PANEL_TITLES = [
+  'INVENTORY', 'GUILD STASH', 'STASH', 'PURCHASE ITEMS', 'SELL ITEMS', 'CURRENCY EXCHANGE', 'REFORGING BENCH',
+  'SALVAGE BENCH', 'SKILL GEMS', 'CHARACTER', 'SOCIAL', 'COSMETICS',
+];
+const GAME_PANEL_ROW_RE = new RegExp(`^(?:(?:${GAME_PANEL_TITLES.join('|').replace(/ /g, '\\s+')})(?:\\s+|$))+$`);
+
+/**
+ * The first game panel whose heading stands on a line of its own, or null. Windows often reads the heading after the
+ * chat and after the item under the cursor, so what comes before it says nothing.
+ */
+function findOpenGamePanel(ocrText) {
+  for (const row of String(ocrText || '').split(/\r?\n/)) {
+    const heading = stripEdgeMarks(row);
+    // The game writes its headings with capitals; "stash" or "my stash" in small letters is somebody's sentence.
+    if (/^[A-Z]/.test(heading) && GAME_PANEL_ROW_RE.test(heading.toUpperCase())) return heading.toUpperCase();
+  }
+  return null;
+}
+
 /**
  * Detects whether Path of Exile 2 currently has a left-side or full-screen UI panel open
  * (Stash, Vendor/Merchant, Salvage, Reforge, Currency Exchange, Trade, World Map,
@@ -477,4 +496,5 @@ module.exports = {
   normalizePauseKey,
   detectPoe2PausedFromOcrText,
   detectPoe2LeftPanelFromOcrText,
+  findOpenGamePanel,
 };

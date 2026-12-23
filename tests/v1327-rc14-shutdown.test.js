@@ -197,7 +197,7 @@ test('RC14 hotkeys, F2, chat and the PoB2 engine work again when quitting is cal
 
   await app.waitFor(() => app.helper.sent('WATCH_POE2_KEY').at(-1).arg === 'F2', 'the F2 watcher to come back');
   await flush();
-  assert.ok(app.hotkeys.has('Alt+Q'));
+  assert.ok(app.hotkeys.has('F9'), 'the Ask Item key while the game moves with WASD');
   await app.pollFocus();
   assert.ok(app.hotkeys.has('F5'));
   assert.equal((await app.invoke('overlay:chat-command', '/hideout')).ok, true);

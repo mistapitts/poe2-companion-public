@@ -135,10 +135,10 @@
       title: 'Core Socketable Runes & Azmerian Idols',
       sources: ['poe2db', 'poe2wiki', 'maxroll'],
       items: [
-        { name: 'Iron Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: +20% Increased Physical Damage · Armour: +20% Increased Armour, Evasion & Energy Shield', source: 'Core Drop (Act 1+)', bestFor: 'Physical weapons & high-defense Body Armours/Shields' },
-        { name: 'Desert / Glacial / Storm Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: Adds Flat Fire / Cold / Lightning Attack Damage · Armour: +12% Fire / Cold / Lightning Resistance', source: 'Core Drop (Act 1+)', bestFor: 'Fast resistance capping in Armour or early flat elemental weapon damage' },
-        { name: 'Body / Mind Rune', slot: 'Armour', effect: 'Body: +25 Maximum Life · Mind: +25 Maximum Mana (Weapon: Leech)', source: 'Core Drop (Act 1+)', bestFor: 'Early campaign Life / Mana pool upgrades once resists are comfortable' },
-        { name: 'Storm / Vision / Inspiration Runes', slot: 'Weapon / Armour', effect: 'Vision: +100 Accuracy (Weapon) / +10% Life & Mana Recovery from Flasks · Inspiration: +15% Mana Regen', source: 'Core Drop (Act 1+)', bestFor: 'Fixing Accuracy on Attack builds or Mana sustain on Casters' },
+        { name: 'Iron Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: 16% increased Physical Damage · Armour: 16% increased Armour, Evasion & Energy Shield (Lesser 14% · Greater 18% · Perfect 20%)', source: 'Core Drop (Act 1+)', bestFor: 'Physical weapons & high-defense Body Armours/Shields' },
+        { name: 'Desert / Glacial / Storm Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: Adds Flat Fire / Cold / Lightning Attack Damage · Armour: +14% Fire / Cold / Lightning Resistance (Lesser 10% · Greater 18% · Perfect 22%)', source: 'Core Drop (Act 1+)', bestFor: 'Fast resistance capping in Armour or early flat elemental weapon damage' },
+        { name: 'Body / Mind Rune', slot: 'Armour', effect: 'Body: +60 Maximum Life · Mind: +30 Maximum Mana (Weapon: Leeches 6% of Physical Damage as Life / Mana)', source: 'Core Drop (Act 1+)', bestFor: 'Early campaign Life / Mana pool upgrades once resists are comfortable' },
+        { name: 'Vision / Inspiration Rune', slot: 'Weapon / Armour', effect: 'Vision: +90 Accuracy (Weapon) / 12% increased Life & Mana Recovery from Flasks (Armour) · Inspiration: 15% increased Mana Regeneration (Armour)', source: 'Core Drop (Act 1+)', bestFor: 'Fixing Accuracy on Attack builds or Mana sustain on Casters' },
         { name: 'Azmerian Spirit Idols (Bear, Owl, Fox, Stag, Rabbit, Boar)', slot: 'Armour / Weapons', effect: 'Specialized endgame socketables from Azmerian Wisps granting niche offensive, Spirit, Charm, or defensive bonuses.', source: 'Azmerian Wisps (Campaign & Atlas Maps)', bestFor: 'Endgame min-maxing once core resists & damage sockets are solved' },
       ],
     },
@@ -235,7 +235,71 @@
     };
   }
 
-  const ACT6_DREAM_NAMES = ["Asala's Dream", "Doryani's Dream", "Tavakai's Dream"];
+  // Parts of the campaign whose branches can be played in any order. The step numbers follow only one of those orders.
+  // `endsOnVisit`: unless the log tells more, a branch counts as played once its last zone was entered.
+  const PARALLEL_BRANCHES = [
+    {
+      opensAt: 'Mastodon Badlands',
+      branches: [
+        ['Mastodon Badlands', 'The Bone Pits'],
+        ['Keth', 'The Lost City', 'Buried Shrines'],
+        ['Valley of the Titans', 'The Titan Grotto'],
+      ],
+    },
+    {
+      opensAt: 'Isle of Kin',
+      branches: [
+        ['Isle of Kin', 'Volcanic Warrens'],
+        ['Whakapanu Island', 'Singing Caverns', 'Eye of Hinekora', 'Halls of the Dead', 'Trial of the Ancestors'],
+        ['Kedge Bay', "Journey's End"],
+        ['Shrike Island', 'Abandoned Prison', 'Solitary Confinement'],
+        ['Arastas', 'The Excavation'],
+        ['Ngakanu', 'Heart of the Tribe'],
+      ],
+    },
+    {
+      opensAt: 'Corrupted Expanse',
+      branches: [["Asala's Dream"], ["Doryani's Dream"], ["Tavakai's Dream"]],
+      endsOnVisit: true,
+    },
+  ];
+  // The log watcher knows the dialogue that ends these. When it reported one branch but not another, that one is unfinished.
+  const REPORTED_ENDS = new Set([
+    'volcanic warrens', 'solitary confinement', 'the excavation', 'heart of the tribe', "asala's dream", "doryani's dream", "tavakai's dream",
+  ]);
+
+  /** The step to play now where branches can be played in any order (`isOpen`: it is in one of them), or null anywhere else. */
+  function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder }) {
+    const stepOf = (name) => steps.find((z) => norm(z.name) === norm(name));
+    const isReached = (z) => effectiveOrder >= z.stepOrder || visited.has(norm(z.name)) || completed.has(norm(z.name));
+    for (const { opensAt, branches: names, endsOnVisit } of PARALLEL_BRANCHES) {
+      const branches = names.map((branch) => branch.map(stepOf).filter(Boolean)).filter((branch) => branch.length);
+      const members = branches.flat();
+      const firstOrder = stepOf(opensAt)?.stepOrder;
+      if (!members.length || !(effectiveOrder >= firstOrder)) continue;
+      const lastOrder = Math.max(...members.map((z) => z.stepOrder));
+      const later = steps.filter((z) => z.stepOrder >= lastOrder && !members.includes(z));
+      if (later.some(isReached)) continue;
+
+      const branchOf = (key) => branches.find((branch) => branch.some((z) => norm(z.name) === key));
+      const standing = branchOf(norm(guide?.name));
+      const latest = standing || branchOf([...visited].reverse().find(branchOf));
+      const isReporting = members.some((z) => reported.has(norm(z.name)));
+      const isPlayed = (branch) => {
+        const end = norm(branch[branch.length - 1].name);
+        if (completed.has(end)) return true;
+        if (branch === standing || !visited.has(end) || (isReporting && REPORTED_ENDS.has(end))) return false;
+        return Boolean(endsOnVisit) || branch !== latest;
+      };
+      const open = branches.filter((branch) => !isPlayed(branch));
+      const branch = [latest, branchOf(norm(steps.find((z) => z.stepOrder === effectiveOrder)?.name)), open[0]].find((b) => open.includes(b));
+      if (!branch) return later[0] ? { step: later[0], isOpen: false } : null;
+      const here = branch.findIndex((z) => norm(z.name) === norm(guide?.name));
+      const reached = branch.reduce((at, z, i) => (completed.has(norm(z.name)) ? i + 1 : visited.has(norm(z.name)) ? i : at), 0);
+      return { step: branch[Math.max(here, reached)], isOpen: true };
+    }
+    return null;
+  }
 
   function hasWaypoint(zone) {
     if (!zone) return false;
@@ -274,11 +338,10 @@
       const kb = norm(b);
       if (!byKey.has(ka) || !byKey.has(kb) || ka === kb) return;
       if (!adj.has(ka)) adj.set(ka, new Set());
-      if (!adj.has(kb)) adj.set(kb, new Set());
       adj.get(ka).add(kb);
-      adj.get(kb).add(ka);
     };
 
+    // One way only: many boss arenas have a portal to town that does not lead back in.
     for (const z of allZones || []) {
       for (const c of z.connectedZones || []) addEdge(z.name, c);
     }
@@ -419,34 +482,32 @@
         }
       }
     }
-    const effectiveOrder =
-      typeof charProgress?.manualStepOrder === 'number' && charProgress.manualStepOrder > 0
-        ? charProgress.manualStepOrder
-        : autoFurthestOrder;
+    const reported = new Set((charProgress?.completedDialogueZones || []).map(norm)); // by the log
+    const completed = new Set([...reported, ...(charProgress?.stepsMarkedDone || []).map(norm)]); // or by the player
 
     const allOrderedSteps = (allZones || [])
       .filter((z) => typeof z.stepOrder === 'number')
       .sort((a, b) => a.stepOrder - b.stepOrder);
+    const requiredSteps = allOrderedSteps.filter((z) => !OPTIONAL_BRANCH_ZONES.has(norm(z.name)));
+
+    // Once the player has moved past the last step, a choice of that step means it is done.
+    const lastOrder = campaignSteps[campaignSteps.length - 1]?.stepOrder;
+    const afterCampaign = allOrderedSteps.find((z) => z.stepOrder > lastOrder && (visited.has(norm(z.name)) || norm(z.name) === norm(guide?.name)));
+    const manualStepOrder = Number(charProgress?.manualStepOrder) || 0;
+    const hasManualOverride = manualStepOrder > 0 && !(afterCampaign && manualStepOrder >= lastOrder);
+    const effectiveOrder = hasManualOverride ? manualStepOrder : Math.max(autoFurthestOrder, afterCampaign?.stepOrder || 0);
+
     let activeCampaignStep =
       campaignSteps.find((z) => z.stepOrder === effectiveOrder) ||
       allOrderedSteps.find((z) => z.stepOrder === effectiveOrder) ||
       campaignSteps.filter((z) => z.stepOrder <= effectiveOrder).pop() ||
       null;
-
-    // Non-linear Act 6 Companion Dreams (Asala / Doryani / Tavakai can be done in ANY order!)
-    // Never loop back to Tavakai's Dream once visited — route to whichever Dream(s) remain, then Oriana's Dream!
-    const hasManualOverrideCheck =
-      typeof charProgress?.manualStepOrder === 'number' && charProgress.manualStepOrder > 0;
-    const inAct6DreamPhase = !hasManualOverrideCheck && effectiveOrder >= 53 && effectiveOrder <= 56;
-    if (inAct6DreamPhase) {
-      const unvisitedDreams = ACT6_DREAM_NAMES.filter((dn) => !visited.has(norm(dn)));
-      if (unvisitedDreams.length > 0) {
-        const nextDreamZone = (allZones || []).find((z) => norm(z.name) === norm(unvisitedDreams[0]));
-        if (nextDreamZone) activeCampaignStep = nextDreamZone;
-      } else {
-        const orianaZone = (allZones || []).find((z) => norm(z.name) === norm("Oriana's Dream"));
-        if (orianaZone) activeCampaignStep = orianaZone;
-      }
+    const parallel = hasManualOverride ? null : findParallelStep({ guide, steps: requiredSteps, visited, completed, reported, effectiveOrder });
+    const parallelStep = parallel?.step;
+    if (parallelStep) {
+      activeCampaignStep = parallelStep;
+    } else if (!hasManualOverride && completed.has(norm(activeCampaignStep?.name))) {
+      activeCampaignStep = requiredSteps.find((z) => z.stepOrder >= effectiveOrder && !completed.has(norm(z.name))) || activeCampaignStep;
     }
 
     if (!guide) {
@@ -462,8 +523,6 @@
 
     // 1. Check explicit multi-stage revisit rules on this zone (e.g. Town or Grelwood right after Red Vale)
     // NEVER let an older questStage overwrite a manual step override or a character who has already progressed past it!
-    const hasManualOverride =
-      typeof charProgress?.manualStepOrder === 'number' && charProgress.manualStepOrder > 0;
     const zoneOrderByName = new Map();
     for (const z of allZones || []) {
       if (typeof z.stepOrder === 'number') zoneOrderByName.set(norm(z.name), z.stepOrder);
@@ -472,7 +531,7 @@
     let stageOverride = null;
     if (!hasManualOverride && Array.isArray(guide.questStages)) {
       for (const st of guide.questStages) {
-        const reqList = st.ifVisited || (st.whenCompleted ? [st.whenCompleted] : []);
+        const reqList = st.ifVisited || [];
         const blockerList = st.unlessVisited || [];
         const reqMet = reqList.length > 0 && reqList.every((zName) => visited.has(norm(zName)));
         const blockersClear = blockerList.every((zName) => {
@@ -498,23 +557,19 @@
     //   should see the LOCAL zone tips, boss, buff & Runestone FIRST instead of a 22-node route to Nexus!
     // - Optional side branches (Grand Arena, Blighted Crypt, Venom Crypts, etc.) should show local tips while inside!
     const zoneOrder = typeof guide.stepOrder === 'number' ? guide.stepOrder : 0;
-    const isEndgameBacktrack = !hasManualOverride && effectiveOrder >= 59 && zoneOrder > 0 && zoneOrder < 59;
+    const isEndgameBacktrack = !hasManualOverride && effectiveOrder >= 59 && zoneOrder > 0 && zoneOrder < 59
+      && Boolean(afterCampaign || guide.act !== activeCampaignStep?.act);
     const isInsideOptionalBranch = OPTIONAL_BRANCH_ZONES.has(norm(guide.name));
-    const isAct6ExpanseRouting =
-      inAct6DreamPhase &&
-      (norm(guide.name) === 'corrupted expanse' || norm(guide.name) === 'all that remains') &&
-      activeCampaignStep &&
-      norm(activeCampaignStep.name) !== norm(guide.name);
     const isRevisitingEarlier =
       !stageOverride &&
       !guide.isEndgameBossMap &&
       !isEndgameBacktrack &&
       !isInsideOptionalBranch &&
-      (isAct6ExpanseRouting || (
-        effectiveOrder > 0 &&
-        zoneOrder > 0 &&
-        (hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder)
-      ));
+      effectiveOrder > 0 &&
+      zoneOrder > 0 &&
+      (parallelStep
+        ? effectiveOrder >= zoneOrder && norm(parallelStep.name) !== norm(guide.name)
+        : hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
 
     const routeTargetName = stageOverride?.nextZone
       ? stageOverride.nextZone
@@ -537,7 +592,11 @@
     return {
       stageOverride,
       activeCampaignStep,
-      effectiveOrder,
+      // Where the step buttons start. After the campaign that is the last step, because a choice of it does not hold then.
+      effectiveOrder: afterCampaign ? Math.min(effectiveOrder, lastOrder) : parallel && !parallel.isOpen ? parallelStep.stepOrder : effectiveOrder,
+      // Set where branches can be played in any order. There the next number may skip a branch, so the check mark must
+      // add this name to `stepsMarkedDone` instead of choosing a number.
+      openBranchStep: parallel?.isOpen ? parallelStep.name : null,
       isRevisitingEarlier,
       routeToQuest,
       infoPendingBanner,
@@ -660,7 +719,7 @@
         attacks: Array.isArray(z.bossTips?.attacks) ? z.bossTips.attacks.slice() : [],
         drops: [
           ...(z.chaseDrops || []),
-          ...(z.rewards || []).filter((r) => r.permanent).map((r) => `★ ${r.reward}`),
+          ...(z.rewards || []).filter((r) => r.permanent && !r.notFromBoss).map((r) => `★ ${r.reward}`),
         ],
         sources: Array.isArray(z.sources) ? z.sources.slice() : [],
         infoPending: Boolean(z.infoPending),
@@ -1000,7 +1059,9 @@
         }
       }
       const rewardSources = (charProgress?.rewardSources && typeof charProgress.rewardSources === 'object') ? charProgress.rewardSources : {};
-      const doneCount = perms.filter(({ r }) => r.id && checked.has(r.id)).length;
+      const countDone = (list) => `${list.filter(({ r }) => r.id && checked.has(r.id)).length} / ${list.length}`;
+      const campaignPerms = perms.filter(({ z }) => typeof z.act === 'number');
+      const endgamePerms = perms.filter(({ z }) => typeof z.act !== 'number');
       const summary = document.createElement('div');
       summary.className = 'inbox-header-note';
       summary.style.flexDirection = 'column';
@@ -1008,7 +1069,7 @@
       summary.style.gap = '4px';
       summary.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span><strong>Permanent Campaign Buffs Collected:</strong> ${doneCount} / ${perms.length} (saved per character)</span>
+          <span><strong>Permanent Campaign Buffs Collected:</strong> ${countDone(campaignPerms)}${endgamePerms.length ? ` · <strong>Endgame:</strong> ${countDone(endgamePerms)}` : ''} (saved per character)</span>
           <span class="muted small">Stat buffs auto-sync from Path of Building 2 · +2 Passive books auto-check live from Client.txt</span>
         </div>
         ${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'pathofexilegg', 'poevault', 'maxroll'], sourceDirectory)}
@@ -1117,7 +1178,7 @@
               lines: [
                 '<strong>1st Set (2 pts):</strong> Act 2 <em>Traitor\'s Passage</em> → kill Balbala for green Djinn Barya → clear <strong>1-Floor Trial of the Sekhemas</strong> (Lv 22).',
                 '<strong>2nd Set (4 pts):</strong> Act 3 <em>Chimeral Wetlands</em> → kill Xyclucian for green Inscribed Ultimatum → clear <strong>4-Room Trial of Chaos</strong> (Lv 38) <em>OR</em> a 2-Floor Sekhemas.',
-                '<strong>3rd Set (6 pts):</strong> Drop &amp; clear a <strong>3-Floor Djinn Barya (Area Lv 60+)</strong> <em>OR</em> a <strong>7-Room Inscribed Ultimatum (Area Lv 65+)</strong>.',
+                '<strong>3rd Set (6 pts):</strong> Drop &amp; clear a <strong>3-Floor Djinn Barya (Area Lv 60+)</strong> <em>OR</em> a <strong>10-Room Inscribed Ultimatum (Lv 75+)</strong>.',
                 '<strong>4th Set (8 pts):</strong> Clear a <strong>4-Floor Djinn Barya (Lv 75+, defeat Zarokh)</strong> <em>OR</em> a <strong>10-Room Ultimatum (Lv 75+) + defeat Trialmaster</strong> using 3 Fate fragments.',
               ],
             },
@@ -1233,7 +1294,7 @@
             { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Frayed Map Piece 2/4)', detail: 'Search the Petrified Pirate on Whakapanu Island, then hand it to Dannig in Kingsmarch.' },
             { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Ripped Map Piece 3/4)', detail: "Open Dead Man's Chest at Smuggler's Stash in Kedge Bay, then hand it to Dannig in Kingsmarch." },
             { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Ragged Map Piece 4/4)', detail: 'Click the Impaled Karui at the Corpse Nest on Shrike Island, then hand it to Dannig in Kingsmarch.' },
-            { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Plunder's Point / Deserted Post → Kingsmarch Verisium Anvil", detail: "Turn in all 4 Map Pieces to Dannig in Kingsmarch, sail to Plunder's Point, clear the Expedition, enter Deserted Post & summon Farrow, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!" },
+            { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Plunder's Point / Deserted Post → Kingsmarch Verisium Anvil", detail: "Turn in all 4 Map Pieces to Dannig in Kingsmarch, sail with Makoru to Plunder's Point, clear the Expedition, enter Deserted Post & summon Farrow, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!" },
           ],
         },
         {
@@ -1260,21 +1321,27 @@
       ];
 
       const vMap = (verisiumProgress && typeof verisiumProgress === 'object') ? verisiumProgress : {};
+      const isDoneStatus = (st) => st === 'manual' || st === 'verified' || st === 'auto';
       const getItemState = (it) => {
         const rec = vMap[it.id];
+        const vault = vMap.v_a4_vault?.status;
+        if (it.kind === 'map_piece' && isDoneStatus(vault) && !isDoneStatus(rec?.status) && rec?.status !== 'manual_off') {
+          return { status: vault === 'manual' ? 'manual' : 'auto', evidence: "Plunder's Point is done, and it opens only with all 4 Map Pieces." };
+        }
         if (rec && rec.status) return rec;
         if (it.kind !== 'ancient_rune' && visited.has(norm(it.zone))) {
           return { status: 'visited', evidence: 'You visited this zone — double-check if you picked up the Map Piece / completed Plunder\'s Point!' };
         }
         return { status: 'missing', evidence: '' };
       };
-      const isDoneStatus = (st) => st === 'manual' || st === 'verified' || st === 'auto';
 
       const campaignItems = stages[0].items;
       const campaignDone = campaignItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
       const ancientItems = stages[1].items;
       const ancientDone = ancientItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
-      const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status)) || null;
+      // Whoever has been to Plunder's Point has no more use for the way there.
+      const wasAtVault = !['missing', 'manual_off'].includes(getItemState(campaignItems.find((it) => it.kind === 'vault')).status);
+      const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status) && !(wasAtVault && it.kind === 'map_piece')) || null;
       const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
 
       // Determine player's live read-only Runeshape Tome keybind from poe2_production_Config.ini

@@ -232,7 +232,7 @@ test('RC14 the setup prompt of a feature that is paused is not copied, and the m
   await page.click('agent-copy-prompt-btn');
   const [ask, everythingElse] = copied();
   for (const prompt of [ask, everythingElse]) {
-    assert.match(prompt, /watcher for Ask AI \(askAi\), Quick Goal Help \(goalTriage\), Upgrade Shopper \(upgradeShopper\) .*status=open&feature=askAi,goalTriage,upgradeShopper\)/s);
+    assert.match(prompt, /watcher for Ask AI \(askAi\), Quick Goal Help \(goalTriage\), Upgrade Shopper \(upgradeShopper\) .*status=open&feature=askAi,goalTriage,upgradeShopper,mainAgent\)/s);
   }
   for (const prompt of copied()) {
     assert.ok(prompt.includes(path.join(main, 'questions')));

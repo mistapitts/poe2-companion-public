@@ -11,7 +11,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-test-env-'));
 const home = path.join(root, 'home');
 const inboxDir = path.join(root, 'inbox');
 const answersDir = path.join(root, 'answers');
-for (const dir of [path.join(home, 'Documents'), inboxDir, answersDir]) fs.mkdirSync(dir, { recursive: true });
+// Without a Local AppData folder in its home, PowerShell writes its cache into the current directory, the repository.
+for (const dir of [path.join(home, 'Documents'), path.join(home, 'AppData', 'Local'), inboxDir, answersDir]) fs.mkdirSync(dir, { recursive: true });
 
 // APPDATA, LOCALAPPDATA and Program Files stay as they are: tests that need a real Path of
 // Building 2 only look for its install folder there and skip when it is missing.

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { StringDecoder } = require('string_decoder');
+const { USABLE_TEMP_PS } = require('./powershell-temp');
 
 function isVirtualAsarPath(targetPath) {
   return /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(String(targetPath || ''));
@@ -36,6 +37,9 @@ const CLIPBOARD_RECOVERY_WAIT_MS = 9000;
 const focusDeadline = () => String(Date.now() + 600);
 // The local hub accepts screenshots up to this size.
 const MAX_FRAME_BYTES = 5 * 1024 * 1024;
+// A native helper that stops this often within a minute of starting is replaced by the PowerShell fallback for a while.
+const MAX_QUICK_EXITS = 3;
+const QUICK_EXIT_MS = 60 * 1000;
 
 /**
  * Lightweight persistent Windows helper bridge for native window inspection,
@@ -58,7 +62,13 @@ class WindowsInputBridge {
     this.nativeFailed = false;
     this._poe2KeyListeners = new Set();
     this._foregroundWatchLostListeners = new Set();
+    this._foregroundChangedListeners = new Set();
     this._activeForegroundKey = '';
+    this._quickNativeExits = 0;
+    // The last look at the game found that it runs as administrator, where Windows drops our key presses.
+    this.gameRunsAsAdmin = false;
+    // Only the native helper can read items and press keys, and it is not the one that answered.
+    this.isNativeHelperMissing = false;
     this._shuttingDown = false;
     // While a chat command is being sent, it is on the clipboard instead of what the player copied.
     // It can stay there for longer when another program blocks the clipboard.
@@ -82,6 +92,12 @@ class WindowsInputBridge {
     return () => this._foregroundWatchLostListeners.delete(cb);
   }
 
+  // Another window came to the front (native helper only; the fallback cannot tell).
+  onForegroundChanged(cb) {
+    if (typeof cb === 'function') this._foregroundChangedListeners.add(cb);
+    return () => this._foregroundChangedListeners.delete(cb);
+  }
+
   _emitForegroundWatchLost(reason = '') {
     for (const fn of this._foregroundWatchLostListeners) {
       try { fn(reason); } catch { /* ignore */ }
@@ -98,21 +114,27 @@ class WindowsInputBridge {
     this.decoder = new StringDecoder('utf8');
 
     const nativeExe = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : this._resolveNativeHelperPath();
+    this.usingNativeHelper = false;
     if (nativeExe) {
       this.nativeFailed = false;
-      this.usingNativeHelper = true;
-      this.proc = this._spawnImpl(nativeExe, [], {
-        stdio: ['pipe', 'pipe', 'ignore'],
-        windowsHide: true,
-      });
-    } else {
-      this.usingNativeHelper = false;
-      this._startPowerShellFallback();
+      try {
+        this.proc = this._spawnImpl(nativeExe, [], {
+          stdio: ['pipe', 'pipe', 'ignore'],
+          windowsHide: true,
+        });
+        this.usingNativeHelper = true;
+      } catch {
+        // Windows refuses a blocked or damaged program at once ("spawn UNKNOWN"), without an 'error' event.
+        this.nativeFailed = true;
+        this.nativeRetryAfter = Date.now() + 60_000;
+      }
     }
+    if (!this.proc) this._startPowerShellFallback();
 
     if (!this.proc) return;
 
     const spawnedProc = this.proc;
+    const spawnedAt = Date.now();
     const wasNative = this.usingNativeHelper;
     const myGen = (this._procGen = (this._procGen || 0) + 1);
     const isCurrentProc = () => this.proc === spawnedProc && this._procGen === myGen;
@@ -151,6 +173,11 @@ class WindowsInputBridge {
         const [status, idStr, ...rest] = line.split('|');
         if (status === 'EVENT') {
           const [keyName = '', identity = ''] = rest;
+          if (idStr === 'FOREGROUND' && !this._shuttingDown) {
+            for (const fn of this._foregroundChangedListeners) {
+              try { fn(); } catch { /* ignore */ }
+            }
+          }
           if (idStr === 'POE2_KEY' && !this._shuttingDown && keyName && /^\d+:\d+$/.test(identity)) {
             for (const fn of this._poe2KeyListeners) {
               try { fn({ key: keyName, identity }); } catch { /* ignore */ }
@@ -174,6 +201,7 @@ class WindowsInputBridge {
       if (!isCurrent) return;
       this.proc = null;
       this.usingNativeHelper = false;
+      if (wasNative && !this._shuttingDown) this._noteNativeExit(Date.now() - spawnedAt);
       if (this._activeForegroundKey) this._emitForegroundWatchLost('helper-exited');
     });
 
@@ -193,6 +221,15 @@ class WindowsInputBridge {
     }
   }
 
+  // Nobody asked the native helper to stop. If it keeps doing so, the fallback takes over and the native one is
+  // tried again after 1, 2, 4 ... up to 15 minutes.
+  _noteNativeExit(livedMs) {
+    this._quickNativeExits = livedMs < QUICK_EXIT_MS ? this._quickNativeExits + 1 : 1;
+    if (this._quickNativeExits < MAX_QUICK_EXITS) return;
+    this.nativeFailed = true;
+    this.nativeRetryAfter = Date.now() + Math.min(15 * 60_000, 60_000 * 2 ** (this._quickNativeExits - MAX_QUICK_EXITS));
+  }
+
   _noteClipboardLost() {
     if (this.isBorrowingClipboard || this._clipboardAtRisk) {
       if (this._shuttingDown) {
@@ -209,6 +246,7 @@ class WindowsInputBridge {
 
   _startPowerShellFallback() {
     const psScript = `
+${USABLE_TEMP_PS}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName Microsoft.VisualBasic
 Add-Type @"
@@ -220,6 +258,7 @@ public static class WinUser32 {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
@@ -256,7 +295,18 @@ function Await-WinRt($op, $resultType) {
   return $task.Result
 }
 
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# PoE 1 and its Path of Building have nearly the same names as the PoE 2 ones.
+function Find-Poe2 {
+  Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowTitle -eq 'Path of Exile 2' } | Select-Object -First 1
+}
+function Find-Pob2 {
+  # With two of them open, the player works in the one in front.
+  $inFront = [WinUser32]::GetForegroundWindow()
+  Get-Process | Where-Object { ($_.ProcessName -match '^Path of Building.*PoE ?2' -or $_.MainWindowTitle -match 'Path of Building [(]PoE2[)]') -and $_.MainWindowHandle -ne [IntPtr]::Zero } |
+    Sort-Object { $_.MainWindowHandle -ne $inFront } | Select-Object -First 1
+}
+
+[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $parts = $line.Split('|', 3)
   $reqId = $parts[0]
@@ -273,13 +323,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       [void][WinUser32]::GetWindowText($h, $sb, 256)
       & $reply 'OK' $sb.ToString()
     } elseif ($cmd -eq 'POE_RUNNING') {
-      $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
-      & $reply 'OK' $(if ($p) { '1' } else { '0' })
+      & $reply 'OK' $(if (Find-Poe2) { '1' } else { '0' })
     } elseif ($cmd -eq 'POE_PATH') {
-      $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path } | Select-Object -First 1 -ExpandProperty Path
-      & $reply 'OK' $(if ($p) { $p } else { '' })
+      $p = Find-Poe2
+      if (-not ($p -and $p.Path)) { $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.Path -match 'Path of Exile 2' } | Select-Object -First 1 }
+      & $reply 'OK' $(if ($p) { $p.Path } else { '' })
     } elseif ($cmd -eq 'FOCUS_POE') {
-      $p = Get-Process | Where-Object { $_.ProcessName -match '^PathOfExile' -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      $p = Find-Poe2
       if ($p) {
         try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
         try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
@@ -288,7 +338,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'POB_WINDOW') {
-      $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      $p = Find-Pob2
       if ($p) {
         $rect = New-Object WinUser32+RECT
         $okRect = [WinUser32]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
@@ -306,8 +356,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'FOCUS_POB') {
-      $p = Get-Process | Where-Object { ($_.ProcessName -match 'Path of Building' -or $_.MainWindowTitle -match 'Path of Building \(PoE2\)') -and $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+      $p = Find-Pob2
       if ($p) {
+        if ([WinUser32]::IsIconic($p.MainWindowHandle)) { [void][WinUser32]::ShowWindowAsync($p.MainWindowHandle, 9) }
         try { [void][WinUser32]::SetForegroundWindow($p.MainWindowHandle) } catch {}
         try { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) } catch {}
         & $reply 'OK' 'focused'
@@ -315,8 +366,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         & $reply 'OK' 'not-found'
       }
     } elseif ($cmd -eq 'OCR_FILE') {
-      if (-not (Test-Path -LiteralPath $arg) -or -not (Ensure-WinRtOcr)) {
-        & $reply 'OK' ''
+      if (-not (Test-Path -LiteralPath $arg)) {
+        & $reply 'OK' 'OCR_ERROR'
+      } elseif (-not (Ensure-WinRtOcr)) {
+        & $reply 'OK' 'OCR_UNAVAILABLE'
       } else {
         $sf = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($arg)) ([Windows.Storage.StorageFile])
         $stream = Await-WinRt ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -414,14 +467,24 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     });
   }
 
-  async getActiveWindowTitle() {
+  /** The title of the window in front, or `whenUnknown` if the helper did not answer. */
+  async getActiveWindowTitle({ whenUnknown = '' } = {}) {
     const res = await this._send('TITLE');
-    return res.ok ? res.value : '';
+    return res.ok ? res.value : whenUnknown;
   }
 
   async getForegroundPoe2Identity() {
     const res = await this._send('POE_FOREGROUND_ID');
+    this.gameRunsAsAdmin = Boolean(res.ok && res.value === 'runs-as-admin');
+    this.isNativeHelperMissing = !res.ok && res.value === 'verified-native-helper-required';
     return res.ok && /^\d+:\d+$/.test(res.value) ? res.value : null;
+  }
+
+  /** The monitor the game is on, in real pixels (not scaled by the Windows display setting), or null. */
+  async getPoe2MonitorArea() {
+    const res = await this._send('POE_MONITOR', '', 800);
+    const [x, y, width, height] = res.ok ? String(res.value).split(',').map(Number) : [];
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
   }
 
   onForegroundScopedKey(cb) {
@@ -581,22 +644,41 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return Boolean(res.ok && res.value === 'focused');
   }
 
-  async ocrImageFile(filePath, timeoutMs = 1050) {
-    if (!filePath) return null;
+  /**
+   * Reads the text in a picture. `unavailable` means that Windows has no text recognition for the player's languages,
+   * so another try with a better picture cannot help.
+   */
+  async readImageText(filePath, timeoutMs = 1050) {
+    const none = { text: null, unavailable: false };
+    if (!filePath) return none;
     const res = await this._send('OCR_FILE', filePath, timeoutMs);
-    if (!res.ok) return null;
-    const val = String(res.value || '').trim();
-    if (!val || val === 'OCR_UNAVAILABLE' || val === 'OCR_TIMEOUT' || val === 'OCR_ERROR' || val === 'OCR_EMPTY') {
-      return null;
+    const val = res.ok ? String(res.value || '').trim() : '';
+    if (val === 'OCR_UNAVAILABLE') return { text: null, unavailable: true };
+    if (!val || val === 'OCR_TIMEOUT' || val === 'OCR_ERROR' || val === 'OCR_EMPTY') return none;
+    return { text: val.startsWith('B64:') ? Buffer.from(val.slice(4), 'base64').toString('utf8') : val, unavailable: false };
+  }
+
+  async ocrImageFile(filePath, timeoutMs = 1050) {
+    return (await this.readImageText(filePath, timeoutMs)).text;
+  }
+
+  /**
+   * Whose content is on the clipboard now. `ownWrite`: the app itself put it there (a chat command, or the player's
+   * earlier content coming back). `recoveryPending`: the player's content may still have to be put back.
+   */
+  async getClipboardState() {
+    const res = await this._send('CLIP_STATE', '', 500);
+    const [, sequence, own, pending] = (res.ok && /^(\d+),([01]),([01])$/.exec(String(res.value).trim())) || [];
+    if (sequence) {
+      if (!this.isBorrowingClipboard) this._clipboardAtRisk = pending === '1';
+      return { sequence: Number(sequence) || null, ownWrite: own === '1', recoveryPending: pending === '1' };
     }
-    if (val.startsWith('B64:')) {
-      try {
-        return Buffer.from(val.slice(4), 'base64').toString('utf8');
-      } catch {
-        return null;
-      }
-    }
-    return val;
+    return {
+      // Nothing else is worth asking a helper that did not answer in time. The fallback does not know the question.
+      sequence: res.value === 'timeout' ? null : await this.getClipboardSequenceNumber(),
+      ownWrite: false,
+      recoveryPending: this.isBorrowingClipboard || this._clipboardAtRisk,
+    };
   }
 
   async getClipboardSequenceNumber() {

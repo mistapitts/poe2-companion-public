@@ -1360,7 +1360,7 @@ test('RC14 Coach JSON: a single-model Council turn accepts a stray bracket and r
     fetchImpl: async () => ({ ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] }) }),
   });
   assert.equal(parseStructuredCoachJson((await run(`${laneBGood}]`)).text).answer, 'Keep Spark');
-  await assert.rejects(run(`${laneBGood} or maybe ${laneBOther}`), /structured JSON/);
+  await assert.rejects(run(`${laneBGood} or maybe ${laneBOther}`), /could not be read/);
 });
 
 const laneBMemoryStored = [
@@ -1805,15 +1805,16 @@ test('RC14 Knowledge Base: Act references are read as complete lists, ranges and
     }
   }
   const headings = kb.selectAutoAnswerHits('What are the permanent buffs in Acts IV-VI?').map((hit) => hit.heading);
-  assert.equal(headings.length, 2);
+  assert.equal(headings.length, 3);
   assert.match(headings[0], /^Act 4 /);
-  assert.match(headings[1], /^Act 5 & Act 6 /);
+  assert.match(headings[1], /^Act 5 /);
+  assert.match(headings[2], /^Act 6 /);
 });
 
 test('RC14 Knowledge Base: a question that names no Act is answered for every Act or for the one it is about', (t) => {
   const kb = laneBKnowledgeBase(t);
   const acts = (question, zone) => kb.selectAutoAnswerHits(question, { zone }).map((hit) => hit.heading.match(/^Act \d(?: & Act \d)?/)?.[0]);
-  const everyAct = ['Act 1', 'Act 2', 'Act 3', 'Act 3', 'Act 4', 'Act 5 & Act 6'];
+  const everyAct = ['Act 1', 'Act 2', 'Act 3', 'Act 3', 'Act 4', 'Act 5', 'Act 6'];
   for (const question of ['permanent buffs list', 'which act I can get permanent buffs', 'Which permanent buffs can I get?', 'All permanent campaign buffs']) {
     assert.deepEqual(acts(question), everyAct, question);
   }

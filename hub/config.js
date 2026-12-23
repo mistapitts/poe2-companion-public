@@ -48,6 +48,9 @@ const RETIRED_MODEL_MIGRATIONS = Object.freeze({
   gemini: {
     'gemini-2.5-flash': PROVIDERS.gemini.defaultModel,
   },
+  xai: {
+    'grok-3-mini': PROVIDERS.xai.defaultModel,
+  },
   openrouter: {
     'google/gemini-2.5-flash': PROVIDERS.openrouter.defaultModel,
   },
@@ -230,11 +233,47 @@ function usableFeatureInboxes(featureInboxes, singleInbox) {
   return Object.fromEntries(Object.entries(featureInboxes || {}).map(([key, dir]) => [key, dir && unsupportedFolderReason(dir) ? '' : dir]));
 }
 
-function loadConfig(settingsPath) {
+/**
+ * Reads the settings file. `saved` is null when there is no file. `error` says that the file cannot be read right now
+ * (another program holds it), which tells nothing about its content; `broken` says that it holds no settings.
+ */
+function readSettingsFile(settingsPath) {
+  const file = { saved: null, error: null, broken: false };
+  if (!settingsPath) return file;
+  let raw;
+  try {
+    raw = fs.readFileSync(settingsPath, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') file.error = err;
+    return file;
+  }
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) file.saved = parsed;
+  } catch { /* not JSON */ }
+  file.broken = !file.saved;
+  return file;
+}
+
+/**
+ * Replaces the settings that `file` was read from. What could not be read is never overwritten, and a broken file is kept
+ * as a copy. The league this version starts with is not saved, so that a later version can start with the next one.
+ */
+function writeSettingsFile(settingsPath, file, { poe2League, ...data }) {
+  if (file.error) throw file.error;
+  if (file.broken) {
+    const copy = `${settingsPath}.broken-${Math.round(fs.statSync(settingsPath).mtimeMs)}`;
+    if (!fs.existsSync(copy)) fs.copyFileSync(settingsPath, copy);
+  }
+  atomicWriteJson(settingsPath, poe2League === getDefaultConfig().poe2League ? data : { ...data, poe2League });
+  file.broken = false;
+}
+
+function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
   const defaults = getDefaultConfig();
-  if (settingsPath && fs.existsSync(settingsPath)) {
+  const { saved } = file;
+  if (saved) {
     try {
-      const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       const mergedAiModels = { ...defaults.aiModels, ...(saved.aiModels || {}) };
       for (const prov of Object.keys(mergedAiModels)) {
         mergedAiModels[prov] = migrateRetiredModelId(mergedAiModels[prov], prov) || defaults.aiModels[prov];
@@ -303,6 +342,7 @@ function loadConfig(settingsPath) {
         modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: mergedAiModels }),
       };
     } catch {
+      file.broken = true;
       return defaults;
     }
   }
@@ -427,18 +467,50 @@ function applyConfigPatch(current, patch) {
 }
 
 function saveConfig(patch, settingsPath) {
-  const next = applyConfigPatch(loadConfig(settingsPath), patch);
-  atomicWriteJson(settingsPath, next);
+  const file = readSettingsFile(settingsPath);
+  const next = applyConfigPatch(loadConfig(settingsPath, file), patch);
+  writeSettingsFile(settingsPath, file, next);
   return next;
 }
+
+// Stands in place of a ciphertext for a key that the player removed although the environment supplies one.
+const CLEARED_KEY = '';
 
 // The embedded Electron app supplies safeStorage. The standalone Node development
 // server retains the existing config contract without an Electron dependency.
 function createConfigStore(settingsPath, safeStorage) {
+  let lastGood = null;
+  let isUnread = false; // there are settings, but nobody could read them yet
+  let hasWaited = false;
+  // While the file cannot be read or is broken, the settings of this session stay in use.
+  function read() {
+    let file = readSettingsFile(settingsPath);
+    // At the start there are none yet, so a virus scanner or backup program gets half a second to let go of the file.
+    for (let tries = 0; file.error && !lastGood && !hasWaited && tries < 10; tries += 1) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      file = readSettingsFile(settingsPath);
+    }
+    hasWaited = true;
+    isUnread = Boolean(file.error) && !lastGood;
+    if (file.error || file.broken) file.saved = lastGood;
+    else lastGood = file.saved;
+    return file;
+  }
+  function write(file, data) {
+    writeSettingsFile(settingsPath, file, data);
+    lastGood = data;
+  }
+
   if (safeStorage === undefined) {
     return {
-      load: () => ({ ...loadConfig(settingsPath), keyStorageMode: 'plaintext' }),
-      save: (patch) => ({ ...saveConfig(patch, settingsPath), keyStorageMode: 'plaintext' }),
+      isUnread: () => isUnread,
+      load: () => ({ ...loadConfig(settingsPath, read()), keyStorageMode: 'plaintext' }),
+      save: (patch) => {
+        const file = read();
+        const next = applyConfigPatch(loadConfig(settingsPath, file), patch);
+        write(file, next);
+        return { ...next, keyStorageMode: 'plaintext' };
+      },
     };
   }
 
@@ -448,13 +520,7 @@ function createConfigStore(settingsPath, safeStorage) {
       return safeStorage?.isEncryptionAvailable() === true && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
     } catch { return false; }
   }
-  function readDisk() {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch { return {}; }
-  }
-  function persist(cfg, existingEncrypted = {}) {
+  function persist(file, cfg, existingEncrypted) {
     const encryptedApiKeys = { ...existingEncrypted };
     const unencrypted = {};
     let mode = canEncrypt() ? 'encrypted' : 'session-only';
@@ -469,24 +535,27 @@ function createConfigStore(settingsPath, safeStorage) {
       unencrypted[provider] = key;
     }
     const { apiKeys, keyStorageMode, ...diskConfig } = cfg;
-    atomicWriteJson(settingsPath, { ...diskConfig, encryptedApiKeys });
+    write(file, { ...diskConfig, encryptedApiKeys });
     // Only once it is written: after a failed save the earlier keys still have to work.
     for (const provider of Object.keys(sessionKeys)) delete sessionKeys[provider];
     Object.assign(sessionKeys, unencrypted);
     return { ...cfg, keyStorageMode: mode, encryptedApiKeys };
   }
-  function load() {
-    const disk = readDisk();
-    const cfg = loadConfig(settingsPath);
+  function load(file = read()) {
+    const disk = file.saved || {};
+    const cfg = loadConfig(settingsPath, file);
     const encrypted = disk.encryptedApiKeys || {};
     const apiKeys = { ...cfg.apiKeys };
     let mode = canEncrypt() ? 'encrypted' : 'session-only';
     if (mode === 'encrypted') {
       for (const [provider, ciphertext] of Object.entries(encrypted)) {
-        if (!PROVIDERS[provider] || typeof ciphertext !== 'string') continue;
+        if (!PROVIDERS[provider] || typeof ciphertext !== 'string' || ciphertext === CLEARED_KEY) continue;
         try { apiKeys[provider] = safeStorage.decryptString(Buffer.from(ciphertext, 'base64')); }
         catch { mode = 'session-only'; }
       }
+    }
+    for (const provider of Object.keys(PROVIDERS)) {
+      if (encrypted[provider] === CLEARED_KEY) apiKeys[provider] = '';
     }
     Object.assign(apiKeys, sessionKeys);
     const loaded = { ...cfg, apiKeys, keyStorageMode: mode };
@@ -494,7 +563,7 @@ function createConfigStore(settingsPath, safeStorage) {
     // No write is necessary for ordinary encrypted reads.
     if (Object.prototype.hasOwnProperty.call(disk, 'apiKeys') || (canEncrypt() && Object.keys(sessionKeys).length)) {
       try {
-        return persist(loaded, encrypted);
+        return persist(file, loaded, encrypted);
       } catch {
         // The file is read-only or locked. The app works with what it could read, and the next load tries again.
         return { ...loaded, keyStorageMode: Object.values(disk.apiKeys || {}).some(Boolean) ? 'plaintext' : mode };
@@ -503,20 +572,23 @@ function createConfigStore(settingsPath, safeStorage) {
     return loaded;
   }
   function save(patch) {
-    const current = load();
-    const next = applyConfigPatch(current, patch);
-    const encrypted = { ...(readDisk().encryptedApiKeys || {}) };
+    const file = read();
+    if (file.error) throw file.error;
+    const next = applyConfigPatch(load(file), patch);
+    const encrypted = { ...(file.saved?.encryptedApiKeys || {}) };
     // Explicit changes (including a cleared key) discard obsolete ciphertext.
     for (const provider of Object.keys(PROVIDERS)) {
       const directlyChanged = next.aiProvider === provider && patch.apiKey !== undefined && patch.apiKey !== '__KEEP__';
       const mapChanged = patch.apiKeys && patch.apiKeys[provider] !== undefined && patch.apiKeys[provider] !== '__KEEP__';
       if (directlyChanged || mapChanged) {
         delete encrypted[provider];
+        // Without a trace of the clearing, the key from the environment would be back at the next start.
+        if (!next.apiKeys[provider] && getDefaultConfig().apiKeys[provider]) encrypted[provider] = CLEARED_KEY;
       }
     }
-    return persist(next, encrypted);
+    return persist(file, next, encrypted);
   }
-  return { load, save };
+  return { isUnread: () => isUnread, load: () => load(), save };
 }
 
 function maskKey(k) {

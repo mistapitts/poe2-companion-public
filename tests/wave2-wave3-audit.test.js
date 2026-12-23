@@ -98,7 +98,7 @@ test('Wave 3 P0-4, P1-4, P1-6, P1-8, P1-9: Verified 1.0 KB facts (Citadels, Act 
   for (const castle of ['Morukoa Castle', 'Lazarin Castle', 'Rathmire Castle', 'The Sanguar Sanctuary']) {
     assert.ok(byName(castle)?.bossTips?.attacks?.length >= 2, `${castle} must have structured boss attacks`);
   }
-  for (const m of ['Academy', 'Amphitheatre', 'Archives', 'Chasm', 'Docks', 'Mesa']) {
+  for (const m of ['Epitaph', 'Amphitheatre', 'Archives', 'Chasm', 'Docks', 'Mesa']) {
     assert.ok(byName(m), `Missing 1.0 Atlas map: ${m}`);
   }
 });

@@ -23,9 +23,11 @@ async function answerQuestion({
   screenshots = [],
   audioBase64 = null,
   audioMimeType = 'audio/webm',
+  characterName = '',
   kb,
   cfg,
   fetchImpl = fetch,
+  signal = undefined,
 }) {
   const effectiveQuery = String(question || '').trim();
   const hasShots = Boolean(screenshotBase64 || (Array.isArray(screenshots) && screenshots.length));
@@ -33,7 +35,7 @@ async function answerQuestion({
   // Optional instant $0 local KB hit for pure text questions (shared gate with /api/ask)
   if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !hasShots && !audioBase64) {
     const hits = typeof kb?.selectAutoAnswerHits === 'function'
-      ? kb.selectAutoAnswerHits(effectiveQuery, { zone })
+      ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName })
       : [];
     if (hits.length) {
       return kb.formatAutoAnswerResponse(hits, effectiveQuery);
@@ -70,7 +72,7 @@ async function answerQuestion({
     };
   }
 
-  const kbContext = kb.formatContext(`${effectiveQuery} ${zone || ''}`, { maxSections: 4, zone });
+  const kbContext = kb.formatContext(`${effectiveQuery} ${zone || ''}`, { maxSections: 4, zone, characterName });
   const blocks = [];
   if (kbContext) {
     blocks.push(`<LOCAL_POE2_KB>\n${kbContext}\n</LOCAL_POE2_KB>`);
@@ -96,17 +98,26 @@ async function answerQuestion({
     screenshots,
     audioBase64,
     audioMimeType,
+    needsSpeech: !effectiveQuery,
     enableGeminiSearch: cfg.geminiSearchGrounding !== false,
     fetchImpl,
+    signal,
   });
 
   if (res.refused) {
     throw new Error(`${res.provider} (${res.model}) refused to answer this request.`);
   }
   const rawAnswer = String(res.text || '').trim();
-  const finalAnswer = res.truncated
-    ? `${rawAnswer || '(Truncated response from model)'}\n\n> ⚠ *Response reached the model output token limit and may be incomplete.*`
-    : (rawAnswer || '(Empty response from model)');
+  if (!rawAnswer && !res.truncated) {
+    throw new Error(`${meta.name} (${res.model}) sent an empty answer. Ask again, or pick another model in AI Setup.`);
+  }
+  const notices = [
+    res.truncated ? '⚠ *Response reached the model output token limit and may be incomplete.*' : '',
+    audioBase64 && !meta.supportsAudio ? `Your voice clip was left out, because ${meta.name} cannot listen to recordings. Only your typed question was answered.` : '',
+    audioBase64 && providerId === 'openai' && !res.transcript ? 'No words were heard in your voice clip. Only your typed question was answered.' : '',
+    res.searchNotice,
+  ].filter(Boolean);
+  const finalAnswer = [rawAnswer || 'The model stopped before it wrote an answer.', ...notices.map((notice) => `> ${notice}`)].join('\n\n');
   const firstLine = finalAnswer.split('\n').find((l) => l.trim()) || '';
   const tldr = firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '').slice(0, 170);
 
@@ -150,6 +161,8 @@ const MEMORY_PAST_RE = /\b(?:used to|was|were|wanted|liked|loved|originally|prev
 const MEMORY_DROP_LAST_RE = /(?<!\bnot )(?<!\bnever )\b(?:never ?mind|nvm|scratch that|forget (?:it|that|what i said|about (?:it|that))|cancel that|ignore (?:that|what i said))\b/;
 const MEMORY_CHANGED_MIND_RE = /\b(?:changed my mind|change of plans?|(?:take|taking) (?:that|it) back|on second thoughts?|undo that)\b/;
 const MEMORY_ENDED_RE = /\bno longer\b|\banymore\b|\bany (?:more|longer)\W*$|\bforget about\b/;
+// These name what is given up: "I quit SSF" does, "I stopped playing for today" does not, and neither does "last league".
+const MEMORY_STOPPED_RE = /\bi (?:have )?(?:just |already |finally )?(?:stopped (?:playing|using|running)|quit(?: (?:playing|using|running))?|gave up(?: on)?|given up(?: on)?)\b/;
 const MEMORY_BUILD_VERBS = 'play|use|run|keep|go|stay|stick|build|scale|focus|stack|avoid|skip|prioriti[sz]e|switch|swap|make|get|take|be|have|feel|farm|clear|map|kill|boss|push|level|reach|hit|own|buy|craft|save|spend|invest|drop|remain|commit|reroll|respec|equip|wear|socket|rely|lean|press';
 const MEMORY_ADVERBS = '(?:(?:really|just|still|only|always|definitely|absolutely|truly|also|do|already|personally|now|currently|actually|much|strongly) )*';
 const MEMORY_NEGATION = '(?:(?:not|never)(?: ever)? )?';
@@ -171,22 +184,24 @@ const MEMORY_SHORTHAND_RES = [
   /^(?<verb>playing|no piano|chill|ssf|hc|hardcore)\b (?<rest>(?:ssf|hc|hardcore|softcore|trade|builds?|playstyle|only|skills?|league)\b.*)/,
   /^(?<verb>no piano|ssf|hardcore)(?<rest>)\W*$/,
 ];
-const MEMORY_VAGUE_OBJECT_RE = /^(?:(?:to|with|for|on|doing|about) )*(?:it|that|this|these|those|them|you|your|u|how|when|what|why|which|where|who|(?:some |more |any |an? )?(?:help|advice|info\w*|answers?|explanation|opinion|idea))\b(?!-)|^(?:more|something|anything|everything|nothing|one|some)\W*$|^(?:the )?(?:(?:first|second|third|last|other) )?(?:option\b|one\W*$)/;
+const MEMORY_VAGUE_OBJECT_RE = /^(?:(?:to|with|for|on|doing|about|against) )*(?:it|that|this|these|those|them|you|your|u|how|when|what|why|which|where|who|(?:some |more |any |an? )?(?:help|advice|info\w*|answers?|explanation|opinion|idea))\b(?!-)|^(?:more|something|anything|everything|nothing|one|some)\W*$|^(?:the )?(?:(?:first|second|third|last|other) )?(?:option\b|one\W*$)/;
+// "the left ring", "both belts": which one it was is forgotten with the chat.
+const MEMORY_POINTED_OBJECT_RE = /^(?:(?:to|with|on) )*(?:(?:the|both|an?) (?:[\w+-]+ ){0,2}?(?:ones?|rings?|belts?|amulets?|gloves|boots|helmets?|orbs?|items?|essences?|quests?|bridge)|(?:the|both) (?:left|right|first|second|third|other|new|old|same|cheaper|better) (?:weapon|bow|crossbow|wand|spear|staff|quarterstaff|mace|sceptre|shield|focus|quiver|chest|armour|map|option))\b(?! (?:slot|with)\b)/;
 // "I will farm a bit more", "I want to play some maps": what happens in this session, not how the build should be.
 const MEMORY_SESSION_AMOUNT = '(?:some|another|a (?:bit|little|few|while|couple)|for a (?:bit|while))\\b';
 const MEMORY_IDIOM_OBJECT_RES = {
-  go: /^(?:to (?:bed|sleep|work|eat|school)|crazy|insane|mad|broke|home|out|afk|offline|now|through|over|well|good|ahead|on|nowhere|in circles|back$|again|check|see|look|ask|read|do|test|grab|eat)\b/,
+  go: /^(?:to (?:bed|sleep|work|eat|school|town|act|the|my)|up against|into the|there|back (?:there|here|now|home|in|to (?:town|act|the|my))|crazy|insane|mad|broke|home|out|afk|offline|now|through|over|well|good|ahead|on|nowhere|in circles|back$|again|check|see|look|ask|read|do|test|grab|eat)\b/,
   be: /^(?:able|afk|back|busy|careful|done|early|finished|fine|good|happy|here|home|honest|in (?:act|the)|late|level \d+|offline|okay?|on (?:discord|the)|online|patient|ready|right|sure|there|waiting)\b/,
-  run: new RegExp(`^(?:(?:out|into|low|late|around|away|behind|in|to town)\\b|${MEMORY_SESSION_AMOUNT})`),
-  play: new RegExp(`^(?:(?:now|right now|around|for|since|today|tonight|again|with (?:friends|my))\\b|${MEMORY_SESSION_AMOUNT})`),
+  run: new RegExp(`^(?:(?:out|into|low|late|around|away|behind|in|to town|at \\d+|(?:an?|the) (?:\\w+ ){0,3}(?:map|trial|campaign|area))\\b|${MEMORY_SESSION_AMOUNT})`),
+  play: new RegExp(`^(?:(?:now|right now|around|for|since|about|today|tonight|again|with (?:friends|my|her|him|them|someone|people|a friend)|in the (?:morning|afternoon|evening)|on (?:weekends?|steam))\\b|path of exile(?: 2)?$|${MEMORY_SESSION_AMOUNT})`),
   ...Object.fromEntries(['farm', 'map', 'boss'].map((verb) => [verb, new RegExp(`^${MEMORY_SESSION_AMOUNT}`)])),
-  level: new RegExp(`^(?:up\\b|${MEMORY_SESSION_AMOUNT})`),
+  level: new RegExp(`^(?:up\\b|to \\d+\\b|${MEMORY_SESSION_AMOUNT})`),
   clear: new RegExp(`^(?:(?:the|this|that|my|act)\\b|${MEMORY_SESSION_AMOUNT})`),
   kill: /^(?:the|this|that|him|her|act)\b/,
   push: new RegExp(`^(?:(?:on|through|further|forward|myself|my luck)\\b|${MEMORY_SESSION_AMOUNT})`),
   get: /^(?:back|there|going|started|ready|home|used to|(?:some )?(?:dinner|lunch|breakfast|food|coffee|sleep|rest))\b/,
   take: /^(?:a (?:\w+ )?(?:break|look|nap|rest|walk|shower|note|moment|minute|second|screenshot)|notes?|care|my time|some time)\b/,
-  make: /^(?:sure|certain|(?:some )?(?:dinner|lunch|breakfast|food|coffee)|time|do|up|a (?:\w+ )?(?:note|list|decision|choice|post|screenshot|video))\b/,
+  make: /^(?:sure|certain|an? (?:new |second )?(?:character|alt)\b|(?:some )?(?:dinner|lunch|breakfast|food|coffee)|time|do|up|a (?:\w+ )?(?:note|list|decision|choice|post|screenshot|video))\b/,
   have: /^(?:a (?:\w+ )?(?:look|go|think|nap|break|chat|question)|dinner|lunch|breakfast|food|fun|to|(?:some |more )?time)\b/,
   save: /^(?:up\b(?! (?:\w+ ){0,3}for (?!it\b|that\b))|(?:the|my) (?:game|progress|settings|file)\b)/,
   spend: /^(?:(?:an?|some|the|more|my) )?(?:\w+ )?(?:time|minutes?|hours?|days?|evening|night|weekend)\b/,
@@ -194,14 +209,15 @@ const MEMORY_IDIOM_OBJECT_RES = {
   skip: /^(?:dinner|lunch|breakfast|work|school|sleep)\b/,
   drop: /^by\b/,
   press: /^(?:on|the button)\b/,
-  stay: /^(?:up|home|late|tuned|awake|calm|here)\b/,
+  stay: /^(?:up|home|late|tuned|awake|calm|here|in (?:act|the|town))\b/,
+  respec: /^(?:\w+ ){0,2}(?:points?|nodes?|passives?)\b/,
   keep: /^(?!lightning)(?:going|up|an eye|track|in (?:mind|touch)|on\b|me|calm|coming|the (?:good|change))\b|^(?!lightning|using|playing|running|scaling|stacking|building|farming|wearing)\w+ing\b/,
   use: /^(?:to|up)\b/,
 };
 // "I will kill the boss later" is no decision either, "I will switch to CI later" is one.
 const MEMORY_SESSION_VERB_RE = /^(?:farm|clear|map|kill|boss|push|level|reach|hit|run|play|get|take|make|have|buy|craft|save|spend|invest|drop|press|stay|skip|done with)$/;
 const MEMORY_SOON_RE = /\b(?:later|soon|tomorrow|tonight|today|eventually|right now|in an? (?:bit|sec|second|minute|moment|while|hour|few)|after (?:work|school|dinner|lunch|that))\b/;
-const MEMORY_OFF_TOPIC_RE = /\b(?:app|tabs?|windows|browser|phone|patch|game|monitors?|laptop|computer|pc)\b/;
+const MEMORY_OFF_TOPIC_RE = /\b(?:money|refund|music|sounds?|loading|hideout|discord|fps|spoilers?|waypoint|app|tabs?|windows|browser|phone|patch|game|monitors?|laptop|computer|pc)\b/;
 const MEMORY_CHAT_WORDS_RE = /\b(?:english|language|version|shorter|longer|answers?|repl(?:y|ies)|responses?|explanations?|chat|messages?|sentences?|bullets?|topics?|questions?|subject|conversation|short|simple|brief|discord)\b/;
 const MEMORY_NEGATIVE_RE = /\b(?:not|never|no|avoid\w*|hate|dislike|refuse|without|rather not|done with|dropping|skip\w*|drop)\b/;
 // What a commitment gives up: "spear instead of bow", "switching from bow to spear", "dropping bow".
@@ -227,11 +243,23 @@ const MEMORY_COMMON_WORDS = new Set(`player said i am will would have not no nev
   plan goal preference priority instead than main skill use get take make character league because so at as but we us let you your avoid dropping done
   need thing stuff idea setup route interested into care feel feeling last one message back again after all`.split(/\s+/).map(singularWord));
 
+/** Every new sentence is compared with every saved decision, so what was read from a text is kept. */
+function readOnce(read) {
+  const known = new Map();
+  return (text) => {
+    if (!known.has(text)) {
+      if (known.size >= 5000) known.clear();
+      known.set(text, read(text));
+    }
+    return known.get(text);
+  };
+}
+
 const expandMemoryText = (text) => MEMORY_CONTRACTIONS.reduce((out, [re, to]) => out.replace(re, to), text)
   .toLowerCase().replace(MEMORY_QUOTED_RE, ' quoted ').replace(/\s+/g, ' ').trim();
 
-const memoryTopics = (text) => new Set((expandMemoryText(text).replace(MEMORY_MILESTONE_RE, '$1$2').match(/[a-z][a-z-]+|\d+/g) || [])
-  .map(singularWord).filter((word) => !MEMORY_COMMON_WORDS.has(word)));
+const memoryTopics = readOnce((text) => new Set((expandMemoryText(text).replace(MEMORY_MILESTONE_RE, '$1$2').match(/[a-z][a-z-]+|\d+/g) || [])
+  .map(singularWord).filter((word) => !MEMORY_COMMON_WORDS.has(word))));
 
 function givenUpTopics(text) {
   for (const re of MEMORY_GIVEN_UP_RES) {
@@ -242,7 +270,7 @@ function givenUpTopics(text) {
 }
 
 /** What a saved statement is for: "Energy Shield instead of Life" and "spear, not bow" are no wish for Life or bow. */
-function wantedTopics(statement) {
+const wantedTopics = readOnce((statement) => {
   const wanted = [];
   for (const clause of expandMemoryText(statement).replace(/^player said: /, '').split(/\s*[,;.]\s*|\s+(?:but|however|though|although)\s+/)) {
     const negative = clause.search(MEMORY_NEGATIVE_RE);
@@ -257,19 +285,26 @@ function wantedTopics(statement) {
     wanted.push(claim);
   }
   return memoryTopics(wanted.join(' '));
-}
+});
 
 const sameTopics = (a, b) => a.size > 0 && a.size === b.size && [...a].every((topic) => b.has(topic));
 
+// "Actually no, I'm going spear" and "wait, I'm going spear after all" state the same as "I'm going spear".
+const MEMORY_OPENER_RE = /^(?:(?:wait|h+m+|sorry|oh|ah|u+h*m*|no(?= wait\b| i\b))\b[\s,.!:;-]*)+/;
+
 /** Only a plain statement can be compared with another one: "I'm not only going bow" says neither yes nor no. */
-function readPlainStatement(statement) {
-  const text = expandMemoryText(statement);
+const readPlainStatement = readOnce((statement) => {
+  let text = expandMemoryText(statement).replace(/^player said: /, '').replace(/,? (?:after all|instead)\W*$/, '');
+  for (let before = ''; before !== text;) {
+    before = text;
+    text = text.replace(MEMORY_FILLER_RE, '').replace(MEMORY_OPENER_RE, '');
+  }
   const negatives = text.match(new RegExp(MEMORY_NEGATIVE_RE, 'g')) || [];
   if (MEMORY_LIMIT_RE.test(text) || negatives.length > 1 || (negatives.length && !/^(?:not|never)$/.test(negatives[0]))) return null;
   const topics = [...memoryTopics(text)];
   const isNumber = (topic) => /^\d/.test(topic);
   return { isNegative: negatives.length > 0, words: new Set(topics.filter((topic) => !isNumber(topic))), numbers: new Set(topics.filter(isNumber)) };
-}
+});
 
 /** "I'm not going CI" is the opposite of "I'm going CI at level 70", but "I'm not going CI at level 60" is not. */
 function areOppositeStatements(...statements) {
@@ -306,7 +341,7 @@ function isMemoryCommitment(segment) {
       if (!rest) return false;
     }
     const base = { going: 'go', running: 'run', playing: 'play', staying: 'stay', keeping: 'keep', using: 'use', 'need to keep': 'keep', 'must keep': 'keep' }[verb] || verb;
-    if (MEMORY_VAGUE_OBJECT_RE.test(rest) || MEMORY_OFF_TOPIC_RE.test(rest) || MEMORY_IDIOM_OBJECT_RES[base]?.test(rest)) return false;
+    if (MEMORY_VAGUE_OBJECT_RE.test(rest) || MEMORY_POINTED_OBJECT_RE.test(rest) || MEMORY_OFF_TOPIC_RE.test(rest) || MEMORY_IDIOM_OBJECT_RES[base]?.test(rest)) return false;
     if (MEMORY_SESSION_VERB_RE.test(base) && MEMORY_SOON_RE.test(rest)) return false;
     return Boolean(firstPerson) || !MEMORY_CHAT_WORDS_RE.test(rest);
   });
@@ -320,6 +355,77 @@ function currentCommitmentText(sentence) {
     return isMemoryCommitment(text) && !MEMORY_ENDED_RE.test(text) && !MEMORY_UNCERTAIN_RE.test(text) && !MEMORY_TEMPORARY_RE.test(text);
   });
   return kept.length ? kept.join(', ') : sentence;
+}
+
+const MEMORY_PREFIX_RE = /^player said:\s*/i;
+const MEMORY_JOINT_RE = /(\s*[,;]\s*(?:(?:and|plus|also|but)\s+)?|[.!]\s+|\s+(?:and|plus|but|&|\+)\s+)/i;
+const MEMORY_GERUND_RE = /^(?:(?:also|still|only|always) )*(?:play|us|runn?|keep|go|stay|stick|build|scal|focus|stack|avoid|skipp?|farm|sav|swapp?|switch|dropp?)ing\b/i;
+const MEMORY_BASE_VERB_RE = new RegExp(`^(?:(?:also|still|only|always|never) )*(?:${MEMORY_BUILD_VERBS}|love|like|hate|prefer|want|dislike|refuse)\\b`, 'i');
+// "I'm going to play SSF": who does it, the words up to "to", and the verb with its preposition.
+const MEMORY_LEAD_RE = /^(?:[a-z]+[,!]? )??((?:i['\u2019]?m|i am|i['\u2019]?ll be|i will be|i['\u2019]?ll|i will|i['\u2019]?d|i would|i|let['\u2019]?s|my (?:\w+ ){0,2}(?:is|are))\b(?: (?:really|just|still|only|always|definitely|also|now))*)( (?:(?:want|like|love|prefer|plan|going|need|decided|intend) )?to\b)?( [a-z]+(?: (?:with|on|to|for))?\b)?/i;
+// Self-found and hardcore are a way to play, whatever the build is.
+const MEMORY_MODE = '(?:ssf|solo self[- ]found|hc|hardcore|softcore)';
+const MEMORY_MODE_RE = new RegExp(`\\s*\\b(?:(?:in|on) )?(${MEMORY_MODE})\\b`, 'i');
+// Words that lean on what was said before them cannot stand alone.
+const MEMORY_DEPENDENT_RE = /^(?:not|instead|because|since|so|if|when|while|until|unless|except|for|at|with|without|then)\b|\b(?:it|them|that|this|those|these)\b/i;
+
+/**
+ * The separate commitments in one saved statement: "I'm staying SSF and playing Lightning Spear" holds two. Each gets its
+ * own subject and verb, so it can be judged and kept without the others. What cannot stand alone stays with the words
+ * before it.
+ */
+const splitCommitments = readOnce((statement) => {
+  const pieces = statement.replace(MEMORY_PREFIX_RE, '').split(MEMORY_JOINT_RE);
+  const parts = [pieces[0]];
+  const [lead, who = '', auxiliary = '', verb = ''] = pieces[0].match(MEMORY_LEAD_RE) || [];
+  const isState = /(?:\bam|\bbe|m)$/i.test(who);
+  const stands = (text) => memoryTopics(text).size > 0 && (lead ? isMemoryCommitment(expandMemoryText(text)) : MEMORY_BASE_VERB_RE.test(text));
+  for (let i = 1; i < pieces.length; i += 2) {
+    const piece = pieces[i + 1];
+    const last = parts.length - 1;
+    const asObject = `${who}${auxiliary}${isState && new RegExp(`^ ${MEMORY_MODE}$`, 'i').test(verb) ? ' playing' : verb} ${piece}`;
+    const readings = !lead || /^(?:i|my|let['\u2019]?s)\b/i.test(piece) ? [piece]
+      : MEMORY_GERUND_RE.test(piece) ? [isState ? `${who} ${piece}` : `I'm ${piece}`]
+        : [...(MEMORY_BASE_VERB_RE.test(piece) ? [`${isState && !auxiliary ? 'I' : who}${auxiliary} ${piece}`] : []), asObject];
+    const alone = MEMORY_DEPENDENT_RE.test(piece) || !stands(parts[last]) ? undefined : readings.find(stands);
+    if (!alone) {
+      parts[last] += pieces[i] + piece;
+      continue;
+    }
+    // "fire and cold resistance": both halves share the last word.
+    const shared = alone === asObject && /\b(?:fire|cold|lightning|chaos|physical|elemental)$/i.test(parts[last]) && piece.match(/^\w+ (?:resistances?|res|damage)\b/i);
+    if (shared) parts[last] += shared[0].slice(shared[0].indexOf(' '));
+    parts.push(alone);
+  }
+  return parts.flatMap((part) => {
+    const modes = [];
+    let rest = part;
+    for (let mode; (mode = rest.match(MEMORY_MODE_RE)); rest = rest.replace(MEMORY_MODE_RE, '')) modes.push(`I'm playing ${mode[1]}`);
+    return modes.length && lead && !MEMORY_NEGATIVE_RE.test(expandMemoryText(part)) && stands(rest) ? [...modes, rest] : [part];
+  });
+});
+
+/** "I'm playing Titan and saving for Headhunter" without the words that `matches` finds, or '' if the rest says nothing alone. */
+function withoutWithdrawnWords(text, matches) {
+  const pieces = text.replace(MEMORY_PREFIX_RE, '').split(MEMORY_JOINT_RE);
+  let left = '';
+  for (let i = 0; i < pieces.length; i += 2) {
+    if (!matches(pieces[i])) left += (left ? pieces[i - 1] : '') + pieces[i];
+  }
+  return left && !matches(left) && !MEMORY_DEPENDENT_RE.test(left) && isMemoryCommitment(expandMemoryText(left)) ? left : '';
+}
+
+const SELF_FOUND_RE = /\b(?:ssf|self[- ]found)\b/i;
+const NO_TRADE_RE = /\b(?:no|not|never|without)\b.*\btrad(?:e|ing)\b/i;
+
+/** What is left of a saved statement when the commitments that `matches` finds are given up. '' when nothing is left. */
+function withoutWithdrawn(statement, matches) {
+  const parts = splitCommitments(statement);
+  const isTradeAllowed = parts.some((part) => SELF_FOUND_RE.test(part) && matches(part)); // then "no trading" is over too
+  const isGivenUp = (part) => matches(part) || (isTradeAllowed && NO_TRADE_RE.test(part));
+  if (!parts.some(isGivenUp)) return matches(statement) ? '' : statement;
+  const kept = parts.map((part) => (isGivenUp(part) ? withoutWithdrawnWords(part, isGivenUp) : part)).filter(Boolean);
+  return kept.length ? `Player said: ${kept.join(', ')}` : '';
 }
 
 // Chat that is read a second time must not bring back what the player withdrew or replaced after writing it.
@@ -338,20 +444,37 @@ function offlineMemoryOps(memory, recentMessages) {
   }
   let ops = [];
   let lastCommitment = '';
+  let lastCommitmentAge = 0;
   let previousWasCommitment = false;
 
+  const reduceDecision = ({ id, topic = 'general' }, left) => (left
+    ? { op: 'supersede', id, topic, replacementStatement: left }
+    : { op: 'retire', id, reason: 'The player withdrew this preference.' });
   const withdraw = (matches) => {
-    ops = ops.filter((op) => op.op === 'retire' || !matches(op.statement));
+    ops = ops.flatMap((op) => {
+      if (op.op === 'retire') return [op];
+      const statement = op.replacementStatement || op.statement;
+      const left = withoutWithdrawn(statement, matches);
+      if (left === statement) return [op];
+      if (op.op === 'supersede') return [reduceDecision(op, left)];
+      return left ? [{ op: 'add', topic: 'general', statement: left }] : [];
+    });
     for (const d of decisions) {
-      if (d.id && d.status !== 'superseded' && !isGoalRecord(d) && matches(d.statement) &&
-        !ops.some((op) => op.id === d.id)) {
-        ops.push({ op: 'retire', id: d.id, reason: 'The player withdrew this preference.' });
-      }
+      if (!d.id || d.status === 'superseded' || isGoalRecord(d) || ops.some((op) => op.id === d.id)) continue;
+      const left = withoutWithdrawn(d.statement, matches);
+      if (left !== d.statement) ops.push(reduceDecision(d, left));
     }
   };
   const withdrawLast = () => {
-    if (lastCommitment) withdraw((statement) => statement.toLowerCase() === lastCommitment);
+    // "Changed my mind" is about what was just discussed, not about a decision from the start of the chat.
+    if (lastCommitment && lastCommitmentAge < 4) withdraw((statement) => statement.toLowerCase() === lastCommitment);
     lastCommitment = '';
+  };
+  // A decision may have been replaced by another one earlier in this chat.
+  const isReplacedInChat = (decision) => {
+    if (!ops.some((op) => op.op === 'restate')) return false;
+    return (decision.status !== 'superseded' || ops.some((op) => op.op === 'restate' && op.id === decision.id)) &&
+      applyMemoryOps(memory, ops).decisions.find((d) => d.id === decision.id)?.status === 'superseded';
   };
   // Only a commitment to everything the player names. "No longer bow with quivers" says nothing about bow itself.
   const withdrawTopics = (topics) => topics.size && withdraw((statement) => {
@@ -359,7 +482,8 @@ function offlineMemoryOps(memory, recentMessages) {
     return [...topics].every((topic) => words.has(topic));
   });
 
-  for (const message of recentMessages.filter((m) => m.role === 'user').slice(-4)) {
+  for (const message of recentMessages.filter((m) => m.role === 'user')) {
+    lastCommitmentAge += 1;
     const lines = message.text.split(/[\r\n]+/).map((line) => line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim()).filter(Boolean);
     const wholeMessage = `Player said: ${lines.join(' ')}`;
     for (const sentence of lines.flatMap((line) => line.split(/(?<=[.!?;])\s+/))) {
@@ -392,11 +516,12 @@ function offlineMemoryOps(memory, recentMessages) {
         }
         // The reason for something is no part of it: "no bow anymore because it feels clunky".
         const parts = segment.split(/\s*[,;]\s*|\s+(?:because|since|'?cause|cuz)\s+/);
-        const ended = parts.filter((part) => MEMORY_ENDED_RE.test(part));
+        const hasStopped = (part) => MEMORY_STOPPED_RE.test(part) && !MEMORY_PAST_RE.test(part) && memoryTopics(part.replace(MEMORY_STOPPED_RE, ' ')).size;
+        const ended = parts.filter((part) => MEMORY_ENDED_RE.test(part) || hasStopped(part));
         if (ended.length) mixed = true;
         for (const part of ended.map((words) => words.replace(MEMORY_FILLER_RE, ''))) {
           if (MEMORY_FACT_RE.test(part) || /\bnot (?:only|just)\b/.test(part)) continue;
-          const topics = memoryTopics(part);
+          const topics = memoryTopics(part.replace(MEMORY_STOPPED_RE, ' '));
           if (topics.size) withdrawTopics(topics);
           else withdrawLast();
         }
@@ -408,17 +533,21 @@ function offlineMemoryOps(memory, recentMessages) {
       previousWasCommitment = Boolean(committed);
       if (!committed) continue;
       withdrawTopics(givenUpTopics(committed));
-      const topics = memoryTopics(committed);
-      withdraw((statement) => areOppositeStatements(committed, statement) ||
-        (!MEMORY_NEGATIVE_RE.test(committed) && sameTopics(topics, givenUpTopics(expandMemoryText(statement)))));
+      const claims = splitCommitments(committed);
+      withdraw((statement) => {
+        const givenUp = givenUpTopics(expandMemoryText(statement));
+        return claims.some((claim) => areOppositeStatements(claim, statement) || (!MEMORY_NEGATIVE_RE.test(claim) && sameTopics(memoryTopics(claim), givenUp)));
+      });
       const statement = `Player said: ${mixed ? currentCommitmentText(sentence) : sentence}`;
       const stored = [wholeMessage, statement, sentence].map((words) => known.get(words.toLowerCase())).find(Boolean) ||
-        decisions.find((d) => d.status === 'superseded' && !isGoalRecord(d) && haveSameMeaning(committed, d.statement));
+        decisions.find((d) => !isGoalRecord(d) && haveSameMeaning(committed, d.statement));
       lastCommitment = (stored?.statement || statement).toLowerCase();
+      lastCommitmentAge = 0;
       // Saying it (again) is the player's latest word, so it undoes a withdrawal found earlier in this chat.
-      if (stored) ops = ops.filter((op) => op.op !== 'retire' || op.id !== stored.id);
-      if (stored && !isSaidAgain(message, stored)) continue;
-      if (ops.some((op) => op.op !== 'retire' && op.statement.toLowerCase() === lastCommitment)) continue;
+      if (stored) ops = ops.filter((op) => !['retire', 'supersede'].includes(op.op) || op.id !== stored.id);
+      const isReplaced = Boolean(stored) && isReplacedInChat(stored);
+      if (stored && !isReplaced && !isSaidAgain(message, stored)) continue;
+      if (!isReplaced && ops.some((op) => ['add', 'restate'].includes(op.op) && op.statement.toLowerCase() === lastCommitment)) continue;
       ops.push(stored ? { op: 'restate', id: stored.id, statement: stored.statement } : { op: 'add', topic: 'general', statement });
     }
   }
@@ -427,7 +556,7 @@ function offlineMemoryOps(memory, recentMessages) {
 
 async function consolidateBuildMemory({
   characterName = '', existingNotes = [], existingMemory = null, chatMessages = [],
-  playstyle = {}, cfg = {}, allowProvider = false, fetchImpl = fetch,
+  playstyle = {}, cfg = {}, allowProvider = false, fetchImpl = fetch, signal = undefined,
 } = {}) {
   const prior = existingMemory && typeof existingMemory === 'object' && !Array.isArray(existingMemory)
     ? existingMemory : {};
@@ -465,10 +594,10 @@ async function consolidateBuildMemory({
       }),
       enableGeminiSearch: false,
       fetchImpl,
+      signal,
     });
-    const parsed = JSON.parse(withoutCodeFence(raw.text));
-    if (!Array.isArray(parsed?.ops)) throw new Error('Build Coach memory provider did not return valid memory operations.');
-    ops = parsed.ops;
+    ops = findMemoryOps(raw.text);
+    if (!ops) throw new Error('Build Coach memory provider did not return valid memory operations.');
     usage = raw.usage || null;
   }
 
@@ -531,6 +660,20 @@ function parseLenientJson(text) {
 function withoutCodeFence(rawText) {
   const text = String(rawText || '').trim().replace(/^```(?:json)?/i, '');
   return (text.endsWith('```') ? text.slice(0, -3) : text).trim();
+}
+
+/** The memory changes in a model reply, also with a sentence or a code fence around them. Null when there are none. */
+function findMemoryOps(rawText) {
+  const text = String(rawText || '');
+  let ops = null;
+  for (let i = text.indexOf('{'); i >= 0; i = text.indexOf('{', i + 1)) {
+    const end = scanBalancedJson(text, i);
+    if (end < 0) continue;
+    const parsed = parseLenientJson(text.slice(i, end + 1));
+    if (Array.isArray(parsed?.ops)) ops = parsed.ops;
+    if (parsed !== undefined) i = end;
+  }
+  return ops;
 }
 
 /**
@@ -608,24 +751,27 @@ function looksLikeMalformedStructuredJson(rawText = '') {
   return !text || /^[{[]/.test(text) || COACH_KEY_RE.test(text);
 }
 
+const hasText = (value) => typeof value === 'string' && Boolean(value.trim());
+
+/**
+ * The Coach answer in a model reply, or null when it has neither an answer nor a question nor a calculation. Models also
+ * write a single question or calculation without its list, and questions as plain text.
+ */
 function parseStructuredCoachJson(rawText = '') {
-  const hasStructuredPayload = (obj) => {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-    if (typeof obj.answer === 'string' && obj.answer.trim()) return true;
-    if (Array.isArray(obj.simRequests) && obj.simRequests.some(isValidCoachSimRequest)) return true;
-    if (Array.isArray(obj.clarifyingQuestions) && obj.clarifyingQuestions.some((cq) => cq && typeof cq.question === 'string' && cq.question.trim())) return true;
-    return false;
-  };
-  const validateObj = (obj) => {
-    if (!hasStructuredPayload(obj)) return null;
-    if (Array.isArray(obj.simRequests)) {
-      return { ...obj, simRequests: obj.simRequests.filter(isValidCoachSimRequest), allSimRequests: obj.simRequests };
-    }
-    return obj;
-  };
-  const scan = scanOuterJsonEnvelope(rawText);
-  return scan.kind === 'object' ? validateObj(scan.parsed) : null;
+  const { parsed } = scanOuterJsonEnvelope(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const reply = { ...parsed };
+  if (reply.clarifyingQuestions) {
+    reply.clarifyingQuestions = [reply.clarifyingQuestions].flat().map((entry) => (typeof entry === 'string' ? { question: entry } : entry));
+  }
+  if (reply.simRequests && typeof reply.simRequests === 'object') {
+    reply.allSimRequests = [reply.simRequests].flat();
+    reply.simRequests = reply.allSimRequests.filter(isValidCoachSimRequest);
+  }
+  return hasText(reply.answer) || hasCoachQuestion(reply) || reply.allSimRequests?.some(isValidCoachSimRequest) ? reply : null;
 }
+
+const hasCoachQuestion = (reply) => Array.isArray(reply.clarifyingQuestions) && reply.clarifyingQuestions.some((entry) => hasText(entry?.question));
 
 function formatSlotLabel(slot, idx) {
   const meta = PROVIDERS[slot.provider];
@@ -643,7 +789,7 @@ async function runPublicModelCouncil({
   arbiterSlotIndex = null,
   slots = null,
   fetchImpl = fetch,
-  slotTimeoutMs = 90_000,
+  slotTimeoutMs = 10 * 60_000,
   expectJson = false,
   allowSimOnly = true,
   signal = null,
@@ -687,16 +833,10 @@ async function runPublicModelCouncil({
   const isValidStructuredOutput = (text) => {
     if (!expectJson) return Boolean(String(text || '').trim());
     const parsed = parseStructuredCoachJson(text);
-    if (!parsed) return false;
-    if (!allowSimOnly) {
-      const hasAnswer = typeof parsed.answer === 'string' && parsed.answer.trim().length > 0;
-      const hasClarifying = Array.isArray(parsed.clarifyingQuestions) &&
-        parsed.clarifyingQuestions.some((cq) => cq && typeof cq.question === 'string' && cq.question.trim());
-      if (!hasAnswer && !hasClarifying) return false;
-    }
-    return true;
+    return Boolean(parsed) && (allowSimOnly || hasText(parsed.answer) || hasCoachQuestion(parsed));
   };
 
+  let searchNotice = '';
   const callSlot = async (slot, sPrompt, uPrompt) => {
     signal?.throwIfAborted();
     const apiKey = cfg?.apiKeys?.[slot.provider] || '';
@@ -714,6 +854,9 @@ async function runPublicModelCouncil({
       enableGeminiSearch: cfg?.geminiSearchGrounding !== false,
       fetchImpl,
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+    }).then((out) => {
+      if (out.searchNotice) searchNotice = out.searchNotice;
+      return out;
     });
     if (!Number.isFinite(slotTimeoutMs) || slotTimeoutMs <= 0) return work;
     let timer;
@@ -737,18 +880,18 @@ async function runPublicModelCouncil({
     const raw = await callSlot(arbiterSlot, systemPrompt, userPrompt);
     const outText = String(raw?.text || '').trim();
     if (!outText || raw?.refused) {
-      throw new Error(`${arbiterSlot.label} returned ${raw?.refused ? 'a refusal' : 'an empty response'}.`);
+      throw new Error(`${arbiterSlot.label} ${raw?.refused ? 'refused to answer' : 'sent an empty answer'}.`);
     }
     if (raw?.truncated && !isValidStructuredOutput(outText)) {
-      throw new Error(`${arbiterSlot.label} returned a truncated response (${raw.stopReason || 'max tokens'}).`);
+      throw new Error(`The answer of ${arbiterSlot.label} was cut off.`);
     }
     if (expectJson && !isValidStructuredOutput(outText)) {
-      throw new Error(`${arbiterSlot.label} did not return valid structured JSON.`);
+      throw new Error(`The answer of ${arbiterSlot.label} could not be read.`);
     }
     const skipNotice = skippedSlots.length
       ? `Skipped ${skippedSlots.length} configured slot(s) with no API key: ${skippedSlots.map((s) => s.label).join(', ')}.`
       : '';
-    const combinedNotice = [arbiterFallbackNotice, skipNotice].filter(Boolean).join(' ');
+    const combinedNotice = [arbiterFallbackNotice, skipNotice, searchNotice].filter(Boolean).join(' ');
     return {
       councilUsed: false,
       slotCount: effectiveCouncil.slotCount,
@@ -827,7 +970,7 @@ async function runPublicModelCouncil({
         ok: false,
         error: res.status === 'rejected'
           ? String(res.reason?.message || res.reason || 'Failed')
-          : out?.refused ? 'Model refused request' : out?.truncated ? 'Truncated response' : 'Empty response',
+          : out?.refused ? 'refused to answer' : out?.truncated ? 'answer was cut off' : 'empty answer',
       });
     }
   });
@@ -847,13 +990,13 @@ async function runPublicModelCouncil({
   try {
     const arbiterOut = await callSlot(arbiterSlot, arbiterSystemPrompt, `${userPrompt}${draftsBlock}`);
     const trimmed = String(arbiterOut?.text || '').trim();
-    if (!trimmed) throw new Error('Arbiter returned an empty response.');
-    if (arbiterOut?.refused) throw new Error('Arbiter refused the request.');
+    if (!trimmed) throw new Error('The Arbiter sent an empty answer.');
+    if (arbiterOut?.refused) throw new Error('The Arbiter refused to answer.');
     if (arbiterOut?.truncated && !isValidStructuredOutput(trimmed)) {
-      throw new Error(`Arbiter response was truncated (${arbiterOut.stopReason || 'max tokens'}).`);
+      throw new Error('The answer of the Arbiter was cut off.');
     }
     if (expectJson && !isValidStructuredOutput(trimmed)) {
-      throw new Error('Arbiter did not return valid structured JSON.');
+      throw new Error('The answer of the Arbiter could not be read.');
     }
     finalText = trimmed;
     finalTruncated = Boolean(arbiterOut?.truncated);
@@ -888,7 +1031,7 @@ async function runPublicModelCouncil({
       ? (specialistDrafts.find((d) => d.validStructured && !d.truncated) || specialistDrafts.find((d) => d.validStructured))
       : (specialistDrafts.find((d) => d.validStructured && !d.truncated) || specialistDrafts.find((d) => !d.truncated) || specialistDrafts.find((d) => d.validStructured) || specialistDrafts[0]);
     if (!fallbackDraft) {
-      throw new Error(`All Model Council slots returned invalid structured JSON (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
+      throw new Error(`No answer of the Model Council could be read (Arbiter ${arbiterSlot.label}: ${String(arbErr?.message || arbErr || 'Failed')}).`);
     }
     fallbackUsedDraft = fallbackDraft;
     // Always preserve the FULL un-truncated specialist draft on fallback so long JSON answers are never cut off!
@@ -901,6 +1044,7 @@ async function runPublicModelCouncil({
     arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${note}` : note;
   }
 
+  if (searchNotice) arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${searchNotice}` : searchNotice;
   if (skippedSlots.length) {
     const skipNote = `Skipped ${skippedSlots.length} configured slot(s) with no API key: ${skippedSlots.map((s) => s.label).join(', ')}.`;
     arbiterFallbackNotice = arbiterFallbackNotice ? `${arbiterFallbackNotice} ${skipNote}` : skipNote;

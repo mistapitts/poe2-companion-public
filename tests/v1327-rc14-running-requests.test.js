@@ -160,7 +160,7 @@ test('RC14 a changed setting ends the listing checks visibly', async (t) => {
   assert.match(page.text('shopper-sim-progress-bar'), /Testing live Trade listings/);
   assert.match(page.text('build-recs-main'), /Checking in local PoB2/);
   page.hold('pob:engine-lab');
-  await page.click('build-slider-auto-chk');
+  await page.choose('build-waystone-select', 't16+');
   assert.equal(page.text('shopper-sim-progress-bar'), '');
   assert.doesNotMatch(page.text('build-recs-main'), /Checking in local PoB2/);
 });

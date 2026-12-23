@@ -89,7 +89,10 @@ test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grot
 
     // Non-collision check
     const pit = await fetch(`${base}/api/kb/zone?name=Pit`).then((x) => x.json());
-    assert.equal(pit.campaignGuide, null);
+    assert.equal(pit.campaignGuide?.name, 'Pit');
+    assert.equal(pit.campaignGuide?.bossName, 'Brakkus, the Juggernaut');
+    const grotto = await fetch(`${base}/api/kb/zone?name=Grotto`).then((x) => x.json());
+    assert.equal(grotto.campaignGuide, null);
 
     // All 24 poe.ninja categories exposed
     assert.equal(NINJA_CATEGORIES.length, 24);

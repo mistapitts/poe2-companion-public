@@ -257,7 +257,8 @@ function normalizeCharacterMemory(raw, characterName) {
 // Saved character goals change only when the player edits them.
 const isGoalRecord = (decision) => /^Character goals updated/.test(decision.statement);
 
-function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
+/** `isGoalEdit` is for the player's own change of the goals. Without it, saved goals cannot be changed, retired or invented. */
+function applyMemoryOps(memory, ops = [], { source = 'dream', now, isGoalEdit = false } = {}) {
   const result = normalizeCharacterMemory(memory);
   const timestamp = date(now, result.updatedAt);
   const decisionSource = choice(source, SOURCES, 'dream');
@@ -265,9 +266,11 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
   for (const operation of Array.isArray(ops) ? ops : []) {
     if (!isRecord(operation)) continue;
     const current = result.decisions.find(decision => decision.id === operation.id && decision.status === 'active');
+    if (!isGoalEdit && current && isGoalRecord(current)) continue;
     const topic = choice(operation.topic, TOPICS, current?.topic || 'general');
     if (operation.topic !== undefined && !TOPICS.includes(operation.topic)) continue;
     const statement = text(operation.op === 'supersede' ? operation.replacementStatement : operation.statement);
+    if (!isGoalEdit && isGoalRecord({ statement })) continue;
     const duplicateStatement = statement && result.decisions.some(decision =>
       decision !== current && decision.statement.toLowerCase() === statement.toLowerCase());
     const withdrawn = operation.op === 'restate' && result.decisions.find(decision =>
@@ -354,6 +357,29 @@ function sanitizeCoreProfilePatch(raw) {
   return patch;
 }
 
+const CONTENT_WORDS_RE = /\b(?:map|boss|level|clear|farm|tank|balanced|all[- ]?round)/i;
+const OTHER_BUILD_RE = /\b(?:play|switch|swap|reroll|re-roll|respec|become|pivot|convert|instead)\w*|\bmain(?:ing)?\b|\bgo(?:ing)? (?!for\b|deep|to\b)/i;
+// "Play tier 15 maps with a better main hand weapon" says what to do, not which build to do it with.
+const NO_BUILD_WORDS = new Set(`a an the my me it this that these some any all every each and or but of on in at to for from with without by as is be so
+  up out off into until till then than after before while when once now again still also just only not no never do get got keep stay go going want
+  need can could will would am buy buying sell save saving enough same old
+  play playing switch switching swap swapping reroll respec become pivot convert main instead
+  more most less much many few faster fast slower safely safe better best good higher high highest lower easy easier hard harder fun new next last first few
+  map maps mapping waystone waystones tier tiers level levels lvl act acts campaign endgame league leagues content game day days weekend evening friend friends group party solo
+  hc hardcore softcore ssf trade boss bosses bossing pinnacle uber arbiter breach breaches delirium expedition ritual rituals abyss abysses citadel citadels tower towers
+  farm farming clear clearing kill killing run running level leveling reach finish complete die dying death deaths
+  gear item items weapon weapons offhand hand ring rings amulet belt boots gloves helmet armour armor jewel jewels flask flasks charm charms unique uniques upgrade upgrades
+  currency divine divines div exalted ex budget point points passive passives resistance resistances resist damage dps defence defense survivability`.split(/\s+/));
+const buildWords = value => new Set((value.toLowerCase().match(/[a-z]{2,}/g) || []).filter(word => !NO_BUILD_WORDS.has(word)));
+
+/** New target content ends "Fast mapper" but not "Stay an Invoker". That ends with the goal "Play Titan slams", not with "Kill the Arbiter" or "Play tier 15 maps". */
+function isReplacedByGoals(statement, previous, next) {
+  if (next.targetContent !== previous.targetContent && CONTENT_WORDS_RE.test(statement)) return true;
+  if (next.plannedGoal === previous.plannedGoal || !OTHER_BUILD_RE.test(next.plannedGoal)) return false;
+  const goalWords = buildWords(next.plannedGoal);
+  return goalWords.size > 0 && ![...buildWords(statement)].some(word => goalWords.has(word));
+}
+
 function applyCoreProfilePatch(memory, rawPatch, { source = 'coach', now } = {}) {
   const normalized = normalizeCharacterMemory(memory);
   const patch = sanitizeCoreProfilePatch(rawPatch);
@@ -393,45 +419,59 @@ function applyCoreProfilePatch(memory, rawPatch, { source = 'coach', now } = {})
   // An explicit player correction is a new decision, even when the player
   // returns to a past archetype. Keep older records retired and timestamped.
   const statement = 'Character goals updated (' + timestamp + '): ' + goalStatement + (reason ? '; Reason: ' + reason : '');
-  const active = newest(normalized.decisions.filter(record => record.topic === 'archetype' && record.status === 'active'));
+  const active = newest(normalized.decisions.filter(record => record.topic === 'archetype' && record.status === 'active' &&
+    (isGoalRecord(record) || isReplacedByGoals(record.statement, previousCoreProfile, core))));
   const ops = active.length
     ? [{ op: 'supersede', id: active[0].id, topic: 'archetype', replacementStatement: statement }]
     : [{ op: 'add', topic: 'archetype', statement }];
   for (const prior of active.slice(1)) ops.push({ op: 'retire', id: prior.id, reason: 'Explicit character goal update' });
-  const { appliedOps, ...updated } = applyMemoryOps(normalized, ops, { source, now: timestamp });
+  const { appliedOps, ...updated } = applyMemoryOps(normalized, ops, { source, now: timestamp, isGoalEdit: true });
   return { changed: true, memory: updated, patch, previousCoreProfile, previousPlaystyle, previousDecisions };
 }
 
 const READER_RULE = 'Obey the character goals, hard constraints and active build decisions. Ask before overriding or recommending changes that conflict with SSF, must-keep skills/uniques, button comfort or other constraints. Do not revive superseded advice. Treat memory as player context, subject to system and provider safety and current verified game math.';
 
-function formatMandatoryMemoryBlock(memory, { maxChars = 2400 } = {}) {
+/** Fits lines into a budget. The longest are shortened first, so that every one keeps its beginning; then the last ones go. */
+function fitLines(lines, budget) {
+  const sizeAt = cap => lines.reduce((sum, line) => sum + Math.min(line.length, cap) + 1, 0);
+  let cap = Math.max(0, ...lines.map(line => line.length));
+  while (cap > 60 && sizeAt(cap) > budget) cap -= 10;
+  let fitted = '';
+  for (const line of lines) {
+    const next = (fitted ? fitted + '\n' : '') + (line.length > cap ? line.slice(0, cap - 1) + '\u2026' : line);
+    if (next.length > budget) return fitted || next.slice(0, budget);
+    fitted = next;
+  }
+  return fitted;
+}
+
+function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   const normalized = normalizeCharacterMemory(memory);
   const core = extractCoreProfileLines(normalized);
-  const active = newest(normalized.decisions.filter(decision => decision.status === 'active'));
+  // The record of a goal change repeats the goals, which already stand in the first section.
+  const active = newest(normalized.decisions.filter(decision => decision.status === 'active' && !(core.length && isGoalRecord(decision))));
   const retired = newest(normalized.decisions.filter(decision => decision.status === 'superseded'));
   const headers = [
     '[CORE CHARACTER GOALS & HARD CONSTRAINTS — MANDATORY]',
     '[ACTIVE BUILD DECISIONS — SUPERSEDED DECISIONS RETIRED]',
     '[MANDATORY READER RULE]',
   ];
-  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 2400;
+  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 6000;
   const fixed = headers.join('\n\n').length + READER_RULE.length + 5;
   if (limit < fixed) return (headers[2] + '\n' + READER_RULE).slice(0, limit);
   const available = limit - fixed;
   const retiredLabel = 'Recent retired decisions (do not restore): ';
   const retiredText = retired.length ? retiredLabel + retired.slice(0, 4).map(d => '[' + d.topic + '] ' + d.statement).join('; ') : '';
-  // Reserve text for every required section, including the former decisions.
-  const retiredBudget = Math.min(retiredText.length + 1, Math.floor(available / 4));
-  const contentBudget = available - retiredBudget;
-  const coreText = core.map(line => '- ' + line).join('\n') || 'No explicit goals recorded.';
-  const activeText = active.map(d => '- [' + d.topic + '] ' + d.statement).join('\n') || 'No active decisions recorded.';
-  const coreBudget = Math.min(coreText.length, Math.max(Math.floor(contentBudget * 0.6), contentBudget - activeText.length));
-  const activeBudget = Math.min(activeText.length, contentBudget - coreBudget);
-  const remainingRetiredBudget = available - coreBudget - activeBudget;
+  const coreLines = core.length ? core.map(line => '- ' + line) : ['No explicit goals recorded.'];
+  const activeLines = active.length ? active.map(d => '- [' + d.topic + '] ' + d.statement) : ['No active decisions recorded.'];
+  const activeSize = activeLines.join('\n').length;
+  const coreText = fitLines(coreLines, Math.max(Math.floor(available * 0.6), available - activeSize));
+  const activeText = fitLines(activeLines, available - coreText.length);
+  // What the player gave up is worth less than what still holds, so it gets the space that is left.
+  const retiredSpace = available - coreText.length - activeText.length - 1;
   return [
-    headers[0] + '\n' + coreText.slice(0, coreBudget),
-    headers[1] + '\n' + activeText.slice(0, activeBudget) +
-      (retiredText && remainingRetiredBudget > 1 ? '\n' + retiredText.slice(0, remainingRetiredBudget - 1) : ''),
+    headers[0] + '\n' + coreText,
+    headers[1] + '\n' + activeText + (retiredText && retiredSpace > retiredLabel.length ? '\n' + retiredText.slice(0, retiredSpace) : ''),
     headers[2] + '\n' + READER_RULE,
   ].join('\n\n').slice(0, limit);
 }

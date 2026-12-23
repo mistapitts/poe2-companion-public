@@ -65,7 +65,11 @@ test('RC15 a chat command during a guided import puts the old clipboard text bac
   assert.deepEqual([imported(app), await savedLevel(app, 'Hero')], [[], 92]);
 
   app.clipboard.setText(old); // the player presses Copy in PoB2 themselves
-  await app.waitFor(() => imported(app).length > 0, 'the copied build');
+  await app.waitFor(() => /only level 70/.test(app.pobBridge.statusMessage), 'the question about the lower level');
+  assert.deepEqual([imported(app), await savedLevel(app, 'Hero')], [[], 92]);
+  await app.sleep(1100);
+  await app.pobBridge.importFromClipboardNow({ manualTrigger: true });
+  assert.deepEqual([imported(app), await savedLevel(app, 'Hero')], [[['Hero', 70]], 70]);
   app.pobBridge.stopGuideSession();
 });
 
@@ -468,7 +472,7 @@ test('RC15 Sol P2-03 whatever the clipboard tells about itself, only a picture t
       openPicker: async () => {},
       isPickerOpen: async () => now >= 400 && now < 3000,
       isBackInFront: async () => now >= 3000,
-      getClipboardSequence: async () => (sequence ? 5 + isCopied() : null),
+      getClipboardState: async () => ({ sequence: sequence ? 5 + isCopied() : null, ownWrite: false, recoveryPending: false }),
       readClipboardImage: async () => {
         if (now < freeAt) throw new Error('busy');
         return isCopied() ? { image: 'snip', sha256: 'b' } : { image: 'old', sha256: 'a' };
@@ -504,7 +508,7 @@ test('RC15 without the native helper, a window is not brought to the front by a 
   t.after(() => bridge.stopGracefully());
   // Only expired commands: the script must answer before it looks at any window.
   for (const command of ['FOCUS_POE', 'FOCUS_POB']) {
-    assert.deepEqual(await bridge._send(command, String(Date.now() - 1), 30000), { ok: true, value: 'stale' });
+    assert.deepEqual(await bridge._send(command, String(Date.now() - 100), 30000), { ok: true, value: 'stale' });
   }
 
   const helper = createFakeHelper(createFakeClipboard());
@@ -528,9 +532,11 @@ test('RC15 a Trade page that does not load is reported instead of leaving an emp
 
   // Another page replacing this one is no failure.
   app.pageError = Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED' });
+  app.pageInstead = 'https://www.pathofexile.com/login';
   await open();
   assert.deepEqual([tradeWindow().isDestroyed(), page.toasts], [false, []]);
 
+  app.pageInstead = '';
   app.pageError = Object.assign(new Error('ERR_INTERNET_DISCONNECTED (-106)'), { code: 'ERR_INTERNET_DISCONNECTED' });
   await open();
   assert.equal(tradeWindow().isDestroyed(), true);

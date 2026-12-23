@@ -35,6 +35,13 @@ namespace Poe2WinHelper
         public const uint GMEM_MOVEABLE = 0x0002;
         public const uint PM_REMOVE = 0x0001;
         public static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+        public const int SW_RESTORE = 9;
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        public const uint TOKEN_QUERY = 0x0008;
+        public const int TokenElevation = 20;
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        public static readonly IntPtr DPI_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT
@@ -138,6 +145,40 @@ namespace Poe2WinHelper
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+        // Windows 10 1703 and newer
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        // Windows 10 1607 and newer
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        public delegate void WinEventProc(IntPtr hook, uint eventType, IntPtr hWnd, int idObject, int idChild, uint threadId, uint time);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventProc callback, uint processId, uint threadId, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+
+        [DllImport("kernel32.dll")]
+        public static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int needed);
 
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -470,6 +511,40 @@ namespace Poe2WinHelper
         }
     }
 
+    // Reports every change of the window in front, so the app can give its hotkeys back to other programs at once
+    // instead of at its next regular check.
+    internal sealed class ForegroundChangeWatcher
+    {
+        private readonly Action _onChanged;
+        private Native.WinEventProc _callback; // Windows keeps calling this, so it must not be collected.
+
+        public ForegroundChangeWatcher(Action onChanged)
+        {
+            _onChanged = onChanged;
+        }
+
+        public void Start()
+        {
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    _callback = (hook, eventType, hWnd, idObject, idChild, threadId, time) =>
+                    {
+                        try { _onChanged(); } catch { }
+                    };
+                    if (Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _callback, 0, 0, Native.WINEVENT_OUTOFCONTEXT) != IntPtr.Zero)
+                    {
+                        Application.Run();
+                    }
+                }
+                catch { }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+    }
+
     internal static class WinRtOcrHelper
     {
         private static bool _initialized;
@@ -647,10 +722,7 @@ namespace Poe2WinHelper
                     if (pid != 0)
                     {
                         var p = Process.GetProcessById((int)pid);
-                        if (Regex.IsMatch(p.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase))
-                        {
-                            return p;
-                        }
+                        if (IsPoeClientName(p.ProcessName)) return p;
                     }
                 }
             }
@@ -660,7 +732,7 @@ namespace Poe2WinHelper
                 try
                 {
                     if (p.MainWindowHandle == IntPtr.Zero) continue;
-                    if (!Regex.IsMatch(p.ProcessName ?? "", @"^PathOfExile", RegexOptions.IgnoreCase)) continue;
+                    if (!IsPoeClientName(p.ProcessName)) continue;
                     var title = GetWindowTitle(p.MainWindowHandle);
                     if (Regex.IsMatch(title, @"^Path of Exile 2$", RegexOptions.IgnoreCase))
                     {
@@ -672,26 +744,68 @@ namespace Poe2WinHelper
             return null;
         }
 
+        // Program file of a process. Unlike Process.MainModule this also works for a game that runs as administrator.
+        private static string GetProcessImagePath(int pid)
+        {
+            var process = Native.OpenProcess(Native.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (process == IntPtr.Zero) return "";
+            try
+            {
+                var path = new StringBuilder(1024);
+                uint size = (uint)path.Capacity;
+                return Native.QueryFullProcessImageName(process, 0, path, ref size) ? path.ToString() : "";
+            }
+            finally { Native.CloseHandle(process); }
+        }
+
+        private static bool RunsAsAdministrator(int pid)
+        {
+            var process = Native.OpenProcess(Native.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (process == IntPtr.Zero) return true;
+            var token = IntPtr.Zero;
+            try
+            {
+                int elevated;
+                int needed;
+                // Windows refuses a normal program this look at one that runs as administrator.
+                if (!Native.OpenProcessToken(process, Native.TOKEN_QUERY, out token)) return true;
+                return Native.GetTokenInformation(token, Native.TokenElevation, out elevated, sizeof(int), out needed) && elevated != 0;
+            }
+            finally
+            {
+                if (token != IntPtr.Zero) Native.CloseHandle(token);
+                Native.CloseHandle(process);
+            }
+        }
+
+        private static bool? _helperRunsAsAdministrator;
+
+        // Windows silently drops the key presses that a normal program sends to one that runs as administrator.
+        private static bool IsOutOfReach(int pid)
+        {
+            if (_helperRunsAsAdministrator == null)
+            {
+                using (var self = Process.GetCurrentProcess()) _helperRunsAsAdministrator = RunsAsAdministrator(self.Id);
+            }
+            return _helperRunsAsAdministrator == false && RunsAsAdministrator(pid);
+        }
+
         private static string FindPoe2ExecutablePath()
         {
             var p = FindPoe2Process();
             if (p != null)
             {
-                try
-                {
-                    var path = p.MainModule != null ? p.MainModule.FileName : "";
-                    if (!string.IsNullOrEmpty(path)) return path;
-                }
-                catch { }
+                var path = GetProcessImagePath(p.Id);
+                if (!string.IsNullOrEmpty(path)) return path;
             }
             foreach (var proc in Process.GetProcesses())
             {
                 try
                 {
-                    if (Regex.IsMatch(proc.ProcessName, @"^PathOfExile", RegexOptions.IgnoreCase))
+                    if (IsPoeClientName(proc.ProcessName))
                     {
-                        var path = proc.MainModule != null ? proc.MainModule.FileName : "";
-                        if (!string.IsNullOrEmpty(path) && Regex.IsMatch(path, @"Path of Exile 2", RegexOptions.IgnoreCase))
+                        var path = GetProcessImagePath(proc.Id);
+                        if (Regex.IsMatch(path, @"Path of Exile 2", RegexOptions.IgnoreCase))
                         {
                             return path;
                         }
@@ -702,24 +816,49 @@ namespace Poe2WinHelper
             return "";
         }
 
+        // The monitor a window is on, in real pixels ("left,top,width,height"). This process normally sees pixels
+        // scaled by the Windows display setting, so it asks this one question without that scaling.
+        private static string GetMonitorArea(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || Native.IsIconic(hwnd)) return "minimized";
+            var before = IntPtr.Zero;
+            try { before = Native.SetThreadDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2); } catch (EntryPointNotFoundException) { }
+            try
+            {
+                var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+                if (!Native.GetMonitorInfo(Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST), ref info)) return "unknown";
+                var area = info.rcMonitor;
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0},{1},{2},{3}", area.Left, area.Top, area.Right - area.Left, area.Bottom - area.Top);
+            }
+            finally
+            {
+                if (before != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(before);
+            }
+        }
+
+        // Path of Building for PoE 1 has nearly the same name and must not be taken for the PoE 2 one.
+        private static bool IsPobForPoe2(string processName, string title)
+        {
+            return Regex.IsMatch(processName ?? "", @"^Path of Building.*PoE\s?2", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(title ?? "", @"Path of Building \(PoE2\)", RegexOptions.IgnoreCase);
+        }
+
+        // With two of them open, the player works in the one in front.
         private static Process FindPobProcess()
         {
+            Process first = null;
+            var inFront = Native.GetForegroundWindow();
             foreach (var p in Process.GetProcesses())
             {
                 try
                 {
-                    if (p.MainWindowHandle == IntPtr.Zero) continue;
-                    var name = p.ProcessName ?? "";
-                    var title = p.MainWindowTitle ?? "";
-                    if (Regex.IsMatch(name, @"Path of Building", RegexOptions.IgnoreCase) ||
-                        Regex.IsMatch(title, @"Path of Building \(PoE2\)", RegexOptions.IgnoreCase))
-                    {
-                        return p;
-                    }
+                    if (p.MainWindowHandle == IntPtr.Zero || !IsPobForPoe2(p.ProcessName, p.MainWindowTitle)) continue;
+                    if (p.MainWindowHandle == inFront) return p;
+                    first = first ?? p;
                 }
                 catch { }
             }
-            return null;
+            return first;
         }
 
         private static string ListBrowserWindowHandles()
@@ -778,13 +917,7 @@ namespace Poe2WinHelper
             {
                 var p = Process.GetProcessById(pid);
                 if (p.HasExited) return "already-closed";
-                var name = p.ProcessName ?? "";
-                var title = p.MainWindowTitle ?? "";
-                if (!Regex.IsMatch(name, @"Path of Building", RegexOptions.IgnoreCase) &&
-                    !Regex.IsMatch(title, @"Path of Building \(PoE2\)", RegexOptions.IgnoreCase))
-                {
-                    return "not-pob";
-                }
+                if (!IsPobForPoe2(p.ProcessName, p.MainWindowTitle)) return "not-pob";
                 if (IsCurrentCommandStale(ClosePobQueueBudgetMs)) return "stale";
                 p.CloseMainWindow();
                 // Wait up to 2.5s for graceful exit (never force-Kill so Settings.xml and any save prompt stay 100% safe!)
@@ -867,34 +1000,25 @@ namespace Poe2WinHelper
             return Native.SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
         }
 
-        private static bool IsPoe2SteamInstall(string exePath)
+        // GGG's own client is PathOfExile.exe. Other stores add an ending, such as PathOfExileSteam.exe.
+        // PoE 1 uses the same names, so callers must check the exact window title as well.
+        private static bool IsPoeClientName(string processName)
         {
-            // Verify the Steam app ID and install directory adjacent to this
-            // executable. PoE 1 and PoE 2 can have the same executable names.
-            try
-            {
-                var gameDir = new DirectoryInfo(Path.GetDirectoryName(exePath));
-                var common = gameDir.Parent;
-                var steamapps = common == null ? null : common.Parent;
-                if (steamapps == null || !string.Equals(common.Name, "common", StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(steamapps.Name, "steamapps", StringComparison.OrdinalIgnoreCase))
-                    return false;
-                var manifest = new FileInfo(Path.Combine(steamapps.FullName, "appmanifest_2694490.acf"));
-                if (!manifest.Exists || manifest.Length > 128 * 1024) return false;
-                var content = File.ReadAllText(manifest.FullName);
-                var appId = Regex.Match(content, "\"appid\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
-                var installDir = Regex.Match(content, "\"installdir\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
-                return appId.Success && appId.Groups[1].Value == "2694490" && installDir.Success &&
-                    string.Equals(installDir.Groups[1].Value, gameDir.Name, StringComparison.OrdinalIgnoreCase);
-            }
-            catch { return false; }
+            return Regex.IsMatch(processName ?? "", @"^PathOfExile\w*$", RegexOptions.IgnoreCase);
         }
 
-        // Window screenshots must use the actual foreground game process and its
-        // main HWND. The Steam executable names are shared with other clients, so
-        // also require the precise PoE 2 title and the owning executable image.
+        // Key presses and window screenshots must only ever go to the actual foreground game: a program with the
+        // name of a Path of Exile client, whose main window is in front and has the precise PoE 2 title.
         private static IntPtr GetVerifiedPoe2ForegroundWindow()
         {
+            bool outOfReach;
+            return GetVerifiedPoe2ForegroundWindow(out outOfReach);
+        }
+
+        // outOfReach: it is the game, but it runs as administrator and this helper does not.
+        private static IntPtr GetVerifiedPoe2ForegroundWindow(out bool outOfReach)
+        {
+            outOfReach = false;
             var hwnd = Native.GetForegroundWindow();
             if (hwnd == IntPtr.Zero || Native.IsIconic(hwnd) || !Native.IsWindowVisible(hwnd))
                 return IntPtr.Zero;
@@ -905,15 +1029,11 @@ namespace Poe2WinHelper
                 if (pid == 0) return IntPtr.Zero;
                 using (var proc = Process.GetProcessById((int)pid))
                 {
-                    var exePath = proc.MainModule.FileName;
-                    var exeName = Path.GetFileName(exePath);
-                    if (!Regex.IsMatch(exeName, @"^(PathOfExile2|PathOfExileSteam|PathOfExile_x64Steam)\.exe$", RegexOptions.IgnoreCase))
-                        return IntPtr.Zero;
-                    if (!string.Equals(exeName, "PathOfExile2.exe", StringComparison.OrdinalIgnoreCase) &&
-                        !IsPoe2SteamInstall(exePath)) return IntPtr.Zero;
+                    if (!IsPoeClientName(proc.ProcessName)) return IntPtr.Zero;
                     if (proc.MainWindowHandle != hwnd || !string.Equals(GetWindowTitle(hwnd), "Path of Exile 2", StringComparison.OrdinalIgnoreCase))
                         return IntPtr.Zero;
-                    return hwnd;
+                    outOfReach = IsOutOfReach((int)pid);
+                    return outOfReach ? IntPtr.Zero : hwnd;
                 }
             }
             catch { return IntPtr.Zero; }
@@ -960,9 +1080,7 @@ namespace Poe2WinHelper
             if (!Native.GetWindowRect(hwnd, out rect)) return "CAPTURE_UNAVAILABLE";
             int width = rect.Right - rect.Left;
             int height = rect.Bottom - rect.Top;
-            if (width < 64 || height < 64 || width > 7680 || height > 4320 ||
-                (long)width * height > 16777216L)
-                return "CAPTURE_UNAVAILABLE";
+            if (width < 64 || height < 64 || width > 7680 || height > 4320) return "CAPTURE_UNAVAILABLE";
             using (var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
             using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
             {
@@ -1087,6 +1205,8 @@ namespace Poe2WinHelper
         private static ClipboardSnapshotResult _pendingRecoverySnapshot = null;
         private static uint _pendingRecoveryExpectedSeq = 0;
         private static bool _pendingRecoveryVerifyByOwner = false;
+        // Clipboard sequence number right after this helper itself last changed the clipboard (0 = never).
+        private static uint _ownClipboardSequence = 0;
         private static long _currentCommandEnqueuedTimestamp = 0;
         // Set as soon as the app closes our input, which means it is quitting.
         private static volatile bool _inputClosed = false;
@@ -1202,6 +1322,29 @@ namespace Poe2WinHelper
                 return true;
             }
             return false;
+        }
+
+        // "<sequence number>,<1 when this helper put the present content there>,<1 while the player's own content still has to be put back>"
+        private static string DescribeClipboard()
+        {
+            var sequence = Native.GetClipboardSequenceNumber();
+            return sequence.ToString() + "," +
+                (sequence != 0 && sequence == _ownClipboardSequence ? "1" : "0") + "," +
+                (_pendingRecoverySnapshot != null ? "1" : "0");
+        }
+
+        private static void RememberOwnClipboardWrite(IntPtr owner)
+        {
+            uint sequence;
+            bool ownedByHelper;
+            if (CapturePostCloseClipboardSequence(owner, out sequence, out ownedByHelper))
+            {
+                if (ownedByHelper) _ownClipboardSequence = sequence;
+            }
+            else if (Native.GetClipboardOwner() == owner)
+            {
+                _ownClipboardSequence = Native.GetClipboardSequenceNumber();
+            }
         }
 
         private static bool CapturePostCloseClipboardSequence(IntPtr owner, out uint seqAfterClose, out bool ownedByHelper)
@@ -1475,6 +1618,7 @@ namespace Poe2WinHelper
                             ReleaseClipboardOwnerHwnd();
                             return false;
                         }
+                        _ownClipboardSequence = seqAfterWrite;
                         failReason = "";
                         return true;
                     }
@@ -1599,6 +1743,7 @@ namespace Poe2WinHelper
                     }
                     if (allWritten)
                     {
+                        RememberOwnClipboardWrite(owner);
                         ReleaseClipboardOwnerHwnd();
                         return ClipboardRestoreOutcome.Restored;
                     }
@@ -1949,6 +2094,10 @@ namespace Poe2WinHelper
             // persistent focus/helper bridge, and no caller supplies a target HWND.
             if (args.Length == 2 && args[0] == "--capture-poe2-frame-once")
             {
+                // Windows gives a program that does not know about display scaling a smaller window size, which cuts off
+                // the right and bottom of the picture.
+                try { if (!Native.SetProcessDpiAwarenessContext(Native.DPI_PER_MONITOR_AWARE_V2)) Native.SetProcessDPIAware(); }
+                catch (EntryPointNotFoundException) { Native.SetProcessDPIAware(); }
                 try { Console.Out.WriteLine(CapturePoe2ForegroundFrame(args[1])); }
                 catch { Console.Out.WriteLine("CAPTURE_UNAVAILABLE"); }
                 return;
@@ -1967,6 +2116,8 @@ namespace Poe2WinHelper
                 () => GetVerifiedPoe2ForegroundIdentity(),
                 (keyName, id) => { if (!_inputClosed) writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id); }
             );
+
+            new ForegroundChangeWatcher(() => { if (!_inputClosed) writeStdout("EVENT|FOREGROUND|"); }).Start();
 
             var stdinQueue = new ConcurrentQueue<QueuedCommand>();
             var stdinSignal = new AutoResetEvent(false);
@@ -2088,7 +2239,20 @@ namespace Poe2WinHelper
 
                         case "POE_FOREGROUND_ID":
                             val = GetVerifiedPoe2ForegroundIdentity();
+                            if (val.Length == 0)
+                            {
+                                bool outOfReach;
+                                GetVerifiedPoe2ForegroundWindow(out outOfReach);
+                                if (outOfReach) val = "runs-as-admin";
+                            }
                             break;
+
+                        case "POE_MONITOR":
+                        {
+                            var p = FindPoe2Process();
+                            val = p == null ? "not-found" : GetMonitorArea(p.MainWindowHandle);
+                            break;
+                        }
 
                         case "POE_RUNNING":
                             val = FindPoe2Process() != null ? "1" : "0";
@@ -2154,6 +2318,7 @@ namespace Poe2WinHelper
                             }
                             else if (p != null)
                             {
+                                if (Native.IsIconic(p.MainWindowHandle)) Native.ShowWindowAsync(p.MainWindowHandle, Native.SW_RESTORE);
                                 try { Native.SetForegroundWindow(p.MainWindowHandle); } catch { }
                                 try { Interaction.AppActivate(p.Id); } catch { }
                                 val = "focused";
@@ -2187,6 +2352,10 @@ namespace Poe2WinHelper
 
                         case "CLIP_SEQ":
                             val = Native.GetClipboardSequenceNumber().ToString();
+                            break;
+
+                        case "CLIP_STATE":
+                            val = DescribeClipboard();
                             break;
 
                         case "IS_SNIP_ACTIVE":

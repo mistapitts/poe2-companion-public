@@ -6,12 +6,13 @@
 // taken back, per name. Nothing says for certain which of two names was the mistake, so a name keeps its entry until
 // the log calls it the player again, even in a later login, or shows that it is somebody else's.
 
-const { getVerisiumScopeKey, readVerisiumScope } = require('./verisium-tracker');
+const { STATUS_RANK, getVerisiumScopeKey, readVerisiumScope } = require('./verisium-tracker');
 
 const MAX_TAKEN = 12;
 
 /** Only what was stored under a name: a character can be called "Constructor". */
 const entryOf = (map, name) => (map && Object.hasOwn(map, name) ? map[name] : undefined);
+const rankOf = (record) => STATUS_RANK[record?.status] ?? 0;
 const isFromLog = (record) => record?.source === 'clientlog';
 const withoutLogRecords = (records) => Object.fromEntries(Object.entries(records || {}).filter(([, record]) => !isFromLog(record)));
 const verisiumOwner = (scopeKey) => scopeKey.split('|').pop();
@@ -126,10 +127,13 @@ function mergeProgress(had, now) {
 function creditsForOwner({ before, had }, owner) {
   const older = [before, before.returned].filter(Boolean);
   const added = (field) => (had.progress?.[field] || []).filter((entry) => !older.some(({ progress }) => progress?.[field]?.includes(entry)));
+  const step = had.progress?.questProgressOrder || 0;
+  // A step chosen by hand stays where it was chosen.
+  const hasAdvanced = step !== had.progress?.manualStepOrder && older.every(({ progress }) => step > (progress?.questProgressOrder || 0));
   const checkedRewards = added('checkedRewards').filter((id) => isFromLog({ source: had.progress.rewardSources?.[id] }));
   const verisium = Object.entries(had.verisium).map(([scopeKey, records]) => [
     scopeKeyFor(scopeKey, owner),
-    Object.fromEntries(Object.entries(records).filter(([id, record]) => isFromLog(record) && !older.some(({ verisium: known }) => known[scopeKey]?.[id]))),
+    Object.fromEntries(Object.entries(records).filter(([id, record]) => isFromLog(record) && older.every(({ verisium: known }) => rankOf(record) > rankOf(known[scopeKey]?.[id])))),
   ]);
   return {
     progress: had.progress && {
@@ -139,6 +143,7 @@ function creditsForOwner({ before, had }, owner) {
       uncheckedRewards: [],
       rewardSources: Object.fromEntries(checkedRewards.map((id) => [id, 'clientlog'])),
       manualStepOrder: null,
+      ...(hasAdvanced ? { questProgressOrder: step } : {}),
     },
     verisium: Object.fromEntries(verisium),
   };
@@ -151,7 +156,9 @@ function addCredits(config, key, gains) {
     progress = mergeProgress(gain.progress, progress);
     for (const [scopeKey, records] of Object.entries(gain.verisium)) {
       if (!Object.keys(records).length) continue;
-      verisiumProgressByScope[scopeKey] = { ...records, ...readVerisiumScope({ ...config, verisiumProgressByScope }, scopeKey) };
+      const merged = readVerisiumScope({ ...config, verisiumProgressByScope }, scopeKey);
+      for (const [id, record] of Object.entries(records)) if (!merged[id] || rankOf(record) > rankOf(merged[id])) merged[id] = record;
+      verisiumProgressByScope[scopeKey] = merged;
     }
   }
   return { characterProgress: progress ? { [key]: progress } : {}, verisiumProgressByScope };

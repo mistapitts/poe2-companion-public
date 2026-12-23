@@ -22,7 +22,7 @@ async function playSnip(events, { hasSequence = true } = {}) {
     openPicker: async () => {},
     isPickerOpen: async () => desk.picker,
     isBackInFront: async () => desk.front,
-    getClipboardSequence: async () => (hasSequence ? desk.sequence : null),
+    getClipboardState: async () => ({ sequence: hasSequence ? desk.sequence : null, ownWrite: false, recoveryPending: false }),
     readClipboardImage: async () => {
       if (desk.busy) throw new Error('busy');
       return desk.picture ? { image: desk.picture, sha256: `hash of ${desk.picture}` } : null;

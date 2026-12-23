@@ -292,12 +292,13 @@ test('RC14 audit, Opus blocking 5: switching a whole skill group off is a valid 
 test('RC14 audit, Sol P2-01: a code of another character is not imported as yours, and a guided import keeps its target guide', async (t) => {
   const app = await startApp(t);
   const guide = { targetBuildInput: 'https://pobb.in/mage', targetBuildLabel: 'Mage guide' };
-  await app.invoke('pob:save-build', savedBuild('Mage', guide));
+  await app.invoke('pob:save-build', savedBuild('Mage', { ...guide, level: 79 }));
   const pasted = await app.invoke('pob:parse-code', { code: pobCode('Mage'), characterName: 'Hero' });
   assert.deepEqual([pasted.ok, pasted.needsIdentityConfirmation, pasted.importedCharacterName], [false, true, 'Mage']);
 
   await app.pobBridge.startGuideSession('Hero');
-  app.clipboard.setText(pobCode('Mage'));
+  const items = '<Item id="1">Rarity: RARE\nNew Crown\nIron Crown\n+50 to maximum Life</Item>';
+  app.clipboard.setText(pobCode('Mage', { items }));
   await app.waitFor(() => app.sentTo('overlay:pob-imported').length > 0, 'the copied build');
   app.pobBridge.stopGuideSession();
   const { build } = await app.invoke('pob:load-build', 'Mage');

@@ -707,15 +707,17 @@ test('RC14 cancelling ends a trade call at whatever step it has reached', { time
   // Cancels while request number `at` is under way and returns how many requests were sent in total.
   const cancelDuring = async (client, at, run) => {
     const controller = new AbortController();
+    let underWay;
     const calls = laneATradeSite(t, [[laneAListing('laneaone', 5, 'exalted')]], (call, n) => {
       if (n !== at) return null;
-      assert.equal(call.signal, controller.signal, 'fetch must get the signal, so an open connection closes too');
+      underWay = call.signal;
       return new Promise((resolve, reject) => {
         call.signal.addEventListener('abort', () => reject(call.signal.reason));
         controller.abort();
       });
     });
     await assert.rejects(run(client, controller.signal), laneAAborted);
+    assert.equal(underWay.aborted, true, 'the open connection closes too');
     return calls.length;
   };
   const shop = (client, signal) => client.searchUpgradeListing({ ...laneAShop, signal });

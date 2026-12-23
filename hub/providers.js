@@ -3,7 +3,7 @@
  *
  * Supported Platforms:
  *  - gemini     : Google Gemini (Google AI Studio) — text, vision, native audio, Google Search grounding
- *  - openai     : OpenAI (ChatGPT) — text, vision, Whisper audio transcription
+ *  - openai     : OpenAI (ChatGPT) — text, vision, audio transcription
  *  - anthropic  : Anthropic (Claude) — text, vision
  *  - xai        : xAI (Grok) — text, vision
  *  - openrouter : OpenRouter (100+ models: Gemini, Claude, GPT, DeepSeek, Llama, etc.) — text, vision
@@ -11,6 +11,10 @@
  */
 
 const { safeHttpUrl, searchEntryPointFromMetadata } = require('./grounding-search');
+
+// OpenAI's transcription models: one for finished recordings, one for live dictation.
+const OPENAI_TRANSCRIBE_MODEL = 'gpt-transcribe';
+const OPENAI_LIVE_TRANSCRIBE_MODEL = 'gpt-live-transcribe';
 
 const PROVIDERS = {
   gemini: {
@@ -37,7 +41,7 @@ const PROVIDERS = {
     supportsAudio: true,
     supportsSearchGrounding: false,
     defaultModel: 'gpt-5.4-mini',
-    notes: 'Supports screenshots and voice clips (auto-transcribed via Whisper).',
+    notes: 'Supports screenshots and voice clips (voice is turned into text by OpenAI first).',
   },
   anthropic: {
     id: 'anthropic',
@@ -62,7 +66,7 @@ const PROVIDERS = {
     supportsVision: true,
     supportsAudio: false,
     supportsSearchGrounding: false,
-    defaultModel: 'grok-3-mini',
+    defaultModel: 'grok-4.3',
     notes: 'Fast Grok models via the xAI API with vision support on multimodal models.',
   },
   openrouter: {
@@ -106,9 +110,81 @@ function ensureDataUrl(b64, mime = 'image/png') {
   return `data:${mime};base64,${s}`;
 }
 
-function normalizeBaseUrl(url, fallback) {
-  const clean = String(url || fallback || '').trim().replace(/\/+$/, '');
-  return clean || fallback;
+/** "127.0.0.1:11434", "http://localhost:11434/" and Ollama's own ".../api" all mean the server that answers under /v1. */
+function localServerBaseUrl(rawUrl) {
+  const typed = String(rawUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '') || PROVIDERS.ollama.defaultBaseUrl;
+  const url = /^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `http://${typed}`;
+  const bare = url.match(/^([a-z][a-z\d+.-]*:\/\/[^/?#]+)(\/api(?:\/\w+)?)?$/i);
+  return bare && (!bare[2] || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
+}
+
+// Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.
+const REPLY_WAIT_MS = 30 * 60_000;
+let patientDispatcher = null;
+
+function getPatientDispatcher() {
+  if (!patientDispatcher) {
+    void Response; // Node registers its network agent when one of the fetch classes is used for the first time.
+    const Agent = globalThis[Symbol.for('undici.globalDispatcher.1')]?.constructor;
+    if (Agent) patientDispatcher = new Agent({ headersTimeout: REPLY_WAIT_MS, bodyTimeout: REPLY_WAIT_MS });
+  }
+  return patientDispatcher;
+}
+
+/** fetch() with a readable reason instead of "fetch failed" when no connection comes about. */
+async function fetchFrom(meta, url, options, { fetchImpl, signal, baseUrl = '' }) {
+  signal?.throwIfAborted();
+  try {
+    return await fetchImpl(url, { ...options, ...(signal ? { signal } : {}) });
+  } catch (err) {
+    if (signal?.aborted || err?.message !== 'fetch failed') throw err;
+    throw new Error(meta.id === 'ollama'
+      ? `Could not get a reply from the local AI server at ${localServerBaseUrl(baseUrl)}. Make sure Ollama or LM Studio is running.`
+      : `Could not get a reply from ${meta.name}. Check your internet connection and try again.`, { cause: err });
+  }
+}
+
+/** Sends one question and returns the parsed reply. An error that arrives inside a successful reply is an error too. */
+async function requestReply(meta, { label = meta.name, url, headers, body, fetchImpl, signal, baseUrl }) {
+  const dispatcher = getPatientDispatcher();
+  const res = await fetchFrom(meta, url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    ...(dispatcher ? { dispatcher } : {}),
+  }, { fetchImpl, signal, baseUrl });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw Object.assign(new Error(`${label} API HTTP ${res.status}: ${detail.slice(0, 260)}`), { status: res.status, detail });
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw new Error(`The reply from ${meta.name} was damaged or cut off. Please try again.`, { cause: err });
+  }
+  const problem = data?.error || data?.choices?.[0]?.error || (data?.choices?.[0]?.finish_reason === 'error' ? 'the model stopped early' : null);
+  if (problem) {
+    const reason = typeof problem === 'string' ? problem : problem.message || problem.code || 'no reason given';
+    throw new Error(`${meta.name} could not finish the answer: ${String(reason).slice(0, 260)}`);
+  }
+  return data;
+}
+
+const SEARCH_REFUSED_NOTICE = 'This answer was made without web search, because Google refused the search.';
+
+/**
+ * Free Gemini keys have no Google Search, and Google does not document how it refuses one. A refusal that names the
+ * search, or a used-up quota without a named limit, can go away without the search. A normal rate limit names the limit
+ * or the time to wait.
+ */
+function isSearchRefusal({ status, detail = '' }) {
+  if (![400, 403, 429].includes(status) || /api[ _]key[ _](?:not[ _]valid|invalid|expired)/i.test(detail)) return false;
+  if (/search|grounding|\btools?\b/i.test(detail)) return true;
+  if (status !== 429) return false;
+  const text = detail.replace(/https?:\/\/\S+/g, '');
+  return /\blimit: 0\b/.test(text) || !/quota exceeded for|quotaMetric|quotaId|retryDelay|retry (?:in|after)|rate[ _-]?limit|too many requests|per[ _]?(?:minute|day|second)/i.test(text);
 }
 
 function listProviderMetadata() {
@@ -116,10 +192,13 @@ function listProviderMetadata() {
 }
 
 function filterOpenAiChatModels(models) {
-  const deny = /(embedding|whisper|tts|dall-e|moderation|realtime|transcribe|audio-preview|sora|babbage|davinci|omni-moderation|image|codex-mini-latest-internal)/i;
+  // Models for other tasks, and models that OpenAI does not offer for chat completions (Codex, Pro, deep research).
+  const deny = /embedding|whisper|tts|dall-e|moderation|realtime|transcribe|audio|live|sora|babbage|davinci|image|instruct|codex|deep-research|computer-use|search|-pro\b/i;
   const allow = /^(gpt-|o1|o3|o4|chatgpt-)/i;
+  // "ft:gpt-4.1-mini:my-org:my-name:id": what a fine-tuned model can do depends on the model it was made from.
+  const baseOf = (id) => (/^ft:/i.test(id) ? id.split(':')[1] || '' : id);
   return (models || [])
-    .filter((m) => m && m.id && allow.test(m.id) && !deny.test(m.id))
+    .filter((m) => m && m.id && allow.test(baseOf(m.id)) && !deny.test(baseOf(m.id)))
     .sort((a, b) => (b.created || 0) - (a.created || 0) || a.id.localeCompare(b.id))
     .map((m) => ({
       id: m.id,
@@ -159,7 +238,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
 
   if (provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`;
-    const res = await fetchImpl(url, { method: 'GET' });
+    const res = await fetchFrom(meta, url, { method: 'GET' }, { fetchImpl });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Gemini API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -169,9 +248,9 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
   }
 
   if (provider === 'openai') {
-    const res = await fetchImpl('https://api.openai.com/v1/models', {
+    const res = await fetchFrom(meta, 'https://api.openai.com/v1/models', {
       headers: { Authorization: `Bearer ${key}` },
-    });
+    }, { fetchImpl });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`OpenAI API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -181,12 +260,12 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
   }
 
   if (provider === 'anthropic') {
-    const res = await fetchImpl('https://api.anthropic.com/v1/models?limit=100', {
+    const res = await fetchFrom(meta, 'https://api.anthropic.com/v1/models?limit=100', {
       headers: {
         'x-api-key': key,
         'anthropic-version': '2023-06-01',
       },
-    });
+    }, { fetchImpl });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Anthropic API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -200,9 +279,9 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
   }
 
   if (provider === 'xai') {
-    const res = await fetchImpl('https://api.x.ai/v1/models', {
+    const res = await fetchFrom(meta, 'https://api.x.ai/v1/models', {
       headers: { Authorization: `Bearer ${key}` },
-    });
+    }, { fetchImpl });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`xAI API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -220,7 +299,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
 
   if (provider === 'openrouter') {
     const headers = key ? { Authorization: `Bearer ${key}` } : {};
-    const res = await fetchImpl('https://openrouter.ai/api/v1/models', { headers });
+    const res = await fetchFrom(meta, 'https://openrouter.ai/api/v1/models', { headers }, { fetchImpl });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`OpenRouter API HTTP ${res.status}: ${txt.slice(0, 220)}`);
@@ -237,7 +316,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
   }
 
   if (provider === 'ollama') {
-    const base = normalizeBaseUrl(baseUrl, meta.defaultBaseUrl);
+    const base = localServerBaseUrl(baseUrl);
     const headers = key ? { Authorization: `Bearer ${key}` } : {};
     try {
       const res = await fetchImpl(`${base}/models`, { headers });
@@ -255,7 +334,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       // Fall back to Ollama native /api/tags
     }
     const nativeBase = base.replace(/\/v1$/i, '');
-    const res2 = await fetchImpl(`${nativeBase}/api/tags`);
+    const res2 = await fetchFrom(meta, `${nativeBase}/api/tags`, {}, { fetchImpl, baseUrl });
     if (!res2.ok) {
       throw new Error(`Could not connect to local AI server at ${base}. Make sure Ollama or LM Studio is running.`);
     }
@@ -275,17 +354,17 @@ async function transcribeOpenAiAudio({ apiKey, audioBase64, audioMimeType = 'aud
   const ext = audioMimeType.includes('mp4') ? 'mp4' : audioMimeType.includes('ogg') ? 'ogg' : 'webm';
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: audioMimeType }), `question.${ext}`);
-  form.append('model', 'gpt-4o-mini-transcribe');
+  form.append('model', OPENAI_TRANSCRIBE_MODEL);
+  form.append('response_format', 'json');
 
-  const res = await fetchImpl('https://api.openai.com/v1/audio/transcriptions', {
+  const res = await fetchFrom(PROVIDERS.openai, 'https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
-    ...(signal ? { signal } : {}),
-  });
+  }, { fetchImpl, signal });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
-    throw new Error(`OpenAI Whisper HTTP ${res.status}: ${txt.slice(0, 180)}`);
+    throw new Error(`OpenAI transcription HTTP ${res.status}: ${txt.slice(0, 180)}`);
   }
   const data = await res.json();
   return String(data.text || '').trim();
@@ -315,14 +394,15 @@ function normalizeProviderScreenshots(screenshotBase64 = null, screenshots = [])
   return out;
 }
 
-/**
- * Executes a PoE2 question against whichever AI provider + model the user chose.
- */
 /** Reasoning models on Ollama and OpenRouter think aloud before they answer. A reply that ends there has no answer. */
 function withoutThinking(text) {
   return text.replace(/^(?:[\s\S]*?<\/think(?:ing)?>|<think(?:ing)?>[\s\S]*$)\s*/i, '');
 }
 
+/**
+ * Executes a PoE2 question against whichever AI provider + model the user chose. With `needsSpeech` the question is only
+ * in the recording, so a recording without words is refused instead of sending an empty question.
+ */
 async function callAiProvider({
   provider,
   apiKey = '',
@@ -334,6 +414,7 @@ async function callAiProvider({
   screenshots = [],
   audioBase64 = null,
   audioMimeType = 'audio/webm',
+  needsSpeech = false,
   enableGeminiSearch = true,
   reasoningEffort = '',
   fetchImpl = fetch,
@@ -384,27 +465,28 @@ async function callAiProvider({
       contents: [{ role: 'user', parts }],
       generationConfig: genCfg,
     };
-    if (enableGeminiSearch) {
-      body.tools = [{ google_search: {} }];
-    }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(key)}`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Gemini API HTTP ${res.status}: ${errText.slice(0, 260)}`);
+    const request = {
+      label: 'Gemini',
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(key)}`,
+      body,
+      fetchImpl,
+      signal,
+    };
+    let searchNotice = '';
+    let data;
+    try {
+      data = await requestReply(meta, enableGeminiSearch ? { ...request, body: { ...body, tools: [{ google_search: {} }] } } : request);
+    } catch (err) {
+      if (!enableGeminiSearch || !isSearchRefusal(err)) throw err;
+      data = await requestReply(meta, request);
+      searchNotice = SEARCH_REFUSED_NOTICE;
     }
-    const data = await res.json();
     const candidate = data?.candidates?.[0];
-    const text = (candidate?.content?.parts || []).map((p) => p.text || '').join('\n').trim();
+    const text = (candidate?.content?.parts || []).map((p) => p.text || '').join('').trim();
     const finishReason = String(candidate?.finishReason || '');
     const truncated = finishReason === 'MAX_TOKENS';
-    const refused = ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'SPII', 'BLOCKLIST'].includes(finishReason);
+    const refused = ['SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'SPII', 'BLOCKLIST'].includes(finishReason) || Boolean(data?.promptFeedback?.blockReason);
     const metadata = candidate?.groundingMetadata;
     const sources = [];
     const seenUris = new Set();
@@ -417,7 +499,7 @@ async function callAiProvider({
       if (sources.length >= 5) break;
     }
     const searchEntryPoint = enableGeminiSearch ? searchEntryPointFromMetadata(metadata) : null;
-    return { text, sources, searchEntryPoint, provider, model: chosenModel, transcript: '', truncated, refused, stopReason: finishReason || null };
+    return { text, sources, searchEntryPoint, searchNotice, provider, model: chosenModel, transcript: '', truncated, refused, stopReason: finishReason || null };
   }
 
   // 2. ANTHROPIC CLAUDE
@@ -459,21 +541,14 @@ async function callAiProvider({
       }
       anthropicBody.output_config = { effort: mappedEffort };
     }
-    const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': key,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify(anthropicBody),
-      ...(signal ? { signal } : {}),
+    const data = await requestReply(meta, {
+      label: 'Anthropic',
+      url: 'https://api.anthropic.com/v1/messages',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: anthropicBody,
+      fetchImpl,
+      signal,
     });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Anthropic API HTTP ${res.status}: ${errText.slice(0, 260)}`);
-    }
-    const data = await res.json();
     const text = (data?.content || [])
       .filter((b) => b.type === 'text')
       .map((b) => b.text)
@@ -490,6 +565,9 @@ async function callAiProvider({
   let effectiveUserPrompt = userPrompt;
   if (audioBase64 && provider === 'openai') {
     transcript = await transcribeOpenAiAudio({ apiKey: key, audioBase64, audioMimeType, fetchImpl, signal });
+    if (!transcript && needsSpeech) {
+      throw new Error('No words were heard in the recording. Record your question again or type it.');
+    }
     if (transcript) {
       effectiveUserPrompt = `${userPrompt}\n\n[Transcribed Voice Question]: ${transcript}`;
     }
@@ -499,11 +577,11 @@ async function callAiProvider({
     openai: 'https://api.openai.com/v1/chat/completions',
     xai: 'https://api.x.ai/v1/chat/completions',
     openrouter: 'https://openrouter.ai/api/v1/chat/completions',
-    ollama: `${normalizeBaseUrl(baseUrl, PROVIDERS.ollama.defaultBaseUrl)}/chat/completions`,
+    ollama: `${localServerBaseUrl(baseUrl)}/chat/completions`,
   };
   const url = endpointMap[provider];
 
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {};
   if (key) headers.Authorization = `Bearer ${key}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/mistapitts/poe2-companion-public';
@@ -562,17 +640,17 @@ async function callAiProvider({
           : { temperature: 0.25 }),
   };
 
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`${meta.name} API HTTP ${res.status}: ${errText.slice(0, 260)}`);
+  const request = { url, headers, body, fetchImpl, signal, baseUrl };
+  let data;
+  try {
+    data = await requestReply(meta, request);
+  } catch (err) {
+    // OpenRouter reserves credit for the longest possible reply. A small balance is often enough for a shorter one.
+    if (provider !== 'openrouter' || err.status !== 402) throw err;
+    const affordable = Number(err.detail.match(/can only afford (\d+)/i)?.[1] || 4096);
+    if (affordable < 256) throw err;
+    data = await requestReply(meta, { ...request, body: { ...body, max_tokens: affordable } });
   }
-  const data = await res.json();
   const choice = data?.choices?.[0];
   const msg = choice?.message?.content;
   const text = withoutThinking(Array.isArray(msg)
@@ -587,6 +665,8 @@ async function callAiProvider({
 
 module.exports = {
   PROVIDERS,
+  OPENAI_TRANSCRIBE_MODEL,
+  OPENAI_LIVE_TRANSCRIBE_MODEL,
   listProviderMetadata,
   fetchAvailableModels,
   callAiProvider,

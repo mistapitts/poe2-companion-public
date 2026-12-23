@@ -8,6 +8,7 @@ require('./helpers/isolated-env');
 const { parsePobXml, resolvePobInputToXml, buildUpgradeTradeQuery } = require('../hub/pob-parser');
 const { Pob2Bridge, isPobAuthenticated } = require('../overlay/pob-bridge');
 const { Pob2HeadlessEngine, findPobInstallDir, encodeXmlToPobCode } = require('../overlay/pob-engine');
+const { PatientPob2Engine } = require('./helpers/patient-engine');
 
 const STORMWEAVER_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <PathOfBuilding2>
@@ -85,7 +86,8 @@ test('v1.3.4: PoB parser handles self-closing <Skill/>, Meta Trigger groups (Cas
   assert.deepEqual(meta.triggeredSkills, ['Comet']);
   assert.equal(meta.displayLabel, 'Cast on Elemental Ailment → Comet');
   assert.ok(!meta.supports.some((s) => s.name === 'Comet'));
-  assert.equal(parsed.stats.combinedDps, 275);
+  assert.equal(parsed.stats.combinedDps, 0, 'The damage of one hit is no DPS');
+  assert.equal(parsed.stats.averageHit, 275);
 
   const q = buildUpgradeTradeQuery({
     category: 'weapon.staff',
@@ -290,7 +292,7 @@ test('v1.3.4: Public UI Main-Skill Gate, Trade normalization & Live PoB2 multi-s
     return;
   }
 
-  const engine = new Pob2HeadlessEngine();
+  const engine = new PatientPob2Engine();
   try {
     const staffText = `Rarity: RARE\nOblivion Roar\nChiming Staff\n+4 to Level of all Spell Skills\n80% more Spell Damage\n22% increased Cast Speed`;
     const staffSim = await engine.simulateItem(STORMWEAVER_XML, {

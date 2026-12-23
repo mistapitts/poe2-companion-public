@@ -173,7 +173,7 @@ test('Atlas directory includes legacy Endgame records and current Atlas catalog 
   ]);
   const atlas = groups.find((group) => group.id === 'atlas-maps');
   assert.ok(atlas.items.some((entry) => entry.zoneName === 'Legacy Atlas Map'));
-  assert.equal(atlas.items.find((entry) => entry.zoneName === 'Academy').boss, 'Mortin, the Sworn Guardian');
+  assert.equal(atlas.items.find((entry) => entry.zoneName === 'Epitaph').boss, 'Saphira, the Dread Consort');
   assert.equal(atlas.items.find((entry) => entry.zoneName === 'Amphitheatre').boss, 'Incarnation of Death');
   assert.equal(atlas.items.find((entry) => entry.zoneName === 'Colony').boss, 'Chetza, the Feathered Plague');
   assert.equal(allZones.filter((zone) => zone.act === 'Endgame').length, 0);

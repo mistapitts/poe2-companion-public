@@ -64,6 +64,9 @@ function getDefaultPoe2ConfigPath(options = {}) {
   return existing[0].path;
 }
 
+// The game's action keys are stored as Windows key codes.
+const FUNCTION_KEY_CODES = new Map(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, 112 + i]));
+
 function parsePoe2WasdFromIni(iniText) {
   if (!iniText || typeof iniText !== 'string') return false;
   return /^\s*user_input_mode\s*=\s*wasd\b/im.test(iniText);
@@ -106,15 +109,41 @@ function detectPoe2WasdMode(configPathOrOptions = null) {
   return null;
 }
 
-function hotkeyUsesWasdMoveKey(accelerator) {
-  const clean = String(accelerator || '').trim();
-  if (!clean) return false;
-  const parts = clean.split('+').map((p) => p.trim()).filter(Boolean);
-  if (!parts.length) return false;
-  const key = parts[parts.length - 1].toUpperCase();
-  return key === 'W' || key === 'A' || key === 'S' || key === 'D';
+/** The same text for every way to write one key combination, or '' if it is none. */
+function canonicalHotkey(accelerator) {
+  const parts = String(accelerator || '').split('+').map((part) => part.trim().toUpperCase()).filter(Boolean);
+  const key = parts.pop() || '';
+  const modifiers = parts.map((part) => (/^(?:CTRL|CONTROL|COMMANDORCONTROL|CMDORCTRL)$/.test(part) ? 'CTRL' : part === 'META' ? 'SUPER' : part));
+  return key && [...new Set(modifiers)].sort().concat(key).join('+');
 }
 
+const ASK_HOTKEY_DEFAULTS = { itemAsk: 'Alt+Q', screenAsk: 'Alt+S', bothAsk: 'Alt+A' };
+// One for each of the three, and others for a player who uses these already. F1 and F8 are the game's own, F2 is the automatic
+// price check, F5 to F8 are the chat commands, and Windows keeps F12. F4 closes the game while Alt is held.
+const WASD_ASK_KEYS = ['F9', 'F10', 'F11', 'F3', 'CommandOrControl+F9', 'CommandOrControl+F10', 'CommandOrControl+F11'];
+
+/**
+ * The keys of the three Ask actions. Somebody who moves with WASD and holds Alt to see the names of items on the ground
+ * would press Alt+S, Alt+A and Alt+Q all the time, so they get function keys, unless they chose keys of their own.
+ * An own key for one action leaves the keys of the others as they are.
+ * `taken` are the keys that already do something else in the app or in the game.
+ */
+function resolveAskHotkeys({ wasdDetected, saved = {}, customized = {}, taken = [] } = {}) {
+  const actions = Object.keys(ASK_HOTKEY_DEFAULTS);
+  const isOwnKey = (action) => Boolean(saved?.[action])
+    && (customized?.[action] === true || canonicalHotkey(saved[action]) !== canonicalHotkey(ASK_HOTKEY_DEFAULTS[action]));
+  const keys = Object.fromEntries(actions.map((action) => [action, isOwnKey(action) ? saved[action] : null]));
+  if (wasdDetected === true) {
+    const used = new Set([...taken, ...Object.values(keys)].map(canonicalHotkey));
+    const isFree = (key) => !used.has(canonicalHotkey(key));
+    const take = (key) => { if (!key || !isFree(key)) return null; used.add(canonicalHotkey(key)); return key; };
+    actions.forEach((action, i) => { keys[action] ||= take(WASD_ASK_KEYS[i]); });
+    for (const action of actions) keys[action] ||= take(WASD_ASK_KEYS.find(isFree));
+  }
+  return Object.fromEntries(actions.map((action) => [action, keys[action] || ASK_HOTKEY_DEFAULTS[action]]));
+}
+
+/** A key combination as Electron wants it. Anything the player cannot mean as a hotkey becomes `fallback`. */
 function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
   const clean = String(raw || '').trim();
   if (!clean) return fallback;
@@ -154,8 +183,7 @@ function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
 function isPoe2KeyBoundInIni(iniText, keyName = 'F2', { wasdMode = null } = {}) {
   if (!iniText || typeof iniText !== 'string') return false;
   const cleanKey = String(keyName || '').trim().toUpperCase();
-  const vkByFn = { F2: 113, F3: 114, F4: 115, F5: 116, F6: 117, F7: 118, F8: 119 };
-  const targetVk = vkByFn[cleanKey] || null;
+  const targetVk = FUNCTION_KEY_CODES.get(cleanKey) || null;
   const isWasd = wasdMode !== null ? Boolean(wasdMode) : parsePoe2WasdFromIni(iniText);
   const hasWasdSection = /^\s*\[WASD_ACTION_KEYS\]\s*$/im.test(iniText);
   const targetSectionRe = isWasd && hasWasdSection ? /^\[WASD_ACTION_KEYS\]$/i : /^\[ACTION_KEYS\]$/i;
@@ -178,7 +206,16 @@ function isPoe2KeyBoundInIni(iniText, keyName = 'F2', { wasdMode = null } = {}) 
   return false;
 }
 
+/** The function keys the player uses in the game itself. */
+function detectPoe2BoundFunctionKeys(configPathOrOptions = null) {
+  return [...FUNCTION_KEY_CODES.keys()].filter(createBoundKeyCheck(configPathOrOptions));
+}
+
 function detectPoe2BoundKey(keyName = 'F2', configPathOrOptions = null) {
+  return createBoundKeyCheck(configPathOrOptions)(keyName);
+}
+
+function createBoundKeyCheck(configPathOrOptions) {
   let pathsToCheck;
   if (typeof configPathOrOptions === 'string' && configPathOrOptions.trim()) {
     pathsToCheck = [configPathOrOptions];
@@ -192,10 +229,10 @@ function detectPoe2BoundKey(keyName = 'F2', configPathOrOptions = null) {
     if (!candidate) continue;
     try {
       const raw = fs.readFileSync(candidate, 'utf8');
-      return isPoe2KeyBoundInIni(raw, keyName);
+      return (keyName) => isPoe2KeyBoundInIni(raw, keyName);
     } catch { /* try next */ }
   }
-  return false;
+  return () => false;
 }
 
 function resolveEffectivePriceCheckHotkey({ wasdDetected, savedHotkey, customized, f2BoundInGame = false } = {}) {
@@ -224,7 +261,10 @@ module.exports = {
   detectPoe2WasdMode,
   isPoe2KeyBoundInIni,
   detectPoe2BoundKey,
-  hotkeyUsesWasdMoveKey,
+  detectPoe2BoundFunctionKeys,
+  canonicalHotkey,
+  ASK_HOTKEY_DEFAULTS,
+  resolveAskHotkeys,
   normalizePriceCheckHotkey,
   resolveEffectivePriceCheckHotkey,
   formatHotkeyDisplay,

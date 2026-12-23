@@ -14,7 +14,7 @@
     "start": "electron .",
     "start:api": "node hub/server.js",
     "build:helper": "node scripts/build-win-helper.js",
-    "dist:win": "node scripts/generate-third-party-notices.js && node scripts/build-win-helper.js && electron-builder --win nsis portable zip --publish never && node scripts/verify-dist-signatures.js --finalize",
+    "dist:win": "node scripts/provision-electron.js --release && node scripts/generate-third-party-notices.js && node scripts/build-win-helper.js && electron-builder --win nsis portable zip --x64 --publish never && node scripts/verify-dist-signatures.js --finalize",
     "verify:dist": "node scripts/verify-dist-signatures.js",
     "provision:electron": "node scripts/provision-electron.js",
     "test": "node scripts/provision-electron.js && node --require ./tests/helpers/isolated-env.js --test tests/*.test.js"

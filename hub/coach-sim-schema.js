@@ -19,6 +19,9 @@
   const MAX_PER_CALCULATION = {
     gemChanges: [8, 'gem changes'], items: [6, 'items'], addNodeNames: [12, 'passives to add'], removeNodeNames: [12, 'passives to remove'],
   };
+  const LIST_FIELDS = [...Object.keys(MAX_PER_CALCULATION), 'selectedSkillGroups'];
+  // What only a what-if can calculate.
+  const WHATIF_FIELDS = ['addNodeNames', 'removeNodeNames', 'anointNotable', 'addSupportName', 'removeSupportName', 'gemChanges', 'configOverrides', 'exportCode'];
   const MAX_PER_PASS = 6;
 
   // Everyday names models use for those five lookups.
@@ -34,7 +37,21 @@
   const text = (value) => (typeof value === 'string' ? value.trim() : '');
   const firstText = (...values) => values.map(text).find(Boolean) || '';
   const isPlainObject = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  const isMissing = (value) => value === undefined || value === null || value === '';
   const hasTextEntry = (list) => Array.isArray(list) && list.some((entry) => text(entry));
+
+  /** The request with every list as a list, and its skill group under one name. Models write a single entry without a list. */
+  function withLists(req) {
+    const out = { ...req };
+    const groupIndex = normalizeGroupIndex(req.skillGroupIndex) ?? normalizeGroupIndex(req.socketGroupIndex);
+    const groupName = firstText(req.skillGroupName, req.skillGroup);
+    if (groupIndex !== null) out.skillGroupIndex = groupIndex;
+    if (groupName) out.skillGroupName = groupName;
+    for (const field of LIST_FIELDS) {
+      if (!isMissing(out[field]) && !Array.isArray(out[field])) out[field] = [out[field]];
+    }
+    return out;
+  }
 
   function normalizeQueryType(raw) {
     const key = text(raw).toLowerCase();
@@ -47,10 +64,29 @@
     return SIM_KINDS.includes(kind) ? kind : '';
   }
 
+  /** The kind of calculation that includes everything a request asks for: an item test and a bundle only take their items. */
+  function kindFor(sr) {
+    const kind = normalizeKind(sr.kind);
+    if (kind !== 'item' && kind !== 'bundle') return kind;
+    const isGiven = (value) => !isMissing(value) && value !== false && (typeof value !== 'object' || Object.keys(value).length > 0);
+    const extraItem = kind === 'item' ? isGiven(sr.items) : Boolean(text(sr.itemText) || text(sr.listingId));
+    return extraItem || WHATIF_FIELDS.some((field) => isGiven(sr[field])) ? 'whatif' : kind;
+  }
+
   function normalizeGroupIndex(raw) {
-    if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return null;
+    if (isMissing(raw) || typeof raw === 'boolean') return null;
     const n = Number(raw);
-    return Number.isInteger(n) && n >= 1 && n <= 200 ? n : null;
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  }
+
+  /**
+   * The group number of a request or gem change that is no number of a group, else undefined. Without it the change would
+   * end up on whatever skill comes first, unless the skill is also given by name.
+   */
+  function findBadGroupIndex(entry) {
+    const raw = [entry.skillGroupIndex, entry.socketGroupIndex].find((value) => !isMissing(value));
+    const isNamed = Boolean(firstText(entry.skillGroupName, entry.skillGroup));
+    return raw !== undefined && !isNamed && normalizeGroupIndex(raw) === null ? raw : undefined;
   }
 
   function normalizeBoolean(raw) {
@@ -76,13 +112,15 @@
     if (rawAction) {
       action = GEM_ACTIONS.find((candidate) => candidate.toLowerCase() === rawAction.replace(/[\s_-]+/g, '')) || '';
       if (!action) return null;
+      if (action === 'add' && added && removed) action = 'swap';
     } else if (added && removed) action = 'swap';
     else if (added) action = 'add';
     else if (removed) action = 'remove';
     else return null;
 
     const out = { action };
-    const groupIndex = normalizeGroupIndex(gc.skillGroupIndex ?? gc.socketGroupIndex);
+    if (findBadGroupIndex(gc) !== undefined) return null;
+    const groupIndex = normalizeGroupIndex(gc.skillGroupIndex) ?? normalizeGroupIndex(gc.socketGroupIndex);
     const groupName = firstText(gc.skillGroupName, gc.skillGroup).slice(0, 80);
     if (groupIndex !== null) out.skillGroupIndex = groupIndex;
     if (groupName) out.skillGroupName = groupName;
@@ -91,8 +129,9 @@
 
     const level = Number(gc.level);
     const quality = Number(gc.quality);
-    const hasLevel = gc.level !== undefined && gc.level !== null && gc.level !== '' && Number.isFinite(level) && level >= 1;
-    const hasQuality = gc.quality !== undefined && gc.quality !== null && gc.quality !== '' && Number.isFinite(quality) && quality >= 0;
+    // No gem has level 0: models write it for "no level given".
+    const hasLevel = !isMissing(gc.level) && level !== 0;
+    const hasQuality = !isMissing(gc.quality);
 
     if (action === 'toggle') {
       const gem = firstText(gc.gemName, gc.name, gc.skill, gc.support, gc.skillName, gc.supportName, gc.add, gc.remove);
@@ -114,6 +153,7 @@
       if (action === 'setLevel' && !hasLevel && !hasQuality) return null;
       out.gemName = added.slice(0, 100);
     }
+    if ((hasLevel && !(level >= 1 && Number.isFinite(level))) || (hasQuality && !(quality >= 0 && Number.isFinite(quality)))) return null;
     if (hasLevel) out.level = level;
     if (hasQuality) out.quality = quality;
     return out;
@@ -123,26 +163,35 @@
     return isPlainObject(entry) && Boolean(text(entry.itemText) || text(entry.listingId));
   }
 
-  /** Why a calculation could not include every change `req` asks for, or '' when it can. */
-  function findSimProblem(req) {
+  /** Why a calculation could not include every change `raw` asks for, or '' when it can. */
+  function findSimProblem(raw) {
+    const req = withLists(raw);
     for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
-      if (req[field] && !Array.isArray(req[field])) return `"${field}" has to be a list.`;
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
-    const badGem = (req.gemChanges || []).findIndex((change) => !normalizeGemChange(change));
-    if (badGem >= 0) {
-      return `Gem change ${badGem + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), and a toggle without gemName needs skillGroupIndex.`;
+    if (!isMissing(req.configOverrides) && !isPlainObject(req.configOverrides)) return '"configOverrides" has to be an object such as {"enemyIsBoss": "Pinnacle"}.';
+    const gemChanges = req.gemChanges || [];
+    for (const [name, entry] of [['The calculation', req], ...gemChanges.map((change, i) => [`Gem change ${i + 1}`, change])]) {
+      const badGroup = isPlainObject(entry) ? findBadGroupIndex(entry) : undefined;
+      if (badGroup !== undefined) return `${name} is for skill group ${JSON.stringify(badGroup)}, but skill groups have whole numbers from 1 up.`;
     }
+    const badGem = gemChanges.findIndex((change) => !normalizeGemChange(change));
+    if (badGem >= 0) {
+      return `Gem change ${badGem + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), a toggle without gemName needs skillGroupIndex, and level and quality have to be numbers.`;
+    }
+    const badTarget = (req.selectedSkillGroups || []).findIndex((entry) => !isMissing(entry) && normalizeGroupIndex(entry) === null && (!text(entry) || Number.isFinite(Number(entry))));
+    if (badTarget >= 0) return `Entry ${badTarget + 1} of "selectedSkillGroups" is neither the number of a skill group nor the name of a skill.`;
     const badItem = (req.items || []).findIndex((entry) => !isValidItemEntry(entry));
     if (badItem >= 0) return `Item ${badItem + 1} has no item text.`;
     const hasBadNode = [...(req.addNodeNames || []), ...(req.removeNodeNames || [])].some((name) => typeof name !== 'string');
     return hasBadNode ? 'Passives have to be given by name.' : '';
   }
 
-  function isValidCoachSimRequest(sr) {
-    if (!isPlainObject(sr)) return false;
+  function isValidCoachSimRequest(raw) {
+    if (!isPlainObject(raw)) return false;
+    const sr = withLists(raw);
     // A missing kind means "whatif"; any other unknown kind is rejected.
-    const kind = normalizeKind(sr.kind);
+    const kind = kindFor(sr);
     if (!kind) return false;
     if (kind === 'history') return Boolean(text(sr.query));
     if (kind === 'query') return Boolean(normalizeQueryType(sr.queryType));
@@ -161,17 +210,24 @@
     );
   }
 
-  /** Splits an AI's requests into those one pass runs and the others, which the player and the AI are told about. */
+  /**
+   * Splits an AI's requests (a list or a single one) into those one pass runs, those that are too many for it, and those
+   * that cannot be used. The player and the AI are told about the others.
+   */
   function planSimPass(requests) {
-    const list = Array.isArray(requests) ? requests : [];
-    const usable = list.filter(isValidCoachSimRequest);
-    const run = usable.slice(0, MAX_PER_PASS);
-    const notRun = list.filter((sr) => !run.includes(sr)).map((sr) => ({
-      label: (text(sr?.label) || text(sr?.queryType) || 'PoB2 Check').slice(0, 80),
-      error: usable.includes(sr) ? `Not calculated: one pass runs at most ${MAX_PER_PASS} checks.` : 'Not calculated: the request was incomplete.',
-    }));
-    return { run, notRun };
+    const list = isMissing(requests) ? [] : [requests].flat();
+    const labelOf = (sr) => (text(sr?.label) || text(sr?.queryType) || 'PoB2 Check').slice(0, 80);
+    const usable = [];
+    const dropped = [];
+    for (const sr of list) {
+      const kind = isPlainObject(sr) ? kindFor(sr) : '';
+      const problem = ['item', 'bundle', 'whatif'].includes(kind) ? findSimProblem(sr) : '';
+      if (!problem && isValidCoachSimRequest(sr)) usable.push({ ...withLists(sr), kind });
+      else dropped.push({ label: labelOf(sr), reason: problem || 'Not calculated: the request was incomplete.' });
+    }
+    const notRun = usable.slice(MAX_PER_PASS).map((sr) => ({ label: labelOf(sr), error: `Not calculated: one pass runs at most ${MAX_PER_PASS} checks.` }));
+    return { run: usable.slice(0, MAX_PER_PASS), notRun, dropped };
   }
 
-  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, normalizeKind, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
+  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, withLists, normalizeKind, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
 }));

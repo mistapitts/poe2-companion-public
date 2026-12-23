@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 3;
+const POB_PARSER_VERSION = 4;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -431,6 +431,54 @@ const POB2_GROUPED_CHOICE_QUEST_BUFFS = {
   ],
 };
 
+// Since PoB2 0.27 the same rewards are nodes of the 1.0 passive tree and no longer Config rows. The three tattoos share one ID.
+const POB2_QUEST_REWARD_NODES = {
+  34570: 'a1_beira_cold',
+  46213: 'a1_king_spirit',
+  17386: 'a1_candlemass_life',
+  49308: 'a2_garukhan_light',
+  22820: 'a2_titan_altar',
+  14354: 'a3_ignagduk_spirit',
+  49123: 'a3_blackjaw_fire',
+  52660: 'a3_venom_draught',
+  9654: 'a4_navali_mana',
+  61963: 'a4_shark_fin_lesson',
+  64768: 'a4_justice_flask',
+  30762: 'a4_tattoo_shrines',
+  61559: 'a4_tattoo_shrines',
+  7855: 'a4_tattoo_shrines',
+  48343: 'a5_cisterns_life',
+  55625: 'a5_blighted_spirit',
+};
+
+// Nodes of the passive tree that cost no point: class and ascendancy starts, quest rewards, nodes granted for free and the
+// options below a choose-one notable, whose point is spent on the notable itself.
+const UNCOUNTED_PASSIVE_NODES = new Set([
+  44683, 47175, 50459, 50986, 54447, 61525,
+  74, 1583, 5162, 5852, 7120, 8305, 9994, 11495, 22147, 23710, 32534, 32699, 33812, 35535, 36252, 36365, 39383, 40721, 41736,
+  42761, 45406, 46990, 55536, 59822, 62386, 63493,
+  ...Object.keys(POB2_QUEST_REWARD_NODES).map(Number), 7753, 44745, 57906,
+  8415, 9988, 28254, 8478, 13437, 18262, 18378, 32805, 46444, 49122,
+  37, 664, 1718, 4495, 9710, 12795, 18940, 26283, 32952, 37397, 38004, 41875, 49874, 56331, 56618, 57253, 58379, 59542, 63259,
+]);
+
+// The jewel sockets of all tree versions. Sinister sockets and Zarokh's Gift are left out: they take special jewels only.
+const JEWEL_SOCKET_NODES = new Set([
+  344, 2491, 6230, 7960, 11753, 13511, 15438, 15484, 16878, 17820, 19598, 20785, 21984, 22613, 23788, 24912, 25809, 25970,
+  26196, 26725, 27860, 28475, 28544, 29123, 31683, 32671, 32763, 33631, 33989, 34483, 36044, 36130, 36578, 36634, 38296, 38615,
+  39047, 40415, 41263, 42747, 42961, 45196, 46882, 47055, 48768, 50864, 51396, 53779, 54127, 54258, 55190, 57242, 58953, 59740,
+  60028, 60234, 60735, 61419, 61834, 63132,
+]);
+
+// Unlike the other sets, activeSpec counts positions. Very old files hold a single <Spec> without a <Tree>.
+function readActiveSpec(root) {
+  const tree = xmlChild(root, 'Tree');
+  const specs = xmlChildren(tree || root, 'Spec');
+  return specs[Number(tree?.attrs.activeSpec || 1) - 1] || specs[0] || null;
+}
+
+const specNodeIds = (spec) => (spec?.attrs.nodes || '').split(',').map((id) => id.trim()).filter(Boolean);
+
 // Files saved before PoB2 had config sets keep their <Input> rows directly inside <Config>.
 function readActiveConfig(root) {
   const config = xmlChild(root, 'Config');
@@ -444,6 +492,15 @@ function extractPobQuestRewards(xmlText = '', level = 1, options = {}) {
 }
 
 function readPobQuestRewards(root, level = 1, { hasCharacterName = false } = {}) {
+  const spec = readActiveSpec(root);
+  const treeHoldsRewards = Number.parseInt(spec?.attrs.treeVersion, 10) >= 1;
+  const allocated = new Set(treeHoldsRewards ? specNodeIds(spec) : []);
+  const rewardNodes = Object.entries(POB2_QUEST_REWARD_NODES);
+  if (rewardNodes.some(([nodeId]) => allocated.has(nodeId))) {
+    const missing = new Set(rewardNodes.filter(([nodeId]) => !allocated.has(nodeId)).map(([, rewardId]) => rewardId));
+    const collected = new Set(rewardNodes.map(([, rewardId]) => rewardId).filter((rewardId) => !missing.has(rewardId)));
+    return { detected: true, collectedIds: [...collected], missingIds: [...missing], choices: {}, partialGroups: {} };
+  }
   const cfg = readActiveConfig(root);
   if (!cfg || !cfg.hasConfigSet) {
     return { detected: false, collectedIds: [], missingIds: [], choices: {}, partialGroups: {} };
@@ -490,7 +547,7 @@ function readPobQuestRewards(root, level = 1, { hasCharacterName = false } = {})
       if (selectedVals.length > 0) {
         partialGroups[rewardId] = { count: selectedVals.length, total: keys.length, selected: selectedVals };
       }
-      if (booleanFalseCount > 0 || hasCharacterName) {
+      if (booleanFalseCount > 0 || (hasCharacterName && !treeHoldsRewards)) {
         missing.add(rewardId);
       }
     }
@@ -502,12 +559,13 @@ function readPobQuestRewards(root, level = 1, { hasCharacterName = false } = {})
   // Only trust omitted boolean quests when either:
   // (a) at least 1 boolean quest* <Input boolean="false"/> exists (proving ImportQuestRewardConfig ran), OR
   // (b) XML has a real imported characterName AND level >= 65 (endgame character who genuinely collected all 9!).
+  // (b) never holds for a 1.0 tree: PoB2 0.27 writes no quest rows at all, so their absence says nothing there.
   const xmlHasCharName = Boolean(
     hasCharacterName ||
     explicitCharacterName(root) ||
     xmlChild(root, 'Import')?.attrs.lastAccountHash
   );
-  const trustOmittedAsCollected = booleanFalseCount >= 1 || (xmlHasCharName && Number(level || 1) >= 65);
+  const trustOmittedAsCollected = booleanFalseCount >= 1 || (!treeHoldsRewards && xmlHasCharName && Number(level || 1) >= 65);
   for (const [pobKey, rewardId] of Object.entries(POB2_BOOLEAN_QUEST_BUFF_MAP)) {
     const inp = inputsByName.get(pobKey);
     if (inp && String(inp.boolean || '').toLowerCase() === 'false') {
@@ -528,37 +586,75 @@ function readPobQuestRewards(root, level = 1, { hasCharacterName = false } = {})
   };
 }
 
-function detectEquippedWeaponProfile(build) {
+// [type, label, family, base types]. Every name ends the base type, so "Pike of Storms" and "Bladed Staff" are read right.
+// The single names at the end of a row are bases whose name does not say what they are.
+const WEAPON_CLASSES = [
+  ['trap', 'Trap', '', /\bTrap$/i],
+  ['quiver', 'Quiver', '', /quiver$/i],
+  ['focus', 'Focus', 'caster', /focus$/i],
+  ['shield', 'Shield/Buckler', '', /(?:shield|buckler|targe|\bdefender|\bGlacial Fortress|\bGolden Flame)$/i],
+  ['crossbow', 'Crossbow', 'martial', /(?:crossbow|\bConscripted Instrument|\bTrarthan Cannon)$/i],
+  ['bow', 'Bow', 'martial', /bow$/i],
+  ['quarterstaff', 'Quarterstaff', 'martial', /(?:quarterstaff|warstaff)$/i],
+  ['staff', 'Staff', 'caster', /(?:staff|\bRotwood Oar)$/i],
+  ['wand', 'Wand', 'caster', /(?:wand|\bRunic Fork)$/i],
+  ['sceptre', 'Sceptre', 'caster', /sceptre$/i],
+  ['talisman', 'Talisman', 'martial', /talisman$/i],
+  ['flail', 'Flail', 'martial', /flail$/i],
+  ['axe', 'Axe', 'martial', /(?:axe|cleaver|hatchet|halberd|glaive)$/i],
+  ['spear', 'Spear', 'martial', /(?:spear|pike|harpoon|trident|javelin)$/i],
+  ['mace', 'Mace', 'martial', /(?:mace|hammer|club|maul|sledge|pick|morning star)$/i],
+  ['claw', 'Claw', 'martial', /claw$/i],
+  ['dagger', 'Dagger', 'martial', /(?:dagger|knife|kris|dirk|\b(?:Ethereal|Hexed) Blade|\bMail Breaker|\bPlate Piercer|\bGlass Shank|\bCinquedea)$/i],
+  ['sword', 'Sword', 'martial', /(?:sword|blade|rapier|scimitar|cutlass|falchion|sabre|messer|machete|kopis|claymore|montante|khanda|flamberge)$/i],
+];
+
+function weaponClassOf(item) {
+  // A magic item has no base type of its own, only "Prefix Base of Suffix", and some bases carry a variant in brackets.
+  const nameOf = (text) => String(text || '').replace(/ of .*$/i, '').replace(/\s*\([^)]*\)$/, '').trim();
+  for (const text of [nameOf(item?.baseType), nameOf(item?.name)]) {
+    const found = text && WEAPON_CLASSES.find(([, , , bases]) => bases.test(text));
+    if (found) return found;
+  }
+  return null;
+}
+
+// Skills that only work with one of these weapons.
+function weaponNeededBySkill(text) {
+  const s = String(text || '').toLowerCase();
+  if (/crossbow|\b(?:bolts?|grenade|rounds|ballista)\b|\b(?:explosive|incendiary|rapid) shot\b|\b(?:ice|shockburst) shards\b|\bplasma blast\b|\bsiege cascade\b|\bmortar cannon\b/.test(s)) return 'crossbow';
+  if (/\bspear\b|\b(?:glacial|storm|whirlwind) lance\b|\bdisengage\b|\bfangs of frost\b|\bprimal strikes\b|\brake\b|\brapid assault\b|\bthunderous leap\b|\btwister\b|\bwhirling slash\b|\bspearfield\b/.test(s)) return 'spear';
+  if (/\barrows?\b|bow\b|\b(?:ice|tornado|escape) shot\b|\b(?:freezing|magnetic) salvo\b|\blightning rod\b|\bsnipe\b|\bspiral volley\b|\btoxic growth\b/.test(s)) return 'bow';
+  return '';
+}
+
+/** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
+function mainWeapons(build) {
   const eq = build?.equipped || {};
-  const w1 = eq['Weapon 1'] || eq['Main Hand'] || null;
-  const w2 = eq['Weapon 2'] || eq['Off Hand'] || null;
+  const sets = [
+    [eq['Weapon 1'] || eq['Main Hand'], eq['Weapon 2'] || eq['Off Hand']],
+    [eq['Weapon 1 Swap'], eq['Weapon 2 Swap']],
+    [eq['Weapon 1 Set 3'], eq['Weapon 2 Set 3']],
+  ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items }) => items.length);
+  const mainGroup = (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
+  const usable = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
+  const candidates = usable.length ? usable : sets;
+  candidates.sort((a, b) => Number(b.number === build?.activeWeaponSet) - Number(a.number === build?.activeWeaponSet));
+  const needed = weaponNeededBySkill(build?.mainSkillName);
+  const chosen = candidates.find(({ items }) => needed && items.some((item) => weaponClassOf(item)?.[0] === needed)) || candidates[0];
+  return chosen?.items || [];
+}
+
+function detectEquippedWeaponProfile(build) {
   const types = new Set();
   const labels = [];
-
-  const classifyItem = (it) => {
-    if (!it) return;
-    const text = `${it.baseType || ''} ${it.name || ''}`.toLowerCase();
-    if (!text.trim()) return;
-    if (/crossbow/i.test(text)) { types.add('crossbow'); types.add('martial'); labels.push('Crossbow'); }
-    else if (/bow\b/i.test(text) && !/crossbow/i.test(text)) { types.add('bow'); types.add('martial'); labels.push('Bow'); }
-    else if (/quarterstaff|warstaff/i.test(text)) { types.add('quarterstaff'); types.add('martial'); labels.push('Quarterstaff'); }
-    else if (/staff\b/i.test(text)) { types.add('staff'); types.add('caster'); labels.push('Staff'); }
-    else if (/spear|glaive|pike\b|halberd|harpoon|trident|javelin/i.test(text)) { types.add('spear'); types.add('martial'); labels.push('Spear'); }
-    else if (/wand/i.test(text)) { types.add('wand'); types.add('caster'); labels.push('Wand'); }
-    else if (/sceptre/i.test(text)) { types.add('sceptre'); types.add('caster'); labels.push('Sceptre'); }
-    else if (/talisman/i.test(text)) { types.add('talisman'); types.add('martial'); labels.push('Talisman'); }
-    else if (/hammer|mace|maul|club|flail|warpick|pick\b|sledge|morning star/i.test(text)) { types.add('mace'); types.add('martial'); labels.push('Mace'); }
-    else if (/sword|blade|rapier/i.test(text)) { types.add('sword'); types.add('martial'); labels.push('Sword'); }
-    else if (/axe\b|cleaver/i.test(text)) { types.add('axe'); types.add('martial'); labels.push('Axe'); }
-    else if (/claw/i.test(text)) { types.add('claw'); types.add('martial'); labels.push('Claw'); }
-    else if (/dagger/i.test(text)) { types.add('dagger'); types.add('martial'); labels.push('Dagger'); }
-    else if (/quiver/i.test(text)) { types.add('quiver'); labels.push('Quiver'); }
-    else if (/buckler|shield/i.test(text)) { types.add('shield'); labels.push('Shield/Buckler'); }
-    else if (/focus/i.test(text)) { types.add('focus'); types.add('caster'); labels.push('Focus'); }
+  const add = ([type, label, family]) => {
+    types.add(type);
+    if (family) types.add(family);
+    labels.push(label);
   };
-
-  classifyItem(w1);
-  classifyItem(w2);
+  const classes = mainWeapons(build).map(weaponClassOf);
+  classes.filter(Boolean).forEach(add);
 
   // Also infer weapon hint from main skill name only if NO weapon item was imported at all
   const skillText = [
@@ -568,14 +664,14 @@ function detectEquippedWeaponProfile(build) {
   ].join(' ').toLowerCase();
 
   if (types.size === 0) {
-    if (/\bspear\b|\blightning spear\b|\bglacial lance\b/.test(skillText)) { types.add('spear'); types.add('martial'); labels.push('Spear'); }
-    else if (/\barrow\b|\brain of arrows\b|(?:^|[\s-])[a-z]*bow\b/.test(skillText)) { types.add('bow'); types.add('martial'); labels.push('Bow'); }
-    else if (/\bbolt\b|\bgrenade\b|crossbow\b/.test(skillText)) { types.add('crossbow'); types.add('martial'); labels.push('Crossbow'); }
+    const needed = weaponNeededBySkill(build?.mainSkillName) || weaponNeededBySkill(skillText);
+    if (needed) add(WEAPON_CLASSES.find(([type]) => type === needed));
   }
 
   return {
     types,
-    hasAnyWeapon: Boolean(w1 || w2 || types.size > 0),
+    // A trap has no sockets, so nothing about weapon runes applies to it.
+    hasAnyWeapon: classes.some((found) => found?.[0] !== 'trap') || (!classes.length && types.size > 0),
     isMartial: types.has('martial'),
     isCaster: types.has('caster') || types.has('wand') || types.has('staff'),
     summary: Array.from(new Set(labels)).join(' + ') || 'Equipped Setup',
@@ -610,7 +706,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
   const wantsCrit = Number(s.critChance || 0) >= 20 || /critical|crit/.test(skillText);
   const wantsEs = isCiBuild || Number(s.energyShield || 0) >= Math.max(300, Number(s.life || 0) * 0.4);
   const wantsMana = Number(s.mana || 0) >= 800 || /archmage|mind over matter/.test(skillText);
-  const uncappedEle = eff ? (eff.fireRes < eff.target || eff.coldRes < eff.target || eff.lightningRes < eff.target) : false;
+  const uncappedEle = ['fire', 'cold', 'lightning'].some((element) => eff && eff[`${element}Res`] < (eff[element]?.target ?? eff.target));
   const lowChaosRes = !isCiBuild && level >= 55 && Number(s.chaosRes || 0) < 35;
   const tightSpirit = Number(s.spirit || 0) > 0 && Number(s.spirit || 0) < 120;
 
@@ -713,6 +809,8 @@ const POB_SHARE_ALLOWED_HOSTS = new Set([
   'api.pob.codes',
   'poe.ninja',
   'www.poe.ninja',
+  'poe2db.tw',
+  'www.poe2db.tw',
 ]);
 
 const TARGET_BUILD_GUIDE_ALLOWED_HOSTS = new Set([
@@ -767,23 +865,26 @@ async function assertHostResolvesPublic(hostname) {
   }
 }
 
-function tryInflatePobCodeToXml(raw = '') {
+function inflatePobCode(raw = '') {
   const compact = String(raw || '').replace(/\s+/g, '');
   if (compact.length < 40 || compact.length > 1024 * 1024) return null;
   if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return null;
   const cleanB64 = compact.replace(/-/g, '+').replace(/_/g, '/');
   const buf = Buffer.from(cleanB64, 'base64');
-  let xml = '';
   try {
-    xml = zlib.inflateSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
+    return zlib.inflateSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
   } catch {
     try {
-      xml = zlib.inflateRawSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
+      return zlib.inflateRawSync(buf, { maxOutputLength: MAX_POB_XML_BYTES }).toString('utf8');
     } catch {
       return null;
     }
   }
-  return isPob2BuildXml(xml) ? xml : null;
+}
+
+function tryInflatePobCodeToXml(raw = '') {
+  const xml = inflatePobCode(raw);
+  return xml && isPob2BuildXml(xml) ? xml : null;
 }
 
 function parsePobShareUrl(rawUrl = '') {
@@ -810,10 +911,17 @@ function parsePobShareUrl(rawUrl = '') {
       urls: [`https://api.pob.codes/${pobCodes[1]}/raw`, `https://pob.codes/poe/${pobCodes[1]}`],
     };
   }
+  const poe2db = s.match(/^https?:\/\/(?:www\.)?poe2db\.tw\/pob\/([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  if (poe2db) {
+    return {
+      provider: 'poe2db.tw',
+      urls: [`https://poe2db.tw/pob/${poe2db[1]}/raw`],
+    };
+  }
   // Real PoB2 poe.ninja share links use /poe2/pob/raw/<id> (or /pob/raw/<id>)
-  const ninja = s.match(/^https?:\/\/(?:www\.)?poe\.ninja\/(poe2\/)?pob\/(?:raw\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
+  const ninja = s.match(/^https?:\/\/(?:www\.)?poe2?\.ninja\/(poe2\/)?pob\/(?:raw\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
   if (ninja) {
-    const prefix = ninja[1] ? 'poe2/' : '';
+    const prefix = ninja[1] || /poe2\.ninja/i.test(s) ? 'poe2/' : '';
     return {
       provider: 'poe.ninja',
       urls: [
@@ -891,39 +999,42 @@ async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024
   throw new Error('Too many redirects');
 }
 
+/** The build in a code, an XML text or an answer of a share site: `xml` for a PoB2 build, or `isPoe1` for one of the first game. */
+function readBuildText(text) {
+  let code = text;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text);
+      code = String(parsed.code || parsed.pob || parsed.build || parsed.data || '').trim();
+    } catch { /* no JSON, so read it as it is */ }
+  }
+  const xml = code.includes('<PathOfBuilding') ? code : inflatePobCode(code);
+  if (xml && isPob2BuildXml(xml)) return { xml, isPoe1: false };
+  return { xml: null, isPoe1: /<PathOfBuilding[\s>]/.test(xml || '') };
+}
+
+async function readPobInput(rawInput = '') {
+  const input = String(rawInput || '').trim();
+  const shareSpec = parsePobShareUrl(input);
+  if (!shareSpec) return readBuildText(input);
+  let result = null;
+  let error = null;
+  for (const u of shareSpec.urls) {
+    try {
+      const read = readBuildText((await fetchTextWithTimeout(u, { allowedHosts: POB_SHARE_ALLOWED_HOSTS })).trim());
+      if (read.xml) return read;
+      if (!result || read.isPoe1) result = read;
+    } catch (err) {
+      error = err;
+    }
+  }
+  return result || { xml: null, isPoe1: false, error };
+}
+
 async function resolvePobInputToXml(rawInput = '') {
-  let trimmed = String(rawInput || '').trim();
-  if (!trimmed) return null;
-
-  const shareSpec = parsePobShareUrl(trimmed);
-  if (shareSpec) {
-    let lastErr = null;
-    let body = '';
-    for (const u of shareSpec.urls) {
-      try {
-        body = (await fetchTextWithTimeout(u, { allowedHosts: POB_SHARE_ALLOWED_HOSTS })).trim();
-        if (body) break;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    if (!body && lastErr) throw lastErr;
-    if (body.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(body);
-        trimmed = String(parsed.code || parsed.pob || parsed.build || parsed.data || '').trim();
-      } catch {
-        trimmed = body;
-      }
-    } else {
-      trimmed = body;
-    }
-  }
-
-  if (trimmed.includes('<PathOfBuilding')) {
-    return isPob2BuildXml(trimmed) ? trimmed : null;
-  }
-  return tryInflatePobCodeToXml(trimmed);
+  const { xml, error } = await readPobInput(rawInput);
+  if (error) throw error;
+  return xml;
 }
 
 /**
@@ -950,6 +1061,51 @@ function pobVariantFilter(lines) {
   };
 }
 
+const OPPOSITE_CHANGE = { increased: 'reduced', reduced: 'increased', more: 'less', less: 'more' };
+const roundToStep = (value, steps) => (Math.sign(value) * Math.floor(Math.abs(value) * steps + 0.5)) / steps;
+
+// The steps in which a value rolls, and those in which it is shown. PoB2 looks both up per modifier (Data/ModScalability.lua);
+// these wordings cover the modifiers whose rolls are not whole numbers.
+function rollSteps(range, before, after) {
+  if (/^ seconds?\b/i.test(after) && !/ for $/i.test(before)) return [1000, 100];
+  if (/^ metres?\b/i.test(after)) return [10, 10];
+  if (/ charges per second\b/i.test(after) || (/^(?:Regenerate|Lose) $/i.test(before) && /^% of maximum Life per second$/i.test(after))) return [60, 100];
+  if (/ per second\b/i.test(after)) return [60, 10];
+  if (/\.\d/.test(range) || /^% (?:to .*Critical Hit Chance|of .* Damage Leeched as )/i.test(after) || /\bleech(?:es)? $/i.test(before)) return [100, 100];
+  return [1, 1];
+}
+
+const ROLL_RE = /([+-]?)(?:\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)|(?<![\d.])(\d+(?:\.\d+)?))(?:%( )(increased|reduced|more|less)\b)?/g;
+
+/**
+ * PoB2 saves "+(40-59) to maximum Life" together with the position of the roll (0 to 1) and, for a changed corrupted item,
+ * a multiplier. Returns the line with the value the item really has, rounded as PoB2 rounds it. A range without a position
+ * stays a range: the build does not say what was rolled.
+ */
+function resolveRolledLine(line, position, corruption = 1) {
+  if (position === undefined && corruption === 1) return line;
+  return line.replace(ROLL_RE, (whole, sign, min, max, fixed, space, change, at) => {
+    const before = line.slice(0, at);
+    if (fixed ? (corruption === 1 || !/^(?:Adds (?:\S+ to )?)?$/i.test(before)) : position === undefined) return whole;
+    const tail = change ? `% ${change}` : '';
+    const [steps, shownSteps] = rollSteps(fixed || whole, before, tail + line.slice(at + whole.length));
+    // Lua keeps 14 digits between two calculations, which decides some roundings.
+    let value = fixed ? Number(fixed) : Number((Number(min) + position * (max - min)).toPrecision(14));
+    if (sign === '-') value = -value;
+    const plus = sign === '+' && value > 0 ? '+' : '';
+    const opposite = change && value < 0;
+    value = roundToStep(Math.abs(value) * steps, 1) * (value < 0 && !opposite ? -1 : 1);
+    if (corruption !== 1) value = Math.trunc(value * corruption + 0.5);
+    value = roundToStep(value / steps, shownSteps) || 0;
+    return `${plus}${value}${opposite ? `% ${OPPOSITE_CHANGE[change]}` : tail}`;
+  });
+}
+
+function numericTag(line, tag) {
+  const value = Number.parseFloat(new RegExp(`\\{${tag}:([^{}]*)\\}`).exec(line)?.[1]);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 function parsePobItemBlock(rawBody = '') {
   const lines = String(rawBody || '')
     .split(/\r?\n/)
@@ -967,6 +1123,7 @@ function parsePobItemBlock(rawBody = '') {
   let implicitsLeft = 0;
   let corrupted = false;
   let mirrored = false;
+  let sanctified = false;
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
@@ -1015,7 +1172,11 @@ function parsePobItemBlock(rawBody = '') {
       mirrored = true;
       continue;
     }
-    if (/^(?:Split|Unidentified|Sanctified|Unreleased|Allow Duplicate Variants|Elder Item|Shaper Item|Synthesised Item|Fractured Item|Desecrated)$/i.test(line)) {
+    if (/^Sanctified$/i.test(line)) {
+      sanctified = true;
+      continue;
+    }
+    if (/^(?:Split|Unidentified|Unreleased|Allow Duplicate Variants|Elder Item|Shaper Item|Synthesised Item|Fractured Item|Desecrated)$/i.test(line)) {
       continue;
     }
     // Written among the implicits, but not counted as one.
@@ -1048,7 +1209,7 @@ function parsePobItemBlock(rawBody = '') {
     const isImplicit = implicitsLeft > 0;
     if (isImplicit) implicitsLeft -= 1;
     // Drop PoB mod tags like {crafted}, {rune}, {fractured}, {desecrated}, {tags:...}, {range:...}
-    const cleaned = line.replace(/\{[^{}]+\}/g, '').trim();
+    const cleaned = resolveRolledLine(line.replace(/\{[^{}]+\}/g, '').trim(), numericTag(line, 'range'), numericTag(line, 'corruptedRange'));
     if (!cleaned || /\{disabled\}/i.test(line) || !isChosenVariant(line)) continue;
     if (/\{rune\}/i.test(line)) {
       runes.push(cleaned);
@@ -1063,9 +1224,9 @@ function parsePobItemBlock(rawBody = '') {
   const effectiveRunes = runes.length ? runes : runeSocketNames;
   const socketCount = sockets ? (sockets.match(/[SRBGWA]/gi) || []).length : 0;
   const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
-  // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if corrupted or mirrored)!
+  // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if nothing can be added any more)!
   const explicitModCount = Math.max(0, mods.length - implicits.length);
-  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored ? Math.max(0, 6 - explicitModCount) : 0;
+  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified ? Math.max(0, 6 - explicitModCount) : 0;
 
   return {
     rarity,
@@ -1080,6 +1241,7 @@ function parsePobItemBlock(rawBody = '') {
     implicits,
     corrupted,
     mirrored,
+    sanctified,
     mods,
     openSlots,
     hasAdvancedTags,
@@ -1100,6 +1262,10 @@ function readPobResistancePenalty(root) {
   return input ? Number(input.number) : -60;
 }
 
+/**
+ * Elemental resistances as the character has them now. `fire`, `cold` and `lightning` hold the value, the cap the build
+ * reaches (75% unless PoB2 shows another one) and the target to aim for: the cap in the endgame, less during the campaign.
+ */
 function getEffectiveActResistances(build, overrideStats = null) {
   const xmlStats = build?.stats || {};
   const s = overrideStats || xmlStats;
@@ -1116,34 +1282,38 @@ function getEffectiveActResistances(build, overrideStats = null) {
   // Only adjust XML fallback values when we KNOW PoB2 calculated using its default -60% Endgame penalty for a Campaign character (<=65)
   const shouldAdjust = level <= 65 && !build?.liveResAdjusted && cfgPenalty === -60;
   const offset = shouldAdjust ? (60 + actPenalty) : 0;
-  const adj = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? (shouldAdjust ? Math.min(75, Number(v) + offset) : Number(v)) : NaN);
+  const isNumber = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  // The build file has no cap of its own, but a value with something left above the cap is the cap.
+  const xmlCap = (field) => (isNumber(xmlStats[`${field}Max`]) ? Number(xmlStats[`${field}Max`]) : 75);
+  const adj = (field) => {
+    const v = xmlStats[field];
+    if (!isNumber(v)) return NaN;
+    return shouldAdjust ? Math.min(Math.max(xmlCap(field), Number(v)), Number(v) + offset) : Number(v);
+  };
+  const perElement = (field, value) => {
+    const cap = Math.max(isNumber(s[`${field}Max`]) ? Number(s[`${field}Max`]) : xmlCap(field), Number.isFinite(value) ? value : 0);
+    return { value, cap, target: target < 75 ? Math.min(target, cap) : cap };
+  };
+  const result = (fireRes, coldRes, lightningRes, adjustedFromEndgameDefault) => ({
+    fireRes,
+    coldRes,
+    lightningRes,
+    fire: perElement('fireRes', fireRes),
+    cold: perElement('coldRes', coldRes),
+    lightning: perElement('lightningRes', lightningRes),
+    target,
+    actPenalty,
+    adjustedFromEndgameDefault,
+  });
 
   // Live PoB2 engine stats (pobLab.unbuffed/bossing) already apply exact Act penalty;
   // if a partial Lab object omits a resistance field, fall back per-element to XML instead of returning NaN!
   if (overrideStats && overrideStats !== xmlStats) {
-    const pickRes = (field) => {
-      const lv = s[field];
-      if (lv !== null && lv !== undefined && lv !== '' && Number.isFinite(Number(lv))) return Number(lv);
-      return adj(xmlStats[field]);
-    };
-    return {
-      fireRes: pickRes('fireRes'),
-      coldRes: pickRes('coldRes'),
-      lightningRes: pickRes('lightningRes'),
-      target,
-      actPenalty,
-      adjustedFromEndgameDefault: false,
-    };
+    const pickRes = (field) => (isNumber(s[field]) ? Number(s[field]) : adj(field));
+    return result(pickRes('fireRes'), pickRes('coldRes'), pickRes('lightningRes'), false);
   }
 
-  return {
-    fireRes: adj(xmlStats.fireRes),
-    coldRes: adj(xmlStats.coldRes),
-    lightningRes: adj(xmlStats.lightningRes),
-    target,
-    actPenalty,
-    adjustedFromEndgameDefault: shouldAdjust,
-  };
+  return result(adj('fireRes'), adj('coldRes'), adj('lightningRes'), shouldAdjust);
 }
 
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
@@ -1163,6 +1333,12 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
   }
 
+  // A minion skill has its damage here, while its PlayerStat values are 0.
+  const minionStats = {};
+  for (const { attrs: a } of xmlChildren(buildNode, 'MinionStat')) {
+    if (a.stat) minionStats[a.stat] = Number(a.value);
+  }
+
   // Also capture FullDPSSkill entries
   const skillDpsBreakdown = [];
   for (const { attrs: a } of xmlChildren(buildNode, 'FullDPSSkill')) {
@@ -1179,15 +1355,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   let passiveNodes = [];
   let treeVersion = '';
   const jewelSocketMap = [];
-  const treeNode = xmlChild(root, 'Tree');
-  // Unlike the other sets, activeSpec counts positions. Very old files hold a single <Spec> without a <Tree>.
-  const specs = xmlChildren(treeNode || root, 'Spec');
-  const activeSpec = specs[Number(treeNode?.attrs.activeSpec || 1) - 1] || specs[0];
+  const activeSpec = readActiveSpec(root);
   if (activeSpec) {
     treeVersion = activeSpec.attrs.treeVersion || '';
-    if (activeSpec.attrs.nodes) {
-      passiveNodes = activeSpec.attrs.nodes.split(',').map((n) => n.trim()).filter(Boolean);
-    }
+    passiveNodes = specNodeIds(activeSpec);
     for (const holder of [activeSpec, ...xmlChildren(activeSpec, 'Sockets')]) {
       for (const { attrs: soa } of xmlChildren(holder, 'Socket')) {
         if (soa.nodeId) {
@@ -1236,7 +1407,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     const mainActiveSkill = Math.max(1, Number(sa.mainActiveSkill || 1));
     const gems = [];
     for (const { attrs: ga } of xmlChildren(skillNode, 'Gem')) {
-      const gName = ga.nameSpec || ga.skillId || '';
+      // What an item grants without a gem (Thorns, explosions) has an empty name; PoB2 shows the label of the group.
+      const gName = ga.nameSpec
+        || (!gems.length && sa.label)
+        || String(ga.skillId || '').replace(/Player$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
       if (!gName) continue;
       const explicitSup = isSupportGemAttr(ga, gName);
       gems.push({
@@ -1254,12 +1428,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       const primaryActive = activeGems[0] || gems[0];
       primaryActive.isSupport = false;
       const isMetaGroup = isMetaTriggerGem(primaryActive);
-      const triggeredActiveGems = isMetaGroup
-        ? gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false)
-        : [];
-      const supportGems = gems.filter((g) => g !== primaryActive && !triggeredActiveGems.includes(g));
+      // The skill inside a meta gem or a totem is no support, although it shares the group.
+      const triggeredActiveGems = gems.filter((g) => g !== primaryActive && !g.isSupport && g.enabled !== false);
+      const supportGems = gems.filter((g) => g.isSupport);
       const triggeredNames = triggeredActiveGems.map((g) => g.name);
-      const displayLabel = isMetaGroup && triggeredNames.length
+      const displayLabel = triggeredNames.length
         ? `${primaryActive.name} → ${triggeredNames.join(', ')}`
         : primaryActive.name;
 
@@ -1269,6 +1442,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         displayLabel,
         slot: sa.slot || '',
         enabled,
+        weaponSets: [1, 2, 3].filter((set) => sa[`set${set}`] !== 'false'),
         mainActiveSkill,
         isMetaGroup,
         triggeredSkills: triggeredNames,
@@ -1319,15 +1493,17 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...jItem });
     }
   }
-  const emptyJewelSockets = jewelSocketMap
-    .filter((s) => passiveSet.has(s.nodeId) && (!s.itemId || s.itemId === '0'))
-    .map((s) => s.nodeId);
+  // Current PoB2 versions only write down the sockets that hold a jewel, older ones also those with item 0.
+  const listedEmpty = new Set(jewelSocketMap.filter((s) => s.itemId === '0').map((s) => s.nodeId));
+  const filledSockets = new Set(jewelSocketMap.filter((s) => s.itemId !== '0').map((s) => s.nodeId));
+  for (const { slot } of jewels) filledSockets.add(slot.match(/\d+$/)?.[0]);
+  const emptyJewelSockets = passiveNodes.filter((id) => (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id))) && !filledSockets.has(id));
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
   const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills[mainGroupIdx - 1] || skills.find((s) => s.enabled) || skills[0] || null;
   const mainSkillName = mainSkillGroup?.displayLabel || mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
 
-  // Build normalized summary metrics directly from PoB2 calculations (avoid tiny/zero CombinedDPS masking AverageDamage!)
+  // Build normalized summary metrics directly from PoB2 calculations (avoid tiny/zero CombinedDPS masking TotalDPS!)
   const pickPositive = (...vals) => {
     for (const v of vals) {
       const n = Number(v);
@@ -1339,7 +1515,12 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
     return 0;
   };
-  const combinedDps = pickPositive(stats.CombinedDPS, stats.FullDPS, stats.TotalDPS, stats.AverageDamage);
+  const combinedDps = pickPositive(
+    stats.CombinedDPS, stats.FullDPS, stats.TotalDPS,
+    minionStats.CombinedDPS, minionStats.TotalDPS
+  );
+  // The damage of one hit is no DPS. PoB2 writes it as AverageDamage for attacks and as AverageHit for spells.
+  const averageHit = pickPositive(stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
   const totalEhp = Number(stats.TotalEHP || 0);
   const life = Number(stats.Life || 0);
   const es = Number(stats.EnergyShield || 0);
@@ -1347,16 +1528,19 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const spirit = Number(stats.Spirit || 0);
   const armour = Number(stats.Armour || 0);
   const evasion = Number(stats.Evasion || 0);
-  const blockChance = Number(stats.BlockChance || 0);
+  const blockChance = Number(stats.EffectiveBlockChance ?? stats.BlockChance ?? 0);
   const fireRes = Number(stats.FireResist ?? -60);
   const coldRes = Number(stats.ColdResist ?? -60);
   const lightningRes = Number(stats.LightningResist ?? -60);
   const chaosRes = Number(stats.ChaosResist ?? 0);
+  const capWhenReached = (element) => (Number(stats[`${element}ResistOverCap`]) > 0 ? Math.round(Number(stats[`${element}Resist`])) : null);
   const physMaxHit = Number(stats.PhysicalMaximumHitTaken || 0);
   const fireMaxHit = Number(stats.FireMaximumHitTaken || 0);
   const coldMaxHit = Number(stats.ColdMaximumHitTaken || 0);
   const lightningMaxHit = Number(stats.LightningMaximumHitTaken || 0);
-  const chaosMaxHit = Number(stats.ChaosMaximumHitTaken || 0);
+  // PoB2 writes "inf" for somebody whom Chaos damage cannot hurt.
+  const chaosImmune = stats.ChaosMaximumHitTaken === 'inf';
+  const chaosMaxHit = chaosImmune ? 0 : Number(stats.ChaosMaximumHitTaken || 0);
   const moveSpeedMod = Number(stats.EffectiveMovementSpeedMod || 1);
   const moveSpeedPct = Math.round((moveSpeedMod - 1) * 100);
 
@@ -1380,15 +1564,17 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainGroupIdx,
+    activeWeaponSet: Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1),
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
-    passiveNodeCount: passiveNodes.length,
+    passiveNodeCount: passiveNodes.filter((id) => !UNCOUNTED_PASSIVE_NODES.has(Number(id))).length,
     passiveNodes: passiveNodes.slice(0, 260),
     stats: {
       combinedDps: Math.round(combinedDps),
       totalDps: Math.round(Number(stats.TotalDPS || combinedDps)),
       averageDamage: Math.round(Number(stats.AverageDamage || 0)),
+      averageHit: Math.round(averageHit),
       speed: Number(Number(stats.Speed || 0).toFixed(2)),
       critChance: Number(Number(stats.CritChance || 0).toFixed(1)),
       critMulti: Number(Number(stats.CritMultiplier || 0).toFixed(2)),
@@ -1405,11 +1591,15 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       coldRes: Math.round(coldRes),
       lightningRes: Math.round(lightningRes),
       chaosRes: Math.round(chaosRes),
+      fireResMax: capWhenReached('Fire'),
+      coldResMax: capWhenReached('Cold'),
+      lightningResMax: capWhenReached('Lightning'),
       physMaxHit: Math.round(physMaxHit),
       fireMaxHit: Math.round(fireMaxHit),
       coldMaxHit: Math.round(coldMaxHit),
       lightningMaxHit: Math.round(lightningMaxHit),
       chaosMaxHit: Math.round(chaosMaxHit),
+      chaosImmune,
       moveSpeedPct,
       str: Math.round(Number(stats.Str || 0)),
       dex: Math.round(Number(stats.Dex || 0)),
@@ -1515,7 +1705,7 @@ function normalizeUniqueName(raw, baseType = '') {
   const base = String(baseType || '').trim().toLowerCase();
   const parts = (typeof raw === 'string' ? raw : '').split(UNIQUE_NAME_END_RE).map((part) => part.trim()).filter(Boolean);
   let name = parts.find((part) => part.toLowerCase() !== base && !/^unique\b/i.test(part)) || '';
-  name = name.replace(/^(?:(?:double\s+)?corrupted|uncorrupted|foil|anointed)\s+/i, '');
+  name = name.replace(/^(?:(?:double\s+)?corrupted|uncorrupted|foil|anointed|runemastered|runeforged|foulborn|replica)\s+/i, '');
   // "Headhunter Heavy Belt". A base of one word ("Ring") can be the end of the name itself.
   if (base.includes(' ') && name.toLowerCase().endsWith(` ${base}`)) name = name.slice(0, -base.length).trim();
   return PLACEHOLDER_UNIQUE_NAME_RE.test(name) ? '' : name;
@@ -1607,7 +1797,8 @@ function parseTargetModEntry(entry) {
       : null;
     return { template, id: rawId || null, min, max };
   }
-  const raw = String(entry || '').trim();
+  // "+80-100 to maximum Life" asks for at least 80.
+  const raw = String(entry || '').trim().replace(/(\d+(?:\.\d+)?)%?\s*[-\u2013\u2014]\s*\d+(?:\.\d+)?(%?)/g, '$1$2');
   if (!raw) return null;
   let min = null;
   let text = raw;
@@ -1689,7 +1880,8 @@ const BUILT_IN_STATS = [
 // Strictly anchored single-stat shorthand and the official wording it stands for.
 const TRADE_STAT_SHORTHAND = [
   [/^#%?\s*(?:increased\s+)?(?:movement speed|ms)$/, '#% increased movement speed'],
-  [/^#\s*(?:to\s+)?(?:maximum\s+)?life$/, '# to maximum life'],
+  [/^#\s*(?:to\s+)?(?:max(?:imum)?\s+)?life$/, '# to maximum life'],
+  [/^#\s*(?:to\s+)?(?:max(?:imum)?\s+)?mana$/, '# to maximum mana'],
   [/^(?:#\s*(?:to\s+)?)?spirit$/, '# to spirit'],
   [/^#%?\s*(?:to\s+)?fire\s+(?:res|resistance)$/, '#% to fire resistance'],
   [/^#%?\s*(?:to\s+)?cold\s+(?:res|resistance)$/, '#% to cold resistance'],
@@ -1701,7 +1893,11 @@ const TRADE_STAT_SHORTHAND = [
   [/^#%?\s*(?:increased\s+)?attack speed$/, '#% increased attack speed'],
 ];
 
-const shorthandStatText = (key) => TRADE_STAT_SHORTHAND.find(([pattern]) => pattern.test(key))?.[1] || null;
+const shorthandStatText = (key) => {
+  // "Movement Speed 30%" is the same request as "30% Movement Speed".
+  const text = String(key || '').replace(/^([a-z ]+) (#%?)$/, '$2 $1');
+  return TRADE_STAT_SHORTHAND.find(([pattern]) => pattern.test(text))?.[1] || null;
+};
 // "# total maximum Life" and "# to maximum Life" ask for the same stat.
 const plainStatText = (key) => key.replace(/\b(?:to|total)\b/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -1856,7 +2052,7 @@ function inferEquipmentFilters({ title = '', category = '', minDps = null, equip
   const hasAuthoritativeCategory = Boolean(cat);
   const isArmour = hasAuthoritativeCategory
     ? cat.startsWith('armour.')
-    : /robe|armour|chest|helm|boot|glove|shield|foc(?:us|i)|buckler/i.test(t);
+    : /robe|armour|chest|helm|boot|glove|shield|\btarges?\b|foc(?:us|i)|buckler/i.test(t);
   const isWeapon = hasAuthoritativeCategory
     ? cat.startsWith('weapon')
     : /bow|spear|sta(?:ff|ves)|wand|mace|sword|axe|sceptre|dagger|claw|flail|talisman/i.test(t);
@@ -1911,6 +2107,9 @@ function resolveTradeStatusOption(tradeMode = 'both') {
   return 'available';
 }
 
+// More than the modifiers a rare item can have, so nothing that is advertised for one item is left out.
+const MAX_TRADE_STAT_FILTERS = 8;
+
 function buildUpgradeTradeQuery({
   itemName = null,
   uniqueName = null,
@@ -1929,7 +2128,8 @@ function buildUpgradeTradeQuery({
   statCountMin = null,
   tradeMode = 'both',
 } = {}) {
-  const uName = String(uniqueName || itemName || '').trim();
+  const requestedName = String(uniqueName || itemName || '').trim();
+  const uName = normalizeUniqueName(requestedName, baseType);
   const query = {
     status: { option: resolveTradeStatusOption(tradeMode) },
     stats: [{ type: statGroupType === 'count' ? 'count' : 'and', filters: [] }],
@@ -1949,7 +2149,8 @@ function buildUpgradeTradeQuery({
     query.filters.type_filters = { filters: typeFilters };
   }
 
-  const eq = inferEquipmentFilters({ title, category, minDps, equipmentFilters, targetMods, targetStats });
+  // A unique is searched by its name alone.
+  const eq = uName ? {} : inferEquipmentFilters({ title, category, minDps, equipmentFilters, targetMods, targetStats });
   if (Object.keys(eq).length) {
     query.filters.equipment_filters = { filters: eq };
   }
@@ -1998,9 +2199,16 @@ function buildUpgradeTradeQuery({
         /(?:>=|<=|>|<)\s*\d/.test(lbl) ||
         /(?:\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);
     };
-    for (const variant of missingUniqueVariants(title, uName)) {
+    const variantSource = missingUniqueVariants(title, uName).length ? String(title).trim() : requestedName;
+    for (const variant of missingUniqueVariants(variantSource, uName)) {
       requestedModCount += 1;
-      recordUnresolved(`${variant} variant (${String(title).trim()})`);
+      recordUnresolved(`${variant} variant (${variantSource})`);
+    }
+    for (const [key, name] of [['es', 'Energy Shield'], ['ar', 'Armour'], ['ev', 'Evasion'], ['dps', 'DPS'], ['pdps', 'Physical DPS'], ['edps', 'Elemental DPS']]) {
+      const asked = key === 'dps' ? equipmentFilters?.dps || (minDps && { min: minDps }) : equipmentFilters?.[key];
+      if (!hasFiniteBound(asked?.min) && !hasFiniteBound(asked?.max)) continue;
+      requestedModCount += 1;
+      recordUnresolved(hasFiniteBound(asked.min) ? `${asked.min}+ ${name}` : `at most ${asked.max} ${name}`);
     }
     for (const m of [...(Array.isArray(targetMods) ? targetMods : []), ...(Array.isArray(targetStats) ? targetStats : [])]) {
       const lbl = labelOf(m);
@@ -2077,7 +2285,13 @@ function buildUpgradeTradeQuery({
       }
       return false;
     };
-    const pushFromList = (list, { pushFilters = true } = {}) => {
+    // Two entries can ask for one modifier ("min 25" and "30% Movement Speed"): the search keeps the stricter number.
+    const tighten = (filter, wanted) => {
+      const min = [filter.value?.min, wanted?.min].filter(hasFiniteBound).map(Number);
+      const max = [filter.value?.max, wanted?.max].filter(hasFiniteBound).map(Number);
+      filter.value = { ...(min.length && { min: Math.max(...min) }), ...(max.length && { max: Math.min(...max) }) };
+    };
+    const pushFromList = (list) => {
       for (const m of list) {
         const lbl = labelOf(m);
         const explicitReq = isExplicitModSpec(m, lbl);
@@ -2092,12 +2306,8 @@ function buildUpgradeTradeQuery({
         if (resolved && emittedFiltersById.has(resolved.id)) {
           if (lbl) requestedModCount += 1;
           const existingFilter = emittedFiltersById.get(resolved.id);
-          if (isNumericBoundCovered(existingFilter?.value, resolved.value)) {
-            if (lbl) resolvedModCount += 1;
-          } else {
-            // Advertised target asks for a stricter numeric bound than the emitted filter — never claim full coverage!
-            recordUnresolved(lbl);
-          }
+          if (!isNumericBoundCovered(existingFilter?.value, resolved.value)) tighten(existingFilter, resolved.value);
+          if (lbl) resolvedModCount += 1;
           continue;
         }
         if (lbl) requestedModCount += 1;
@@ -2105,7 +2315,7 @@ function buildUpgradeTradeQuery({
           recordUnresolved(lbl);
           continue;
         }
-        if (!pushFilters || query.stats[0].filters.length >= 5) {
+        if (query.stats[0].filters.length >= MAX_TRADE_STAT_FILTERS) {
           recordUnresolved(lbl);
           continue;
         }
@@ -2114,10 +2324,8 @@ function buildUpgradeTradeQuery({
         resolvedModCount += 1;
       }
     };
-    pushFromList(primaryMods, { pushFilters: true });
-    if (fallbackStats.length) {
-      pushFromList(fallbackStats, { pushFilters: query.stats[0].filters.length < 2 });
-    }
+    pushFromList(primaryMods);
+    pushFromList(fallbackStats);
   }
 
   return {
@@ -2221,6 +2429,7 @@ function buildEffectiveBuildStats(build, pobLab = null) {
     coldMaxHit: pick('coldMaxHit', labStats?.coldMaxHit, xmlStats.coldMaxHit),
     lightningMaxHit: pick('lightningMaxHit', labStats?.lightningMaxHit, xmlStats.lightningMaxHit),
     chaosMaxHit: pick('chaosMaxHit', labStats?.chaosMaxHit, xmlStats.chaosMaxHit),
+    chaosImmune: labStats?.chaosImmune ?? xmlStats.chaosImmune,
     str: pick('str', labStats?.str, xmlStats.str),
     dex: pick('dex', labStats?.dex, xmlStats.dex),
     int: pick('int', labStats?.int, xmlStats.int),
@@ -2229,8 +2438,35 @@ function buildEffectiveBuildStats(build, pobLab = null) {
   return { stats, labStats, isCi, labFields, xmlFallbackFields };
 }
 
-function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast', isCi: isCiOverride = null, pobLab = null } = {}) {
+/** The skill group to give advice for: the first one the player picked that the build has, else PoB2's main group. */
+function adviceSkillGroup(build, primarySkills) {
+  const groups = (build.skills || []).filter((sk) => sk.activeSkill);
+  const namesOf = (sk) => [sk.displayLabel, sk.activeSkill.name].map((name) => String(name || '').trim().toLowerCase());
+  const byName = (wanted) => {
+    const name = String(wanted || '').trim().toLowerCase();
+    const matches = name ? groups.filter((sk) => namesOf(sk).includes(name)) : [];
+    return matches.find((sk) => sk.enabled) || matches[0];
+  };
+  const picked = [primarySkills, build.selectedMainSkills].find((list) => Array.isArray(list) && list.length) || [];
+  return picked.map(byName).find(Boolean)
+    || groups.find((sk) => sk.index === build.mainSocketGroup)
+    || byName(build.mainSkillName)
+    || null;
+}
+
+const QUALITY_CURRENCY = { caster: "Arcanist's Etcher", martial: "Blacksmith's Whetstone", armour: "Armourer's Scrap" };
+
+/** What can be done with an item's quality and rune sockets depends on its class, not on the slot it is worn in. */
+function craftClassOf(item) {
+  if (!/weapon|hand/i.test(item.slot || '')) return 'armour';
+  const [type, , family] = weaponClassOf(item) || [];
+  if (type === 'shield' || type === 'focus') return 'armour';
+  return type === 'quiver' || type === 'trap' || type === 'sceptre' ? type : (family || '');
+}
+
+function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast', isCi: isCiOverride = null, pobLab = null, primarySkills = [] } = {}) {
   if (!build) return null;
+  const mainGroup = adviceSkillGroup(build, primarySkills);
   const effSnapshot = buildEffectiveBuildStats(build, pobLab);
   const s = effSnapshot.stats;
   const level = Number(build.level || 1);
@@ -2242,23 +2478,24 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const labScenarioStats = effSnapshot.labStats;
   // 1. Resistance gaps — prefer authoritative PoB2 Lab scenario resistances when available!
   const eff = getEffectiveActResistances(build, labScenarioStats);
-  const resCap = eff.target;
+  // The plain runes need level 15.
+  const lowLevel = level < 15;
+  const resRune = (name, element) => (lowLevel ? `Lesser ${name} Rune (+10% ${element} Res)` : `${name} Rune (+14% ${element} Res)`);
   const resChecks = [
-    { name: 'Fire', val: eff.fireRes, cap: resCap, rune: 'Desert Rune (+12% Fire Res)' },
-    { name: 'Cold', val: eff.coldRes, cap: resCap, rune: 'Glacial Rune (+12% Cold Res)' },
-    { name: 'Lightning', val: eff.lightningRes, cap: resCap, rune: 'Storm Rune (+12% Lightning Res)' },
+    { name: 'Fire', val: eff.fire.value, cap: eff.fire.cap, target: eff.fire.target, rune: resRune('Desert', 'Fire') },
+    { name: 'Cold', val: eff.cold.value, cap: eff.cold.cap, target: eff.cold.target, rune: resRune('Glacial', 'Cold') },
+    { name: 'Lightning', val: eff.lightning.value, cap: eff.lightning.cap, target: eff.lightning.target, rune: resRune('Storm', 'Lightning') },
   ];
-  const uncappedEle = resChecks.filter((r) => Number.isFinite(r.val) && r.val < r.cap);
+  const uncappedEle = resChecks.filter((r) => Number.isFinite(r.val) && r.val < r.target);
   for (const r of uncappedEle) {
-    const gap = r.cap - r.val;
-    const capLabel = r.cap === 75 ? '75%' : `${r.cap}% target for Lvl ${level}`;
-    const extraDmg = Math.max(0, Math.round(((100 - r.val) / (100 - r.cap) - 1) * 100));
+    const gap = r.target - r.val;
+    const extraDmg = Math.max(0, Math.round(((100 - r.val) / (100 - r.target) - 1) * 100));
     bottlenecks.push({
       severity: gap >= 25 ? 'high' : 'medium',
       category: 'defense',
-      title: r.cap === 75
-        ? `${r.name} Resistance Uncapped (${r.val}% / 75%)`
-        : `${r.name} Resistance Low (${r.val}% / ${capLabel})`,
+      title: r.target === r.cap
+        ? `${r.name} Resistance Uncapped (${r.val}% / ${r.cap}%)`
+        : `${r.name} Resistance Low (${r.val}% / ${r.target}% target for Lvl ${level})`,
       detail: `${extraDmg > 0 ? `Taking ~${extraDmg}% more ${r.name} damage than target. ` : ''}Fix quickly with a ${r.rune} or Ring/Belt upgrade.`,
     });
   }
@@ -2313,7 +2550,8 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   // 4. Boots Movement Speed check
   const boots = build.equipped?.Boots;
   const bootsMsLine = (boots?.mods || []).find((m) => /movement speed/i.test(m));
-  const bootsMsVal = bootsMsLine ? Number((bootsMsLine.match(/(\d+)%/) || [])[1] || 0) : 0;
+  // "(20-30)%" is a roll the build does not tell, so it counts with its best value instead of raising a false alarm.
+  const bootsMsVal = bootsMsLine ? Number((bootsMsLine.match(/(\d+)\)?%/) || [])[1] || 0) : 0;
   if (boots && level >= 35 && bootsMsVal < 25) {
     bottlenecks.push({
       severity: 'medium',
@@ -2336,21 +2574,28 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const gearSlots = Object.values(build.equipped || {});
   for (const item of gearSlots) {
     if (!item) continue;
-    const locked = Boolean(item.corrupted || item.mirrored);
+    const locked = Boolean(item.corrupted || item.mirrored || item.sanctified);
     const issues = [];
     if (item.rarity?.toUpperCase() === 'RARE' && !locked && item.openSlots > 0) {
       issues.push(`${item.openSlots} open mod slot(s) — Exalt / Omen craftable`);
     }
-    if (item.quality < 15 && !locked && /Weapon|Body Armour|Helmet|Gloves|Boots/i.test(item.slot)) {
-      issues.push(`Quality is ${item.quality}% — boost to 20% with Whetstone/Scrap`);
+    const craftClass = craftClassOf(item);
+    if (item.quality < 15 && !locked && craftClass !== 'quiver' && /Weapon|Body Armour|Helmet|Gloves|Boots/i.test(item.slot)) {
+      const currency = QUALITY_CURRENCY[craftClass === 'sceptre' ? 'caster' : craftClass];
+      issues.push(`Quality is ${item.quality}% — boost to 20%${currency ? ` with ${currency}` : ''}`);
     }
     const emptyRuneCount = item.socketCount > 0
       ? Math.max(0, item.socketCount - Number(item.occupiedRuneSockets || 0))
       : (item.sockets && (!item.runes || item.runes.length === 0) ? 1 : 0);
     if (emptyRuneCount > 0 && !item.mirrored && !/Ring|Amulet|Belt|Flask/i.test(item.slot)) {
-      const suggestedRune = /Weapon/i.test(item.slot)
-        ? 'Iron Rune (+20% Phys) or Elemental Damage Rune'
-        : (uncappedEle[0]?.rune || (isCi ? 'Energy Shield or Resistance Rune' : 'Body Rune (+25 Life) or Resistance Rune'));
+      const suggestedRune = {
+        martial: `${lowLevel ? 'Lesser Iron Rune (+14% Phys)' : 'Iron Rune (+16% Phys)'} or Elemental Damage Rune`,
+        caster: `${lowLevel ? 'Lesser Iron Rune (+25% Spell Damage)' : 'Iron Rune (+40% Spell Damage)'} or Elemental Damage Rune`,
+        sceptre: 'an Idol that helps your minions and allies',
+        armour: uncappedEle[0]?.rune || (isCi
+          ? 'Energy Shield or Resistance Rune'
+          : `${lowLevel ? 'Lesser Body Rune (+30 Life)' : 'Body Rune (+60 Life)'} or Resistance Rune`),
+      }[craftClass] || 'a rune that fits the weapon';
       issues.push(`${emptyRuneCount > 1 ? `${emptyRuneCount} empty rune sockets` : 'Empty rune socket'} — drop in ${suggestedRune}`);
     }
     if (issues.length) {
@@ -2420,7 +2665,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   for (const sk of build.skills || []) {
     if (!sk.enabled || !sk.activeSkill) continue;
     const suppCount = (sk.supports || []).filter((g) => g.enabled).length;
-    const isMain = sk.activeSkill.name === build.mainSkillName;
+    const isMain = sk === mainGroup;
     if (isMain && level >= 45 && suppCount < 4) {
       gemChecks.push({
         skill: sk.activeSkill.name,
@@ -2442,7 +2687,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   for (const r of uncappedEle) {
     runeRecs.push({
       label: r.rune,
-      reason: `Fixes ${r.name} Res (${r.val}% → ${r.cap === 75 ? 'capped 75%' : `${r.cap}% target`})`,
+      reason: `Fixes ${r.name} Res (${r.val}% → ${r.target === r.cap ? `capped ${r.cap}%` : `${r.target}% target`})`,
     });
   }
   if (!runeRecs.length) {
@@ -2456,12 +2701,15 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   const tattooAdvice = {
-    fire: eff.fireRes < resCap ? 'Ngamahu: +5% Fire Res (below target!)' : 'Ngamahu: +5 Strength (or +5% Fire Res)',
-    cold: eff.coldRes < resCap ? 'Tasalio: +5% Cold Res (below target!)' : 'Tasalio: +5 Intelligence (or +5% Cold Res)',
-    lightning: eff.lightningRes < resCap ? 'Tawhoa: +5% Lightning Res (below target!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
+    fire: eff.fire.value < eff.fire.target ? 'Ngamahu: +5% Fire Res (below target!)' : 'Ngamahu: +5 Strength (or +5% Fire Res)',
+    cold: eff.cold.value < eff.cold.target ? 'Tasalio: +5% Cold Res (below target!)' : 'Tasalio: +5 Intelligence (or +5% Cold Res)',
+    lightning: eff.lightning.value < eff.lightning.target ? 'Tawhoa: +5% Lightning Res (below target!)' : 'Tawhoa: +5 Dexterity (or +5% Lightning Res)',
   };
 
-  const filteredRunes = filterExpeditionRunesForBuild(build, { eff, focusTick, isCi, pobLab });
+  const adviceBuild = mainGroup
+    ? { ...build, mainSocketGroup: mainGroup.index, mainSkillName: mainGroup.displayLabel || mainGroup.activeSkill.name }
+    : build;
+  const filteredRunes = filterExpeditionRunesForBuild(adviceBuild, { eff, focusTick, isCi, pobLab });
   const swappableBuffs = PERMANENT_SWAPPABLE_BUFFS.filter((b) => b.swappable);
 
   return {
@@ -2518,28 +2766,43 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     ? ` [live PoB2 Lab for selected skill(s): ${selectedPrimary.join(', ')}]`
     : (xmlMainDiffers ? ` [for PoB XML default "${build.mainSkillName}" — use Live Local PoB2 Lab per-skill math for selected skills!]` : '');
 
+  const hitOnly = dpsIsFromLiveLab ? labStats.primaryMetricLabel === 'Avg Hit' : !(s.combinedDps > 0);
+  const averageHit = dpsIsFromLiveLab ? s.combinedDps : s.averageHit;
+  const damageText = hitOnly && averageHit > 0
+    ? `DPS=unknown (PoB2 gives only the damage of one hit) | Average Hit=${averageHit.toLocaleString()}`
+    : `DPS=${s.combinedDps > 0 ? s.combinedDps.toLocaleString() : `${dpsIsFromLiveLab ? 0 : 'unknown'} (PoB2 calculated none for this skill)`}`;
+
+  const eff = getEffectiveActResistances(build, labStats);
+  const resText = (name, { value, cap, target }) => {
+    const notes = [cap !== 75 && `cap ${cap}%`, target !== cap && `target at this level ${target}%`].filter(Boolean).join(', ');
+    return `${name} ${Number.isFinite(value) ? `${value}%` : 'unknown'}${notes ? ` (${notes})` : ''}`;
+  };
+
   const lines = [
     `Character: ${build.characterName} | Level ${build.level} ${build.ascendClassName || build.className}`,
     mainSkillLine,
     ...(isCi ? ['KEYSTONE ACTIVE — CHAOS INOCULATION (CONFIRMED): Max Life is locked to 1 and Chaos Resistance is 100% (immune to Chaos damage). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour!'] : []),
-    `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: DPS=${s.combinedDps?.toLocaleString()}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
+    `${labStats ? 'Authoritative PoB2 Live Stats' : 'PoB2 XML Snapshot Stats'}: ${damageText}${dpsSourceNote} | EHP=${s.totalEhp?.toLocaleString()} | Life=${s.life} | ES=${s.energyShield} | Mana=${s.mana} | Spirit=${s.spirit}${fallbackTag(['combinedDps', 'totalEhp', 'life', 'energyShield', 'mana', 'spirit'])}`,
     `Defenses: Armour=${s.armour} | Evasion=${s.evasion} | Block=${s.blockChance}% | MoveSpeed=${s.moveSpeedPct >= 0 ? '+' : ''}${s.moveSpeedPct}%${fallbackTag(['armour', 'evasion', 'blockChance', 'moveSpeedPct'])}`,
-    `Resistances: Fire ${s.fireRes}% / Cold ${s.coldRes}% / Lightning ${s.lightningRes}% / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
-    `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
-    `Attributes: Str ${s.str} / Dex ${s.dex} / Int ${s.int} | Passive Nodes Allocated: ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
+    `Resistances: ${resText('Fire', eff.fire)} / ${resText('Cold', eff.cold)} / ${resText('Lightning', eff.lightning)} / Chaos ${s.chaosRes}%${fallbackTag(['fireRes', 'coldRes', 'lightningRes', 'chaosRes'])}`,
+    `Max Hit Taken: Phys ${s.physMaxHit} | Fire ${s.fireMaxHit} | Cold ${s.coldMaxHit} | Lightning ${s.lightningMaxHit} | Chaos ${s.chaosImmune ? 'immune' : s.chaosMaxHit}${fallbackTag(['physMaxHit', 'fireMaxHit', 'coldMaxHit', 'lightningMaxHit', 'chaosMaxHit'])}`,
+    `Attributes: Str ${s.str} / Dex ${s.dex} / Int ${s.int} | Passive Points Spent (with ascendancy): ${build.passiveNodeCount}${fallbackTag(['str', 'dex', 'int'])}`,
   ];
 
   if (build.skills?.length) {
     lines.push('\nEquipped Skills & Support Gems:');
-    for (const sk of build.skills.slice(0, 12)) {
-      if (!sk.enabled) continue;
+    const isSelectedMain = (sk) => (selectedGroupSet.size > 0
+      ? selectedGroupSet.has(Number(sk.index))
+      : selectedPrimary.some((p) => [sk.displayLabel, sk.activeSkill?.name].some((name) => p.toLowerCase() === String(name || '').toLowerCase())));
+    const enabledSkills = build.skills.filter((sk) => sk.enabled);
+    const mainSkills = enabledSkills.filter((sk) => isSelectedMain(sk) || sk.index === build.mainSocketGroup);
+    const listed = new Set([...mainSkills, ...enabledSkills].slice(0, Math.max(12, mainSkills.length)));
+    for (const sk of enabledSkills.filter((one) => listed.has(one))) {
       const supps = (sk.supports || []).filter((g) => g.enabled).map((g) => `${g.name} (L${g.level}/${g.quality}q)`).join(', ');
       const skillDisp = sk.displayLabel || sk.activeSkill?.name || 'Skill';
-      const isSelectedMain = selectedGroupSet.size > 0
-        ? selectedGroupSet.has(Number(sk.index))
-        : selectedPrimary.some((p) => p.toLowerCase() === skillDisp.toLowerCase() || p.toLowerCase() === String(sk.activeSkill?.name || '').toLowerCase());
-      lines.push(`- ${isSelectedMain ? '[MAIN] ' : ''}${skillDisp} (L${sk.activeSkill.level}/${sk.activeSkill.quality}q)${supps ? ` -> Supports: ${supps}` : ''}`);
+      lines.push(`- ${isSelectedMain(sk) ? '[MAIN] ' : ''}${skillDisp} (L${sk.activeSkill.level}/${sk.activeSkill.quality}q)${supps ? ` -> Supports: ${supps}` : ''}`);
     }
+    if (listed.size < enabledSkills.length) lines.push(`- (${enabledSkills.length - listed.size} more enabled skills are not listed)`);
   }
 
   const slots = Object.values(build.equipped || {});
@@ -2550,13 +2813,13 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
       const modSummary = cleanMods.join(' ; ');
       const runeSummary = runeList.length ? ` | Socketed Runes/Cores: ${runeList.join(' ; ')}` : '';
-      const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : ''].filter(Boolean).join(', ');
+      const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : '', item.sanctified ? 'Sanctified' : ''].filter(Boolean).join(', ');
       const craftTag = flags ? flags : `${item.openSlots} open craft slots`;
       lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${craftTag}): ${modSummary}${runeSummary}`);
     }
   }
 
-  if (build.charms?.length || build.flasks?.length || build.emptyJewelSockets?.length) {
+  if (build.charms?.length || build.flasks?.length || build.jewels?.length || build.emptyJewelSockets?.length) {
     lines.push('\nFlasks, Charms & Jewels:');
     if (build.flasks?.length) {
       lines.push(`- Flasks: ${build.flasks.map((f) => `${f.name} (${f.baseType}${f.mods?.length ? `: ${f.mods.slice(0, 2).join('; ')}` : ''})`).join(' | ')}`);
@@ -2567,7 +2830,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       lines.push('- Charms: NONE EQUIPPED');
     }
     if (build.jewels?.length) {
-      lines.push(`- Equipped Jewels (${build.jewels.length}): ${build.jewels.slice(0, 5).map((j) => `${j.name} (${(j.mods || []).slice(0, 3).join('; ')})`).join(' | ')}`);
+      const jewelText = ({ name, mods = [] }) => `${name} (${mods.slice(0, 6).join('; ')}${mods.length > 6 ? `; ${mods.length - 6} more not listed` : ''})`;
+      const unlisted = build.jewels.length - 8;
+      lines.push(`- Equipped Jewels (${build.jewels.length}): ${build.jewels.slice(0, 8).map(jewelText).join(' | ')}${unlisted > 0 ? ` | ${unlisted} more not listed` : ''}`);
     }
     if (build.emptyJewelSockets?.length) {
       lines.push(`- EMPTY ALLOCATED JEWEL SOCKETS: ${build.emptyJewelSockets.length}`);
@@ -2751,25 +3016,29 @@ async function parseTargetBuildInput(rawInput = '') {
   if (!input) return null;
 
   // 1. Target PoB2 Code or pobb.in link -> full decoded build object for exact slot-by-slot diff!
-  if (looksLikePobCode(input)) {
-    try {
-      const xml = await resolvePobInputToXml(input);
-      if (xml) {
-        const targetBuild = parsePobXml(xml, { characterNameHint: 'Target Guide Build' });
-        if (targetBuild) {
-          return {
-            kind: 'pob2',
-            sourceInput: input.slice(0, 120),
-            label: `Target PoB2: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} (${targetBuild.mainSkillName})`,
-            targetBuild,
-            guideUrl: /^https?:\/\//i.test(input) ? input : null,
-            guideExcerpt: '',
-          };
-        }
-      }
-    } catch {
-      // Fall through if pobb.in failed; treat as URL below
+  const isShareLink = Boolean(parsePobShareUrl(input));
+  // A code may stand in quotes or behind a few words.
+  const code = isShareLink || looksLikePobCode(input) ? input : /(?:^|[\s"'`:])([A-Za-z0-9+/_-]{100,}={0,2})(?![A-Za-z0-9+/_=-])/.exec(input)?.[1] || input;
+  // The beginning or the rest of a code that was not copied completely is still no guide name.
+  if (code !== input || isShareLink || looksLikePobCode(input) || /^(?:<[?A-Za-z]|e[AFJN][A-Za-z0-9+/_-]{16,}(?:\s|$)|[A-Za-z0-9+/_-]{100,}={0,2}(?:\s|$))/.test(input)) {
+    const { xml, isPoe1 } = await readPobInput(code);
+    const targetBuild = xml && parsePobXml(xml, { characterNameHint: 'Target Guide Build' });
+    if (!targetBuild) {
+      return {
+        kind: 'invalid',
+        error: isPoe1 ? 'This is a Path of Exile 1 build. Use a build from Path of Building for Path of Exile 2.'
+          : isShareLink ? 'No PoB2 build could be loaded from this link. Check the link, or paste the build code instead.'
+            : 'This build code is incomplete or damaged. Copy it again from Path of Building and paste all of it.',
+      };
     }
+    return {
+      kind: 'pob2',
+      sourceInput: input.slice(0, 120),
+      label: `Target PoB2: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} (${targetBuild.mainSkillName})`,
+      targetBuild,
+      guideUrl: isShareLink ? input : null,
+      guideExcerpt: '',
+    };
   }
 
   // 2. Build Guide Web URL -> strictly public HTTP(S) hosts only (SSRF guard + 1 MB streamed cap!)
@@ -2819,26 +3088,35 @@ async function parseTargetBuildInput(rawInput = '') {
 
 function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
   if (!currentBuild || !targetBuild) return '';
+  const damageOf = ({ stats }) => (stats?.combinedDps > 0 ? `DPS ${stats.combinedDps}` : `DPS unknown${stats?.averageHit > 0 ? ` (average hit ${stats.averageHit})` : ''}`);
   const lines = [
     `=== EXACT DIFF: CURRENT CHARACTER vs TARGET PoB2 BUILD ===`,
     `Target Build: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} | Main Skill: ${targetBuild.mainSkillName}`,
-    `Stats Comparison: DPS ${currentBuild.stats?.combinedDps || 0} -> Target ${targetBuild.stats?.combinedDps || 0} | EHP ${currentBuild.stats?.totalEhp || 0} -> Target ${targetBuild.stats?.totalEhp || 0} | Life+ES ${(currentBuild.stats?.life || 0) + (currentBuild.stats?.energyShield || 0)} -> Target ${(targetBuild.stats?.life || 0) + (targetBuild.stats?.energyShield || 0)} | Spirit ${currentBuild.stats?.spirit || 0} -> Target ${targetBuild.stats?.spirit || 0}`,
+    `Stats Comparison: ${damageOf(currentBuild)} -> Target ${damageOf(targetBuild)} | EHP ${currentBuild.stats?.totalEhp || 0} -> Target ${targetBuild.stats?.totalEhp || 0} | Life+ES ${(currentBuild.stats?.life || 0) + (currentBuild.stats?.energyShield || 0)} -> Target ${(targetBuild.stats?.life || 0) + (targetBuild.stats?.energyShield || 0)} | Spirit ${currentBuild.stats?.spirit || 0} -> Target ${targetBuild.stats?.spirit || 0}`,
   ];
 
   // Missing Uniques & Slot-by-Slot Comparison
-  const missingUniques = [];
+  const allItems = (build) => [...Object.values(build.equipped || {}), ...(build.jewels || []), ...(build.charms || []), ...(build.flasks || [])];
+  const isUnique = (item) => String(item?.rarity || '').toUpperCase() === 'UNIQUE';
+  const isSameItem = (one, other) => isUnique(one) && isUnique(other) && String(one.name || '').toLowerCase() === String(other.name || '').toLowerCase();
+  // A unique may be worn in the other ring slot or sit in another jewel socket. Each one counts for one of the target.
+  const unmatched = allItems(currentBuild).filter(isUnique);
+  const wornAs = new Map();
+  const targetUniques = allItems(targetBuild).filter(isUnique);
+  for (const isInPlace of [true, false]) {
+    for (const tItem of targetUniques.filter((item) => !wornAs.has(item))) {
+      const at = unmatched.findIndex((item) => isSameItem(item, tItem) && (!isInPlace || item.slot === tItem.slot));
+      if (at >= 0) wornAs.set(tItem, unmatched.splice(at, 1)[0]);
+    }
+  }
+  const missingUniques = targetUniques.filter((item) => !wornAs.has(item)).map((item) => `[${item.slot}] ${item.name} (${item.baseType})`);
   const slotDiffs = [];
   for (const [slot, tItem] of Object.entries(targetBuild.equipped || {})) {
     const cItem = currentBuild.equipped?.[slot];
-    const isTargetUnique = String(tItem.rarity || '').toUpperCase() === 'UNIQUE';
-    const hasSameUnique = cItem && String(cItem.name || '').toLowerCase() === String(tItem.name || '').toLowerCase();
-    if (isTargetUnique && !hasSameUnique) {
-      missingUniques.push(`[${slot}] ${tItem.name} (${tItem.baseType})`);
-    }
+    const worn = wornAs.get(tItem);
+    const currentText = worn && worn !== cItem ? `the same item, worn in ${worn.slot}` : cItem ? `${cItem.rarity} ${cItem.name}` : 'EMPTY';
     const targetMods = (tItem.mods || []).slice(0, 4).join(' ; ');
-    slotDiffs.push(
-      `- [${slot}] Current: ${cItem ? `${cItem.rarity} ${cItem.name}` : 'EMPTY'}  ==>  Target: ${tItem.rarity} ${tItem.name}${targetMods ? ` (${targetMods})` : ''}`
-    );
+    slotDiffs.push(`- [${slot}] Current: ${currentText}  ==>  Target: ${tItem.rarity} ${tItem.name}${targetMods ? ` (${targetMods})` : ''}`);
   }
   if (missingUniques.length) {
     lines.push('\nMissing Target Uniques:\n- ' + missingUniques.join('\n- '));
@@ -2847,29 +3125,37 @@ function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
     lines.push('\nSlot-by-Slot Target Gear:\n' + slotDiffs.slice(0, 12).join('\n'));
   }
 
-  // Missing Active & Support Gems
-  const curGemSet = new Set();
-  for (const sk of currentBuild.skills || []) {
-    if (sk.activeSkill?.name) curGemSet.add(sk.activeSkill.name.toLowerCase());
-    for (const sup of sk.supports || []) curGemSet.add(String(sup.name || '').toLowerCase());
-  }
+  // Missing Active & Support Gems. A support only helps the skill it is socketed in, and only while both are turned on.
+  const nameOf = (gem) => String(gem?.name || '').toLowerCase();
+  const skillsOf = (sk) => [sk.activeSkill?.name, ...(sk.triggeredSkills || [])].filter(Boolean);
+  const isOn = (gem) => gem.enabled !== false;
   const missingGems = [];
-  for (const sk of targetBuild.skills || []) {
-    if (!sk.enabled) continue;
-    const missingSupps = (sk.supports || []).filter((g) => g.enabled && !curGemSet.has(String(g.name || '').toLowerCase())).map((g) => g.name);
-    const activeMissing = sk.activeSkill?.name && !curGemSet.has(sk.activeSkill.name.toLowerCase());
-    if (activeMissing || missingSupps.length) {
-      missingGems.push(`${sk.activeSkill?.name || sk.label}${activeMissing ? ' (MISSING ACTIVE)' : ''}${missingSupps.length ? ` — missing supports: ${missingSupps.join(', ')}` : ''}`);
-    }
+  for (const sk of (targetBuild.skills || []).filter((one) => one.enabled && isOn(one.activeSkill || {}))) {
+    const name = sk.activeSkill?.name || sk.label;
+    const sameSkill = (currentBuild.skills || []).filter((one) => sk.activeSkill?.name && nameOf(one.activeSkill) === nameOf(sk.activeSkill));
+    const inUse = sameSkill.filter((one) => one.enabled && isOn(one.activeSkill));
+    const missingFrom = (one) => ({
+      skills: skillsOf(sk).slice(1).filter((skill) => !skillsOf(one).some((other) => other.toLowerCase() === skill.toLowerCase())),
+      supports: (sk.supports || []).filter((gem) => isOn(gem) && !(one.supports || []).some((other) => isOn(other) && nameOf(other) === nameOf(gem))).map((gem) => gem.name),
+    });
+    // With the same skill in several groups, the one that is closest to the target counts.
+    const [missing] = (inUse.length ? inUse : sameSkill.length ? sameSkill : [{}]).map(missingFrom).sort((a, b) => a.skills.length + a.supports.length - b.skills.length - b.supports.length);
+    const notes = [
+      !inUse.length && (sameSkill.length ? 'TURNED OFF in the current build' : 'MISSING ACTIVE'),
+      missing.skills.length && `missing skills inside: ${missing.skills.join(', ')}`,
+      missing.supports.length && `missing supports: ${missing.supports.join(', ')}`,
+    ].filter(Boolean);
+    if (notes.length) missingGems.push(`${name} — ${notes.join('; ')}`);
   }
   if (missingGems.length) {
-    lines.push('\nMissing Target Skills / Supports:\n- ' + missingGems.slice(0, 8).join('\n- '));
+    const unlisted = missingGems.length - 12;
+    lines.push('\nMissing Target Skills / Supports:\n- ' + missingGems.slice(0, 12).join('\n- ') + (unlisted > 0 ? `\n- (${unlisted} more skills differ)` : ''));
   }
 
   return lines.join('\n');
 }
 
-function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingBudgetNative = null, remainingItems = null, budgetCap, divineExaltedRate = null }) {
+function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingBudgetNative = null, remainingItems = null, saveUpShare = 1, budgetCap, divineExaltedRate = null }) {
   const rate = positiveNumber(divineExaltedRate);
   const askedPrice = positiveNumber(item.maxPrice);
   const askedCurrency = tradeCurrencyId(item.priceCurrency);
@@ -2883,7 +3169,10 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
   const result = { minPrice: null, insufficientBudget: false, unverifiedRate: budgetCap.unverifiedRate === true };
 
   if (key === 'C') {
-    const { saveUpCurrency: currency, saveUpMin: minPrice, saveUpMax } = budgetCap;
+    const currency = budgetCap.saveUpCurrency;
+    // Several items share the window in the proportion of their prices.
+    const minPrice = floorDigits(budgetCap.saveUpMin * saveUpShare);
+    const saveUpMax = floorDigits(budgetCap.saveUpMax * saveUpShare);
     const asked = askedPriceIn(currency, item.priceCurrency ? askedCurrency : currency);
     const maxPrice = !asked ? 0 : asked <= saveUpMax * 1.5 ? floorDigits(asked) : floorPrice(saveUpMax * 1.5);
     return { ...result, currency, minPrice, maxPrice: maxPrice > minPrice ? maxPrice : saveUpMax };
@@ -2926,9 +3215,54 @@ function readCostText(raw) {
   return /[a-z]/i.test(text) && !/[+>]/.test(text) ? readBudgetText(text) : null;
 }
 
-function pricesInText(text) {
-  const prices = String(text || '').replace(/(\d),(?=\d{3})/g, '$1').matchAll(/(\d+(?:\.\d+)?)(k?)\+?(?:\s*|-)(mirrors?|div(?:ines?|s)?|ex(?:a|alts?|alted)?|chaos orbs?)\b/gi);
-  return [...prices].map(([, amount, thousands, currency]) => ({ amount: Number(amount) * (thousands ? 1000 : 1), currency: tradeCurrencyId(currency) }));
+const PROSE_CURRENCIES = 'mirrors?|div(?:ines?|s)?|ex(?:a|alts?|alted)?|chaos orbs?';
+// In a cost every currency name is a price; in a sentence "10 chaos" or "3 chance" can mean something else.
+const COST_CURRENCIES = `${PROSE_CURRENCIES}|chaos|annuls?|orbs? of annulment|annulments?|vaals?|regals?|alchs?|orbs? of alchemy|orbs? of chance|chances?|augs?|transmutes?`;
+const priceRe = (currencies) => new RegExp(`(?<![\\d.])(\\d+(?:\\.\\d+)?|\\.\\d+)(k?)\\+?(?:\\s*|-)(${currencies})\\b`, 'gi');
+const plainNumbers = (text) => String(text || '').replace(/(\d),(?=\d{3}(?!\d))/g, '$1').replace(/(\d),(?=\d{1,2}(?!\d))/g, '$1.');
+
+/** Every price with a currency in a text. Of a range such as "0-5 ex" that is the upper end. */
+function pricesInText(text, currencies = PROSE_CURRENCIES) {
+  return [...plainNumbers(text).matchAll(priceRe(currencies))].map(([, amount, thousands, currency]) => ({
+    amount: Number(amount) * (thousands ? 1000 : 1),
+    currency: tradeCurrencyId(currency) || tradeCurrencyId(currency.replace(/s$/i, '')),
+  }));
+}
+
+const CURRENCY_WORD_RE = new RegExp(`^\\s*(?:${COST_CURRENCIES})\\b`, 'i');
+// "Almost free", "free, but needs an omen", "no cost known" and "0+ ex" do not say what somebody has to pay.
+const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|(?<!\bno |n['\u2019]t )\b(?:almost|nearly|mostly|practically|virtually|or|but|unless|except|varies|extra|needs?|requires?|omens?|slams?|craft\w*)\b|\bno cost\W+(?:(?:is|was|yet)\W+)?(?:listed|known|given|found|available|estimate\w*|info\w*|data)\b/i;
+
+/**
+ * Reads what a plan writes as a cost, part by part: "Free base + 50 ex crafting" is a free part and one of 50 ex. Every
+ * part has its `text` and either `isFree`, or its `prices` (with `isOpen` for "4+ div"), or neither: its cost is unknown.
+ * Only what the text itself calls free, or prices at zero, is free, and `isUnclear` if it takes that back again.
+ */
+function readCostParts(raw) {
+  const text = plainNumbers(raw);
+  const cuts = [];
+  // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+    const rest = text.slice(m.index + m[0].length);
+    // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
+    const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
+    const isRangeEnd = /^and$/i.test(m[0]) && /\bbetween\s+[~\d.]+\s*[a-z]*\s*$/i.test(text.slice(0, m.index)); // "between 10 and 15 ex"
+    if (adds && !isRangeEnd) cuts.push([m.index, m.index + m[0].length]);
+  }
+  return [...cuts, [text.length, text.length]].map(([end], i) => text.slice(i ? cuts[i - 1][1] : 0, end).trim()).filter((part) => /[a-z\d]/i.test(part)).map((whole) => {
+    const part = whole.split('(').length === whole.split(')').length ? whole : whole.replace(/[()]/g, '').trim();
+    const times = Number(part.match(/(?:^|\s)(\d{1,2})\s*[x\u00d7]\s*(?=[~\d.])/i)?.[1] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?!\s*[a-z])/i)?.[1] || 1);
+    const single = readCostText(part);
+    const prices = [...(single ? [{ amount: single.amount, currency: single.currency }] : []), ...pricesInText(part, COST_CURRENCIES)].filter(({ amount }) => amount > 0).map((price) => ({ ...price, amount: price.amount * times }));
+    if (prices.length) {
+      const isRange = /\d\D{0,12}(?:[-\u2010-\u2015\u2212]|\bto\b)\s*[\d.]/i.test(part);
+      const isOpen = /[+>\u2265]|\b(?:or|and) (?:more|up|above|over)\b|\bupwards?\b|\bat least\b|\bminimum\b|\beach\b/i.test(part) || (!isRange && /\bfrom\b/i.test(part));
+      return { text: part, prices, isOpen };
+    }
+    const isZero = /^\W*0+(?:\.0+)?(?![\d.])/.test(part) && !/[1-9]/.test(part);
+    const isCalledFree = isZero || (/\bfree\b|\bno cost\b|\bcosts? nothing\b/i.test(part) && !/\d/.test(part));
+    return { text: part, isFree: isCalledFree && !UNCLEAR_COST_RE.test(part), isUnclear: isCalledFree && UNCLEAR_COST_RE.test(part) };
+  });
 }
 
 /** Leaves out the sentences with a price that does not pass `fits`. What saving up would buy may cost more. */
@@ -2938,9 +3272,13 @@ function withoutOtherPrices(text, fits, readPrices) {
   return sentences.every(isFine) ? text : sentences.filter(isFine).join(' ');
 }
 
+// Every item is searched for on the trade site, which allows only a few searches in a row.
+const MAX_ITEMS_PER_PLAN_OPTION = 3;
+
 /**
  * Makes an AI plan say what its Trade searches really ask for: every item costs at most its share of the budget, a
  * total is the sum of its items, and no text names a higher price. Option C is what the player saves up for instead.
+ * What cannot be compared with the budget stays visible, and an option that is certainly dearer is not recommended.
  * Returns the price limits of each item.
  */
 function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRatesMap = null }) {
@@ -2967,40 +3305,83 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   const dearest = (prices) => prices.filter(Boolean).reduce((best, price) => (
     !best || Number.isNaN(inBudgetCurrency(best)) || inBudgetCurrency(price) > inBudgetCurrency(best) ? price : best), null);
   const sumOf = (prices) => prices.reduce((sum, price) => sum + (price ? inBudgetCurrency(price) : NaN), 0); // NaN if any is unknown
-  /** What an item costs in total, and `estimate` without the `extras` that come on top, as in "15 ex + 10 ex crafting". */
+  /** "15 ex (10 ex base + 5 ex craft)" only explains the first price. */
+  const withoutBreakdown = (text) => text.replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
+    const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
+    const parts = readCostParts(inner);
+    if (!first || !parts.every((part) => part.prices)) return whole;
+    const isPart = /\bincl/i.test(inner) || Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
+    return isPart ? '' : whole;
+  });
+  /** The part of these prices that can be counted in the currency of the budget. */
+  const knownSum = (prices) => prices.reduce((sum, price) => sum + (inBudgetCurrency(price) || 0), 0);
+  /**
+   * What an item costs: `estimate` is the item itself, `extras` are the prices that come on top, as in "15 ex + 10 ex
+   * crafting", and `unknown` are the parts without a price. `cost` is all of it, or NaN if that cannot be said.
+   */
   const readPlannedPrices = (item) => {
-    const text = withoutConversions(item.estimatedCost).trim();
-    if (/^\W*(?:free\b|no cost\b|0(?:\.0+)?(?![\d.]))/i.test(text)) return { isFree: true, cost: { ...budget, amount: 0 } };
-    const parts = text.split(/(?:\+|&|\bplus\b|\band\b)(?=\D{0,12}\d)/i);
-    const [first, ...more] = parts.map((part) => (/[+>]/.test(part) ? null : dearest([readCostText(part), ...pricesInText(part)])));
-    const isOpen = !first || more.includes(null); // such as "4+ div"
-    const estimate = isOpen ? null : first;
-    const extras = isOpen ? [] : more;
-    const inText = pricesInText(text);
+    const text = withoutBreakdown(withoutConversions(item.estimatedCost)).trim();
+    const allParts = readCostParts(text);
+    const parts = allParts.filter((part) => !part.isFree);
+    const inText = pricesInText(text, COST_CURRENCIES);
     const amount = positiveNumber(item.maxPrice);
-    const currency = tradeCurrencyId(item.priceCurrency) || inText.find((price) => price.amount === amount)?.currency || estimate?.currency;
+    const currency = tradeCurrencyId(item.priceCurrency) || inText.find((price) => price.amount === amount)?.currency || dearest(parts[0]?.prices || [])?.currency;
     const asked = amount && currency ? { amount, currency } : null;
-    const cost = extras.length ? { ...budget, amount: sumOf([estimate, ...extras]) } : estimate || asked;
-    return { estimate, extras, extrasText: extras.length ? ` + ${text.slice(parts[0].length).replace(/^(?:\+|&|plus|and)\s*/i, '')}` : '', cost, highest: dearest([asked, estimate]), openPrices: isOpen ? inText : [] };
+    if (!parts.length && !asked && /[a-z\d]/i.test(text)) return { isFree: true, cost: { ...budget, amount: 0 }, prices: [], extras: [], unknown: [] };
+    // "Free base + crafting" or "almost free": nobody said what it costs, so the text stays as it is.
+    const isUnpriced = !asked && (parts.length < allParts.length || parts.some((part) => part.isUnclear)) && parts.every((part) => !part.prices);
+    if (isUnpriced) return { isUnpriced, cost: { ...budget, amount: NaN }, prices: [], extras: [], unknown: parts.map((part) => part.text), extrasText: '', openPrices: [] };
+    // With a free base the crafting is what the item costs.
+    const itself = parts[0]?.prices || parts.length < 2 ? parts[0] : parts.find((part) => part.prices);
+    const rest = parts.filter((part) => part !== itself);
+    const estimate = itself?.prices && !itself.isOpen ? dearest(itself.prices) : null;
+    const extras = rest.filter((part) => part.prices).map((part) => dearest(part.prices));
+    const unknown = rest.filter((part) => !part.prices || part.isOpen).map((part) => part.text);
+    const own = estimate || asked;
+    return {
+      estimate,
+      prices: [own, ...extras].filter(Boolean),
+      extras,
+      unknown,
+      extrasText: rest.map((part) => ` + ${part.text}`).join(''),
+      cost: rest.length ? { ...budget, amount: unknown.length ? NaN : sumOf([own, ...extras]) } : own,
+      // Room for crafting may only be left if the search does not take all that the plan allows.
+      highest: unknown.length && estimate ? estimate : dearest([asked, estimate]),
+      openPrices: itself?.isOpen ? itself.prices : [],
+    };
   };
   /** The same price in a currency that every search can be limited in. */
   const inSearchCurrency = (price) => (['exalted', 'divine', budget.currency].includes(price.currency) || Number.isNaN(inBudgetCurrency(price))
     ? price : { amount: inBudgetCurrency(price), currency: budget.currency });
   let isAnyLowered = false;
+  const verdicts = {}; // per option that can be bought now: it 'fits', was 'limited' to the budget, is 'unclear' or 'above' it
 
   for (const key of ['A', 'B', 'C', 'D']) {
     const option = plan.shoppingOptions?.[key];
     if (!option || !Array.isArray(option.items)) continue;
-    option.items = option.items.filter((item) => item && typeof item === 'object').slice(0, key === 'B' ? 3 : 2);
+    const allItems = option.items.filter((item) => item && typeof item === 'object');
+    option.items = allItems.slice(0, MAX_ITEMS_PER_PLAN_OPTION);
+    const removed = allItems.slice(MAX_ITEMS_PER_PLAN_OPTION);
+    delete option.removedItems;
+    if (removed.length) option.removedItems = removed.map((item) => [item.slot, item.title || item.uniqueName].filter(Boolean).join(': ') || 'Another item');
     const { items } = option;
     // All items of an option together stay inside the budget. Without a verified rate it is counted in its own currency.
     let remaining = key === 'C' ? null : budget.amount;
     let isLowered = false;
+    let isAbove = false;
     const costs = [];
+    const unknownCosts = [];
+    const replacedCosts = [];
     const planned = items.map(readPlannedPrices);
     const isAffordable = key !== 'C' && sumOf(planned.map(({ cost }) => cost)) <= budget.amount * (1 + 1e-9);
+    // What to save up for is divided among the items, those without a price counting as an even part.
+    const saveUpPrices = key === 'C' ? planned.map(({ highest, isFree }) => {
+      if (isFree) return 0;
+      const rate = highest ? worth(highest) / worth({ amount: 1, currency: budgetCap.saveUpCurrency }) : NaN;
+      return (highest?.currency === budgetCap.saveUpCurrency ? highest.amount : rate) || budgetCap.saveUpMax / items.length;
+    }) : [];
     for (const [idx, item] of items.entries()) {
-      const { isFree, estimate, extras, extrasText, cost, highest, openPrices } = planned[idx];
+      const { isFree, isUnpriced, estimate, extras, unknown, extrasText, cost, highest, openPrices } = planned[idx];
       if (isFree) {
         limits.set(item, { isFree });
         item.maxPrice = 0;
@@ -3008,9 +3389,9 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       }
       let price = highest && inSearchCurrency(highest);
       // A plan that fits as a whole stays as it is: every item may cost what the later ones leave over.
-      const onTop = sumOf(extras) || 0;
+      const onTop = knownSum(extras);
       const later = planned.slice(idx + 1);
-      const setAside = onTop + (isAffordable ? sumOf(later.map((other) => other.cost)) : sumOf(later.flatMap((other) => other.extras || [])) || 0);
+      const setAside = onTop + (isAffordable ? sumOf(later.map((other) => other.cost)) : knownSum(later.flatMap((other) => other.extras)));
       const room = remaining - setAside > budget.amount * 1e-9 ? remaining - setAside : 0; // sums leave binary noise
       if (isAffordable && inBudgetCurrency(price) > room) price = { ...price, amount: price.amount * (room / inBudgetCurrency(price)) };
       const limit = normalizeShoppingItemPrice({
@@ -3019,35 +3400,54 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
         itemCount: items.length,
         [countsInExalted ? 'remainingBudgetEx' : 'remainingBudgetNative']: remaining === null ? null : room,
         remainingItems: isAffordable ? 1 : items.length - idx,
+        saveUpShare: key === 'C' ? saveUpPrices[idx] / saveUpPrices.reduce((sum, value) => sum + value, 0) : 1,
         budgetCap,
         divineExaltedRate,
       });
       limits.set(item, limit);
       const most = { amount: limit.maxPrice, currency: limit.currency };
-      const isKept = Boolean(estimate) && isWithin(estimate, most, ROUNDING) && (!limit.minPrice || isWithin({ ...most, amount: limit.minPrice }, cost));
-      if (remaining !== null && !limit.insufficientBudget) {
+      const staysUnpriced = isUnpriced && !limit.insufficientBudget;
+      const isKept = Boolean(estimate) && isWithin(estimate, most, ROUNDING) && (!limit.minPrice || isWithin({ ...most, amount: limit.minPrice }, estimate));
+      if (remaining !== null && !limit.insufficientBudget && !staysUnpriced) {
         const cap = countsInExalted && limit.currency === 'divine' ? limit.maxPrice * divineExaltedRate : limit.maxPrice;
         remaining -= onTop + (isKept ? Math.max(cap, inBudgetCurrency(estimate)) : cap);
       }
-      const isUnclear = extras.length > 0 && Number.isNaN(cost.amount);
-      if (key !== 'C' && (isUnclear || [estimate || cost, ...openPrices].some((planned) => planned && !isWithin(planned, most, ROUNDING)))) isLowered = true;
-      if (!isKept) {
+      if (key === 'C') isLowered = isLowered || !isKept;
+      else {
+        const tooHigh = [isUnpriced ? null : estimate || cost, ...openPrices].filter((known) => known && !isWithin(known, most, ROUNDING));
+        if (tooHigh.length) isLowered = true;
+        replacedCosts.push(...tooHigh);
+      }
+      if (limit.insufficientBudget) isAbove = true;
+      if (!isKept && !staysUnpriced) {
         item.estimatedCost = limit.insufficientBudget ? 'Above your budget'
           : `${limit.minPrice ? `${limit.minPrice}–` : 'up to '}${priceText(most.amount, most.currency)}${extrasText}`;
       }
       item.maxPrice = most.amount;
       item.priceCurrency = most.currency;
+      unknownCosts.push(...unknown);
+      if (staysUnpriced) continue;
       costs.push(isKept ? estimate : most, ...(limit.insufficientBudget ? [] : extras));
     }
 
+    const unknownParts = [...new Set(unknownCosts)];
+    const isUnrated = (cost) => cost.amount > 0 && Number.isNaN(inBudgetCurrency(cost));
+    const uncountable = [...new Set([...costs, ...replacedCosts].filter(isUnrated).map(({ currency }) => currency))];
+    const isUnclear = unknownParts.length > 0 || uncountable.length > 0;
+    // Nothing is left for a part that certainly costs something.
+    if (key !== 'C' && (unknownParts.length > 0 || costs.some(isUnrated)) && knownSum(planned.flatMap(({ prices }) => prices)) >= budget.amount * (1 - 1e-9)) isAbove = true;
+    if (key !== 'C' && items.length) verdicts[key] = isAbove ? 'above' : isUnclear ? 'unclear' : isLowered ? 'limited' : 'fits';
+
     delete option.totalEstimate;
-    if (items.length > 1 && !costs.length) {
+    const sums = {};
+    for (const { amount, currency } of costs) sums[currency] = (sums[currency] || 0) + amount;
+    const sumText = [...Object.entries(sums).map(([currency, amount]) => priceText(Number(amount.toPrecision(12)), currency)), ...unknownParts].join(' + ');
+    if (items.length > 1 && !sumText) {
       option.totalEstimatedCost = 'Free';
+    } else if (isAbove) {
+      option.totalEstimatedCost = 'Above your budget';
     } else if (items.length > 1) {
-      const sums = {};
-      for (const { amount, currency } of costs) sums[currency] = (sums[currency] || 0) + amount;
-      option.totalEstimatedCost = budgetCap.insufficientBudget && key !== 'C' ? 'Above your budget'
-        : `up to ${Object.entries(sums).map(([currency, amount]) => priceText(Number(amount.toPrecision(12)), currency)).join(' + ')}`;
+      option.totalEstimatedCost = `${costs.length ? 'up to ' : ''}${sumText}`;
     } else if (items.length) {
       option.totalEstimatedCost = items[0].estimatedCost;
     } else if (key !== 'C') {
@@ -3055,38 +3455,114 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       if (!total || !isWithin(total, budget)) option.totalEstimatedCost = '';
     }
 
-    if (key === 'C') {
-      option.extraNeeded = option.extraNeeded || `Save up to ~${priceText(budgetCap.saveUpMax, budgetCap.saveUpCurrency)}`;
-      continue;
-    }
-    delete option.extraNeeded;
-    // Once a price is lowered, the prices in the texts are those of a dearer plan.
-    const fits = (cost) => !isLowered && isWithin(cost, budget);
+    // Once a price or the list of items is changed, the prices in the texts are those of another plan.
+    const isChanged = isLowered || removed.length > 0;
+    const fits = (cost) => !isChanged && (key === 'C' || isWithin(cost, budget));
     reword(option, 'title', fits, `Option ${key}`);
     reword(option, 'why', fits);
     for (const item of items) {
       reword(item, 'title', fits, item.uniqueName || `${item.slot || 'Gear'} upgrade`);
       reword(item, 'why', fits);
     }
-    if (isLowered && !budgetCap.insufficientBudget) {
-      option.why = [option.why, `Prices were limited to your budget (${budgetCap.label}), so there may be nothing for sale at them.`].filter(Boolean).join(' ');
+    if (key === 'C') {
+      if (isChanged || !option.extraNeeded) option.extraNeeded = `Save up to ~${sumText || priceText(budgetCap.saveUpMax, budgetCap.saveUpCurrency)}`;
+      continue;
     }
-    isAnyLowered = isAnyLowered || isLowered;
+    delete option.extraNeeded;
+    if (!budgetCap.insufficientBudget) {
+      const notes = [
+        isAbove && `This costs more than your budget (${budgetCap.label}).`,
+        !isAbove && isLowered && `Prices were limited to your budget (${budgetCap.label}), so there may be nothing for sale at them.`,
+        !isAbove && unknownParts.length > 0 && `The plan gives no price for "${unknownParts.join('", "')}", so check that it fits your budget (${budgetCap.label}).`,
+        !isAbove && uncountable.length > 0 && `The exchange rate of ${uncountable.map((currency) => priceText('', currency).trim()).join(' and ')} is unknown right now, so the total cannot be compared with your budget (${budgetCap.label}).`,
+      ].filter(Boolean);
+      if (notes.length) option.why = [option.why, ...notes].filter(Boolean).join(' ');
+    }
+    isAnyLowered = isAnyLowered || isChanged || isAbove;
   }
 
   const fits = (cost) => !isAnyLowered && isWithin(cost, budget);
   reword(plan, 'summary', fits, `Upgrade plan for a budget of ${budgetCap.label}.`);
   const recommended = String(plan.recommendedOption || '').trim().toUpperCase();
+  const canSaveUp = Boolean(plan.shoppingOptions?.C?.items?.length);
   if (budgetCap.insufficientBudget && recommended !== 'C') {
-    const canSaveUp = Boolean(plan.shoppingOptions?.C?.items?.length);
     plan.recommendedOption = canSaveUp ? 'C' : null;
     plan.noEligibleRecommendation = !canSaveUp;
     plan.recommendedReason = `Your budget (${budgetCap.label}) is worth less than 1 Exalted Orb. ${canSaveUp ? 'Use Option C to save up or enter' : 'Enter'} a higher budget.`;
+  } else if (verdicts[recommended] === 'above') {
+    const other = ['fits', 'limited', 'unclear'].flatMap((verdict) => Object.keys(verdicts).filter((key) => verdicts[key] === verdict))[0];
+    plan.recommendedOption = other || (canSaveUp ? 'C' : null);
+    plan.noEligibleRecommendation = !plan.recommendedOption;
+    plan.recommendedReason = [
+      `Option ${recommended} costs more than your budget (${budgetCap.label}).`,
+      other && { fits: `Option ${other} fits your budget.`, limited: `The search of Option ${other} was limited to your budget.`, unclear: `Option ${other} may fit, but part of its cost is unknown.` }[verdicts[other]],
+      !other && (canSaveUp ? 'Use Option C to save up or enter a higher budget.' : 'Enter a higher budget.'),
+    ].filter(Boolean).join(' ');
   } else if (recommended !== 'C') {
-    reword(plan, 'recommendedReason', fits, `This pick fits your budget (${budgetCap.label}).`);
+    reword(plan, 'recommendedReason', fits, {
+      fits: `This pick fits your budget (${budgetCap.label}).`,
+      limited: `The AI expects a higher price for this pick, so its search was limited to your budget (${budgetCap.label}).`,
+    }[verdicts[recommended]]);
+    if (verdicts[recommended] === 'unclear') plan.recommendedReason = [plan.recommendedReason, 'Part of its cost is unknown, so check it before you buy.'].filter(Boolean).join(' ');
   }
   return limits;
 }
+
+const signed = (value) => `${value >= 0 ? '+' : ''}${value}`;
+const clip = (value, max) => (String(value).length > max ? `${String(value).slice(0, max - 1)}…` : String(value));
+
+/** One damage change of a PoB2 calculation. For some skills PoB2 has no DPS, only the damage of an average hit. */
+function damageChangeText({ metricLabel, dpsMetricLabel, dpsDeltaPct, fromZero, before, after }) {
+  const metric = (metricLabel || dpsMetricLabel) === 'Avg Hit' ? 'Average hit' : 'DPS';
+  const values = Number.isFinite(before) && Number.isFinite(after) ? ` (${before}→${after})` : '';
+  if (Number.isFinite(dpsDeltaPct)) return `${metric} ${signed(dpsDeltaPct)}%${values}`;
+  return fromZero ? `${metric} from zero${values || ', so there is no percentage'}` : `${metric} change unknown`;
+}
+
+/** Everything a PoB2 calculation says about a change, with every warning: without them the numbers look better than they are. */
+function simChangeText(sim) {
+  const list = (value) => (Array.isArray(value) ? value.filter(Boolean) : []);
+  const { manaDelta } = sim;
+  const before = sim.before || {};
+  const after = sim.after || {};
+  const parts = [damageChangeText({ dpsMetricLabel: sim.dpsMetricLabel, dpsDeltaPct: sim.dpsDeltaPct, fromZero: sim.fromZero })];
+  if (list(sim.perSkill).length) parts[0] += ` [${sim.perSkill.slice(0, 4).map((row) => `${row.skillName}: ${damageChangeText(row)}`).join(', ')}]`;
+  if (Number.isFinite(sim.ehpDeltaPct)) parts.push(`EHP ${signed(sim.ehpDeltaPct)}%`);
+  if (Number.isFinite(sim.lifeDelta)) parts.push(`Life ${signed(sim.lifeDelta)}`);
+  if (sim.esDelta) parts.push(`ES ${signed(sim.esDelta)}`);
+  const costs = manaDelta && typeof manaDelta === 'object' ? manaDelta : {};
+  const manaRows = [
+    ['Mana', before.mana, after.mana],
+    ['Mana cost', before.manaCost ?? costs.costBefore, after.manaCost ?? costs.costAfter],
+    ['Net mana per second', before.netManaRegen ?? costs.netBefore, after.netManaRegen ?? costs.netAfter],
+  ].filter(([, from, to]) => Number.isFinite(from) && Number.isFinite(to) && from !== to);
+  parts.push(...manaRows.map(([name, from, to]) => `${name} ${from}→${to}`));
+  if (typeof manaDelta === 'number' && manaDelta && before.mana === undefined) parts.push(`Mana ${signed(manaDelta)}`);
+  const warnings = list(sim.warnings);
+  const isNew = (text) => !warnings.join().includes(text);
+  const leftOut = [...list(sim.unapplied), ...list(sim.skippedItems).map((item) => item.slot || `Item ${item.index}`)].filter(isNew);
+  const unread = list(sim.unrecognizedMods).filter(isNew);
+  if (leftOut.length) warnings.push(`Not included in these numbers: ${leftOut.join('; ')}`);
+  if (sim.offhandCleared && isNew('is taken off')) warnings.push('The offhand item was taken off, because this weapon needs both hands');
+  if (unread.length) warnings.push(`PoB2 does not understand these modifiers, so they are not in the numbers: ${unread.join('; ')}`);
+  return parts.join(', ') + (warnings.length ? ` [WARNINGS: ${warnings.join('; ')}]` : '');
+}
+
+/** What the player has to know about the listings of an item: which of the wanted modifiers they were not searched for with. */
+function tradeCaveat(item) {
+  const note = String(item.tradeSearchNote || '');
+  const unfiltered = (Array.isArray(item.unresolvedTargetMods) ? item.unresolvedTargetMods : []).filter((mod) => !note.includes(mod));
+  return [
+    note,
+    unfiltered.length && `The search did not filter by ${unfiltered.join('; ')}.`,
+    !note && item.statlessFallback && 'The search did not filter by any modifier.',
+    !note && item.relaxedSearch && 'The listings may have only some of the wanted modifiers.',
+  ].filter(Boolean).join(' ');
+}
+
+// How many live listings per item the Coach sees, and how much of their modifiers. Only this gets shorter in a long plan.
+const COACH_LISTING_DETAIL = [[4, 220], [3, 160], [2, 120], [1, 120], [1, 0], [0, 0]];
+const COACH_PLAN_LENGTH = 9500;
 
 function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
   if (!shopperPlan || typeof shopperPlan !== 'object' || !shopperPlan.shoppingOptions) return '';
@@ -3102,52 +3578,54 @@ function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
   if (tradeDisp) metaParts.push(`Trade Filter: ${tradeDisp}`);
   if (shopperPlan.staleAfterBuildUpdate) metaParts.push('NOTE: Character was updated since this plan was generated (TREAT AS REFERENCE ONLY — re-simulate before trusting old numbers)');
   if (metaParts.length) lines.push(metaParts.join(' | '));
-  if (shopperPlan.recommendedReason) lines.push(`Recommended Reason: ${String(shopperPlan.recommendedReason).slice(0, 320)}`);
-  if (shopperPlan.summary) lines.push(`Shopper Summary: ${String(shopperPlan.summary).slice(0, 320)}`);
-
-  const fmtSim = (s) => {
-    if (!s || !s.ok) return '';
-    const perSk = Array.isArray(s.perSkill) && s.perSkill.length > 1
-      ? ` [${s.perSkill.slice(0, 4).map((p) => `${p.skillName}: ${p.dpsDeltaPct >= 0 ? '+' : ''}${p.dpsDeltaPct}%`).join(', ')}]`
-      : '';
-    const warn = Array.isArray(s.warnings) && s.warnings.length ? ` WARN: ${s.warnings.slice(0, 2).join('; ')}` : '';
-    return `PoB2: ${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}% DPS${perSk}, ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}% EHP${warn}`;
-  };
+  if (shopperPlan.recommendedReason) lines.push(`Recommended Reason: ${clip(shopperPlan.recommendedReason, 500)}`);
+  if (shopperPlan.summary) lines.push(`Shopper Summary: ${clip(shopperPlan.summary, 320)}`);
 
   if (bundleSimB?.ok) {
-    lines.push(`Option B Combined Bundle Sim (${(bundleSimB.slots || []).join(' + ')}): ${fmtSim(bundleSimB)}`);
+    lines.push(`Option B Combined Bundle Sim (${(bundleSimB.slots || []).join(' + ')}): PoB2: ${simChangeText(bundleSimB)}`);
   }
 
-  for (const k of ['A', 'B', 'C', 'D']) {
+  const costTag = (cost) => (cost ? ` (${/^\d/.test(cost) ? '~' : ''}${cost})` : '');
+  const listingLine = (l, modsLength) => {
+    const listingName = l.itemName || l.name || l.typeLine || 'Item';
+    const buyTag = l.isInstantBuyout ? `Instant Buyout${l.goldFee ? ` (${l.goldFee}g)` : ''}` : 'Whisper-Only';
+    const pfTag = l.priceFixRisk && typeof l.priceFixRisk.score === 'number'
+      ? ` | Price-Fix Risk ${l.priceFixRisk.score}%${l.priceFixRisk.likelyFixed ? ' (AUTO-COLLAPSED)' : ''}`
+      : '';
+    const simTag = l.pobSim?.ok ? ` | PoB2: ${simChangeText(l.pobSim)}` : (l.pobSimError ? ` | PoB2 err: ${l.pobSimError}` : '');
+    const combinedMods = [
+      ...(Array.isArray(l.implicitMods) ? l.implicitMods : []),
+      ...(Array.isArray(l.explicitMods) ? l.explicitMods : []),
+      ...(Array.isArray(l.mods) ? l.mods : []),
+    ].filter(Boolean);
+    const modsBrief = modsLength && combinedMods.length ? ` | Mods: ${clip(combinedMods.join('; '), modsLength)}` : '';
+    const idTag = l.id ? ` [id:${String(l.id).slice(0, 14)}]` : '';
+    return `    * ${l.priceText || `${l.amount || l.priceAmount || '?'} ${l.currency || l.priceCurrency || ''}`} — ${listingName}${idTag} [${buyTag}${pfTag}${simTag}]${modsBrief}`;
+  };
+  const optionLines = ([maxListings, modsLength]) => ['A', 'B', 'C', 'D'].flatMap((k) => {
     const opt = shopperPlan.shoppingOptions[k];
-    if (!opt || typeof opt !== 'object') continue;
-    const totalCostLabel = opt.totalEstimatedCost || opt.totalEstimate || '';
-    lines.push(`Option ${k}${k === recKey ? ' [RECOMMENDED]' : ''}: ${opt.title || opt.label || 'Upgrade Option'}${totalCostLabel ? ` (~${totalCostLabel})` : ''}`);
-    if (opt.why) lines.push(`  Why: ${String(opt.why).slice(0, 220)}`);
-    for (const it of (Array.isArray(opt.items) ? opt.items.slice(0, 4) : [])) {
+    if (!opt || typeof opt !== 'object') return [];
+    const out = [`Option ${k}${k === recKey ? ' [RECOMMENDED]' : ''}: ${clip(opt.title || opt.label || 'Upgrade Option', 160)}${costTag(opt.totalEstimatedCost || opt.totalEstimate)}`];
+    if (opt.why) out.push(`  Why: ${clip(opt.why, 600)}`);
+    if (Array.isArray(opt.removedItems) && opt.removedItems.length) out.push(`  Left out because an option holds at most ${MAX_ITEMS_PER_PLAN_OPTION} items: ${opt.removedItems.join('; ')}`);
+    for (const it of (Array.isArray(opt.items) ? opt.items : [])) {
       const rawTargets = Array.isArray(it.targetMods) && it.targetMods.length ? it.targetMods : (Array.isArray(it.targetStats) ? it.targetStats : []);
-      const targetMods = rawTargets.slice(0, 5).map((m) => (typeof m === 'string' ? m : `${m.text || m.mod || m.template || ''}${m.min ? ` (min ${m.min})` : ''}`)).filter(Boolean).join(', ');
-      lines.push(`  - [${it.slot || 'Slot'}] ${it.title || it.itemName || 'Upgrade'}${it.estimatedCost ? ` (~${it.estimatedCost})` : ''}${targetMods ? ` | Target: ${targetMods}` : ''}`);
-      const liveList = Array.isArray(it.liveListings) ? it.liveListings.slice(0, 4) : [];
-      for (const l of liveList) {
-        const listingName = l.itemName || l.name || l.typeLine || 'Item';
-        const buyTag = l.isInstantBuyout ? `Instant Buyout${l.goldFee ? ` (${l.goldFee}g)` : ''}` : 'Whisper-Only';
-        const pfTag = l.priceFixRisk && typeof l.priceFixRisk.score === 'number'
-          ? ` | Price-Fix Risk ${l.priceFixRisk.score}%${l.priceFixRisk.likelyFixed ? ' (AUTO-COLLAPSED)' : ''}`
-          : '';
-        const simTag = l.pobSim?.ok ? ` | ${fmtSim(l.pobSim)}` : (l.pobSimError ? ` | PoB2 err: ${l.pobSimError}` : '');
-        const combinedMods = [
-          ...(Array.isArray(l.implicitMods) ? l.implicitMods : []),
-          ...(Array.isArray(l.explicitMods) ? l.explicitMods : []),
-          ...(Array.isArray(l.mods) ? l.mods : []),
-        ].filter(Boolean);
-        const modsBrief = combinedMods.length ? ` | Mods: ${combinedMods.slice(0, 5).join('; ').slice(0, 220)}` : '';
-        const idTag = l.id ? ` [id:${String(l.id).slice(0, 14)}]` : '';
-        lines.push(`    * ${l.priceText || `${l.amount || l.priceAmount || '?'} ${l.currency || l.priceCurrency || ''}`} — ${listingName}${idTag} [${buyTag}${pfTag}${simTag}]${modsBrief}`);
-      }
+      const targetMods = rawTargets.map((m) => (typeof m === 'string' ? m : `${m.text || m.mod || m.template || ''}${m.min ? ` (min ${m.min})` : ''}`)).filter(Boolean).map((m) => clip(m, 100)).join(', ');
+      out.push(`  - [${it.slot || 'Slot'}] ${clip(it.title || it.itemName || 'Upgrade', 160)}${costTag(it.estimatedCost)}${targetMods ? ` | Target: ${targetMods}` : ''}`);
+      const caveat = tradeCaveat(it);
+      if (caveat) out.push(`    CHECK THE LISTINGS: ${clip(caveat, 500)}`);
+      const listings = Array.isArray(it.liveListings) ? it.liveListings : [];
+      out.push(...listings.slice(0, maxListings).map((l) => listingLine(l, modsLength)));
+      if (listings.length > maxListings) out.push(`    (${listings.length - maxListings} more live listings are not shown here)`);
     }
+    return out;
+  });
+  let text = '';
+  for (const detail of COACH_LISTING_DETAIL) {
+    text = [...lines, ...optionLines(detail)].join('\n');
+    if (text.length <= COACH_PLAN_LENGTH) break;
   }
-  return lines.join('\n').slice(0, 9500);
+  return text;
 }
 
 function formatSimulationResultsForCoach(simulationResults = []) {
@@ -3162,35 +3640,31 @@ function formatSimulationResultsForCoach(simulationResults = []) {
         hits.slice(0, 8).map((h) => `    * [${h.at ? String(h.at).slice(0, 16) : 'past'} ${h.role || 'chat'}] ${String(h.text || '').slice(0, 320)}`).join('\n');
     }
     if (s.kind === 'query') {
+      const search = (rows) => `"${s.query || ''}"${s.matchCount > rows.length ? `, ${rows.length} of ${s.matchCount} matches` : ''}`;
       if (s.queryType === 'skills') {
         const rows = (s.skills || []).slice(0, 14).map((r) => `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (Lv${r.level}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`);
         return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${rows.join('\n    * ') || 'None'}`;
       }
       if (s.queryType === 'gems') {
-        const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}, reqLv${g.reqLevel || 0}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}`);
-        return `- [${idx + 1}] PoB2 Gems Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+        const rows = (s.results || []).slice(0, 15).map((g) => `${g.name} [${g.isSupport ? `Support${g.lineage ? ', Lineage' : (g.tier ? `, T${g.tier}` : '')}` : 'Active'}${g.reqLevel ? `, reqLv${g.reqLevel}` : ''}]${g.description ? ` — ${g.description.slice(0, 110)}` : ''}`);
+        return `- [${idx + 1}] PoB2 Gems Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'nodes') {
         const rows = (s.results || []).slice(0, 15).map((n) => `${n.name} (${n.type}${n.allocated ? ', ALLOCATED' : (n.pathDist != null ? `, ${n.pathDist} pts away` : '')}): ${(n.stats || []).slice(0, 3).join('; ')}`);
-        return `- [${idx + 1}] PoB2 Tree Nodes Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+        return `- [${idx + 1}] PoB2 Tree Nodes Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'uniques') {
-        const rows = (s.results || []).slice(0, 8).map((u) => `${u.name} (${u.base || u.category}): ${String(u.summary || '').slice(0, 180)}`);
-        return `- [${idx + 1}] PoB2 Uniques Query ("${s.query || ''}"): ${rows.join(' | ') || 'No matches'}`;
+        const rows = (s.results || []).slice(0, 8).map((u) => `${u.name} (${u.base || u.category}): ${String(u.summary || '').slice(0, 600)}`);
+        return `- [${idx + 1}] PoB2 Uniques Query (${search(rows)}): ${rows.join(' | ') || 'No matches'}`;
       }
       if (s.queryType === 'stats') {
         const st = s.stats || {};
-        return `- [${idx + 1}] PoB2 Full Stats Snapshot: DPS=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}`;
+        return `- [${idx + 1}] PoB2 Full Stats Snapshot: ${st.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'}=${st.combinedDps || 0}, EHP=${st.totalEhp || 0}, Life=${st.life || 0}, ES=${st.energyShield || 0}, Mana=${st.mana || 0}, Res F:${st.fireRes}/${st.fireResMax || 75} C:${st.coldRes}/${st.coldResMax || 75} L:${st.lightningRes}/${st.lightningResMax || 75} Ch:${st.chaosRes}/${st.chaosResMax || 75}, Crit=${st.critChance || 0}%/${st.critMulti || 100}%, Speed=${st.speed || 0}/s, Hit=${st.hitChance || 100}%, Deflect=${st.deflectChance || 0}%, SpiritUnres=${st.spiritUnreserved ?? 0}`;
       }
     }
-    const perSk = Array.isArray(s.perSkill) && s.perSkill.length > 0
-      ? ` | Per-Skill: ${s.perSkill.slice(0, 4).map((p) => `${p.skillName} ${p.dpsDeltaPct >= 0 ? '+' : ''}${p.dpsDeltaPct}% (${p.beforeDps}→${p.afterDps})`).join(', ')}`
-      : '';
-    const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.slice(0, 5).join('; ')}]` : '';
-    const manaTxt = typeof s.manaDelta === 'number' && s.manaDelta !== 0 ? `, Mana ${s.manaDelta >= 0 ? '+' : ''}${s.manaDelta}` : '';
-    const warnTxt = Array.isArray(s.warnings) && s.warnings.length ? ` [WARNINGS: ${s.warnings.join('; ')}]` : '';
+    const notesTxt = Array.isArray(s.notes) && s.notes.length ? ` [${s.notes.join('; ')}]` : '';
     const codeTxt = s.hasShareCode || s.pobShareCode ? ' (PoB2 share code ready!)' : '';
-    return `- [${idx + 1}] ${label}${notesTxt}: DPS ${s.dpsDeltaPct >= 0 ? '+' : ''}${s.dpsDeltaPct}%${perSk}, EHP ${s.ehpDeltaPct >= 0 ? '+' : ''}${s.ehpDeltaPct}%, Life ${s.lifeDelta >= 0 ? '+' : ''}${s.lifeDelta}, ES ${(s.esDelta || 0) >= 0 ? '+' : ''}${s.esDelta || 0}${manaTxt}${warnTxt}${codeTxt}`;
+    return `- [${idx + 1}] ${label}${notesTxt}: ${simChangeText(s)}${codeTxt}`;
   }).join('\n');
 }
 
@@ -3219,9 +3693,10 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
   if (!Array.isArray(rawList) || !rawList.length || !build || !Array.isArray(build.skills)) return null;
   const enabledGroups = build.skills
     .map((sk, idx) => ({
-      socketGroupIndex: Number(sk?.socketGroupIndex || idx + 1),
+      // PoB2 also numbers groups without a gem, which are not in this list.
+      socketGroupIndex: Number(sk?.index || sk?.socketGroupIndex || idx + 1),
       name: String(sk?.activeSkill?.name || '').trim(),
-      enabled: sk?.enabled !== false,
+      enabled: sk?.enabled !== false && !sk?.pendingNoteOnly,
     }))
     .filter((g) => g.enabled && g.name);
   if (!enabledGroups.length) return null;
@@ -3278,6 +3753,8 @@ module.exports = {
   missingUniqueVariants,
   priceText,
   fitPlanToBudget,
+  UNCLEAR_COST_RE,
+  MAX_ITEMS_PER_PLAN_OPTION,
   isUniqueItemCard,
   isChaosInoculationBuild,
   isLifeCentricTradeStat,

@@ -70,6 +70,7 @@ async function mockMain(t, initialConfig = null) {
     setFocusable() {}
     setAlwaysOnTop() {}
     setSkipTaskbar() {}
+    setBounds() {}
     focus() {}
     show() { this.visible = true; }
     showInactive() { this.visible = true; }
@@ -85,9 +86,15 @@ async function mockMain(t, initialConfig = null) {
   class ClientLogWatcher extends EventEmitter {
     constructor() { super(); this.currentZone = 'The Red Vale'; }
     async start() { calls.watch++; }
+    async refreshNow() {}
     stop() {}
   }
   class WindowsInputBridge {
+    onForegroundScopedKey() {}
+    onForegroundWatchLost() {}
+    onForegroundChanged() {}
+    onClipboardLost() {}
+    async setForegroundScopedKey() { return { ok: true }; }
     start() { calls.helper++; }
     stop() {}
     beginShutdown() {}
@@ -105,6 +112,7 @@ async function mockMain(t, initialConfig = null) {
     async sendPauseKey(_key, expected) { assert.equal(expected, foregroundIdentity); return { ok: true, value: 'dispatched' }; }
   }
   const nativeImage = {
+    createFromPath: () => ({}),
     createFromDataURL: () => ({
       resize: () => ({}),
       getSize: () => ({ width: 1920, height: 1080 }),
@@ -114,7 +122,7 @@ async function mockMain(t, initialConfig = null) {
   const safeStorage = { isEncryptionAvailable: () => true };
   const electron = {
     app, BrowserWindow, Tray, ipcMain, safeStorage, nativeImage,
-    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+    screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) }),
     Menu: { buildFromTemplate: (items) => items },
     globalShortcut: {
       unregisterAll: () => hotkeys.clear(),
@@ -275,9 +283,7 @@ test('Alt+S and Alt+A reject an unverified foreground and reuse a single game fr
   assert.equal(m.calls.ocr, 1);
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /GetWindowThreadProcessId\(hwnd, out pid\)/);
-  assert.match(cs, /PathOfExile2\|PathOfExileSteam\|PathOfExile_x64Steam/);
-  assert.match(cs, /appmanifest_2694490\.acf/);
-  assert.match(cs, /!IsPoe2SteamInstall\(exePath\)/);
+  assert.match(cs, /\^PathOfExile\\w\*\$/, 'every client of the game: Steam, Epic, standalone');
   assert.match(cs, /proc\.MainWindowHandle != hwnd/);
   assert.match(cs, /GetVerifiedPoe2ForegroundWindow\(\) != hwnd/);
   assert.match(cs, /Native\.PrintWindow\(hwnd, hdc, 2\)/);

@@ -10,12 +10,20 @@ const POE_NINJA_SEARCH = 'https://poe.ninja/poe2/api/economy/exchange/current/se
 const { version } = require('../package.json');
 const USER_AGENT = `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-// Payloads saved under an older version can hold a guessed Divine rate, so they
-// are fetched again instead of being reused or revalidated by a 304.
-const CACHE_SCHEMA_VERSION = 3;
+const ANSWER_TIMEOUT_MS = 8000;
+const DOWNLOAD_TIMEOUT_MS = 12000;
+// Payloads saved under an older version can hold a guessed or an old Divine rate, so
+// they are fetched again instead of being reused or revalidated by a 304.
+const CACHE_SCHEMA_VERSION = 4;
 
 function readCache(filePath) {
   try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; }
+}
+
+// A clock that was set back must not keep a record valid.
+function isFresh(record) {
+  const age = Date.now() - Number(record?.savedAt || 0);
+  return age >= 0 && age < CACHE_TTL_MS;
 }
 
 function categoryUrl(league, category) {
@@ -29,17 +37,6 @@ function requestHeaders(etag) {
     Accept: 'application/json',
     ...(typeof etag === 'string' && etag ? { 'If-None-Match': etag } : {}),
   };
-}
-
-function refreshCacheTimestamp(filePath, cached, response) {
-  const current = readCache(filePath);
-  // The validator belongs to the exact request URL and payload generation.
-  // Preserve a newer 200 response even when the older 304 arrives afterwards.
-  if (current?.url !== cached.url) return cached;
-  if (current.generation !== cached.generation || current.etag !== cached.etag) return current;
-  const refreshed = { ...current, savedAt: Date.now(), etag: response.headers?.get?.('etag') || cached.etag };
-  atomicWriteJson(filePath, refreshed);
-  return refreshed;
 }
 
 // PoE 2 economy overview categories from poe.ninja (General Exchange + Equipment Uniques + Atlas Tablets)
@@ -102,8 +99,10 @@ const KEY_CURRENCIES = [
 function leagueToSlug(league) {
   const hit = NINJA_LEAGUES.find((l) => l.name.toLowerCase() === String(league || '').trim().toLowerCase());
   if (hit) return hit.slug;
+  // poe.ninja puts the Hardcore mark of a league at the end of its address.
   return String(league || 'conquerorsofwraeclast')
     .toLowerCase()
+    .replace(/^hc\s+(.+)$/, '$1hc')
     .replace(/[^a-z0-9]+/g, '');
 }
 
@@ -171,12 +170,13 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
   if (/distilled|liquid\s+(greed|ire|paranoia|envy|disgust|despair|fear|suffering|isolation|guilt|contempt|ferocity|melancholy)|simulacrum/i.test(n)) add('Delirium');
   if (/catalyst|breachstone|breach splinter/i.test(n)) add('Breach');
   if (/artifact|exotic coinage|flux|logbook/i.test(n)) add('Expedition');
-  if (/collarbone|abyss|gaze|bone/i.test(n)) add('Abyss');
+  if (/collarbone|abyss|gaze|bone|\b(?:gnawed|preserved|ancient) (?:rib|cranium|vertebrae)\b/i.test(n)) add('Abyss');
   if (/support gem/i.test(c) && !/uncut/i.test(n)) add('LineageSupportGems');
   if (/fragment|audience with the king|fate|pinnacle|crisis|key|inscribed|barya|invitation/i.test(n) || /fragment|pinnacle/i.test(c)) add('Fragments');
   if (/orb|mirror|prism|bauble|scroll|scrap|whetstone|etcher|shard|currency|infuser/i.test(n) || /currency/i.test(c)) add('Currency');
 
-  if (out.length === 0 && /socketable/i.test(c)) {
+  // Many of them say nothing about their kind: "Serle's Triumph", "Legacy of Bramblejack".
+  if (out.length === 0 && /socketable|\baugments?\b/i.test(c)) {
     add('Runes');
     add('SoulCores');
     add('Idols');
@@ -185,10 +185,66 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 }
 
 class CurrencyRatesClient {
-  constructor(cacheDir, { fetchImpl = fetch } = {}) {
+  constructor(cacheDir, { fetchImpl = fetch, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
+    this.answerTimeoutMs = answerTimeoutMs;
+    this.downloadTimeoutMs = downloadTimeoutMs;
     this.cacheDir = path.resolve(cacheDir);
     ensureDir(this.cacheDir);
+    this.requestCount = 0;
+    this.storedBy = new Map(); // cache file -> number of the request whose answer it holds
+    this.unsaved = new Map(); // cache file -> record that could not be written to disk
+  }
+
+  _readRecord(filePath) {
+    return this.unsaved.get(filePath) || readCache(filePath);
+  }
+
+  /** Keeps the answer of a request, also when the disk refuses it. Returns the record that is current afterwards. */
+  _storeRecord(filePath, record, requestNumber) {
+    if ((this.storedBy.get(filePath) || 0) > requestNumber) {
+      const newer = this._readRecord(filePath);
+      return newer?.url === record.url ? newer : record;
+    }
+    this.storedBy.set(filePath, requestNumber);
+    try {
+      atomicWriteJson(filePath, record);
+      this.unsaved.delete(filePath);
+    } catch {
+      this.unsaved.set(filePath, record);
+    }
+    return record;
+  }
+
+  _confirmRecord(filePath, cached, response, requestNumber) {
+    const current = this._readRecord(filePath);
+    // The validator belongs to the exact request URL and payload generation.
+    // Preserve a newer 200 response even when the older 304 arrives afterwards.
+    if (current?.url !== cached.url) return cached;
+    if (current.generation !== cached.generation || current.etag !== cached.etag) return current;
+    return this._storeRecord(filePath, { ...current, savedAt: Date.now(), etag: response.headers?.get?.('etag') || cached.etag }, requestNumber);
+  }
+
+  /** One request to poe.ninja with a time limit for the first answer and one for the download that `read` does. */
+  async _request(url, etag, read) {
+    const controller = new AbortController();
+    let timer;
+    let giveUp;
+    const tooLate = new Promise((_resolve, reject) => {
+      giveUp = () => {
+        reject(new Error('no answer in time'));
+        controller.abort();
+      };
+    });
+    timer = setTimeout(giveUp, this.answerTimeoutMs);
+    try {
+      const answer = await Promise.race([this.fetchImpl(url, { headers: requestHeaders(etag), signal: controller.signal }), tooLate]);
+      clearTimeout(timer);
+      timer = setTimeout(giveUp, this.downloadTimeoutMs);
+      return await Promise.race([read(answer), tooLate]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   getCategories() {
@@ -205,11 +261,11 @@ class CurrencyRatesClient {
   }
 
   async _getDivineExaltedRate(league) {
-    const p = this._cachePath(league, 'Currency');
     const url = categoryUrl(league, { id: 'Currency', view: 'exchange' });
-    const cached = readCache(p);
+    const cached = this._readRecord(this._cachePath(league, 'Currency'));
     if (
       cached?.url === url &&
+      isFresh(cached) &&
       Number(cached.data?.schemaVersion || 0) >= CACHE_SCHEMA_VERSION &&
       cached.data?.exaltedConversionVerified === true &&
       Number(cached.data?.divineExaltedRate || 0) > 0
@@ -224,7 +280,7 @@ class CurrencyRatesClient {
     const p = this._cachePath(league, cat.id);
     const url = categoryUrl(league, cat);
 
-    const record = readCache(p);
+    const record = this._readRecord(p);
     // Every reused payload must say whether its Exalted conversion was verified,
     // so an unconverted Divine quote is never shown as Exalted.
     const isCurrentSchema = Boolean(
@@ -233,20 +289,21 @@ class CurrencyRatesClient {
       typeof record?.data?.exaltedConversionVerified === 'boolean'
     );
     const cached = isCurrentSchema && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
-    if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
+    if (!forceRefresh && cached?.data && isFresh(cached)) {
       return { ...cached.data, cached: true };
     }
 
+    const requestNumber = ++this.requestCount;
     try {
       const etag = typeof cached?.etag === 'string' && cached.data ? cached.etag : null;
-      const res = await this.fetchImpl(url, {
-        headers: requestHeaders(etag),
+      const { res, json } = await this._request(url, etag, async (answer) => {
+        if (answer.status === 304 && etag) return { res: answer };
+        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+        return { res: answer, json: await answer.json() };
       });
-      if (res.status === 304 && etag) {
-        return { ...refreshCacheTimestamp(p, cached, res).data, cached: true };
+      if (res.status === 304) {
+        return { ...this._confirmRecord(p, cached, res, requestNumber).data, cached: true };
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
 
       const itemMeta = new Map();
       for (const it of [...(json?.core?.items || []), ...(json?.items || [])]) {
@@ -361,10 +418,13 @@ class CurrencyRatesClient {
         byLower.set('divine orb', divEntry);
       }
 
+      let hasOwnDivineRate = true;
       if (!divineInEx) {
-        divineInEx =
-          byLower.get('divine orb')?.exaltedValue ||
-          (cat.id !== 'Currency' ? await this._getDivineExaltedRate(league) : null);
+        divineInEx = byLower.get('divine orb')?.exaltedValue || null;
+        if (!divineInEx && cat.id !== 'Currency') {
+          hasOwnDivineRate = false;
+          divineInEx = await this._getDivineExaltedRate(league);
+        }
       }
 
       let sorted = [...rawItems].sort((a, b) => Number(b.exaltedValue ?? b.primaryValue ?? 0) - Number(a.exaltedValue ?? a.primaryValue ?? 0));
@@ -403,7 +463,10 @@ class CurrencyRatesClient {
         rates: enriched,
       };
       if (enriched.length) {
-        atomicWriteJson(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, data: payload });
+        // A 304 confirms only what the page itself says, not a Divine rate taken from the Currency page.
+        const etagToKeep = hasOwnDivineRate ? res.headers?.get?.('etag') || null : null;
+        const stored = this._storeRecord(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: etagToKeep, data: payload }, requestNumber);
+        if (stored.data !== payload) return { ...stored.data, cached: true };
       }
       return { ...payload, cached: false };
     } catch (err) {
@@ -420,6 +483,7 @@ class CurrencyRatesClient {
         exaltedConversionVerified: false,
         divineExaltedRate: null,
         verified: false,
+        unavailable: true,
         error: `Live poe.ninja API unavailable (${err.message}). Refresh when online.`,
         totalItems: 0,
         rates: [],
@@ -443,31 +507,29 @@ class CurrencyRatesClient {
   async getSearchIndex(league = 'Conquerors of Wraeclast', { forceRefresh = false } = {}) {
     const p = this._searchIndexCachePath(league);
     const url = `${POE_NINJA_SEARCH}?league=${encodeURIComponent(league)}`;
-    const record = readCache(p);
+    const record = this._readRecord(p);
     const cached = record?.url === url ? record : null;
-    if (!forceRefresh && cached?.items && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
+    if (!forceRefresh && cached?.items && isFresh(cached)) {
       return cached.items;
     }
     const etag = typeof cached?.etag === 'string' && cached.items ? cached.etag : null;
-    const res = await this.fetchImpl(url, {
-      headers: requestHeaders(etag),
+    const requestNumber = ++this.requestCount;
+    const { res, json } = await this._request(url, etag, async (answer) => {
+      if (answer.status === 304 && etag) return { res: answer };
+      if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+      return { res: answer, json: await answer.json() };
     });
-    if (res.status === 304 && etag) {
-      return refreshCacheTimestamp(p, cached, res).items;
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
+    if (res.status === 304) return this._confirmRecord(p, cached, res, requestNumber).items;
     const items = json?.items && typeof json.items === 'object' ? json.items : {};
-    if (Object.keys(items).length) {
-      atomicWriteJson(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, items });
-    }
-    return items;
+    if (!Object.keys(items).length) return items;
+    return this._storeRecord(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, items }, requestNumber).items;
   }
 
   /**
    * Global search across ALL 24 poe.ninja PoE 2 categories at once!
    * Uses poe.ninja's 350ms global index to pinpoint matching categories, then fetches live prices
-   * ONLY for the categories containing matches (usually 1–4 categories, cached 15 min).
+   * for those (usually 1–4 categories, cached 15 min) and for the equipment and tablet categories, because the
+   * index does not know base types and variants. `unavailable` says that part of the search was not possible.
    */
   async searchAll(league = 'Conquerors of Wraeclast', query = '', { limit = 100 } = {}) {
     const q = String(query || '').trim().toLowerCase();
@@ -504,19 +566,21 @@ class CurrencyRatesClient {
           }
         }
       }
+      if (q.length >= 3) {
+        for (const c of NINJA_CATEGORIES) if (c.view === 'stash') matchedCatIds.add(c.id);
+      }
     } else {
       // Offline/fallback: search already-cached categories on disk
       for (const c of NINJA_CATEGORIES) {
-        if (fs.existsSync(this._cachePath(league, c.id))) matchedCatIds.add(c.id);
+        if (this._readRecord(this._cachePath(league, c.id))) matchedCatIds.add(c.id);
       }
     }
 
-    const catIdsToFetch = Array.from(matchedCatIds).slice(0, 12);
     const catResults = await Promise.all(
-      catIdsToFetch.map((cid) => this.getCategory(league, cid).catch(() => null))
+      Array.from(matchedCatIds).map((cid) => this.getCategory(league, cid).catch(() => null))
     );
 
-    let divineRate = await this._getDivineExaltedRate(league);
+    let divineRate = null;
     const hits = [];
     for (const data of catResults) {
       if (!data || !Array.isArray(data.rates)) continue;
@@ -539,6 +603,8 @@ class CurrencyRatesClient {
       }
     }
 
+    if (!divineRate) divineRate = await this._getDivineExaltedRate(league);
+
     hits.sort((a, b) => a._rank - b._rank || (b.exaltedValue || 0) - (a.exaltedValue || 0));
     const trimmed = hits.slice(0, Math.max(10, Math.min(200, Number(limit) || 100))).map(({ _rank, ...rest }) => rest);
 
@@ -546,12 +612,14 @@ class CurrencyRatesClient {
       league,
       query: String(query || '').trim(),
       totalMatches: hits.length,
-      matchedCategories: catIdsToFetch.length,
+      matchedCategories: new Set(hits.map((hit) => hit.category)).size,
       divineExaltedRate: divineRate || null,
+      ...(!indexItems || catResults.some((data) => !data || data.unavailable) ? { unavailable: true } : {}),
       rates: trimmed,
     };
   }
 
+  /** The matching quote, null when poe.ninja does not list the item, or `{ unavailable: true }` when it could not be asked. */
   async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '', baseType = '', variantOrOptions = null) {
     const cleanName = String(itemName || '').trim();
     if (!cleanName) return null;
@@ -571,9 +639,12 @@ class CurrencyRatesClient {
     const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
     const foilVariantRe = /\b(?:reliquary|foil)\b/i;
     const nonFoilSpecialRe = /\b(?:runemastered|runeforged|foulborn|replica)\b/i;
-    const isSpecialRow = (it) => specialVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
-    const isFoilRow = (it) => foilVariantRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
-    const isNonFoilSpecialRow = (it) => nonFoilSpecialRe.test(`${it?.baseType || ''} ${it?.variant || ''} ${it?.detailsId || ''}`);
+    // The id starts with the item's name, which does not tell its version: "Wandering Reliquary" is an ordinary unique.
+    const slugOf = (name) => String(name || '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-');
+    const versionText = (it) => `${it?.baseType || ''} ${it?.variant || ''} ${String(it?.detailsId || '').replace(slugOf(it?.name), '')}`;
+    const isSpecialRow = (it) => specialVariantRe.test(versionText(it));
+    const isFoilRow = (it) => foilVariantRe.test(versionText(it));
+    const isNonFoilSpecialRow = (it) => nonFoilSpecialRe.test(versionText(it));
     const explicitVariantText = typeof variantOrOptions === 'string'
       ? variantOrOptions
       : (variantOrOptions && typeof variantOrOptions === 'object' ? String(variantOrOptions.variant || '') : '');
@@ -586,12 +657,14 @@ class CurrencyRatesClient {
     const wantsSpecialBase = Boolean(wantsFoilBase || wantsNonFoilSpecial || (cleanBase && specialVariantRe.test(cleanBase)));
 
     const targets = [cleanName.toLowerCase()];
-    if (gemLevel && /uncut/i.test(cleanName)) {
+    if (gemLevel && /uncut/i.test(cleanName) && !/\(level/i.test(cleanName)) {
       targets.unshift(`${cleanName.toLowerCase()} (level ${gemLevel})`);
     }
 
+    let unavailable = false;
     for (const catId of candidates) {
       const catData = await this.getCategory(league, catId);
+      if (catData?.unavailable) unavailable = true;
       const list = catData?.rates || [];
       const isUniqueCategory = /^Unique/i.test(catId) || /^unique$/i.test(String(rarity || '').trim());
       for (const target of targets) {
@@ -657,7 +730,7 @@ class CurrencyRatesClient {
         }
       }
     }
-    return null;
+    return unavailable ? { unavailable: true, league } : null;
   }
 }
 

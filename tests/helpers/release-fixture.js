@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { setTimeout: sleep } = require('node:timers/promises');
 const isolated = require('./isolated-env');
 
 const asar = require('@electron/asar');
@@ -47,6 +48,18 @@ function fPackZip(release, fromDir = release.unpacked) {
   fRun7z(['a', '-tzip', zip, '.'], fromDir);
 }
 
+/** @electron/asar resolves before the last files are in the archive. Its header, which is complete by then, says how long it will be. */
+async function fWaitForArchive(archive) {
+  const { header, headerSize } = asar.getRawHeader(archive);
+  const packedSize = ({ files, size, unpacked }) => (files ? Object.values(files).reduce((sum, entry) => sum + packedSize(entry), 0) : unpacked ? 0 : size);
+  const expected = 8 + headerSize + packedSize(header);
+  const deadline = Date.now() + 10_000;
+  while (fs.statSync(archive).size < expected) {
+    assert.ok(Date.now() < deadline, `${archive} was not completed`);
+    await sleep(5);
+  }
+}
+
 async function fPackAsar(release, { edit = () => {}, unpackDir = '{overlay/pob-headless,overlay/win-helper}' } = {}) {
   const staging = path.join(release.root, 'staging');
   fs.rmSync(staging, { recursive: true, force: true });
@@ -61,11 +74,12 @@ async function fPackAsar(release, { edit = () => {}, unpackDir = '{overlay/pob-h
   fWrite(staging, 'package.json', JSON.stringify(metadata, null, 2));
   fWrite(staging, 'node_modules/express/package.json', JSON.stringify({ name: 'express', version: '4.21.2' }));
   edit(staging);
-  // Packed next door and copied, because @electron/asar resolves before it has closed the file.
+  // Packed next door and copied, because @electron/asar may still have the file open.
   const packed = path.join(release.root, 'packed');
   const resources = path.join(release.unpacked, 'resources');
   fs.rmSync(path.join(resources, 'app.asar.unpacked'), { recursive: true, force: true });
   await asar.createPackageWithOptions(staging, path.join(packed, 'app.asar'), { unpackDir });
+  await fWaitForArchive(path.join(packed, 'app.asar'));
   fs.cpSync(packed, resources, { recursive: true });
 }
 

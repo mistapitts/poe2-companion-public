@@ -19,10 +19,11 @@ const {
 
 const { createLocalHubServer } = require('../hub/server');
 const { adoptOldSourceData } = require('./old-source-data');
+const { createSettingsFile } = require('./settings-file');
 const { createClipboardIo } = require('./clipboard-io');
 const { waitForScreenSnip } = require('./screen-snip');
 const { WindowsInputBridge } = require('./win-input');
-const { TradeBrowserManager } = require('./trade-browser');
+const { OVERLAY_TITLE_RE, TradeBrowserManager } = require('./trade-browser');
 const { Pob2Bridge, applyPendingQuickEdits } = require('./pob-bridge');
 const { Pob2HeadlessEngine, isValidPob2Dir, warmPobDiscoveryCache } = require('./pob-engine');
 const {
@@ -43,16 +44,24 @@ const {
   readPoe2DialogueLogStatus,
 } = require('./verisium-tracker');
 const { endLogin, isVerisiumScopeOf, returnCredits, startCredits, takeBackCredits, withoutLogRecords } = require('./login-credits');
+const { noteCharacterLevel } = require('./character-restart');
+const { normalizeQueryType } = require('../hub/coach-sim-schema');
 const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
+  findOpenGamePanel,
 } = require('./pause-guard');
 const {
+  ASK_HOTKEY_DEFAULTS,
+  canonicalHotkey,
   detectPoe2WasdMode,
-  detectPoe2BoundKey,
+  detectPoe2BoundFunctionKeys,
+  resolveAskHotkeys,
   resolveEffectivePriceCheckHotkey,
+  normalizePriceCheckHotkey,
   formatHotkeyDisplay,
 } = require('./wasd-guard');
+const { createShortcutRegistry } = require('./shortcut-registry');
 
 const pobEngine = new Pob2HeadlessEngine();
 const clipboardIo = createClipboardIo({ clipboard, nativeImage });
@@ -139,14 +148,14 @@ let tray = null;
 let localServer = null;
 let localApiUrl = 'http://127.0.0.1:4829';
 const localApiToken = crypto.randomBytes(24).toString('hex');
-let registeredPoe2MacroKeys = [];
 let focusPollTimer = null;
 let modalOrEditInteractive = false;
 let lastPoe2Focused = false;
 let lastPoe2Running = null;
 let lastRunningCheckAt = 0;
 let returnFocusToPoe2OnClose = false;
-let overlayPausedGame = false;
+let overlayPausedGame = false; // for the open window: true, false, or 'maybe' once the pause key was sent or the game was in front again
+let isGameInAnotherLanguage = false; // as far as the log or a copied item has shown
 let isFlushingFrame = false;
 let lastHoverAllowClick = false;
 let suppressBlurCloseUntil = 0;
@@ -161,6 +170,7 @@ const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell })
 let pobBridge = null;
 let logWatcher = null;
 let latestCharacterUpdate = null; // sent again whenever the renderer (re)loads
+let zonesOfLatestCharacter = []; // where it was in this login before the log had named it, and since
 let otherPlayersOfLogin = new Set(); // lower-case names the log showed that are not the player's
 let diagLog = null;
 let acceptedServicesStarted = false;
@@ -168,9 +178,9 @@ let acceptedServicesStart = null;
 let legalWelcomeActive = false;
 let legalAcceptedThisLaunch = false;
 
-function getClientConfigPath() {
-  return path.join(app.getPath('userData'), 'overlay-config.json');
-}
+const configFile = createSettingsFile(() => path.join(app.getPath('userData'), 'overlay-config.json'));
+const settingsWarningsGiven = new Set(); // their titles
+let unseenToasts = []; // see tellWhenVisible
 
 function getDefaultClientConfig() {
   return {
@@ -181,6 +191,8 @@ function getDefaultClientConfig() {
     creditsBefore: null, // the progress the named character had before this login, for the same case
     creditsTaken: {}, // what was taken back, per name, in case that was the mistake
     characterProgress: {},
+    characterLevels: {}, // the last level the log showed, and when, per name
+    archivedProgress: [], // of earlier characters whose names are in use again
     verisiumProgress: {},
     verisiumProgressByScope: {},
     verisiumDialogueWasOff: false,
@@ -214,6 +226,8 @@ function getDefaultClientConfig() {
       toggleZoneMinimize: 'Alt+Z',
       editHud: 'Alt+L',
     },
+    askHotkeysCustomized: {}, // which of the three Ask keys the player chose
+    movesWithWasd: false, // what the player was last told about
     quickChatHotkeys: [
       { key: 'F5', command: '/hideout' },
       { key: 'F6', command: '/deaths' },
@@ -253,7 +267,7 @@ function getDefaultClientConfig() {
           'penetr',
           'temporal',
           'extra chaos',
-          'burning g',
+          '(ignited|burning) g',
           'max.*res',
         ],
       },
@@ -269,75 +283,109 @@ function getDefaultClientConfig() {
   };
 }
 
-function loadClientConfig() {
+/** The game calls it "Ignited Ground"; the filter that comes with the app used to look for "Burning Ground" only. */
+function updateDefaultDangerFilter(filter) {
+  if (filter?.id !== 'default-safe' || !Array.isArray(filter.rules)) return filter;
+  return { ...filter, rules: filter.rules.map((rule) => (rule === 'burning g' ? '(ignited|burning) g' : rule)) };
+}
+
+/** What the file holds, with everything it lacks filled in. */
+function completeClientConfig(saved) {
   const defaults = getDefaultClientConfig();
-  const p = getClientConfigPath();
-  if (fs.existsSync(p)) {
-    try {
-      const saved = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
-      const merged = {
-        ...defaults,
-        ...saved,
-        legalAcceptance: { ...defaults.legalAcceptance, ...(saved.legalAcceptance || {}) },
-        jitSeen: { ...defaults.jitSeen, ...(saved.jitSeen || {}) },
-        hotkeys: { ...defaults.hotkeys, ...(saved.hotkeys || {}) },
-        quickChatHotkeys: Array.isArray(saved.quickChatHotkeys) && saved.quickChatHotkeys.length
-          ? saved.quickChatHotkeys
-          : defaults.quickChatHotkeys,
-        zoneGuideOptions: (() => {
-          const z = { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) };
-          if (!saved.zoneGuideOptions || saved.zoneGuideOptions.leftWallMigrated !== true) {
-            z.autoMinimizeInTown = true;
-            z.leftWallMigrated = true;
-          }
-          return z;
-        })(),
-        whisperOptions: {
-          ...defaults.whisperOptions,
-          ...(saved.whisperOptions || {}),
-          replies: Array.isArray(saved.whisperOptions?.replies) && saved.whisperOptions.replies.length
-            ? saved.whisperOptions.replies
-            : defaults.whisperOptions.replies,
-        },
-        dangerFilters: Array.isArray(saved.dangerFilters) && saved.dangerFilters.length
-          ? saved.dangerFilters
-          : defaults.dangerFilters,
-        characterProgress: { ...(saved.characterProgress || {}) },
-        verisiumProgress: { ...(saved.verisiumProgress || {}) },
-        hudLayout: {
-          zoneGuide: (() => {
-            const zg = { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) };
-            if (zg.x === 18 && zg.y === 18) zg.y = 86;
-            return zg;
-          })(),
-          answerCard: { ...defaults.hudLayout.answerCard, ...(saved.hudLayout?.answerCard || {}) },
-          whisperBar: { ...defaults.hudLayout.whisperBar, ...(saved.hudLayout?.whisperBar || {}) },
-          toastStack: { ...defaults.hudLayout.toastStack, ...(saved.hudLayout?.toastStack || {}) },
-        },
-      };
-      if (saved.tradeBrowserDefaultMigrated !== true) {
-        merged.tradeBrowserDefaultMigrated = true;
-        if (!saved.tradeBrowser || saved.tradeBrowser === 'auto-popup') {
-          merged.tradeBrowser = 'system';
-        }
-        try {
-          fs.writeFileSync(p, JSON.stringify(merged, null, 2), 'utf8');
-        } catch {
-          // ignore
-        }
+  const merged = {
+    ...defaults,
+    ...saved,
+    legalAcceptance: { ...defaults.legalAcceptance, ...(saved.legalAcceptance || {}) },
+    jitSeen: { ...defaults.jitSeen, ...(saved.jitSeen || {}) },
+    hotkeys: { ...defaults.hotkeys, ...(saved.hotkeys || {}) },
+    quickChatHotkeys: Array.isArray(saved.quickChatHotkeys) && saved.quickChatHotkeys.length
+      ? saved.quickChatHotkeys
+      : defaults.quickChatHotkeys,
+    zoneGuideOptions: (() => {
+      const z = { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) };
+      if (!saved.zoneGuideOptions || saved.zoneGuideOptions.leftWallMigrated !== true) {
+        z.autoMinimizeInTown = true;
+        z.leftWallMigrated = true;
       }
-      merged.slimMode = merged.slimMode === true;
-      if (merged.slimMode) merged.pobLabAutoMode = 'manual';
-      return merged;
-    } catch {
-      return defaults;
-    }
+      return z;
+    })(),
+    whisperOptions: {
+      ...defaults.whisperOptions,
+      ...(saved.whisperOptions || {}),
+      replies: Array.isArray(saved.whisperOptions?.replies) && saved.whisperOptions.replies.length
+        ? saved.whisperOptions.replies
+        : defaults.whisperOptions.replies,
+    },
+    dangerFilters: Array.isArray(saved.dangerFilters) && saved.dangerFilters.length
+      ? saved.dangerFilters.map(updateDefaultDangerFilter)
+      : defaults.dangerFilters,
+    characterProgress: { ...(saved.characterProgress || {}) },
+    verisiumProgress: { ...(saved.verisiumProgress || {}) },
+    hudLayout: {
+      zoneGuide: (() => {
+        const zg = { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) };
+        if (zg.x === 18 && zg.y === 18) zg.y = 86;
+        return zg;
+      })(),
+      answerCard: { ...defaults.hudLayout.answerCard, ...(saved.hudLayout?.answerCard || {}) },
+      whisperBar: { ...defaults.hudLayout.whisperBar, ...(saved.hudLayout?.whisperBar || {}) },
+      toastStack: { ...defaults.hudLayout.toastStack, ...(saved.hudLayout?.toastStack || {}) },
+    },
+  };
+  if (saved.tradeBrowserDefaultMigrated !== true) {
+    merged.tradeBrowserDefaultMigrated = true;
+    if (!saved.tradeBrowser || saved.tradeBrowser === 'auto-popup') merged.tradeBrowser = 'system';
   }
-  return defaults;
+  merged.slimMode = merged.slimMode === true;
+  if (merged.slimMode) merged.pobLabAutoMode = 'manual';
+  return merged;
+}
+
+function readClientConfig() {
+  const { status, data } = configFile.read();
+  const isUnread = status === 'held' && !data;
+  const config = data ? completeClientConfig(data) : getDefaultClientConfig();
+  if (data && data.tradeBrowserDefaultMigrated !== true) configFile.write(config);
+  if (status === 'damaged' && !data) {
+    warnAboutSettings('Settings Were Reset', 'The settings file of PoE2 Companion was damaged, so it starts with fresh settings. The damaged file was kept next to it as overlay-config.damaged.json.');
+  }
+  return { config, isUnread };
+}
+
+function loadClientConfig() {
+  return readClientConfig().config;
+}
+
+function warnAboutSettings(title, detail) {
+  if (settingsWarningsGiven.has(title)) return;
+  settingsWarningsGiven.add(title);
+  diagLog?.record('main', 'config:problem', { title });
+  tellWhenVisible({ title, detail });
+}
+
+const canPlayerSeeOverlay = () => rendererReady && Boolean(mainWindow) && !mainWindow.isDestroyed() && mainWindow.isVisible();
+
+/** For what the app finds out at its start or in the background. A message is gone after a few seconds, so it waits for the overlay. */
+function tellWhenVisible(toast) {
+  unseenToasts.push(toast);
+  showUnseenToasts();
+}
+
+function showUnseenToasts() {
+  if (!canPlayerSeeOverlay()) return;
+  for (const toast of unseenToasts.splice(0)) sendToRenderer('overlay:toast', toast);
 }
 
 function saveClientConfig(patch) {
-  const current = loadClientConfig();
+  const { config: current, isUnread } = readClientConfig();
+  const next = applyConfigPatch(current, patch);
+  // Saved settings that nobody has been able to read yet are never replaced.
+  if (!isUnread) configFile.write(next);
+  if (focusPollTimer && current.slimMode !== next.slimMode) armFocusPoll(next);
+  return next;
+}
+
+function applyConfigPatch(current, patch) {
   const next = {
     ...current,
     ...patch,
@@ -364,12 +412,6 @@ function saveClientConfig(patch) {
   };
   next.slimMode = next.slimMode === true;
   if (next.slimMode) next.pobLabAutoMode = 'manual';
-  const p = getClientConfigPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
-  fs.renameSync(tmp, p);
-  if (focusPollTimer && current.slimMode !== next.slimMode) armFocusPoll(next);
   return next;
 }
 
@@ -388,18 +430,21 @@ function createLocalPobService(listOpenQuestions) {
     if (asked.size > 1) return { error: `The open questions are about different characters. Send characterName with one of: ${[...byKey([...asked.values(), active]).values()].join(', ')}.` };
     return { name: [...asked.values()][0] || active };
   };
-  const calculate = (run, { isAboutCharacter = true } = {}) => async (payload = {}) => {
+  const calculate = (run, { isAboutCharacter = () => true } = {}) => async (payload = {}) => {
     let xml = String(payload?.rawXml || '').trim();
     let characterName = String(payload?.characterName || '').trim();
     if (!xml) {
       const { name, error } = findCharacter(characterName);
-      if (error && isAboutCharacter) return { ok: false, error };
+      if (error && isAboutCharacter(payload || {})) return { ok: false, error };
       const build = pobBridge?.loadSavedBuild(name || loadClientConfig()?.autoCharacter?.name);
       xml = build?.rawXml || '';
       characterName = build?.characterName || name;
     }
     if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-    const result = await run(xml, { ...payload, characterName });
+    // What the player set in the Build tab counts, unless the agent asks for something else.
+    const { sliderMode, focusTick, waystoneTier, farmingGoal } = pobBridge?.loadCharacterMemory(characterName)?.playstyle || {};
+    const settings = characterName ? { waystoneTier, farmingGoal, focusTick: sliderMode === 'manual' ? focusTick : undefined } : {};
+    const result = await run(xml, { ...settings, ...payload, characterName });
     return characterName ? { ...result, characterName } : result;
   };
 
@@ -442,10 +487,17 @@ function createLocalPobService(listOpenQuestions) {
     simulateWhatIf: calculate((xml, payload) => pobEngine.simulateWhatIf(xml, payload)),
     simulateItem: calculate((xml, payload) => pobEngine.simulateItem(xml, payload)),
     simulateBundle: calculate((xml, payload) => pobEngine.simulateBundle(xml, payload)),
-    // Gems, passives and uniques are the same for everybody. A build only has to be open to look them up.
-    queryPobData: calculate((xml, payload) => pobEngine.queryPobData(xml, payload), { isAboutCharacter: false }),
+    // Gems and uniques are the same for everybody. A build only has to be open to look them up. A passive comes with
+    // whether this character has it and how far away it is.
+    queryPobData: calculate((xml, payload) => pobEngine.queryPobData(xml, payload), {
+      isAboutCharacter: ({ queryType }) => ['stats', 'skills', 'nodes'].includes(normalizeQueryType(queryType || 'stats')),
+    }),
   };
 }
+
+// Another program can use the first port, and Windows can keep whole ranges of ports for Hyper-V, WSL or Docker. Always
+// the same replacements in the same order, because the player's AI agents keep the address. 0 is any free port.
+const LOCAL_API_PORTS = [4829, 14829, 24829, 34829, 0];
 
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
@@ -468,10 +520,13 @@ async function startEmbeddedLocalApi() {
     });
   });
   try {
-    try { await listen(4829); }
-    catch (error) {
-      if (error.code !== 'EADDRINUSE') throw error;
-      await listen(0);
+    for (const port of LOCAL_API_PORTS) {
+      try {
+        await listen(port);
+        break;
+      } catch (error) {
+        if (!['EADDRINUSE', 'EACCES'].includes(error.code) || port === LOCAL_API_PORTS.at(-1)) throw error;
+      }
     }
     localApiUrl = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: localApiUrl });
@@ -482,19 +537,22 @@ async function startEmbeddedLocalApi() {
   }
 }
 
-const { normalizeRawPoeItemText, isLikelyPoeItem } = require('../hub/item-parser');
-
-function isLikelyPoeItemText(txt) {
-  return isLikelyPoeItem(txt);
-}
+const { normalizeRawPoeItemText, isLikelyPoeItem, looksLikeNonEnglishItem } = require('../hub/item-parser');
 
 async function captureItemFromCursor(mode = 'price', expectedIdentity = null, triggerKey = '') {
   const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
   if (!identity) return { text: '', status: 'not-focused' };
   const res = await winInput.copyHoveredItem(mode, identity, triggerKey);
   const normalized = normalizeRawPoeItemText(res?.ok ? res.text : '');
-  const itemText = normalized && isLikelyPoeItem(normalized) ? normalized : '';
-  return { text: itemText, status: itemText ? 'ok' : (res?.status || 'empty') };
+  if (normalized && isLikelyPoeItem(normalized)) {
+    isGameInAnotherLanguage = false;
+    return { text: normalized, status: 'ok' };
+  }
+  if (res?.ok && looksLikeNonEnglishItem(res.text)) {
+    isGameInAnotherLanguage = true;
+    return { text: '', status: 'non-english-client' };
+  }
+  return { text: '', status: res?.status || 'empty' };
 }
 
 async function captureGameFrame(expectedIdentity = null) {
@@ -515,16 +573,20 @@ async function confirmScreenCaptureNotice() {
   screenCaptureNoticeInFlight = true;
   dialogOpen = true;
   try {
-    const choice = await dialog.showMessageBox({
+    const question = {
       type: 'info',
       title: 'Screenshot privacy',
-      message: 'Allow your first screenshot?',
-      detail: 'Screenshot hotkeys capture a single image of the focused Path of Exile 2 window. The manual Snip tool captures the region you select. Review your preview: if you send an image with a question, your selected AI provider receives it. Only share content you have permission to send.',
+      message: 'Allow screenshots of the game?',
+      detail: 'Screenshot hotkeys capture a single image of the focused Path of Exile 2 window. The manual Snip tool captures the region you select. Review your preview: if you send an image with a question, your selected AI provider receives it. Only share content you have permission to send.\n\nAuto-Pause needs a picture too: when you open PoE2 Companion with a hotkey outside of town, it takes one picture of the game to see whether it is already paused (in town too if you let it pause there). That picture is read on this PC only, is never sent anywhere, and is deleted at once. You can turn Auto-Pause off in Settings.',
       buttons: ['Continue', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-    });
+    };
+    // An open window of the app lies above everything, so the question has to belong to it to be seen. Without one the
+    // question must not, or Windows would not go back to the game after it.
+    const owner = modalOrEditInteractive && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? [mainWindow] : [];
+    const choice = await dialog.showMessageBox(...owner, question);
     if (choice.response !== 0) return { ok: false, code: 'CAPTURE_NOTICE_CANCELLED' };
     saveClientConfig({ jitSeen: { ...loadClientConfig().jitSeen, screenCapture: true } });
     return { ok: true };
@@ -571,6 +633,8 @@ function isPoe2GameTitle(title) {
   return /^path of exile 2$/i.test(String(title || '').trim());
 }
 
+const isOverlayTitle = (title) => OVERLAY_TITLE_RE.test(String(title || '').trim());
+
 function isExternalSnipToolTitle(title) {
   const clean = String(title || '').trim();
   if (!clean) return false;
@@ -605,6 +669,7 @@ function setOverlayInteractive(interactive) {
   const cfg = loadClientConfig();
   if (nextInteractive) {
     if (lastPoe2Focused || overlayPausedGame) returnFocusToPoe2OnClose = true;
+    hasOverlayBeenInFront = false;
     externalTradeHandoff = false;
     externalSnipActive = false;
     suppressBlurCloseUntil = Math.max(suppressBlurCloseUntil, Date.now() + 1500);
@@ -683,7 +748,8 @@ function setHoverPassthrough(allowClick) {
   }
 }
 
-async function isPoe2ScreenAlreadyPaused(capturedFrame) {
+/** true, false, 'panel-open' if Escape would only close an open game panel, or 'unknown'. */
+async function isPoe2ScreenAlreadyPaused(capturedFrame, { pressesEscape = true } = {}) {
   if (process.platform !== 'win32') return false;
   let tmpPath = null;
   try {
@@ -710,7 +776,7 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
     const pausedInfo = detectPoe2PausedFromOcrText(ocrText);
     if (pausedInfo.paused) return true;
     if (pausedInfo.uncertain) return 'unknown';
-    return false;
+    return pressesEscape && findOpenGamePanel(ocrText) ? 'panel-open' : false;
   } catch {
     return 'unknown';
   } finally {
@@ -724,16 +790,33 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame) {
   }
 }
 
+const FRESH_ZONE_WAIT_MS = 300;
+
+/** Whether the player is in a town or hideout, by what the game's log says right now. When in doubt they are not. */
+async function isInSafeZoneNow() {
+  if (!logWatcher) return false;
+  const isUpToDate = await Promise.race([
+    logWatcher.refreshNow().then(() => true, () => false),
+    new Promise((resolve) => { setTimeout(() => resolve(false), FRESH_ZONE_WAIT_MS); }),
+  ]);
+  return isUpToDate && isSafeTownOrHideout(logWatcher.currentZone);
+}
+
 async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0, expectedIdentity } = {}) {
   if (maybePausePoe2BeforeOpening._inFlight) {
     return maybePausePoe2BeforeOpening._inFlight;
   }
   const run = async () => {
     const cfg = loadClientConfig();
-    const inSafeZone = isSafeTownOrHideout(logWatcher?.currentZone);
+    const inSafeZone = await isInSafeZoneNow();
     if (cfg.autoPauseOnOpen === false) return { paused: false, inSafeZone, reason: 'disabled' };
     if (cfg.slimMode) return { paused: false, inSafeZone, reason: 'slim-mode' };
-    if (modalOrEditInteractive || overlayPausedGame) return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
+    const identity = expectedIdentity === undefined ? await winInput.getForegroundPoe2Identity() : expectedIdentity;
+    // With the game in front the player is playing again, whatever was true when this window was opened.
+    if (identity) overlayPausedGame = false;
+    else if (modalOrEditInteractive || overlayPausedGame) {
+      return { paused: overlayPausedGame === true, inSafeZone, reason: overlayPausedGame === 'maybe' ? 'pause-dispatched-unconfirmed' : 'already-open' };
+    }
     if (cfg.skipPauseInTown !== false && inSafeZone) {
       return { paused: false, inSafeZone: true, reason: 'safe-town' };
     }
@@ -741,31 +824,25 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
     if (lastDispatchAt > 0 && ((frameCapturedAt && lastDispatchAt >= frameCapturedAt) || (Date.now() - lastDispatchAt < 2500))) {
       // Another concurrent overlay request just dispatched a pause key (after this frame was captured or moments ago).
       // Never reuse a stale pre-pause combat frame to send a second Esc that would unpause the game!
+      overlayPausedGame = 'maybe';
       return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
     }
-    const identity = expectedIdentity === undefined ? await winInput.getForegroundPoe2Identity() : expectedIdentity;
     if (!identity || await winInput.getForegroundPoe2Identity() !== identity) {
       return { paused: false, inSafeZone, reason: 'not-focused' };
     }
+    // Its pause menu cannot be recognised, so the key could just as well end the pause.
+    if (isGameInAnotherLanguage) return { paused: false, inSafeZone, reason: 'non-english-client' };
     // Avoid an undisclosed initial screenshot even for local-only pause OCR.
     // A screen hotkey already provides its single explicitly authorized frame.
-    let frameForPause = capturedFrame;
-    if (frameForPause === undefined && cfg.jitSeen?.screenCapture) {
-      frameForPause = (await captureGameFrame(identity)).dataUrl;
-    }
-    // Re-check in case another pause completed while capturing a fresh frame
-    const postCaptureDispatchAt = Number(maybePausePoe2BeforeOpening._lastDispatchedAt || 0);
-    if (modalOrEditInteractive || overlayPausedGame) {
-      return { paused: Boolean(overlayPausedGame), inSafeZone, reason: 'already-open' };
-    }
-    if (postCaptureDispatchAt > 0 && ((frameCapturedAt && postCaptureDispatchAt >= frameCapturedAt) || postCaptureDispatchAt > lastDispatchAt)) {
-      return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
-    }
-    const pauseState = await isPoe2ScreenAlreadyPaused(frameForPause);
+    if (capturedFrame === undefined && !cfg.jitSeen?.screenCapture) return { paused: false, inSafeZone, reason: 'needs-screenshot-consent' };
+    const frameForPause = capturedFrame === undefined ? (await captureGameFrame(identity)).dataUrl : capturedFrame;
+    const pressesEscape = String(cfg.pauseKey || 'esc').toLowerCase() !== 'p';
+    const pauseState = await isPoe2ScreenAlreadyPaused(frameForPause, { pressesEscape });
     if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
       overlayPausedGame = true;
       return { paused: true, inSafeZone, reason: 'already-paused' };
     }
+    if (pauseState === 'panel-open') return { paused: false, inSafeZone, reason: 'panel-open' };
     if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
     const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
@@ -777,12 +854,14 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
       (res?.ok === false && res?.value === 'verified-native-helper-required');
     if (res?.ok && res.value === 'dispatched') {
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
+      overlayPausedGame = 'maybe';
       return { paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed' };
     }
     if (!definiteNoDispatch) {
       // A delayed or lost native acknowledgement (e.g., >1500ms helper timeout) may STILL have delivered
       // the pause key to PoE 2 — record _lastDispatchedAt so a stale combat frame never sends a second toggle!
       maybePausePoe2BeforeOpening._lastDispatchedAt = Date.now();
+      overlayPausedGame = 'maybe';
     }
     return { paused: false, inSafeZone, reason: res?.value === 'not-focused' ? 'not-focused' : 'pause-failed' };
   };
@@ -790,25 +869,50 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
   return maybePausePoe2BeforeOpening._inFlight;
 }
 
+// Every hotkey that opens a window counts up. The slower answer of an older one must not replace what the newer one shows.
+let newestOpenRequest = 0;
 let askScreenshotInFlight = false;
+
+/** Says why a hotkey did nothing in the game, if the app knows it. */
+function warnAboutUnreachableGame() {
+  if (winInput.isNativeHelperMissing) {
+    dispatchToRenderer('overlay:toast', {
+      title: 'The Windows Helper Is Not Running',
+      detail: 'So PoE2 Companion cannot read items, take screenshots or press keys in the game. A virus scanner may have blocked or removed poe2-win-helper.exe. Allow it there, or install PoE2 Companion again.',
+    });
+  }
+  // Windows keeps programs with normal rights away from a program that runs as administrator.
+  if (!winInput.gameRunsAsAdmin) return;
+  dispatchToRenderer('overlay:toast', {
+    title: 'Path of Exile 2 Runs as Administrator',
+    detail: 'So Windows does not let PoE2 Companion read items or press keys in the game. Start the game without administrator rights, or start PoE2 Companion as administrator too.',
+  });
+}
 
 async function triggerAskMode({ includeItem = false, includeScreenshot = false, triggerKey = '' }) {
   if (!mainWindow || mainWindow.isDestroyed() || !acceptedServicesStarted) return;
   if (includeScreenshot && askScreenshotInFlight) return;
+  const request = ++newestOpenRequest;
   if (includeScreenshot) askScreenshotInFlight = true;
   try {
     const identity = await winInput.getForegroundPoe2Identity();
+    if (!identity && triggerKey) warnAboutUnreachableGame();
+    const hasAskedForConsent = includeScreenshot && !loadClientConfig().jitSeen?.screenCapture;
     const frameCapturedAt = Date.now();
     const frame = includeScreenshot ? await captureGameFrameWithNotice(identity) : null;
     const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
     const captureError = frame && !frame.ok ? frame.code : null;
-    const itemCap = includeItem && !captureError && identity ? await captureItemFromCursor('price', identity, triggerKey) : { text: '', status: 'skipped' };
-    const itemText = typeof itemCap === 'string' ? itemCap : (itemCap?.text || '');
-    const copyStatus = typeof itemCap === 'string' ? (itemText ? 'ok' : 'empty') : (itemCap?.status || 'empty');
-    const pauseInfo = captureError
+    const { text: itemText, status: copyStatus } = includeItem && !captureError && identity
+      ? await captureItemFromCursor('price', identity, triggerKey)
+      : { text: '', status: 'skipped' };
+    if (request !== newestOpenRequest) return;
+    const pauseInfo = captureError && identity
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
       : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt, expectedIdentity: frame?.identity || identity });
-    if (shutdownInProgress) return;
+    // The player went to another program meanwhile. This window must not take the keyboard from it. (The question about
+    // screenshots is a window of the app itself, and the game need not be in front again after it.)
+    if (identity && !hasAskedForConsent && await winInput.getForegroundPoe2Identity() !== identity) return;
+    if (shutdownInProgress || request !== newestOpenRequest) return;
     dispatchToRenderer('overlay:open-ask', {
       itemText,
       copyStatus,
@@ -873,9 +977,9 @@ async function captureScreenSnipFromUser() {
       },
       isBackInFront: async () => {
         const fg = await winInput.getActiveWindowTitle().catch(() => '');
-        return pickerFailed || isPoe2GameTitle(fg) || /poe2 companion/i.test(fg) || Boolean(!mainWindow.isDestroyed() && mainWindow.isVisible());
+        return pickerFailed || isPoe2GameTitle(fg) || isOverlayTitle(fg) || Boolean(!mainWindow.isDestroyed() && mainWindow.isVisible());
       },
-      getClipboardSequence: () => winInput.getClipboardSequenceNumber(),
+      getClipboardState: () => winInput.getClipboardState(),
       readClipboardImage: () => clipboardIo.readImage(),
       isSuperseded: () => myGen !== snipGen || !snipInProgress || shutdownInProgress,
     });
@@ -886,7 +990,7 @@ async function captureScreenSnipFromUser() {
       try {
         if (wasVisible && !shutdownInProgress && !mainWindow.isDestroyed()) {
           const fgAfter = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
-          const switchedAwayOnCancel = snip.status === 'cancelled' && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
+          const switchedAwayOnCancel = snip.status === 'cancelled' && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !isOverlayTitle(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
           if (wasInteractive && !switchedAwayOnCancel) {
             setOverlayInteractive(true);
           } else if (switchedAwayOnCancel) {
@@ -917,41 +1021,23 @@ async function captureScreenSnipFromUser() {
   return { ok: true, dataUrl: `data:image/jpeg;base64,${picture.toJPEG(82).toString('base64')}` };
 }
 
-async function triggerPriceCheck() {
+async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const opts = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
-  const fromHotkey = Boolean(opts.fromHotkey);
-  const expectedIdentity = typeof opts.expectedIdentity === 'string' && opts.expectedIdentity.trim() ? opts.expectedIdentity.trim() : '';
-  const cfg = loadClientConfig();
+  const request = ++newestOpenRequest;
   const identity = await winInput.getForegroundPoe2Identity();
-  // Scope the automatic F2 Price Check shortcut (and PoE2-only mode hotkeys) strictly to foreground PoE 2
-  // and verify the original window identity when triggered from a native foreground-scoped key event.
-  const isAutoF2 = !cfg.priceCheckHotkeyCustomized && activeRegisteredPriceCheckHotkey === 'F2';
-  if (fromHotkey && expectedIdentity && identity !== expectedIdentity) {
+  if (fromHotkey && (!identity || (expectedIdentity && identity !== expectedIdentity))) {
+    warnAboutUnreachableGame();
     return;
   }
-  if (fromHotkey && !identity && (isAutoF2 || cfg.onlyShowInPoe2 !== false)) {
-    return;
-  }
-  const copyResult = identity ? await captureItemFromCursor('price', identity, activeRegisteredPriceCheckHotkey || '') : { text: '', status: 'not-focused' };
-  const itemText = typeof copyResult === 'string' ? copyResult : (copyResult?.text || '');
-  const copyStatus = typeof copyResult === 'string' ? (itemText ? 'ok' : 'empty') : (copyResult?.status || 'empty');
-  // Re-verify PoE 2 still owns foreground focus after item copy so a mid-copy Alt-Tab never lets F2 steal desktop focus!
-  if (fromHotkey && identity) {
-    const postCopyIdentity = await winInput.getForegroundPoe2Identity();
-    if (!postCopyIdentity || postCopyIdentity !== identity || (expectedIdentity && postCopyIdentity !== expectedIdentity)) {
-      return;
-    }
-  }
+  const { text: itemText, status: copyStatus } = identity
+    ? await captureItemFromCursor('price', identity, activeKeys?.priceCheck || '')
+    : { text: '', status: 'not-focused' };
+  // An Alt+Tab while the item was copied, or the pause key pressed, must not lead to a window that takes the keyboard
+  // from the other program.
+  const isGameLeft = async () => fromHotkey && await winInput.getForegroundPoe2Identity() !== identity;
+  if (request !== newestOpenRequest || await isGameLeft()) return;
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
-  // Revalidate foreground identity AFTER pause inspection and immediately before opening/focusing overlay!
-  if (fromHotkey && identity) {
-    const postPauseIdentity = await winInput.getForegroundPoe2Identity();
-    if (!postPauseIdentity || postPauseIdentity !== identity || (expectedIdentity && postPauseIdentity !== expectedIdentity)) {
-      return;
-    }
-  }
-  if (shutdownInProgress) return;
+  if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest) return;
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     copyStatus,
@@ -962,6 +1048,16 @@ async function triggerPriceCheck() {
     inSafeZone: pauseInfo.inSafeZone,
     pauseReason: pauseInfo.reason,
   });
+}
+
+async function openDrawerByHotkey() {
+  const request = ++newestOpenRequest;
+  const identity = await winInput.getForegroundPoe2Identity();
+  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
+  // The player left the game while its picture was read, so this window must not take the keyboard from another program.
+  if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
+  if (shutdownInProgress || request !== newestOpenRequest) return;
+  dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
 }
 
 // What the player should know when a chat command was not sent, or could not be confirmed.
@@ -991,49 +1087,48 @@ function describeChatFailure(value) {
   }
 }
 
-function unregisterPoe2Macros() {
-  for (const k of registeredPoe2MacroKeys) {
-    try { globalShortcut.unregister(k); } catch { /* ignore */ }
-  }
-  registeredPoe2MacroKeys = [];
-}
-
-let hotkeyRegistrationErrors = [];
-let activeRegisteredPriceCheckHotkey = null;
+const shortcuts = createShortcutRegistry(globalShortcut);
+// Whose window is in front: 'game', 'overlay' (one of the app's own), 'other', or 'unknown' until Windows has said so.
+let frontWindow = 'unknown';
+let movesWithWasd = null; // by the last certain answer of the game's settings
+let activeKeys = null; // what workOutHotkeys() found when the shortcuts were set up
+let reportedHotkeyProblems = '';
 let wantsFocusScopedAutoF2 = false;
 let activeFocusScopedAutoF2 = false;
+let isF2WatchUnavailable = false;
 let autoF2WatchGen = 0;
 let autoF2SyncChain = Promise.resolve();
 let lastAutoF2RetryAt = 0;
-let lastWasdSyncAt = 0;
+let lastHotkeyCheckAt = 0;
+let lastShortcutRetryAt = 0;
+let lastMonitorCheckAt = 0;
 
-if (typeof winInput.onForegroundScopedKey === 'function') {
-  winInput.onForegroundScopedKey(({ key, identity }) => {
-    if (wantsFocusScopedAutoF2 && activeFocusScopedAutoF2 && String(key || '').toUpperCase() === 'F2' && identity) {
-      triggerPriceCheck({ fromHotkey: true, expectedIdentity: identity });
-    }
-  });
-}
-if (typeof winInput.onForegroundWatchLost === 'function') {
-  winInput.onForegroundWatchLost(() => {
-    activeFocusScopedAutoF2 = false;
-  });
-}
-if (typeof winInput.onClipboardLost === 'function') {
-  winInput.onClipboardLost(() => {
-    dispatchToRenderer('overlay:toast', {
-      title: 'Check Your Clipboard',
-      detail: 'The Windows helper stopped before it could put your clipboard back after a chat command. Copy your text or picture again before you paste.',
-    });
-  });
-}
-
-function emitHotkeyRegistrationErrors() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.webContents.send('overlay:hotkey-errors', [...hotkeyRegistrationErrors]);
-    } catch { /* ignore */ }
+winInput.onForegroundScopedKey(({ key, identity }) => {
+  if (wantsFocusScopedAutoF2 && activeFocusScopedAutoF2 && String(key || '').toUpperCase() === 'F2' && identity) {
+    triggerPriceCheck({ fromHotkey: true, expectedIdentity: identity });
   }
+});
+winInput.onForegroundWatchLost(() => {
+  activeFocusScopedAutoF2 = false;
+});
+// The keys belong to the other program from the moment on in which it comes to the front.
+winInput.onForegroundChanged(() => {
+  if (focusPollTimer) syncPoe2FocusAndMacros().catch(() => {});
+});
+winInput.onClipboardLost(() => {
+  dispatchToRenderer('overlay:toast', {
+    title: 'Check Your Clipboard',
+    detail: 'The Windows helper stopped before it could put your clipboard back after a chat command. Copy your text or picture again before you paste.',
+  });
+});
+
+/** Tells the page which keys do not work, as soon as the player can see it. An empty list means that all is well again. */
+function reportHotkeyProblems() {
+  if (!canPlayerSeeOverlay()) return;
+  const problems = shortcuts.listProblems();
+  if (problems.join('\n') === reportedHotkeyProblems) return;
+  reportedHotkeyProblems = problems.join('\n');
+  sendToRenderer('overlay:hotkey-errors', problems);
 }
 
 function syncFocusScopedAutoF2State(desiredOn) {
@@ -1044,16 +1139,6 @@ function syncFocusScopedAutoF2State(desiredOn) {
   autoF2SyncChain = autoF2SyncChain.catch(() => {}).then(async () => {
     if (myGen !== autoF2WatchGen) return;
     const shouldWatch = Boolean(wantsFocusScopedAutoF2 && desiredOn);
-    if (typeof winInput.setForegroundScopedKey !== 'function') {
-      if (shouldWatch) {
-        const msg = 'F2 (Price Check) requires the native Windows helper to stay scoped to Path of Exile 2 — choose a custom Price Check shortcut in Settings.';
-        if (!hotkeyRegistrationErrors.includes(msg)) {
-          hotkeyRegistrationErrors.push(msg);
-          emitHotkeyRegistrationErrors();
-        }
-      }
-      return;
-    }
     try {
       const res = await winInput.setForegroundScopedKey(shouldWatch ? 'F2' : '');
       // Reconcile against latest desired state: never send OFF from a superseded registration while wantsFocusScopedAutoF2 is true!
@@ -1063,22 +1148,12 @@ function syncFocusScopedAutoF2State(desiredOn) {
         }
         return;
       }
-      if (shouldWatch) {
-        if (res?.ok) {
-          activeFocusScopedAutoF2 = true;
-          hotkeyRegistrationErrors = hotkeyRegistrationErrors.filter((m) => !m.startsWith('F2 (Price Check) could not start foreground-scoped native capture'));
-          emitHotkeyRegistrationErrors();
-        } else {
-          activeFocusScopedAutoF2 = false;
-          const msg = `F2 (Price Check) could not start foreground-scoped native capture (${res?.value || 'unavailable'}) — choose a custom shortcut (e.g. Ctrl+G or F3) in Settings.`;
-          if (!hotkeyRegistrationErrors.includes(msg)) {
-            hotkeyRegistrationErrors.push(msg);
-            console.warn(`[overlay] Hotkey warning: ${msg}`);
-            emitHotkeyRegistrationErrors();
-          }
-        }
-      } else {
-        activeFocusScopedAutoF2 = false;
+      activeFocusScopedAutoF2 = shouldWatch && Boolean(res?.ok);
+      const wasUnavailable = isF2WatchUnavailable;
+      isF2WatchUnavailable = shouldWatch && !res?.ok;
+      if (isF2WatchUnavailable !== wasUnavailable) {
+        diagLog?.record('main', 'hotkey:f2-watch', { available: !isF2WatchUnavailable, value: res?.value || null });
+        applyShortcuts(loadClientConfig());
       }
     } catch {
       if (myGen === autoF2WatchGen) activeFocusScopedAutoF2 = false;
@@ -1097,125 +1172,152 @@ function registerFocusScopedAutoF2() {
   return syncFocusScopedAutoF2State(true);
 }
 
-function notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  try {
-    mainWindow.webContents.send('overlay:client-config-updated', {
-      ...cfg,
-      poe2WasdDetected: wasdDetected,
-      effectivePriceCheckHotkey: effectivePriceCheckKey,
-      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(effectivePriceCheckKey),
-    });
-  } catch { /* ignore */ }
-}
+const listChatKeys = (cfg) => (cfg.quickChatHotkeys || [])
+  .map((entry) => ({ key: String(entry?.key || '').trim(), command: String(entry?.command || '').trim() }))
+  .filter(({ key, command }) => key && command);
 
-function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChanged = false } = {}) {
-  const wasdDetected = detectPoe2WasdMode();
-  const f2BoundInGame = wasdDetected === true ? detectPoe2BoundKey('F2') : false;
-  const effectivePriceCheckKey = resolveEffectivePriceCheckHotkey({
+/** The keys that really work: the player's own, or others where the usual ones would get in the way of WASD movement. */
+function workOutHotkeys(cfg, wasdDetected = movesWithWasd) {
+  const { itemAsk, screenAsk, bothAsk, drawer, connectedZones, toggleZoneMinimize, editHud } = cfg.hotkeys;
+  const usedInGame = wasdDetected === true ? detectPoe2BoundFunctionKeys() : [];
+  const fixed = [drawer, connectedZones, toggleZoneMinimize, editHud, ...listChatKeys(cfg).map(({ key }) => key), ...usedInGame];
+  const priceCheck = resolveEffectivePriceCheckHotkey({
     wasdDetected,
-    savedHotkey: cfg.hotkeys?.priceCheck,
+    savedHotkey: cfg.hotkeys.priceCheck,
     customized: Boolean(cfg.priceCheckHotkeyCustomized),
-    f2BoundInGame,
+    f2BoundInGame: [...fixed, itemAsk, screenAsk, bothAsk].some((key) => canonicalHotkey(key) === 'F2'),
   });
-  let currentCfg = cfg;
-  let hotkeyChanged = false;
-  if (persist && !cfg.priceCheckHotkeyCustomized && cfg.hotkeys?.priceCheck !== effectivePriceCheckKey) {
-    if (wasdDetected === true) {
-      currentCfg = saveClientConfig({
-        hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
-        // Only announce an automatic switch to F2 when F2 is actually the effective shortcut (never when F2 conflict kept Ctrl+D)!
-        wasdAutoSwitchedNoticePending: effectivePriceCheckKey === 'F2',
-      });
-      hotkeyChanged = true;
-    } else if (wasdDetected === false) {
-      currentCfg = saveClientConfig({
-        hotkeys: { ...(cfg.hotkeys || {}), priceCheck: effectivePriceCheckKey },
-        wasdAutoSwitchedNoticePending: false,
-      });
-      hotkeyChanged = true;
-    }
-  }
-  const registeredChanged = Boolean(activeRegisteredPriceCheckHotkey && activeRegisteredPriceCheckHotkey !== effectivePriceCheckKey);
-  if (reRegisterIfChanged && acceptedServicesStarted && registeredChanged) {
-    registerPrimaryHotkeys(currentCfg);
-    if (tray) updateTrayStatusMenu();
-  }
-  if (hotkeyChanged || registeredChanged) {
-    notifyRendererClientConfig(currentCfg, wasdDetected, effectivePriceCheckKey);
-  }
-  return { cfg: currentCfg, wasdDetected, effectivePriceCheckKey };
+  const ask = resolveAskHotkeys({ wasdDetected, saved: cfg.hotkeys, customized: cfg.askHotkeysCustomized, taken: [priceCheck, ...fixed] });
+  return { ...ask, priceCheck, drawer, connectedZones, toggleZoneMinimize, editHud };
 }
 
-function registerPrimaryHotkeys(cfg) {
-  if (shutdownInProgress) return;
-  globalShortcut.unregisterAll();
-  registeredPoe2MacroKeys = [];
-  unregisterFocusScopedAutoF2();
-  hotkeyRegistrationErrors = [];
-
-  const synced = resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: false });
-  const hk = synced.cfg.hotkeys || cfg.hotkeys;
-  const effectivePriceCheckKey = synced.effectivePriceCheckKey;
-  activeRegisteredPriceCheckHotkey = effectivePriceCheckKey;
-  // Automatic WASD F2 must NEVER use globalShortcut.register('F2') (which intercepts F2 in File Explorer/Excel
-  // during focus-poll gaps!). Instead, use the native helper's observational Raw Input foreground watcher.
-  wantsFocusScopedAutoF2 = Boolean(!synced.cfg.priceCheckHotkeyCustomized && effectivePriceCheckKey === 'F2');
-  const otherHotkeys = [
-    ['Ask Item', hk.itemAsk],
-    ['Ask Screen', hk.screenAsk],
-    ['Ask Both', hk.bothAsk],
-    ['Open Overlay', hk.drawer],
-    ['Connected Zones', hk.connectedZones],
-    ['Minimize Zone HUD', hk.toggleZoneMinimize],
-    ['Edit HUD', hk.editHud],
-    ...((synced.cfg.quickChatHotkeys || []).filter((e) => e?.key && e?.command).map((e) => [`Quick Chat (${e.command})`, e.key])),
-  ];
-  const f2InternalConflict = wantsFocusScopedAutoF2
-    ? otherHotkeys.find(([, acc]) => String(acc || '').trim().toUpperCase() === 'F2')
-    : null;
-  if (f2InternalConflict) {
-    wantsFocusScopedAutoF2 = false;
-    hotkeyRegistrationErrors.push(`F2 (Price Check) conflicts with your "${f2InternalConflict[0]}" shortcut. Change one of them in Settings.`);
-  }
-
-  const tryReg = (name, accel, fn) => {
-    if (!accel) return;
-    try {
-      const ok = globalShortcut.register(accel, fn);
-      if (!ok) {
-        const msg = `${accel} (${name}) is already used by another app (e.g. Exiled Exchange 2).`;
-        hotkeyRegistrationErrors.push(msg);
-        console.warn(`[overlay] Hotkey conflict: ${msg}`);
-      }
-    } catch (err) {
-      hotkeyRegistrationErrors.push(`${accel} (${name}): ${err.message}`);
-      console.warn(`[overlay] Could not register hotkey ${accel}:`, err.message);
+/** Which Ask keys the player chose. An empty one goes back to the automatic key; what is no key is left out. */
+function readAskHotkeys(hotkeys, customizedBefore) {
+  const next = { ...hotkeys };
+  const askHotkeysCustomized = { ...customizedBefore };
+  for (const [action, usual] of Object.entries(ASK_HOTKEY_DEFAULTS)) {
+    if (hotkeys[action] === undefined) continue;
+    const isChosen = Boolean(String(hotkeys[action] || '').trim());
+    const key = isChosen ? normalizePriceCheckHotkey(hotkeys[action], '') : usual;
+    if (key) {
+      next[action] = key;
+      askHotkeysCustomized[action] = isChosen;
+    } else {
+      delete next[action];
     }
+  }
+  return { hotkeys: next, askHotkeysCustomized };
+}
+
+/** The saved settings together with everything the page has to know about the keys. */
+function toPageConfig(cfg, keys) {
+  return {
+    ...cfg,
+    hotkeys: { ...cfg.hotkeys, priceCheck: keys.priceCheck },
+    poe2WasdDetected: movesWithWasd,
+    effectivePriceCheckHotkey: keys.priceCheck,
+    effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(keys.priceCheck),
+    effectiveHotkeys: keys,
+    effectiveHotkeyDisplays: Object.fromEntries(Object.entries(keys).map(([action, key]) => [action, key ? formatHotkeyDisplay(key) : ''])),
+    hotkeyErrors: shortcuts.listProblems(),
   };
-
-  tryReg('Ask Item', hk.itemAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: false, triggerKey: hk.itemAsk || '' }));
-  tryReg('Ask Screen', hk.screenAsk, () => triggerAskMode({ includeItem: false, includeScreenshot: true, triggerKey: hk.screenAsk || '' }));
-  tryReg('Ask Both', hk.bothAsk, () => triggerAskMode({ includeItem: true, includeScreenshot: true, triggerKey: hk.bothAsk || '' }));
-  if (wantsFocusScopedAutoF2) {
-    registerFocusScopedAutoF2();
-  } else if (!f2InternalConflict) {
-    tryReg('Price Check', effectivePriceCheckKey, () => triggerPriceCheck({ fromHotkey: true }));
-  }
-  tryReg('Open Overlay', hk.drawer, async () => {
-    const pauseInfo = await maybePausePoe2BeforeOpening();
-    if (shutdownInProgress) return;
-    dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
-  });
-  tryReg('Connected Zones', hk.connectedZones, () => dispatchToRenderer('overlay:toggle-connected-zones'));
-  tryReg('Minimize Zone HUD', hk.toggleZoneMinimize, () => dispatchToRenderer('overlay:toggle-zone-minimize'));
-  tryReg('Edit HUD', hk.editHud, () => dispatchToRenderer('overlay:toggle-hud-edit'));
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    setTimeout(() => {
-      emitHotkeyRegistrationErrors();
-    }, 1500);
-  }
 }
+
+/**
+ * Finds out which keys work now, for example after the player went over to WASD movement in the game, and sets the
+ * shortcuts up again if they changed. Saves an automatic price check key, and that the player has to be told once.
+ */
+function syncHotkeys(cfg, { persist = true, setUpAnyway = false } = {}) {
+  movesWithWasd = detectPoe2WasdMode() ?? movesWithWasd;
+  const keys = workOutHotkeys(cfg);
+  const patch = {};
+  if (persist && movesWithWasd !== null) {
+    if (!cfg.priceCheckHotkeyCustomized && cfg.hotkeys.priceCheck !== keys.priceCheck) {
+      patch.hotkeys = { priceCheck: keys.priceCheck };
+      patch.wasdAutoSwitchedNoticePending = movesWithWasd && keys.priceCheck === 'F2';
+    }
+    if (Boolean(cfg.movesWithWasd) !== movesWithWasd) {
+      const usual = workOutHotkeys(cfg, false);
+      patch.movesWithWasd = movesWithWasd;
+      patch.wasdAutoSwitchedNoticePending = Object.keys(keys).some((action) => keys[action] !== usual[action]);
+    }
+  }
+  const isSaved = Object.keys(patch).length > 0;
+  const current = isSaved ? saveClientConfig(patch) : cfg;
+  const isChanged = Boolean(activeKeys) && JSON.stringify(activeKeys) !== JSON.stringify(keys);
+  if (setUpAnyway || isChanged) {
+    setUpShortcuts(current, keys);
+    updateTrayStatusMenu();
+  }
+  if (isSaved || isChanged) sendToRenderer('overlay:client-config-updated', toPageConfig(current, keys));
+  return { cfg: current, keys };
+}
+
+const chatKeyPressedAt = new Map();
+
+function sendChatKey(key, command) {
+  const now = Date.now();
+  if (now - (chatKeyPressedAt.get(key) || 0) < 400) return;
+  chatKeyPressedAt.set(key, now);
+  winInput.sendChatCommand(command).then((res) => {
+    if (!res?.ok) {
+      const unconfirmed = res?.value === 'timeout' || res?.value === 'bridge exited';
+      dispatchToRenderer('overlay:toast', {
+        title: `Chat Macro ${unconfirmed ? 'Not Confirmed' : 'Skipped'} (${key})`,
+        detail: describeChatFailure(res?.value),
+      });
+    } else if (res?.clipboardRestoreFailed) {
+      dispatchToRenderer('overlay:toast', {
+        title: `Chat Macro Sent (${key})`,
+        detail: 'Command sent, but Windows clipboard could not be restored automatically while another app held the clipboard.',
+      });
+    }
+  }).catch(() => {});
+}
+
+/** All shortcuts of the app. Each is only active while a window is in front in which the player can mean it. */
+function listShortcuts(cfg, keys) {
+  const inGame = frontWindow === 'game' || frontWindow === 'unknown';
+  const inOwnWindow = inGame || frontWindow === 'overlay';
+  const ask = (includeItem, includeScreenshot, triggerKey) => () => triggerAskMode({ includeItem, includeScreenshot, triggerKey });
+  // The helper sees no F2 in a game that runs as administrator. A normal shortcut does, and can say what is wrong.
+  const isF2Watched = wantsFocusScopedAutoF2 && !isF2WatchUnavailable && !winInput.gameRunsAsAdmin;
+  return [
+    { id: 'itemAsk', name: 'Ask Item', key: keys.itemAsk, isActive: inOwnWindow, canChange: true, run: ask(true, false, keys.itemAsk) },
+    { id: 'screenAsk', name: 'Ask Screen', key: keys.screenAsk, isActive: inOwnWindow, canChange: true, run: ask(false, true, keys.screenAsk) },
+    { id: 'bothAsk', name: 'Ask Both', key: keys.bothAsk, isActive: inOwnWindow, canChange: true, run: ask(true, true, keys.bothAsk) },
+    { id: 'priceCheck', name: 'Price Check', key: isF2Watched ? '' : keys.priceCheck, isActive: inGame, canChange: true, run: () => triggerPriceCheck({ fromHotkey: true }) },
+    { id: 'drawer', name: 'Open Overlay', key: keys.drawer, isActive: inOwnWindow || cfg.onlyShowInPoe2 === false, run: openDrawerByHotkey },
+    { id: 'connectedZones', name: 'Connected Zones', key: keys.connectedZones, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-connected-zones') },
+    { id: 'toggleZoneMinimize', name: 'Minimize Zone Guide', key: keys.toggleZoneMinimize, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-zone-minimize') },
+    { id: 'editHud', name: 'Move HUD', key: keys.editHud, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-hud-edit') },
+    ...listChatKeys(cfg).map(({ key, command }, index) => (
+      { id: `chat${index}`, name: `the chat command ${command}`, key, isActive: frontWindow === 'game', canChange: true, run: () => sendChatKey(key, command) }
+    )),
+  ];
+}
+
+function applyShortcuts(cfg, options) {
+  if (shutdownInProgress || !activeKeys) return;
+  shortcuts.apply(listShortcuts(cfg, activeKeys), options);
+  reportHotkeyProblems();
+}
+
+function setUpShortcuts(cfg, keys) {
+  if (shutdownInProgress) return;
+  activeKeys = keys;
+  // An automatic F2 is not taken from Windows, because File Explorer and Excel use it as well. The helper only watches it
+  // while the game is in front.
+  const wantsWatch = !cfg.priceCheckHotkeyCustomized && keys.priceCheck === 'F2';
+  if (!wantsWatch) isF2WatchUnavailable = false;
+  if (wantsWatch !== wantsFocusScopedAutoF2) {
+    wantsFocusScopedAutoF2 = wantsWatch;
+    syncFocusScopedAutoF2State(wantsWatch);
+  }
+  applyShortcuts(cfg, { retry: true });
+}
+
+const registerPrimaryHotkeys = (cfg) => syncHotkeys(cfg, { setUpAnyway: true });
 
 function buildDialogueStatusPayload() {
   const curCfg = loadClientConfig();
@@ -1242,60 +1344,63 @@ function armFocusPoll(cfg) {
   focusPollTimer = setInterval(syncPoe2FocusAndMacros, cfg.slimMode ? 650 : 350);
 }
 
-async function syncPoe2FocusAndMacros() {
-  const title = await winInput.getActiveWindowTitle();
-  if (shutdownInProgress) return;
-  const inPoe2 = isPoe2GameTitle(title);
-  const inOverlay = /poe2 companion/i.test(title);
-  lastPoe2Focused = inPoe2;
+let focusCheck = null;
+let nextFocusCheck = null;
 
-  const cfg = loadClientConfig();
-  const nowMs = Date.now();
-  // Periodically re-check PoE 2 movement mode (WASD <-> Mouse) mid-session so switching movement modes updates F2 <-> Ctrl+D automatically.
-  if (!cfg.priceCheckHotkeyCustomized && nowMs - lastWasdSyncAt >= 2500) {
-    lastWasdSyncAt = nowMs;
-    resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: true });
+/** Looks which window is in front, never twice at once. Resolves when a look that began after the call is done. */
+function syncPoe2FocusAndMacros() {
+  if (!focusCheck) {
+    focusCheck = checkFrontWindow().finally(() => { focusCheck = null; });
+    return focusCheck;
   }
+  nextFocusCheck ||= focusCheck.catch(() => {}).then(() => {
+    nextFocusCheck = null;
+    return syncPoe2FocusAndMacros();
+  });
+  return nextFocusCheck;
+}
+
+let unansweredTitles = 0;
+let hasOverlayBeenInFront = false; // since it was opened
+
+async function checkFrontWindow() {
+  const openedAt = focusCheckGen;
+  const answer = await winInput.getActiveWindowTitle({ whenUnknown: null });
+  if (shutdownInProgress) return;
+  // A helper that is busy or just starting again says nothing about the window in front.
+  unansweredTitles = answer === null ? unansweredTitles + 1 : 0;
+  if (answer === null && unansweredTitles < 4) return;
+  const title = String(answer || '').trim();
+  const inPoe2 = isPoe2GameTitle(title);
+  const inOverlay = isOverlayTitle(title);
+  const inTradeWin = /poe2 trade/i.test(title) || tradeBrowser.isTradeWindowFocused();
+  const wasInGame = frontWindow === 'game';
+  frontWindow = inPoe2 ? 'game' : inOverlay || inTradeWin ? 'overlay' : 'other';
+  lastPoe2Focused = inPoe2;
+  if (inOverlay) hasOverlayBeenInFront = true;
+  // The player went back into the game while the window stayed open, so nobody knows any more whether it is paused.
+  if (inPoe2 && modalOrEditInteractive && hasOverlayBeenInFront && openedAt === focusCheckGen) overlayPausedGame &&= 'maybe';
+
+  const nowMs = Date.now();
+  let cfg = loadClientConfig();
+  if (nowMs - lastHotkeyCheckAt >= 2500) {
+    lastHotkeyCheckAt = nowMs;
+    cfg = syncHotkeys(cfg).cfg;
+    if (configFile.unsavedForMs() > 10000) {
+      warnAboutSettings('Settings Not Saved', 'Windows does not let PoE2 Companion write its settings file. Until that works, your settings and campaign progress are lost when you close the app. Check that the disk is not full and that no other program has the file open.');
+    }
+  }
+  const isRetryDue = inPoe2 && (!wasInGame || nowMs - lastShortcutRetryAt >= 5000);
+  if (isRetryDue) lastShortcutRetryAt = nowMs;
+  if (inPoe2 && !wasInGame && wantsFocusScopedAutoF2) {
+    await winInput.getForegroundPoe2Identity(); // also finds out whether the game runs as administrator
+    if (shutdownInProgress) return;
+  }
+  applyShortcuts(cfg, { retry: isRetryDue });
 
   if (inPoe2 && wantsFocusScopedAutoF2 && !activeFocusScopedAutoF2 && nowMs - lastAutoF2RetryAt >= 3000) {
     lastAutoF2RetryAt = nowMs;
     registerFocusScopedAutoF2();
-  }
-
-  if (inPoe2 && registeredPoe2MacroKeys.length === 0) {
-    if (!global._poe2MacroLastAt) global._poe2MacroLastAt = new Map();
-    for (const entry of cfg.quickChatHotkeys || []) {
-      const k = String(entry.key || '').trim();
-      const cmd = String(entry.command || '').trim();
-      if (!k || !cmd) continue;
-      if (wantsFocusScopedAutoF2 && k.toUpperCase() === 'F2') continue;
-      try {
-        if (globalShortcut.register(k, () => {
-          const now = Date.now();
-          const prevAt = global._poe2MacroLastAt.get(k) || 0;
-          if (now - prevAt < 400) return;
-          global._poe2MacroLastAt.set(k, now);
-          winInput.sendChatCommand(cmd).then((res) => {
-            if (!res?.ok) {
-              const unconfirmed = res?.value === 'timeout' || res?.value === 'bridge exited';
-              dispatchToRenderer('overlay:toast', {
-                title: `Chat Macro ${unconfirmed ? 'Not Confirmed' : 'Skipped'} (${k})`,
-                detail: describeChatFailure(res?.value),
-              });
-            } else if (res?.clipboardRestoreFailed) {
-              dispatchToRenderer('overlay:toast', {
-                title: `Chat Macro Sent (${k})`,
-                detail: 'Command sent, but Windows clipboard could not be restored automatically while another app held the clipboard.',
-              });
-            }
-          }).catch(() => {});
-        })) {
-          registeredPoe2MacroKeys.push(k);
-        }
-      } catch { /* ignore */ }
-    }
-  } else if (!inPoe2 && registeredPoe2MacroKeys.length > 0) {
-    unregisterPoe2Macros();
   }
 
   if (inPoe2) {
@@ -1304,6 +1409,11 @@ async function syncPoe2FocusAndMacros() {
       updateTrayStatusMenu();
     }
     lastRunningCheckAt = nowMs;
+    if (!wasInGame || nowMs - lastMonitorCheckAt >= 3000) {
+      lastMonitorCheckAt = nowMs;
+      await followGameMonitor();
+      if (shutdownInProgress) return;
+    }
   } else if (lastPoe2Running === null || nowMs - lastRunningCheckAt >= 2500) {
     lastRunningCheckAt = nowMs;
     const runningNow = await winInput.isPoe2Running().catch(() => false);
@@ -1315,6 +1425,12 @@ async function syncPoe2FocusAndMacros() {
   }
 
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin });
+  showUnseenToasts();
+  reportHotkeyProblems();
+}
+
+function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }) {
   const inPob = /path of building/i.test(title);
   if (inPob && !modalOrEditInteractive) {
     hideOverlayCompletely();
@@ -1338,6 +1454,12 @@ async function syncPoe2FocusAndMacros() {
     externalSnipActive = false;
     try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
   }
+  // The browser needs a moment to open its window. Until then the overlay is still in front, but nobody came back to it.
+  if (modalOrEditInteractive && externalTradeHandoff && (inPoe2 || (inOverlay && Date.now() >= suppressBlurCloseUntil))) {
+    externalTradeHandoff = false;
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.setIgnoreMouseEvents(false);
+  }
   if (cfg.onlyShowInPoe2 === false) {
     if (!mainWindow.isVisible()) {
       mainWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -1347,22 +1469,11 @@ async function syncPoe2FocusAndMacros() {
   }
 
   if (modalOrEditInteractive) {
-    if (externalTradeHandoff) {
-      if (inPoe2 || inOverlay) {
-        externalTradeHandoff = false;
-        mainWindow.setAlwaysOnTop(true, 'screen-saver');
-        mainWindow.setIgnoreMouseEvents(false);
-        if (!mainWindow.isVisible()) mainWindow.show();
-      }
-      return;
-    }
-    const cleanTitle = String(title || '').trim();
-    const inTradeWin = /poe2 trade/i.test(cleanTitle) || tradeBrowser.isTradeWindowFocused();
-    const inTransientShell = isTransientWindowsShellTitle(cleanTitle);
+    if (externalTradeHandoff) return;
+    const inTransientShell = isTransientWindowsShellTitle(title);
     if (
-      modalOrEditInteractive &&
       !dialogOpen &&
-      cleanTitle &&
+      title &&
       !inOverlay &&
       !inPoe2 &&
       !inTradeWin &&
@@ -1389,17 +1500,26 @@ async function syncPoe2FocusAndMacros() {
   }
 }
 
+let overlayArea = null; // the display the overlay is on
+
+/** Puts the overlay on a display, one pixel short of its height: Windows would paint a title bar on a full screen window. */
+function placeOverlay({ x, y, width, height }) {
+  overlayArea = { x, y, width, height };
+  mainWindow.setBounds({ x, y, width, height: Math.max(400, height - 1) });
+}
+
+async function followGameMonitor() {
+  const area = await winInput.getPoe2MonitorArea();
+  if (!area || !mainWindow || mainWindow.isDestroyed()) return;
+  const { bounds } = screen.getDisplayMatching(screen.screenToDipRect(null, area));
+  if (['x', 'y', 'width', 'height'].some((side) => bounds[side] !== overlayArea[side])) placeOverlay(bounds);
+}
+
 function createWindow() {
   rendererReady = false;
   pendingRendererEvents = [];
-  const fullBounds = screen.getPrimaryDisplay().bounds;
 
   mainWindow = new BrowserWindow({
-    x: fullBounds.x,
-    y: fullBounds.y,
-    width: fullBounds.width,
-    // Keep 1px shorter than full monitor height so Windows DWM NEVER paints a fullscreen caption bar!
-    height: Math.max(400, fullBounds.height - 1),
     show: false,
     transparent: true,
     frame: false,
@@ -1423,6 +1543,12 @@ function createWindow() {
     },
   });
 
+  placeOverlay(screen.getPrimaryDisplay().bounds); // until the game shows on which display it is
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
+    screen.on(event, () => {
+      if (mainWindow && !mainWindow.isDestroyed()) placeOverlay(screen.getDisplayMatching(overlayArea).bounds);
+    });
+  }
   mainWindow.setMenu(null);
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -1458,7 +1584,7 @@ function createWindow() {
       if (blurGen !== focusCheckGen || !modalOrEditInteractive || dialogOpen || snipInProgress || externalTradeHandoff || Date.now() < suppressBlurCloseUntil) {
         return;
       }
-      const inOverlay = /poe2 companion/i.test(fgTitle);
+      const inOverlay = isOverlayTitle(fgTitle);
       const inPoe2 = isPoe2GameTitle(fgTitle);
       const inTradeWindow = /poe2 trade/i.test(fgTitle);
       const inTransientShell = isTransientWindowsShellTitle(fgTitle);
@@ -1475,6 +1601,7 @@ function createWindow() {
       }
       if (inPoe2) {
         returnFocusToPoe2OnClose = true;
+        overlayPausedGame &&= 'maybe';
         return;
       }
       if (!inOverlay && !inTradeWindow && !inTransientShell && fgTitle) {
@@ -1487,12 +1614,14 @@ function createWindow() {
   });
 
   mainWindow.on('focus', () => {
+    hasOverlayBeenInFront = true;
     if (externalSnipActive && mainWindow && !mainWindow.isDestroyed()) {
       externalSnipActive = false;
       try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
     }
   });
 
+  mainWindow.webContents.on('render-process-gone', (_event, { reason }) => recoverPage(reason));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch((err) => console.error(`The app window did not load: ${err.message}`));
@@ -1508,6 +1637,32 @@ function createWindow() {
       mainWindow?.showInactive();
     }
   });
+}
+
+const MAX_PAGE_RESTARTS = 3;
+const PAGE_RESTART_WINDOW_MS = 5 * 60 * 1000;
+let pageRestarts = [];
+
+/** The page stopped working. Its window covers the whole screen, so it must not catch clicks until the page is back. */
+function recoverPage(reason) {
+  if (shutdownInProgress || reason === 'clean-exit' || !mainWindow || mainWindow.isDestroyed()) return;
+  diagLog?.record('main', 'page:gone', { reason });
+  rendererReady = false;
+  modalOrEditInteractive = false;
+  lastHoverAllowClick = false;
+  overlayPausedGame = false;
+  returnFocusToPoe2OnClose = false;
+  externalTradeHandoff = false;
+  externalSnipActive = false;
+  focusCheckGen += 1;
+  hideOverlayCompletely();
+  pageRestarts = pageRestarts.filter((at) => Date.now() - at < PAGE_RESTART_WINDOW_MS);
+  if (pageRestarts.length >= MAX_PAGE_RESTARTS) {
+    dialog.showErrorBox('PoE2 Companion stopped working', 'The window of PoE2 Companion stopped several times in a row. Your settings and progress are saved. Quit PoE2 Companion with its icon next to the Windows clock, then start it again.');
+    return;
+  }
+  pageRestarts.push(Date.now());
+  mainWindow.webContents.reload();
 }
 
 function applyAutoStartSetting(enabled) {
@@ -1535,6 +1690,8 @@ function updateTrayStatusMenu() {
     return;
   }
   const cfg = loadClientConfig();
+  const keys = activeKeys || workOutHotkeys(cfg);
+  const show = (action) => (keys[action] ? formatHotkeyDisplay(keys[action]) : 'no key');
   const isRunning = Boolean(lastPoe2Running);
   const statusLabel = isRunning
     ? '● Active — Path of Exile 2 Detected'
@@ -1561,11 +1718,11 @@ function updateTrayStatusMenu() {
       },
     },
     {
-      label: 'Ask AI (Alt+Q / Alt+S / Alt+A)',
+      label: `Ask AI (${show('itemAsk')} / ${show('screenAsk')} / ${show('bothAsk')})`,
       click: () => triggerAskMode({ includeItem: false, includeScreenshot: false }),
     },
     {
-      label: `Price Check & Waystone Danger (${formatHotkeyDisplay(resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: true }).effectivePriceCheckKey)})`,
+      label: `Price Check & Waystone Danger (${show('priceCheck')})`,
       click: () => triggerPriceCheck(),
     },
     {
@@ -1575,7 +1732,7 @@ function updateTrayStatusMenu() {
       },
     },
     {
-      label: 'Move & Resize HUD (Alt+L)',
+      label: `Move & Resize HUD (${show('editHud')})`,
       click: () => dispatchToRenderer('overlay:toggle-hud-edit'),
     },
     {
@@ -1608,12 +1765,8 @@ function updateTrayStatusMenu() {
 }
 
 function createTray() {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect width="32" height="32" rx="6" fill="#181410"/>
-    <polygon points="16,4 28,16 16,28 4,16" fill="#d4a24c" stroke="#f5d796" stroke-width="2"/>
-  </svg>`;
-  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
-  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  // Electron cannot read SVG here. It finds the larger picture for scaled displays (@2x) by itself.
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray-icon.png')));
   updateTrayStatusMenu();
   tray.on('click', () => {
     updateTrayStatusMenu();
@@ -1683,13 +1836,12 @@ async function initializeAcceptedServices(cfg) {
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
     isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
+    collectedRewards: (name) => new Map(Object.entries(loadClientConfig().characterProgress)).get(name.toLowerCase())?.checkedRewards || [],
   });
   const saveCredits = (patch) => {
     const saved = saveClientConfig(patch);
-    if (!patch.verisiumProgressByScope) return;
     // The page skips a reward that it still shows as credited.
-    const { cfg, wasdDetected, effectivePriceCheckKey } = resolveAndSyncPriceCheckHotkey(saved, { persist: false });
-    notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey);
+    if (patch.verisiumProgressByScope) sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
   };
   const noteOtherPlayers = (login) => {
     login.otherPlayers.forEach((name) => otherPlayersOfLogin.add(name));
@@ -1703,10 +1855,23 @@ async function initializeAcceptedServices(cfg) {
   });
   logWatcher.on('zone', ({ zone, initial }) => {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
-    dispatchToRenderer('overlay:zone-changed', { zone, initial });
+    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone) });
+  });
+  logWatcher.on('game-language', ({ english }) => {
+    const title = 'Path of Exile 2 Is Not Set to English';
+    isGameInAnotherLanguage = english === false; // the log says as well when it has been English again since
+    unseenToasts = unseenToasts.filter((toast) => toast.title !== title);
+    if (!isGameInAnotherLanguage) return;
+    diagLog?.record('log', 'game:not-english');
+    tellWhenVisible({
+      title,
+      detail: 'PoE2 Companion can only read the English game. Price checks, trade whispers, zones and levels do not work until you choose English in the language options of the game and restart it.',
+    });
   });
   logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '' }) => {
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
+    if (reason === 'path-changed') isGameInAnotherLanguage = false;
+    zonesOfLatestCharacter = [];
     noteOtherPlayers({ otherPlayers, since });
     // Another log file means another installation. In every other case the player most likely goes on with
     // the same character, so it stays on screen with its build, and is credited again once the log names it.
@@ -1725,25 +1890,32 @@ async function initializeAcceptedServices(cfg) {
     latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
-  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now }) => {
+  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [] }) => {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
     otherPlayersOfLogin.clear();
     noteOtherPlayers({ otherPlayers, since });
-    const cfgNow = loadClientConfig();
+    const { startedOver, lastSeen, patch: levelPatch } = noteCharacterLevel(loadClientConfig(), { ...ch, levels }, now);
+    if (startedOver) {
+      diagLog?.record('log', 'char:started-over', { level: ch.level });
+      pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
+    }
+    const cfgNow = Object.keys(levelPatch).length ? saveClientConfig(levelPatch) : loadClientConfig();
     const { autoCharacter, characterBefore } = cfgNow;
     const previous = autoCharacter || {};
-    const sameCharacter = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
-    latestCharacterUpdate = { ...(sameCharacter ? previous : {}), ...ch, identityConfirmed: true };
-    const isReplaced = !sameCharacter && previous.name && (isNewLogin || !characterBefore);
+    const isSameName = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
+    latestCharacterUpdate = { ...(isSameName && !startedOver ? previous : {}), ...ch, identityConfirmed: true };
+    zonesOfLatestCharacter = zonesSinceLogin;
+    const isReplaced = !isSameName && previous.name && (isNewLogin || !characterBefore);
     saveCredits({
       autoCharacter: latestCharacterUpdate,
       ...(isReplaced ? { characterBefore: previous } : {}),
       // After a restart of the app the login may still be the same one. The times in the log tell.
+      ...(startedOver ? { verisiumProgressByScope: cfgNow.verisiumProgressByScope } : {}),
       ...startCredits(cfgNow, ch.name, { strangers, since, now, isNewLogin: isNewLogin && !ch.initial }),
     });
     // A guided import that is waiting for the player's Copy is meant for the character they are playing.
     pobBridge.currentCharacterHint = latestCharacterUpdate.name;
-    dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
+    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, ...(startedOver ? { startedOver: true } : {}) });
   });
   logWatcher.on('whisper', (whisper) => {
     diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
@@ -1774,15 +1946,8 @@ function registerLegalIpc() {
   ipcMain.handle('overlay:get-legal-status', () => legalStatus(loadClientConfig()));
   ipcMain.handle('overlay:get-legal-document', (_e, kind) => readLegalDocument(kind));
   ipcMain.handle('overlay:get-client-config', () => {
-    const cfg = loadClientConfig();
-    const synced = resolveAndSyncPriceCheckHotkey(cfg, { persist: true, reRegisterIfChanged: true });
-    return {
-      ...synced.cfg,
-      hotkeys: { ...(synced.cfg.hotkeys || {}), priceCheck: synced.effectivePriceCheckKey },
-      poe2WasdDetected: synced.wasdDetected,
-      effectivePriceCheckHotkey: synced.effectivePriceCheckKey,
-      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(synced.effectivePriceCheckKey),
-    };
+    const { cfg, keys } = syncHotkeys(loadClientConfig());
+    return toPageConfig(cfg, keys);
   });
   ipcMain.handle('overlay:get-app-version', () => app.getVersion());
   ipcMain.handle('overlay:show-legal-welcome', () => {
@@ -1796,6 +1961,9 @@ function registerLegalIpc() {
     try {
       if (!readLegalDocument('terms').ok || !readLegalDocument('privacy').ok) {
         throw new Error('The bundled agreement documents are unavailable. Please reinstall PoE2 Companion.');
+      }
+      if (readClientConfig().isUnread) {
+        throw new Error('PoE2 Companion cannot read its settings right now, because another program is using the file overlay-config.json. Close programs that may use it, such as a backup or sync program, then try again.');
       }
       if (!hasCurrentLegalAcceptance(loadClientConfig())) {
         saveClientConfig({ legalAcceptance: makeLegalAcceptance(confirmed, app.getVersion()) });
@@ -1822,10 +1990,11 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.on('overlay:renderer-ready', () => {
     if (rendererReady || !acceptedServicesStarted) return;
     rendererReady = true;
+    reportedHotkeyProblems = '';
     const cfg = loadClientConfig();
-    sendToRenderer('overlay:character-updated', latestCharacterUpdate);
+    sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
-      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
+      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
@@ -1837,6 +2006,7 @@ function registerAcceptedRuntimeIpc() {
     if (legalAcceptedThisLaunch || (!hasPendingUiOpen && !cfg.hasSeenTutorial && !launchedInAutostart)) {
       // Renderer opens #tutorial-shell FIRST and then calls api.setInteractive(true)
       sendToRenderer('overlay:open-tutorial');
+      legalAcceptedThisLaunch = false;
     }
     registerPrimaryHotkeys(cfg);
     if (!focusPollTimer) armFocusPoll(cfg);
@@ -1852,6 +2022,9 @@ function registerAcceptedRuntimeIpc() {
     cfg.autoCharacter?.name,
     cfg.characterBefore?.name,
     ...Object.keys(cfg.characterProgress || {}),
+    ...Object.keys(cfg.characterLevels || {}),
+    ...Object.keys(cfg.creditsTaken || {}),
+    ...(cfg.archivedProgress || []).map(({ name }) => name),
     ...Object.keys(cfg.verisiumProgressByScope || {}).map((scope) => scope.split('|').pop()),
     ...(pobBridge ? pobBridge.listSavedBuilds().map((build) => build.characterName) : []),
   ].filter((name) => name && !/^(?:all|default)$/i.test(name));
@@ -1928,10 +2101,12 @@ function registerAcceptedRuntimeIpc() {
     const isFromPlayerOrPob = patch.manualToggle || patch.allowQuestRewind || patch.autoAddSource === 'pob2';
     if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
 
+    // In the order of the latest visit, which tells the guide in which branch of an act the player is.
     const visitedMap = new Map();
-    for (const z of [...(prev.visitedZones || []), ...(Array.isArray(patch.addVisitedZones) ? patch.addVisitedZones : []), ...(Array.isArray(patch.visitedZones) ? patch.visitedZones : [])]) {
+    for (const z of [prev.visitedZones, patch.addVisitedZones, patch.visitedZones].filter(Array.isArray).flat()) {
       const s = String(z || '').trim();
-      if (s && !visitedMap.has(s.toLowerCase())) visitedMap.set(s.toLowerCase(), s);
+      visitedMap.delete(s.toLowerCase());
+      if (s) visitedMap.set(s.toLowerCase(), s);
     }
 
     const checkedSet = new Set(Array.isArray(prev.checkedRewards) ? prev.checkedRewards : []);
@@ -1998,6 +2173,9 @@ function registerAcceptedRuntimeIpc() {
     if (patch.manualStepOrder !== undefined) {
       nextEntry.manualStepOrder = patch.manualStepOrder;
     }
+    if (Array.isArray(patch.stepsMarkedDone)) {
+      nextEntry.stepsMarkedDone = patch.stepsMarkedDone.filter((name) => typeof name === 'string' && name.trim());
+    }
 
     const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry } });
     return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
@@ -2019,20 +2197,31 @@ function registerAcceptedRuntimeIpc() {
     return { ok: true, scopeKey: safeKey, progress: cur, clientConfig: saved };
   });
   ipcMain.handle('overlay:get-local-api-token', () => localApiToken);
-  ipcMain.handle('verisium:scan-tome-ocr', async () => {
+  /** Lets the player snip a part of the screen and reads the text in it: { ok, text } or the reason why not. */
+  const readTextOfSnip = async (name, timeoutMs) => {
     const snip = await captureScreenSnipFromUser();
-    if (!snip.ok || !snip.dataUrl) return snip;
-    const b64 = snip.dataUrl.replace(/^data:image\/\w+;base64,/, '');
-    const tmpPath = path.join(os.tmpdir(), `poe2_tome_snip_${Date.now()}.jpg`);
-    fs.writeFileSync(tmpPath, Buffer.from(b64, 'base64'));
+    if (!snip.ok || !snip.dataUrl) return { ...snip, ok: false };
+    const tmpPath = path.join(os.tmpdir(), `poe2_${name}_snip_${Date.now()}.jpg`);
+    fs.writeFileSync(tmpPath, Buffer.from(snip.dataUrl.replace(/^data:image\/\w+;base64,/, ''), 'base64'));
     try {
-      const text = (await winInput.ocrImageFile(tmpPath, 3000)) || '';
-      const matched = matchRuneshapeTomeOcr(text);
-      diagLog?.record('main', 'verisium:scan-tome-ocr', { matchedCount: matched.matched.length, undiscoveredCount: matched.undiscoveredCount, lineCount: matched.lineCount });
-      return { ...matched, rawTextPreview: text.slice(0, 400) };
+      const { text, unavailable } = await winInput.readImageText(tmpPath, timeoutMs);
+      if (!unavailable) return { ok: true, text: text || '' };
+      diagLog?.record('main', 'ocr:unavailable', { name });
+      return {
+        ok: false,
+        ocrUnavailable: true,
+        error: 'Windows cannot read text in pictures on this PC, so scanning does not work. Open the Windows settings, go to Time & language, then Language & region, and add English (United States) with its optional text recognition feature. Then restart PoE2 Companion.',
+      };
     } finally {
       try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
     }
+  };
+  ipcMain.handle('verisium:scan-tome-ocr', async () => {
+    const read = await readTextOfSnip('tome', 3000);
+    if (!read.ok) return read;
+    const matched = matchRuneshapeTomeOcr(read.text);
+    diagLog?.record('main', 'verisium:scan-tome-ocr', { matchedCount: matched.matched.length, undiscoveredCount: matched.undiscoveredCount, lineCount: matched.lineCount });
+    return { ...matched, rawTextPreview: read.text.slice(0, 400) };
   });
   ipcMain.handle('overlay:get-local-api-url', () => localApiUrl);
   ipcMain.handle('overlay:open-external', (_e, url) => {
@@ -2041,14 +2230,15 @@ function registerAcceptedRuntimeIpc() {
   });
   ipcMain.handle('overlay:open-trade-url', async (_e, url) => {
     const cur = loadClientConfig();
-    const bounds = screen.getPrimaryDisplay().bounds;
     const pref = cur.tradeBrowser || 'system';
     suppressBlurCloseUntil = Date.now() + 2500;
-    const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds });
+    const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea });
     if (res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
+      suppressBlurCloseUntil = Date.now() + 2500;
       mainWindow.setAlwaysOnTop(false);
-      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+      // An overlay that also stays on screen outside the game has to stay usable next to the browser.
+      if (cur.onlyShowInPoe2 !== false) mainWindow.setIgnoreMouseEvents(true, { forward: true });
     }
     return res;
   });
@@ -2087,7 +2277,15 @@ function registerAcceptedRuntimeIpc() {
     }
     return { ok: true, dir: res.filePaths[0] };
   });
-  ipcMain.handle('overlay:copy-clipboard', (_e, text) => clipboardIo.writeText(text));
+  ipcMain.handle('overlay:copy-clipboard', (_e, text) => {
+    pobBridge.noteOwnClipboardText(text);
+    return clipboardIo.writeText(text);
+  });
+  ipcMain.handle('overlay:allow-screen-capture', async () => {
+    const { ok, code } = await confirmScreenCaptureNotice();
+    if (ok || code === 'CAPTURE_NOTICE_CANCELLED') return { ok };
+    return { ok, error: 'The question about screenshots could not be shown. Please try again.' };
+  });
   ipcMain.handle('overlay:acknowledge-legal-notice', (_e, kind) => {
     if (!['screenCapture', 'voiceDictation'].includes(kind)) {
       return { ok: false, error: 'Unknown notice.' };
@@ -2109,11 +2307,8 @@ function registerAcceptedRuntimeIpc() {
     }
     const prevCfg = loadClientConfig();
     const prevLogPath = String(prevCfg.clientLogPath || '').trim();
+    if (safePatch.hotkeys) Object.assign(safePatch, readAskHotkeys(safePatch.hotkeys, prevCfg.askHotkeysCustomized));
     const next = saveClientConfig(safePatch);
-    if (safePatch.hotkeys !== undefined || safePatch.quickChatHotkeys !== undefined) {
-      registerPrimaryHotkeys(next);
-      updateTrayStatusMenu();
-    }
     if (safePatch.clientLogPath !== undefined && logWatcher && String(next.clientLogPath || '').trim() !== prevLogPath) {
       logWatcher.setPath(next.clientLogPath);
     }
@@ -2121,14 +2316,9 @@ function registerAcceptedRuntimeIpc() {
       applyAutoStartSetting(next.autoStartWithPoe2);
       updateTrayStatusMenu();
     }
-    const synced = resolveAndSyncPriceCheckHotkey(next, { persist: true, reRegisterIfChanged: true });
-    return {
-      ...synced.cfg,
-      hotkeys: { ...(synced.cfg.hotkeys || {}), priceCheck: synced.effectivePriceCheckKey },
-      poe2WasdDetected: synced.wasdDetected,
-      effectivePriceCheckHotkey: synced.effectivePriceCheckKey,
-      effectivePriceCheckHotkeyDisplay: formatHotkeyDisplay(synced.effectivePriceCheckKey),
-    };
+    const hasNewKeys = safePatch.hotkeys !== undefined || safePatch.quickChatHotkeys !== undefined;
+    const { cfg, keys } = hasNewKeys && acceptedServicesStarted ? registerPrimaryHotkeys(next) : syncHotkeys(next);
+    return toPageConfig(cfg, keys);
   });
   ipcMain.handle('overlay:chat-command', async (_e, cmd) => {
     const res = await winInput.sendChatCommand(cmd);
@@ -2190,6 +2380,13 @@ function registerAcceptedRuntimeIpc() {
     return { build, analysis };
   });
   ipcMain.handle('pob:save-build', (_e, build) => {
+    try {
+      return saveBuildFromPage(build);
+    } catch (error) {
+      return { ok: false, error: error.message || 'Build could not be saved.' };
+    }
+  });
+  const saveBuildFromPage = (build) => {
     if (!build || typeof build !== 'object' || Array.isArray(build)) return { ok: false, error: 'Invalid build payload.' };
     // Atomic field-specific update mode: strictly require a plain object patch + characterName (reject boolean/malformed _atomicPatch so it can NEVER overwrite the full build!).
     if (Object.prototype.hasOwnProperty.call(build, '_atomicPatch')) {
@@ -2312,7 +2509,7 @@ function registerAcceptedRuntimeIpc() {
       };
     }
     return { ok: true, build: toSave, analysis: analyzeBuild(toSave) };
-  });
+  };
   ipcMain.handle('pob:analyze-build', (_e, { build, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
     if (!build || typeof build !== 'object') return { ok: false, analysis: null };
     return {
@@ -2378,62 +2575,39 @@ function registerAcceptedRuntimeIpc() {
     pobBridge.saveCharacterMemory(characterName || '', patch || {})
   );
   ipcMain.handle('pob:engine-status', () => pobEngine.getAvailability());
-  ipcMain.handle('pob:engine-load', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'Re-import your character from PoB2 once to unlock live local calculations.' };
-    return pobEngine.loadBuildXml(xml, payload.characterName || '', payload);
-  });
-  ipcMain.handle('pob:engine-lab-report', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'Re-import your character from PoB2 once to unlock the live PoB2 Lab.' };
-    return pobEngine.runLabReport(xml, payload);
-  });
-  ipcMain.handle('pob:engine-simulate-item', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'No PoB2 XML available for local simulation.' };
-    return pobEngine.simulateItem(xml, payload);
-  });
-  ipcMain.handle('pob:engine-simulate-bundle', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'No PoB2 XML available for bundle simulation.' };
-    return pobEngine.simulateBundle(xml, payload);
-  });
-  ipcMain.handle('pob:engine-simulate-whatif', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'No PoB2 XML available for what-if simulation.' };
-    return pobEngine.simulateWhatIf(xml, payload);
-  });
-  ipcMain.handle('pob:engine-query', (_e, payload = {}) => {
-    const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-    if (!xml) return { ok: false, error: 'No PoB2 XML available for PoB2 database/character query.' };
-    return pobEngine.queryPobData(xml, payload);
-  });
+  /** Works on the build that is sent along, else on the saved one of that character. */
+  const onBuildXml = (work, whenFailed) => async (_e, payload = {}) => {
+    try {
+      const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
+      if (!xml) return { ok: false, error: 'Import your character from Path of Building 2 once more to use this.' };
+      return await work(xml, payload);
+    } catch (err) {
+      return { ok: false, error: err.message || whenFailed };
+    }
+  };
+  const CALCULATION_FAILED = 'Path of Building 2 could not calculate this.';
+  ipcMain.handle('pob:engine-load', onBuildXml((xml, payload) => pobEngine.loadBuildXml(xml, payload.characterName || '', payload), CALCULATION_FAILED));
+  ipcMain.handle('pob:engine-lab-report', onBuildXml((xml, payload) => pobEngine.runLabReport(xml, payload), CALCULATION_FAILED));
+  ipcMain.handle('pob:engine-simulate-item', onBuildXml((xml, payload) => pobEngine.simulateItem(xml, payload), CALCULATION_FAILED));
+  ipcMain.handle('pob:engine-simulate-bundle', onBuildXml((xml, payload) => pobEngine.simulateBundle(xml, payload), CALCULATION_FAILED));
+  ipcMain.handle('pob:engine-simulate-whatif', onBuildXml((xml, payload) => pobEngine.simulateWhatIf(xml, payload), CALCULATION_FAILED));
+  ipcMain.handle('pob:engine-query', onBuildXml((xml, payload) => pobEngine.queryPobData(xml, payload), CALCULATION_FAILED));
   ipcMain.handle('pob:list-build-planner-files', () => listExistingBuildFiles());
   ipcMain.handle('pob:open-build-planner-dir', () => {
     const dir = getBuildPlannerDir();
     fs.mkdirSync(dir, { recursive: true });
     return shell.openPath(dir);
   });
-  ipcMain.handle('pob:export-build-planner', async (_e, payload = {}) => {
-    try {
-      const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-      if (!xml) return { ok: false, error: 'Re-import your character from Path of Building 2 once before exporting a .build file.' };
-      const exp = await pobEngine.exportPoe2Build(xml, payload);
-      if (!exp?.ok) return { ok: false, error: exp?.error || 'Path of Building 2 could not create the .build file.' };
-      return writeOrMergeBuildFile({
-        mode: payload.mode === 'merge' ? 'merge' : 'new',
-        targetFileName: payload.targetFileName || '',
-        buildName: payload.buildName || payload.characterName || 'PoE2 Companion Build',
-        treeVersion: exp.treeVersion || '1.0',
-        fullBuildObj: exp.fullBuildObj,
-        addedEntries: exp.addedEntries || {},
-        mainSkillId: exp.mainSkillId || '',
-        skippedSupports: exp.skippedSupports,
-      });
-    } catch (err) {
-      return { ok: false, error: err.message || 'The .build file could not be saved.' };
-    }
-  });
+  ipcMain.handle('pob:export-build-planner', onBuildXml(async (xml, payload) => {
+    const exp = await pobEngine.exportPoe2Build(xml, payload);
+    if (!exp?.ok) return { ok: false, error: exp?.error || 'Path of Building 2 could not create the .build file.' };
+    return writeOrMergeBuildFile({
+      ...exp,
+      mode: payload.mode === 'merge' ? 'merge' : 'new',
+      targetFileName: payload.targetFileName || '',
+      buildName: payload.buildName || payload.characterName || 'PoE2 Companion Build',
+    });
+  }, 'The .build file could not be saved.'));
   ipcMain.handle('overlay:read-clipboard', async () => (await clipboardIo.readText()) ?? '');
   ipcMain.handle('overlay:read-clipboard-image', async () => {
     try {
@@ -2457,17 +2631,8 @@ function registerAcceptedRuntimeIpc() {
   });
   ipcMain.handle('overlay:capture-screen-snip', () => captureScreenSnipFromUser());
   ipcMain.handle('overlay:scan-ritual-ocr', async () => {
-    const snip = await captureScreenSnipFromUser();
-    if (!snip.ok || !snip.dataUrl) return snip;
-    const b64 = snip.dataUrl.replace(/^data:image\/\w+;base64,/, '');
-    const tmpPath = path.join(os.tmpdir(), `poe2_ritual_snip_${Date.now()}.jpg`);
-    fs.writeFileSync(tmpPath, Buffer.from(b64, 'base64'));
-    try {
-      const text = (await winInput.ocrImageFile(tmpPath, 2400)) || '';
-      return { ok: true, text, lines: text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
-    } finally {
-      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-    }
+    const read = await readTextOfSnip('ritual', 2400);
+    return read.ok ? { ...read, lines: read.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) } : read;
   });
 }
 
@@ -2492,8 +2657,7 @@ function beginShutdown() {
     clearInterval(focusPollTimer);
     focusPollTimer = null;
   }
-  unregisterPoe2Macros();
-  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
+  try { shortcuts.clear(); } catch { /* ignore */ }
   unregisterFocusScopedAutoF2();
   winInput.beginShutdown();
 }
@@ -2534,12 +2698,12 @@ app.on('before-quit', (event) => {
 });
 
 app.on('will-quit', () => {
+  configFile.flush();
   if (diagLog) diagLog.flush();
   if (focusPollTimer) {
     clearInterval(focusPollTimer);
     focusPollTimer = null;
   }
-  unregisterPoe2Macros();
   if (logWatcher) logWatcher.stop();
   if (tradeBrowser) tradeBrowser.dispose();
   if (pobBridge) pobBridge.dispose();

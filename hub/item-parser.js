@@ -30,7 +30,7 @@ const EQUIPMENT_CATEGORIES = [
   ['armour.gloves', /\bgloves?\b/i],
   ['armour.boots', /\bboots?\b/i],
   ['armour.buckler', /\bbucklers?\b/i],
-  ['armour.shield', /\bshields?\b/i],
+  ['armour.shield', /\b(?:shields?|targes?)\b/i],
   ['armour.focus', /\b(?:focus|foci)\b/i],
   ['armour.quiver', /\bquivers?\b/i],
   ['accessory.ring', /\brings?\b/i],
@@ -72,11 +72,14 @@ function parseDamageRange(line) {
 
 function normalizeModTemplate(rawLine) {
   // Strip trailing tags like "(implicit)", "(enchant)", "(rune)", "(fractured)", "(desecrated)"
-  // AND strip PoE2 Advanced Mod Description inline roll ranges like "+28(20-30)%" or "+74(60-79)"!
+  // AND strip PoE2 Advanced Mod Description inline roll ranges like "+28(20-30)%" or "+74(60-79)",
+  // fixed rolls like "+7(7)", omitted ones "(...)" and the "— Unscalable Value" remark.
   const clean = stripInlineRollRanges(rawLine)
+    .replace(/(\d)\([+-]?\d+(?:\.\d+)?\)|\(\.\.\.\)/g, '$1')
     .replace(/\s*\((implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|scourge|unscalable|augmented)\)\s*/gi, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/\s+[—–-]\s+Unscalable Value$/i, '');
 
   const numbers = parseNumberList(clean);
   const template = clean
@@ -95,6 +98,13 @@ function normalizeModTemplate(rawLine) {
   }
 
   return { text: clean, template, numbers, value };
+}
+
+// 80% of the roll. A roll below 10 with decimals keeps them: a minimum of 1 would exclude a roll of 0.62.
+function suggestedMinimum(value) {
+  if (value === null || value <= 0) return null;
+  if (value < 10 && !Number.isInteger(value)) return Math.max(0.01, Math.floor(value * 80) / 100);
+  return Math.max(1, Math.floor(value * 0.8));
 }
 
 function detectModType(rawLine) {
@@ -143,6 +153,55 @@ function parseAdvancedModifierHeader(line, craftGroup) {
   };
 }
 
+// Lines of the property block, as the game writes them ("Quality (Life Modifiers): +20%", "Currently has 75 Charges").
+const PROPERTY_LINE_RE = /^(?:(?:Quality(?: \([^)]*\))?|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Ward|Runic Ward|Block Chance|Level|Str|Dex|Int|Sockets|Rune Sockets|Total Augment Sockets|Filled Rune Sockets|Occupied Rune Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Pack Size|Monster Level|Monster Rarity|Monster Effectiveness|Magic Monsters|Rare Monsters|Revives Available|Area Level|Number of Trials|Spirit|Reload Time|Charm Slots|Radius|Limited to|Requires|Note):|Requirements:?$|Recovers .{1,60} over .{1,60} Seconds?$|Lasts .+ Seconds?$|Consumes .+ Charges on use$|Currently has .+ Charges?$)/i;
+// Usage hints and Ritual shop lines. None of them is a modifier.
+const HINT_LINE_RE = /^(?:Right[- ]click|Shift[- ]click|Place (?:into|this item|in|one or more)\b|Insert into|Used automatically when\b|Can be used in\b|Can be socketed|Can only be|Travel to this\b|Use this item\b|Apply an?\b|Combine\b|Applies to|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
+const ORIGIN_TAG_RE = /\((?:implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified)\)/i;
+
+// Stories are sentences or verse, often with a quoted speaker below them.
+function looksLikeStory(lines) {
+  const last = lines[lines.length - 1];
+  return lines.every(line => !/\d/.test(line)) || /["”'…]$/.test(last) || /^[-–—]\s*[A-Z]/.test(last);
+}
+
+/**
+ * Which sections hold modifiers. The game writes the property block before "Item Level:", so nothing up to there is a
+ * modifier, whatever new property it may contain. The story of a unique item and other plain text has no header or
+ * origin tag and follows the modifiers.
+ */
+function findModifierSections(sections, item) {
+  const levelAt = sections.findIndex(lines => lines.some(line => /^Item Level:/i.test(line)));
+  // Gems and currency have descriptions, not modifiers.
+  if (/^(?:gem|currency)$/i.test(item.rarity)) return new Set();
+  const marked = new Set();
+  const plain = [];
+  let detailedCopy = false;
+  for (let i = Math.max(levelAt, 0) + 1; i < sections.length; i++) {
+    const lines = sections[i];
+    if (!lines.length) continue;
+    if (lines.some(line => /^\{.*\}$/.test(line))) {
+      detailedCopy = true;
+      marked.add(i);
+    } else if (lines.some(line => ORIGIN_TAG_RE.test(line)) || lines.every(line => /^Grants Skill:/i.test(line))) {
+      marked.add(i);
+    } else {
+      const isProperty = lines.some((line, at) => PROPERTY_LINE_RE.test(line) && (at === 0 || !/^(?:Note|Requires):/i.test(line)));
+      if (!isProperty && !lines.every(line => HINT_LINE_RE.test(line))) plain.push(i);
+    }
+  }
+  if (detailedCopy) return marked; // There, every modifier stands under its own header.
+  const isUnique = /^unique$/i.test(item.rarity);
+  plain.forEach((at, order) => {
+    const mayBeStory = item.unidentified || /^normal$/i.test(item.rarity)
+      || (isUnique && (order > 0 || (plain.length === 1 && sections[at].every(line => line.length > 12))));
+    // No modifier ends like a sentence.
+    const isSentence = /[.!?]$/.test(sections[at][sections[at].length - 1]);
+    if (!isSentence && !(mayBeStory && looksLikeStory(sections[at]))) marked.add(at);
+  });
+  return marked;
+}
+
 const LEADING_RITUAL_UI_RE = /^(?:Cost:\s*[\d,]+\s*Tribute|Tribute(?:\s+Cost)?:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Ritual\b|You cannot use this item\b|-{5,})/i;
 
 function normalizeRawPoeItemText(rawText) {
@@ -168,6 +227,29 @@ function isLikelyPoeItem(rawText) {
   const normalized = normalizeRawPoeItemText(rawText);
   if (!normalized || normalized.length < 12) return false;
   return /^Item Class:/i.test(normalized) || /^Rarity:/i.test(normalized);
+}
+
+// How the game client starts a copied item in its other languages: "item class" and "rarity".
+const FOREIGN_HEADER_LABELS = new Set([
+  'gegenstandsklasse', 'seltenheit', // German
+  "classe d'objet", 'rareté', // French
+  'clase de objeto', 'rareza', // Spanish
+  'classe do item', 'raridade', // Portuguese
+  'класс предмета', 'редкость', // Russian
+  '아이템 종류', '아이템 희귀도', // Korean
+  'アイテムクラス', 'レアリティ', // Japanese
+  '物品種類', '稀有度', '物品类别', // Chinese
+  'ชนิดไอเทม', 'ความหายาก', // Thai
+]);
+
+/** True for an item copied from a game client that is not set to English. */
+function looksLikeNonEnglishItem(rawText) {
+  if (typeof rawText !== 'string' || isLikelyPoeItem(rawText)) return false;
+  const lines = rawText.slice(0, 20000).replace(/\u200b|\ufeff/g, '').split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
+  const label = lines[0]?.match(/^([^:：]{2,40}?)\s*[:：]\s*\S/)?.[1];
+  if (!label || !lines.slice(1).some((line) => /^-{8}$/.test(line))) return false;
+  return FOREIGN_HEADER_LABELS.has(label.normalize('NFC').replace(/’/g, "'").toLowerCase())
+    || label.replace(/\s+/g, '') === '稀有度';
 }
 
 function parsePoe2Item(rawText, { craftDetails = false } = {}) {
@@ -226,6 +308,9 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     fractured: false,
     crafted: false,
     unidentified: false,
+    unidentifiedTier: null,
+    unmodifiable: false,
+    isFoil: false,
     requirements: {},
     defences: {},
     weapon: null,
@@ -241,6 +326,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     block: null,
     ward: null,
     reloadTime: null,
+    propertyLines: [],
     mods: [],
     fracturedMods: [],
   };
@@ -282,24 +368,28 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
   let hasRuneOrigin = false;
   let unknownOriginHeaderSeen = false;
   const statusFlags = {
-    corrupted: 'corrupted', mirrored: 'mirrored', sanctified: 'sanctified',
+    corrupted: 'corrupted', 'twice corrupted': 'corrupted', mirrored: 'mirrored', sanctified: 'sanctified',
     desecrated: 'desecrated', 'desecrated item': 'desecrated',
     fractured: 'fractured', 'fractured item': 'fractured', crafted: 'crafted',
-    unidentified: 'unidentified',
+    unidentified: 'unidentified', unmodifiable: 'unmodifiable', 'foil unique': 'isFoil',
   };
   const consumeStatus = line => {
-    const flag = statusFlags[line.toLowerCase()];
-    if (!Object.hasOwn(statusFlags, line.toLowerCase())) return false;
-    item[flag] = true;
+    const label = line.toLowerCase().replace(/^(unidentified|foil unique)\s*\(.*\)$/, '$1');
+    if (!Object.hasOwn(statusFlags, label)) return false;
+    item[statusFlags[label]] = true;
+    if (label === 'unidentified') item.unidentifiedTier = Number(/\(tier (\d+)\)/i.exec(line)?.[1]) || null;
+    item.propertyLines.push(line);
     return true;
   };
-  const metadataStartRe = /^(?:(?:Quality|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Ward|Block Chance|Level|Str|Dex|Int|Sockets|Rune Sockets|Total Augment Sockets|Filled Rune Sockets|Occupied Rune Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Spirit|Reload Time|Charm Slots|Note):|Requirements\b|Requires:|Recovers\b|Lasts\b|Consumes\b|Place into|Place this item|Place in\b|Insert into|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Right click|Shift click|Can only be|Can be socketed|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
   const magicPrefixes = [];
   const magicSuffixes = [];
   let craftGroup = 0;
 
+  for (let i = 1; i < sections.length; i++) sections[i] = sections[i].filter(line => !consumeStatus(line));
+  const modifierSections = findModifierSections(sections, item);
+
   for (let i = 1; i < sections.length; i++) {
-    const lines = sections[i].filter(line => !consumeStatus(line));
+    const lines = sections[i];
     if (!lines.length) continue;
 
     // Requirements block
@@ -312,10 +402,12 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     }
 
     // Properties block (Quality, Defences, Weapon stats, Stack Size, Waystone Tier, Gem Level)
-    const isMetaBlock = lines.every((l) => metadataStartRe.test(l) || /^Note:/i.test(l));
-    if (isMetaBlock) {
+    if (!modifierSections.has(i)) {
       for (const line of lines) {
-        if (/^Quality:/i.test(line)) {
+        if (!HINT_LINE_RE.test(line)) item.propertyLines.push(line);
+        // The description of a rune says what it does in "Armour: ..." and the like. The rune itself has none of that.
+        if (/^currency$/i.test(item.rarity) && !/^(?:Stack Size|Quality|Item Level|Level):/i.test(line)) continue;
+        if (/^Quality(?: \([^)]*\))?:/i.test(line)) {
           item.quality = firstNumber(line);
         } else if (/^Stack Size:/i.test(line)) {
           item.stackSize = line.replace(/^Stack Size:\s*/i, '').trim();
@@ -331,7 +423,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         } else if (/^Item Quantity:/i.test(line)) {
           const m = line.match(/([+-]?\d+)/);
           if (m) item.mapQuantity = Number(m[1]);
-        } else if (/^Monster Pack Size:/i.test(line)) {
+        } else if (/^(?:Monster )?Pack Size:/i.test(line)) {
           const m = line.match(/([+-]?\d+)/);
           if (m) item.mapPackSize = Number(m[1]);
         } else if (/^Level:/i.test(line) && /Gem/i.test(item.itemClass || item.rarity)) {
@@ -346,7 +438,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         } else if (/^Energy Shield:/i.test(line)) {
           item.energyShield = firstNumber(line);
           if (item.energyShield !== null) item.defences.energyShield = item.energyShield;
-        } else if (/^Ward:/i.test(line)) {
+        } else if (/^(?:Runic )?Ward:/i.test(line)) {
           item.ward = firstNumber(line);
           if (item.ward !== null) item.defences.ward = item.ward;
         } else if (/^Block Chance:/i.test(line)) {
@@ -388,26 +480,19 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
       continue;
     }
 
-    // Flavor text (often on Uniques at the very end, no digits and no mod tags)
-    const isLikelyFlavor =
-      item.rarity === 'Unique' &&
-      i === sections.length - 1 &&
-      lines.every((l) => !/\d/.test(l) && !/\((implicit|enchant|rune)\)/i.test(l) && l.length > 12);
-    if (isLikelyFlavor) continue;
-
-    // Skip instructional tooltip text (Relics, Tablets, Waystones, Jewels, Fragments, Forgemarks, Currency)
-    if (lines.every((l) => /^(Right click|Shift click|Place into|Place this item|Place in\b|Insert into|Can only be|Can be used in\b|Travel to this\b|Use this item\b|Apply an?\b|Combine|Applies to|Corrupted)/i.test(l))) {
-      continue;
-    }
-
-    // Otherwise, treat lines in this section as modifiers!
     // Handle PoE2 Advanced Mod Description headers (e.g. '{ Prefix Modifier "Stout" (Tier: 4) — Life }')
     let pendingMeta = null;
-    for (const line of lines) {
-      if (/^Note:/i.test(line) || /^Corrupted$/i.test(line) || /^Requires:/i.test(line) || /^(Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i.test(line) || /\b\d[\d,]*\s*Tribute\b/i.test(line)) {
-        if (/^Corrupted$/i.test(line)) item.corrupted = true;
+    const closesReminder = (line) => /\)\.?$/.test(line);
+    const lastClosingAt = lines.findLastIndex(closesReminder);
+    let inReminder = false;
+    for (const [at, line] of lines.entries()) {
+      // Reminder text stands in brackets below its modifier and may run over several lines.
+      if (/^\{/.test(line)) inReminder = false;
+      if (inReminder || (at <= lastClosingAt && /^\([A-Za-z]/.test(line))) {
+        inReminder = !closesReminder(line);
         continue;
       }
+      if (/^Note:/i.test(line) || /^Requires:/i.test(line) || /^(Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i.test(line) || /\b\d[\d,]*\s*Tribute\b/i.test(line)) continue;
       const detailedHeader = parseAdvancedModifierHeader(line, craftGroup + 1);
       if (detailedHeader) {
         craftGroup++;
@@ -426,7 +511,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
       }
       // Skip any other brace-wrapped metadata lines (e.g. "{ ... }")
       if (/^\{.*\}$/.test(line)) {
-        pendingMeta = { craftGroup: ++craftGroup, rawHeader: line, unknownHeader: true };
+        pendingMeta = { craftGroup: ++craftGroup, rawHeader: line, unknownHeader: true, typeOverride: /\bEnhancement\b/i.test(line) ? 'enchant' : null };
         unknownOriginHeaderSeen = true;
         continue;
       }
@@ -437,14 +522,16 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
       const parsedMod = normalizeModTemplate(line);
       if (!parsedMod.text) continue;
       const fractured = !!pendingMeta?.fractured || /\(fractured\)/i.test(line);
-      const desecrated = !!pendingMeta?.desecrated || /\(desecrated\)/i.test(line);
+      // "Desecrated Prefix" is a modifier that has not been revealed yet; it fills its slot.
+      const unrevealedSide = line.match(/^Desecrated (Prefix|Suffix)$/i)?.[1].toLowerCase() || null;
+      const desecrated = !!pendingMeta?.desecrated || !!unrevealedSide || /\(desecrated\)/i.test(line);
       const sanctified = !!pendingMeta?.sanctified || /\(sanctified\)/i.test(line);
       const crafted = !!pendingMeta?.crafted || /\((?:master )?crafted\)/i.test(line);
       const rune = modType === 'rune' || !!pendingMeta?.rune || /\((?:rune|bonded|soul core|talisman)\)/i.test(line);
       const mod = {
         type: modType,
-        affix: pendingMeta?.affix || null,
-        affixKind: pendingMeta?.affix || null,
+        affix: pendingMeta?.affix || unrevealedSide,
+        affixKind: pendingMeta?.affix || unrevealedSide,
         tier: pendingMeta?.tier ?? null,
         modName: pendingMeta?.modName || null,
         modIlvlHint: pendingMeta?.modIlvlHint ?? null,
@@ -452,10 +539,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         template: parsedMod.template,
         numbers: parsedMod.numbers,
         value: parsedMod.value,
-        suggestedMin:
-          parsedMod.value !== null && parsedMod.value > 0
-            ? Math.max(1, Math.floor(parsedMod.value * 0.8))
-            : null,
+        suggestedMin: suggestedMinimum(parsedMod.value),
         tradeStatId: null,
         tradeStatText: null,
         rawHeader: pendingMeta?.rawHeader || null,
@@ -529,7 +613,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
 
   // Strip Magic prefix/suffix names (captured from Ctrl+Alt+C advanced mod headers) and leading "Superior "
   // from item.baseType while keeping item.displayName as the full original item title.
-  if (item.baseType && (item.rarity === 'Magic' || item.rarity === 'Normal')) {
+  if (item.baseType && (item.rarity === 'Magic' || item.rarity === 'Normal' || item.unidentified)) {
     let cleanedBase = item.baseType.replace(/^Superior\s+/i, '').trim();
     if (item.rarity === 'Magic') {
       for (const prefix of magicPrefixes) {
@@ -554,7 +638,13 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
 
   if (/^Waystone/i.test(item.itemClass) || /Waystone/i.test(item.baseType) || item.waystoneTier !== null) {
     item.isWaystone = true;
+    // The game names the tier in "Waystone (Tier 15)".
+    const namedTier = item.displayName.match(/\(Tier (\d+)\)/i);
+    if (item.waystoneTier === null && namedTier) item.waystoneTier = Number(namedTier[1]);
   }
+  // The same for "Uncut Skill Gem (Level 19)".
+  const namedLevel = /\bgems?\b/i.test(item.itemClass) && item.displayName.match(/\(Level (\d+)\)/i);
+  if (item.gemLevel === null && namedLevel) item.gemLevel = Number(namedLevel[1]);
 
   return item;
 }
@@ -565,11 +655,12 @@ const DEFAULT_DANGER_MODS = [
   'elemental weakness',
   'penetrates',
   'temporal chains',
-  'extra chaos damage',
+  'as extra chaos',
+  'ignited ground',
   'burning ground',
-  'elemental ailment threshold',
-  'critical strike chance',
-  'minus maximum',
+  'ailment threshold',
+  'critical hit chance',
+  'maximum player resistances',
   'less armour',
   'less cooldown recovery',
 ];
@@ -624,11 +715,12 @@ function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
   if (!parsedItem || !parsedItem.isWaystone) {
     return { isWaystone: false, dangerous: false, matches: [], invalidRules: [] };
   }
-  const boundedRules = (Array.isArray(avoidList) ? avoidList : []).slice(0, 60);
-  const compiled = boundedRules
+  const allRules = Array.isArray(avoidList) ? avoidList : [];
+  const compiled = allRules.slice(0, 60)
     .map(compileWaystoneDangerRule)
     .filter(Boolean);
-  const invalidRules = compiled.filter((c) => c.invalid).map((c) => c.rule);
+  // A rule that was not applied is reported, so the result never looks complete without it.
+  const invalidRules = [...compiled.filter((c) => c.invalid).map((c) => c.rule), ...allRules.slice(60).map(String)];
   const activeCompiled = compiled.filter((c) => !c.invalid);
 
   const matches = [];
@@ -640,10 +732,18 @@ function evaluateWaystoneDanger(parsedItem, avoidList = DEFAULT_DANGER_MODS) {
       matches.push({ modIndex: i, modText: mod.text, matchedRule: hit.rule });
     }
   }
+  for (const line of parsedItem.propertyLines || []) {
+    const hit = activeCompiled.find((c) => c.test(line));
+    if (hit) matches.push({ modIndex: null, modText: line, matchedRule: hit.rule });
+  }
 
+  // Magic and rare waystones always have modifiers. Without any, they could not be read.
+  const modifiersMissing = /^(?:magic|rare)$/i.test(parsedItem.rarity || '')
+    && !(parsedItem.mods || []).some((mod) => mod.type !== 'implicit' && mod.type !== 'enchant');
   return {
     isWaystone: true,
     dangerous: matches.length > 0,
+    ...(!matches.length && (parsedItem.unidentified || modifiersMissing) ? { unknown: true } : {}),
     matches,
     invalidRules,
   };
@@ -692,7 +792,8 @@ function evaluateItemCraftAndValue(parsedItem) {
   }
 
   let craftHint = null;
-  if (parsedItem.rarity === 'Rare' && !parsedItem.isWaystone && !parsedItem.unidentified) {
+  const isJewel = /jewel/i.test(parsedItem.itemClass || parsedItem.baseType || '');
+  if (parsedItem.rarity === 'Rare' && !parsedItem.isWaystone && !parsedItem.unidentified && (isJewel || equipmentCategory(parsedItem.itemClass))) {
     const explicitMods = mods.filter((m) => m.type === 'explicit' || m.type === 'fractured' || m.type === 'desecrated' || m.type === 'crafted');
     // Count verified affix GROUPS (so a 2-line hybrid prefix/suffix under one { Prefix/Suffix Modifier } header counts as 1 affix, not 2!)
     const seenGroups = new Set();
@@ -705,49 +806,67 @@ function evaluateItemCraftAndValue(parsedItem) {
       countedAffixes.push(m);
     }
     const explicitCount = countedAffixes.length;
-    const isJewel = /jewel/i.test(parsedItem.itemClass || parsedItem.baseType || '');
-    const maxSlots = isJewel ? 4 : 6;
-    const maxHalf = maxSlots / 2;
+    // A plain copy has no headers. It does not say which lines belong to one modifier, so its count is an estimate.
+    const exact = explicitMods.every((m) => m.craftGroup !== null && m.craftGroup !== undefined);
+    // Lines like "+1 Prefix Modifier allowed" move the usual limits.
+    const slotLimit = (side) => mods.reduce((sum, m) => {
+      const change = String(m.text || '').match(/^([+-]\d+) (prefix|suffix) modifiers? allowed$/i);
+      return change && change[2].toLowerCase() === side ? sum + Number(change[1]) : sum;
+    }, isJewel ? 2 : 3);
+    const maxPrefixes = slotLimit('prefix');
+    const maxSuffixes = slotLimit('suffix');
+    const maxSlots = maxPrefixes + maxSuffixes;
     const openSlots = Math.max(0, maxSlots - explicitCount);
 
     const hasExactAffixes = countedAffixes.some((m) => m.affix === 'prefix' || m.affix === 'suffix');
     const prefixCount = countedAffixes.filter((m) => m.affix === 'prefix').length;
     const suffixCount = countedAffixes.filter((m) => m.affix === 'suffix').length;
     const exactBreakdown = hasExactAffixes
-      ? ` (${prefixCount}/${maxHalf}P · ${suffixCount}/${maxHalf}S)`
+      ? ` (${prefixCount}/${maxPrefixes}P · ${suffixCount}/${maxSuffixes}S)`
       : '';
+    const lineCount = `${explicitCount} modifier line${explicitCount === 1 ? '' : 's'}`;
+    const modCount = exact ? `${explicitCount}/${maxSlots} mods${exactBreakdown}` : lineCount;
+    const locked = parsedItem.corrupted ? 'Corrupted' : parsedItem.sanctified ? 'Sanctified' : parsedItem.unmodifiable ? 'Unmodifiable' : '';
 
     if (parsedItem.mirrored) {
       craftHint = {
         explicitCount,
+        exact,
         maxSlots,
         openSlots: 0,
         tone: 'muted',
-        summary: `Mirrored (${explicitCount}/${maxSlots} mods${exactBreakdown} — cannot be modified or crafted)`,
+        summary: `Mirrored (${modCount} — cannot be modified or crafted)`,
       };
-    } else if (parsedItem.corrupted) {
+    } else if (locked) {
       craftHint = {
         explicitCount,
+        exact,
         maxSlots,
         openSlots: 0,
         tone: 'muted',
-        summary: `Corrupted (${explicitCount}/${maxSlots} mods${exactBreakdown} — cannot craft further)`,
+        summary: `${locked} (${modCount} — cannot craft further)`,
       };
     } else if (openSlots > 0) {
       craftHint = {
         explicitCount,
+        exact,
         maxSlots,
         openSlots,
         tone: 'craftable',
-        summary: `${explicitCount}/${maxSlots} Mods${exactBreakdown} · ${openSlots} Open Craft Slot${openSlots > 1 ? 's' : ''} (Exalt / Omen slam potential!)`,
+        summary: exact
+          ? `${explicitCount}/${maxSlots} Mods${exactBreakdown} · ${openSlots} Open Craft Slot${openSlots > 1 ? 's' : ''} (Exalt / Omen slam potential!)`
+          : `${lineCount} · about ${openSlots} of ${maxSlots} craft slots open (one modifier can fill two lines)`,
       };
     } else {
       craftHint = {
         explicitCount,
+        exact,
         maxSlots,
         openSlots: 0,
-        tone: 'full',
-        summary: `${explicitCount}/${maxSlots} Full Mods${exactBreakdown} (Chaos / Annul + Omen craft only)`,
+        tone: exact ? 'full' : 'muted',
+        summary: exact
+          ? `${explicitCount}/${maxSlots} Full Mods${exactBreakdown} (Chaos / Annul + Omen craft only)`
+          : `${lineCount} · may be full, or still have an open slot (one modifier can fill two lines)`,
       };
     }
   }
@@ -760,6 +879,7 @@ module.exports = {
   equipmentCategory,
   parsePoe2Item,
   isLikelyPoeItem,
+  looksLikeNonEnglishItem,
   isSafeWaystoneRegex,
   normalizeRawPoeItemText,
   normalizeModTemplate,

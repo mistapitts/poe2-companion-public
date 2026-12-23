@@ -32,7 +32,7 @@ test('RC14 a disconnect keeps the character and only marks it as unconfirmed unt
     config: { autoCharacter: { name: 'Hero', level: 10, className: 'Huntress', furthestAct: 'Act 3' } },
     clientLog: text(login(), enter('Hunting Grounds'), levelUp('Hero', 12)),
   });
-  assert.deepEqual(characters(app), [{ name: 'Hero', level: 12, className: 'Huntress', furthestAct: 'Act 3', initial: true, identityConfirmed: true }]);
+  assert.deepEqual(characters(app), [{ name: 'Hero', level: 12, className: 'Huntress', furthestAct: 'Act 3', initial: true, identityConfirmed: true, zonesSinceLogin: ['Hunting Grounds'] }]);
 
   await app.gameLogs(line('Abnormal disconnect: An unexpected disconnection occurred.'), login());
   const lost = characters(app).at(-1); // RC13 sent null here, which also cleared the loaded build

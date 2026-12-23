@@ -502,7 +502,12 @@ test('RC15 P2 a budget below one Exalted Orb recommends nothing that has to be b
 test('RC15 the instant plan shows one price for a one-item option', async (t) => {
   const { call } = await startTestHub(t, { saved: { aiMode: 'agent-inbox' } });
   const { body } = await call('/api/build/advise', { build: HUB_BUILD, budget: '5 div' });
-  for (const [key, option] of Object.entries(body.plan.shoppingOptions)) assert.equal(option.totalEstimatedCost, option.items[0].estimatedCost, key);
+  const { B: bundle, ...oneItemOptions } = body.plan.shoppingOptions;
+  for (const [key, option] of Object.entries(oneItemOptions)) {
+    assert.equal(option.items.length, 1, key);
+    assert.equal(option.totalEstimatedCost, option.items[0].estimatedCost, key);
+  }
+  assert.deepEqual([bundle.items.map((item) => item.estimatedCost), bundle.totalEstimatedCost], [['2 div', '2 div'], '4 div']);
 });
 
 test('RC15 a Shopper budget that is no amount above zero is refused before anything starts', async (t) => {

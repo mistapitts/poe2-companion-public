@@ -24,6 +24,15 @@ const LOGGED_OUT_RE = new RegExp(`^(?:\\[[^\\]]+\\]\\s*)?(?:${[
   'Logged out',
 ].join('|')})`, 'i');
 
+// What the other game clients write for a level-up and before a whisper: German, Spanish, French, Portuguese, Russian,
+// Korean, Japanese, Traditional Chinese and Thai. The wording is that of the Exiled Exchange 2 language files.
+const FOREIGN_LEVEL_UP_RE = new RegExp(`^:\\s*\\S+\\s*\\([^)]+\\)\\s*(?:${[
+  'ist jetzt Stufe \\d', 'es ahora nivel \\d', 'vient de passer au niveau \\d', 'chegou ao nível \\d', 'достигает \\d+ уровня',
+  '의 레벨이 \\d', 'は現在レベル\\s*\\d', '現在等級 \\d', 'ขึ้นเลเวล \\d',
+].join('|')})`, 'i');
+const FOREIGN_WHISPER_RE = /^@(?:Von|An|De|Para|À|От кого|Кому|수신|발신|差出人|宛先|來自|向|จาก|ถึง)\s[^:]+:/;
+const ENGLISH_WHISPER_RE = /^@(?:From|To)\s/;
+
 const LOGGED_OUT_SCENES = new Set([
   'login', 'character select', 'characterselect', 'character selection', 'characterselection', 'selectcharacter', 'title',
 ]);
@@ -64,6 +73,14 @@ function readLevelUp(message) {
   return m ? { name: m[1].trim(), className: m[2].trim(), level: Number(m[3]) } : null;
 }
 
+/** True for a line that only an English client writes, false for one that only another client writes, otherwise null. */
+function isEnglishClient(message) {
+  if (ENTERED_RE.test(message) || LEVEL_UP_RE.test(message) || ENGLISH_WHISPER_RE.test(message)) return true;
+  // Every English area name is plain ASCII.
+  if (FOREIGN_LEVEL_UP_RE.test(message) || FOREIGN_WHISPER_RE.test(message) || /[^\x00-\x7f]/.test(readScene(message))) return false;
+  return null;
+}
+
 /**
  * Follows which character is being played. The log only names it when it levels up, so after every
  * return to character select it is unknown until the next level-up.
@@ -71,21 +88,39 @@ function readLevelUp(message) {
  * Other players' level-ups look exactly the same. Nobody can change character without logging in again, so
  * of several names since one login only one is the player's: never one that joins or leaves the area, rather
  * one that `isOwn` (a saved build on this PC) or `lastKnown` (played before) knows, otherwise the first.
+ *
+ * After the next login the player may be on one of those other characters, for example with a second account. It counts
+ * again when it `isOwn` or levels up in two areas without joining or leaving one. Until then nobody is named.
  */
 class CharacterTracker {
   constructor({ lastKnown = '', isOwn = () => false } = {}) {
     this.character = null; // { name, className, level }
     this._lastKnown = String(lastKnown || '').toLowerCase();
     this._isOwn = isOwn;
-    this.otherPlayers = new Set(); // lower-case names
+    this.otherPlayers = new Set(); // lower-case names that joined or left an area since the last login
+    this._othersBefore = new Set(); // those of earlier logins
+    this.everAround = new Set(); // and all of them, also those that turned out to be the player's
     this._levelUps = new Map(); // the latest per lower-case name since the last login, without other players
+    this._levelUpTimes = new Map(); // when they were written
+    this._area = { name: '', count: 0 }; // where the player is, and how many times that changed
+    this._doubtful = new Map(); // names of `_othersBefore` that levelled up in this login, with `_area.count` then
     this.notPlayingBefore = []; // `notPlaying` when the login before this one ended
     this.playerBefore = ''; // and who was playing then
   }
 
+  /** Lower-case names that joined or left an area in this or an earlier login. */
+  get strangers() {
+    return [...new Set([...this.otherPlayers, ...this._othersBefore])];
+  }
+
+  /** When the log wrote the level-up that `character` comes from. */
+  get characterTime() {
+    return this._levelUpTimes.get(this.character?.name.toLowerCase()) || '';
+  }
+
   /** Lower-case names the log showed that are not the player's. */
   get notPlaying() {
-    const names = new Set([...this.otherPlayers, ...this._levelUps.keys()]);
+    const names = new Set([...this.strangers, ...this._levelUps.keys()]);
     if (this.character) names.delete(this.character.name.toLowerCase());
     return [...names];
   }
@@ -99,27 +134,45 @@ class CharacterTracker {
     return candidates.find(({ name }) => name.toLowerCase() === this._lastKnown) || candidates[0];
   }
 
+  _isStillOther(name) {
+    if (this.otherPlayers.has(name)) return true;
+    if (!this._othersBefore.has(name)) return false;
+    if (!this._doubtful.has(name)) this._doubtful.set(name, this._area.count);
+    if (!this._isOwn(name) && this._doubtful.get(name) === this._area.count) return true;
+    this._othersBefore.delete(name);
+    return false;
+  }
+
   /**
+   * `time` is when the message was written.
    * Returns 'logged-out', 'named' (also for every further level-up), 'mistaken' (it was another player and
    * nobody else is known) or, when nothing changed, ''.
    */
-  read(message) {
+  read(message, time = '') {
     if (isLoggedOut(message)) {
       this.playerBefore = this.character?.name || '';
       if (this.character) this._lastKnown = this.character.name.toLowerCase();
       this.notPlayingBefore = this.notPlaying;
       this.character = null;
       this._levelUps.clear();
+      this._levelUpTimes.clear();
+      this._doubtful.clear();
+      this._othersBefore = new Set(this.strangers);
+      this.otherPlayers.clear();
       return 'logged-out';
     }
+    const area = readZone(message);
+    if (area && area !== this._area.name) this._area = { name: area, count: this._area.count + 1 };
     const other = message.match(OTHER_PLAYER_RE)?.[1].toLowerCase();
     const levelUp = other ? null : readLevelUp(message);
     if (other) {
       this.otherPlayers.add(other);
+      this.everAround.add(other);
       if (!this._levelUps.delete(other)) return '';
       if (other === this._lastKnown) this._lastKnown = '';
-    } else if (levelUp && !this.otherPlayers.has(levelUp.name.toLowerCase())) {
+    } else if (levelUp && !this._isStillOther(levelUp.name.toLowerCase())) {
       this._levelUps.set(levelUp.name.toLowerCase(), levelUp);
+      this._levelUpTimes.set(levelUp.name.toLowerCase(), time);
     } else {
       return '';
     }
@@ -133,6 +186,7 @@ class CharacterTracker {
 module.exports = {
   CharacterTracker,
   PLAYER_CHAT_RE,
+  isEnglishClient,
   isLoggedOut,
   readLevelUp,
   readLogMessage,

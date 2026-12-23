@@ -154,14 +154,13 @@ test('Slim Mode retains Auto-Pause default and skips all automatic OCR and nativ
   const pauseCode = main.slice(main.indexOf('async function maybePausePoe2BeforeOpening('), main.indexOf('let askScreenshotInFlight'));
   const context = {
     loadClientConfig: () => ({ slimMode: true, autoPauseOnOpen: true }),
-    isSafeTownOrHideout: () => false,
-    logWatcher: null,
+    isInSafeZoneNow: async () => false,
     winInput: new Proxy({}, { get() { throw new Error('Must not access game input'); } }),
   };
   const result = await vm.runInNewContext(`${pauseCode}\nmaybePausePoe2BeforeOpening()`, context);
   assert.equal(result.paused, false);
   assert.equal(result.reason, 'slim-mode');
-  const timerCode = main.slice(main.indexOf('function armFocusPoll('), main.indexOf('async function syncPoe2FocusAndMacros('));
+  const timerCode = main.slice(main.indexOf('function armFocusPoll('), main.indexOf('function syncPoe2FocusAndMacros('));
   const intervals = [];
   const cleared = [];
   vm.runInNewContext(`${timerCode}\narmFocusPoll({slimMode:false}); armFocusPoll({slimMode:true});`, {

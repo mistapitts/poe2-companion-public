@@ -2,12 +2,30 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const EXPORTS_DIR_LABEL = 'Documents\\PoE2 Companion Exports';
+const EXPORTS_DIR_NAME = 'PoE2 Companion Exports';
+const EXPORTS_DIR_LABEL = `Documents\\${EXPORTS_DIR_NAME}`;
+const MAX_SUPPORTS = 5;
+
+/** The player's Documents folder. Windows can keep it in OneDrive or on another drive, and only Electron knows where. */
+function getDocumentsDir() {
+  try {
+    return require('electron').app.getPath('documents');
+  } catch {
+    return path.join(os.homedir(), 'Documents');
+  }
+}
 
 function getBuildPlannerDir(customDir = '') {
   if (customDir && String(customDir).trim()) return path.resolve(String(customDir).trim());
   // Default to a Companion exports directory; a chosen destination may differ.
-  return path.join(os.homedir(), 'Documents', 'PoE2 Companion Exports');
+  return path.join(getDocumentsDir(), EXPORTS_DIR_NAME);
+}
+
+/** Where a player's .build files can be: the exports folder, and where earlier versions put them when Documents was moved. */
+function getBuildFileDirs(customDir = '') {
+  const dir = getBuildPlannerDir(customDir);
+  const earlier = path.join(os.homedir(), 'Documents', EXPORTS_DIR_NAME);
+  return customDir || !path.relative(dir, earlier) ? [dir] : [dir, earlier];
 }
 
 function sanitizeBuildFileBase(name = '') {
@@ -26,12 +44,16 @@ function stripPoE2MarkupBraces(text = '') {
 }
 
 function listExistingBuildFiles(customDir = '') {
-  const dir = getBuildPlannerDir(customDir);
-  if (!fs.existsSync(dir)) return { dir, files: [] };
   const files = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.build')) continue;
+  for (const dir of getBuildFileDirs(customDir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      // Nothing was exported there yet.
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.build') || files.some((file) => file.fileName === entry.name)) continue;
       const full = path.join(dir, entry.name);
       let displayName = entry.name.replace(/\.build$/i, '');
       let mtimeMs = 0;
@@ -49,11 +71,9 @@ function listExistingBuildFiles(customDir = '') {
       }
       files.push({ fileName: entry.name, displayName, mtimeMs });
     }
-  } catch {
-    // ignore
   }
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return { dir, files };
+  return { dir: getBuildPlannerDir(customDir), files };
 }
 
 function normalizeSupportId(s) {
@@ -61,8 +81,16 @@ function normalizeSupportId(s) {
   return typeof s === 'string' ? s : String(s.id || '');
 }
 
+const listOf = (value) => (Array.isArray(value) ? value : []);
+const passiveIdOf = (passive) => (typeof passive === 'string' ? passive : String(passive?.id || ''));
 const skillIdOf = (skill) => (typeof skill === 'string' ? skill : String(skill?.id || ''));
 const groupNumberOf = (skill) => (skill && typeof skill === 'object' ? Number(skill.group_index || skill.socket_group_index) || 0 : 0);
+/** Whether the additions fit into what a .build file holds. Anything of another shape would be lost when it is saved. */
+function isBuildObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return [value.passives, value.skills, value.inventory_slots, ...listOf(value.skills).map((skill) => skill?.support_skills)]
+    .every((list) => list === undefined || list === null || Array.isArray(list));
+}
 const positiveInt = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0);
 
 /**
@@ -103,18 +131,28 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }) : [],
     inventory_slots: Array.isArray(existing?.inventory_slots) ? existing.inventory_slots.map((s) => (s && typeof s === 'object' ? { ...s } : s)) : [],
   };
+  if (added.ascendancy && !out.ascendancy) out.ascendancy = added.ascendancy;
 
+  let removedPassives = 0;
   let addedPassives = 0;
   let addedSupports = 0;
-  let addedItems = 0;
+  // What the player ticked but this file did not need or take. What was only added along with it has no name.
+  const notAdded = [];
+  const alreadyThere = ({ name }) => { if (name) notAdded.push({ name, reason: 'This file already has it.' }); };
 
-  // 1. Merge passives (preserve BOTH string-form and object-form entries without duplicating!)
+  // 1. Take out respecced passives, then merge new ones (preserve BOTH string-form and object-form entries without duplicating!)
+  for (const { name, ids } of listOf(added.removedPassives)) {
+    const kept = out.passives.filter((p) => !ids.includes(passiveIdOf(p)));
+    if (kept.length === out.passives.length) notAdded.push({ name, reason: 'This file does not have this passive.' });
+    removedPassives += out.passives.length - kept.length;
+    out.passives = kept;
+  }
   const passiveIdx = new Map();
   out.passives.forEach((p, idx) => {
-    const pid = typeof p === 'string' ? p : (p && p.id ? String(p.id) : '');
+    const pid = passiveIdOf(p);
     if (pid) passiveIdx.set(pid, idx);
   });
-  for (const p of Array.isArray(added.passives) ? added.passives : []) {
+  for (const p of listOf(added.passives)) {
     if (!p || !p.id) continue;
     const key = String(p.id);
     const note = p.additional_text ? stripPoE2MarkupBraces(p.additional_text) : '';
@@ -126,6 +164,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       } else if (note && cur && typeof cur === 'object' && !cur.additional_text) {
         out.passives[idx] = { ...cur, additional_text: note };
       }
+      alreadyThere(p);
     } else {
       const rec = { id: key, weapon_set: Number(p.weapon_set || 0) };
       if (note) rec.additional_text = note;
@@ -137,7 +176,8 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
 
   // 2. Add each support to the exact skill it was chosen for, or say why that is not possible
   const skippedSupportDetails = [];
-  for (const s of Array.isArray(added.supports) ? added.supports : []) {
+  const addedToSkill = new Map(); // skill entry -> the names of the supports added to it here, by id
+  for (const s of listOf(added.supports)) {
     if (!s || !s.id) continue;
     const sid = String(s.id);
     const skillId = String(s.target_skill_id || mainSkillId || '');
@@ -165,17 +205,34 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       continue;
     }
     const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';
-    targetSkill.support_skills.push(note ? { id: sid, additional_text: note } : sid);
+    const entry = note ? { id: sid, additional_text: note } : sid;
+    if (!addedToSkill.has(targetSkill)) addedToSkill.set(targetSkill, new Map());
+    const addedHere = addedToSkill.get(targetSkill);
+    const placeOf = (id) => targetSkill.support_skills.findIndex((support) => normalizeSupportId(support) === id);
+    const replacedId = listOf(s.replaces_ids).find((id) => placeOf(id) >= 0);
+    if (addedHere.has(replacedId)) {
+      skip(`${label} takes only one of these, and ${addedHere.get(replacedId)} was added first.`);
+      continue;
+    }
+    if (replacedId) {
+      targetSkill.support_skills[placeOf(replacedId)] = entry;
+    } else if (targetSkill.support_skills.length < MAX_SUPPORTS) {
+      targetSkill.support_skills.push(entry);
+    } else {
+      skip(`${label} already has ${MAX_SUPPORTS} supports in this file.`);
+      continue;
+    }
+    addedHere.set(sid, String(s.name || sid));
     addedSupports += 1;
   }
 
-  // 3. Merge selected gear upgrade notes into inventory_slots (preserve existing slot metadata!)
-  for (const item of Array.isArray(added.items) ? added.items : []) {
-    if (!item || !item.inventory_id) continue;
+  // 3. Merge gear upgrade and anointment notes into inventory_slots (preserve existing slot metadata!)
+  const mergeSlotNote = (item) => {
+    if (!item || !item.inventory_id) return 0;
     const invId = String(item.inventory_id);
     const slotX = Number(item.slot_x || 0);
     const note = stripPoE2MarkupBraces(item.additional_text || '');
-    if (!note) continue;
+    if (!note) return 0;
     const idx = out.inventory_slots.findIndex(
       (s) => s && typeof s === 'object' && String(s.inventory_id || '') === invId && Number(s.slot_x || 0) === slotX
     );
@@ -185,23 +242,38 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       const prevNoteNorm = stripPoE2MarkupBraces(rawPrevNote);
       if (prevNoteNorm === note || prevNoteNorm.includes(note)) {
         // True no-op: do not mutate or strip braces from existing player note when recommendation is already present!
-        continue;
+        alreadyThere(item);
+        return 0;
       }
       const rawPrevTrimmed = rawPrevNote.trim();
       const combinedNote = !rawPrevTrimmed ? note : `${rawPrevTrimmed}\n---\n${note}`;
       out.inventory_slots[idx] = { ...prev, inventory_id: invId, slot_x: slotX, additional_text: combinedNote };
-      addedItems += 1;
     } else {
       out.inventory_slots.push({ inventory_id: invId, slot_x: slotX, additional_text: note });
-      addedItems += 1;
     }
-  }
+    return 1;
+  };
+  const mergeSlotNotes = (items) => listOf(items).reduce((count, item) => count + mergeSlotNote(item), 0);
+  const addedItems = mergeSlotNotes(added.items);
+  const addedAnoints = mergeSlotNotes(added.anoints);
 
   return {
     merged: out,
-    counts: { addedPassives, addedSupports, addedItems, skippedSupports: skippedSupportDetails.length },
+    counts: { addedPassives, removedPassives, addedSupports, addedItems, addedAnoints, skippedSupports: skippedSupportDetails.length },
     skippedSupportDetails,
+    notAdded,
   };
+}
+
+/** Puts the finished file in place in one step, or leaves nothing behind and what was there as it was. */
+function saveWhole(tmp, targetPath, content) {
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(content, null, 2), 'utf8');
+    fs.renameSync(tmp, targetPath);
+  } catch {
+    fs.rmSync(tmp, { force: true });
+    throw new Error(`${path.basename(targetPath)} could not be saved. Close other programs that use it, check that it is not read-only and that the disk is not full, then try again.`);
+  }
 }
 
 function writeOrMergeBuildFile({
@@ -213,14 +285,21 @@ function writeOrMergeBuildFile({
   addedEntries = {},
   mainSkillId = '',
   skippedSupports = [],
+  notAdded = [],
   customDir = '',
 } = {}) {
   const dir = getBuildPlannerDir(customDir);
   const dirLabel = customDir ? path.basename(dir) : EXPORTS_DIR_LABEL;
-  // Supports the PoB2 engine could not place plus those this file has no room for, in one list for the player.
-  const report = ({ counts, skippedSupportDetails }) => {
-    const all = [...(Array.isArray(skippedSupports) ? skippedSupports : []), ...skippedSupportDetails];
-    return { dir, dirLabel, counts: { ...counts, skippedSupports: all.length }, skippedSupportDetails: all };
+  // What the PoB2 engine could not place plus what this file has no room for, in one list for the player.
+  const report = (outcome) => {
+    const all = [...listOf(skippedSupports), ...outcome.skippedSupportDetails];
+    return {
+      dir,
+      dirLabel,
+      counts: { ...outcome.counts, skippedSupports: all.length },
+      skippedSupportDetails: all,
+      notAdded: [...listOf(notAdded), ...outcome.notAdded],
+    };
   };
   fs.mkdirSync(dir, { recursive: true });
   const uniqueTmp = (p) => `${p}.${process.pid}.${Date.now()}.tmp`;
@@ -231,11 +310,12 @@ function writeOrMergeBuildFile({
       return { ok: false, error: 'Select an existing .build file to update.' };
     }
     const targetPath = path.resolve(dir, safeName);
-    if (path.dirname(targetPath) !== path.resolve(dir) || !fs.existsSync(targetPath)) {
+    const sourcePath = getBuildFileDirs(customDir).map((folder) => path.resolve(folder, safeName)).find((file) => fs.existsSync(file));
+    if (path.dirname(targetPath) !== path.resolve(dir) || !sourcePath) {
       return { ok: false, error: `That .build file is no longer in ${dirLabel}.` };
     }
     try {
-      const st = fs.lstatSync(targetPath);
+      const st = fs.lstatSync(sourcePath);
       if (st.isSymbolicLink() || !st.isFile()) {
         return { ok: false, error: 'Selected .build target must be a regular file.' };
       }
@@ -244,23 +324,25 @@ function writeOrMergeBuildFile({
     }
     let existing;
     try {
-      existing = JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, ''));
+      existing = JSON.parse(fs.readFileSync(sourcePath, 'utf8').replace(/^\uFEFF/, ''));
     } catch {
       return { ok: false, error: 'Could not read that .build JSON file.' };
+    }
+    if (!isBuildObject(existing)) {
+      return { ok: false, error: 'That file is not a PoE 2 .build file this app can add to. It was left as it is.' };
     }
 
     // Require a verified backup before modifying an existing user .build file
     const backupPath = `${targetPath}.bak`;
     try {
-      fs.copyFileSync(targetPath, backupPath);
+      fs.copyFileSync(sourcePath, backupPath);
     } catch (err) {
       return { ok: false, error: `Could not back up existing .build file before merging: ${err.message}` };
     }
 
     const { merged, ...outcome } = mergeAdditionsIntoBuildJson(existing, addedEntries, mainSkillId);
     const tmp = uniqueTmp(targetPath);
-    fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
-    fs.renameSync(tmp, targetPath);
+    saveWhole(tmp, targetPath, merged);
     return {
       ok: true,
       mode: 'merge',
@@ -297,8 +379,7 @@ function writeOrMergeBuildFile({
 
   const { merged, ...outcome } = mergeAdditionsIntoBuildJson(seed, addedEntries, mainSkillId);
   const tmp = uniqueTmp(targetPath);
-  fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
-  fs.renameSync(tmp, targetPath);
+  saveWhole(tmp, targetPath, merged);
   return {
     ok: true,
     mode: 'new',

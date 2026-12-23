@@ -682,7 +682,7 @@ test('RC11 Opus P1-1 / P2-1 / Sol P1-01 / P1-04 / P1-05 / P1-06 / P2-04 / P2-07 
   assert.match(advSrc, /\.filter\(\(sk\) => !sk\.pendingNoteOnly\)/);
 
   // Sol P1-06 / P2-07 / P2-08 / P2-09 / P2-10 / P2-20:
-  assert.match(advSrc, /bState\.lastLabCalculatedScenarioKey = /);
+  assert.match(advSrc, /calcRevScenario = getScenarioKey\(\)/);
   assert.match(advSrc, /bState\.emotionPrices\.league === league/);
   assert.match(advSrc, /targetSkillGroupIndex:/);
   assert.match(advSrc, /rollbackOptimisticCoachTurn/);

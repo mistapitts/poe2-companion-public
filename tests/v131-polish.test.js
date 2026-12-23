@@ -111,7 +111,7 @@ test('Public native helper, Trade popup auto-close, URL allowlist, and Client.tx
   assert.equal(parseOutgoingTradeActionLine('[INFO Client 1] : You have entered Seller\'s Hideout.')?.type, 'hideout-teleport');
   const closed = [];
   const mgr = new TradeBrowserManager({
-    winInput: { async closeBrowserWindowHandle(h) { closed.push(h); return true; }, async focusPoe2() { return true; } },
+    winInput: { async getActiveWindowTitle() { return 'PoE2 Trade'; }, async closeBrowserWindowHandle(h) { closed.push(h); return true; }, async focusPoe2() { return true; } },
   });
   assert.equal((await mgr.openTradeUrl('https://evil.example.com/x', { preference: 'in-overlay' })).ok, false);
   // Unverified external popup ownership must NOT close arbitrary browser windows

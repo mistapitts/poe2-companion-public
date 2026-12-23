@@ -1,0 +1,64 @@
+// The level of a character never goes down. A lower one later in the game's log belongs to a new character that has the
+// name of an earlier one, and the progress saved under that name is not its own.
+
+const { isVerisiumScopeOf } = require('./login-credits');
+const { getVerisiumScopeKey } = require('./verisium-tracker');
+
+const MAX_LEVELS = 60;
+const MAX_ARCHIVED = 5;
+
+const keyOf = (name) => String(name || '').trim().toLowerCase();
+const entryOf = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : undefined);
+
+/** Where each character stood when the log mentioned it last: { level, at } by name. With `isAtLogin` it got there later than `at`. */
+function readLastLevels({ characterLevels = {}, autoCharacter, creditsBefore }) {
+  const key = keyOf(autoCharacter?.name);
+  if (!key || !(autoCharacter.level > 0) || entryOf(characterLevels, key)) return characterLevels;
+  // Settings of earlier versions hold the level of the character that was played last, and at most when its login began.
+  return { ...characterLevels, [key]: { level: autoCharacter.level, at: creditsBefore?.name === key ? creditsBefore.at || '' : '', isAtLogin: true } };
+}
+
+/**
+ * The part of the config that changes when the log shows a character with its level. `now` is the time in the log. With
+ * `startedOver` the progress of the earlier character of that name is set aside and no longer counts. `lastSeen` is then
+ * when the log mentioned that one last, or ''. `levels` are all level-ups the log has shown since the last call: a new
+ * character that was played while the app was closed can be past the level of the earlier one by now.
+ */
+function noteCharacterLevel(config, { name, level, initial = false, levels: seen = [] }, now = '') {
+  const key = keyOf(name);
+  if (!key || !(level > 0)) return { startedOver: false, patch: {} };
+  const levels = readLastLevels(config);
+  const last = entryOf(levels, key);
+  // Without a time, only what happens right now is certain to be later.
+  const isLater = !last || (last.at && now ? now > last.at : !initial);
+  // Its level is kept all the same, because another one is on screen from now on.
+  if (!isLater) return { startedOver: false, patch: levels === config.characterLevels ? {} : { characterLevels: levels } };
+  const others = Object.entries(levels).filter(([other]) => other !== key);
+  const patch = { characterLevels: Object.fromEntries([...others, [key, { level, at: now }]].slice(-MAX_LEVELS)) };
+  // The clock of the PC can go back, so what stands before the last level-up in the log is not later than it, whatever its time says.
+  const sinceLast = seen.slice(seen.findIndex((levelUp) => levelUp.level === last?.level && levelUp.at === last.at) + 1);
+  // The level-ups since a login are also those that led to the last level.
+  const wasLower = level < last?.level || (last?.at && !last.isAtLogin && sinceLast.some((levelUp) => levelUp.level < last.level && levelUp.at > last.at));
+  if (!wasLower) return { startedOver: false, patch };
+
+  const scopes = Object.entries(config.verisiumProgressByScope || {});
+  const isOld = ([scopeKey]) => isVerisiumScopeOf(scopeKey, key);
+  const kept = scopes.filter((entry) => !isOld(entry));
+  // The finds of the oldest versions belong to no name and count as long as nobody has finds of their own.
+  if (!kept.length && Object.keys(config.verisiumProgress || {}).length) kept.push([getVerisiumScopeKey('', key), {}]);
+  const archived = { name: key, level: last.level, until: now, progress: entryOf(config.characterProgress, key) || null, verisium: Object.fromEntries(scopes.filter(isOld)) };
+  return {
+    startedOver: true,
+    lastSeen: last.at,
+    patch: {
+      ...patch,
+      characterProgress: { [key]: null },
+      verisiumProgressByScope: Object.fromEntries(kept),
+      creditsBefore: config.creditsBefore?.name === key ? null : config.creditsBefore,
+      creditsTaken: Object.fromEntries(Object.entries(config.creditsTaken || {}).filter(([other]) => other !== key)),
+      archivedProgress: [...(config.archivedProgress || []), archived].slice(-MAX_ARCHIVED),
+    },
+  };
+}
+
+module.exports = { noteCharacterLevel };

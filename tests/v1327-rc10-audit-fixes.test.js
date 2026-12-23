@@ -55,7 +55,8 @@ function httpJson(port, method, urlPath, body = null, headers = {}) {
 }
 
 test('RC10 Opus P1-1 / Sol P1-1: Real PoB2 Headless Engine simulateBundle executes cleanly without req ReferenceError', async (t) => {
-  const { findPobInstallDir, Pob2HeadlessEngine } = require('../overlay/pob-engine');
+  const { findPobInstallDir } = require('../overlay/pob-engine');
+  const { PatientPob2Engine } = require('./helpers/patient-engine');
   if (!findPobInstallDir()) {
     t.skip('Path of Building 2 not installed on this runner');
     return;
@@ -76,7 +77,7 @@ test('RC10 Opus P1-1 / Sol P1-1: Real PoB2 Headless Engine simulateBundle execut
   </Items>
   <Config/>
 </PathOfBuilding2>`;
-  const engine = new Pob2HeadlessEngine();
+  const engine = new PatientPob2Engine();
   try {
     const loadRes = await engine.loadBuildXml(minimalXml, 'BundleTest', { waystoneTier: 't15' });
     assert.equal(loadRes.ok, true, `loadBuildXml failed: ${JSON.stringify(loadRes)}`);

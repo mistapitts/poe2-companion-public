@@ -383,8 +383,11 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   const visitedSet = new Set();
   const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
   let zone = '';
+  const logins = [];
   let finds = []; // since the last login; they all belong to the character the log names in the end
   let playedName = '';
+  let levels = []; // of that character in this login, in the order of the log
+  let reachedLevel = 0; // by the wanted character
   let targetCharSeen = false;
   let scannedLines = 0;
 
@@ -393,12 +396,27 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
     if (visited) visitedSet.add(visited);
     for (const id of ids) mergeEntryStatus(detected, id, { ...found, source: 'clientlog', character: name || null });
   };
-  const endSession = () => {
-    if (targetChar && playedName.toLowerCase() === targetChar) targetCharSeen = true;
-    // Without a name, nobody can tell these finds apart from another character's.
-    for (const find of finds) credit(find, playedName);
+  const endSession = (otherNames) => {
+    logins.push({ finds, playedName, levels, otherNames });
     finds = [];
     playedName = '';
+    levels = [];
+  };
+  // Any login can show who is a friend, so this waits for the end of the log.
+  const creditLogin = ({ finds: found, playedName: named, levels: loggedLevels, otherNames }) => {
+    const isAround = (other) => player.everAround.has(other.toLowerCase());
+    const name = isAround(named) && otherNames.some((other) => !isAround(other)) ? '' : named;
+    if (targetChar && name.toLowerCase() === targetChar) {
+      targetCharSeen = true;
+      // A level never goes down. This is a new character with the name of an earlier one, whose finds are not its own.
+      if (filterByChar && loggedLevels[0] < reachedLevel) {
+        for (const id of Object.keys(detected)) delete detected[id];
+        visitedSet.clear();
+      }
+      reachedLevel = loggedLevels.at(-1);
+    }
+    // Without a name, nobody can tell these finds apart from another character's.
+    for (const find of found) credit(find, name);
   };
 
   await new Promise((resolve, reject) => {
@@ -414,11 +432,15 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
 
       const change = player.read(message);
       if (change === 'logged-out') {
-        endSession();
+        endSession(player.notPlayingBefore);
         zone = '';
         return;
       }
-      if (change) playedName = player.character?.name || '';
+      if (change) {
+        const { name = '', level } = player.character || {};
+        levels = name === playedName ? [...levels, level] : [level];
+        playedName = name;
+      }
 
       const entered = readZone(message);
       if (entered) zone = entered;
@@ -439,7 +461,8 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
     });
 
     rl.on('close', () => {
-      endSession();
+      endSession(player.notPlaying);
+      logins.forEach(creditLogin);
       resolve();
     });
     rl.on('error', reject);
@@ -460,11 +483,24 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   };
 }
 
+/** Requires multi-word exact item names/zones or explicit "Rune of ..." aliases — no generic single-word false positives! */
+function namesItem(line, item) {
+  const lower = line.toLowerCase();
+  const candidates = [item.name, item.kind !== 'ancient_rune' ? item.zone : '', ...(item.aliases || [])]
+    .map((c) => String(c || '').toLowerCase().trim())
+    .filter((c) => c.length >= 6);
+  return candidates.some((cand) => {
+    if (cand.includes(' ')) return lower.includes(cand);
+    const wordRe = new RegExp(`\\b${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    return wordRe.test(lower) && /\b(?:ancient\s+rune|rune\s+of|runeshape|runeforg)/i.test(lower);
+  });
+}
+
 /**
  * Matches local OCR text captured from the in-game Runeshape Tome (B) or Verisium Anvil
  * against our fixed Verisium / Ancient Rune catalog.
- * Strict trap guard: preserves line boundaries, skips any line marked "Undiscovered" or "Locked",
- * avoids generic keyword shortcuts, and requires explicit item names.
+ * Strict trap guard: preserves line boundaries, skips any line marked "Undiscovered" or "Locked", also when the
+ * mark stands on a line of its own above or below it, avoids generic keyword shortcuts, and requires explicit item names.
  */
 function matchRuneshapeTomeOcr(rawText = '') {
   const lines = String(rawText || '')
@@ -475,37 +511,17 @@ function matchRuneshapeTomeOcr(rawText = '') {
 
   const matched = [];
   const seenIds = new Set();
-  let undiscoveredLines = 0;
+  const isMarked = (line) => /\bundiscovered\b|\blocked\b|\bnot yet discovered\b|\?\?\?/i.test(line);
+  const isMarkOnly = (line) => isMarked(line) && !VERISIUM_CATALOG.some((item) => namesItem(line, item));
+  const undiscoveredLines = lines.filter(isMarked).length;
 
-  for (const line of lines) {
-    const lower = line.toLowerCase();
-    if (/\bundiscovered\b|\blocked\b|\bnot yet discovered\b|\?\?\?/i.test(lower)) {
-      undiscoveredLines += 1;
-      continue;
-    }
+  for (const [i, line] of lines.entries()) {
+    // The mark may belong to the name above it or to the one below it.
+    if (isMarked(line) || isMarkOnly(lines[i - 1] || '') || isMarkOnly(lines[i + 1] || '')) continue;
 
     for (const item of VERISIUM_CATALOG) {
       if (seenIds.has(item.id)) continue;
-      // Require multi-word exact item names/zones or explicit "Rune of ..." aliases — no generic single-word false positives!
-      const candidates = [item.name, item.kind !== 'ancient_rune' ? item.zone : '', ...(item.aliases || [])]
-        .map((c) => String(c || '').toLowerCase().trim())
-        .filter((c) => c.length >= 6);
-
-      let hit = false;
-      for (const cand of candidates) {
-        if (!cand.includes(' ')) {
-          const wordRe = new RegExp(`\\b${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-          if (wordRe.test(lower) && /\b(?:ancient\s+rune|rune\s+of|runeshape|runeforg)/i.test(lower)) {
-            hit = true;
-            break;
-          }
-        } else if (lower.includes(cand)) {
-          hit = true;
-          break;
-        }
-      }
-
-      if (hit) {
+      if (namesItem(line, item)) {
         seenIds.add(item.id);
         matched.push({
           id: item.id,

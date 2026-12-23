@@ -4,6 +4,8 @@
 
 A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**. It reads plain-text game logs, uses manual focused-window actions, and can save Build Planner files for you to copy into the game.
 
+> **You need Windows 10 or 11 and Path of Exile 2 set to English.** The app reads items, the game log and the pause menu as English text, so price checks, zone tracking and Auto-Pause do not work with another game language. The Steam version and GGG's own version of the game are both supported.
+
 **Works 100% free with zero AI** (local Headless Path of Building 2, offline PoB2 math Upgrade Shopper blueprints & Trade search links, Price Check + Rare Auto-Pricer, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI & live Upgrade Shopper Trade listing enrichment via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
 ## Two Ways to Power AI (API Key Is 100% Optional!)
@@ -26,7 +28,7 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 | Platform | Text | Screenshots (Vision) | Voice Recording | Live Model Dropdown | Extra Perks |
 |---|:---:|:---:|:---:|:---:|---|
 | **Google Gemini** | ✅ | ✅ | ✅ Native | ✅ | Optional live Google Search grounding |
-| **OpenAI (ChatGPT)** | ✅ | ✅ | ✅ Whisper | ✅ | Supports GPT-4o, GPT-5, o1/o3/o4 models |
+| **OpenAI (ChatGPT)** | ✅ | ✅ | ✅ Turned into text | ✅ | Supports GPT-4o, GPT-5, o1/o3/o4 models |
 | **Anthropic (Claude)** | ✅ | ✅ | — | ✅ | Live Claude model list |
 | **xAI (Grok)** | ✅ | ✅ | — | ✅ | Live Grok model list |
 | **OpenRouter** | ✅ | ✅ | — | ✅ | 100+ models with search filter |
@@ -38,9 +40,9 @@ Pick your preferred platform in the **🔑 AI Setup** tab, paste your API key, a
 
 ## Core Features
 
-- **Build Advisor & Local Headless Path of Building 2 (Zero AI Required):** Imports your character via PoB2 and runs real local PoB2 calculations for top support gems (with gem tier tags), passive/anoint picks, and gear bottlenecks — plus build-filtered socketable runes & soul cores.
+- **Build Advisor & Local Headless Path of Building 2 (Zero AI Required):** Imports your character via PoB2 and runs real local PoB2 calculations for top support gems (with gem tier tags), passive/anoint picks, and gear bottlenecks — plus build-filtered socketable runes & soul cores. It uses the free Path of Building 2 program on your PC; if you don't have it, the app can download its official installer for you (about 450 MB).
 - **Upgrade Shopper (A/B/C/D) & Whisper Price-Fix Risk %:** Works offline at `$0` with local PoB2 math upgrade blueprints and pre-filtered Trade search links — and when an AI key or Local Agent is connected, enriches each option with live PoE 2 Trade listings, PoB2 DPS/EHP & resistance diffs, **Instant Hideout vs. Direct Whisper** filtering, seller-specific Trade links, and heuristic **Whisper Price-Fix Risk %** scoring (collapsing likely price-fixers automatically).
-- **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and PoB2 + Upgrade Shopper context. Review attached images before sending. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
+- **Optional AI Build Coach & Quick Ask AI (`Alt+Q` / `Alt+S` / `Alt+A`, or `F9` / `F10` / `F11` with WASD):** Voice or text questions with hovered item stats, `Ctrl+V` screenshot paste, and PoB2 + Upgrade Shopper context. Review attached images before sending. Save any answer to your built-in **Personal PoE2 Knowledge Base** for instant `$0` repeat lookups.
 - **Awakened-Style Price Check & Waystone Danger Scanner (`Ctrl+D` or `F2` on WASD):** Press `Ctrl+D` (automatically defaults to `F2` when PoE 2 WASD movement is detected — customizable anytime in Settings) on any item (including Magic items, Relics, Forgemarks, chat-linked items, or Waystones) to check live official PoE2 Trade listings with seller-specific Trade links, Weapon DPS / Waystone stats, and dangerous Waystone mods highlighted in red. Press the hotkey without hovering an item to reopen your last tab.
 - **Smart 6-Act Quest & Zone GPS + 📖 PoE2 1.0 Guide:** Tracks your visited zones & active quest **per character** across all **6 PoE2 1.0 Acts** (Acts 1–4 + Act 5 Oriath + Act 6 The Beast & Nexus + Endgame Atlas & Conquerors Castles). Includes collapsible boss attack tips (with lethal cues), Permanent Buffs checklist, Ascendancy Trials, and Act 4 Verisium guide — auto-syncs fresh 1.0 guide updates from GitHub with **no reinstall required**.
 - **Economy Overview (Data via poe.ninja) & Custom Regex Filter Creator:** PoE2 economy categories from poe.ninja with instant cross-tab search, plus a shortest-safe-phrasing Regex Filter Creator with 250-character warning and saved Waystone Danger presets.
@@ -90,13 +92,15 @@ The installer, portable app and `.zip` land in `dist\` with the version in their
 | Hotkey | Action |
 |---|---|
 | `Ctrl + D` *(auto-switches to `F2` with WASD)* | Open overlay / Price Check hovered item (or chat-linked item) + Waystone Danger |
-| `Alt + Q` | Grab hovered item → Ask AI |
-| `Alt + S` | Snap screenshot → Ask AI |
-| `Alt + A` | Grab BOTH hovered item + screenshot → Ask AI |
+| `Alt + Q` *(auto-switches to `F9` with WASD)* | Grab hovered item → Ask AI |
+| `Alt + S` *(auto-switches to `F10` with WASD)* | Snap screenshot → Ask AI |
+| `Alt + A` *(auto-switches to `F11` with WASD)* | Grab BOTH hovered item + screenshot → Ask AI |
 | `Alt + C` | Toggle Connected Zone Rewards on the Zone HUD |
 | `Alt + L` | Move & Resize any floating HUD widget |
 | `Alt + H` | Open Knowledge Base, Regex Creator, Trials & Settings |
 | `F5` / `F6` / `F7` / `F8` | Customizable PoE2-only chat commands (`/hideout`, `/deaths`, `/remaining`) |
+
+Hotkeys only work while Path of Exile 2 or the overlay is the active window, so other programs keep their keys. (`Alt+H` works everywhere if you turn off *Only show floating HUD while Path of Exile 2 is active* in Settings.) With WASD movement, holding `Alt` to see items on the ground and then walking would open Ask AI, which is why those three keys switch to function keys. You can choose your own price-check, Ask AI and chat keys in Settings.
 
 ---
 

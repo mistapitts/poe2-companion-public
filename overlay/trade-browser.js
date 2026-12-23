@@ -101,6 +101,10 @@ function resolveTradeBrowserInfo(preference = 'system', detected = null) {
   return { mode: 'system', id: 'system', label: 'Default Browser', browser: null };
 }
 
+// The window of the overlay itself. A folder or a web page can have "PoE2 Companion" in its title as well.
+const OVERLAY_TITLE_RE = /^poe2 companion(?: overlay)?$/i;
+const TRADE_TITLE_RE = /(?:Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)/i;
+const AUTO_CLOSE_MS = 5 * 60 * 1000;
 const ALLOWED_TRADE_URL_RE = /^https:\/\/(?:www\.)?(?:pathofexile\.com\/trade2\/|pathofexile2\.com\/trade)/i;
 const ALLOWED_IN_OVERLAY_HOSTS = new Set([
   'pathofexile.com',
@@ -135,6 +139,7 @@ class TradeBrowserManager {
     this.BrowserWindow = BrowserWindow;
     this.shell = shell;
     this.activePopup = null; // { mode: 'in-overlay'|'external', win?, hwnd?, openedAt }
+    this._pagesStarted = 0; // how often the window inside the app began to open a page
     this.detected = detectInstalledBrowsers();
   }
 
@@ -158,11 +163,14 @@ class TradeBrowserManager {
   }
 
   async _loadTradePage(win, url, label) {
+    const myLoad = (this._lastLoad = (this._lastLoad || 0) + 1);
+    const startedBefore = this._pagesStarted;
     try {
       await win.loadURL(url);
     } catch (err) {
-      // Another page was opened in the window meanwhile, or the player closed it.
-      const isReplaced = err?.code === 'ERR_ABORTED' || win.isDestroyed();
+      // An aborted page is only fine when another one was opened in its place (a sign-in, or the next search).
+      const isReplaced = win.isDestroyed() ||
+        (err?.code === 'ERR_ABORTED' && (myLoad !== this._lastLoad || this._pagesStarted > startedBefore + 1));
       if (!isReplaced) {
         win.close();
         return { ok: false, error: `The Trade page could not be loaded (${err?.code || err?.message || 'unknown error'}). Check your internet connection and try again.` };
@@ -222,6 +230,9 @@ class TradeBrowserManager {
           this.shell.openExternal(nextUrl).catch(() => {});
         }
         return { action: 'deny' };
+      });
+      win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) this._pagesStarted += 1;
       });
       win.webContents.on('will-navigate', (ev, nextUrl) => {
         if (!isAllowedInOverlayNav(nextUrl)) {
@@ -323,7 +334,7 @@ class TradeBrowserManager {
         entry.hwnd &&
         !beforeHandles.has(entry.hwnd) &&
         Number(entry.pid) === Number(popupRecord.pid) &&
-        /(?:Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)/i.test(String(entry.title || ''))
+        TRADE_TITLE_RE.test(String(entry.title || ''))
       ));
       if (owned.length === 1) {
         popupRecord.hwnd = owned[0].hwnd;
@@ -334,34 +345,36 @@ class TradeBrowserManager {
   }
 
   async handleTradeActionDetected({ autoClose = true } = {}) {
-    if (!autoClose || !this.activePopup) return false;
-    // Only auto-close popups opened within the last 5 minutes
-    if (Date.now() - (this.activePopup.openedAt || 0) > 5 * 60 * 1000) {
-      this.activePopup = null;
-      return false;
-    }
-
     const popup = this.activePopup;
+    // A window that has been open for longer is not about this trade any more. It stays open, and stays ours.
+    if (!autoClose || !popup || Date.now() - (popup.openedAt || 0) > AUTO_CLOSE_MS) return false;
     this.activePopup = null;
-    let closed = false;
 
     if (popup.mode === 'in-overlay' && popup.win && !popup.win.isDestroyed()) {
+      await this._returnToGame(popup.win.isFocused());
       try {
         popup.win.close();
-        closed = true;
+        return true;
       } catch {
-        // ignore
+        return false;
       }
-    } else if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
-      closed = await this.winInput.closeBrowserWindowHandle(`${popup.hwnd};${popup.pid}`).catch(() => false);
     }
+    if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
+      await this._returnToGame(false);
+      return this.winInput.closeBrowserWindowHandle(`${popup.hwnd};${popup.pid}`).catch(() => false);
+    }
+    return false;
+  }
 
-    if (closed && this.winInput) {
-      setTimeout(() => {
-        this.winInput.focusPoe2().catch(() => {});
-      }, 120);
+  /**
+   * Brings the game to the front if the Trade page or the overlay is there now. A player who has gone on to another
+   * program is left alone. It happens before the window closes, because then Windows picks the next one by itself.
+   */
+  async _returnToGame(isTradePageInFront) {
+    const title = String(await this.winInput?.getActiveWindowTitle().catch(() => '') || '').trim();
+    if (isTradePageInFront || TRADE_TITLE_RE.test(title) || /poe2 trade/i.test(title) || OVERLAY_TITLE_RE.test(title)) {
+      await this.winInput?.focusPoe2().catch(() => {});
     }
-    return closed;
   }
 
   dispose() {
@@ -377,6 +390,7 @@ class TradeBrowserManager {
 }
 
 module.exports = {
+  OVERLAY_TITLE_RE,
   detectInstalledBrowsers,
   resolveTradeBrowserInfo,
   TradeBrowserManager,

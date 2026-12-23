@@ -58,7 +58,7 @@ test('Public Build Coach archives chat history locally and has zero silent phone
   assert.match(srv, /formatShopperPlanForCoach/);
   assert.match(srv, /normalizeCoachAppFeedback/);
   assert.match(srv, /normalizeRecommendedMainSkills/);
-  assert.match(srv, /safeParseCoachJson/);
+  assert.match(srv, /parseStructuredCoachJson/);
   assert.match(srv, /edition: 'public'/);
   assert.ok(!srv.includes('build-coach-audit'), 'Public server must NEVER phone home or file remote Squad ideas');
 

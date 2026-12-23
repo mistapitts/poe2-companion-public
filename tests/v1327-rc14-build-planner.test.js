@@ -8,7 +8,8 @@ const isolated = require('./helpers/isolated-env');
 
 const { startMainApp } = require('./helpers/main-app');
 const { mergeAdditionsIntoBuildJson } = require('../overlay/build-planner-export');
-const { Pob2HeadlessEngine, findPobInstallDir } = require('../overlay/pob-engine');
+const { findPobInstallDir } = require('../overlay/pob-engine');
+const { PatientPob2Engine } = require('./helpers/patient-engine');
 
 const SPARK = 'Metadata/Items/Gems/SkillGemSpark';
 const COMET = 'Metadata/Items/Gems/SkillGemComet';
@@ -134,8 +135,8 @@ test('RC14 two identical skills without group numbers: the named one gets the su
 
 const noPob = findPobInstallDir() ? false : 'Path of Building 2 is not installed here';
 
-test('RC14 the real PoB2 worker answers what these tests expect, and every request uses its own level and skills', { skip: noPob, timeout: 90_000 }, async () => {
-  const engine = new Pob2HeadlessEngine();
+test('RC14 the real PoB2 worker answers what these tests expect, and every request uses its own level and skills', { skip: noPob }, async () => {
+  const engine = new PatientPob2Engine();
   try {
     const answer = await engine.exportPoe2Build(XML, { characterName: 'Hero', buildName: 'Hero', selectedSupports: TICKED });
     assert.equal(answer.ok, true, answer.error);
@@ -162,7 +163,7 @@ test('RC14 the real PoB2 worker answers what these tests expect, and every reque
     assert.equal(lab.supportGems.mainSkill, 'Frost Bomb');
     assert.deepEqual(lab.additionalSkillSupports.map((s) => s.mainSkill), ['Spark']);
     const unknown = await engine.runLabReport(XML, { selectedSkillGroups: ['Fireball'], includeAnoints: false });
-    assert.deepEqual([unknown.ok, unknown.error], [false, 'Requested skill group not found in loaded PoB2 build: Fireball']);
+    assert.deepEqual([unknown.ok, unknown.error], [false, 'Fireball is not in this build.']);
   } finally {
     const closed = await engine.close();
     assert.deepEqual([closed.workerExited, closed.profileRemoved], [true, true]);

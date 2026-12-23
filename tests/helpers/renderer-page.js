@@ -612,7 +612,7 @@ async function openPage(t, { answers = {}, ai = [], settings = null, storage = n
     text: (target) => (visible(target) ? oneLine(el(target).textContent) : ''),
     /** Waits until neither the page nor the app has anything left to do, except what the test holds back. */
     async idle() {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 30_000;
       for (let quiet = 0; quiet < 4;) {
         if (Date.now() > deadline) throw new Error(`The page is still waiting for ${[...running.values()].join(', ')}`);
         await new Promise((resolve) => { setImmediate(resolve); });

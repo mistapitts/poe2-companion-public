@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
-const { CharacterTracker, PLAYER_CHAT_RE, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
+const { CharacterTracker, PLAYER_CHAT_RE, isEnglishClient, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
 const { parseVerisiumLine } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
@@ -37,6 +37,11 @@ const PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD = {
   "oriana's dream": 'a6_oriana_sp',
   'nexus of nightmare': 'a6_the_beast_sp',
 };
+
+const MAX_ZONES_PER_LOGIN = 200;
+const LOG_CHOICE_INTERVAL_MS = 10_000;
+// Two installations may both have written lately. Without a running game only a clearly newer log is a reason to change.
+const CLEARLY_NEWER_MS = 60_000;
 
 // Canonical zone names in these rules are the names used by campaign_zones.json.
 // These two legacy Client.txt aliases are retained for existing integrations.
@@ -99,7 +104,7 @@ const QUEST_DIALOGUE_RULES = [
     re: /^(?:Count Geonor|The Hooded One):\s*(?:.*(?:the wolf is slain|Geonor is dead|Count is dead|travel east to the Vastiri|to the Vastiri Desert).*)/i,
     allowedZones: ['Ogham Manor'],
     completedZone: 'Ogham Manor',
-    nextZone: 'The Ardura Caravan',
+    nextZone: 'Vastiri Outskirts',
     reason: 'Defeated Count Geonor in Ogham Manor',
     phase: 'complete', completedPrerequisites: ACT1_MANOR_PREREQUISITES,
   },
@@ -138,7 +143,7 @@ const QUEST_DIALOGUE_RULES = [
     ACT1_VILLAGE_PREREQUISITES, 'complete', 'https://poe2db.tw/us/Leitis — Return to Clearfell'),
   dialogueRule('Count Geonor', /^Ogham is mine[!.]?$/i, ['Ogham Manor'], 'The Manor Ramparts', 'Ogham Manor',
     ACT1_MANOR_PREREQUISITES.filter(name => name !== 'The Manor Ramparts'), 'encounter', 'https://poe2db.tw/us/Count_Geonor — Count_Skill_AttackLine_2'),
-  dialogueRule('The Hooded One', /\breturn to Clearfell\b/i, ['Ogham Manor'], 'Ogham Manor', 'The Ardura Caravan',
+  dialogueRule('The Hooded One', /\breturn to Clearfell\b/i, ['Ogham Manor'], 'Ogham Manor', 'Vastiri Outskirts',
     ACT1_MANOR_PREREQUISITES, 'complete', 'https://poe2db.tw/us/The_Hooded_One — HoodedOneGeonorDeathSequenceFifth'),
 
   // Act 2: the three horn ingredients are independent before their convergence.
@@ -293,16 +298,36 @@ function parseQuestAndBuffEventLine(line, currentZone = '') {
   return null;
 }
 
-function findClientLogPath(customPath = '', runningExePath = '') {
-  if (customPath && fs.existsSync(customPath)) return customPath;
+/** When a log was last written to, or 0 when there is no such file. */
+function lastWrittenAt(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() ? stat.mtimeMs : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const logPathOf = (exePath) => path.join(path.dirname(exePath), 'logs', 'Client.txt');
+
+/** The log the player chose, also when they chose the folder it is in, or null. */
+function findCustomLogPath(customPath) {
+  // "Copy as path" in Windows adds quotes, and some enter the game's program instead of its folder.
+  const entered = String(customPath || '').trim().replace(/^"(.*)"$/, '$1');
+  if (!entered) return null;
+  const place = /\.exe$/i.test(entered) ? path.dirname(entered) : entered;
+  return [place, path.join(place, 'Client.txt'), path.join(place, 'logs', 'Client.txt')].find(lastWrittenAt) || null;
+}
+
+function findClientLogPath(customPath = '', runningExePath = '', usualPaths = DEFAULT_CLIENT_LOG_PATHS) {
+  const custom = findCustomLogPath(customPath);
+  if (custom) return custom;
   if (runningExePath) {
-    const fromProc = path.join(path.dirname(runningExePath), 'logs', 'Client.txt');
-    if (fs.existsSync(fromProc)) return fromProc;
+    const fromProc = logPathOf(runningExePath);
+    if (lastWrittenAt(fromProc)) return fromProc;
   }
-  for (const candidate of DEFAULT_CLIENT_LOG_PATHS) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
+  // Another installation may be there that is no longer played.
+  return usualPaths.filter(lastWrittenAt).sort((a, b) => lastWrittenAt(b) - lastWrittenAt(a))[0] || null;
 }
 
 const parseZoneFromLine = (line) => readZone(readLogMessage(line)) || null;
@@ -347,18 +372,24 @@ function parseOutgoingTradeActionLine(line) {
 }
 
 class ClientLogWatcher extends EventEmitter {
-  /** `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker. */
-  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false } = {}) {
+  /**
+   * `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker.
+   * `collectedRewards(name)` lists the ids of the rewards a character is known to have.
+   */
+  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false, collectedRewards = () => [] } = {}) {
     super();
     this.customPath = customPath;
     this.getRunningExeFn = getRunningExeFn;
     this._lastCharacter = lastCharacter;
     this._isOwnCharacter = isOwnCharacter;
+    this._collectedRewards = collectedRewards;
     this.filePath = null;
     this._lastFilePath = null;
     this.offset = 0;
     this.timer = null;
     this._generation = 0;
+    this._polling = null;
+    this._logChosenAt = Date.now();
     this._forgetSession();
   }
 
@@ -372,18 +403,46 @@ class ClientLogWatcher extends EventEmitter {
     this.currentZone = '';
     this._loginSince = ''; // when this login began, or how far back it is known
     this._lastTime = '';
-    this._forgetRewards();
+    this._levelsSeen = []; // level-ups that listeners have not heard of yet
+    this._forgetLogin();
   }
 
-  // Rewards logged since the last login all belong to one character: the one the log names in the end.
-  _forgetRewards() {
+  // What was logged since the last login all belongs to one character: the one the log names in the end.
+  _forgetLogin() {
     this._rewards = [];
     this._rewardedName = '';
+    this._zones = [];
+    this._usedBooks = new Set(); // reward ids of the zones in which a +2 book was used
+    this._leftBooks = new Set(); // and of those that were left without using one
+  }
+
+  /** `zone` is where the player went, `from` where they were. */
+  _noteZone(zone, from) {
+    // In the order of the latest visit, like the saved ones: the guide follows the zone that was visited last.
+    this._zones = [...this._zones.filter((visited) => visited !== zone), zone].slice(-MAX_ZONES_PER_LOGIN);
+    const bookLeft = zone !== from && PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD[from.toLowerCase()];
+    if (bookLeft && !this._usedBooks.has(bookLeft)) this._leftBooks.add(bookLeft);
+  }
+
+  /**
+   * All +2 books log the same words. A book that is used in the zone of another one, while an earlier one may still be
+   * in the bags, could be either.
+   */
+  _checkBook(event) {
+    if (event?.kind !== 'reward') return event;
+    const { rewardId, ...rest } = event;
+    const collected = this._collectedRewards(this.character?.name || '') || [];
+    const mayBeEarlier = [...this._leftBooks].some((id) => id !== rewardId && !collected.includes(id));
+    if (mayBeEarlier) return { ...rest, kind: 'reward-prompt' };
+    this._usedBooks.add(rewardId);
+    this._leftBooks.delete(rewardId);
+    return event;
   }
 
   _useFile(filePath) {
     if (filePath !== this.filePath) {
       this._forgetSession();
+      this._isToldEnglish = true;
       this.offset = 0;
       this._fileIdentity = null;
       this._resetStreamBuffer();
@@ -395,16 +454,18 @@ class ClientLogWatcher extends EventEmitter {
     this._lastFilePath = filePath;
   }
 
-  async _resolveFilePath() {
-    let exePath = '';
-    if (typeof this.getRunningExeFn === 'function') {
-      try {
-        exePath = await this.getRunningExeFn();
-      } catch {
-        exePath = '';
-      }
+  async _getRunningExe() {
+    if (typeof this.getRunningExeFn !== 'function') return '';
+    try {
+      return (await this.getRunningExeFn()) || '';
+    } catch {
+      return '';
     }
-    return findClientLogPath(this.customPath, exePath);
+  }
+
+  async _resolveFilePath() {
+    this._logChosenAt = Date.now();
+    return findClientLogPath(this.customPath, await this._getRunningExe());
   }
 
   _readFileHeaderFromFd(fd, size) {
@@ -496,10 +557,13 @@ class ClientLogWatcher extends EventEmitter {
       } finally {
         fs.closeSync(fd);
       }
+      this._isTailMissing = false;
     } catch {
       tail = Buffer.alloc(0);
       this.offset = 0;
       this._fileIdentity = null;
+      // Whatever is in the file now was written before the app looked at it, also when it can only be read later.
+      this._isTailMissing = true;
     }
     this._feedBuffer(tail, true, unnamedReason);
   }
@@ -515,7 +579,10 @@ class ClientLogWatcher extends EventEmitter {
     } else {
       this.emit('character-reset', { path: null, reason: 'no-log' });
     }
-    this.timer = setInterval(() => this._poll(), 1200);
+    this.timer = setInterval(() => {
+      this._poll();
+      this._followPlayedLog();
+    }, 1200);
   }
 
   setPath(newPath) {
@@ -523,11 +590,49 @@ class ClientLogWatcher extends EventEmitter {
     return this.start();
   }
 
-  async _poll() {
-    if (this._polling) return;
+  /** Resolves, and never rejects, once every line that is in the log now has been read and its events were sent. */
+  async refreshNow() {
+    const { filePath, _generation: generation } = this;
+    if (!filePath || !this.timer) return;
+    let size = 0;
+    try {
+      ({ size } = await fs.promises.stat(filePath));
+    } catch {
+      return;
+    }
+    // A poll that is already running may have looked at the file before that.
+    await this._polling;
+    let readBefore = -1;
+    while (this._generation === generation && this.filePath === filePath && this.offset !== size && this.offset !== readBefore) {
+      readBefore = this.offset;
+      await this._poll();
+    }
+  }
+
+  _poll() {
+    this._polling ||= this._readNews().finally(() => { this._polling = null; });
+    return this._polling;
+  }
+
+  /** Goes over to the log of another installation when that is the one being played now. */
+  async _followPlayedLog() {
+    if (Date.now() - this._logChosenAt < LOG_CHOICE_INTERVAL_MS) return;
+    const { filePath, _generation: generation } = this;
+    if (!filePath || filePath === findCustomLogPath(this.customPath)) return;
+    this._logChosenAt = Date.now();
+    const exePath = await this._getRunningExe();
+    if (generation !== this._generation || filePath !== this.filePath) return;
+    const best = findClientLogPath(this.customPath, exePath);
+    if (!best || best === filePath) return;
+    const isPlayed = Boolean(exePath) && best === logPathOf(exePath);
+    if (lastWrittenAt(best) <= lastWrittenAt(filePath) + (isPlayed ? 0 : CLEARLY_NEWER_MS)) return;
+    this._useFile(best);
+    this._readTailAndParse(best, 'discovered-unverified');
+  }
+
+  async _readNews() {
     const myGen = this._generation;
     const polledPath = this.filePath;
-    this._polling = true;
     try {
       if (!polledPath || !fs.existsSync(polledPath)) {
         const discovered = await this._resolveFilePath();
@@ -555,6 +660,10 @@ class ClientLogWatcher extends EventEmitter {
           this._useFile(null);
           this.emit('character-reset', { path: null, reason: 'source-lost' });
         }
+        return;
+      }
+      if (this._isTailMissing) {
+        this._readTailAndParse(polledPath, '');
         return;
       }
 
@@ -590,10 +699,10 @@ class ClientLogWatcher extends EventEmitter {
             birthtimeMs: Math.round(stat.birthtimeMs || 0),
             head: curHead,
           };
-          this.offset = Math.max(0, stat.size - 256 * 1024);
+          this.offset = 0;
           this._resetStreamBuffer();
           if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
-          if (fileReplaced && stat.size > 0) {
+          if (stat.size > 0) {
             // Read tail directly from this verified open handle through the shared streaming decoder + line buffer
             const startPos = Math.max(0, stat.size - 524288);
             const tBuf = Buffer.alloc(stat.size - startPos);
@@ -629,8 +738,6 @@ class ClientLogWatcher extends EventEmitter {
       this._feedBuffer(chunkBuf.subarray(0, bytesRead), false);
     } catch {
       // Ignore transient lock
-    } finally {
-      this._polling = false;
     }
   }
 
@@ -645,6 +752,7 @@ class ClientLogWatcher extends EventEmitter {
     let zone = '';
     const earned = [];
     let earnedBeforeLogin = 0;
+    let isEnglish = null; // as far as the latest line tells
 
     for (const line of text.split(/\r?\n/)) {
       const message = readLogMessage(line);
@@ -652,21 +760,23 @@ class ClientLogWatcher extends EventEmitter {
 
       this._lastTime = readLogTime(line) || this._lastTime;
       this._loginSince ||= this._lastTime;
-      const change = this._player.read(message);
+      isEnglish = isEnglishClient(message) ?? isEnglish;
+      const change = this._player.read(message, this._lastTime);
       if (change === 'logged-out') {
         // Said now, because what comes next belongs to another login.
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
-        if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: [...this._player.otherPlayers], player, since: this._loginSince, until: this._lastTime });
+        if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
         this._loginSince = this._lastTime;
         loggedOut = true;
         resetReason = 'character-select';
         zone = '';
         this.currentZone = '';
-        this._forgetRewards();
+        this._forgetLogin();
         earnedBeforeLogin = earned.length;
         continue;
       }
       if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
+      if (change === 'named') this._levelsSeen.push({ name: this.character.name, level: this.character.level, at: this._player.characterTime });
       const isAnotherName = change === 'named' && this.character.name !== this._rewardedName;
       if (change === 'mistaken' || isAnotherName) {
         // What this chunk already gave to the name before was not theirs.
@@ -679,7 +789,13 @@ class ClientLogWatcher extends EventEmitter {
           earned.push({ type, event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }
       }
-      zone = readZone(message) || zone;
+      const entered = readZone(message);
+      if (entered) {
+        this._noteZone(entered, zone || this.currentZone);
+        zone = entered;
+      }
+      const here = zone || this.currentZone;
+      const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
       if (initial) continue;
 
       const whisper = parseWhisperLine(line);
@@ -687,9 +803,8 @@ class ClientLogWatcher extends EventEmitter {
       const tradeAction = parseOutgoingTradeActionLine(line);
       if (tradeAction) this.emit('trade-action', tradeAction);
 
-      const here = zone || this.currentZone;
       const characterName = this.character?.name || '';
-      for (const [type, event] of [['verisium', parseVerisiumLine(line, here)], ['quest-progress', parseQuestAndBuffEventLine(line, here)]]) {
+      for (const [type, event] of [['verisium', parseVerisiumLine(line, here)], ['quest-progress', questEvent]]) {
         if (!event) continue;
         earned.push({ type, event: { ...event, characterName, unverifiedCharacter: !characterName } });
         this._rewards.push({ type, event });
@@ -699,20 +814,29 @@ class ClientLogWatcher extends EventEmitter {
     // Listeners hear who is playing first, then where, then what was earned. Otherwise a reset would wipe
     // a zone that was entered after it, or a reward could reach the previous character.
     const now = this.character;
-    const login = { otherPlayers: this._player.notPlaying, strangers: [...this._player.otherPlayers], since: this._loginSince };
+    const login = { otherPlayers: this._player.notPlaying, strangers: this._player.strangers, since: this._loginSince };
     if (!now && (before || unnamedReason)) {
       this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
     const newlyNamed = Boolean(now && (!before || loggedOut || now.name !== before.name));
     if (now && (newlyNamed || now.className !== before.className || now.level !== before.level)) {
-      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._lastTime, ...login });
+      const levels = this._levelsSeen.filter(({ name }) => name === now.name);
+      this._levelsSeen = this._levelsSeen.filter(({ name }) => name !== now.name);
+      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: [...this._zones], ...login });
     }
     const here = zone || this.currentZone;
-    if (here && (here !== this.currentZone || newlyNamed)) {
+    // The page starts without a zone for every other character, also when a friend was taken for the player before.
+    const wasMistaken = Boolean(before && !now && !loggedOut);
+    if (here && (here !== this.currentZone || newlyNamed || wasMistaken)) {
       this.currentZone = here;
       this.emit('zone', { zone: here, initial });
     }
     for (const { type, event } of earned) this.emit(type, event);
+    // An English game is only worth a word after another language.
+    if (isEnglish !== null && isEnglish !== this._isToldEnglish) {
+      this._isToldEnglish = isEnglish;
+      this.emit('game-language', { english: isEnglish });
+    }
   }
 
   stop() {

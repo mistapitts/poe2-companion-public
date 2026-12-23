@@ -1,4 +1,4 @@
-# Path of Exile 2 (1.0 Conquerors of Wraeclast) — Permanent Campaign Buffs (Acts 1–6)
+# Path of Exile 2 (1.0 Conquerors of Wraeclast) — Permanent Buffs (Acts 1–6 & Endgame)
 
 ## Act 1 - Clearfell, Freythorn & Ogham Manor Permanent Buffs
 Zone: Clearfell, Hunting Grounds, Freythorn, Ogham Farmlands, Ogham Village, Ogham Manor
@@ -37,7 +37,7 @@ Tags: act 3, spirit, gemrot skull, fire resistance, reforging bench, passive poi
 ## Act 4 - Karui Archipelago Permanent Buffs & Tattoos
 Zone: Isle of Kin, Whakapanu Island, Halls of the Dead, Trial of the Ancestors, Eye of Hinekora, Abandoned Prison, Journey's End
 Tags: act 4, tattoos, mana, flask recovery, passive points, respec
-- **Blind Beast (Isle of Kin):** Optional side boss reward (check live in-game quest reward text).
+- **Blind Beast (Isle of Kin):** Optional side boss. Quest reward: Sulphite Potion and an Uncut Skill Gem (Level 12); Path of Building 2 does not count it as a permanent bonus.
 - **Shark Fin / Whakapanu Lesson (Whakapanu Island):** Turn in to choose **Kaom's Lesson** or **Rakiata's Lesson** (permanent defensive/combat choice — does **not** grant +2 passive points; total campaign Weapon Set Passive Skill Points across Acts 1–6 is **24**).
 - **Karui Tattoo Shrines (Halls of the Dead):** Choose 3 paired tattoos (**Tawhoa** Dex/Lightning, **Tasalio** Int/Cold, **Ngamahu** Str/Fire — respeccable in 1.0!).
 - **Trial of the Ancestors / Hinekora (Trial of the Ancestors):** +2 Weapon Set Passive Skill Points.
@@ -45,12 +45,25 @@ Tags: act 4, tattoos, mana, flask recovery, passive points, respec
 - **Goddess of Justice (Abandoned Prison):** Choose **+30% Life Recovery from Flasks** OR **+30% Mana Recovery from Flasks** (respeccable in 1.0!).
 - **Journey's End Side Encounter (Journey's End):** +2 Weapon Set Passive Skill Points.
 
-## Act 5 & Act 6 - Oriath & Dreams Permanent Buffs
-Zone: The Cisterns, The Grand Arena, Blighted Crypt, Den of Pleasure, Oriana's Dream, Nexus of Nightmare, The Ziggurat Refuge
-Tags: act 5, act 6, oriath, spirit, gemcrust skull, max life, passive points
+## Act 5 - Oriath Permanent Buffs
+Zone: The Cisterns, The Grand Arena, Blighted Crypt, Den of Pleasure
+Tags: act 5, oriath, spirit, gemcrust skull, max life, passive points
 - **Restoring the Supply / Waterwheel (The Cisterns → Elwynian's Mysterious Vial):** +5% Increased Maximum Life (Permanent).
 - **Thrax, Cyclops of Trarthus (The Grand Arena):** +2 Weapon Set Passive Skill Points.
 - **Blighted Crypt (side area off The Hallowed Tombs):** **Gemcrust Skull** → **+40 Permanent Maximum Spirit** (brings total campaign Spirit to **100**!).
 - **Armando, the Showman (Den of Pleasure):** +2 Weapon Set Passive Skill Points.
+
+## Act 6 - Dreams & The Beast Permanent Buffs
+Zone: Oriana's Dream, Nexus of Nightmare, The Ziggurat Refuge
+Tags: act 6, oriana, the beast, doryani, passive points
 - **Oriana, the Fractured (Oriana's Dream):** +2 Weapon Set Passive Skill Points.
-- **The Beast / Ziggurat Refuge Hand-in (Nexus of Nightmare → speak to Doryani at The Ziggurat Refuge):** Final +2 Weapon Set Passive Skill Points & Endgame Atlas unlock.
+- **The Beast (Nexus of Nightmare → speak to Doryani at The Ziggurat Refuge):** Final +2 Weapon Set Passive Skill Points & Endgame Atlas unlock.
+
+## Endgame - Permanent Expedition Boons
+Zone: Endgame Expedition
+Tags: endgame, expedition, remnant, boon, spirit, elemental resistance, maximum life, maximum mana, passive point
+- Very rarely an Expedition remnant has 10 rune slots. It offers one of these permanent bonuses each time, and you can get all four over time.
+- **Olroth's Boon:** +1 Passive Skill Point.
+- **Vorana's Boon:** +5% to all Elemental Resistances.
+- **Uhtred's Boon:** +10 Spirit.
+- **Medved's Boon:** 5% increased maximum Life and Mana.

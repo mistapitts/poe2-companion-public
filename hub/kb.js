@@ -18,9 +18,11 @@ const STOP_WORDS = new Set([
 const ACT_COUNT = 6;
 const ACT_NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
 const ROMAN_NUMERAL_RE = /^(?=[ivx])(x{0,3})(ix|iv|v?i{0,3})$/;
-const ACT_NUMBER_RE = new RegExp(`^(?:\\d+|[ivx]+|${ACT_NUMBER_WORDS.join('|')})(?![\\w%'\u2019]|\\.\\d)`);
+const ACT_NUMBER_RE = new RegExp(`^(?:\\d+|[ivx]+|${ACT_NUMBER_WORDS.join('|')})(?![\\w%]|['\u2019](?!s\\b)|\\.\\d)`);
 const ACT_RANGE_SEPARATOR_RE = /^\s*(?:[-\u2013\u2014]|(?:to|through|thru|until|till|up\s+to)\b)\s*(?:acts?\b\s*|acts?(?=\d))?/;
 const ACT_LIST_SEPARATOR_RE = /^\s*(?:,\s*(?:(?:and|or|plus)\b|&)?|&|\+|\/|(?:and|or|plus)\b)\s*(?:acts?\b\s*|acts?(?=\d))?/;
+// "act 1 2 3": the next act without a comma. In "act 1 2 passive points" the 2 counts the points.
+const ACT_PLAIN_LIST_RE = /^\s+(\d)(?![\w%.])(?=\s+\d(?![\w%.])|(?!(?:\s+[a-z]+){0,3}\s+(?:points?|slots?|charges?|levels?)\b))/;
 // "Which act I can ..." / "the act I'm in": here "I" is the player, not Act 1.
 const PRONOUN_I_FOLLOWER_RE = /^\s+(?:can|cannot|could|should|would|will|shall|may|might|must|am|was|have|had|do|did|don|didn|haven|need|want|wanted|get|got|go|went|find|found|finished|completed|beat|killed|missed|started|reached|left|skipped|think|know|like|play|played|keep|kept|just|already|still|always|never|really|also|currently|only|ever|recently|and\s+my)\b/;
 
@@ -67,9 +69,11 @@ function parseActRefs(text) {
       const tail = str.slice(pos, pos + 40);
       const range = tail.match(ACT_RANGE_SEPARATOR_RE);
       const separator = range || tail.match(ACT_LIST_SEPARATOR_RE);
-      const next = separator ? readNumber(pos + separator[0].length) : null;
+      const plain = separator ? null : tail.match(ACT_PLAIN_LIST_RE);
+      const next = separator ? readNumber(pos + separator[0].length)
+        : Number(plain?.[1]) === current.value + 1 ? { value: current.value + 1, end: pos + plain[0].length } : null;
       if (!next) break;
-      if (range || (between && /^\s*and\b/.test(separator[0]))) {
+      if (range || (between && separator && /^\s*and\b/.test(separator[0]))) {
         const low = Math.min(current.value, next.value);
         const high = Math.max(current.value, next.value);
         for (let n = Math.max(1, low); n <= Math.min(ACT_COUNT, high); n += 1) acts.add(String(n));
@@ -141,6 +145,121 @@ function findMissingFacts(facts, notes) {
   return facts.filter((fact) => !lines.some((line) => fact.every((word) => line.some((other) => other === word || (word.length > 4 && other.startsWith(word))))));
 }
 
+/** The short version that a saved answer starts with, or the lines that hold what is asked. A question for a whole list gets the headings. */
+function summarizeNote(note, question, notes = [note]) {
+  const linesOf = ({ body }) => body.split('\n').map((line) => line.trim()).filter((line) => line && !NOTE_META_RE.test(line));
+  const isBullet = (line) => /^[-*\u2022]\s/.test(line);
+  const lines = linesOf(note);
+  const plain = (line) => line.replace(/^(?:[-*\u2022]\s+|#+\s*|>\s*)/, '').replace(/\*\*/g, '').trim();
+  const shortVersion = lines.map(plain).map((line) => line.match(/^TL;?DR\b[:\s]*(.+)/i)?.[1]).find(Boolean);
+  if (shortVersion) return shortVersion;
+  const bullets = lines.filter(isBullet);
+  if (!bullets.length) return plain(lines[0] || note.heading).slice(0, 170);
+
+  const facts = readAskedFacts(question);
+  if (!facts.length) return notes.map(({ heading }) => heading).join(' | ');
+  const missingIn = (wanted, line) => findMissingFacts(wanted, [{ heading: '', body: line }]).length;
+  // "How many ... in the campaign" asks for the total, not for the places that give two each.
+  const total = /\b(?:how\s+(?:many|much)|total)\b/i.test(question) && !extractActNumbers(question).size
+    && notes.flatMap(linesOf).find((line) => isBullet(line) && /\btotal\b/i.test(line) && !missingIn(facts, line));
+  if (total) return plain(total);
+  // "Does not grant +2 passive points" names the reward, but this is not where it comes from.
+  const words = facts.flat().map((word) => [word]);
+  const denies = (line) => (line.replace(/\*\*/g, '').match(/\b(?:not|no|never)\b[^.;,()\u2014]*/gi) || []).some((part) => missingIn(words, part) * 2 <= words.length);
+  const affirmed = bullets.filter((line) => !missingIn(facts, line) && !denies(line));
+  if (affirmed.length) return affirmed.slice(0, 3).map(plain).join(' | ');
+  const qTokens = tokenize(question);
+  const matches = (line) => [...tokenize(line)].filter((token) => qTokens.has(token)).length;
+  return plain(bullets.reduce((best, line) => (matches(line) > matches(best) ? line : best)));
+}
+
+/** In a note about several Acts a fact belongs to the asked Act only when its line, or the subheading above it, says so. */
+function holdsFactsForAct(facts, note, act) {
+  if (!facts.length || extractActNumbers(`${note.heading} ${(note.tags || []).join(' ')}`).size < 2) return true;
+  let acts = new Set();
+  const lines = [];
+  for (const line of note.body.split('\n').filter((text) => !NOTE_META_RE.test(text.trim()))) {
+    const named = extractActNumbers(line);
+    if (/^\s*#/.test(line)) acts = named;
+    if ((named.size ? named : acts).has(act)) lines.push(line);
+  }
+  return !findMissingFacts(facts, [{ heading: '', body: lines.join('\n') }]).length;
+}
+
+// Words that turn a question into its opposite, one side against the other.
+const OPPOSITE_SIDES = [
+  [/\b(?:increas|rais|improv)\w*|\b(?:higher|faster)\b/, /\b(?:decreas|reduc|lower)\w*|\bslower\b/],
+  [/\b(?:add|equip|gain)(?:s|ing)?\b/, /\b(?:remov|unequip|los(?:e|ing))\w*/],
+  [/\b(?:good|best|strong|strongest)\b/, /\b(?:bad|worst|weak|weakest)\b/],
+  [/\b(?:start|open|join)(?:s|ing)?\b/, /\b(?:stop|close|leave|quit)(?:s|ping|ting|ing)?\b/],
+  [/\b(?:buy|buying)\b/, /\b(?:sell|selling)\b/],
+  [/\bmin(?:imum)?\b/, /\bmax(?:imum)?\b/],
+  [/\bmelee\b/, /\branged\b/],
+  [/\bget(?:ting)? in(?:to|side)?\b/, /\bget(?:ting)? out\b/],
+];
+// "turn off item labels on controller": the first of the two words belongs to the switch.
+const SWITCH_RE = /\b(?:turn|switch|toggle|set)\w*(?:\s+[\w'-]+){0,5}?\s+(on|off)\b|\b(enabl|activat|show(?!\w*\s+(?:me|us)\b))|\b(?:disabl|deactivat|hide|hiding)/;
+
+function switchSide(text) {
+  const match = text.match(SWITCH_RE);
+  return !match ? 0 : match[1] === 'on' || match[2] ? 1 : -1;
+}
+
+const SIDE_WORDS = "((?:[\\w'+%-]+ ){0,2}[\\w'+%-]+)";
+// Statements with a direction, each read as [first, second]: from -> to, chosen -> given up, earlier -> later.
+const DIRECTION_RES = [
+  [new RegExp(`\\bfrom ${SIDE_WORDS} (?:in)?to ${SIDE_WORDS}`), 'move'],
+  [new RegExp(`\\b(?:in)?to ${SIDE_WORDS} from ${SIDE_WORDS}`), 'move', true],
+  [new RegExp(`\\b${SIDE_WORDS} (?:in)?to ${SIDE_WORDS}`), 'move'],
+  [new RegExp(`\\b${SIDE_WORDS} (?:instead of|rather than|over|than) ${SIDE_WORDS}`), 'choice'],
+  [new RegExp(`\\b${SIDE_WORDS} before ${SIDE_WORDS}`), 'order'],
+  [new RegExp(`\\b${SIDE_WORDS} after ${SIDE_WORDS}`), 'order', true],
+];
+const sideWords = (text) => new Set((text.match(/[a-z0-9]+/g) || []).map(readWord).filter((word) => word.length > 1 && !STOP_WORDS.has(word) && !QUESTION_WORDS.has(word)));
+const sharesWord = (a, b) => [...a].some((word) => b.has(word));
+
+function readDirections(text) {
+  return DIRECTION_RES.flatMap(([re, kind, isReversed]) => {
+    const match = text.match(re);
+    if (!match) return [];
+    const sides = [sideWords(match[1]), sideWords(match[2])];
+    return [{ kind, sides: isReversed ? sides.reverse() : sides }];
+  });
+}
+
+const readExclusions = (text) => new Set([...text.matchAll(/\b(?:without|no)\s+(?:(?:any|an?|the|my|using|having|use of)\s+)*([a-z0-9]+)/g)].map((match) => readWord(match[1])));
+
+/**
+ * True when a note says the opposite of what is asked although it holds the same words: "without minions" for "with
+ * minions", "from Spark to Comet" for "from Comet to Spark", "turn off" for "turn on".
+ */
+function answersOppositeQuestion(question, note) {
+  const plain = (text) => text.toLowerCase().replace(/[*_`\u2018\u2019]/g, (ch) => (/[*_`]/.test(ch) ? '' : "'")).replace(/\s*(?:->|\u2192)\s*/g, ' to ').replace(/[ \t]+/g, ' ');
+  const asked = plain(question.slice(0, 1000));
+  const heading = plain(note.heading);
+  const body = plain(note.body);
+  const excluded = readExclusions(asked);
+  const excludedByHeading = readExclusions(heading);
+  const excludedByNote = new Set([...excludedByHeading, ...readExclusions(body)]);
+  if ([...excluded].some((word) => !excludedByNote.has(word)) || [...excludedByHeading].some((word) => !excluded.has(word))) return true;
+
+  // Next to its answer a note mentions many things. Only the switch words are clear enough to look for them there.
+  const wanted = switchSide(asked);
+  if (wanted && (switchSide(heading) || switchSide(body)) === -wanted) return true;
+  for (const [one, other] of OPPOSITE_SIDES) {
+    const sideOf = (text) => Number(one.test(text)) - Number(other.test(text));
+    if (sideOf(asked) && sideOf(heading) === -sideOf(asked)) return true;
+  }
+
+  const noted = [...readDirections(heading), ...body.split('\n').flatMap((line) => readDirections(line.slice(0, 400)))];
+  return readDirections(asked).some(({ kind, sides: [first, second] }) => {
+    const related = noted.filter((other) => other.kind === kind);
+    const isReversed = ({ sides }) => sharesWord(first, sides[1]) && sharesWord(second, sides[0]);
+    return related.some(isReversed) &&
+      !related.some((other) => !isReversed(other) && sharesWord(first, other.sides[0]) && sharesWord(second, other.sides[1]));
+  });
+}
+
 // "Have I finished Act 3?", "which rewards am I missing" ask about this player's progress, which a static note cannot know.
 const PERSONAL_PROGRESS_RE = new RegExp([
   "\\b(?:have|has|had|did|am|was|were|haven['\u2019]?t|hasn['\u2019]?t|didn['\u2019]?t)\\s+(?:i|we|my)\\b",
@@ -166,6 +285,40 @@ function atomicWriteText(filePath, content) {
   fs.renameSync(tmp, filePath);
 }
 
+const PERSONAL_FILE = 'personal_notes.md';
+const NOTE_META_RE = /^(?:-\s*)?(?:\*\*)?(?:Zone|Tags|QuestionId|Revision|Character|Saved):/i;
+
+/** The text of the personal notes, '' when there are none yet. Throws when the file cannot be read right now. */
+function readPersonalNotes(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
+/** A note about the endgame says nothing about an Act of the campaign. */
+const isEndgameNote = (note) => /\bendgame\b/i.test(`${note.heading} ${(note.tags || []).join(' ')}`) && !extractActNumbers(`${note.heading} ${(note.tags || []).join(' ')}`).size;
+
+const isSameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+const BUILD_ANSWER_ZONES = new Set(['build coach', 'build advisor', 'upgrade shopper', 'quick goal help']);
+
+/** Whether a note may answer this character. Agent answers about a build that name no character are from older versions: nobody knows whose they are. */
+function isNoteFor(note, characterName) {
+  if (note.characterName) return isSameName(note.characterName, characterName);
+  return !((note.tags || []).includes('agent-answer') && BUILD_ANSWER_ZONES.has(String(note.zone || '').toLowerCase()));
+}
+
+/** Two saved answers with one heading: the later one corrects the earlier one, so only the later one counts as advice. */
+function withoutCorrectedNotes(hits, sections) {
+  const isCorrected = (note) => note.sourceFile === PERSONAL_FILE && sections.some((other, position) => position > note.position &&
+    other.sourceFile === PERSONAL_FILE && other.heading.toLowerCase() === note.heading.toLowerCase() &&
+    isSameName(other.characterName, note.characterName));
+  return hits.filter((note) => !isCorrected(note));
+}
+
 class KnowledgeBase {
   constructor(kbDir, personalNotesPath = null) {
     this.kbDir = path.resolve(kbDir);
@@ -178,6 +331,7 @@ class KnowledgeBase {
   }
 
   reload() {
+    const personalNotes = this.sections.filter((section) => section.sourceFile === PERSONAL_FILE);
     this.sections = [];
     const manifestPath = path.join(this.kbDir, 'manifest.json');
     if (fs.existsSync(manifestPath)) {
@@ -195,10 +349,23 @@ class KnowledgeBase {
       }
     }
 
-    if (fs.existsSync(this.personalNotesPath) && fs.statSync(this.personalNotesPath).isFile()) {
-      const text = fs.readFileSync(this.personalNotesPath, 'utf8');
-      this._parseMarkdown('personal_notes.md', text);
-    }
+    this.sections.push(...personalNotes);
+    this.personalNotesUnread = true;
+    this._readPersonalNotesIfNeeded();
+  }
+
+  /** The app works without the personal notes while another program holds the file, and reads them as soon as it can. */
+  _readPersonalNotesIfNeeded() {
+    if (!this.personalNotesUnread) return;
+    try {
+      this._setPersonalNotes(readPersonalNotes(this.personalNotesPath));
+    } catch { /* still held */ }
+  }
+
+  _setPersonalNotes(text) {
+    this.sections = this.sections.filter((section) => section.sourceFile !== PERSONAL_FILE);
+    this._parseMarkdown(PERSONAL_FILE, text);
+    this.personalNotesUnread = false;
   }
 
   _parseMarkdown(filename, text) {
@@ -212,6 +379,8 @@ class KnowledgeBase {
       const zoneMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Zone:\*\*|Zone:)\s*([^\n]+)/i);
       const tagsMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*Tags:\*\*|Tags:)\s*([^\n]+)/i);
       const qidMatch = body.match(/(?:^|\n)\s*(?:-\s*)?(?:\*\*QuestionId:\*\*|QuestionId:)\s*([^\n]+)/i);
+      // Only from the lines that publishEntry writes above a note: an answer may contain such a line as well.
+      const characterMatch = body.split(/\n\s*\n/)[0].match(/^- \*\*Character:\*\* (.+)$/m);
       const sourceQuestionId = qidMatch ? qidMatch[1].trim() : null;
       const baseIdSeed = sourceQuestionId
         ? `${filename}::qid::${sourceQuestionId}`
@@ -225,6 +394,7 @@ class KnowledgeBase {
         zone: zoneMatch ? zoneMatch[1].trim() : null,
         tags: tagsMatch ? tagsMatch[1].split(',').map((t) => t.trim()).filter(Boolean) : [],
         ...(sourceQuestionId ? { sourceQuestionId } : {}),
+        ...(characterMatch ? { characterName: characterMatch[1].trim() } : {}),
         digest: sha256(body).slice(0, 16),
       };
       // Only supersede an earlier section when both share the EXACT same QuestionId!
@@ -254,6 +424,7 @@ class KnowledgeBase {
   }
 
   listAll() {
+    this._readPersonalNotesIfNeeded();
     return this.sections.map((s) => ({ ...s }));
   }
 
@@ -261,6 +432,7 @@ class KnowledgeBase {
     if (!zoneName) return [];
     const target = String(zoneName).trim().toLowerCase();
     if (!target) return [];
+    this._readPersonalNotesIfNeeded();
     return this.sections.filter((sec) => {
       const z = (sec.zone || '').toLowerCase();
       const h = sec.heading.toLowerCase();
@@ -268,7 +440,9 @@ class KnowledgeBase {
     });
   }
 
-  search(query, { maxSections = 4, zone = null } = {}) {
+  /** With `characterName` (also an empty one), notes about other characters are left out. */
+  search(query, { maxSections = 4, zone = null, characterName } = {}) {
+    this._readPersonalNotesIfNeeded();
     const qTokens = tokenize(query);
     if (qTokens.size === 0 && !zone) {
       return this.sections.slice(0, maxSections);
@@ -281,6 +455,7 @@ class KnowledgeBase {
 
     for (let idx = 0; idx < this.sections.length; idx++) {
       const sec = this.sections[idx];
+      if (characterName !== undefined && !isNoteFor(sec, characterName)) continue;
       const headingLower = sec.heading.toLowerCase();
       const secActs = extractActNumbers(`${sec.heading} ${(sec.tags || []).join(' ')}`);
       let sharesAct = false;
@@ -324,11 +499,14 @@ class KnowledgeBase {
       if (score > 0) scored.push({ score, topicalScore: overlap, topicalHits, idx, sec });
     }
 
-    scored.sort((a, b) => b.score - a.score || b.topicalScore - a.topicalScore || a.idx - b.idx);
-    return scored.slice(0, maxSections).map((item) => ({ ...item.sec, score: item.score, topicalScore: item.topicalScore, topicalHits: item.topicalHits }));
+    // Of equally good personal notes the latest comes first.
+    const isPersonal = (item) => item.sec.sourceFile === PERSONAL_FILE;
+    scored.sort((a, b) => b.score - a.score || b.topicalScore - a.topicalScore || (isPersonal(a) && isPersonal(b) ? b.idx - a.idx : a.idx - b.idx));
+    return scored.slice(0, maxSections).map((item) => ({ ...item.sec, position: item.idx, score: item.score, topicalScore: item.topicalScore, topicalHits: item.topicalHits }));
   }
 
-  selectAutoAnswerHits(query, { zone = null, maxSections = 2 } = {}) {
+  /** `inOneOfItsActs` accepts a note about several Acts whose lines do not say which Act they are about. */
+  selectAutoAnswerHits(query, { zone = null, characterName = '', maxSections = 2, inOneOfItsActs = false } = {}) {
     const effectiveQuery = String(query || '').trim();
     if (!effectiveQuery) return [];
     // Static personal KB notes must only auto-answer affirmative factual lookups (locations, quest rewards,
@@ -374,7 +552,7 @@ class KnowledgeBase {
     const holdsAnswer = (notes) => !findMissingFacts(facts, notes).length;
     const zoneTokens = tokenize(zone || '');
     const limit = Math.max(maxSections, queryActs.size > 1 ? queryActs.size * 5 : 8);
-    const hits = this.search(effectiveQuery, { maxSections: limit, zone });
+    const hits = withoutCorrectedNotes(this.search(effectiveQuery, { maxSections: limit, zone, characterName }), this.sections);
     if (!hits.length) return [];
 
     const qualifies = (hit) => {
@@ -392,7 +570,9 @@ class KnowledgeBase {
     };
 
     // A note that only shares some words with the question, or lies in the player's zone, is no answer to it.
-    const topical = hits.filter(qualifies);
+    const isAboutAnAct = queryActs.size > 0 && !/\bendgame\b/i.test(effectiveQuery);
+    const topical = hits.filter((hit) => qualifies(hit) && !answersOppositeQuestion(effectiveQuery, hit) && !(isAboutAnAct && isEndgameNote(hit)) &&
+      (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
     const complete = topical.filter((hit) => holdsAnswer([hit]));
     const qualified = complete.length && queryActs.size < 2 ? complete : topical;
     if (!qualified.length || (!complete.length && !queryActs.size)) return [];
@@ -438,18 +618,25 @@ class KnowledgeBase {
     }
     if (!queryActs.size && this.fitsSeveralActs(qualified, nonActTokens, effectiveQuery)) {
       // "Permanent buffs list" names no Act: answering with the first one alone would hide the others.
-      const perAct = Array.from({ length: ACT_COUNT }, (_, i) => this.selectAutoAnswerHits(`${effectiveQuery} act ${i + 1}`)).flat();
-      return perAct.filter((hit, i) => perAct.findIndex((other) => other.id === hit.id) === i);
+      const perAct = Array.from({ length: ACT_COUNT }, (_, i) => this.selectAutoAnswerHits(`${effectiveQuery} act ${i + 1}`, { characterName, inOneOfItsActs: true })).flat();
+      const all = [...perAct, ...qualified.filter(isEndgameNote)];
+      return all.filter((hit, i) => all.findIndex((other) => other.id === hit.id) === i);
     }
-    return [qualified[0]];
+    const [best] = qualified;
+    if (queryActs.size || !isEndgameNote(best) || /\bendgame\b/i.test(effectiveQuery)) return [best];
+    // "Which permanent bonuses give Life?" asks for the campaign too: what the endgame adds is only the last part of the answer.
+    // Its Acts give Fire, Cold and Lightning Resistance one by one.
+    const campaignFacts = facts.map((fact) => (fact.includes('resistance') ? fact.filter((word) => word !== 'elemental') : fact));
+    const actNotes = this.sections.filter((note) => note.sourceFile === best.sourceFile && isNoteFor(note, characterName) && extractActNumbers(`${note.heading} ${(note.tags || []).join(' ')}`).size && !findMissingFacts(campaignFacts, [note]).length);
+    return [...actNotes, best];
   }
 
   fitsSeveralActs(hits, topicTokens, query) {
     const [top] = hits;
     const nearPlayer = top.score > top.topicalScore; // the zone the player stands in decided the order
     if (nearPlayer && !/\b(?:all|every|each|list|complete|full|(?:which|what)\s+acts?)\b/i.test(query)) return false;
-    // "Campaign" stands in some of the notes only by chance.
-    const topics = topicTokens.filter((token) => token !== 'campaign');
+    // "Campaign" or "quest" stands in some of the notes only by chance.
+    const topics = topicTokens.filter((token) => !['campaign', 'quest'].includes(token));
     const matches = (hit) => {
       const words = tokenize(`${hit.heading} ${hit.body} ${(hit.tags || []).join(' ')}`);
       return topics.filter((token) => words.has(token) || hit.heading.toLowerCase().includes(token)).length;
@@ -463,23 +650,6 @@ class KnowledgeBase {
   formatAutoAnswerResponse(hits, effectiveQuery) {
     if (!Array.isArray(hits) || !hits.length) return null;
     const primary = hits[0];
-    const qTokens = tokenize(effectiveQuery || '');
-    const bullets = primary.body.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('-'));
-    let bestBullet = bullets[0] || primary.body.slice(0, 140);
-    if (bullets.length > 1 && qTokens.size > 0) {
-      let bestScore = -1;
-      for (const b of bullets) {
-        const bTokens = tokenize(b);
-        let sc = 0;
-        for (const tok of qTokens) {
-          if (bTokens.has(tok)) sc += 2;
-        }
-        if (sc > bestScore) {
-          bestScore = sc;
-          bestBullet = b;
-        }
-      }
-    }
     const answer = hits.length === 1
       ? `**From Your PoE2 Knowledge Base — ${primary.heading}**\n\n${primary.body}`
       : hits.map((sec) => `**From Your PoE2 Knowledge Base — ${sec.heading}**\n\n${sec.body}`).join('\n\n---\n\n');
@@ -490,18 +660,18 @@ class KnowledgeBase {
       kbCitations: hits.map((sec) => sec.heading),
       transcript: effectiveQuery,
       answer,
-      tldr: bestBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
+      tldr: summarizeNote(primary, effectiveQuery || '', hits),
       sources: [],
     };
   }
 
   formatContext(query, opts = {}) {
-    const hits = this.search(query, opts);
+    const hits = withoutCorrectedNotes(this.search(query, opts), this.sections);
     if (!hits.length) return '';
     return hits.map((sec) => `[${sec.sourceFile} :: ${sec.heading}]\n${sec.body}`).join('\n\n');
   }
 
-  publishEntry({ title, body, zone = '', tags = [], sourceQuestionId = '', answerRevision = null }) {
+  publishEntry({ title, body, zone = '', tags = [], sourceQuestionId = '', answerRevision = null, characterName = '' }) {
     const cleanTitle = String(title || '').replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^#+\s*/, '');
     const cleanBody = String(body || '')
       .replace(/\r\n?/g, '\n')
@@ -513,12 +683,15 @@ class KnowledgeBase {
     const cleanQid = String(sourceQuestionId || '').replace(/[\r\n]+/g, ' ').trim();
     const cleanRev = Number.isInteger(Number(answerRevision)) && Number(answerRevision) > 0 ? Number(answerRevision) : null;
 
-    let existing = '';
-    if (fs.existsSync(this.personalNotesPath)) {
-      existing = fs.readFileSync(this.personalNotesPath, 'utf8').replace(/\r\n?/g, '\n').trimEnd();
-    } else {
-      existing = '# Personal PoE2 Knowledge Base Notes\n\nSaved AI answers and custom PoE2 notes appear here.';
+    const cleanCharacter = String(characterName || '').replace(/\s+/g, ' ').trim();
+
+    let existing;
+    try {
+      existing = readPersonalNotes(this.personalNotesPath).replace(/\r\n?/g, '\n').trimEnd();
+    } catch (err) {
+      throw new Error('Your saved notes cannot be read right now, so nothing was changed. Close other programs that use the notes file and try again.', { cause: err });
     }
+    if (!existing) existing = '# Personal PoE2 Knowledge Base Notes\n\nSaved AI answers and custom PoE2 notes appear here.';
 
     const metaLines = [];
     if (zone && String(zone).trim()) metaLines.push(`- **Zone:** ${String(zone).replace(/[\r\n]+/g, ' ').trim()}`);
@@ -528,6 +701,7 @@ class KnowledgeBase {
     if (cleanTags.length) metaLines.push(`- **Tags:** ${cleanTags.join(', ')}`);
     if (cleanQid) metaLines.push(`- **QuestionId:** ${cleanQid}`);
     if (cleanRev) metaLines.push(`- **Revision:** ${cleanRev}`);
+    if (cleanCharacter) metaLines.push(`- **Character:** ${cleanCharacter}`);
     metaLines.push(`- **Saved:** ${new Date().toISOString().slice(0, 10)}`);
 
     const newSection = `## ${cleanTitle}\n${metaLines.join('\n')}\n\n${cleanBody}`;
@@ -570,16 +744,17 @@ class KnowledgeBase {
       keptBlocks.push(b);
     }
     if (newerExistingRev > 0) {
-      const existingNewer = this.sections.find((s) => s.sourceFile === 'personal_notes.md' && s.sourceQuestionId === cleanQid);
+      const existingNewer = this.sections.find((s) => s.sourceFile === PERSONAL_FILE && s.sourceQuestionId === cleanQid);
       if (existingNewer) return existingNewer;
     }
 
     const parts = [preamble.join('\n').trimEnd(), ...keptBlocks.map((b) => b.lines.join('\n').trimEnd()), newSection].filter(Boolean);
-    atomicWriteText(this.personalNotesPath, `${parts.join('\n\n')}\n`);
-    this.reload();
+    const content = `${parts.join('\n\n')}\n`;
+    atomicWriteText(this.personalNotesPath, content);
+    this._setPersonalNotes(content);
 
     const matchingCreated = this.sections.filter((s) =>
-      s.sourceFile === 'personal_notes.md' && (
+      s.sourceFile === PERSONAL_FILE && (
         (cleanQid && s.sourceQuestionId === cleanQid) ||
         (!cleanQid && s.heading === cleanTitle)
       )
@@ -587,12 +762,13 @@ class KnowledgeBase {
     const created = matchingCreated.length ? matchingCreated[matchingCreated.length - 1] : null;
     return created || {
       id: sha256(`personal_notes.md::${cleanQid || cleanTitle}`).slice(0, 12),
-      sourceFile: 'personal_notes.md',
+      sourceFile: PERSONAL_FILE,
       heading: cleanTitle,
       body: cleanBody,
       zone: zone || null,
       tags: cleanTags,
       ...(cleanQid ? { sourceQuestionId: cleanQid } : {}),
+      ...(cleanCharacter ? { characterName: cleanCharacter } : {}),
     };
   }
 }

@@ -52,6 +52,7 @@
 
   // Placeholder names the app itself uses when nothing is known — never a real person.
   const GENERIC_NAME_RE = /^(?:exile|player|unknown|unknown exile|your character|character|default|none|null|undefined)$/i;
+  const HIDEOUT_OWNER_WORD_RE = /^(?:player|friend|seller|buyer|trader|someone|somebody|else|other|owner|everyone|guild|exile|it|that|this|what|where|who|here|there|he|she|let)$/i;
   const GENERIC_OS_USER_RE = /^(?:user|users|admin|administrator|owner|default|defaultuser\d*|public|guest|home|root|system|runneradmin|runner)$/i;
 
   // PoB2's own files. Every other .xml or .build file is a build, and players name those after themselves.
@@ -194,7 +195,7 @@
     s = s.replace(/(https?:\/\/[^\s?#]{1,2000})\?(?:\[redacted[^\]\r\n]*\]|[^\s"'\])}>]+)/gi, (_m, p) => `${p}?${tag.query}`);
 
     // 2. Credentials
-    s = s.replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|gsk_[a-zA-Z0-9]{16,}|hf_[a-zA-Z0-9]{16,}|pplx-[a-zA-Z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,})\b/g, tag.key);
+    s = s.replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|gsk_[a-zA-Z0-9]{16,}|hf_[a-zA-Z0-9]{16,}|pplx-[a-zA-Z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]{20,}|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,})\b/g, tag.key);
     s = s.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, tag.token);
     //    "Basic resistances" is no login: Basic is followed by base64, which mixes capitals and digits.
     s = s.replace(/(\bauth\w*["']?\s*[:=]\s*["']?)?((?:Bearer|Basic)\s+)([A-Za-z0-9._~+/=-]{8,})/gi, (all, header, scheme, value) => (
@@ -223,6 +224,9 @@
     // 6. In-game chat lines and labelled identity fields
     s = s.replace(/(@(?:From|To)\s+)(?:<[^>\r\n]{1,16}>\s*)?[^\s:]{2,40}(?=\s*:)/gi, (_m, p) => `${p}${tag.name}`);
     s = s.replace(/@[^\s,:@]{2,40}(?=\s+(?:Hi|Hello|I would like to buy|I'd like to buy)\b)/gi, () => `@${tag.name}`);
+    //    The game names the hideout of another player after its owner.
+    s = s.replace(/(?<![\p{L}\p{N}_])([\p{L}\p{N}_]{2,40})(['\u2019]s\s+hideout)(?![\p{L}\p{N}])/giu, (all, owner, rest) => (
+      HIDEOUT_OWNER_WORD_RE.test(owner) ? all : `${tag.name}${rest}`));
     s = s.replace(
       /(["']?(?:character|character[_-]?name|char[_-]?name|player[_-]?name|seller[_-]?name|username)["']\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')/gi,
       (_m, p) => `${p}"${tag.name}"`

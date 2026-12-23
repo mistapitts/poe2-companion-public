@@ -6,7 +6,7 @@ const state = {
   clientConfig: null,
   hubSettings: null,
   providers: [],
-  fetchedModels: [],
+  providerModelsCache: {},
   agentInstructions: null,
   allCampaignZones: [],
   extraBosses: [],
@@ -77,11 +77,14 @@ const state = {
   ninjaSearchTimer: null,
   lastAskQA: null,
   parsedItem: null,
-  waystoneDanger: null,
+  waystoneVerdictBy: '', // the danger filter that the verdict on screen comes from
+  tradeDataMissing: false, // the item on screen came before Trade's list of modifiers
+  ninjaPriceMissing: false, // and before its poe.ninja price
+  priceLookupAgain: null,
   lastTradeUrl: null,
-  answerHideTimer: null,
   whisperHideTimer: null,
   activeWhisper: null,
+  waitingWhispers: [], // came in while another whisper was on screen
   regexInc: [],
   regexExc: [],
   zoneHudManualMinimized: false,
@@ -101,16 +104,80 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+// The log takes private data out of an error text first and shortens it afterwards, so it needs the text uncut.
+// The limit only keeps a runaway message out.
+const MAX_LOGGED_TEXT = 4000;
+
 function logAction(source, action, detail = null) {
-  try { api?.logAction?.(source, action, detail); } catch { /* ignore */ }
+  const sent = typeof detail === 'string' ? detail.slice(0, MAX_LOGGED_TEXT) : detail;
+  try { api?.logAction?.(source, action, sent); } catch { /* ignore */ }
+}
+
+// An answer can arrive late: for another character, item, tab or filter. Of each kind only the newest request may
+// change what is on screen.
+const newestTickets = {};
+function takeTicket(kind) {
+  const ticket = (newestTickets[kind] || 0) + 1;
+  newestTickets[kind] = ticket;
+  return () => newestTickets[kind] === ticket;
+}
+
+// Some answers of the main process are the saved settings alone, without what it works out from them.
+const WORKED_OUT_CONFIG_FIELDS = [
+  'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
+  'effectiveHotkeys', 'effectiveHotkeyDisplays', 'hotkeyErrors',
+];
+function adoptClientConfig(next) {
+  if (!next) return state.clientConfig;
+  const known = state.clientConfig || {};
+  state.clientConfig = { ...next };
+  for (const field of WORKED_OUT_CONFIG_FIELDS) {
+    if (next[field] === undefined && known[field] !== undefined) state.clientConfig[field] = known[field];
+  }
+  return state.clientConfig;
+}
+
+async function saveClientConfig(patch) {
+  return adoptClientConfig(await api.saveClientConfig(patch));
+}
+
+const DEFAULT_HOTKEYS = {
+  itemAsk: 'Alt+Q',
+  screenAsk: 'Alt+S',
+  bothAsk: 'Alt+A',
+  priceCheck: 'CommandOrControl+D',
+  drawer: 'Alt+H',
+  connectedZones: 'Alt+C',
+  toggleZoneMinimize: 'Alt+Z',
+  editHud: 'Alt+L',
+};
+
+// The key that really works for an action. It can differ from the saved one, because the main process picks others for
+// players who move with WASD.
+function getEffectiveHotkey(action, cfg = state.clientConfig) {
+  return cfg?.effectiveHotkeys?.[action] || (action === 'priceCheck' && cfg?.effectivePriceCheckHotkey)
+    || cfg?.hotkeys?.[action] || DEFAULT_HOTKEYS[action];
+}
+
+function formatHotkey(accelerator) {
+  return String(accelerator || '').replace(/CommandOrControl/gi, 'Ctrl');
+}
+
+function getHotkeyDisplay(action, cfg = state.clientConfig) {
+  return cfg?.effectiveHotkeyDisplays?.[action] || (action === 'priceCheck' && cfg?.effectivePriceCheckHotkeyDisplay)
+    || formatHotkey(getEffectiveHotkey(action, cfg));
+}
+
+// "{itemAsk}" stands for the key of that action.
+function nameHotkeys(text, format = (display) => display) {
+  return String(text || '').replace(/\{(\w+)\}/g, (all, action) => (DEFAULT_HOTKEYS[action] ? format(getHotkeyDisplay(action)) : all));
 }
 
 window.addEventListener('error', (e) => {
   logAction('error', 'window:error', `${e.message || 'Unknown error'} @ ${e.filename || ''}:${e.lineno || 0}`);
 });
 window.addEventListener('unhandledrejection', (e) => {
-  const msg = e?.reason?.message || String(e?.reason || 'Unhandled rejection');
-  logAction('error', 'window:unhandledrejection', msg.slice(0, 240));
+  logAction('error', 'window:unhandledrejection', String(e?.reason?.message || e?.reason || 'Unhandled rejection'));
 });
 
 function getRendererDiagState() {
@@ -150,23 +217,22 @@ async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
   const scopeKey = explicitScopeKey || getActiveVerisiumScopeKey();
   if (api.mergeVerisiumProgress) {
     const res = await api.mergeVerisiumProgress({ scopeKey, incoming });
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    adoptClientConfig(res?.clientConfig);
     return res?.progress || getVerisiumProgress(scopeKey);
   }
   const merged = mergeVerisiumRecords(getVerisiumProgress(scopeKey), incoming);
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: merged };
-  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  await saveClientConfig({ verisiumProgressByScope: byScope });
   return merged;
 }
 
-async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {}) {
-  const scopeKey = getActiveVerisiumScopeKey();
+async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false, scopeKey = getActiveVerisiumScopeKey() } = {}) {
   if (api.toggleVerisiumEntry) {
     const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked: reset ? null : checked, reset });
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
-    return res?.progress || getVerisiumProgress();
+    adoptClientConfig(res?.clientConfig);
+    return res?.progress || getVerisiumProgress(scopeKey);
   }
-  const cur = getVerisiumProgress();
+  const cur = getVerisiumProgress(scopeKey);
   if (reset || checked === null) {
     delete cur[entryId];
   } else {
@@ -175,7 +241,7 @@ async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {
       : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
   }
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: cur };
-  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  await saveClientConfig({ verisiumProgressByScope: byScope });
   return cur;
 }
 
@@ -286,50 +352,105 @@ function escapeHtml(str) {
 }
 
 function renderCleanMarkdown(md) {
-  const formatInline = (text) => escapeHtml(text)
-    .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+  // A star between numbers is a multiplication sign: emphasis has to stand like a quoted word.
+  const withEmphasis = (text) => escapeHtml(text)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    .replace(/(^|[\s([{;>"'“‘«—–/-])\*(?=[^\s*])([^*\n]*[^\s*])\*(?=$|[\s)\]}.,:;!?"'”’»…—–/&<-])/g, '$1<em>$2</em>');
+  const formatInline = (text) => {
+    // Code, links, line breaks and escaped signs are set aside, so that nothing in them is read as emphasis.
+    const kept = [];
+    const keep = (html) => `\uE000${kept.push(html) - 1}\uE001`;
+    const restore = (html) => html.replace(/\uE000(\d+)\uE001/g, (_, i) => restore(kept[i]));
+    const rest = text.replace(
+      /\\([\\`*_{}[\]()#+.!|<>~-])|(`{1,3})([^`\n]+)\2|!?\[([^\]\n]{0,300})\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\)|<br\s*\/?>/gi,
+      (_, sign, _ticks, code, label, url) => {
+        if (sign) return keep(escapeHtml(sign));
+        if (code) return keep(`<code class="md-code">${escapeHtml(code.trim())}</code>`);
+        if (url) return keep(`<a href="#" class="md-link" data-open-external="${escapeHtml(url)}" title="${escapeHtml(url)}">${withEmphasis(label.replace(/[\\`]/g, '').trim() || url)}</a>`);
+        return keep('<br/>');
+      },
+    );
+    return restore(withEmphasis(rest));
+  };
+  const splitTableRow = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim());
+  const isTableRule = (line = '') => line.includes('|') && splitTableRow(line).every((cell) => /^:?-+:?$/.test(cell));
 
   const normalized = String(md || '')
+    .replace(/[\uE000\uE001]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/([.!?—])\s+(\d+\.\s+\*\*[^*\n]+\*\*)/g, '$1\n\n$2')
     .replace(/([.!?:—])\s+(-\s+\*\*[^*\n]+\*\*)/g, '$1\n$2');
   const lines = normalized.split('\n');
   const blocks = [];
   let para = [];
+  let quote = [];
   let listType = null;
   let listItems = [];
+  let listStart = 1;
+  // The numbered steps so far, which go on after sub-points. Some answers number every step "1.".
+  let steps = { shown: 0, written: 0 };
 
   const flushPara = () => {
-    if (!para.length) return;
-    blocks.push(`<p class="md-p">${para.map(formatInline).join('<br/>')}</p>`);
+    if (para.length) blocks.push(`<p class="md-p">${para.map(formatInline).join('<br/>')}</p>`);
     para = [];
+    if (quote.length) blocks.push(`<blockquote class="md-quote">${quote.map(formatInline).join('<br/>')}</blockquote>`);
+    quote = [];
   };
   const flushList = () => {
     if (!listItems.length) return;
     const tag = listType === 'ol' ? 'ol' : 'ul';
     const cls = listType === 'ol' ? 'md-list md-ol' : 'md-list';
-    blocks.push(`<${tag} class="${cls}">${listItems.map((it) => `<li>${formatInline(it)}</li>`).join('')}</${tag}>`);
+    const start = listType === 'ol' && listStart !== 1 ? ` start="${listStart}"` : '';
+    blocks.push(`<${tag} class="${cls}"${start}>${listItems.map((it) => `<li>${formatInline(it)}</li>`).join('')}</${tag}>`);
     listType = null;
     listItems = [];
   };
+  const pushBlock = (html) => {
+    flushPara();
+    flushList();
+    blocks.push(html);
+  };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) {
       flushPara();
       flushList();
       continue;
     }
-    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
-    if (headingMatch) {
-      flushPara();
-      flushList();
-      blocks.push(`<div class="md-heading">${formatInline(headingMatch[1])}</div>`);
+    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    const olMatch = line.match(/^(\d{1,9})[.)]\s+(.+)$/);
+    const isRuler = /^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line);
+    if (isRuler || (!ulMatch && !olMatch && !/^\s{2,}/.test(lines[i]))) steps = { shown: 0, written: 0 };
+
+    const fence = line.match(/^(`{3,}|~{3,})[^`]*$/);
+    if (fence) {
+      const code = [];
+      while (++i < lines.length && !lines[i].trim().startsWith(fence[1])) code.push(lines[i]);
+      pushBlock(`<pre class="md-pre">${escapeHtml(code.join('\n'))}</pre>`);
       continue;
     }
-    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    if (line.includes('|') && isTableRule(lines[i + 1])) {
+      const head = splitTableRow(line);
+      if (head.length === splitTableRow(lines[i + 1]).length) {
+        const rows = [];
+        for (i += 2; i < lines.length && lines[i].includes('|'); i += 1) rows.push(splitTableRow(lines[i]));
+        i -= 1;
+        // What a row has too much stays readable in its last cell.
+        const cells = (tag, row) => `<tr>${head.map((_, c) => `<${tag}>${formatInline(c === head.length - 1 ? row.slice(c).join(' | ') : row[c] || '')}</${tag}>`).join('')}</tr>`;
+        pushBlock(`<div class="md-table-wrap"><table class="md-table"><thead>${cells('th', head)}</thead><tbody>${rows.map((row) => cells('td', row)).join('')}</tbody></table></div>`);
+        continue;
+      }
+    }
+    if (isRuler) {
+      pushBlock('<hr class="md-hr"/>');
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      pushBlock(`<div class="md-heading">${formatInline(headingMatch[1].replace(/\s#+$/, ''))}</div>`);
+      continue;
+    }
     if (ulMatch) {
       flushPara();
       if (listType && listType !== 'ul') flushList();
@@ -337,15 +458,24 @@ function renderCleanMarkdown(md) {
       listItems.push(ulMatch[1]);
       continue;
     }
-    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
     if (olMatch) {
       flushPara();
       if (listType && listType !== 'ol') flushList();
+      const written = Number(olMatch[1]);
+      if (listType !== 'ol') listStart = written === 1 && steps.written === 1 ? steps.shown + 1 : written;
       listType = 'ol';
-      listItems.push(olMatch[1]);
+      listItems.push(olMatch[2]);
+      steps = { shown: listStart + listItems.length - 1, written };
       continue;
     }
     flushList();
+    const quoteMatch = line.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      if (para.length) flushPara();
+      quote.push(quoteMatch[1]);
+      continue;
+    }
+    if (quote.length) flushPara();
     para.push(line);
   }
   flushPara();
@@ -397,6 +527,14 @@ async function copyText(text) {
   try { copied = (await api.copyClipboard(text)) !== false; } catch { /* reported below */ }
   if (!copied) showToast('Could Not Copy', 'Windows did not accept the copy. Another program may be using the clipboard. Try again.');
   return copied;
+}
+
+// Returns whether the browser took the link.
+async function openExternalLink(url) {
+  let isOpened = false;
+  try { isOpened = (await api.openExternal(url)) !== false; } catch { /* reported below */ }
+  if (!isOpened) showToast('Web Page Not Opened', 'Windows did not open the page in your browser. Try again, or check your default browser in the Windows settings.');
+  return isOpened;
 }
 
 function flashButtonFeedback(btn, label, { isError = false, durationMs = 1800, restoreLabel = '' } = {}) {
@@ -453,8 +591,34 @@ function applyHubSettings({ settings, agentInboxWarnings = [] }) {
   box.classList.toggle('hidden', !agentInboxWarnings.length);
 }
 
-async function saveHubSettings(patch) {
-  applyHubSettings(await localFetch('/api/settings', { method: 'POST', body: JSON.stringify(patch) }));
+// Requests that read and save the settings can overlap. Saves go out one after the other, and what was read while a
+// save was under way may be older than what the save returned.
+let hubSettingsSaves = Promise.resolve();
+let hubSettingsSaved = 0;
+
+function saveHubSettings(patch, endpoint = '/api/settings') {
+  const saving = hubSettingsSaves
+    .then(() => localFetch(endpoint, { method: 'POST', body: JSON.stringify(patch) }))
+    .then((res) => {
+      hubSettingsSaved += 1;
+      applyHubSettings(res);
+      return res;
+    });
+  hubSettingsSaves = saving.catch(() => {});
+  return saving;
+}
+
+async function refreshHubSettings() {
+  const isNewest = takeTicket('hub-settings');
+  const savedBefore = hubSettingsSaved;
+  const res = await localFetch('/api/settings');
+  let running;
+  do {
+    running = hubSettingsSaves;
+    await running;
+  } while (running !== hubSettingsSaves);
+  if (isNewest() && savedBefore === hubSettingsSaved) applyHubSettings(res);
+  return res;
 }
 
 // ==========================================
@@ -511,7 +675,7 @@ function applyHudLayout() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
 
-  for (const key of ['zoneGuide', 'answerCard', 'whisperBar', 'toastStack']) {
+  for (const key of ['zoneGuide', 'whisperBar', 'toastStack']) {
     const el = $(`widget-${key}`);
     const box = layout[key];
     if (!el || !box) continue;
@@ -526,7 +690,7 @@ function applyHudLayout() {
       const minBtn = $('zone-minimize-btn');
       if (minBtn) {
         minBtn.textContent = minimized ? '+' : '—';
-        minBtn.title = minimized ? 'Expand Zone Guide (Alt+Z)' : 'Minimize to Left Wall (Alt+Z)';
+        minBtn.title = nameHotkeys(minimized ? 'Expand Zone Guide ({toggleZoneMinimize})' : 'Minimize to Left Wall ({toggleZoneMinimize})');
       }
       const vTab = $('zone-vertical-tab');
       const vLabel = $('zone-vtab-label');
@@ -547,29 +711,22 @@ function applyHudLayout() {
         el.style.width = `${box.width}px`;
         el.style.minWidth = '';
         el.style.maxWidth = '';
-        el.style.maxHeight = 'none';
+        el.style.maxHeight = box.heightSet ? `${box.height}px` : 'none';
       }
     } else {
       el.style.width = `${box.width}px`;
-      el.style.maxHeight = `${box.height}px`;
+      // 90 is what moving the empty notification area used to store. It would cut messages off.
+      el.style.maxHeight = key === 'toastStack' && box.height <= 90 ? '150px' : `${box.height}px`;
     }
   }
 }
 
-async function persistWidgetRect(widgetKey, el) {
+// Moving keeps the size: a widget is as high as its present content, which says nothing about the next.
+async function persistWidgetRect(widgetKey, el, size = null) {
   const rect = el.getBoundingClientRect();
-  const patch = {
-    hudLayout: {
-      [widgetKey]: {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(Math.max(90, rect.height)),
-        visible: true,
-      },
-    },
-  };
-  state.clientConfig = await api.saveClientConfig(patch);
+  await saveClientConfig({
+    hudLayout: { [widgetKey]: { x: Math.round(rect.left), y: Math.round(rect.top), visible: true, ...size } },
+  });
 }
 
 let lastHudOverInteractive = false;
@@ -626,18 +783,24 @@ function initDragAndResize() {
         const startX = e.clientX;
         const startY = e.clientY;
         const rect = widget.getBoundingClientRect();
+        let size = null;
         const onMove = (mv) => {
-          const nw = Math.max(220, Math.min(760, rect.width + (mv.clientX - startX)));
-          const nh = Math.max(95, Math.min(620, rect.height + (mv.clientY - startY)));
-          widget.style.width = `${nw}px`;
-          widget.style.maxHeight = `${nh}px`;
-          widget.style.height = `${nh}px`;
+          const width = Math.max(220, Math.min(760, rect.width + (mv.clientX - startX)));
+          const height = Math.max(95, Math.min(620, rect.height + (mv.clientY - startY)));
+          widget.style.width = `${width}px`;
+          widget.style.maxHeight = `${height}px`;
+          widget.style.height = `${height}px`;
+          size = { width: Math.round(width) };
+          // A drag to the side is only about the width.
+          if (Math.abs(mv.clientY - startY) >= 8) size = { ...size, height: Math.round(height), heightSet: true };
         };
         const onUp = () => {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           widget.style.height = '';
-          persistWidgetRect(key, widget);
+          // A height that cuts nothing off is no limit: the next zone can have more to say.
+          if (size?.heightSet) size.heightSet = widget.scrollHeight > widget.clientHeight;
+          if (size) persistWidgetRect(key, widget, size).catch(() => {}).then(applyHudLayout);
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
@@ -684,28 +847,21 @@ function setHudEditMode(enabled) {
   $('hud-edit-bar').classList.toggle('hidden', !state.hudEditMode);
 
   if (state.hudEditMode) {
+    closeStarterGuide();
     closeModal(true);
     api.setInteractive(true);
     $('widget-zoneGuide').classList.remove('hidden');
     if (!state.currentZoneGuide) loadZoneGuide('Clearfell', { recordVisit: false });
-    $('widget-answerCard').classList.remove('hidden');
-    if (!$('answer-body').textContent.trim()) {
-      $('answer-badge').textContent = 'AI Answer Preview';
-      $('answer-body').textContent = 'AI answers appear here in a click-through corner card while you play.';
-    }
-    $('widget-whisperBar').classList.remove('hidden');
-    if (!state.activeWhisper) {
-      state.whisperPreviewMode = true;
-      renderWhisperBar({ sender: 'ExileBuyer', isTrade: true, item: 'Expert Dualstring Bow', price: '15 exalted', stashTab: 'Sell 1' });
-    }
+    if (!state.activeWhisper) showWhisperExample();
   } else {
     state.previewZone = null;
     ++state.previewZoneReqSeq;
     if (!state.activeWhisper) $('widget-whisperBar').classList.add('hidden');
     renderZoneGuideWidget();
-    if ($('answer-badge').textContent === 'AI Answer Preview') $('widget-answerCard').classList.add('hidden');
     api.setInteractive(false);
   }
+  // A minimized Zone Guide is shown in full while it is moved and sized.
+  applyHudLayout();
 }
 
 // ==========================================
@@ -717,22 +873,37 @@ function getActiveCharKey() {
   return (ch?.name || 'default').trim().toLowerCase() || 'default';
 }
 
-function getManualCharKey() {
+function getLoadedBuildCharacterName() {
+  const name = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName;
+  return isRealCharacterName(name) ? String(name).trim() : '';
+}
+
+// The character on screen, or '' if none is known. Without a game log that is the one of the loaded build.
+function getShownCharacterName() {
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
-  return (ch?.name || 'default').trim().toLowerCase() || 'default';
+  return String(ch?.name || getLoadedBuildCharacterName()).trim();
+}
+
+function getManualCharKey() {
+  return getShownCharacterName().toLowerCase() || 'default';
+}
+
+function withoutZoneNote(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function normalizeZoneKey(value) {
-  return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
+  return withoutZoneNote(value).replace(/^the\s+/, '');
 }
 
+// The article counts before it is ignored: "Molten Vault" is a map, "The Molten Vault" a zone of Act 3.
 function findCampaignZoneByName(value, zones = state.allCampaignZones || []) {
   const exact = String(value || '').trim().toLowerCase();
   if (!exact) return null;
-  const key = normalizeZoneKey(value);
-  const names = (zone) => [zone.name, ...(zone.aliases || [])];
-  return zones.find((zone) => names(zone).some((name) => String(name || '').trim().toLowerCase() === exact))
-    || zones.find((zone) => names(zone).some((name) => normalizeZoneKey(name) === key)) || null;
+  const find = (toKey, key) => zones.find((zone) => [zone.name, ...(zone.aliases || [])].some((name) => toKey(name) === key));
+  return find((name) => String(name || '').trim().toLowerCase(), exact)
+    || find(withoutZoneNote, withoutZoneNote(value))
+    || find(normalizeZoneKey, normalizeZoneKey(value)) || null;
 }
 
 function actRank(value) {
@@ -774,7 +945,57 @@ function clearZoneState() {
   state.currentZoneUnconfirmed = false;
 }
 
-function applyCharacterUpdate(ch) {
+let charactersStartedOver = 0;
+
+// The same name with a lower level is a new character. Nothing the page remembers of the old one may be shown or saved
+// again. The main process has put its progress aside, so the saved settings tell what the new one has.
+function forgetCharacterProgress(name) {
+  charactersStartedOver += 1;
+  cancelPendingQuestDwell();
+  state.lastRecordedZoneKey = null;
+  const cfg = state.clientConfig || {};
+  delete cfg.characterProgress?.[String(name).trim().toLowerCase()];
+  const owner = getActiveVerisiumScopeKey(name).split('|')[1];
+  const owners = [owner, owner.replace(/[^a-z0-9_-]+/g, '_')];
+  for (const scope of Object.keys(cfg.verisiumProgressByScope || {})) {
+    if (owners.includes(scope.split('|')[1])) delete cfg.verisiumProgressByScope[scope];
+  }
+  api.getClientConfig?.().then((fresh) => {
+    adoptClientConfig(fresh);
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }).catch(() => {});
+}
+
+function saveAutoCharacter(patch) {
+  state.autoCharacter = { ...state.autoCharacter, ...patch };
+  api.saveClientConfig({ autoCharacter: state.autoCharacter });
+  renderAutoCharacterStrip();
+}
+
+function noteReachedAct(act) {
+  const cur = state.autoCharacter;
+  const rank = actRank(act);
+  if (!state.autoCharacterUnverified && cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
+    saveAutoCharacter({ furthestAct: rank === 99 ? 'Endgame' : `Act ${rank}` });
+  }
+}
+
+// "Endgame" can come from an earlier version that took a campaign zone for a map. The zones the character has visited
+// tell better. One that is not in the guide counts as a map, so nobody loses the mark without a reason.
+function correctFurthestAct() {
+  const ch = state.autoCharacter;
+  if (state.autoCharacterUnverified || !ch?.name || actRank(ch.furthestAct) !== 99 || !state.allCampaignZones.length) return;
+  const ranks = (getActiveCharProgress().visitedZones || []).filter((name) => !/\bhideout\b/i.test(name)).map((name) => {
+    const zone = findCampaignZoneByName(name);
+    return zone ? actRank(zone.act) : 99;
+  });
+  const reached = Math.max(0, ...ranks);
+  if (reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
+}
+
+function applyCharacterUpdate(update) {
+  const { startedOver = false, zonesSinceLogin = [], ...ch } = update || {};
   const previous = state.autoCharacter;
   if (!String(ch?.name || '').trim()) {
     // Another log file, or nobody known yet. Nothing in this log may be credited to the previous character.
@@ -786,6 +1007,8 @@ function applyCharacterUpdate(ch) {
     renderAutoCharacterStrip();
     // When nobody was known before either, the loaded build was opened offline or by hand and stays.
     if (previous?.name) buildAdvisor?.onCharacterChanged?.(null);
+    syncAskCoachWithBuild();
+    renderGuideTabIfOpen();
     return;
   }
   noteCharacterSeen();
@@ -797,34 +1020,77 @@ function applyCharacterUpdate(ch) {
     state.lastRecordedZoneKey = null;
   }
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch.name).trim().toLowerCase();
-  if (!sameCharacter) {
-    clearZoneState();
+  if (!sameCharacter) clearZoneState();
+  if (!sameCharacter || startedOver) {
     state.autoCharacter = { ...ch, furthestAct: null };
-    renderZoneGuideWidget();
   } else {
     state.autoCharacter = { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct };
   }
+  if (startedOver) {
+    forgetCharacterProgress(ch.name);
+    // The build that is open belongs to the old one.
+    buildAdvisor?.onCharacterChanged?.(null);
+  }
+  if (!state.autoCharacterUnverified) recordZonesSinceLogin(zonesSinceLogin);
+  correctFurthestAct();
   renderAutoCharacterStrip();
   buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
+  if (state.askCoachChips.length) renderAskCoachChips();
+  if (!sameCharacter || startedOver) {
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }
+}
+
+// The log names a character late, often after the player has gone through several zones.
+function recordZonesSinceLogin(names) {
+  const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
+  if (!zones.length) return;
+  for (const zone of zones) noteReachedAct(zone.act);
+  patchCharProgressAtomic(getActiveCharKey(), { visitedZones: zones.map((zone) => zone.name) }).then(() => {
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }, () => {});
+}
+
+// What was ticked while no character was known is shown for a named build until that build has progress of its own. The
+// rewards that an import from PoB2 has ticked are not that yet: earlier versions kept them apart from the player's marks.
+function getUnnamedProgressFor(key) {
+  const cfg = state.clientConfig || {};
+  const { [key]: own, default: unnamed } = cfg.characterProgress || {};
+  if (!unnamed || key === 'default' || state.autoCharacter?.name || cfg.autoCharacter?.name) return null;
+  if (!own) return unnamed;
+  const fromPob = own.checkedRewards || [];
+  const isOnlyFromPob = !own.visitedZones?.length && !own.uncheckedRewards?.length && !own.manualStepOrder && !own.questProgressOrder
+    && fromPob.every((id) => own.rewardSources?.[id] === 'pob2');
+  if (!isOnlyFromPob) return null;
+  const isWanted = (id) => !unnamed.uncheckedRewards?.includes(id);
+  return {
+    ...unnamed,
+    checkedRewards: [...new Set([...(unnamed.checkedRewards || []), ...fromPob.filter(isWanted)])],
+    rewardSources: { ...own.rewardSources, ...unnamed.rewardSources },
+  };
 }
 
 function getActiveCharProgress() {
   const key = getActiveCharKey() || getManualCharKey() || 'default';
   const map = state.clientConfig?.characterProgress || {};
-  return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
+  return getUnnamedProgressFor(key) || map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
 }
 
 async function patchCharProgressAtomic(charKey, patch) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
+  const unnamed = getUnnamedProgressFor(safeKey);
+  if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
   if (api.patchCharProgress) {
     const res = await api.patchCharProgress(safeKey, patch);
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    adoptClientConfig(res?.clientConfig);
     return res?.entry || getActiveCharProgress();
   }
   const map = state.clientConfig?.characterProgress || {};
   const cur = map[safeKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
   const nextEntry = { ...cur, ...patch };
-  state.clientConfig = await api.saveClientConfig({
+  await saveClientConfig({
     characterProgress: { [safeKey]: nextEntry },
   });
   return nextEntry;
@@ -869,9 +1135,7 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
   const ownerCharKey = getActiveCharKey();
   const dwellGen = state.questDwellGen;
   const cur = getActiveCharProgress();
-  const canonicalVisited = (cur.visitedZones || []).map((z) => findCampaignZoneByName(z)?.name || z);
-  const nextVisited = [...new Set([...canonicalVisited, zoneName])];
-  const changed = JSON.stringify(nextVisited) !== JSON.stringify(cur.visitedZones || []);
+  const latestVisit = (cur.visitedZones || []).at(-1);
   const isOptionalBranch = Boolean(zoneObj && OPTIONAL_BRANCH_ZONE_KEYS.has(zoneObj.name.toLowerCase()));
 
   let currentQuestOrder = typeof cur.questProgressOrder === 'number' ? cur.questProgressOrder : 0;
@@ -884,7 +1148,8 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
     }
   }
 
-  const patch = { visitedZones: nextVisited };
+  // The main process adds the zone to the saved ones. The list itself is not sent back: it may be outdated here.
+  const patch = { visitedZones: [zoneName] };
   const isNewForwardZone =
     zoneObj && !isOptionalBranch && typeof zoneObj.stepOrder === 'number' && !zoneObj.isTown && zoneObj.stepOrder > currentQuestOrder;
 
@@ -894,7 +1159,8 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
     patch.questProgressOrder = currentQuestOrder;
   }
 
-  if (changed || patch.questProgressOrder !== undefined) {
+  // The saved zones are in the order of the latest visit, which tells the guide the branch of an act the player is in.
+  if ((findCampaignZoneByName(latestVisit)?.name || latestVisit) !== zoneName || patch.questProgressOrder !== undefined) {
     await saveActiveCharProgress(patch, { charKey: ownerCharKey });
   }
 
@@ -919,28 +1185,60 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
 
 async function nudgeQuestStep(delta) {
   cancelPendingQuestDwell();
-  const steps = (state.allCampaignZones || [])
-    .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
+  const orderedZones = (state.allCampaignZones || []).filter((z) => typeof z.stepOrder === 'number');
+  const steps = orderedZones
+    .filter((z) => !z.isTown)
     .map((z) => z.stepOrder)
     .filter((v, i, a) => a.indexOf(v) === i)
     .sort((a, b) => a - b);
   if (!steps.length) return;
-  const view = window.POE2_GUIDE.resolveSmartZoneView({
+  const progress = getActiveCharProgress();
+  const viewWith = (changes) => window.POE2_GUIDE.resolveSmartZoneView({
     guide: state.currentZoneGuide,
     allZones: state.allCampaignZones,
-    charProgress: getActiveCharProgress(),
+    charProgress: { ...progress, ...changes },
   });
-  const curOrder = view.effectiveOrder || (state.currentZoneGuide?.stepOrder || steps[0]);
+  const view = viewWith({});
+  const charKey = getActiveCharKey() || getManualCharKey();
+  const showStep = (step) => showToast('Quest Step Updated', `Active Quest: Act ${step.act} · ${step.name}`);
+
+  // Where branches can be played in any order, the next number may lead past one of them. There the check mark is saved
+  // with the name of the step on screen, and the guide finds the next open one. The back button takes the last mark back.
+  const marked = progress.stepsMarkedDone || [];
+  const shownStep = view.activeCampaignStep?.name;
+  const markChange = delta > 0
+    ? { stepsMarkedDone: [...marked.filter((name) => name !== shownStep), shownStep], manualStepOrder: null }
+    : { stepsMarkedDone: marked.slice(0, -1) };
+  const isAmongBranches = delta > 0
+    ? viewWith({ manualStepOrder: null }).openBranchStep
+    : marked.length > 0 && viewWith(markChange).openBranchStep === marked.at(-1);
+  if (isAmongBranches) {
+    await saveActiveCharProgress(markChange, { charKey });
+    renderZoneGuideWidget();
+    showStep(viewWith(markChange).activeCampaignStep);
+    return;
+  }
+
+  const shownOrder = view.openBranchStep ? view.activeCampaignStep.stepOrder : view.effectiveOrder;
+  const curOrder = shownOrder || (state.currentZoneGuide?.stepOrder || steps[0]);
   let idx = steps.findIndex((s) => s >= curOrder);
-  if (idx === -1) idx = steps.length - 1;
-  const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + delta));
+  if (idx === -1) idx = steps.length;
+  const nextIdx = Math.max(0, idx + delta);
+  if (nextIdx >= steps.length) {
+    // Nothing is left to pin. The guide follows the player into the endgame.
+    const campaignDone = Math.max(...orderedZones.map((z) => z.stepOrder));
+    await saveActiveCharProgress({ manualStepOrder: null, questProgressOrder: campaignDone, allowQuestRewind: true }, { charKey });
+    renderZoneGuideWidget();
+    showToast('Campaign Complete', 'The guide now follows the zones you enter.');
+    return;
+  }
   await saveActiveCharProgress(
     { manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
-    { charKey: getActiveCharKey() || getManualCharKey() },
+    { charKey },
   );
   renderZoneGuideWidget();
   const targetZ = state.allCampaignZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown);
-  if (targetZ) showToast('Quest Step Updated', `Active Quest: Act ${targetZ.act} · ${targetZ.name}`);
+  if (targetZ) showStep(targetZ);
 }
 
 function isRealCharacterName(name = '') {
@@ -971,9 +1269,7 @@ async function syncPobQuestBuffsIntoCharProgress(build) {
     autoAddSource: 'pob2',
     reconcilePobMissing: missingIds,
   });
-  if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
-    renderPoE2GuideView();
-  }
+  if (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones') renderGuideTabIfOpen();
   return true;
 }
 
@@ -991,8 +1287,33 @@ window.POE2_OPEN_GUIDE_SUBTAB = (subTab = 'buffs') => {
   renderPoE2GuideView();
 };
 
+function renderGuideTabIfOpen() {
+  if (state.activeTab === 'guide') renderPoE2GuideView();
+}
+
+let drawnGuideList = '';
+
 function renderPoE2GuideView() {
   if (!window.POE2_GUIDE) return;
+  // The list stays on screen while the log may name another character. Its controls work for the one it was drawn for.
+  const ownerKey = getActiveCharKey() || getManualCharKey();
+  const verisiumScope = getActiveVerisiumScopeKey();
+  const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
+
+  // Drawing the same list again must not close what the player has opened. Counts in the titles change, so they do not
+  // identify a section.
+  const list = `${state.guideSubTab}|${$('guide-search-input')?.value || ''}`;
+  const sections = () => {
+    const seen = {};
+    return [...$('guide-accordion').querySelectorAll('details')].map((el) => {
+      const title = (el.querySelector('summary')?.textContent || '').replace(/\([\d/]+\)/g, '');
+      seen[title] = (seen[title] || 0) + 1;
+      return { el, key: `${title}#${seen[title]}` };
+    });
+  };
+  const wasOpen = new Map(drawnGuideList === list ? sections().map(({ el, key }) => [key, el.open]) : []);
+  drawnGuideList = list;
+
   window.POE2_GUIDE.renderPoE2GuideTab({
     containerEl: $('guide-accordion'),
     allZones: state.allCampaignZones,
@@ -1004,19 +1325,19 @@ function renderPoE2GuideView() {
     verisiumProgress: getVerisiumProgress(),
     dialogueStatus: state.verisiumDialogueStatus,
     onToggleReward: async (rewardId, checked) => {
-      await patchCharProgressAtomic(getActiveCharKey() || getManualCharKey(), {
+      await patchCharProgressAtomic(ownerKey, {
         manualToggle: { rewardId, checked: Boolean(checked) },
       });
       renderPoE2GuideView();
     },
     onToggleVerisium: async (entryId, checked) => {
-      await toggleVerisiumEntryAtomic(entryId, checked);
+      await toggleVerisiumEntryAtomic(entryId, checked, { scopeKey: verisiumScope });
       logAction('renderer', 'verisium:toggle', { entryId, checked });
       renderPoE2GuideView();
       renderZoneGuideWidget();
     },
     onResetVerisiumEntry: async (entryId) => {
-      await toggleVerisiumEntryAtomic(entryId, null, { reset: true });
+      await toggleVerisiumEntryAtomic(entryId, null, { reset: true, scopeKey: verisiumScope });
       logAction('renderer', 'verisium:reset', { entryId });
       renderPoE2GuideView();
       renderZoneGuideWidget();
@@ -1051,13 +1372,17 @@ function renderPoE2GuideView() {
       const origTxt = btnEl?.textContent || '';
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = '🔍 Scanning PoE2 Log...'; }
       try {
-        const scopeKeyAtStart = getActiveVerisiumScopeKey();
-        const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
+        const scopeKeyAtStart = verisiumScope;
+        const startedOverBefore = charactersStartedOver;
         const res = await api.scanVerisiumLog({ characterName: charName, onlyMatchingCharacter: Boolean(charName) });
         if (res?.dialogueLog) applyVerisiumDialogueStatus(res.dialogueLog);
         if (!res?.ok) {
           renderPoE2GuideView();
           showToast('Verisium Log Scan', res?.error || 'Could not read Client.txt');
+          return;
+        }
+        if (charactersStartedOver !== startedOverBefore) {
+          showToast('Verisium Log Scan', 'The log has shown a new character meanwhile, so nothing was ticked. Scan it again for that one.');
           return;
         }
         await mergeVerisiumProgressAtomic(res.detected || {}, scopeKeyAtStart);
@@ -1086,7 +1411,7 @@ function renderPoE2GuideView() {
     },
     onScanVerisiumTome: async (btnEl) => {
       if (!api.scanVerisiumTomeOcr) return;
-      const pinnedScope = getActiveVerisiumScopeKey();
+      const pinnedScope = verisiumScope;
       const kbInfo = state.verisiumDialogueStatus?.runeshapeKeybind || null;
       const keyHint = kbInfo?.bound && kbInfo?.keyLabel ? ` (${kbInfo.keyLabel})` : '';
       const origTxt = btnEl?.textContent || '';
@@ -1131,6 +1456,11 @@ function renderPoE2GuideView() {
       showToast('Zone HUD Preview', zoneName);
     },
   });
+  if (wasOpen.size) {
+    for (const { el, key } of sections()) {
+      if (wasOpen.has(key)) el.open = wasOpen.get(key);
+    }
+  }
 }
 
 function renderZoneGuideWidget() {
@@ -1165,7 +1495,7 @@ function renderZoneGuideWidget() {
 
   const parts = [];
   if (!g && zoneName) {
-    const pkLabel = escapeHtml(getPriceCheckHotkeyDisplay());
+    const pkLabel = escapeHtml(getHotkeyDisplay('priceCheck'));
     if (isHideoutZone) {
       parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>${pkLabel}</strong> to check danger mods against your saved Regex before running it.</div></div>`);
     } else if (isLikelyEndgameFallback) {
@@ -1183,8 +1513,10 @@ function renderZoneGuideWidget() {
   }
   if (g?.verisiumNote) {
     const vId = VERISIUM_ZONE_TO_ID[String(g.name || '').toLowerCase()];
-    const vRec = vId ? getVerisiumProgress()[vId] : null;
-    const vDone = vRec && (vRec.status === 'auto' || vRec.status === 'verified' || vRec.status === 'manual');
+    const { [vId]: vRec, v_a4_vault: vault } = getVerisiumProgress();
+    const isDone = (rec) => ['auto', 'verified', 'manual'].includes(rec?.status);
+    // Plunder's Point opens only with all 4 map pieces, so nothing is left to find on the islands and in Kingsmarch.
+    const vDone = isDone(vRec) || (Number(g.act) === 4 && vRec?.status !== 'manual_off' && isDone(vault));
     const vPrefix = vDone
       ? '✅ Verisium Unlocked Here: '
       : vRec?.status === 'nearby'
@@ -1286,7 +1618,7 @@ function renderZoneGuideWidget() {
         return `<div class="reward-item ${perm.length ? 'permanent' : ''}"><strong>${escapeHtml(c.name)}:</strong> ${escapeHtml(summary)}</div>`;
       })
       .join('');
-    parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (Alt+C to hide)</div>${connHtml}</div>`);
+    parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (${escapeHtml(getHotkeyDisplay('connectedZones'))} to hide)</div>${connHtml}</div>`);
   }
 
   if (zoneKbEntries.length) {
@@ -1376,9 +1708,33 @@ function renderBossHudDrawerHtml(bt, zoneName = '') {
   </div>`;
 }
 
+const ZONE_GUIDE_RETRY_MS = 5000;
+
+// Reads the zones on screen again: the guide data was updated, or the first answer did not arrive.
+async function refreshShownZoneGuides() {
+  const isNewest = takeTicket('shown-zones');
+  const { currentZone, zoneReqSeq, previewZone } = state;
+  const readZone = (name) => localFetch(`/api/kb/zone?name=${encodeURIComponent(name)}`);
+  try {
+    const [current, preview] = await Promise.all([currentZone && readZone(currentZone), previewZone && readZone(previewZone.name)]);
+    if (!isNewest()) return;
+    if (current && zoneReqSeq === state.zoneReqSeq) {
+      state.currentZoneGuide = current.campaignGuide || null;
+      state.currentZoneKbEntries = current.entries || [];
+    }
+    if (preview && previewZone === state.previewZone) {
+      state.previewZone = { ...previewZone, guide: preview.campaignGuide || null, entries: preview.entries || [] };
+    }
+    renderZoneGuideWidget();
+  } catch {
+    setTimeout(() => { if (isNewest() && zoneReqSeq === state.zoneReqSeq) refreshShownZoneGuides(); }, ZONE_GUIDE_RETRY_MS);
+  }
+}
+
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
-  zoneName = findCampaignZoneByName(zoneName)?.name || zoneName;
+  const known = findCampaignZoneByName(zoneName);
+  zoneName = known?.name || zoneName;
   if (!recordVisit) {
     const previewSeq = ++state.previewZoneReqSeq;
     try {
@@ -1393,45 +1749,50 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   state.previewZone = null;
   const reqSeq = ++state.zoneReqSeq;
   const ownerCharKey = getActiveCharKey();
-  if (normalizeZoneKey(state.currentZone) !== normalizeZoneKey(zoneName)) {
+  const isNewZone = withoutZoneNote(state.currentZone) !== withoutZoneNote(zoneName);
+  if (isNewZone) {
     cancelPendingQuestDwell();
     state.lastRecordedZoneKey = null;
+    // What the app knows about the zone is shown at once. The last zone must not stay on screen until an answer comes.
+    state.currentZoneGuide = known;
+    state.currentZoneKbEntries = [];
+    state.isAutoMinimizeDue = true;
   }
   state.currentZone = zoneName;
   state.currentZoneUnconfirmed = Boolean(state.autoCharacterUnverified);
+  if (isNewZone) renderZoneGuideWidget();
   // The guide is shown to whoever is playing. Only the confirmed character that entered the zone is credited.
   const isOwnerPlaying = () => Boolean(ownerCharKey) && getActiveCharKey() === ownerCharKey;
+  const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`).catch(() => null);
+  if (reqSeq !== state.zoneReqSeq) return;
+  if (!data) setTimeout(() => { if (reqSeq === state.zoneReqSeq) refreshShownZoneGuides(); }, ZONE_GUIDE_RETRY_MS);
   try {
-    const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
-    if (reqSeq !== state.zoneReqSeq) return;
-    zoneName = data.campaignGuide?.name || zoneName;
-    state.currentZone = zoneName;
-    state.currentZoneGuide = data.campaignGuide || null;
-    state.currentZoneKbEntries = data.entries || [];
-    const visitKey = `${ownerCharKey}|${normalizeZoneKey(zoneName)}`;
+    if (data) {
+      zoneName = data.campaignGuide?.name || zoneName;
+      state.currentZone = zoneName;
+      state.currentZoneGuide = data.campaignGuide || null;
+      state.currentZoneKbEntries = data.entries || [];
+    }
+    const visitKey = `${ownerCharKey}|${withoutZoneNote(zoneName)}`;
     if (isOwnerPlaying() && state.lastRecordedZoneKey !== visitKey) {
       state.lastRecordedZoneKey = visitKey;
       await recordVisitedZone(zoneName, state.currentZoneGuide);
       if (reqSeq !== state.zoneReqSeq) return;
     }
-    const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
-    if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
-      state.zoneHudAutoMinimized = inTownOrHideout;
-      state.zoneHudPanelOverride = false;
-    } else if (state.zoneHudAutoMinimized) {
-      state.zoneHudAutoMinimized = false;
-    }
-    applyHudLayout();
-    if (data.campaignGuide?.act !== undefined) {
-      const rank = actRank(data.campaignGuide.act);
-      const actStr = rank === 99 ? 'Endgame' : `Act ${rank}`;
-      const cur = state.autoCharacter;
-      if (!state.autoCharacterUnverified && cur?.name && rank > 0 && isOwnerPlaying() && rank > actRank(cur.furthestAct)) {
-        state.autoCharacter = { ...cur, furthestAct: actStr };
-        api.saveClientConfig({ autoCharacter: state.autoCharacter });
-        renderAutoCharacterStrip();
+    // Once per visit, whichever of its answers is the first to get here: the log reports the same zone again now and then,
+    // and a guide that the player opened in town stays open then.
+    if (state.isAutoMinimizeDue) {
+      state.isAutoMinimizeDue = false;
+      const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
+      if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
+        state.zoneHudAutoMinimized = inTownOrHideout;
+        state.zoneHudPanelOverride = false;
+      } else if (state.zoneHudAutoMinimized) {
+        state.zoneHudAutoMinimized = false;
       }
     }
+    applyHudLayout();
+    if (isOwnerPlaying()) noteReachedAct(state.currentZoneGuide?.act);
     renderZoneGuideWidget();
     buildAdvisor?.onZoneChanged?.(zoneName);
   } catch { /* ignore */ }
@@ -1454,14 +1815,16 @@ async function populatePreviewZonesDropdown() {
       opt.textContent = `${typeof z.act === 'number' ? `Act ${z.act}` : z.act} · ${z.name}`;
       sel.appendChild(opt);
     }
-    if (state.currentZone) renderZoneGuideWidget();
+    correctFurthestAct();
+    renderGuideTabIfOpen();
+    if (state.currentZone || state.previewZone) await refreshShownZoneGuides();
   } catch { /* ignore */ }
 }
 
 // ==========================================
 // TRADE WHISPER BAR
 // ==========================================
-function renderWhisperBar(w) {
+function renderWhisperBar(w, replies = state.clientConfig?.whisperOptions?.replies) {
   $('whisper-badge').textContent = w.isTrade ? 'Trade Whisper' : 'Whisper';
   $('whisper-sender').textContent = w.sender || 'Exile';
   $('whisper-price').textContent = w.price ? `· ${w.price}` : '';
@@ -1470,16 +1833,17 @@ function renderWhisperBar(w) {
   if (w.stashTab) details.push(`Tab: "${w.stashTab}"`);
   if (!details.length && w.message) details.push(w.message);
   $('whisper-item-line').textContent = details.join('  ·  ');
+  renderWaitingWhispers();
 
   const actionsEl = $('whisper-actions');
   actionsEl.innerHTML = '';
-  const replies = state.clientConfig?.whisperOptions?.replies || [
+  const shownReplies = replies || [
     { label: 'Invite', template: '/invite {sender}' },
     { label: '1 min', template: '@{sender} 1 min, in a boss/map!' },
     { label: 'Sold', template: '@{sender} Sorry, already sold!' },
     { label: 'Ty', template: '@{sender} ty gl!' },
   ];
-  replies.forEach((rep, idx) => {
+  shownReplies.forEach((rep, idx) => {
     if (!rep.label || !rep.template) return;
     const btn = document.createElement('button');
     btn.className = `btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'} btn-sm`;
@@ -1491,6 +1855,8 @@ function renderWhisperBar(w) {
         return;
       }
       const res = await api.sendChatCommand(cmd).catch(() => null);
+      // The player is dealing with this buyer, so the bar stays on this whisper a while longer.
+      if (state.activeWhisper === w) armWhisperHideTimer();
       if (res?.ok) {
         showToast(`Sent: ${rep.label}`, res.clipboardRestoreFailed
           ? `${cmd} was sent, but what you had copied before could not be put back. Copy it again before you paste.`
@@ -1525,26 +1891,69 @@ function renderWhisperBar(w) {
   });
 }
 
-function showWhisperBar(whisper, isPreview = false) {
-  const opts = state.clientConfig?.whisperOptions || {};
-  if (!isPreview) {
-    if (opts.enabled === false) return;
-    if (opts.tradeOnly && !whisper.isTrade) return;
-  }
-  state.whisperPreviewMode = Boolean(isPreview);
-  state.activeWhisper = isPreview ? null : whisper;
-  renderWhisperBar(whisper);
-  $('widget-whisperBar').classList.remove('hidden');
+const WAITING_WHISPER_MAX_AGE_MS = 5 * 60 * 1000;
+let whisperBarHovering = false;
 
-  if (state.whisperHideTimer) clearTimeout(state.whisperHideTimer);
-  const autoHideMs = Math.max(10, Number(opts.autoHideSec || 45)) * 1000;
-  state.whisperHideTimer = setTimeout(() => {
-    if (!state.hudEditMode) {
-      state.activeWhisper = null;
-      $('widget-whisperBar').classList.add('hidden');
-      api.setHoverPassthrough(false);
-    }
-  }, autoHideMs);
+function renderWaitingWhispers() {
+  const count = state.whisperPreviewMode ? 0 : state.waitingWhispers.length;
+  $('whisper-waiting').textContent = count ? `· ${count} more waiting` : '';
+}
+
+function armWhisperHideTimer() {
+  clearTimeout(state.whisperHideTimer);
+  const seconds = Math.max(10, Number(state.clientConfig?.whisperOptions?.autoHideSec || 45));
+  const onTimeUp = () => {
+    // The buttons must not change hands under the mouse of a player who is about to click one.
+    if (whisperBarHovering) state.whisperHideTimer = setTimeout(onTimeUp, 2000);
+    else showNextWhisper();
+  };
+  state.whisperHideTimer = setTimeout(onTimeUp, seconds * 1000);
+}
+
+function isWhisperWanted(whisper) {
+  const opts = state.clientConfig?.whisperOptions || {};
+  return opts.enabled !== false && (whisper.isTrade || !opts.tradeOnly);
+}
+
+// Ends the whisper on screen. One that is waiting takes its place, buyers first.
+function showNextWhisper() {
+  clearTimeout(state.whisperHideTimer);
+  const waiting = state.waitingWhispers.filter((w) => isWhisperWanted(w) && Date.now() - w.receivedAt < WAITING_WHISPER_MAX_AGE_MS);
+  const next = waiting.find((w) => w.isTrade) || waiting[0] || null;
+  state.waitingWhispers = waiting.filter((w) => w !== next);
+  state.activeWhisper = next;
+  state.whisperPreviewMode = false;
+  if (next) {
+    renderWhisperBar(next);
+    $('widget-whisperBar').classList.remove('hidden');
+    armWhisperHideTimer();
+  } else if (state.hudEditMode) {
+    showWhisperExample();
+  } else {
+    $('widget-whisperBar').classList.add('hidden');
+    whisperBarHovering = false;
+    api.setHoverPassthrough(false);
+  }
+}
+
+function showWhisperExample(example = { sender: 'ExileBuyer', isTrade: true, item: 'Expert Dualstring Bow', price: '15 exalted', stashTab: 'Sell 1' }, replies = undefined) {
+  state.whisperPreviewMode = true;
+  renderWhisperBar(example, replies);
+  $('widget-whisperBar').classList.remove('hidden');
+}
+
+function showWhisperBar(whisper) {
+  if (!isWhisperWanted(whisper)) return;
+  const active = state.activeWhisper;
+  const isRepeated = (w) => w?.sender === whisper.sender && w.message === whisper.message;
+  if (isRepeated(active)) {
+    armWhisperHideTimer();
+    return;
+  }
+  state.waitingWhispers = [...state.waitingWhispers.filter((w) => !isRepeated(w)), { ...whisper, receivedAt: Date.now() }];
+  // The buttons belong to the buyer on screen, so other whispers wait. Only small talk gives way at once.
+  if (active && (active.isTrade || whisperBarHovering)) renderWaitingWhispers();
+  else showNextWhisper();
 }
 
 // ==========================================
@@ -1555,15 +1964,13 @@ let aiReadyPopupHovering = false;
 let aiReadyPopupTarget = { tab: 'ask', subTab: null };
 
 function stripMarkdownPreview(raw = '', maxLen = 190) {
-  const plain = String(raw || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/^#+\s*/gm, '')
-    .replace(/^\s*[-•*]\s+/gm, '• ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const el = document.createElement('div');
+  el.innerHTML = renderCleanMarkdown(raw)
+    .replace(/<pre class="md-pre">[^<]*<\/pre>/g, ' ')
+    .replace(/<li>/g, '<li>• ')
+    .replace(/<\/(?:p|li|div|blockquote|th|td)>|<br\/>/g, '$& ');
+  // A summary is cut off after so many characters, also between two marks.
+  const plain = el.textContent.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
   if (plain.length <= maxLen) return plain;
   return `${plain.slice(0, maxLen - 1).trim()}…`;
 }
@@ -1648,45 +2055,57 @@ function wireAiReadyPopup() {
   });
 }
 
-// ==========================================
-// ANSWER CARD
-// ==========================================
-function showAnswerCard({ badge, meta, body, searchEntryPoint, sources = [], tldr = '' }) {
-  const card = $('widget-answerCard');
-  $('answer-badge').textContent = badge || 'AI Answer';
-  $('answer-meta').textContent = meta || '';
-  $('answer-body').innerHTML = renderCleanMarkdown(body);
-
-  const srcWrap = $('answer-sources');
-  const groundingHtml = renderGroundingHtml({ searchEntryPoint, sources });
-  srcWrap.innerHTML = groundingHtml;
-  srcWrap.classList.toggle('hidden', !groundingHtml);
-
-  card.classList.remove('hidden');
-  if (state.answerHideTimer) clearTimeout(state.answerHideTimer);
-  state.answerHideTimer = setTimeout(() => {
-    if (!state.hudEditMode) card.classList.add('hidden');
-  }, 26000);
-
-  if (state.clientConfig?.voiceTldrEnabled && tldr && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(tldr);
-      u.rate = 1.08;
-      window.speechSynthesis.speak(u);
-    } catch { /* ignore */ }
-  }
+// Reads the short version of an answer aloud when the player has asked for that in Settings. An answer without a summary
+// comes with its first line as one, and that can be a heading.
+function speakAnswer(summary, answer) {
+  if (!state.clientConfig?.voiceTldrEnabled || !('speechSynthesis' in window)) return;
+  const isSentence = (line) => /[\p{L}\p{N}]/u.test(line || '') && !/^\s*#{1,6}\s/.test(line);
+  const words = stripMarkdownPreview([summary, ...String(answer || '').split('\n')].find(isSentence) || summary, 300);
+  if (!words) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(words);
+    u.rate = 1.08;
+    u.volume = 0.65;
+    window.speechSynthesis.speak(u);
+  } catch { /* ignore */ }
 }
 
 // ==========================================
 // MODAL & TABS
 // ==========================================
+let buildAdvisor = null;
+// Set in init(). The Starter Guide covers the other windows, so it closes when one of them opens.
+let closeStarterGuide = () => {};
+
+// What the main process said about the pause when it opened this window.
+let pauseAnswer = null;
+
+const NOT_PAUSED_ADVICE = {
+  'needs-screenshot-consent': 'Auto-Pause has to look at the game window first, to see whether the game is already paused. Allow that here, and press Esc in PoE 2 if you are in a combat zone!',
+  'allowed-just-now': 'Auto-Pause works from the next time you open this window. For now, press Esc in PoE 2 if you are in a combat zone!',
+  'panel-open': 'A game panel such as your inventory or stash is open, and the pause key would only close it. Press Esc in PoE 2 until its pause menu opens!',
+  'non-english-client': 'Auto-Pause can only read the English game. Press Esc in PoE 2 yourself if you are in a combat zone!',
+};
+
+function showPauseAnswer(answer) {
+  pauseAnswer = answer;
+  const { gamePaused, inSafeZone, pauseReason } = answer || {};
+  const isUncertain = pauseReason === 'ocr-uncertain' || pauseReason === 'pause-dispatched-unconfirmed';
+  $('not-paused-warning-banner').classList.toggle('hidden', Boolean(inSafeZone) || !(gamePaused === false || isUncertain));
+  $('not-paused-warning-text').innerHTML = isUncertain
+    ? '⚠️ <strong>PAUSE NOT CONFIRMED</strong> — Auto-pause could not confirm pause state. Check that PoE 2 is paused before continuing.'
+    : `⚠️ <strong>WARNING: GAME NOT PAUSED!</strong> — ${escapeHtml(NOT_PAUSED_ADVICE[pauseReason] || 'Press Esc in PoE 2 if you are in a combat zone!')}`;
+  $('allow-screen-capture-btn').classList.toggle('hidden', pauseReason !== 'needs-screenshot-consent');
+}
+
 function openModal(tab = 'ask') {
   if (state.hudEditMode) setHudEditMode(false);
   state.modalOpen = true;
+  closeStarterGuide();
   $('modal-shell').classList.remove('hidden');
   api.setInteractive(true);
-  syncPriceCheckHotkeyUi(state.clientConfig);
+  syncHotkeyUi();
   switchTab(tab);
 }
 
@@ -1700,6 +2119,7 @@ function closeModal(keepInteractive = false) {
   $('voice-dictation-notice').classList.add('hidden');
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
+  showPauseAnswer(null);
   $('modal-shell').classList.add('hidden');
   stopDictationOnLeave();
   lastHudOverInteractive = false;
@@ -1708,8 +2128,6 @@ function closeModal(keepInteractive = false) {
     reconcileHudHoverPassthrough();
   }
 }
-
-let buildAdvisor = null;
 
 function switchTab(tab) {
   if (tab !== 'build') buildAdvisor?.onHidden?.();
@@ -1724,7 +2142,10 @@ function switchTab(tab) {
   }
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
-  if (tab === 'ask') setTimeout(() => $('ask-input')?.focus(), 30);
+  if (tab === 'ask') {
+    syncAskCoachWithBuild();
+    setTimeout(() => $('ask-input')?.focus(), 30);
+  }
   if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
@@ -1792,49 +2213,52 @@ function getSelectedNinjaLeague() {
   return $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
 }
 
+function onNinjaLeagueChanged() {
+  state.ninjaSearchResults = null;
+  state.ninjaData = null;
+  state.ninjaReqSeq += 1; // whatever is still loading belongs to the league before
+  if (state.modalOpen && state.activeTab === 'ninja') loadNinjaHub(false);
+}
+
 function getNinjaSearchText() {
   return ($('ninja-search-input')?.value || '').trim();
 }
 
 function renderNinjaOverviewMeta() {
   const d = state.ninjaData;
+  const title = `${d.league} · ${d.categoryLabel || d.category}`;
+  if (d.unavailable || d.error) {
+    $('ninja-meta').textContent = `${title} · poe.ninja could not be reached`;
+    return;
+  }
   const divNote = d.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(d.divineExaltedRate)} ex` : '';
-  $('ninja-meta').textContent = `${d.league} · ${d.categoryLabel || d.category} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+  $('ninja-meta').textContent = `${title} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+}
+
+async function loadNinjaCategories() {
+  if (!state.ninjaCategories.length) {
+    const meta = await localFetch('/api/ninja/categories');
+    state.ninjaCategories = meta.categories || [];
+    for (const l of meta.leagues || []) leagueOption($('ninja-league-select'), l.name);
+  }
+  return state.ninjaCategories;
 }
 
 async function loadNinjaHub(forceRefresh = false) {
   clearTimeout(state.ninjaSearchTimer);
   const pillsEl = $('ninja-category-pills');
-  if (!state.ninjaCategories.length) {
-    try {
-      const meta = await localFetch('/api/ninja/categories');
-      state.ninjaCategories = meta.categories || [];
-      const lgSel = $('ninja-league-select');
-      const defaultLg = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-      if (lgSel && Array.isArray(meta.leagues) && meta.leagues.length) {
-        lgSel.innerHTML = '';
-        for (const l of meta.leagues) {
-          const opt = document.createElement('option');
-          opt.value = l.name;
-          opt.textContent = l.name;
-          if (l.name.toLowerCase() === defaultLg.toLowerCase()) opt.selected = true;
-          lgSel.appendChild(opt);
-        }
-      }
-    } catch {
-      state.ninjaCategories = [
-        { id: 'Currency', label: 'Currency', icon: '🪙' },
-        { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
-        { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
-      ];
-    }
-  }
+  // Without the list the most important categories are offered. The next click asks for all of them again.
+  const categories = await loadNinjaCategories().catch(() => [
+    { id: 'Currency', label: 'Currency', icon: '🪙' },
+    { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
+    { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
+  ]);
 
   if (pillsEl) {
     pillsEl.innerHTML = '';
     const groups = ['General', 'Equipment', 'Atlas'];
     const byGroup = new Map(groups.map((g) => [g, []]));
-    for (const cat of state.ninjaCategories) {
+    for (const cat of categories) {
       const g = cat.group && byGroup.has(cat.group) ? cat.group : 'General';
       byGroup.get(g).push(cat);
     }
@@ -1865,7 +2289,7 @@ async function loadNinjaHub(forceRefresh = false) {
   }
 
   const activeSearchQ = getNinjaSearchText();
-  if (activeSearchQ.length >= 2 && !forceRefresh) {
+  if (activeSearchQ.length >= 2) {
     runNinjaGlobalSearch(activeSearchQ);
     return;
   }
@@ -1907,13 +2331,16 @@ async function runNinjaGlobalSearch(q) {
     if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaSearchResults = data;
     const divNote = data.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(data.divineExaltedRate)} ex` : '';
-    metaEl.textContent = `Global Search "${data.query}" · ${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
+    const count = `${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'}`;
+    metaEl.textContent = data.unavailable
+      ? `Search "${data.query}" (${data.league}) · ${count} so far. poe.ninja did not answer everywhere, so items can be missing.${divNote}`
+      : `Global Search "${data.query}" · ${count} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
     renderNinjaList();
   } catch (err) {
     if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaSearchResults = null;
-    metaEl.textContent = `Search failed (${err?.message || 'offline'}).${state.ninjaData ? ' Showing current tab instead.' : ''}`;
-    renderNinjaList();
+    metaEl.textContent = 'The search did not work.';
+    listEl.innerHTML = `<div class="muted small">Could not search poe.ninja: ${escapeHtml(err?.message || 'no answer')}. Click Refresh to try again.</div>`;
   }
 }
 
@@ -1926,7 +2353,7 @@ function renderNinjaList() {
   if (!data || !Array.isArray(data.rates) || !data.rates.length) {
     listEl.innerHTML = `<div class="muted small">${escapeHtml(
       isGlobal
-        ? `No items across any poe.ninja category matched "${q}".`
+        ? (data.unavailable ? `Nothing found for "${q}" yet, because poe.ninja could not be reached. Click Refresh to try again.` : `No items across any poe.ninja category matched "${q}".`)
         : !data ? 'No prices loaded yet. Click Refresh to try again.' : (data.error || 'No items returned for this category yet.')
     )}</div>`;
     return;
@@ -1964,7 +2391,7 @@ function renderNinjaList() {
       </div>
     `;
     row.querySelector('.ninja-link-btn').onclick = () => {
-      if (r.ninjaUrl) api.openExternal(r.ninjaUrl);
+      if (r.ninjaUrl) openExternalLink(r.ninjaUrl);
     };
     listEl.appendChild(row);
   }
@@ -2002,11 +2429,11 @@ function startNewAskDraft() {
 }
 
 // Hands the question to a request and leaves an empty composer for the next one, so the answer has nothing to clear.
-function takeAskComposer({ withCoachChips }) {
-  const taken = { text: $('ask-input').value, attachments: state.askAttachments, coachChips: withCoachChips ? state.askCoachChips : [] };
+function takeAskComposer() {
+  const taken = { text: $('ask-input').value, attachments: state.askAttachments, coachChips: state.askCoachChips };
   $('ask-input').value = '';
   state.askAttachments = createAskAttachments();
-  if (withCoachChips) state.askCoachChips = [];
+  state.askCoachChips = [];
   startNewAskDraft();
   taken.nextDraftId = state.askDraftId;
   renderAskChips();
@@ -2018,12 +2445,11 @@ function takeAskComposer({ withCoachChips }) {
 function giveBackAskComposer(taken) {
   const { itemText, audioBase64 } = state.askAttachments;
   const nextStarted = state.askDraftId !== taken.nextDraftId || state.liveDictation.active || state.liveDictation.recording
-    || $('ask-input').value.trim() || itemText || audioBase64 || getAskScreenshotsList().length
-    || (taken.coachChips.length && state.askCoachChips.length);
+    || $('ask-input').value.trim() || itemText || audioBase64 || getAskScreenshotsList().length || state.askCoachChips.length;
   if (nextStarted) return false;
   $('ask-input').value = taken.text;
   state.askAttachments = taken.attachments;
-  if (taken.coachChips.length) state.askCoachChips = taken.coachChips;
+  state.askCoachChips = taken.coachChips;
   renderAskChips();
   renderAskCoachChips();
   return true;
@@ -2165,8 +2591,29 @@ async function attachImageFromNativeClipboard({ silentIfEmpty = false } = {}) {
   return false;
 }
 
+// What an utterance adds to the text that the player has corrected: its words after the `kept` ones. The final text can
+// have other words than the one shown until then ("twenty five" becomes "25"), so then it goes on after the words that the
+// corrected text ends with, or else the words are counted.
+function readWordsAfterKept({ text, kept }, corrected) {
+  // Chinese, Japanese and Thai have no spaces between words.
+  if (/^[^\s]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Thai}][^\s]*$/u.test(text.trim())) return text.slice(kept.length);
+  if (!text.startsWith(kept)) {
+    const toWords = (value) => value.trim().split(/\s+/);
+    const toKey = (words) => words.map((word) => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')).join(' ');
+    const [final, own, shown] = [toWords(text), toWords(corrected), toWords(kept)];
+    // Only capitals and punctuation have changed, so a word that the player deleted at the end is known as well.
+    if (toKey(final.slice(0, shown.length)).startsWith(toKey(shown))) return ` ${final.slice(shown.length).join(' ')}`;
+    let count = Math.min(final.length, own.length);
+    while (count && toKey(final.slice(0, count)) !== toKey(own.slice(-count))) count -= 1;
+    return ` ${final.slice(count || shown.length).join(' ')}`;
+  }
+  const rest = text.slice(kept.length);
+  // The end of a half-shown word belongs to that word, and the player may have replaced it.
+  return corrected.endsWith(/\S*$/.exec(kept)[0]) ? rest : rest.replace(/^\S*/, '');
+}
+
 // Live words are added behind what the player has typed. Once the player changes the dictated part, everything on
-// screen is theirs: `kept` is how much of each utterance that covers, and only what follows it is still added.
+// screen is theirs: `kept` is what of each utterance that covers, and only what follows it is still added.
 function updateLiveDictationInputText() {
   const input = $('ask-input');
   if (!input) return;
@@ -2182,9 +2629,9 @@ function updateLiveDictationInputText() {
   }
   let dictated = '';
   for (const item of items) {
-    const words = item.text.slice(item.kept).replace(/\s+/g, ' ').trimEnd();
-    if (words.trim()) dictated += item.kept ? words : ` ${words.trim()}`;
-    item.shown = item.text.length;
+    const words = (item.kept ? readWordsAfterKept(item, ld.baseText) : ` ${item.text.trim()}`).replace(/\s+/g, ' ').trimEnd();
+    if (words.trim()) dictated += words;
+    item.shown = item.text;
   }
   ld.lastDictatedText = dictated.trim();
   ld.lastRenderedText = `${ld.baseText}${dictated}`.trim();
@@ -2196,7 +2643,7 @@ function getLiveDictationItem(itemId) {
   const ld = state.liveDictation;
   if (!ld.items.has(itemId)) {
     ld.itemOrder.push(itemId);
-    ld.items.set(itemId, { text: '', shown: 0, kept: 0 });
+    ld.items.set(itemId, { text: '', shown: '', kept: '' });
   }
   return ld.items.get(itemId);
 }
@@ -2792,20 +3239,35 @@ function trimAskChatStore({ active, archived }) {
   };
 }
 
+// The chat while it cannot be saved. Without this copy an answer would be gone with the next message.
+let unsavedAskChat = null;
+
 function loadAskChatStore() {
-  let store;
   try {
-    const parsed = JSON.parse(localStorage.getItem(ASK_CHAT_STORAGE_KEY) || '{}');
-    store = trimAskChatStore({
-      active: Array.isArray(parsed.active) ? parsed.active : [],
-      archived: Array.isArray(parsed.archived) ? parsed.archived : [],
-    });
+    const saved = unsavedAskChat || JSON.parse(localStorage.getItem(ASK_CHAT_STORAGE_KEY) || '{}');
+    const active = Array.isArray(saved.active) ? saved.active : [];
+    const store = trimAskChatStore({ active, archived: Array.isArray(saved.archived) ? saved.archived : [] });
+    if (store.active.length !== active.length) saveAskChatStore(store);
+    return store;
   } catch {
     return { active: [], archived: [] };
   }
-  // A full storage must not make the chat look empty.
-  try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* trimmed again next time */ }
-  return store;
+}
+
+// Returns whether the chat is saved. When the storage is full, the oldest archived messages make room for it.
+function saveAskChatStore(store) {
+  for (let archived = store.archived; ; archived = archived.slice(0, -10)) {
+    try {
+      localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify({ active: store.active, archived }));
+      store.archived = archived;
+      unsavedAskChat = null;
+      return true;
+    } catch {
+      if (!archived.length) break;
+    }
+  }
+  unsavedAskChat = store;
+  return false;
 }
 
 // Returns whether the message is now in the saved chat or its archive.
@@ -2813,8 +3275,7 @@ function appendAskChatMessage(msg) {
   const { active, archived } = loadAskChatStore();
   const message = { ...msg, ts: msg.ts || new Date().toISOString() };
   const store = trimAskChatStore({ active: [...active, message], archived });
-  let isSaved = store.active.includes(message) || store.archived.includes(message);
-  try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { isSaved = false; }
+  const isSaved = saveAskChatStore(store) && (store.active.includes(message) || store.archived.includes(message));
   renderAskChatThread();
   return isSaved;
 }
@@ -2826,18 +3287,31 @@ function removeAskChatMessageByOptimisticId(optimisticId) {
   store.active = store.active.filter((m) => m?.optimisticId !== optimisticId);
   store.archived = store.archived.filter((m) => m?.optimisticId !== optimisticId);
   if (store.active.length + store.archived.length !== prevLen) {
-    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+    saveAskChatStore(store);
     renderAskChatThread();
   }
 }
 
-function setAskChatMessageText(optimisticId, text) {
+function updateAskChatMessage(isWanted, changes) {
   const store = loadAskChatStore();
-  const message = store.active.find((m) => m?.optimisticId === optimisticId);
+  const message = [...store.active, ...store.archived].find((m) => m && isWanted(m));
   if (!message) return;
-  message.text = text;
-  try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+  Object.assign(message, changes);
+  saveAskChatStore(store);
   renderAskChatThread();
+}
+
+// The archived answers, each with the question it belongs to as far as that is known. An answer of the player's own
+// agent can come long after its question, so there only the question's ID tells. Newest first, like the archive.
+function listArchivedAnswers() {
+  const { active, archived } = loadAskChatStore();
+  return archived.flatMap((m, i) => {
+    if (m?.role !== 'assistant') return [];
+    const asked = m.sourceQuestionId
+      ? [...archived, ...active].find((q) => q?.role === 'user' && q.questionId === m.sourceQuestionId)
+      : archived.slice(i + 1).find((q) => q && !q.sourceQuestionId);
+    return [{ ...m, question: asked?.role === 'user' ? String(asked.text || '') : '' }];
+  });
 }
 
 function renderAskChatThread() {
@@ -2861,10 +3335,11 @@ function renderAskChatThread() {
     } else {
       const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims) || '';
       const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
-        ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
+        ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-groups="${escapeHtml(JSON.stringify(m.recommendedMainSkills.socketGroupIndices || []))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
         : '';
-      const codeBtn = m.pobShareCode
-        ? `<div class="form-actions" style="margin-top:6px;"><button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(m.pobShareCode)}">📋 Copy Simulated PoB2 Tree Code</button></div>`
+      const codes = m.pobShareCodes?.length ? m.pobShareCodes : m.pobShareCode ? [{ code: m.pobShareCode }] : [];
+      const codeBtn = codes.length
+        ? `<div class="form-actions" style="margin-top:6px;">${codes.map(({ code, label }) => `<button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(code)}">📋 Copy PoB2 Code${codes.length > 1 && label ? `: ${escapeHtml(label)}` : ''}</button>`).join('')}</div>`
         : '';
       const fbHtml = m.appFeedback?.title
         ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-feedback="${escapeHtml(JSON.stringify(m.appFeedback))}">🐛 Review &amp; Report</button></div>`
@@ -2884,6 +3359,9 @@ function renderAskChatThread() {
         : '';
       blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
     }
+  }
+  if (unsavedAskChat) {
+    blocks.push('<div class="ask-chat-unsaved">⚠ The app could not save this chat. It stays here until you close PoE2 Companion.</div>');
   }
   el.innerHTML = blocks.join('');
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
@@ -2905,6 +3383,7 @@ function renderAskChatThread() {
     btn.addEventListener('click', async () => {
       try {
         await window.POE2_BUILD_COACH_BRIDGE?.applyRecommendedMainSkills?.(JSON.parse(btn.dataset.skills || '[]'), {
+          socketGroupIndices: JSON.parse(btn.dataset.groups || '[]'),
           expectedChar: btn.dataset.char || '',
           expectedImportedAt: btn.dataset.importedAt || '',
         });
@@ -2923,6 +3402,10 @@ function renderAskChatThread() {
 }
 
 let savedCharacterNames = [];
+// The report in the window as it was before the player changed it, and what it is about.
+let feedbackDraft = null;
+// Windows opens no longer links.
+const MAX_LINK_LENGTH = 2000;
 
 // GitHub issues are public, so every character name this PC knows is removed as well.
 function scrubFeedbackTextLocally(raw) {
@@ -2940,8 +3423,10 @@ function scrubFeedbackTextLocally(raw) {
 
 async function openPublicFeedbackReviewModal(fb) {
   if (!fb || !fb.title) return;
+  const wasOverlayOpen = state.modalOpen;
   const status = await Promise.resolve(api.pobGetStatus?.()).catch(() => null);
   if (status?.savedBuilds) savedCharacterNames = status.savedBuilds.map((b) => b.characterName);
+  if (wasOverlayOpen && !state.modalOpen) return;
   const modal = $('feedback-review-modal');
   const titleInp = $('feedback-review-title-input');
   const bodyInp = $('feedback-review-body-input');
@@ -2957,10 +3442,34 @@ async function openPublicFeedbackReviewModal(fb) {
     '\n*Reviewed and submitted manually by user via PoE2 Companion.*',
   ].filter(Boolean).join('\n'));
   if (!modal || !titleInp || !bodyInp) return;
-  titleInp.value = defaultTitle;
-  bodyInp.value = defaultBody;
+  // A report the player was writing is still there after the window had to close, for example for a look at the game.
+  const topic = [fb.kind, fb.area, fb.title].join('|');
+  const isBeingWritten = feedbackDraft?.topic === topic && (titleInp.value !== feedbackDraft.title || bodyInp.value !== feedbackDraft.body);
+  if (!isBeingWritten) {
+    titleInp.value = defaultTitle;
+    bodyInp.value = defaultBody;
+    feedbackDraft = { topic, title: titleInp.value, body: bodyInp.value };
+  }
   modal.classList.remove('hidden');
   titleInp.focus();
+}
+
+async function submitFeedbackReview() {
+  const title = scrubFeedbackTextLocally($('feedback-review-title-input').value);
+  const body = scrubFeedbackTextLocally($('feedback-review-body-input').value);
+  if (!title) {
+    showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
+    return;
+  }
+  const page = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent(title)}&body=`;
+  let url = `${page}${encodeURIComponent(body)}`;
+  if (url.length > MAX_LINK_LENGTH) {
+    if (!await copyText(body)) return;
+    url = `${page}${encodeURIComponent('Your report was too long for a link, so PoE2 Companion copied it. Delete this line and press Ctrl+V to paste it here.')}`;
+  }
+  if (!await openExternalLink(url)) return;
+  feedbackDraft = null;
+  closeFeedbackReviewModal();
 }
 window.POE2_OPEN_FEEDBACK_REVIEW = openPublicFeedbackReviewModal;
 
@@ -2986,13 +3495,9 @@ function touchAskCoachIdleTimer() {
 function renderAskCoachFreshness() {
   const wrap = $('ask-coach-freshness-wrap');
   if (!wrap) return;
-  const info = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.();
-  if (!info) {
-    wrap.classList.remove('hidden');
-    wrap.innerHTML = '<div class="small"><strong>No character sheet imported yet.</strong> Click <strong>↻ Update Character (PoB2)</strong> above so Build Coach can analyze your exact gear, skills, and passive tree!</div>';
-    return;
-  }
+  const info = window.POE2_BUILD_COACH_BRIDGE.getBuildInfo();
   const when = info.updatedAt ? new Date(info.updatedAt).toLocaleString() : 'Unknown';
+  wrap.dataset.character = info.characterName;
   wrap.classList.remove('hidden');
   wrap.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
     <div class="small"><strong>Build Check:</strong> <strong>${escapeHtml(info.characterName)}</strong> (Lvl ${escapeHtml(info.level)} ${escapeHtml(info.className)}) · Last updated <strong>${escapeHtml(when)}</strong>. Still up to date?</div>
@@ -3015,7 +3520,10 @@ function renderAskCoachFreshness() {
 function renderAskCoachChips() {
   const el = $('ask-coach-chips');
   if (!el) return;
-  const list = state.askCoachChips || [];
+  // The items were attached for the character whose build was open, so they go when another one is opened.
+  const openCharacter = getLoadedBuildCharacterName();
+  state.askCoachChips = state.askCoachChips.filter((c) => c.forChar === openCharacter);
+  const list = state.askCoachChips;
   if (!list.length) {
     el.classList.add('hidden');
     el.innerHTML = '';
@@ -3031,10 +3539,20 @@ function renderAskCoachChips() {
   });
 }
 
+// Ask AI shows the items and the check of the build that was open. By now it can be another one, or none.
+function syncAskCoachWithBuild() {
+  if (state.askCoachChips.length) renderAskCoachChips();
+  if (!state.askCoachMode) return;
+  const info = window.POE2_BUILD_COACH_BRIDGE.getBuildInfo();
+  if (!info) exitAskCoachMode();
+  else if (info.characterName !== $('ask-coach-freshness-wrap').dataset.character) renderAskCoachFreshness();
+}
+
 function enterAskCoachMode() {
   state.askCoachMode = true;
   $('ask-coach-mode-bar')?.classList.remove('hidden');
   $('ask-coach-controls')?.classList.remove('hidden');
+  $('ask-no-memory-note').classList.add('hidden');
   renderAskCoachFreshness();
   renderAskChatThread();
   touchAskCoachIdleTimer();
@@ -3045,6 +3563,7 @@ function exitAskCoachMode({ silent = true } = {}) {
   if (state.askCoachIdleTimer) { clearTimeout(state.askCoachIdleTimer); state.askCoachIdleTimer = null; }
   $('ask-coach-mode-bar')?.classList.add('hidden');
   $('ask-coach-controls')?.classList.add('hidden');
+  $('ask-no-memory-note').classList.remove('hidden');
   if (!silent) showToast('Ask AI Restored', 'Reverted to General Ask AI after 5 min idle (chat history preserved!).');
 }
 
@@ -3081,22 +3600,20 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     box.classList.remove('hidden');
     return;
   }
-  const priceSeq = startPriceLookup();
+  const priceSeq = startPriceLookup(() => lookupRitualItemByName(rawInput));
   state.priceAutoEligible = false;
   state.parsedItem = null;
   state.lastTradeUrl = null;
   clearAutoPriceCard();
-  if ($('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
+  showPriceReadStatus(''); // an item that was still being read is not read any more
+  if (isFreshScan && $('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
   $('price-content')?.classList.add('hidden');
   box.innerHTML = `<span>🔮 Looking up live prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
   box.classList.remove('hidden');
 
-  const currentPriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-  const league = currentPriceLeague();
-  const cats = ['Ritual', 'Currency', 'Fragments', 'Runes', 'SoulCores', 'Delirium', 'Essences', 'LineageSupportGems', 'Idols', 'UniqueWeapons', 'UniqueArmours', 'UniqueAccessories', 'UniqueFlasks', 'UniqueJewels'];
+  const league = getPriceLeague();
   const matches = [];
   let divRate = 0;
-  let succeededCount = 0;
   const scoreMatch = (itemName, q, lineIdx) => {
     const nm = String(itemName || '').toLowerCase();
     const ql = String(q || '').toLowerCase();
@@ -3108,18 +3625,26 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     if (nm.includes(ql) && ql.length >= 4) return lineIdx * 10 + 3;
     return null;
   };
-  const specialVariantRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/i;
+  const versionWordRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/gi;
+  const findVersionWords = (text) => String(text || '').toLowerCase().match(versionWordRe) || [];
+  // A version word in an item's own name says nothing about its version: "Wandering Reliquary" is an ordinary unique.
+  const findVersionWordsBesidesName = (text, m) => {
+    const words = findVersionWords(text);
+    for (const word of findVersionWords(m.name)) {
+      if (words.includes(word)) words.splice(words.indexOf(word), 1);
+    }
+    return words;
+  };
   const scoreItemMatch = (it, q, lineIdx) => {
     const baseScore = scoreMatch(it.name, q, lineIdx);
     if (baseScore !== null) return baseScore;
     const ql = String(q || '').toLowerCase();
-    const strippedVariantQ = ql.replace(/\b(?:runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const strippedVariantQ = ql.replace(versionWordRe, ' ').replace(/\s+/g, ' ').trim();
     if (strippedVariantQ && strippedVariantQ !== ql && strippedVariantQ.length >= 3) {
       const strippedScore = scoreMatch(it.name, strippedVariantQ, lineIdx);
       if (strippedScore !== null) {
         const hay = `${it.name || ''} ${it.baseType || ''} ${it.variant || ''} ${it.subLabel || ''} ${it.detailsId || ''}`.toLowerCase();
-        const wantedTokens = [...ql.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase());
-        return wantedTokens.some((tok) => hay.includes(tok)) ? strippedScore : strippedScore + 5;
+        return findVersionWords(ql).some((word) => hay.includes(word)) ? strippedScore : strippedScore + 5;
       }
     }
     const nmLower = String(it.name || '').trim().toLowerCase();
@@ -3139,45 +3664,36 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     return null;
   };
   const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
-  try {
-    const results = await Promise.all(
-      cats.map((cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat)}`).catch(() => null))
-    );
-    if (priceSeq !== state.priceParseSeq || currentPriceLeague() !== league) return;
-    for (const r of results) {
-      if (!r) continue;
-      succeededCount += 1;
-      if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
-      const list = Array.isArray(r.rates) ? r.rates : Array.isArray(r.items) ? r.items : [];
-      for (const it of list) {
-        let bestScore = null;
-        for (let idx = 0; idx < candidateLines.length; idx += 1) {
-          const sc = scoreItemMatch(it, candidateLines[idx], idx);
-          if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
-        }
-        if (bestScore !== null) {
-          matches.push({ ...it, categoryLabel: r.categoryLabel || r.category || '', _score: bestScore });
-        }
+  const loadPriceList = (cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`).catch(() => null);
+  const priceLists = await loadNinjaCategories().then((cats) => Promise.all(cats.map(loadPriceList))).catch(() => []);
+  if (priceSeq !== state.priceParseSeq) return;
+  let answeredCount = 0;
+  for (const r of priceLists) {
+    const list = Array.isArray(r?.rates) ? r.rates : Array.isArray(r?.items) ? r.items : [];
+    if (!r || (!list.length && (r.unavailable || r.error))) continue;
+    answeredCount += 1;
+    if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
+    for (const it of list) {
+      let bestScore = null;
+      for (let idx = 0; idx < candidateLines.length; idx += 1) {
+        const sc = scoreItemMatch(it, candidateLines[idx], idx);
+        if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
+      }
+      if (bestScore !== null) {
+        matches.push({ ...it, categoryLabel: r.categoryLabel || r.category || '', _score: bestScore });
       }
     }
-  } catch { /* non-fatal */ }
-
-  if (priceSeq !== state.priceParseSeq || currentPriceLeague() !== league) return;
+  }
+  const isIncomplete = answeredCount < priceLists.length;
 
   const queryJoined = candidateLines.join(' ');
-  const foilTokenRe = /\b(?:reliquary|foil|relic)\b/i;
-  const extractSpecialLabels = (m) => {
-    const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`;
-    const found = [...hay.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)]
-      .map((hit) => hit[1].charAt(0).toUpperCase() + hit[1].slice(1).toLowerCase());
-    return [...new Set(found)];
-  };
-  const isSpecialVariantRow = (m) => specialVariantRe.test(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`);
-  const isFoilVariantRow = (m) => foilTokenRe.test(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`);
-  const wantsSpecialQuery = specialVariantRe.test(queryJoined);
-  const wantsFoilQuery = foilTokenRe.test(queryJoined);
-  const requestedSpecialTokens = [...new Set([...queryJoined.matchAll(/\b(runemastered|runeforged|foulborn|reliquary|foil|relic|replica)\b/gi)].map((m) => m[1].toLowerCase()))];
-  const normBaseForRitual = (s) => String(s || '').trim().replace(/^superior\s+/i, '').replace(/\b(?:reliquary|foil|relic)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const isFoilWord = (word) => word === 'foil' || word === 'reliquary';
+  const getVersionWords = (m) => [
+    ...findVersionWords(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''}`),
+    ...findVersionWordsBesidesName(m.detailsId, m),
+  ];
+  const getWantedVersionWords = (m) => findVersionWordsBesidesName(queryJoined, m);
+  const normBaseForRitual = (s) => String(s || '').trim().replace(/^superior\s+/i, '').replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
   const findExplicitBaseForRow = (m) => {
     if (cleaned.length < 2) return '';
     // For 3-line OCR inputs (e.g. extra header/prefix line before name + base line), locate the line
@@ -3192,34 +3708,26 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     }
     const candidateBase = nameIdx >= 0 && cleaned[nameIdx + 1]
       ? cleaned[nameIdx + 1]
-      : (cleaned.length === 2 ? cleaned[1] : (cleaned.find((ln, idx) => idx > 0 && specialVariantRe.test(ln)) || cleaned[1]));
+      : (cleaned.length === 2 ? cleaned[1] : (cleaned.find((ln, idx) => idx > 0 && findVersionWords(ln).length) || cleaned[1]));
     return normBaseForRitual(candidateBase);
   };
-  const matchesRequestedSpecial = (m) => {
-    if (!requestedSpecialTokens.length) return false;
-    const hay = `${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''} ${m.detailsId || ''}`.toLowerCase();
-    if (!wantsFoilQuery && isFoilVariantRow(m)) return false;
-    if (!requestedSpecialTokens.every((tok) => (foilTokenRe.test(tok) ? isFoilVariantRow(m) : hay.includes(tok)))) return false;
-    // Reject extra unrequested non-foil special variants (e.g. Runemastered Foil must NEVER satisfy an ordinary Foil query!)
-    const nonFoilSpecialRe = /\b(runemastered|runeforged|foulborn|replica)\b/gi;
-    const rowExtraSpecials = [...new Set([...hay.matchAll(nonFoilSpecialRe)].map((hit) => hit[1].toLowerCase()))];
-    if (rowExtraSpecials.some((sp) => !requestedSpecialTokens.includes(sp))) return false;
+  const isWantedVersion = (m) => {
+    const wanted = getWantedVersionWords(m);
+    const words = getVersionWords(m);
+    if (wanted.some(isFoilWord) !== words.some(isFoilWord)) return false;
+    // An extra special word counts, too: a Runemastered Foil must NEVER satisfy an ordinary Foil query!
+    const others = (list) => [...new Set(list.filter((word) => !isFoilWord(word)))].sort().join(' ');
+    if (others(wanted) !== others(words)) return false;
     // When OCR includes an explicit base type line (e.g. "Foil Runemastered Trimmed Greaves"),
     // require m.baseType to exist and match so missing or different bases cannot suppress mismatch warnings!
-    const explicitBase = findExplicitBaseForRow(m);
-    if (explicitBase) {
-      const rowNormBase = normBaseForRitual(m.baseType);
-      if (!rowNormBase || rowNormBase !== explicitBase) return false;
-    }
-    return true;
+    const explicitBase = wanted.length ? findExplicitBaseForRow(m) : '';
+    return !explicitBase || normBaseForRitual(m.baseType) === explicitBase;
   };
   const seen = new Set();
   const uniqueMatches = matches
     .sort((a, b) =>
       a._score - b._score ||
-      (wantsSpecialQuery
-        ? (Number(!matchesRequestedSpecial(a)) - Number(!matchesRequestedSpecial(b)))
-        : (Number(isSpecialVariantRow(a)) - Number(isSpecialVariantRow(b)))) ||
+      Number(!isWantedVersion(a)) - Number(!isWantedVersion(b)) ||
       Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
       Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length) ||
       Number(b.volume || 0) - Number(a.volume || 0)
@@ -3233,13 +3741,12 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     .slice(0, 5);
 
   if (uniqueMatches.length) {
-    const hasExactRequestedSpecial = !wantsSpecialQuery || uniqueMatches.some((m) => matchesRequestedSpecial(m));
-    const ordinaryOnlySpecialReturned = !wantsSpecialQuery && uniqueMatches.every((m) => isSpecialVariantRow(m));
-    const specialMismatchHtml = !hasExactRequestedSpecial
-      ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(requestedSpecialTokens.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
-      : ordinaryOnlySpecialReturned
-        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>`
-        : '';
+    const wantedWords = [...new Set(getWantedVersionWords(uniqueMatches[0]))];
+    const specialMismatchHtml = uniqueMatches.some(isWantedVersion)
+      ? ''
+      : wantedWords.length
+        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(wantedWords.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
+        : '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>';
     const rows = uniqueMatches.map((m) => {
       const hasVerifiedEx = m.exaltedConversionVerified === true && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue)) && Number(m.exaltedValue) > 0;
       let priceLabel = '';
@@ -3258,19 +3765,25 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
           : 'Price unavailable';
       }
       const metaParts = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase());
-      const specialFromDetails = extractSpecialLabels(m).filter((lbl) => !metaParts.some((p) => String(p).toLowerCase().includes(lbl.toLowerCase())));
+      const specialFromDetails = [...new Set(getVersionWords(m))]
+        .filter((word) => !metaParts.some((p) => String(p).toLowerCase().includes(word)))
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
       const variantMeta = [...metaParts, ...specialFromDetails].join(' · ');
       const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
     }).join('');
-    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${specialMismatchHtml}${rows}</div>`;
-  } else if (succeededCount === 0) {
-    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⚠ Could not reach poe.ninja right now to check <strong>${escapeHtml(bestQuery)}</strong>. Check your connection or open Trade directly:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
-    box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
-      openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
-    });
+    const incompleteHtml = isIncomplete
+      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ poe.ninja did not send all of its price lists, so a better match can be missing.</div>'
+      : '';
+    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${incompleteHtml}${specialMismatchHtml}${rows}</div>`;
   } else {
-    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>No exact poe.ninja match for <strong>${escapeHtml(bestQuery)}</strong>:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
+    const name = `<strong>${escapeHtml(bestQuery)}</strong>`;
+    const result = !answeredCount
+      ? `⚠ Could not reach poe.ninja right now to check ${name}. Check your connection or open Trade directly:`
+      : isIncomplete
+        ? `⚠ ${name} was not found, but poe.ninja did not send all of its price lists. Try again in a moment or open Trade directly:`
+        : `No exact poe.ninja match for ${name}:`;
+    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>${result}</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
       openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
     });
@@ -3302,18 +3815,27 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         return;
       }
     }
+    syncAskCoachWithBuild();
     const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
     const attachments = usingOverride ? createAskAttachments() : state.askAttachments;
     const shots = usingOverride ? [] : getAskScreenshotsList();
-    if (!question && !attachments.audioBase64 && !attachments.itemText && !shots.length) {
+    const chips = usingOverride ? [] : state.askCoachChips;
+    if (!question && !attachments.audioBase64 && !attachments.itemText && !shots.length && !chips.length) {
       setAskStatus('Type a question, dictate voice, or paste/attach a screenshot or item first.');
       return;
     }
     const reqZone = state.currentZone || '';
+    const characterName = getShownCharacterName();
     logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
-    const shouldUseCoach = Boolean(window.POE2_BUILD_COACH_BRIDGE) && !attachments.audioBase64
+    // Build Coach answers about an imported character only. Without one every question goes to the normal AI.
+    const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
+    if (!hasBuild && forceCoachMode) {
+      setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
+      return;
+    }
+    const shouldUseCoach = hasBuild && !attachments.audioBase64
       && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
-    const taken = usingOverride ? null : takeAskComposer({ withCoachChips: shouldUseCoach });
+    const taken = usingOverride ? null : takeAskComposer();
     const optimisticAskId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
     let thinkingEl = null;
@@ -3355,7 +3877,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
       setAskStatus('⚔️ Build Coach is checking your PoB2 stats & build...');
       touchAskCoachIdleTimer();
       try {
-        const extraChips = [...(taken?.coachChips || [])];
+        const extraChips = [...chips];
         if (attachments.itemText) {
           extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: attachments.itemText });
         }
@@ -3371,7 +3893,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         });
         thinkingEl?.remove();
         if (res && res.ok === false) {
-          reportUnanswered('Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.');
+          reportUnanswered(res.stale ? 'Build Coach Answer Not Used' : 'Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.');
           return;
         }
         const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
@@ -3381,6 +3903,9 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
             }).join('\n\n')
           : '';
         const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
+        // A question for the player's own agent is only filed so far. Its answer replaces this message.
+        const filedId = res.pendingQuestionId || /Local Agent Inbox \((q_\w+)\)/.exec(displayCoachReply)?.[1];
+        if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId });
         appendAskChatMessage({
           role: 'assistant',
           badge: '⚔️ Build Coach',
@@ -3392,16 +3917,21 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           forChar: res.forChar || '',
           forImportedAt: res.forImportedAt || '',
           pobShareCode: res.pobShareCode || '',
+          pobShareCodes: res.pobShareCodes,
           appFeedback: res.appFeedback || null,
           searchEntryPoint: res.searchEntryPoint,
           sources: res.sources,
+          sourceQuestionId: filedId,
+          ...coachAgentAnswers.get(filedId),
         });
-        notifyAiResponseReady({
-          badge: '⚔️ Build Coach Replied',
-          meta: res.modelLabel || 'Build Coach',
-          preview: res.reply || '',
-          targetTab: 'ask',
-        });
+        if (!filedId) {
+          notifyAiResponseReady({
+            badge: '⚔️ Build Coach Replied',
+            meta: res.modelLabel || 'Build Coach',
+            preview: res.reply || '',
+            targetTab: 'ask',
+          });
+        }
         $('ask-status').classList.add('hidden');
         touchAskCoachIdleTimer();
       } catch (err) {
@@ -3422,8 +3952,9 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         body: JSON.stringify({
           question,
           zone: reqZone,
+          characterName,
           buildCard: getEffectiveBuildContext(),
-          itemText: attachments.itemText,
+          itemText: [attachments.itemText, ...chips.map((c) => c.itemText)].filter(Boolean).join('\n\n'),
           screenshots: shots,
           audioBase64: attachments.audioBase64,
           audioMimeType: attachments.audioMimeType,
@@ -3436,23 +3967,34 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
         switchTab('aiSetup');
         return;
       }
+      if (res.queuedToInbox) {
+        updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: res.questionId });
+        // A quick agent can answer before the app hears that its question was filed.
+        if (loadAskChatStore().active.some((m) => m.sourceQuestionId === res.questionId)) {
+          $('ask-status').classList.add('hidden');
+          return;
+        }
+      }
 
       const badge = res.answeredFromKb
         ? 'Personal KB (Instant · $0)'
         : res.queuedToInbox
           ? `🤖 Local Agent Inbox (${res.questionId})`
           : `${res.provider.toUpperCase()} · ${res.model}`;
+      // What was typed next to a recording belongs to the question too.
+      const asked = res.transcript && res.transcript !== question ? `${question} ${res.transcript}`.trim() : question;
       state.lastAskQA = {
-        title: (res.transcript || question || `${reqZone || 'PoE2'} Note`).slice(0, 72),
+        title: (asked || `${reqZone || 'PoE2'} Note`).slice(0, 72),
         body: res.answer,
         zone: reqZone,
+        characterName,
         tsMs: Date.now(),
       };
 
       $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
       $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
       $('ask-last-answer-box').classList.remove('hidden');
-      if (res.transcript) setAskChatMessageText(optimisticAskId, `${res.transcript}${userShotNote}`);
+      if (asked !== question) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { text: `${asked}${userShotNote}` });
       appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
       notifyAiResponseReady({
         badge: `✨ ${badge}`,
@@ -3467,15 +4009,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           ? '⏳ Waiting for Agent Reply...'
           : '★ Save to Knowledge Base';
 
-      if (state.clientConfig?.voiceTldrEnabled && res.tldr && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(res.tldr);
-          u.rate = 1.08;
-          u.volume = 0.65;
-          window.speechSynthesis.speak(u);
-        } catch { /* ignore */ }
-      }
+      if (!res.queuedToInbox) speakAnswer(res.tldr, res.answer);
 
       $('ask-status').classList.add('hidden');
     } catch (err) {
@@ -3489,40 +4023,81 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
 }
 
 // ==========================================
+// FORMS WITH A SAVE BUTTON
+// ==========================================
+// Such a form is filled again whenever its tab opens or the saved settings change. What the player changed in it stays
+// until it is saved or discarded: those fields are marked with data-edited. Fields that are drawn anew share the mark of
+// the data-edit-group around them.
+function isEdited(id) {
+  return Boolean($(id)?.dataset.edited);
+}
+
+function showUnsavedNote(form) {
+  $(`${form.id}-unsaved`).classList.toggle('hidden', !form.querySelector('[data-edited]'));
+}
+
+function markEdited(field) {
+  const form = field.closest?.('[data-edit-form]');
+  if (!form || field.hasAttribute('data-not-saved')) return;
+  (field.closest('[data-edit-group]') || field).dataset.edited = '1';
+  showUnsavedNote(form);
+}
+
+function clearEdits(form, fields = [...form.querySelectorAll('[data-edited]')]) {
+  for (const el of fields) delete el.dataset.edited;
+  showUnsavedNote(form);
+}
+
+function readField(el) {
+  if (el.hasAttribute('data-edit-group')) return JSON.stringify([...el.querySelectorAll('input, select')].map(readField));
+  return el.type === 'checkbox' ? el.checked : el.value;
+}
+
+function fillField(id, value) {
+  const el = $(id);
+  if (!el || isEdited(id)) return;
+  if (el.type === 'checkbox') el.checked = value;
+  else el.value = value;
+}
+
+// For the moment before a save. Call the returned function when the save worked: it ends the edits that were saved. What
+// the player changed in the meantime stays marked.
+function noteSentEdits(formId) {
+  const form = $(formId);
+  const sent = [...form.querySelectorAll('[data-edited]')].map((el) => [el, readField(el)]);
+  return () => clearEdits(form, sent.filter(([el, value]) => readField(el) === value).map(([el]) => el));
+}
+
+// ==========================================
 // AI SETUP TAB (MULTI-PROVIDER + LIVE MODELS!)
 // ==========================================
+// The features that can have an agent folder and a model of their own.
+const AI_FEATURES = ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach'];
+// What the player enters here belongs to the AI platform that was chosen at that moment.
+const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURES.map((fk) => `ai-ov-${fk}-model`)];
+
 function renderModelDropdown() {
   const select = $('ai-model-select');
   const filter = ($('ai-model-filter').value || '').trim().toLowerCase();
   const providerId = $('ai-provider-select').value;
   const savedModel = state.hubSettings?.keyStatus?.[providerId]?.model || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
+  const currentModel = (isEdited('ai-model-select') && select.value) || savedModel;
 
-  const filtered = state.fetchedModels.filter((m) => {
+  const list = (state.providerModelsCache[providerId] || []).filter((m) => {
     if (!filter) return true;
     return `${m.id} ${m.label} ${m.description || ''}`.toLowerCase().includes(filter);
   });
+  // The filter only shortens the list. It never picks another model.
+  if (currentModel && !list.some((m) => m.id === currentModel)) list.unshift({ id: currentModel, label: `${currentModel} (Current)` });
 
   select.innerHTML = '';
-  const list = filtered.length ? filtered : (savedModel ? [{ id: savedModel, label: `${savedModel} (Saved)` }] : []);
-
-  let foundSaved = false;
   for (const m of list) {
     const opt = document.createElement('option');
     opt.value = m.id;
     opt.textContent = m.label || m.id;
-    if (m.id === savedModel) {
-      opt.selected = true;
-      foundSaved = true;
-    }
     select.appendChild(opt);
   }
-  if (savedModel && !foundSaved && filtered.length && !filter) {
-    const opt = document.createElement('option');
-    opt.value = savedModel;
-    opt.textContent = `${savedModel} (Current)`;
-    opt.selected = true;
-    select.prepend(opt);
-  }
+  select.value = currentModel;
 }
 
 function updateKeyStorageNotice() {
@@ -3553,17 +4128,13 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
       }),
     });
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
-    state.providerModelsCache = state.providerModelsCache || {};
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
-    state.fetchedModels = state.providerModelsCache[provider];
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
     syncInlineBuildCouncilControls();
-    $('ai-models-status').textContent = `✓ Loaded ${state.fetchedModels.length} available models`;
+    $('ai-models-status').textContent = `✓ Loaded ${state.providerModelsCache[provider].length} available models`;
   } catch (err) {
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
-    state.fetchedModels = [];
-    renderModelDropdown();
     if (!silent) $('ai-models-status').textContent = err.message;
   } finally {
     if (reqSeq === state._modelFetchSeq) {
@@ -3572,57 +4143,39 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   }
 }
 
-function syncProviderUiFields() {
+function syncProviderUiFields({ reloadModels = true } = {}) {
   const providerId = $('ai-provider-select').value;
   const meta = state.providers.find((p) => p.id === providerId);
   if (!meta) return;
 
   $('ai-provider-notes').textContent = meta.notes || '';
   $('ai-api-key-input').placeholder = meta.keyPlaceholder || 'Paste your API key...';
-  $('ai-api-key-input').value = '';
+  fillField('ai-api-key-input', '');
   $('ai-ollama-wrap').classList.toggle('hidden', providerId !== 'ollama');
   $('ai-key-wrap').classList.toggle('hidden', providerId === 'ollama');
   $('ai-gemini-search-wrap').classList.toggle('hidden', !meta.supportsSearchGrounding);
   $('ai-gemini-age-notice').classList.toggle('hidden', providerId !== 'gemini');
   updateKeyStorageNotice();
-  if ($('ai-default-effort')) $('ai-default-effort').value = state.hubSettings?.aiDefaultEffort || 'medium';
-  if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = state.hubSettings?.goalTriageMode || 'math';
+  fillField('ai-default-effort', state.hubSettings?.aiDefaultEffort || 'medium');
+  fillField('ai-goal-triage-mode', state.hubSettings?.goalTriageMode || 'math');
   const ov = state.hubSettings?.aiFeatureOverrides || {};
   const savedGlobalProvider = state.hubSettings?.aiProvider || 'gemini';
-  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
+  for (const fk of AI_FEATURES) {
     const entry = ov[fk] || {};
-    const entryProvider = entry.provider || savedGlobalProvider;
-    const sameProvider = !entry.model || entryProvider === providerId;
-    const mEl = $(`ai-ov-${fk}-model`);
-    const eEl = $(`ai-ov-${fk}-effort`);
-    if (mEl) {
-      mEl.value = sameProvider ? (entry.model || '') : '';
-      mEl.dataset.overrideProvider = providerId;
-      mEl.dataset.hiddenInactive = sameProvider ? '0' : '1';
-      mEl.dataset.userEdited = '0';
-      if (!mEl.dataset.editTracked) {
-        mEl.dataset.editTracked = '1';
-        mEl.addEventListener('input', () => { mEl.dataset.userEdited = '1'; });
-      }
-    }
-    if (eEl) {
-      eEl.value = entry.effort || '';
-      eEl.dataset.userEdited = '0';
-      if (!eEl.dataset.editTracked) {
-        eEl.dataset.editTracked = '1';
-        eEl.addEventListener('change', () => { eEl.dataset.userEdited = '1'; });
-      }
-    }
+    // A model that was saved for another platform is not used with this one.
+    const isForProvider = (entry.provider || savedGlobalProvider) === providerId;
+    fillField(`ai-ov-${fk}-model`, (isForProvider && entry.model) || '');
+    fillField(`ai-ov-${fk}-effort`, entry.effort || '');
   }
-  renderPublicCouncilSettingsEditor({ resetFromSettings: false });
+  renderPublicCouncilSettingsEditor({ resetFromSettings: !isEdited('ai-council-settings-details') });
   syncInlineBuildCouncilControls({ resetFromSettings: false });
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
-  $('ai-models-status').textContent = '';
-  state.fetchedModels = [];
   renderModelDropdown();
 
+  if (!reloadModels) return;
+  $('ai-models-status').textContent = '';
   if (st?.hasKey || !meta.requiresKey) {
     fetchModelsForSelectedProvider({ silent: true });
   }
@@ -3650,57 +4203,65 @@ function updateAgentTypeTip() {
   }
 }
 
-function fillFeatureInboxFields() {
-  const saved = state.hubSettings.agentFeatureInboxes || {};
-  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach']) {
-    if ($(`agent-feat-${fk}`)) $(`agent-feat-${fk}`).value = saved[fk] || '';
+// Shows what is saved, except in fields the player is changing.
+function fillAiSetup({ reloadModels = true } = {}) {
+  const s = state.hubSettings;
+  if (!s) return;
+  syncAiModePanels(s.aiMode || 'agent-inbox');
+  $('ai-check-kb-first').checked = s.checkLocalKbFirst !== false;
+
+  fillField('agent-inbox-dir', s.agentInboxDir || state.agentInstructions?.inboxDir || '');
+  fillField('agent-answers-dir', s.agentAnswersDir || '');
+  fillField('agent-single-inbox-chk', s.agentSingleInbox !== false);
+  $('agent-feature-inboxes-wrap').classList.toggle('hidden', $('agent-single-inbox-chk').checked);
+  for (const fk of AI_FEATURES) fillField(`agent-feat-${fk}`, s.agentFeatureInboxes?.[fk] || '');
+  updateAgentTypeTip();
+
+  const sel = $('ai-provider-select');
+  if (sel.options.length === 0) {
+    for (const p of state.providers) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    }
+  }
+  if (!AI_PLATFORM_FIELDS.some(isEdited)) fillField('ai-provider-select', s.aiProvider || 'gemini');
+  fillField('ai-ollama-url', s.ollamaBaseUrl || 'http://127.0.0.1:11434/v1');
+  fillField('ai-gemini-search', s.geminiSearchGrounding !== false);
+  syncProviderUiFields({ reloadModels });
+}
+
+// Each AI mode has its own panel with a status line. The next time that everything can be read, the message goes.
+function showAiSetupLoadError(message) {
+  const intro = 'Could not load AI setup: ';
+  for (const id of ['ai-setup-status', 'agent-status-line']) {
+    if (message) $(id).textContent = `${intro}${message}`;
+    if ($(id).textContent.startsWith(intro)) $(id).classList.toggle('hidden', !message);
   }
 }
 
 async function populateAiSetupTab() {
+  const isNewest = takeTicket('ai-setup');
   try {
     if (!state.providers.length) {
       const pRes = await localFetch('/api/providers');
       state.providers = pRes.providers || [];
     }
-    const [sRes, instRes, qRes] = await Promise.all([
-      localFetch('/api/settings'),
+    const [, instRes, qRes] = await Promise.all([
+      refreshHubSettings(),
       localFetch('/api/agent/instructions'),
       localFetch('/api/agent/questions'),
     ]);
-    applyHubSettings(sRes);
+    if (!isNewest()) return;
     state.agentInstructions = instRes;
-
-    syncAiModePanels(state.hubSettings.aiMode || 'agent-inbox');
-    $('ai-check-kb-first').checked = state.hubSettings.checkLocalKbFirst !== false;
-
-    $('agent-inbox-dir').value = state.hubSettings.agentInboxDir || instRes.inboxDir || '';
-    $('agent-answers-dir').value = state.hubSettings.agentAnswersDir || '';
-    const singleInbox = state.hubSettings.agentSingleInbox !== false;
-    if ($('agent-single-inbox-chk')) $('agent-single-inbox-chk').checked = singleInbox;
-    if ($('agent-feature-inboxes-wrap')) $('agent-feature-inboxes-wrap').classList.toggle('hidden', singleInbox);
-    fillFeatureInboxFields();
-    updateAgentTypeTip();
     const qs = qRes.questions || [];
     const openCount = qs.filter((q) => q.status === 'open').length;
     $('agent-queue-summary').textContent = `Local API: ${instRes.apiBaseUrl}/api/agent/instructions · ${openCount} open / ${qs.length} total inbox questions`;
-
-    const sel = $('ai-provider-select');
-    if (sel.options.length === 0) {
-      for (const p of state.providers) {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = p.name;
-        sel.appendChild(opt);
-      }
-    }
-    sel.value = state.hubSettings.aiProvider || 'gemini';
-    $('ai-ollama-url').value = state.hubSettings.ollamaBaseUrl || 'http://127.0.0.1:11434/v1';
-    $('ai-gemini-search').checked = state.hubSettings.geminiSearchGrounding !== false;
-    syncProviderUiFields();
+    fillAiSetup();
+    showAiSetupLoadError('');
   } catch (err) {
-    $('ai-setup-status').textContent = `Could not load AI setup: ${err.message}`;
-    $('ai-setup-status').classList.remove('hidden');
+    if (isNewest()) showAiSetupLoadError(err.message);
   }
 }
 
@@ -3708,7 +4269,7 @@ const CURATED_COUNCIL_MODELS = {
   gemini: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.8-pro'],
   openai: ['gpt-5.4-mini', 'gpt-5.4', 'gpt-6.2-sol', 'gpt-6.3-astra'],
   anthropic: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'],
-  xai: ['grok-3-mini', 'grok-4'],
+  xai: ['grok-4.3', 'grok-4.7'],
   openrouter: ['google/gemini-3.5-flash-lite', 'anthropic/claude-sonnet-5-6', 'openai/gpt-5.4-mini'],
   ollama: ['llama3.2', 'qwen2.5:14b'],
 };
@@ -3727,7 +4288,7 @@ function getSelectableModelsForProvider(providerId, currentModel = '') {
   if (saved) add(saved);
   const metaDef = state.providers.find((p) => p.id === providerId)?.defaultModel;
   if (metaDef) add(metaDef);
-  for (const m of (state.providerModelsCache?.[providerId] || [])) {
+  for (const m of (state.providerModelsCache[providerId] || [])) {
     add(typeof m === 'string' ? m : m?.id);
   }
   for (const m of (CURATED_COUNCIL_MODELS[providerId] || [])) add(m);
@@ -3743,7 +4304,7 @@ function getInlineAvailableCouncilOptions(currentSlot = null) {
         { id: 'gemini', badge: 'Gemini', defaultModel: 'gemini-3.5-flash-lite' },
         { id: 'openai', badge: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
         { id: 'anthropic', badge: 'Claude', defaultModel: 'claude-sonnet-5-6' },
-        { id: 'xai', badge: 'Grok', defaultModel: 'grok-3-mini' },
+        { id: 'xai', badge: 'Grok', defaultModel: 'grok-4.3' },
         { id: 'openrouter', badge: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
         { id: 'ollama', badge: 'Local', defaultModel: 'llama3.2' },
       ];
@@ -3787,7 +4348,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' },
       { provider: 'openai', model: 'gpt-5.4-mini', effort: 'high' },
       { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
-      { provider: 'xai', model: 'grok-3-mini', effort: 'medium' },
+      { provider: 'xai', model: 'grok-4.3', effort: 'medium' },
       { provider: 'openrouter', model: 'google/gemini-3.5-flash-lite', effort: 'medium' },
     ],
   };
@@ -3801,7 +4362,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-3.5-flash-lite' },
         { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
         { id: 'anthropic', name: 'Anthropic Claude', defaultModel: 'claude-sonnet-5-6' },
-        { id: 'xai', name: 'xAI Grok', defaultModel: 'grok-3-mini' },
+        { id: 'xai', name: 'xAI Grok', defaultModel: 'grok-4.3' },
         { id: 'openrouter', name: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
         { id: 'ollama', name: 'Ollama Local', defaultModel: 'llama3.2' },
       ];
@@ -4016,71 +4577,44 @@ function collectModelCouncilFromEditor() {
 }
 
 async function saveAiSettings() {
-  const provider = $('ai-provider-select').value;
-  const rawKey = $('ai-api-key-input').value.trim();
-  const model = $('ai-model-select').value;
-
+  const chosenProvider = $('ai-provider-select').value;
+  const isPlatformEdited = ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
-  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
-    const modelInputEl = $(`ai-ov-${fk}-model`);
-    const effortEl = $(`ai-ov-${fk}-effort`);
-    // Never overwrite hidden overrides (like memoryRollover) that have no form controls in this panel!
-    if (!modelInputEl && !effortEl) continue;
-    const cleanModel = modelInputEl ? modelInputEl.value.trim() : '';
-    const modelEdited = modelInputEl?.dataset?.userEdited === '1';
-    const effortEdited = effortEl?.dataset?.userEdited === '1';
-    const hiddenInactive = modelInputEl?.dataset?.hiddenInactive === '1';
-    // If switching providers visually hid an inactive provider's saved override and the user did not edit it,
-    // omit that feature from the patch so the inactive provider's saved model is preserved!
-    if (hiddenInactive && !modelEdited && !cleanModel) {
-      if (effortEdited && effortEl) {
-        aiFeatureOverrides[fk] = { effort: effortEl.value };
-      }
-      continue;
+  for (const fk of AI_FEATURES) {
+    const override = {};
+    if (isEdited(`ai-ov-${fk}-model`)) {
+      override.model = $(`ai-ov-${fk}-model`).value.trim();
+      if (override.model) override.provider = chosenProvider;
     }
-    const prevEffort = String(state.hubSettings?.aiFeatureOverrides?.[fk]?.effort || '').trim();
-    const resolvedEffort = effortEl
-      ? (effortEdited ? effortEl.value : (effortEl.value || prevEffort))
-      : prevEffort;
-    aiFeatureOverrides[fk] = {
-      model: cleanModel,
-      effort: resolvedEffort,
-      ...(cleanModel ? { provider } : {}),
-    };
+    if (isEdited(`ai-ov-${fk}-effort`)) override.effort = $(`ai-ov-${fk}-effort`).value;
+    if (Object.keys(override).length) aiFeatureOverrides[fk] = override;
   }
-  const goalTriageMode = $('ai-goal-triage-mode') ? $('ai-goal-triage-mode').value : 'math';
-  const modelCouncil = collectModelCouncilFromEditor();
 
+  const endSentEdits = noteSentEdits('ai-direct-panel');
+  // Only what the player changed: the rest of the form can show something older than what is saved.
   await saveHubSettings({
     aiMode: 'api',
-    aiProvider: provider,
-    aiModel: model,
-    apiKey: rawKey || '__KEEP__',
-    ollamaBaseUrl: $('ai-ollama-url').value.trim() || 'http://127.0.0.1:11434/v1',
-    geminiSearchGrounding: $('ai-gemini-search').checked,
-    checkLocalKbFirst: $('ai-check-kb-first').checked,
-    aiDefaultEffort: $('ai-default-effort') ? $('ai-default-effort').value : 'medium',
-    goalTriageMode,
+    ...(isPlatformEdited ? { aiProvider: chosenProvider, aiModel: $('ai-model-select').value } : {}),
+    apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
-    modelCouncil,
+    ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: $('ai-ollama-url').value.trim() } : {}),
+    ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
+    ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
+    ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
+    ...(isCouncilEdited ? { modelCouncil: collectModelCouncilFromEditor() } : {}),
   });
-  if (Array.isArray(state.hubSettings.modelCouncil?.slots)) {
-    state._draftCouncilSlots = state.hubSettings.modelCouncil.slots.slice(0, 5).map((s) => ({ ...s }));
+  endSentEdits();
+  if (isCouncilEdited) {
+    $('build-council-count-select').dataset.inlineEdited = '0';
+    $('build-council-arbiter-select').dataset.inlineEdited = '0';
+    syncInlineBuildCouncilControls({ resetFromSettings: true });
   }
-  if ($('ai-council-slot-count')) $('ai-council-slot-count').dataset.userEdited = '0';
-  if ($('ai-council-arbiter-slot')) $('ai-council-arbiter-slot').dataset.userEdited = '0';
-  if ($('build-council-count-select')) $('build-council-count-select').dataset.inlineEdited = '0';
-  if ($('build-council-arbiter-select')) $('build-council-arbiter-select').dataset.inlineEdited = '0';
-  renderPublicCouncilSettingsEditor({ resetFromSettings: true });
-  syncInlineBuildCouncilControls({ resetFromSettings: true });
-  updateKeyStorageNotice();
-  syncAiModePanels('api');
-  const st = state.hubSettings.keyStatus?.[provider];
-  $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
-  $('ai-api-key-input').value = '';
-  $('ai-setup-status').textContent = `✓ Saved! Active AI: ${provider} (${state.hubSettings.aiModel})`;
+  fillAiSetup({ reloadModels: false });
+  const { aiProvider, aiModel } = state.hubSettings;
+  $('ai-setup-status').textContent = `✓ Saved! Active AI: ${aiProvider} (${aiModel})`;
   $('ai-setup-status').classList.remove('hidden');
-  showToast('AI Settings Saved', `${provider} · ${state.hubSettings.aiModel}`);
+  showToast('AI Settings Saved', `${aiProvider} · ${aiModel}`);
 }
 
 // Receipts for agent replies that are safely stored in the app: question ID -> version of the reply.
@@ -4126,15 +4660,14 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
   const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
   const answeredMs = Date.parse(rec.answeredAt || '') || 0;
   const messages = [...store.active, ...archived];
-  if (messages.some((m) => m?.role === 'assistant' && m.sourceQuestionId === questionId && m.answerVersionKey === versionKey)) return true;
+  if (messages.some((m) => m?.role === 'assistant' && m.sourceQuestionId === questionId && m.answerVersionKey === versionKey)) return !unsavedAskChat;
   // Up to v1.3.26 agent replies were saved without their question ID. One that was shown then gets its ID now,
   // so that it stands for this question only.
   const shownBefore = isReplay && messages.find((m) => m?.role === 'assistant' && !m.sourceQuestionId
     && m.badge === badge && m.meta === (rec.zone || questionId) && m.text === rec.answer && Date.parse(m.ts) >= answeredMs);
   if (shownBefore) {
     Object.assign(shownBefore, { sourceQuestionId: questionId, answerVersionKey: versionKey });
-    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { return false; }
-    return true;
+    return saveAskChatStore(store);
   }
 
   // A full archive keeps only newer messages than this one. It counts as delivered, or every start would offer it.
@@ -4145,6 +4678,7 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
       title: rec.title,
       body: rec.answer,
       zone: rec.zone || '',
+      characterName: rec.characterName || '',
       tsMs: answeredMs || Date.now(),
       sourceQuestionId: questionId || undefined,
       ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
@@ -4154,8 +4688,8 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
     $('ask-last-title').textContent = `${badge} — ${rec.title}`;
     $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
     $('ask-last-answer-box').classList.remove('hidden');
-    $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
-    $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+    $('ask-save-kb-btn').disabled = rec.kbSaved === true;
+    $('ask-save-kb-btn').textContent = rec.kbSaved === true ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
   }
   const isSaved = appendAskChatMessage({
     role: 'assistant',
@@ -4173,8 +4707,19 @@ function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
       preview: rec.tldr || rec.answer,
       targetTab: 'ask',
     });
+    speakAnswer(rec.tldr, rec.answer);
   }
   return isSaved;
+}
+
+// Replies to Build Coach questions, by question ID, as they are shown in the Ask AI chat.
+const coachAgentAnswers = new Map();
+
+// A Build Coach question that was asked in the Ask AI chat waits there for its answer, too.
+function showCoachAnswerInAsk(rec, { questionId, versionKey }) {
+  const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey };
+  coachAgentAnswers.set(questionId, answer);
+  updateAskChatMessage((m) => m.role === 'assistant' && m.sourceQuestionId === questionId, answer);
 }
 
 // Every reply from the player's own agents goes through here, whether it arrives live or is picked up later. Quick
@@ -4198,6 +4743,7 @@ async function deliverAgentAnswer(rec, { isReplay = false } = {}) {
   else isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
   // A coach reply that belongs to no coach chat is still shown.
   if (isCoachReply && isStored === null) isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
+  else if (isCoachReply && questionId) showCoachAnswerInAsk(rec, { questionId, versionKey });
 
   if (!isStored) {
     if (!isReplay) {
@@ -4427,13 +4973,26 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   else if (!state.priceManualTouched) setPriceManualOpen(false);
 }
 
-/** Starts looking up another item or league. What still runs for the one before is stopped, in the hub too. */
-function startPriceLookup() {
+/**
+ * Starts looking up another item or league. What still runs for the one before is stopped, in the hub too. `again`
+ * repeats the lookup after a change of the league. An item on screen has none, refreshShownItem() asks about it.
+ */
+function startPriceLookup(again = null) {
   state.priceRequests?.abort();
   state.priceRequests = new AbortController();
   state.priceAutoSeq += 1;
   state.priceSearchSeq += 1;
+  state.priceLookupAgain = again;
   return ++state.priceParseSeq;
+}
+
+function getPriceLeague() {
+  return $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+}
+
+function clearTradeResults() {
+  state.lastTradeUrl = null;
+  for (const id of ['price-results-wrap', 'price-open-web-btn', 'price-trade-browser-hint']) $(id).classList.add('hidden');
 }
 
 async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
@@ -4462,105 +5021,165 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   }
 }
 
+const dangerFilterKey = (filter) => JSON.stringify([filter.name, filter.rules || []]);
+const NINJA_PRICE_MISSING = 'poe.ninja could not be reached, so its price is missing here.';
+const isNinjaUnavailable = (data) => data.ninjaUnavailable === true || data.ninjaMatch?.unavailable === true;
+
+function showPriceReadStatus(text) {
+  const bar = $('price-parse-status-bar');
+  bar.textContent = text;
+  bar.classList.toggle('hidden', !text);
+}
+
 async function loadPriceCheckItem(rawText) {
   openModal('price');
-  const seq = startPriceLookup();
+  await readPriceItem(rawText);
+}
+
+async function readPriceItem(rawText) {
+  const seq = startPriceLookup(() => readPriceItem(rawText));
   state.priceAutoEligible = false;
   state.priceManualTouched = false;
   state.parsedItem = null;
-  state.lastTradeUrl = null;
   clearAutoPriceCard();
+  clearTradeResults();
   setPriceManualOpen(true);
   $('price-content').classList.add('hidden');
   $('price-ritual-result')?.classList.add('hidden');
   $('price-search-btn').disabled = false;
-  $('price-results-wrap').classList.add('hidden');
-  $('price-open-web-btn').classList.add('hidden');
-  $('price-trade-browser-hint')?.classList.add('hidden');
   $('price-search-status').textContent = '';
-  const topStatus = $('price-parse-status-bar');
 
-  if (!rawText || !rawText.trim()) {
-    state.parsedItem = null;
-    state.lastTradeUrl = null;
-    if (topStatus) { topStatus.textContent = ''; topStatus.classList.add('hidden'); }
+  if (!rawText?.trim()) {
+    state.priceLookupAgain = null;
+    showPriceReadStatus('');
     $('price-empty').classList.remove('hidden');
-    $('price-content').classList.add('hidden');
     return;
   }
 
-  $('price-search-status').textContent = '⏳ Reading item stats & poe.ninja price...';
-  if (topStatus) {
-    topStatus.textContent = '⏳ Reading item stats & live poe.ninja price...';
-    topStatus.classList.remove('hidden');
-  }
+  showPriceReadStatus('⏳ Reading item stats & live poe.ninja price...');
   const activeFilter = getActiveDangerFilter();
-  const activePriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  const league = getPriceLeague();
   try {
-    const league = activePriceLeague();
     const data = await localFetch('/api/item/parse', {
       method: 'POST',
       body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [], league }),
       signal: state.priceRequests.signal,
     });
-    if (seq !== state.priceParseSeq || activePriceLeague() !== league) return;
-    $('price-search-status').textContent = '';
-    if (topStatus) { topStatus.textContent = ''; topStatus.classList.add('hidden'); }
-    renderParsedItem(data.item, data.waystoneDanger, activeFilter.name, data.craftEval, data.ninjaMatch);
+    if (seq !== state.priceParseSeq) return;
+    state.priceLookupAgain = null;
+    showPriceReadStatus('');
+    renderParsedItem(data.item, data, activeFilter);
+    // The danger check does not wait for a slow Trade or poe.ninja. Their part is asked for once more.
+    if (data.tradeDataPending || isNinjaUnavailable(data)) refreshShownItem();
+    else recheckWaystone();
     state.priceAutoEligible = data.autoPriceEligible === true;
     if (state.priceAutoEligible) await runAutomaticRarePrice(rawText, data.item, league, seq);
   } catch (err) {
     if (seq !== state.priceParseSeq) return;
+    state.priceLookupAgain = null;
     state.parsedItem = null;
     $('price-empty').classList.remove('hidden');
     $('price-content').classList.add('hidden');
-    $('price-search-status').textContent = `Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`;
-    if (topStatus) {
-      topStatus.textContent = `⚠ Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`;
-      topStatus.classList.remove('hidden');
-    }
-    showToast('Could Not Read Item', err?.message || `Hover a PoE 2 item and press ${getPriceCheckHotkeyDisplay()} (or paste Ctrl+C item text).`);
+    showPriceReadStatus(`⚠ Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`);
+    showToast('Could Not Read Item', err?.message || `Hover a PoE 2 item and press ${getHotkeyDisplay('priceCheck')} (or paste Ctrl+C item text).`);
   }
 }
 
-function addPriceLeague(id, text = id) {
-  const select = $('price-league-select');
-  if ([...select.options].some((opt) => opt.value === id)) return;
+/**
+ * Asks the hub again about the item on screen: for another league or danger filter, or because Trade or poe.ninja were
+ * late. What the player has set in the Trade filters stays.
+ */
+async function refreshShownItem() {
+  const item = state.parsedItem;
+  if (!item?.raw) return;
+  const isNewest = takeTicket('shown-item');
+  const filter = getActiveDangerFilter();
+  const lacksVerdict = () => state.waystoneVerdictBy !== dangerFilterKey(filter);
+  if (lacksVerdict()) renderWaystoneVerdict({ isWaystone: item.isWaystone, checking: true }, filter);
+  const data = await localFetch('/api/item/parse', {
+    method: 'POST',
+    body: JSON.stringify({ itemText: item.raw, avoidMods: filter.rules || [], league: getPriceLeague() }),
+    signal: state.priceRequests.signal,
+  }).catch(() => null);
+  if (!isNewest() || state.parsedItem !== item) return;
+
+  if (state.tradeDataMissing) {
+    state.tradeDataMissing = !data || data.tradeDataPending === true;
+    if (!state.tradeDataMissing) {
+      // The same object, because a price request that is running belongs to it.
+      Object.assign(item, { tradeDataPending: undefined }, data.item);
+      renderItemHeader(item);
+      renderItemMods(item, data.craftEval);
+    }
+    showItemModsNote(state.tradeDataMissing ? 'PoE 2 Trade did not send its list of modifiers, so none can be ticked. Check the item again in a moment.' : '');
+  }
+  if (data) {
+    state.ninjaPriceMissing = isNinjaUnavailable(data);
+    renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? NINJA_PRICE_MISSING : '');
+    renderWaystoneVerdict(data.waystoneDanger, filter);
+  } else {
+    if (state.ninjaPriceMissing) renderNinjaPrice(null, NINJA_PRICE_MISSING);
+    if (lacksVerdict()) renderWaystoneVerdict({ isWaystone: item.isWaystone, failed: true }, filter);
+  }
+}
+
+// The danger filter can be edited or switched while a waystone is on screen. Its verdict has to come from the filter in use.
+function recheckWaystone() {
+  if (state.parsedItem?.isWaystone && state.waystoneVerdictBy !== dangerFilterKey(getActiveDangerFilter())) refreshShownItem();
+}
+
+function onPriceLeagueChanged() {
+  if (state.priceLookupAgain) {
+    state.priceLookupAgain();
+    return;
+  }
+  startPriceLookup();
+  state.priceManualTouched = true;
+  clearAutoPriceCard();
+  clearTradeResults();
+  renderNinjaPrice(null);
+  $('price-search-status').textContent = '';
+  $('price-search-btn').disabled = false;
+  setPriceManualOpen(true);
+  if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getHotkeyDisplay('priceCheck')} or check the pasted item again for a new automatic estimate.`);
+  refreshShownItem();
+}
+
+// The entry of a league in a list. A league that the list does not know yet is added.
+function leagueOption(select, id, text = id) {
+  const known = [...select.options].find((opt) => opt.value.toLowerCase() === id.toLowerCase());
+  if (known) return known;
   const opt = document.createElement('option');
   opt.value = id;
   opt.textContent = text;
   select.appendChild(opt);
+  return opt;
 }
 
-// The Price tab uses the league from Settings, until the player picks another one there.
+// The Price and the Economy tab use the league from Settings, until the player picks another one there.
 function followSettingsLeague() {
-  const select = $('price-league-select');
   const league = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-  if (!select || league === state.priceSettingsLeague) return;
-  state.priceSettingsLeague = league;
-  const before = select.value;
-  addPriceLeague(league);
-  select.value = league;
-  if (before && before !== league) select.dispatchEvent(new Event('change'));
+  if (league === state.shownSettingsLeague) return;
+  state.shownSettingsLeague = league;
+  for (const [id, onChanged] of [['price-league-select', onPriceLeagueChanged], ['ninja-league-select', onNinjaLeagueChanged]]) {
+    const select = $(id);
+    const before = select.value;
+    select.value = leagueOption(select, league).value;
+    if (before && before !== select.value) onChanged();
+  }
 }
 
 async function ensureLeaguesDropdown() {
   if (state.priceLeaguesLoaded) return;
   try {
     const { leagues = [] } = await localFetch('/api/trade/leagues');
-    for (const l of leagues) addPriceLeague(l.id, l.text);
+    for (const l of leagues) leagueOption($('price-league-select'), l.id, l.text);
     // Without Trade the hub only names the two permanent leagues. The next item asks again.
     state.priceLeaguesLoaded = leagues.some((l) => !['Standard', 'Hardcore'].includes(l.id));
   } catch { /* the league from Settings is there, and the next item asks again */ }
 }
 
-function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', craftEval = null, ninjaMatch = null) {
-  state.parsedItem = item;
-  state.waystoneDanger = waystoneDanger || null;
-  $('price-empty').classList.add('hidden');
-  $('price-content').classList.remove('hidden');
-  ensureLeaguesDropdown();
-
+function renderItemHeader(item) {
   const header = $('price-item-header');
   header.className = `item-header rarity-${(item.rarity || 'normal').toLowerCase().replace(/\s+/g, '-')}`;
   $('price-item-name').textContent = item.name || item.baseType || 'Unknown Item';
@@ -4592,48 +5211,27 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
   if (item.defences?.evasion) addPill(`EV ${item.defences.evasion}`);
   if (item.defences?.energyShield) addPill(`ES ${item.defences.energyShield}`);
   if (item.corrupted) addPill('Corrupted', 'corrupted');
+}
+
+function renderParsedItem(item, data, filter) {
+  const { craftEval } = data;
+  state.parsedItem = item;
+  state.tradeDataMissing = data.tradeDataPending === true;
+  $('price-empty').classList.add('hidden');
+  $('price-content').classList.remove('hidden');
+  ensureLeaguesDropdown();
+  renderItemHeader(item);
 
   $('price-min-tier-wrap').classList.toggle('hidden', !item.isWaystone);
   $('price-min-tier').value = item.isWaystone ? (item.waystoneTier || '') : '';
+  $('price-min-gem-level-wrap').classList.toggle('hidden', !item.gemLevel);
+  $('price-min-gem-level').value = item.gemLevel || '';
   $('price-min-dps-wrap').classList.toggle('hidden', !(item.weapon && item.weapon.totalDps));
   $('price-min-dps').value = '';
   $('price-min-ilvl').value = '';
 
-  const ninjaBanner = $('price-ninja-banner');
-  if (ninjaBanner) {
-    if (ninjaMatch) {
-      const unitHtml = formatCurrencyRateDisplay(ninjaMatch, ninjaMatch.divineExaltedRate);
-      const trendHtml = formatTrendBadge(ninjaMatch.changePct);
-      const stackHtml =
-        ninjaMatch.stackCount > 1
-          ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${ninjaMatch.stackCount}x):</strong> ${formatCurrencyRateDisplay(
-              {
-                exaltedValue: ninjaMatch.stackTotalExalted,
-                divineValue: ninjaMatch.stackTotalDivine,
-                originalValue: ninjaMatch.stackTotalOriginalValue,
-                originalCurrency: ninjaMatch.originalCurrency,
-                exaltedConversionVerified: ninjaMatch.exaltedConversionVerified,
-              },
-              ninjaMatch.divineExaltedRate
-            )}</div>`
-          : '';
-      ninjaBanner.innerHTML = `
-        <div>
-          <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(ninjaMatch.categoryLabel || ninjaMatch.category)}):</strong> ${unitHtml} ${trendHtml}</div>
-          ${stackHtml}
-        </div>
-        <div class="form-actions">
-          <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
-        </div>
-      `;
-      ninjaBanner.classList.remove('hidden');
-      const chartBtn = $('price-ninja-chart-btn');
-      if (chartBtn && ninjaMatch.ninjaUrl) chartBtn.onclick = () => api.openExternal(ninjaMatch.ninjaUrl);
-    } else {
-      ninjaBanner.classList.add('hidden');
-      ninjaBanner.innerHTML = '';
-    }
-  }
+  state.ninjaPriceMissing = isNinjaUnavailable(data);
+  renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? '⏳ Still loading the poe.ninja price...' : '');
 
   const craftBanner = $('price-craft-banner');
   if (craftBanner) {
@@ -4646,7 +5244,51 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
     }
   }
 
-  const dangerIndexSet = new Set((waystoneDanger?.matches || []).map((m) => m.modIndex));
+  renderItemMods(item, craftEval);
+  showItemModsNote(state.tradeDataMissing ? '⏳ Still loading the list of modifiers from PoE 2 Trade. They can be ticked in a moment.' : '');
+  renderWaystoneVerdict(data.waystoneDanger, filter);
+}
+
+/** The poe.ninja price of the item on screen, or a note why there is none. */
+function renderNinjaPrice(match, note = '') {
+  const banner = $('price-ninja-banner');
+  const hasPrice = Boolean(match) && !note;
+  banner.classList.toggle('hidden', !hasPrice && !note);
+  banner.textContent = note;
+  if (!hasPrice) return;
+  const unitHtml = formatCurrencyRateDisplay(match, match.divineExaltedRate);
+  const trendHtml = formatTrendBadge(match.changePct);
+  const stackHtml =
+    match.stackCount > 1
+      ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${match.stackCount}x):</strong> ${formatCurrencyRateDisplay(
+          {
+            exaltedValue: match.stackTotalExalted,
+            divineValue: match.stackTotalDivine,
+            originalValue: match.stackTotalOriginalValue,
+            originalCurrency: match.originalCurrency,
+            exaltedConversionVerified: match.exaltedConversionVerified,
+          },
+          match.divineExaltedRate
+        )}</div>`
+      : '';
+  banner.innerHTML = `
+    <div>
+      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(match.categoryLabel || match.category)}):</strong> ${unitHtml} ${trendHtml}</div>
+      ${stackHtml}
+    </div>
+    <div class="form-actions">
+      <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
+    </div>
+  `;
+  if (match.ninjaUrl) $('price-ninja-chart-btn').onclick = () => openExternalLink(match.ninjaUrl);
+}
+
+function showItemModsNote(text) {
+  $('price-mods-note').textContent = text;
+  $('price-mods-note').classList.toggle('hidden', !text);
+}
+
+function renderItemMods(item, craftEval) {
   const highValueMap = new Map((craftEval?.highValueMods || []).map((h) => [h.modIndex, h.tag]));
   const hasAnyMatchedHighValue = (item.mods || []).some(
     (m, i) => Boolean(m.tradeStatId) && highValueMap.has(i) && m.type === 'explicit'
@@ -4658,45 +5300,62 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
   (item.mods || []).forEach((mod, idx) => {
     const row = document.createElement('div');
     const matched = Boolean(mod.tradeStatId);
-    const isDanger = dangerIndexSet.has(idx);
     const hvTag = highValueMap.get(idx) || null;
-    row.className = `mod-row ${matched ? '' : 'unmatched'} ${isDanger ? 'danger-mod' : ''} ${hvTag && !isDanger ? 'high-value-mod' : ''}`;
+    row.className = `mod-row ${matched ? '' : 'unmatched'}`;
+    row.dataset.tag = mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
     const autoCheck =
       !isUnique &&
       !item.isWaystone &&
       matched &&
       mod.type === 'explicit' &&
       (hasAnyMatchedHighValue ? Boolean(hvTag) : idx < 3);
-    const tagShort = isDanger ? 'RISK' : mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
-      <span class="mod-tag ${mod.type}">${tagShort}</span>
-      <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag && !isDanger ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
+      <span class="mod-tag ${mod.type}">${row.dataset.tag}</span>
+      <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
       <input type="number" class="mod-min" data-mod-idx="${idx}" placeholder="min" value="${mod.suggestedMin ?? ''}" ${matched ? '' : 'disabled'} />
       <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" ${matched ? '' : 'disabled'} />
     `;
     modsEl.appendChild(row);
   });
+}
 
-  const wsBanner = $('waystone-banner');
-  if (waystoneDanger && waystoneDanger.isWaystone) {
-    wsBanner.classList.remove('hidden', 'danger', 'safe');
-    const invalidCount = Array.isArray(waystoneDanger.invalidRules) ? waystoneDanger.invalidRules.length : 0;
-    if (waystoneDanger.dangerous) {
-      wsBanner.classList.add('danger');
-      $('waystone-banner-title').textContent = `⚠ DANGER WAYSTONE (${filterName}) — ${waystoneDanger.matches.length} Brick Mod(s)`;
-      $('waystone-banner-details').textContent = waystoneDanger.matches.map((m) => `• ${m.modText}`).join('   ');
-    } else if (invalidCount > 0) {
-      wsBanner.classList.add('danger');
-      $('waystone-banner-title').textContent = `⚠ DANGER FILTER INCOMPLETE (${filterName}) — ${invalidCount} invalid rule(s) skipped`;
-      $('waystone-banner-details').textContent = `Fix invalid regex rule(s) in Regex Creator: ${waystoneDanger.invalidRules.slice(0, 3).join(', ')}`;
-    } else {
-      wsBanner.classList.add('safe');
-      $('waystone-banner-title').textContent = `✓ SAFE WAYSTONE (${filterName}) — No brick mods matched`;
-      $('waystone-banner-details').textContent = 'Manage or switch saved danger filters anytime in Regex Creator.';
-    }
+/** What the danger filter says about the waystone on screen, as a banner and as marks on its modifiers. */
+function renderWaystoneVerdict(danger, filter) {
+  const riskIndexes = new Set((danger?.matches || []).map((m) => m.modIndex));
+  $('price-mods-list').querySelectorAll('.mod-row').forEach((row, idx) => {
+    const isRisk = riskIndexes.has(idx);
+    const highValueBadge = row.querySelector('.mod-hv-badge');
+    row.classList.toggle('danger-mod', isRisk);
+    row.classList.toggle('high-value-mod', Boolean(highValueBadge) && !isRisk);
+    highValueBadge?.classList.toggle('hidden', isRisk);
+    row.querySelector('.mod-tag').textContent = isRisk ? 'RISK' : row.dataset.tag;
+  });
+  state.waystoneVerdictBy = danger?.checking || danger?.failed ? '' : dangerFilterKey(filter);
+
+  const banner = $('waystone-banner');
+  const show = (tone, title, details) => {
+    banner.className = `waystone-banner ${tone}`;
+    $('waystone-banner-title').textContent = title;
+    $('waystone-banner-details').textContent = details;
+  };
+  const invalidRules = danger?.invalidRules || [];
+  if (!danger?.isWaystone) {
+    banner.classList.add('hidden');
+  } else if (danger.checking) {
+    show('', `⏳ Checking this waystone with ${filter.name}...`, '');
+  } else if (danger.failed) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'The danger filter could not be applied. Check the waystone again.');
+  } else if (danger.dangerous) {
+    show('danger', `⚠ DANGER WAYSTONE (${filter.name}) — ${danger.matches.length} Brick Mod(s)`, danger.matches.map((m) => `• ${m.modText}`).join('   '));
+  } else if (danger.unknown) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'Its modifiers could not be read, for example because it is not identified. Do not take it for safe.');
+  } else if (invalidRules.length) {
+    show('danger', `⚠ DANGER FILTER INCOMPLETE (${filter.name}) — ${invalidRules.length} invalid rule(s) skipped`, `Fix invalid regex rule(s) in Regex Creator: ${invalidRules.slice(0, 3).join(', ')}`);
+  } else if (!filter.rules?.length) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'This danger filter has no rules.');
   } else {
-    wsBanner.classList.add('hidden');
+    show('safe', `✓ SAFE WAYSTONE (${filter.name}) — No brick mods matched`, 'Manage or switch saved danger filters anytime in Regex Creator.');
   }
 }
 
@@ -4707,6 +5366,7 @@ async function runTradeSearch() {
   const searchSeq = ++state.priceSearchSeq;
   const searchedItem = state.parsedItem;
   const searchedLeague = $('price-league-select').value || 'Conquerors of Wraeclast';
+  clearTradeResults();
   $('price-search-status').textContent = '⏳ Searching PoE 2 Trade...';
   $('price-search-btn').disabled = true;
 
@@ -4735,6 +5395,7 @@ async function runTradeSearch() {
           matchBaseType: $('price-match-base').checked,
           minIlvl: $('price-min-ilvl').value,
           minWaystoneTier: $('price-min-tier').value,
+          minGemLevel: searchedItem.gemLevel ? $('price-min-gem-level').value : undefined,
           minDps: $('price-min-dps').value,
         },
       }),
@@ -4765,11 +5426,11 @@ async function runTradeSearch() {
             ? 'Standard (non-foil) listings'
             : `Exact-base match (${searchedItem.baseType || 'variant'})`
         );
-        summaryEl.textContent = `${warnPrefix}  |  ${exactLabel}: Median ${res.exactVariantSummary.median} ${res.exactVariantSummary.currency} · Min ${res.exactVariantSummary.min} ${res.exactVariantSummary.currency} (${res.exactVariantSummary.sampleSize} exact listings shown)`;
+        summaryEl.textContent = `${warnPrefix}  |  ${exactLabel}: Median ${res.exactVariantSummary.median} ${res.exactVariantSummary.currency} · Min ${res.exactVariantSummary.min} ${res.exactVariantSummary.currency} (${res.exactVariantSummary.sampleSize} of the listings below)`;
       } else if (res.summary) {
-        summaryEl.textContent = `${warnPrefix}  |  Mixed-variant sample: Median ${res.summary.median} ${res.summary.currency} · Min ${res.summary.min} ${res.summary.currency} (Top ${res.summary.sampleSize} of ${res.total})`;
+        summaryEl.textContent = `${warnPrefix}  |  ${res.baseTypeBroadened || res.hasMixedVariants ? 'Mixed-variant sample: ' : ''}Median ${res.summary.median} ${res.summary.currency} · Min ${res.summary.min} ${res.summary.currency} (Top ${res.summary.sampleSize} of ${res.total})`;
       } else {
-        summaryEl.textContent = `${warnPrefix}  |  No priced listings found (${res.total} total).`;
+        summaryEl.textContent = `${warnPrefix}  |  ${res.listings?.length ? 'So there is no median price' : 'No listings found'} (${res.total} total).`;
       }
     } else if (res.summary) {
       summaryEl.textContent = `Median: ${res.summary.median} ${res.summary.currency}  ·  Min: ${res.summary.min} ${res.summary.currency}  (Top ${res.summary.sampleSize} of ${res.total})`;
@@ -4848,11 +5509,39 @@ async function runTradeSearch() {
 // ==========================================
 // CUSTOM REGEX FILTER CREATOR
 // ==========================================
+const MAX_SAVED_REGEXES = 10;
+
 function buildRegexString(incList = state.regexInc, excList = state.regexExc) {
   const parts = [];
   if (incList.length) parts.push(`"${incList.map((i) => i.token).join('|')}"`);
   if (excList.length) parts.push(`"!${excList.map((e) => e.token).join('|')}"`);
   return parts.join(' ');
+}
+
+// 'a|(b|c) d' -> ['a', '(b|c) d']
+function splitRegexTokens(text = '') {
+  const tokens = [''];
+  let depth = 0;
+  for (const part of text.match(/\\.|\[(?:\\.|[^\]\\])*\]|[^]/g) || []) {
+    if (part === '(') depth += 1;
+    if (part === ')') depth -= 1;
+    if (part === '|' && !depth) tokens.push('');
+    else tokens[tokens.length - 1] += part;
+  }
+  return tokens.filter(Boolean);
+}
+
+// The builder takes over the picks of a saved regex, so that what it shows is also what "Save as Waystone Danger Filter"
+// saves. A regex it cannot take apart is only shown.
+function loadSavedRegex(regex) {
+  const toPicks = (part) => splitRegexTokens(part).map((token) => ({ label: token, token }));
+  const inc = toPicks(/"([^!"][^"]*)"/.exec(regex)?.[1]);
+  const exc = toPicks(/"!([^"]*)"/.exec(regex)?.[1]);
+  const isReadable = buildRegexString(inc, exc) === regex;
+  state.regexInc = isReadable ? inc : [];
+  state.regexExc = isReadable ? exc : [];
+  $('regex-limit-error').classList.add('hidden');
+  renderRegexOutputAndChips(regex);
 }
 
 function tryAddRegexToken(mode, item) {
@@ -4876,8 +5565,7 @@ function tryAddRegexToken(mode, item) {
   renderRegexOutputAndChips();
 }
 
-function renderRegexOutputAndChips() {
-  const str = buildRegexString();
+function renderRegexOutputAndChips(str = buildRegexString()) {
   $('regex-output').value = str;
   const counter = $('regex-char-count');
   counter.textContent = `${str.length} / 250`;
@@ -4919,6 +5607,31 @@ function renderDangerFilterDropdown() {
   }
 }
 
+async function saveDangerFilters(patch) {
+  let isSaved = true;
+  try {
+    await saveClientConfig(patch);
+  } catch (err) {
+    isSaved = false;
+    showToast('Danger Filter Not Saved', err.message);
+  }
+  renderDangerFilterDropdown();
+  recheckWaystone();
+  return isSaved;
+}
+
+async function saveRegexFavorites(savedRegexes) {
+  let isSaved = true;
+  try {
+    await saveClientConfig({ savedRegexes });
+  } catch (err) {
+    isSaved = false;
+    showToast('Favorites Not Saved', err.message);
+  }
+  renderRegexCreator();
+  return isSaved;
+}
+
 function renderRegexCreator() {
   renderDangerFilterDropdown();
   renderRegexOutputAndChips();
@@ -4926,15 +5639,19 @@ function renderRegexCreator() {
   const savedEl = $('regex-saved-list');
   savedEl.innerHTML = '';
   for (const fav of state.clientConfig?.savedRegexes || []) {
-    const b = document.createElement('button');
-    b.className = 'rx-chip';
-    b.textContent = `★ ${fav.name}`;
-    b.onclick = async () => {
-      $('regex-output').value = fav.regex;
-      $('regex-char-count').textContent = `${fav.regex.length} / 250`;
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.innerHTML = `<button type="button" title="Copy this regex and load it into the builder">★ ${escapeHtml(fav.name)}</button><button type="button" class="regex-saved-remove" title="Remove this favorite">×</button>`;
+    c.querySelector('button').onclick = async () => {
+      loadSavedRegex(fav.regex);
       if (await copyText(fav.regex)) showToast('Saved Regex Copied', fav.name);
     };
-    savedEl.appendChild(b);
+    c.querySelector('.regex-saved-remove').onclick = () => {
+      const list = state.clientConfig?.savedRegexes || [];
+      const index = list.findIndex((x) => x.name === fav.name && x.regex === fav.regex);
+      saveRegexFavorites(list.filter((_x, i) => i !== index));
+    };
+    savedEl.appendChild(c);
   }
 
   const acc = $('regex-catalog-accordion');
@@ -4999,13 +5716,16 @@ function renderRegexCreator() {
 // ==========================================
 // KNOWLEDGE BASE
 // ==========================================
-async function loadKbList(query = '') {
+async function loadKbList() {
+  const isNewest = takeTicket('kb-list');
+  const query = $('kb-search-input').value.trim();
   try {
-    const data = query ? await localFetch(`/api/kb/search?q=${encodeURIComponent(query)}`) : await localFetch('/api/kb');
+    const data = await localFetch(query ? `/api/kb/search?q=${encodeURIComponent(query)}` : '/api/kb');
+    if (!isNewest()) return;
     const entries = data.results || data.entries || [];
-    const archivedChat = (loadAskChatStore().archived || []).filter((m) => m.role === 'assistant');
+    const archivedChat = listArchivedAnswers();
     const filteredArchived = query
-      ? archivedChat.filter((m) => String(m.text || '').toLowerCase().includes(query.toLowerCase()))
+      ? archivedChat.filter((m) => `${m.question}\n${m.text || ''}`.toLowerCase().includes(query.toLowerCase()))
       : archivedChat;
     if (!query) $('kb-count-badge').textContent = entries.length + archivedChat.length;
     const list = $('kb-list');
@@ -5034,158 +5754,225 @@ async function loadKbList(query = '') {
           <span class="list-card-title">📦 Archived Chat · ${escapeHtml(m.badge || 'PoE 2 AI')}</span>
           <span class="pill">${escapeHtml(m.ts ? new Date(m.ts).toLocaleDateString() : 'Archived')}</span>
         </div>
-        <div class="list-card-body">${renderCleanMarkdown(m.text || '')}</div>
+        ${m.question ? `<div class="muted small">You asked: ${escapeHtml(m.question)}</div>` : ''}
+        <div class="list-card-body">${renderCleanMarkdown(m.text || '')}${renderGroundingHtml(m)}</div>
       `;
       list.appendChild(card);
     }
   } catch (err) {
-    $('kb-list').innerHTML = `<div class="muted">Error loading Knowledge Base: ${escapeHtml(err.message)}</div>`;
+    if (isNewest()) $('kb-list').innerHTML = `<div class="muted">Error loading Knowledge Base: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 // ==========================================
 // SETTINGS TAB
 // ==========================================
-function renderSettingsEditors(c) {
-  const hkWrap = $('quick-hotkeys-editor');
-  hkWrap.innerHTML = '';
-  (c.quickChatHotkeys || []).forEach((h, i) => {
-    const row = document.createElement('div');
-    row.className = 'mini-editor-row';
-    row.innerHTML = `
-      <input type="text" class="qhk-key" data-idx="${i}" value="${escapeHtml(h.key || '')}" placeholder="F5" />
-      <input type="text" class="qhk-cmd" data-idx="${i}" value="${escapeHtml(h.command || '')}" placeholder="/hideout, /deaths, /remaining..." />
-    `;
-    hkWrap.appendChild(row);
-  });
-
-  const wrWrap = $('whisper-replies-editor');
-  wrWrap.innerHTML = '';
-  (c.whisperOptions?.replies || []).forEach((r, i) => {
-    const row = document.createElement('div');
-    row.className = 'mini-editor-row';
-    row.innerHTML = `
-      <input type="text" class="wr-label" data-idx="${i}" value="${escapeHtml(r.label || '')}" placeholder="Button" />
-      <input type="text" class="wr-tpl" data-idx="${i}" value="${escapeHtml(r.template || '')}" placeholder="@{sender} 1 min!" />
-    `;
-    wrWrap.appendChild(row);
-  });
+function fillEditorRows(id, rows, toHtml) {
+  if (isEdited(id)) return;
+  $(id).innerHTML = (rows || []).map((entry) => `<div class="mini-editor-row">${toHtml(entry)}</div>`).join('');
 }
 
-function syncSlimModeControls(prefix, enabled) {
-  const checkbox = $(`${prefix}-slim-mode`);
-  if (checkbox) checkbox.checked = enabled;
+// The rows of an editor, each as the texts of its fields.
+function readEditorRows(id) {
+  return [...$(id).querySelectorAll('.mini-editor-row')].map((row) => [...row.querySelectorAll('input')].map((el) => el.value.trim()));
+}
+
+function readReplyEditor() {
+  return readEditorRows('whisper-replies-editor').map(([label, template]) => ({ label, template }));
+}
+
+function renderSettingsEditors(c) {
+  fillEditorRows('quick-hotkeys-editor', c.quickChatHotkeys, (h) => `
+    <input type="text" class="qhk-key" value="${escapeHtml(h.key || '')}" placeholder="F5" />
+    <input type="text" class="qhk-cmd" value="${escapeHtml(h.command || '')}" placeholder="/hideout, /deaths, /remaining..." />`);
+  fillEditorRows('whisper-replies-editor', c.whisperOptions?.replies, (r) => `
+    <input type="text" class="wr-label" value="${escapeHtml(r.label || '')}" placeholder="Button" />
+    <input type="text" class="wr-tpl" value="${escapeHtml(r.template || '')}" placeholder="@{sender} 1 min!" />`);
+}
+
+// Slim Mode stands for "Manual only" in the Build Lab. The player's own choice is kept and comes back afterwards.
+// Settings ("set") and the Starter Guide ("tut") each have both controls.
+function showLabMode(prefix) {
   const labMode = $(`${prefix}-pob-lab-mode`);
-  if (labMode) {
-    labMode.disabled = enabled;
-    if (enabled) labMode.value = 'manual';
-  }
+  const isSlim = $(`${prefix}-slim-mode`).checked;
+  labMode.disabled = isSlim;
+  labMode.value = isSlim ? 'manual' : labMode.dataset.own;
+}
+
+function fillSlimMode(prefix) {
+  const c = state.clientConfig || {};
+  const labMode = $(`${prefix}-pob-lab-mode`);
+  if (!isEdited(labMode.id)) labMode.dataset.own = (c.slimMode ? c.ownPobLabAutoMode : c.pobLabAutoMode) || 'town';
+  fillField(`${prefix}-slim-mode`, Boolean(c.slimMode));
+  showLabMode(prefix);
+}
+
+function readSlimMode(prefix) {
+  const labMode = $(`${prefix}-pob-lab-mode`);
+  return { slimMode: $(`${prefix}-slim-mode`).checked, pobLabAutoMode: labMode.value || labMode.dataset.own, ownPobLabAutoMode: labMode.dataset.own };
 }
 
 function applySlimModeConfig() {
   const enabled = Boolean(state.clientConfig?.slimMode);
   document.body.classList.toggle('slim-mode', enabled);
-  for (const prefix of ['tut', 'set']) syncSlimModeControls(prefix, enabled);
+  for (const prefix of ['tut', 'set']) fillSlimMode(prefix);
   buildAdvisor?.onSlimModeChanged?.();
 }
 
-async function populateSettingsForm() {
-  const c = api.getClientConfig
-    ? await api.getClientConfig().then((fresh) => { if (fresh) state.clientConfig = fresh; return fresh || state.clientConfig || {}; }).catch(() => state.clientConfig || {})
-    : (state.clientConfig || {});
+function fillTradeBrowsers(savedId = 'system') {
+  const sel = $('set-trade-browser');
+  const wanted = isEdited('set-trade-browser') ? sel.value : savedId;
+  const opts = [
+    { value: 'system', label: 'Normal Default Browser (Recommended)' },
+    { value: 'in-overlay', label: 'Inside PoE2 Companion Window (Sign in once, stays on top)' },
+    { value: 'auto-popup', label: 'Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)' },
+    ...(state.tradeBrowsers || []).map((b) => ({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Floating Popup)` : `${b.name} (Window)` })),
+  ];
+  // Until the browsers of this PC are known, the saved one has no name.
+  if (!state.tradeBrowsers && !opts.some((o) => o.value === wanted)) opts.push({ value: wanted, label: 'The browser you chose' });
+  sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
+  sel.value = opts.some((o) => o.value === wanted) ? wanted : 'system';
+}
+
+// Shows what is saved, except in fields the player is changing.
+function fillSettingsForm() {
+  const c = state.clientConfig || {};
   renderAutoCharacterStrip();
   renderSettingsEditors(c);
 
-  $('set-build-card').value = c.buildCard || '';
-  $('set-client-log').value = c.clientLogPath || '';
-  $('set-poe2-league').value = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-  $('set-only-in-poe2').checked = c.onlyShowInPoe2 !== false;
-  if ($('set-autostart-poe2')) $('set-autostart-poe2').checked = Boolean(c.autoStartWithPoe2);
-  if ($('set-trade-autoclose')) $('set-trade-autoclose').checked = c.autoCloseTradePopup !== false;
-  if ($('set-pob-lab-mode')) $('set-pob-lab-mode').value = c.pobLabAutoMode || 'town';
-  syncSlimModeControls('set', Boolean(c.slimMode));
-  if ($('set-autoclose-pob')) $('set-autoclose-pob').checked = Boolean(c.autoClosePobAfterImport);
-  if ($('set-trade-browser')) {
-    const sel = $('set-trade-browser');
-    const savedPref = c.tradeBrowser || 'system';
-    sel.innerHTML = '';
-    const opts = [
-      { value: 'system', label: 'Normal Default Browser (Recommended)' },
-      { value: 'in-overlay', label: 'Inside PoE2 Companion Window (Sign in once, stays on top)' },
-      { value: 'auto-popup', label: 'Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)' },
-    ];
-    if (api.getTradeBrowsers) {
-      try {
-        const info = await api.getTradeBrowsers();
-        for (const b of info?.browsers || []) {
-          opts.push({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Floating Popup)` : `${b.name} (Window)` });
-        }
-      } catch { /* ignore */ }
-    }
-    for (const o of opts) {
-      const optEl = document.createElement('option');
-      optEl.value = o.value;
-      optEl.textContent = o.label;
-      sel.appendChild(optEl);
-    }
-    sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'system';
-  }
-  $('set-auto-check-updates-and-guides').checked = c.autoCheckUpdatesAndGuides !== false;
-  $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
-  $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
-  $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
-  syncPriceCheckHotkeyUi(c);
-  $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
-  $('set-zone-automin').checked = Boolean(c.zoneGuideOptions?.autoMinimizeInTown);
-  $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
-  $('set-zone-rewards').checked = c.zoneGuideOptions?.showRewardsAdvisor !== false;
-  $('set-zone-exits').checked = c.zoneGuideOptions?.showExitTips !== false;
-  $('set-zone-boss').checked = c.zoneGuideOptions?.showBossTips !== false;
-  $('set-whisper-enabled').checked = c.whisperOptions?.enabled !== false;
-  $('set-whisper-trade-only').checked = Boolean(c.whisperOptions?.tradeOnly);
-  $('set-voice-tldr').checked = Boolean(c.voiceTldrEnabled);
+  fillField('set-build-card', c.buildCard || '');
+  fillField('set-client-log', c.clientLogPath || '');
+  fillField('set-poe2-league', state.hubSettings?.poe2League || 'Conquerors of Wraeclast');
+  fillField('set-only-in-poe2', c.onlyShowInPoe2 !== false);
+  fillField('set-autostart-poe2', Boolean(c.autoStartWithPoe2));
+  fillField('set-trade-autoclose', c.autoCloseTradePopup !== false);
+  fillSlimMode('set');
+  fillField('set-autoclose-pob', Boolean(c.autoClosePobAfterImport));
+  fillTradeBrowsers(c.tradeBrowser);
+  fillField('set-auto-check-updates-and-guides', c.autoCheckUpdatesAndGuides !== false);
+  fillField('set-auto-pause', c.autoPauseOnOpen !== false);
+  fillField('set-skip-pause-town', c.skipPauseInTown !== false);
+  fillField('set-pause-key', c.pauseKey === 'p' ? 'p' : 'esc');
+  fillHotkeyFields();
+  fillField('set-zone-enabled', c.zoneGuideOptions?.enabled !== false);
+  fillField('set-zone-automin', Boolean(c.zoneGuideOptions?.autoMinimizeInTown));
+  fillField('set-zone-campaign', c.zoneGuideOptions?.showCampaignGuide !== false);
+  fillField('set-zone-rewards', c.zoneGuideOptions?.showRewardsAdvisor !== false);
+  fillField('set-zone-exits', c.zoneGuideOptions?.showExitTips !== false);
+  fillField('set-zone-boss', c.zoneGuideOptions?.showBossTips !== false);
+  fillField('set-whisper-enabled', c.whisperOptions?.enabled !== false);
+  fillField('set-whisper-trade-only', Boolean(c.whisperOptions?.tradeOnly));
+  fillField('set-voice-tldr', Boolean(c.voiceTldrEnabled));
+}
+
+async function populateSettingsForm() {
+  // The form is complete at once, because it can be saved at once. Looking for browsers can take a while.
+  fillSettingsForm();
+  try {
+    adoptClientConfig(await api.getClientConfig());
+    fillSettingsForm();
+    state.tradeBrowsers = (await api.getTradeBrowsers())?.browsers || [];
+    fillTradeBrowsers(state.clientConfig?.tradeBrowser);
+  } catch { /* what is known stays */ }
 }
 
 // ==========================================
 // INIT & EVENT WIRING
 // ==========================================
-function getPriceCheckHotkeyDisplay(cfg = state.clientConfig) {
-  const effKey = cfg?.effectivePriceCheckHotkey || cfg?.hotkeys?.priceCheck || 'CommandOrControl+D';
-  return cfg?.effectivePriceCheckHotkeyDisplay || String(effKey).replace(/CommandOrControl/gi, 'Ctrl');
+// What fails in the background is tried again, each time after a longer wait. An app that starts together with Windows
+// can be faster than the network.
+const retryDelays = new Map();
+function retryLater(task) {
+  const delayMs = retryDelays.get(task) || 60 * 1000;
+  retryDelays.set(task, Math.min(delayMs * 2, 60 * 60 * 1000));
+  setTimeout(() => task(), delayMs);
 }
 
-function syncPriceCheckHotkeyUi(cfg = state.clientConfig) {
-  const c = cfg || {};
-  const effPriceKey = c.effectivePriceCheckHotkey || c.hotkeys?.priceCheck || 'CommandOrControl+D';
-  const effPriceDisplay = getPriceCheckHotkeyDisplay(c);
-  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = effPriceDisplay; });
-  if ($('set-price-check-hotkey')) {
-    const pkSel = $('set-price-check-hotkey');
-    if (!Array.from(pkSel.options || []).some((o) => o.value === effPriceKey)) {
-      const customOpt = document.createElement('option');
-      customOpt.value = effPriceKey;
-      customOpt.textContent = `${effPriceDisplay} (Custom)`;
-      pkSel.appendChild(customOpt);
+// Gets newer guide data from GitHub, so that they need no new version of the app.
+function syncGuideQuietly() {
+  if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
+    localFetch('/api/campaign/sync', { method: 'POST' })
+      .then(() => populatePreviewZonesDropdown())
+      .catch(() => retryLater(syncGuideQuietly));
+  }
+}
+
+const HOTKEY_FIELDS = {
+  priceCheck: 'set-price-check-hotkey',
+  itemAsk: 'set-item-ask-hotkey',
+  screenAsk: 'set-screen-ask-hotkey',
+  bothAsk: 'set-both-ask-hotkey',
+};
+
+function isOwnHotkey(action) {
+  const c = state.clientConfig || {};
+  if (action === 'priceCheck') return Boolean(c.priceCheckHotkeyCustomized);
+  return Boolean(c.askHotkeysCustomized?.[action] || (c.hotkeys?.[action] && c.hotkeys[action] !== DEFAULT_HOTKEYS[action]));
+}
+
+// The value that stands for the saved key in Settings. Ask keys can be left to the app, which is ''.
+function getHotkeyFieldValue(action) {
+  if (action === 'priceCheck') return getEffectiveHotkey('priceCheck');
+  return isOwnHotkey(action) ? state.clientConfig.hotkeys[action] : '';
+}
+
+function explainPriceKey() {
+  const key = getEffectiveHotkey('priceCheck');
+  if (isOwnHotkey('priceCheck') || !['F2', DEFAULT_HOTKEYS.priceCheck].includes(key)) return 'You chose this key yourself, so it does not change on its own.';
+  if (key === 'F2') return 'It is F2 instead of Ctrl+D because of WASD movement in PoE 2.';
+  return state.clientConfig?.poe2WasdDetected === true
+    ? 'WASD movement is on in PoE 2, but F2 is already in use, so this key stays.'
+    : 'If you turn on WASD movement in PoE 2, it changes to F2, unless F2 is already in use.';
+}
+
+function fillHotkeyFields() {
+  for (const [action, id] of Object.entries(HOTKEY_FIELDS)) {
+    const select = $(id);
+    const options = Array.from(select.options || []);
+    const value = getHotkeyFieldValue(action);
+    const automatic = options.find((o) => o.value === '');
+    if (automatic) automatic.textContent = value ? 'Automatic' : `Automatic (${getHotkeyDisplay(action)})`;
+    if (!options.some((o) => o.value === value)) {
+      const own = document.createElement('option');
+      own.value = value;
+      own.textContent = `${formatHotkey(value)} (Custom)`;
+      select.appendChild(own);
     }
-    pkSel.value = effPriceKey;
-    pkSel.dataset.loadedKey = effPriceKey;
+    fillField(id, value);
   }
-  if ($('set-price-check-wasd-hint')) {
-    $('set-price-check-wasd-hint').textContent = c.poe2WasdDetected === true
-      ? `WASD movement detected in PoE 2 — active Price Check hotkey is ${effPriceDisplay}. Change it here anytime.`
-      : `Active Price Check hotkey is ${effPriceDisplay}. Automatically switches to F2 when WASD movement is detected; change it here anytime.`;
-  }
-  const isOverlayVisible = Boolean(state.modalOpen || state.tutorialOpen);
-  if (isOverlayVisible && effPriceKey === 'F2' && c.wasdAutoSwitchedNoticePending === true && c.poe2WasdDetected === true && !state._wasdNoticeShown) {
-    state._wasdNoticeShown = true;
-    showToast(`WASD Detected — Price Check Set to ${effPriceDisplay}`, `Press ${effPriceDisplay} to Price Check items so Ctrl+D never interrupts WASD movement. You can change it anytime in Settings.`);
-    api.saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
+  $('set-price-check-wasd-hint').textContent = explainPriceKey();
+  const problems = state.clientConfig?.hotkeyErrors || [];
+  $('hotkey-problems').textContent = problems.join('\n');
+  $('hotkey-problems').classList.toggle('hidden', !problems.length);
+}
+
+// Shows the keys that really work, wherever the page names one.
+function syncHotkeyUi() {
+  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = getHotkeyDisplay('priceCheck'); });
+  document.querySelectorAll('[data-hotkey]').forEach((el) => { el.textContent = getHotkeyDisplay(el.dataset.hotkey); });
+  document.querySelectorAll('[data-hotkey-title]').forEach((el) => { el.title = nameHotkeys(el.dataset.hotkeyTitle); });
+  fillHotkeyFields();
+  showWasdKeyNotice();
+}
+
+// Tells a player once that WASD movement made the app pick other keys. It waits for a window, or it would be missed.
+let isWasdNoticeShown = false;
+function showWasdKeyNotice() {
+  const c = state.clientConfig || {};
+  if (!c.wasdAutoSwitchedNoticePending || c.poe2WasdDetected !== true) isWasdNoticeShown = false;
+  else if ((state.modalOpen || state.tutorialOpen) && !isWasdNoticeShown) {
+    const names = { priceCheck: 'Price Check', itemAsk: 'Ask Item', screenAsk: 'Ask Screen', bothAsk: 'Ask Both' };
+    const changed = Object.keys(names).filter((action) => !isOwnHotkey(action) && getEffectiveHotkey(action) !== DEFAULT_HOTKEYS[action]);
+    if (!changed.length) return;
+    isWasdNoticeShown = true;
+    showToast('Other Keys Because of WASD Movement', `The usual ones would get in your way. From now on: ${changed.map((action) => `${names[action]} ${getHotkeyDisplay(action)}`).join(', ')}. You can change them in Settings.`);
+    saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
   }
 }
 
 function updateLegalState(response) {
   if (response?.config) {
-    state.clientConfig = response.config;
+    adoptClientConfig(response.config);
     state.legalStatus = {
       ...state.legalStatus,
       accepted: Boolean(response.config.legalAcceptance?.accepted),
@@ -5297,8 +6084,8 @@ async function init() {
   await requireLegalAcceptance();
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
-  state.clientConfig = await api.getClientConfig();
-  syncPriceCheckHotkeyUi(state.clientConfig);
+  adoptClientConfig(await api.getClientConfig());
+  syncHotkeyUi();
   applySlimModeConfig();
   await readAppVersion();
   const footerVerEl = $('overlay-footer-version');
@@ -5308,8 +6095,17 @@ async function init() {
   try { state.characterSeen = localStorage.getItem(CHARACTER_SEEN_STORAGE_KEY) === '1'; } catch { /* ignore */ }
   if (state.autoCharacter?.name) noteCharacterSeen();
   applyHudLayout();
+  // The overlay moves along when the game goes to another monitor.
+  window.addEventListener('resize', () => applyHudLayout());
   renderAutoCharacterStrip();
   initDragAndResize();
+  // First of all listeners, so that everything else already knows which field the player changed.
+  for (const type of ['input', 'change']) document.addEventListener(type, (e) => markEdited(e.target), true);
+  document.querySelectorAll('[data-discard]').forEach((btn) => btn.addEventListener('click', () => {
+    clearEdits($(btn.dataset.discard));
+    if (btn.dataset.discard === 'settings-form') fillSettingsForm();
+    else fillAiSetup();
+  }));
   if (typeof window.createBuildAdvisor === 'function') {
     buildAdvisor = window.createBuildAdvisor({
       api,
@@ -5319,31 +6115,27 @@ async function init() {
       copyText,
       renderCleanMarkdown,
       renderGroundingHtml,
+      onSavedBuildLoaded: syncAskCoachWithBuild,
     });
     buildAdvisor.init();
   }
 
   try {
-    const [pRes, sRes] = await Promise.all([localFetch('/api/providers'), localFetch('/api/settings')]);
+    const [pRes, sRes] = await Promise.all([localFetch('/api/providers'), refreshHubSettings()]);
     state.providers = pRes.providers || [];
-    applyHubSettings(sRes);
+    updateActiveProviderPill();
     syncInlineBuildCouncilControls();
     // With a direct API key no question goes to a folder, so there is nothing to act on.
     const folderProblems = sRes.settings.aiMode === 'api' ? [] : (sRes.agentInboxWarnings || []);
     if (folderProblems.length) {
-      showToast('Agent Inbox Folder Problem', `${folderProblems[0].message}${folderProblems.length > 1 ? ' Open AI Setup to see the other problems.' : ''}`);
+      showToast('Agent Inbox Problem', `${folderProblems[0].message}${folderProblems.length > 1 ? ' Open AI Setup to see the other problems.' : ''}`);
     }
   } catch { /* ignore */ }
 
   if (!state.clientConfig?.slimMode) loadKbList();
   await populatePreviewZonesDropdown();
   connectLocalEventStream();
-  // Quietly check GitHub once on startup for fresh Act 5 & Act 6 guide updates (no reinstall needed!)
-  if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
-    localFetch('/api/campaign/sync', { method: 'POST' })
-      .then(() => populatePreviewZonesDropdown())
-      .catch(() => {});
-  }
+  syncGuideQuietly();
 
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -5409,30 +6201,16 @@ async function init() {
 
   // Tutorial wiring
   const slides = window.POE2_TUTORIAL_SLIDES || [];
+  const isLastSlide = () => state.tutorialSlideIdx === slides.length - 1;
   function renderTutorialSlide() {
     const slide = slides[state.tutorialSlideIdx];
     if (!slide) return;
-    const activeKeyDisplay = state.clientConfig?.effectivePriceCheckHotkeyDisplay
-      || String(state.clientConfig?.hotkeys?.priceCheck || 'CommandOrControl+D').replace(/CommandOrControl/gi, 'Ctrl');
-    const wasdNote = state.clientConfig?.poe2WasdDetected === true
-      ? ` <em>(WASD movement detected in PoE 2 — automatically switched to ${escapeHtml(activeKeyDisplay)} so D stays free; customize anytime in Settings!)</em>`
-      : ' <em>(Automatically switches to F2 if WASD movement is enabled; customize anytime in Settings!)</em>';
-    const subKey = (s) => String(s || '')
-      .replace(/\{\{PRICE_CHECK_KEY\}\}/g, escapeHtml(activeKeyDisplay))
-      .replace(/\{\{WASD_KEY_NOTE\}\}/g, wasdNote);
-    $('tut-title').textContent = slide.title;
-    $('tut-subtitle').textContent = String(slide.subtitle || '').replace(/\{\{PRICE_CHECK_KEY\}\}/g, activeKeyDisplay);
-    const p1Prefs = $('tut-page1-prefs-wrap');
-    if (p1Prefs) {
-      const isP1 = state.tutorialSlideIdx === 0;
-      p1Prefs.classList.toggle('hidden', !isP1);
-      if (isP1) {
-        if ($('tut-autostart-poe2')) $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
-        if ($('tut-pob-lab-mode')) $('tut-pob-lab-mode').value = state.clientConfig?.pobLabAutoMode || 'town';
-        syncSlimModeControls('tut', Boolean(state.clientConfig?.slimMode));
-        syncTutorialAiMode();
-      }
-    }
+    const subKey = (s) => nameHotkeys(String(s || '').replace('{{WASD_KEY_NOTE}}', ` <em>(${explainPriceKey()})</em>`), escapeHtml);
+    $('tut-title').textContent = nameHotkeys(slide.title);
+    $('tut-subtitle').textContent = nameHotkeys(slide.subtitle);
+    const isP1 = state.tutorialSlideIdx === 0;
+    $('tut-page1-prefs-wrap').classList.toggle('hidden', !isP1);
+    if (isP1) fillTutorialChoices();
     const vis = $('tut-visual');
     vis.innerHTML = subKey(slide.svg || '');
     vis.classList.toggle('hidden', !slide.svg);
@@ -5446,46 +6224,56 @@ async function init() {
       actWrap.classList.add('hidden');
     }
     $('tut-prev-btn').classList.toggle('hidden', state.tutorialSlideIdx === 0);
-    $('tut-skip-btn').classList.toggle('hidden', state.tutorialSlideIdx === slides.length - 1);
+    $('tut-skip-btn').classList.toggle('hidden', isLastSlide());
     $('tut-arrow-left').disabled = state.tutorialSlideIdx === 0;
-    $('tut-arrow-right').disabled = state.tutorialSlideIdx === slides.length - 1;
+    $('tut-arrow-right').disabled = isLastSlide();
     $('tut-page-label').textContent = `${state.tutorialSlideIdx + 1} / ${slides.length}`;
     $('tut-next-btn').textContent =
       state.tutorialSlideIdx === 0 ? 'Start Tutorial →'
-        : state.tutorialSlideIdx === slides.length - 1 ? 'Finish & Start Playing!' : 'Next →';
+        : isLastSlide() ? 'Finish & Start Playing!' : 'Next →';
 
     const dots = $('tut-dots');
     dots.innerHTML = '';
     slides.forEach((_s, idx) => {
       const d = document.createElement('span');
       d.className = `tut-dot ${idx === state.tutorialSlideIdx ? 'active' : ''}`;
-      d.onclick = () => { state.tutorialSlideIdx = idx; renderTutorialSlide(); };
+      d.onclick = () => showTutorialSlide(idx);
       dots.appendChild(d);
     });
+  }
+
+  function showTutorialSlide(idx) {
+    if (!slides[idx]) return;
+    state.tutorialSlideIdx = idx;
+    renderTutorialSlide();
   }
 
   function openTutorial(startIdx = 0) {
     closeModal(true);
     if (state.hudEditMode) setHudEditMode(false);
     state.tutorialOpen = true;
+    state.isGuideUnfinished = false;
     state.tutorialSlideIdx = startIdx;
     $('tutorial-shell').classList.remove('hidden');
     api.setInteractive(true);
     renderTutorialSlide();
   }
 
-  async function savePage1PrefsIfPresent() {
-    const p1Prefs = $('tut-page1-prefs-wrap');
-    if (!p1Prefs || p1Prefs.classList.contains('hidden')) return;
-    state.clientConfig = await api.saveClientConfig({
-      autoStartWithPoe2: Boolean($('tut-autostart-poe2')?.checked),
-      slimMode: Boolean($('tut-slim-mode')?.checked),
-      pobLabAutoMode: $('tut-slim-mode')?.checked ? 'manual' : ($('tut-pob-lab-mode')?.value || 'town'),
-    });
-    syncPriceCheckHotkeyUi(state.clientConfig);
+  function fillTutorialChoices() {
+    $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
+    fillSlimMode('tut');
+    syncTutorialAiMode();
+  }
+
+  // Every choice on page 1 is saved at once, so turning the page cannot lose it.
+  async function saveTutorialChoice(patch) {
+    try {
+      await saveClientConfig(patch);
+    } catch (err) {
+      showToast('Setting Not Saved', err.message);
+    }
     applySlimModeConfig();
-    const chosenAiMode = $('tut-ai-mode-api')?.checked ? 'api' : 'agent-inbox';
-    if (state.hubSettings && state.hubSettings.aiMode !== chosenAiMode) await saveTutorialAiMode(chosenAiMode);
+    fillTutorialChoices();
   }
 
   function syncTutorialAiMode() {
@@ -5508,16 +6296,24 @@ async function init() {
   async function closeTutorial(markSeen = true) {
     state.tutorialOpen = false;
     $('tutorial-shell').classList.add('hidden');
-    api.setInteractive(false);
+    // Another window that opens instead keeps the mouse.
+    if (!state.modalOpen && !state.hudEditMode) api.setInteractive(false);
+    if (!markSeen || state.clientConfig?.hasSeenTutorial) return;
     try {
-      await savePage1PrefsIfPresent();
-    } catch { /* ignore */ }
-    if (markSeen && !state.clientConfig?.hasSeenTutorial) {
-      try {
-        state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
-      } catch { /* ignore */ }
-    }
+      await saveClientConfig({ hasSeenTutorial: true });
+    } catch { /* the guide opens once more at the next start */ }
   }
+
+  // The guide gives way when the player goes elsewhere. Only its last page counts as having read it.
+  function interruptTutorial() {
+    state.isGuideUnfinished = !isLastSlide();
+    closeTutorial(isLastSlide());
+  }
+  closeStarterGuide = () => {
+    if (state.tutorialOpen) interruptTutorial();
+    if (state.isGuideUnfinished) showToast('Starter Guide Closed', 'Open it again with the ? Guide button in the main window.');
+    state.isGuideUnfinished = false;
+  };
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -5526,80 +6322,51 @@ async function init() {
       } else if (state.tutorialOpen) closeTutorial(true);
       else if (state.hudEditMode) setHudEditMode(false);
       else if (state.modalOpen) closeModal();
-    } else if (state.tutorialOpen && e.key === 'ArrowRight') {
-      if (state.tutorialSlideIdx < slides.length - 1) { state.tutorialSlideIdx++; renderTutorialSlide(); }
-    } else if (state.tutorialOpen && e.key === 'ArrowLeft') {
-      if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); }
+    } else if (state.tutorialOpen && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      // In a list or a group of options these keys change the option.
+      if (e.target?.matches?.('select, input[type="radio"]')) return;
+      showTutorialSlide(state.tutorialSlideIdx + (e.key === 'ArrowRight' ? 1 : -1));
     }
   });
 
   $('open-tutorial-btn').addEventListener('click', () => openTutorial(0));
   $('tut-close-btn').addEventListener('click', () => closeTutorial(true));
   $('tut-skip-btn').addEventListener('click', () => closeTutorial(true));
-  $('tut-prev-btn').addEventListener('click', () => { if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); } });
-  $('tut-arrow-left').addEventListener('click', () => { if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); } });
-  $('tut-arrow-right').addEventListener('click', () => { if (state.tutorialSlideIdx < slides.length - 1) { state.tutorialSlideIdx++; renderTutorialSlide(); } });
+  $('tut-prev-btn').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx - 1));
+  $('tut-arrow-left').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx - 1));
+  $('tut-arrow-right').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx + 1));
   $('tut-next-btn').addEventListener('click', async () => {
-    await savePage1PrefsIfPresent();
-    if (state.tutorialSlideIdx < slides.length - 1) {
-      state.tutorialSlideIdx++;
-      renderTutorialSlide();
-    } else {
-      state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
-      await closeTutorial(false);
-      const finishKey = state.clientConfig?.effectivePriceCheckHotkeyDisplay
-        || String(state.clientConfig?.hotkeys?.priceCheck || 'CommandOrControl+D').replace(/CommandOrControl/gi, 'Ctrl');
-      showToast('Ready to Play!', `Press ${finishKey} anytime to open, or set up your AI key in AI Setup.`);
+    if (!isLastSlide()) {
+      showTutorialSlide(state.tutorialSlideIdx + 1);
+      return;
     }
+    await closeTutorial(true);
+    showToast('Ready to Play!', `Press ${getHotkeyDisplay('priceCheck')} anytime to open, or set up your AI key in AI Setup.`);
   });
-  $('tut-action-btn').addEventListener('click', async () => {
+  $('tut-action-btn').addEventListener('click', () => {
     const act = $('tut-action-btn').dataset.action;
-    if (act === 'try-hud-edit') {
-      await closeTutorial(false);
-      setHudEditMode(true);
-    } else if (act === 'open-ai-setup') {
-      await closeTutorial(true);
-      openModal('aiSetup');
-    }
+    if (act === 'try-hud-edit') setHudEditMode(true);
+    else if (act === 'open-ai-setup') openModal('aiSetup');
   });
-  $('tut-slim-mode')?.addEventListener('change', async (event) => {
-    const enabled = event.currentTarget.checked;
-    syncSlimModeControls('tut', enabled);
-    try {
-      state.clientConfig = await api.saveClientConfig({ slimMode: enabled, ...(enabled ? { pobLabAutoMode: 'manual' } : {}) });
-    } catch (error) {
-      showToast('Slim Mode setting not saved', String(error?.message || error));
-    }
-    syncPriceCheckHotkeyUi(state.clientConfig);
-    applySlimModeConfig();
-  });
-  $('set-slim-mode')?.addEventListener('change', (event) => syncSlimModeControls('set', event.currentTarget.checked));
+  for (const prefix of ['set', 'tut']) {
+    $(`${prefix}-slim-mode`).addEventListener('change', () => showLabMode(prefix));
+    $(`${prefix}-pob-lab-mode`).addEventListener('change', (e) => { e.target.dataset.own = e.target.value; });
+  }
+  for (const id of ['tut-slim-mode', 'tut-pob-lab-mode']) $(id).addEventListener('change', () => saveTutorialChoice(readSlimMode('tut')));
+  $('tut-autostart-poe2').addEventListener('change', (e) => saveTutorialChoice({ autoStartWithPoe2: e.target.checked }));
   $('tut-ai-mode-agent')?.addEventListener('change', () => saveTutorialAiMode('agent-inbox'));
   $('tut-ai-mode-api')?.addEventListener('change', () => saveTutorialAiMode('api'));
   $('tut-copy-agent-prompt-btn')?.addEventListener('click', async () => {
-    try {
-      const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
-      const prompt = typeof buildAgentCopyPrompt === 'function'
-        ? buildAgentCopyPrompt(inst, 'antigravity', null)
-        : `Please read ${inst?.apiBaseUrl || 'http://127.0.0.1:4829'}/api/agent/instructions and set up a local watcher for PoE2 Companion.`;
-      if (!(await copyText(prompt))) return;
-      flashButtonFeedback($('tut-copy-agent-prompt-btn'), '✓ Setup Prompt Copied!');
-      showToast('Agent Setup Prompt Copied!', 'Paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) to wire up automatically.');
-    } catch (err) {
-      showToast('Copy Error', err?.message || 'Could not load setup prompt.');
-    }
+    // The guide does not ask which agent the player has, so the prompt has no tip for a certain one.
+    if (!(await copyMainAgentPrompt(null))) return;
+    flashButtonFeedback($('tut-copy-agent-prompt-btn'), '✓ Setup Prompt Copied!');
+    showToast('Agent Setup Prompt Copied!', 'Paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) to wire up automatically.');
   });
-  $('tut-open-aisetup-agent-btn')?.addEventListener('click', async () => {
-    await closeTutorial(true);
-    openModal('aiSetup');
-  });
-  $('tut-open-aisetup-api-btn')?.addEventListener('click', async () => {
-    await closeTutorial(true);
-    openModal('aiSetup');
-  });
+  $('tut-open-aisetup-agent-btn')?.addEventListener('click', () => openModal('aiSetup'));
+  $('tut-open-aisetup-api-btn')?.addEventListener('click', () => openModal('aiSetup'));
   document.querySelectorAll('.free-ai-key-link').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.url) api.openExternal(btn.dataset.url);
+      if (btn.dataset.url) openExternalLink(btn.dataset.url);
     });
   });
   api.onOpenTutorial(() => openTutorial(0));
@@ -5701,7 +6468,7 @@ async function init() {
     const url = String(extBtn.dataset.openExternal || '').trim();
     if (/^https?:\/\//i.test(url)) {
       e.preventDefault();
-      api.openExternal?.(url);
+      openExternalLink(url);
     }
   });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
@@ -5721,7 +6488,7 @@ async function init() {
       renderPoE2GuideView();
       showToast('PoE2 Guide Updated!', 'Downloaded latest Acts 1–6 quest & boss data (no reinstall needed).');
     } catch (err) {
-      showToast('Using Built-In Guide', `Could not reach GitHub (${err.message}).`);
+      showToast('PoE2 Guide Not Updated', `The latest guide could not be downloaded from GitHub (${err.message}). The one you have stays in use.`);
     } finally {
       $('guide-sync-btn').disabled = false;
     }
@@ -5732,10 +6499,9 @@ async function init() {
   });
   $('hud-preview-zone-select').addEventListener('change', (e) => { if (e.target.value) loadZoneGuide(e.target.value, { recordVisit: false }); });
   $('hud-reset-btn').addEventListener('click', async () => {
-    state.clientConfig = await api.saveClientConfig({
+    await saveClientConfig({
       hudLayout: {
-        zoneGuide: { x: 18, y: 86, width: 375, height: 270, visible: true },
-        answerCard: { x: -410, y: 18, width: 390, height: 220, visible: true },
+        zoneGuide: { x: 18, y: 86, width: 375, height: 270, heightSet: false, visible: true },
         whisperBar: { x: 18, y: -155, width: 460, height: 125, visible: true },
         toastStack: { x: -380, y: -180, width: 360, height: 150, visible: true },
       },
@@ -5744,11 +6510,9 @@ async function init() {
     showToast('HUD Reset to Default!', 'All overlay widgets restored to default positions.');
   });
 
-  $('whisper-close-btn').addEventListener('click', () => {
-    state.activeWhisper = null;
-    $('widget-whisperBar').classList.add('hidden');
-    api.setHoverPassthrough(false);
-  });
+  $('whisper-close-btn').addEventListener('click', showNextWhisper);
+  $('widget-whisperBar').addEventListener('mouseenter', () => { whisperBarHovering = true; });
+  $('widget-whisperBar').addEventListener('mouseleave', () => { whisperBarHovering = false; });
 
   // Ask AI events
   wireAiReadyPopup();
@@ -5828,14 +6592,17 @@ async function init() {
   $('ask-send-btn').addEventListener('click', submitAsk);
   $('ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitAsk(); } });
   $('ask-save-kb-btn').addEventListener('click', async () => {
-    if (!state.lastAskQA) return;
+    const saved = state.lastAskQA;
+    if (!saved) return;
+    $('ask-save-kb-btn').disabled = true;
     try {
-      await localFetch('/api/kb/publish', { method: 'POST', body: JSON.stringify(state.lastAskQA) });
-      $('ask-save-kb-btn').disabled = true;
-      $('ask-save-kb-btn').textContent = '✓ Saved to Knowledge Base!';
+      await localFetch('/api/kb/publish', { method: 'POST', body: JSON.stringify(saved) });
+      // Meanwhile the button can belong to a newer answer.
+      if (state.lastAskQA === saved) $('ask-save-kb-btn').textContent = '✓ Saved to Knowledge Base!';
       loadKbList();
-      showToast('Saved to Knowledge Base', state.lastAskQA.title);
+      showToast('Saved to Knowledge Base', saved.title);
     } catch (err) {
+      if (state.lastAskQA === saved) $('ask-save-kb-btn').disabled = false;
       showToast('Save Failed', err.message);
     }
   });
@@ -5843,7 +6610,7 @@ async function init() {
   // AI Mode Switch & Local Agent Inbox events
   const onModeChange = async (mode) => {
     try {
-      await saveHubSettings({ aiMode: mode, checkLocalKbFirst: $('ai-check-kb-first').checked });
+      await saveHubSettings({ aiMode: mode });
     } catch (err) {
       showToast('AI Mode Not Changed', err.message);
     }
@@ -5855,9 +6622,9 @@ async function init() {
     try {
       await saveHubSettings({ checkLocalKbFirst: $('ai-check-kb-first').checked });
     } catch (err) {
-      $('ai-check-kb-first').checked = state.hubSettings?.checkLocalKbFirst !== false;
       showToast('Setting Not Saved', err.message);
     }
+    $('ai-check-kb-first').checked = state.hubSettings?.checkLocalKbFirst !== false;
   });
   $('agent-type-select').addEventListener('change', updateAgentTypeTip);
   $('agent-single-inbox-chk')?.addEventListener('change', () => {
@@ -5870,11 +6637,12 @@ async function init() {
       const res = await api.pickFolder?.(`Select Local Agent Inbox Folder for ${fk}`);
       if (res?.ok && res.dir && $(`agent-feat-${fk}`)) {
         $(`agent-feat-${fk}`).value = res.dir;
+        markEdited($(`agent-feat-${fk}`));
       }
     });
   });
   // `inst` describes one agent: the one for `focusFeature`, or the main agent for everything without an agent of its own.
-  const buildAgentCopyPrompt = (inst, agentKey, focusFeature = null) => {
+  const buildAgentCopyPrompt = (inst, agentKey = null, focusFeature = null) => {
     const guide = inst.agentGuides?.[agentKey];
     const isForAll = inst.features.length === Object.keys(inst.featureRoutes).length;
     const targetLabel = isForAll ? 'all PoE2 Companion' : inst.features.map((key) => `${inst.featureRoutes[key].label} (${key})`).join(', ');
@@ -5892,6 +6660,17 @@ async function init() {
       `5. For Build Coach / gear / skill / passive questions, DO NOT guess DPS or EHP — call the live local Path of Building 2 & Trade APIs documented in /api/agent/instructions (GET ${inst.apiBaseUrl}/api/agent/character, POST ${inst.apiBaseUrl}/api/agent/pob/whatif, /pob/simulate-item, /pob/simulate-bundle, /pob/query, /pob/lab, and /trade/search) to verify exact numbers before answering.`,
     ].filter(Boolean).join('\n');
   };
+  // The folders are asked for each time, because they can have changed since the page last heard of them.
+  const copyMainAgentPrompt = async (agentKey) => {
+    try {
+      const inst = await localFetch('/api/agent/instructions');
+      if (inst.features.length) return await copyText(buildAgentCopyPrompt(inst, agentKey));
+      showToast('Nothing Copied', 'Every feature has its own agent. Use the copy button next to each feature in AI Setup.');
+    } catch (err) {
+      showToast('Nothing Copied', err.message);
+    }
+    return false;
+  };
   document.querySelectorAll('.agent-feat-copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const fk = btn.dataset.feat;
@@ -5906,34 +6685,29 @@ async function init() {
     });
   });
   $('agent-save-paths-btn').addEventListener('click', async () => {
+    const readFolder = (field, id) => (isEdited(id) ? { [field]: $(id).value.trim() } : {});
     try {
-      const agentSingleInbox = $('agent-single-inbox-chk') ? $('agent-single-inbox-chk').checked : true;
-      const res = await localFetch('/api/agent/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          aiMode: 'agent-inbox',
-          agentInboxDir: $('agent-inbox-dir').value.trim(),
-          agentAnswersDir: $('agent-answers-dir').value.trim(),
-          agentSingleInbox,
-          // A single inbox hides the feature folders, so a mistake in one could not be seen or corrected.
-          ...(agentSingleInbox ? {} : {
-            agentFeatureInboxes: {
-              askAi: $('agent-feat-askAi')?.value.trim() || '',
-              goalTriage: $('agent-feat-goalTriage')?.value.trim() || '',
-              upgradeShopper: $('agent-feat-upgradeShopper')?.value.trim() || '',
-              buildCoach: $('agent-feat-buildCoach')?.value.trim() || '',
-            },
-          }),
-        }),
-      });
-      applyHubSettings(res);
+      // Whenever it is asked for the settings, the hub tries a folder again that it could not use.
+      await refreshHubSettings();
+      fillAiSetup({ reloadModels: false });
+      const isSingle = $('agent-single-inbox-chk').checked;
+      const endSentEdits = noteSentEdits('ai-agent-panel');
+      const res = await saveHubSettings({
+        aiMode: 'agent-inbox',
+        ...readFolder('agentInboxDir', 'agent-inbox-dir'),
+        ...readFolder('agentAnswersDir', 'agent-answers-dir'),
+        ...(isEdited('agent-single-inbox-chk') ? { agentSingleInbox: isSingle } : {}),
+        // A single inbox hides the feature folders, so a mistake in one could not be seen or corrected.
+        ...(isSingle ? {} : { agentFeatureInboxes: Object.assign({}, ...AI_FEATURES.map((fk) => readFolder(fk, `agent-feat-${fk}`))) }),
+      }, '/api/agent/config');
       state.agentInstructions = res.instructions;
-      if (agentSingleInbox) fillFeatureInboxFields();
-      $('agent-status-line').textContent = agentSingleInbox
+      endSentEdits();
+      fillAiSetup({ reloadModels: false });
+      $('agent-status-line').textContent = isSingle
         ? `✓ Saved! Watching ${res.instructions.answersDir}`
         : '✓ Saved! Watching default + per-feature Agent Inbox folders.';
       $('agent-status-line').classList.remove('hidden');
-      showToast('Agent Inbox Updated', agentSingleInbox ? res.instructions.inboxDir : 'Per-feature routing active');
+      showToast('Agent Inbox Updated', isSingle ? res.instructions.inboxDir : 'Per-feature routing active');
     } catch (err) {
       $('agent-status-line').textContent = `Not saved.\n${err.message}`;
       $('agent-status-line').classList.remove('hidden');
@@ -5948,11 +6722,7 @@ async function init() {
     if (await copyText(url)) showToast('Copied Agent API URL', url);
   });
   $('agent-copy-prompt-btn').addEventListener('click', async () => {
-    const agentKey = $('agent-type-select').value;
-    const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
-    if (!inst.features.length) return showToast('Nothing Copied', 'Every feature has its own agent. Use the copy button next to each feature.');
-    const prompt = buildAgentCopyPrompt(inst, agentKey, null);
-    if (await copyText(prompt)) showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
+    if (await copyMainAgentPrompt($('agent-type-select').value)) showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
   });
 
   // Contextual capture and microphone notices
@@ -5970,7 +6740,10 @@ async function init() {
     finally { button.disabled = false; }
   });
   // Direct BYOK AI Setup events
-  $('ai-provider-select').addEventListener('change', syncProviderUiFields);
+  $('ai-provider-select').addEventListener('change', () => {
+    clearEdits($('ai-direct-panel'), AI_PLATFORM_FIELDS.map($));
+    syncProviderUiFields();
+  });
   $('ai-model-filter').addEventListener('input', renderModelDropdown);
   $('ai-fetch-models-btn').addEventListener('click', () => fetchModelsForSelectedProvider({ silent: false }));
   $('ai-api-key-input').addEventListener('paste', () => {
@@ -5978,7 +6751,7 @@ async function init() {
   });
   $('ai-get-key-btn').addEventListener('click', () => {
     const meta = state.providers.find((p) => p.id === $('ai-provider-select').value);
-    if (meta?.keyUrl) api.openExternal(meta.keyUrl);
+    if (meta?.keyUrl) openExternalLink(meta.keyUrl);
   });
   $('ai-clear-key-btn').addEventListener('click', async () => {
     const provider = $('ai-provider-select').value;
@@ -5989,6 +6762,7 @@ async function init() {
       showToast('API Key Not Cleared', err.message);
       return;
     }
+    clearEdits($('ai-direct-panel'), [$('ai-api-key-input')]);
     syncProviderUiFields();
     showToast('API Key Cleared', `Removed saved key for ${provider}.`);
   });
@@ -6029,61 +6803,7 @@ async function init() {
   $('price-manual-summary')?.addEventListener('click', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('input', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('change', () => { state.priceManualTouched = true; });
-  $('price-league-select')?.addEventListener('change', () => {
-    startPriceLookup();
-    state.priceManualTouched = true;
-    clearAutoPriceCard();
-    state.lastTradeUrl = null;
-    const ninjaBanner = $('price-ninja-banner');
-    if (ninjaBanner) {
-      ninjaBanner.classList.add('hidden');
-      ninjaBanner.innerHTML = '';
-    }
-    $('price-results-wrap')?.classList.add('hidden');
-    $('price-open-web-btn')?.classList.add('hidden');
-    $('price-trade-browser-hint')?.classList.add('hidden');
-    $('price-search-status').textContent = '';
-    $('price-search-btn').disabled = false;
-    setPriceManualOpen(true);
-    if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getPriceCheckHotkeyDisplay()} or check the pasted item again for a new automatic estimate.`);
-    if (state.parsedItem?.raw) {
-      const targetLeague = $('price-league-select')?.value || 'Conquerors of Wraeclast';
-      const activeItem = state.parsedItem;
-      const dangerFilter = getActiveDangerFilter();
-      const ninjaRefreshSeq = (state.priceNinjaRefreshSeq = (state.priceNinjaRefreshSeq || 0) + 1);
-      localFetch('/api/item/parse', {
-        method: 'POST',
-        body: JSON.stringify({ itemText: activeItem.raw, avoidMods: dangerFilter.rules, league: targetLeague }),
-        signal: state.priceRequests.signal,
-      }).then((refreshed) => {
-        // Refresh ONLY the poe.ninja banner without replacing state.parsedItem or wiping manual filters / in-flight Trade searches!
-        if (ninjaRefreshSeq !== state.priceNinjaRefreshSeq || state.parsedItem !== activeItem || ($('price-league-select')?.value || '') !== targetLeague) return;
-        const nb = $('price-ninja-banner');
-        if (!nb) return;
-        const nm = refreshed?.ninjaMatch || null;
-        if (nm) {
-          const unitHtml = formatCurrencyRateDisplay(nm, nm.divineExaltedRate);
-          const trendHtml = formatTrendBadge(nm.changePct);
-          const stackHtml = nm.stackCount > 1
-            ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${nm.stackCount}x):</strong> ${formatCurrencyRateDisplay({
-                exaltedValue: nm.stackTotalExalted,
-                divineValue: nm.stackTotalDivine,
-                originalValue: nm.stackTotalOriginalValue,
-                originalCurrency: nm.originalCurrency,
-                exaltedConversionVerified: nm.exaltedConversionVerified,
-              }, nm.divineExaltedRate)}</div>`
-            : '';
-          nb.innerHTML = `<div><div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(nm.categoryLabel || nm.category)}):</strong> ${unitHtml} ${trendHtml}</div>${stackHtml}</div><div class="form-actions"><button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button></div>`;
-          nb.classList.remove('hidden');
-          const chartBtn = $('price-ninja-chart-btn');
-          if (chartBtn && nm.ninjaUrl) chartBtn.onclick = () => api.openExternal(nm.ninjaUrl);
-        } else {
-          nb.classList.add('hidden');
-          nb.innerHTML = '';
-        }
-      }).catch(() => {});
-    }
-  });
+  $('price-league-select')?.addEventListener('change', onPriceLeagueChanged);
   $('price-auto-open-btn')?.addEventListener('click', () => openOfficialPriceTradeUrl(state.priceAutoTradeUrl));
   $('price-open-web-btn').addEventListener('click', () => {
     openOfficialPriceTradeUrl(state.lastTradeUrl);
@@ -6116,8 +6836,7 @@ async function init() {
   // Regex Creator events
   $('regex-search-input').addEventListener('input', () => renderRegexCreator());
   $('active-danger-filter-select').addEventListener('change', async (e) => {
-    state.clientConfig = await api.saveClientConfig({ activeDangerFilterId: e.target.value });
-    showToast('Active Danger Filter Changed', getActiveDangerFilter().name);
+    if (await saveDangerFilters({ activeDangerFilterId: e.target.value })) showToast('Active Danger Filter Changed', getActiveDangerFilter().name);
   });
   $('load-active-danger-btn').addEventListener('click', () => {
     const f = getActiveDangerFilter();
@@ -6131,9 +6850,7 @@ async function init() {
     if (filters.length <= 1) return showToast('Keep At Least One', 'You must keep at least 1 danger filter.');
     const activeId = $('active-danger-filter-select').value;
     const next = filters.filter((f) => f.id !== activeId);
-    state.clientConfig = await api.saveClientConfig({ dangerFilters: next, activeDangerFilterId: next[0].id });
-    renderDangerFilterDropdown();
-    showToast('Danger Filter Deleted');
+    if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: next[0].id })) showToast('Danger Filter Deleted');
   });
   $('regex-save-danger-btn').addEventListener('click', async () => {
     const rules = (state.regexExc.length ? state.regexExc : state.regexInc).map((x) => x.token);
@@ -6142,9 +6859,7 @@ async function init() {
     const id = `df_${Date.now().toString(36)}`;
     const existing = state.clientConfig?.dangerFilters || [];
     const next = [...existing.filter((f) => f.name.toLowerCase() !== name.toLowerCase()), { id, name, rules }];
-    state.clientConfig = await api.saveClientConfig({ dangerFilters: next, activeDangerFilterId: id });
-    renderDangerFilterDropdown();
-    showToast('Saved & Activated Waystone Danger Filter!', name);
+    if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: id })) showToast('Saved & Activated Waystone Danger Filter!', name);
   });
   $('regex-copy-btn').addEventListener('click', async () => {
     const val = $('regex-output').value.trim();
@@ -6171,22 +6886,21 @@ async function init() {
       flashButtonFeedback($('regex-save-btn'), 'Pick a mod first', { isError: true });
       return;
     }
-    const name = $('regex-custom-name').value.trim() || `Saved Filter ${(state.clientConfig?.savedRegexes?.length || 0) + 1}`;
-    const nextList = [...(state.clientConfig?.savedRegexes || []), { name, regex }].slice(-10);
-    state.clientConfig = await api.saveClientConfig({ savedRegexes: nextList });
+    const saved = state.clientConfig?.savedRegexes || [];
+    if (saved.length >= MAX_SAVED_REGEXES) {
+      showToast('Favorites Are Full', `You can keep ${MAX_SAVED_REGEXES} stash favorites. Remove one with its × first.`);
+      return;
+    }
+    const name = $('regex-custom-name').value.trim() || `Saved Filter ${saved.length + 1}`;
+    if (!await saveRegexFavorites([...saved, { name, regex }])) return;
     $('regex-custom-name').value = '';
-    renderRegexCreator();
     flashButtonFeedback($('regex-save-btn'), '✓ Saved!');
     showToast('Saved Stash Favorite', name);
   });
 
   // KB & PoE Ninja
   $('ninja-refresh-btn').addEventListener('click', () => loadNinjaHub(true));
-  $('ninja-league-select').addEventListener('change', () => {
-    state.ninjaSearchResults = null;
-    state.ninjaData = null;
-    loadNinjaHub(false);
-  });
+  $('ninja-league-select').addEventListener('change', onNinjaLeagueChanged);
   $('ninja-search-input').addEventListener('input', () => {
     clearTimeout(state.ninjaSearchTimer);
     const q = getNinjaSearchText();
@@ -6204,17 +6918,12 @@ async function init() {
     renderNinjaList();
   });
   $('ninja-open-site-btn').addEventListener('click', () => {
-    const url = state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency';
-    api.openExternal(url);
+    openExternalLink(state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency');
   });
   $('ninja-patreon-btn').addEventListener('click', () => {
-    api.openExternal('https://www.patreon.com/join/rasmuskl');
+    openExternalLink('https://www.patreon.com/join/rasmuskl');
   });
-  $('answer-close-btn')?.addEventListener('click', () => {
-    if (state.answerFadeTimer) clearTimeout(state.answerFadeTimer);
-    $('widget-answerCard').classList.add('hidden');
-  });
-  $('kb-search-input').addEventListener('input', (e) => loadKbList(e.target.value));
+  $('kb-search-input').addEventListener('input', () => loadKbList());
   $('kb-new-toggle-btn').addEventListener('click', () => $('kb-new-form').classList.toggle('hidden'));
   $('kb-cancel-btn').addEventListener('click', () => $('kb-new-form').classList.add('hidden'));
   $('kb-publish-btn').addEventListener('click', async () => {
@@ -6247,43 +6956,43 @@ async function init() {
       showToast('Whisper Bar Disabled', 'Enable "Show Trade Whisper Quick-Reply Bar" below and click Save Settings first.');
       return;
     }
+    const replies = readReplyEditor();
     closeModal();
-    showWhisperBar({ sender: 'ExileBuyer (Preview)', isTrade: true, item: 'Polcirkeln Sapphire Ring', price: '25 exalted', stashTab: 'Sell 1' }, true);
+    // A buyer who is on screen right now comes back after the preview.
+    if (state.activeWhisper) state.waitingWhispers.unshift(state.activeWhisper);
+    state.activeWhisper = null;
+    showWhisperExample({ sender: 'ExileBuyer (Preview)', isTrade: true, item: 'Polcirkeln Sapphire Ring', price: '25 exalted', stashTab: 'Sell 1' }, replies);
+    armWhisperHideTimer();
   });
   $('save-client-settings-btn').addEventListener('click', async () => {
-    const quickChatHotkeys = [];
-    document.querySelectorAll('.qhk-key').forEach((keyEl) => {
-      const i = keyEl.dataset.idx;
-      const cmdEl = document.querySelector(`.qhk-cmd[data-idx="${i}"]`);
-      quickChatHotkeys.push({ key: keyEl.value.trim(), command: cmdEl ? cmdEl.value.trim() : '' });
-    });
-    const replies = [];
-    document.querySelectorAll('.wr-label').forEach((lblEl) => {
-      const i = lblEl.dataset.idx;
-      const tplEl = document.querySelector(`.wr-tpl[data-idx="${i}"]`);
-      replies.push({ label: lblEl.value.trim(), template: tplEl ? tplEl.value.trim() : '' });
-    });
+    // Fields the player did not change follow the saved settings, which can be newer than the form: the tray menu changes
+    // some without telling the page.
+    try { adoptClientConfig(await api.getClientConfig()); } catch { /* what is known stays */ }
+    fillSettingsForm();
+    // Main takes a key it gets for one the player chose, so it gets only those that changed.
+    const hotkeys = Object.fromEntries(Object.entries(HOTKEY_FIELDS)
+      .map(([action, id]) => [action, $(id).value])
+      .filter(([action, key]) => key !== getHotkeyFieldValue(action)));
+    const league = isEdited('set-poe2-league') ? $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast' : '';
+    const wasAutoMinimizing = Boolean(state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown);
 
     const settings = {
       buildCard: $('set-build-card').value.trim(),
       clientLogPath: $('set-client-log').value.trim(),
       voiceTldrEnabled: $('set-voice-tldr').checked,
       onlyShowInPoe2: $('set-only-in-poe2').checked,
-      autoStartWithPoe2: $('set-autostart-poe2') ? $('set-autostart-poe2').checked : Boolean(state.clientConfig?.autoStartWithPoe2),
-      tradeBrowser: $('set-trade-browser') ? $('set-trade-browser').value : (state.clientConfig?.tradeBrowser || 'auto-popup'),
-      autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
-      slimMode: Boolean($('set-slim-mode')?.checked),
-      pobLabAutoMode: $('set-slim-mode')?.checked ? 'manual' : ($('set-pob-lab-mode')?.value || state.clientConfig?.pobLabAutoMode || 'town'),
-      autoClosePobAfterImport: $('set-autoclose-pob') ? $('set-autoclose-pob').checked : Boolean(state.clientConfig?.autoClosePobAfterImport),
+      autoStartWithPoe2: $('set-autostart-poe2').checked,
+      tradeBrowser: $('set-trade-browser').value,
+      autoCloseTradePopup: $('set-trade-autoclose').checked,
+      ...readSlimMode('set'),
+      autoClosePobAfterImport: $('set-autoclose-pob').checked,
       autoCheckUpdatesAndGuides: $('set-auto-check-updates-and-guides').checked,
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
-      ...($('set-price-check-hotkey') && $('set-price-check-hotkey').value !== ($('set-price-check-hotkey').dataset.loadedKey || '') ? {
-        hotkeys: { ...(state.clientConfig?.hotkeys || {}), priceCheck: $('set-price-check-hotkey').value },
-        priceCheckHotkeyCustomized: true,
-      } : {}),
-      quickChatHotkeys,
+      ...(Object.keys(hotkeys).length ? { hotkeys } : {}),
+      ...(hotkeys.priceCheck ? { priceCheckHotkeyCustomized: true } : {}),
+      quickChatHotkeys: readEditorRows('quick-hotkeys-editor').map(([key, command]) => ({ key, command })),
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
         autoMinimizeInTown: $('set-zone-automin').checked,
@@ -6296,39 +7005,47 @@ async function init() {
       whisperOptions: {
         enabled: $('set-whisper-enabled').checked,
         tradeOnly: $('set-whisper-trade-only').checked,
-        replies,
+        replies: readReplyEditor(),
       },
     };
+    const endSentEdits = noteSentEdits('settings-form');
     try {
-      state.clientConfig = await api.saveClientConfig(settings);
+      await saveClientConfig(settings);
     } catch (err) {
       flashButtonFeedback($('save-client-settings-btn'), 'Not Saved', { isError: true });
       showToast('Settings Not Saved', err.message);
       return;
     }
 
-    syncPriceCheckHotkeyUi(state.clientConfig);
-    applySlimModeConfig();
-    const league = $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast';
     let leagueErr = '';
-    try {
-      const prevLeague = state.hubSettings?.poe2League || '';
-      await saveHubSettings({ poe2League: league });
-      if (prevLeague && prevLeague !== league) {
-        buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league });
+    if (league) {
+      try {
+        const prevLeague = state.hubSettings?.poe2League || '';
+        await saveHubSettings({ poe2League: league });
+        if (prevLeague && prevLeague !== league) {
+          buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league });
+        }
+      } catch (err) {
+        leagueErr = err?.message || 'Could not sync league';
       }
-    } catch (err) {
-      leagueErr = err?.message || 'Could not sync league';
     }
 
+    endSentEdits();
+    if (leagueErr) markEdited($('set-poe2-league'));
+    fillSettingsForm();
+    syncHotkeyUi();
+    applySlimModeConfig();
+    if (wasAutoMinimizing && !settings.zoneGuideOptions.autoMinimizeInTown) state.zoneHudAutoMinimized = false;
+    applyHudLayout();
     renderZoneGuideWidget();
-    renderAutoCharacterStrip();
     if (leagueErr) {
       flashButtonFeedback($('save-client-settings-btn'), 'Saved (League Warn)', { isError: true });
       showToast('Settings Saved (League Warning)', `Local settings saved, but league update returned: ${leagueErr}`);
     } else {
       flashButtonFeedback($('save-client-settings-btn'), '✓ Settings Saved!');
-      showToast('Settings Saved!', 'All preferences & hotkeys updated.');
+      showToast('Settings Saved!', state.clientConfig.hotkeyErrors?.length
+        ? 'There is a problem with a hotkey. Settings shows it below the hotkeys.'
+        : 'All preferences & hotkeys updated.');
     }
   });
 
@@ -6349,21 +7066,14 @@ async function init() {
     }
   });
   $('feedback-review-cancel-btn')?.addEventListener('click', () => {
-    $('feedback-review-modal')?.classList.add('hidden');
+    feedbackDraft = null;
+    closeFeedbackReviewModal();
   });
-  $('feedback-review-close-btn')?.addEventListener('click', () => {
-    $('feedback-review-modal')?.classList.add('hidden');
-  });
-  $('feedback-review-confirm-btn')?.addEventListener('click', () => {
-    const title = scrubFeedbackTextLocally($('feedback-review-title-input')?.value);
-    const body = scrubFeedbackTextLocally($('feedback-review-body-input')?.value);
-    if (!title) {
-      showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
-      return;
-    }
-    const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
-    $('feedback-review-modal')?.classList.add('hidden');
-    api.openExternal?.(url);
+  $('feedback-review-close-btn')?.addEventListener('click', closeFeedbackReviewModal);
+  $('feedback-review-confirm-btn')?.addEventListener('click', async () => {
+    $('feedback-review-confirm-btn').disabled = true;
+    await submitFeedbackReview();
+    $('feedback-review-confirm-btn').disabled = false;
   });
   $('settings-diag-preview-btn')?.addEventListener('click', async () => {
     const pre = $('settings-diag-preview');
@@ -6392,31 +7102,19 @@ async function init() {
     });
   });
 
-  function updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason } = {}) {
-    const banner = $('not-paused-warning-banner');
-    const txtEl = $('not-paused-warning-text');
-    if (!banner) return;
-    const uncertain = pauseReason === 'ocr-uncertain' || pauseReason === 'pause-dispatched-unconfirmed';
-    const shouldWarn = (gamePaused === false || uncertain) && !inSafeZone && pauseReason !== 'safe-town';
-    if (!shouldWarn) {
-      banner.classList.add('hidden');
-      return;
-    }
-    if (txtEl) {
-      const detail = uncertain
-        ? 'Auto-pause could not confirm pause state. Check that PoE 2 is paused before continuing.'
-        : 'Press Esc in PoE 2 if you are in a combat zone!';
-      txtEl.innerHTML = `⚠️ <strong>${uncertain ? 'PAUSE NOT CONFIRMED' : 'WARNING: GAME NOT PAUSED!'}</strong> — ${escapeHtml(detail)}`;
-    }
-    banner.classList.remove('hidden');
-  }
-  $('not-paused-dismiss-btn')?.addEventListener('click', () => {
-    $('not-paused-warning-banner')?.classList.add('hidden');
+  $('not-paused-dismiss-btn').addEventListener('click', () => showPauseAnswer(null));
+  $('allow-screen-capture-btn').addEventListener('click', async () => {
+    const res = await api.allowScreenCapture().catch((err) => ({ ok: false, error: err.message }));
+    if (res.error) showToast('Auto-Pause Is Not Allowed Yet', res.error);
+    if (res.ok && pauseAnswer?.pauseReason === 'needs-screenshot-consent') showPauseAnswer({ ...pauseAnswer, pauseReason: 'allowed-just-now' });
   });
 
   function describeItemCopyFailure(copyStatus) {
     const s = String(copyStatus || '').trim().toLowerCase();
     if (!s || s === 'ok' || s === 'empty' || s === 'no-item' || s === 'skipped') return '';
+    if (s === 'non-english-client') {
+      return 'PoE2 Companion can only read the English game. Switch the language in the options of Path of Exile 2 to English to check items.';
+    }
     if (s === 'not-poe2-foreground' || s === 'not_focused' || s === 'not-focused' || s === 'focus-lost-before-copy' || s === 'focus-lost-after-copy') {
       return 'Path of Exile 2 was not focused while copying the hovered item. Keep the game focused and hover directly over the item.';
     }
@@ -6463,7 +7161,7 @@ async function init() {
         : 'The game window image was unavailable. Focus the game and try again, or use the manual Snip button and review the preview.';
       showToast('Screenshot not captured', detail);
     }
-    updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
@@ -6471,6 +7169,7 @@ async function init() {
     const fbWrap = $('price-ritual-fallback-wrap');
     if (safeItemText) {
       if (fbWrap) fbWrap.open = false;
+      $('price-paste-wrap').open = false;
       $('price-ritual-result')?.classList.add('hidden');
       loadPriceCheckItem(safeItemText);
     } else if (ocrRitualText) {
@@ -6485,7 +7184,7 @@ async function init() {
         if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
       }
     }
-    updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   $('ask-exit-coach-btn')?.addEventListener('click', () => {
     exitAskCoachMode({ silent: true });
@@ -6508,7 +7207,7 @@ async function init() {
       showToast('Item Not Attached', 'Another question was started while the item was being checked. Attach it again if you still need it.');
       return;
     }
-    state.askCoachChips.push(chip);
+    state.askCoachChips.push({ ...chip, forChar: getLoadedBuildCharacterName() });
     renderAskCoachChips();
     flashButtonFeedback($('ask-coach-attach-clip-btn'), '✓ Item Attached!', { restoreLabel: '📎 Attach Copied Item' });
     showToast('Item Attached to Build Coach!', chip.label || 'Copied Item');
@@ -6524,11 +7223,13 @@ async function init() {
       return;
     }
     const store = loadAskChatStore();
-    store.archived = [...store.active.reverse(), ...store.archived].slice(0, 120);
+    store.archived = [...store.active.reverse(), ...store.archived].slice(0, ASK_ARCHIVE_MAX_ARCHIVED);
     store.active = [];
-    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+    const isSaved = saveAskChatStore(store);
     renderAskChatThread();
-    showToast('Chat Cleared', 'Earlier messages were saved in your archive.');
+    showToast('Chat Cleared', isSaved
+      ? 'Earlier messages were saved in your archive.'
+      : 'The app could not save this, so the messages can be back after a restart.');
   });
   document.querySelectorAll('.ask-coach-starter-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -6566,14 +7267,13 @@ async function init() {
   renderAskChatThread();
   api.onOpenDrawer(({ tab, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
-    if (typeof gamePaused === 'boolean' || pauseReason) updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    if (typeof gamePaused === 'boolean' || pauseReason) showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   api.onForceCloseModal?.(() => {
     closeFeedbackReviewModal();
     if (state.modalOpen) closeModal();
     if (state.hudEditMode) setHudEditMode(false);
-    if (state.tutorialOpen && typeof closeTutorial === 'function') closeTutorial();
-    $('not-paused-warning-banner')?.classList.add('hidden');
+    if (state.tutorialOpen) interruptTutorial();
   });
   api.onToast?.((payload) => {
     if (payload?.title || payload?.detail) {
@@ -6585,7 +7285,9 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone }) => {
+  api.onZoneChanged(({ zone, inSafeZone }) => {
+    // A window that was opened in town did not pause the game. By now the player can be outside.
+    if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
     loadZoneGuide(zone);
   });
   if (api.onPanelState) {
@@ -6613,8 +7315,11 @@ async function init() {
   api.onCharacterUpdated(applyCharacterUpdate);
   api.onClientConfigUpdated?.((nextCfg) => {
     if (!nextCfg) return;
-    state.clientConfig = nextCfg;
-    syncPriceCheckHotkeyUi(nextCfg);
+    adoptClientConfig(nextCfg);
+    syncHotkeyUi();
+    if (state.modalOpen && state.activeTab === 'settings') fillSettingsForm();
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
   });
   api.onWhisper((whisper) => showWhisperBar(whisper));
   refreshVerisiumDialogueStatus({ rerender: true });
@@ -6742,14 +7447,14 @@ function isTrustedPublicReleaseUrl(url = '') {
   return /^https:\/\/github\.com\/mistapitts\/poe2-companion-public\//i.test(String(url || '').trim());
 }
 
-let lastPublicUpdateCheckAt = 0;
 async function checkForPublicUpdates(manual = false) {
   if (!manual && state.clientConfig?.autoCheckUpdatesAndGuides === false) return;
-  const now = Date.now();
-  if (!manual && now - lastPublicUpdateCheckAt < 60000) return;
-  lastPublicUpdateCheckAt = now;
+  const reportFailure = (title, detail) => {
+    if (manual) showToast(title, detail);
+    else retryLater(checkForPublicUpdates);
+  };
   if (!(await readAppVersion())) {
-    if (manual) showToast('Update Check Unavailable', 'The app could not read its own version, so it cannot tell whether an update is newer. The latest version is listed on the GitHub Releases page.');
+    reportFailure('Update Check Unavailable', 'The app could not read its own version, so it cannot tell whether an update is newer. The latest version is listed on the GitHub Releases page.');
     return;
   }
   try {
@@ -6757,13 +7462,13 @@ async function checkForPublicUpdates(manual = false) {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) {
-      if (manual) showToast('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
+      reportFailure('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
       return;
     }
     const rel = await res.json();
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
     if (!latestVersion) {
-      if (manual) showToast('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
+      reportFailure('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
       return;
     }
     if (compareSemverPublic(latestVersion, state.appVersion) <= 0) {
@@ -6828,7 +7533,7 @@ async function checkForPublicUpdates(manual = false) {
       );
     }
   } catch {
-    if (manual) showToast('Update Check Offline', 'Could not reach GitHub Releases right now.');
+    reportFailure('Update Check Offline', 'Could not reach GitHub Releases right now.');
   }
 }
 
@@ -6839,8 +7544,7 @@ async function checkForPublicUpdates(manual = false) {
     $('update-banner')?.classList.add('hidden');
   });
   $('update-install-btn')?.addEventListener('click', () => {
-    const url = state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest';
-    api.openExternal?.(url);
+    openExternalLink(state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest');
   });
   $('check-updates-now-btn').addEventListener('click', () => checkForPublicUpdates(true));
   checkForPublicUpdates(false);
@@ -6848,7 +7552,7 @@ async function checkForPublicUpdates(manual = false) {
   document.addEventListener('mousedown', (e) => {
     const modalHidden = $('modal-shell')?.classList.contains('hidden');
     const tutorialHidden = $('tutorial-shell')?.classList.contains('hidden');
-    if (modalHidden && tutorialHidden && !state.hudEditMode && !legalModalVisible('legal-welcome-modal') && !legalModalVisible('legal-document-modal') && !e.target?.closest?.('.hud-widget')) {
+    if (modalHidden && tutorialHidden && !state.hudEditMode && !legalModalVisible('legal-welcome-modal') && !legalModalVisible('legal-document-modal') && !e.target?.closest?.('.hud-widget, .hud-interactive')) {
       state.modalOpen = false;
       state.tutorialOpen = false;
       api.setInteractive(false);
@@ -6857,8 +7561,10 @@ async function checkForPublicUpdates(manual = false) {
 
   api.onHotkeyErrors?.((list) => {
     if (Array.isArray(list)) {
+      adoptClientConfig({ ...state.clientConfig, hotkeyErrors: list });
+      fillHotkeyFields();
       state.hotkeyConflictToast?.remove();
-      state.hotkeyConflictToast = list.length ? showToast('⚠ Hotkey Already In Use', list.join(' ')) : null;
+      state.hotkeyConflictToast = list.length ? showToast('⚠ Hotkey Problem', list.join(' ')) : null;
     }
   });
   // Signal main process ONLY after all IPC listeners & DOM handlers are wired so first-run UI opens cleanly
