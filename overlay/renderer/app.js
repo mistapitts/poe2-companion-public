@@ -219,6 +219,7 @@ function getVerisiumProgress(scopeKey = getActiveVerisiumScopeKey()) {
   let progress = savedVerisiumProgress(scopeKey);
   for (const action of unnamedActions.values()) {
     if (action.scopeKey !== scopeKey) continue;
+    if (action.onlyOwner && getShownCharacterName() && action.onlyOwner !== getManualCharKey()) continue;
     if (action.incoming) progress = mergeVerisiumRecords(progress, action.incoming);
     else if (action.reset) delete progress[action.entryId];
     else progress[action.entryId] = { status: action.checked ? 'manual' : 'manual_off', source: 'user' };
@@ -226,10 +227,12 @@ function getVerisiumProgress(scopeKey = getActiveVerisiumScopeKey()) {
   return progress;
 }
 
-async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '', confirmed = false) {
+async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '', confirmed = false, onlyOwner = '') {
   const scopeKey = explicitScopeKey || getActiveVerisiumScopeKey();
-  if (!confirmed && pendingLogin() && scopeKey === getActiveVerisiumScopeKey()) {
-    unnamedActions.set(Symbol(), { scopeKey, incoming });
+  if (onlyOwner && !pendingLogin() && onlyOwner !== getManualCharKey()) return getVerisiumProgress(scopeKey);
+  if (!confirmed && pendingLogin()) {
+    unnamedActions.set(Symbol(), { scopeKey, incoming, onlyOwner });
+    await persistUnnamedActions();
     return getVerisiumProgress(scopeKey);
   }
   if (api.mergeVerisiumProgress) {
@@ -245,7 +248,16 @@ async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '', conf
 
 async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false, scopeKey = getActiveVerisiumScopeKey(), confirmed = false } = {}) {
   if (!confirmed && pendingLogin() && scopeKey === getActiveVerisiumScopeKey()) {
-    unnamedActions.set(Symbol(), { scopeKey, entryId, checked, reset: reset || checked === null });
+    const undo = reset || checked === null;
+    if (undo) {
+      for (const [key, action] of unnamedActions) {
+        if (action.scopeKey === scopeKey && action.entryId === entryId) unnamedActions.delete(key);
+      }
+    }
+    if (!undo || savedVerisiumProgress(scopeKey)[entryId]?.status === 'manual_off') {
+      unnamedActions.set(Symbol(), { scopeKey, entryId, checked, reset: undo });
+    }
+    await persistUnnamedActions();
     return getVerisiumProgress(scopeKey);
   }
   if (api.toggleVerisiumEntry) {
@@ -1029,44 +1041,86 @@ let loginGeneration = 0;
 // The last known character is a read-only starting point until this login is identified.
 // Offline builds without a game session still own their manual edits immediately.
 function pendingLogin() {
-  return state.autoCharacterUnverified && Boolean(state.autoCharacter?.name || state.currentZone || state.characterSeen);
+  return state.autoCharacterUnverified && Boolean(state.clientConfig?.guideSession);
 }
 
-async function assignUnnamedActions(name) {
-  if (!isRealCharacterName(name) || !unnamedActions.size) return;
+async function persistUnnamedActions() {
+  const session = state.clientConfig.guideSession;
   const actions = [...unnamedActions.values()];
-  unnamedActions.clear();
-  const key = name.trim().toLowerCase();
-  const scopeOwner = getActiveVerisiumScopeKey(name).split('|')[1];
   try {
-    await Promise.all(actions.map((action) => {
-      if (action.moves) {
-        // Rebase Next/Back on the confirmed character, never on the previous character's step.
-        const base = state.clientConfig?.characterProgress?.[key] || {};
-        const patch = {};
-        for (const { delta, guide } of action.moves) {
-          Object.assign(patch, questMove(delta, { ...base, ...patch }, guide)?.patch);
-        }
-        return patchCharProgressAtomic(key, patch, { replay: true });
-      }
-      if (!action.scopeKey) return patchCharProgressAtomic(key, action.patch, { replay: true });
-      const scopeKey = action.scopeKey.split('|')[0] + '|' + scopeOwner;
-      return action.incoming ? mergeVerisiumProgressAtomic(action.incoming, scopeKey, true)
-        : toggleVerisiumEntryAtomic(action.entryId, action.checked, { reset: action.reset, scopeKey });
-    }));
+    await saveClientConfig({ guideEdits: { session, actions } });
+  } catch {
+    showToast('Guide Save Failed', 'Windows blocked saving these changes. Try again before closing Companion.');
+  }
+}
+
+function restoreUnnamedActions() {
+  unnamedActions.clear();
+  const edits = state.clientConfig?.guideEdits;
+  if (!edits || edits.owner || edits.session !== state.clientConfig.guideSession) return;
+  for (const action of edits.actions) {
+    const key = action.moves ? 'quest' : action.patch ? 'reward:' + action.patch.manualToggle.rewardId : Symbol();
+    unnamedActions.set(key, action);
+  }
+}
+
+function progressInZone(progress, guide) {
+  if (!progress.questProgressOrder && !progress.manualStepOrder && !progress.visitedZones?.length) return progress;
+  if (!guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(guide.name.toLowerCase())) return progress;
+  return { ...progress, manualStepOrder: null, questProgressOrder: guide.stepOrder,
+    visitedZones: [...(progress.visitedZones || []), guide.name] };
+}
+
+async function assignUnnamedActions(name, zones) {
+  if (!isRealCharacterName(name) || !unnamedActions.size) return;
+  const key = name.trim().toLowerCase();
+  const base = state.clientConfig?.characterProgress?.[key] || {};
+  const questPatch = {};
+  let lastZone;
+  for (const { delta, zone } of unnamedActions.get('quest')?.moves || []) {
+    // At character select the visible zone belongs to the last login.
+    const guide = findCampaignZoneByName(zone || zones[0]);
+    const progress = guide && guide.name !== lastZone ? progressInZone(base, guide) : base;
+    if (guide && guide.name !== lastZone && !guide.isTown) {
+      delete questPatch.manualStepOrder;
+      delete questPatch.questProgressOrder;
+    }
+    Object.assign(questPatch, questMove(delta, { ...progress, ...questPatch }, guide)?.patch);
+    lastZone = guide?.name;
+  }
+  unnamedActions.clear();
+  try {
+    const session = state.clientConfig.guideSession;
+    const cfg = await api.claimGuideEdits({ session, name, questPatch });
+    if (session !== state.clientConfig.guideSession) return;
+    adoptClientConfig(cfg);
     renderGuideTabIfOpen();
     renderZoneGuideWidget();
   } catch {
+    restoreUnnamedActions();
     showToast('Check Your Guide', 'Some earlier check marks could not be saved for ' + name + '.');
   }
 }
 
+async function adoptFirstBuildVerisium(name) {
+  if (!name || state.characterSeen || state.autoCharacter?.name || pendingLogin()) return;
+  const scope = getActiveVerisiumScopeKey(name);
+  const anonymous = scope.split('|')[0] + '|all';
+  const map = state.clientConfig?.verisiumProgressByScope || {};
+  if (!map[anonymous] || map[scope]) return;
+  const next = { ...map, [scope]: map[anonymous] };
+  delete next[anonymous];
+  await saveClientConfig({ verisiumProgressByScope: next });
+  renderGuideTabIfOpen();
+}
+
 function applyCharacterUpdate(update) {
   const { startedOver = false, zonesSinceLogin = [], newLogin = false, ...ch } = update || {};
-  if (newLogin || !ch.name || ch.reason === 'character-select' || ch.reason === 'path-changed') {
+  if (newLogin || !ch.name || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
     loginGeneration++;
-    unnamedActions.clear();
+    state.currentZoneUnconfirmed = false;
   }
+  restoreUnnamedActions();
   const wasUnverified = state.autoCharacterUnverified;
   const previous = state.autoCharacter;
   if (!String(ch?.name || '').trim()) {
@@ -1104,7 +1158,7 @@ function applyCharacterUpdate(update) {
     buildAdvisor?.onCharacterChanged?.(null);
   }
   if (!state.autoCharacterUnverified) {
-    void assignUnnamedActions(ch.name);
+    void assignUnnamedActions(ch.name, zonesSinceLogin);
     recordZonesSinceLogin(zonesSinceLogin);
   }
   correctFurthestAct();
@@ -1153,6 +1207,8 @@ function getActiveCharProgress() {
   const base = pendingLogin() ? (key === 'default' ? null : map[key]) : getUnnamedProgressFor(key) || map[key];
   const progress = { ...base, checkedRewards: [...(base?.checkedRewards || [])], visitedZones: base?.visitedZones || [],
     manualStepOrder: window.POE2_GUIDE?.campaignPin(base?.manualStepOrder, state.allCampaignZones || []) ?? base?.manualStepOrder ?? null };
+  if (base?.questProgressOrder === 45) progress.questProgressOrder = window.POE2_GUIDE.campaignPin(45, state.allCampaignZones || []);
+  if (pendingLogin() && state.currentZoneUnconfirmed) Object.assign(progress, progressInZone(progress, state.currentZoneGuide));
   for (const { patch } of unnamedActions.values()) {
     if (patch?.manualToggle) {
       const { rewardId, checked } = patch.manualToggle;
@@ -1163,13 +1219,14 @@ function getActiveCharProgress() {
   return progress;
 }
 
-async function patchCharProgressAtomic(charKey, patch, { replay = false, confirmed = false } = {}) {
+async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
-  if (patch.manualToggle && !confirmed && !replay && pendingLogin() && safeKey === getManualCharKey()) {
+  if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
     unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch });
+    await persistUnnamedActions();
     return getActiveCharProgress();
   }
-  const unnamed = !replay && getUnnamedProgressFor(safeKey);
+  const unnamed = getUnnamedProgressFor(safeKey);
   if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
   if (api.patchCharProgress) {
     const res = await api.patchCharProgress(safeKey, patch);
@@ -1239,7 +1296,7 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
 
   // The main process adds the zone to the saved ones. The list itself is not sent back: it may be outdated here.
   const patch = { visitedZones: [zoneName] };
-  const reachedPin = cur.manualStepOrder && zoneObj?.stepOrder >= cur.manualStepOrder;
+  const reachedPin = cur.manualStepOrder && zoneObj?.stepOrder > cur.manualStepOrder;
   const isNewForwardZone = zoneObj && !isOptionalBranch && typeof zoneObj.stepOrder === 'number'
     && !zoneObj.isTown && (zoneObj.stepOrder > currentQuestOrder || reachedPin);
 
@@ -1264,7 +1321,8 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
       if (String(state.currentZone || '').toLowerCase() !== targetZoneName.toLowerCase()) return;
       const latest = getActiveCharProgress();
       const nextPatch = { questProgressOrder: Math.max(Number(latest.questProgressOrder || 0), targetOrder) };
-      if (latest.manualStepOrder && targetOrder >= latest.manualStepOrder) {
+      if (state.clientConfig.characterProgress?.[ownerCharKey]?.questProgressOrder === 45) nextPatch.allowQuestRewind = true;
+      if (latest.manualStepOrder && targetOrder > latest.manualStepOrder) {
         nextPatch.manualStepOrder = null;
       }
       await saveActiveCharProgress(nextPatch, { charKey: ownerCharKey });
@@ -1289,8 +1347,9 @@ async function nudgeQuestStep(delta) {
   if (pendingLogin()) {
     const previous = unnamedActions.get('quest');
     const moves = previous?.moves || [];
-    moves.push({ delta, guide });
+    moves.push({ delta, zone: state.currentZoneUnconfirmed ? guide?.name : '' });
     unnamedActions.set('quest', { moves, patch: { ...previous?.patch, ...move.patch } });
+    await persistUnnamedActions();
   } else {
     await saveActiveCharProgress(move.patch, { charKey: getActiveCharKey() || getManualCharKey() });
   }
@@ -1488,7 +1547,7 @@ function renderPoE2GuideView() {
       try {
         const startedOverBefore = charactersStartedOver;
         const res = await api.scanVerisiumLog(wasPending
-          ? { currentLoginOnly: true }
+          ? { currentLoginOnly: true, historyFor: charName }
           : { characterName: charName, onlyMatchingCharacter: Boolean(charName) });
         if (res?.dialogueLog) applyVerisiumDialogueStatus(res.dialogueLog);
         if (!res?.ok) {
@@ -1496,15 +1555,22 @@ function renderPoE2GuideView() {
           showToast('Verisium Log Scan', res?.error || 'Could not read Client.txt');
           return;
         }
-        if (charactersStartedOver !== startedOverBefore || (wasPending && scanLogin !== loginGeneration)) {
+        if (charactersStartedOver !== startedOverBefore || scanLogin !== loginGeneration) {
           showToast('Verisium Log Scan', 'The log has shown a new character meanwhile, so nothing was ticked. Scan it again for that one.');
           return;
         }
+        if (res.historyOwner) await mergeVerisiumProgressAtomic(res.history, scanScope(), false, res.historyOwner.toLowerCase());
+        if (scanLogin !== loginGeneration) return;
         await mergeVerisiumProgressAtomic(res.detected || {}, scanScope(), !wasPending);
         renderPoE2GuideView();
         renderZoneGuideWidget();
-        const scopeLabel = res.filteredByCharacter && charName ? ` for ${charName}` : '';
+        const scopeLabel = res.historyOwner ? ' including earlier finds for ' + res.historyOwner
+          : res.filteredByCharacter && charName ? ' for ' + charName : '';
         const autoCount = res.summary?.autoCount || 0;
+        if (wasPending && !autoCount) {
+          showToast('Verisium Log Scan', 'No confirmed finds for this login. Earlier logins could not be matched safely. Scan your Tome or tick recipes by hand.');
+          return;
+        }
         const visitedCount = res.summary?.visitedCount || 0;
         const visitedNote = visitedCount > 0 ? ` (+${visitedCount} visited zone${visitedCount === 1 ? '' : 's'})` : '';
         if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
@@ -1546,7 +1612,7 @@ function renderPoE2GuideView() {
           incoming[m.id] = { status: 'verified', source: 'tome-ocr', evidence: m.evidence, updatedAt: new Date().toISOString() };
         }
         if (Object.keys(incoming).length) {
-          if (charactersStartedOver !== startedOverBefore || (wasPending && scanLogin !== loginGeneration)) {
+          if (charactersStartedOver !== startedOverBefore || scanLogin !== loginGeneration) {
             showToast('Tome Scan', 'The login changed during the scan. Scan the Tome again.');
             return;
           }
@@ -3964,7 +4030,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
       return;
     }
     const reqZone = state.currentZone || '';
-    const characterName = getShownCharacterName();
+    const characterName = pendingLogin() ? '' : getShownCharacterName();
     logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
     // Build Coach answers about an imported character only. Without one every question goes to the normal AI.
     const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
@@ -6270,7 +6336,7 @@ async function init() {
       renderCleanMarkdown,
       renderGroundingHtml,
       onSavedBuildLoaded: () => {
-        if (!state.autoCharacter?.name && !pendingLogin()) void assignUnnamedActions(getLoadedBuildCharacterName());
+        void adoptFirstBuildVerisium(getLoadedBuildCharacterName());
         syncAskCoachWithBuild();
       },
     });
@@ -7562,6 +7628,7 @@ async function init() {
       return;
     }
     if (ev.kind === 'quest-complete' && ev.completedZone) {
+      if (ev.initial && cur.completedDialogueZones?.includes(ev.completedZone)) return;
       const allZ = state.allCampaignZones || [];
       const doneZ = findCampaignZoneByName(ev.completedZone, allZ);
       if (!doneZ || typeof doneZ.stepOrder !== 'number') return;

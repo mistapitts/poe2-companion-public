@@ -683,9 +683,11 @@ class CurrencyRatesClient {
       const isUniqueCategory = /^Unique/i.test(catId) || /^unique$/i.test(String(rarity || '').trim());
       if (catId === 'PrecursorTablets' && /^(normal|magic|rare)$/i.test(rarity)) {
         const name = (rawBase || cleanName.toLowerCase()).replace(/^superior /, '');
+        // Resolve specialized bases even when the feed has no listing of that kind.
+        const specialized = (name + ' ' + cleanName.toLowerCase()).match(/\b(?:abyss|breach|delirium|expedition|irradiated|ritual|overseer|visceral|corrupted) precursor tablet\b/)?.[0];
         const names = list.map((it) => String(it.name || '').toLowerCase())
           .filter((base) => base && (' ' + name + ' ').includes(' ' + base + ' '));
-        const wanted = /^magic$/i.test(rarity) ? names.sort((a, b) => b.length - a.length)[0] : name;
+        const wanted = /^magic$/i.test(rarity) ? specialized || names.sort((a, b) => b.length - a.length)[0] : name;
         const tablet = list.find((it) => {
           const base = String(it.name || '').toLowerCase();
           const tag = String(['normal', 'magic', 'rare'][it.rarity] || it.rarity || it.variant || it.detailsId || it.id || '').toLowerCase();

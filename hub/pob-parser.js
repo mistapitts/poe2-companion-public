@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 6;
+const POB_PARSER_VERSION = 7;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1109,36 +1109,30 @@ function numericTag(line, tag) {
   return Number.isFinite(value) ? value : undefined;
 }
 
-// PoB2 0.27 tags each line of a custom Desecrated or Bloodmarked affix separately.
-// Only join known pairs. Adjacent unrelated custom modifiers still cost one slot each.
-const HYBRID_CUSTOM_MODS = [
-  /^increased (?:armour|evasion rating|maximum energy shield) \/ (?:increased (?:attack|thorns|totem) damage|minions deal increased damage)$/,
-  /^(?:increased|more) spell damage \/ (?:increased (?:armour|evasion rating|maximum energy shield)|minions deal increased damage)$/,
-  /^increased (fire|cold|lightning) damage \/ damage penetrates \1 resistance$/,
-  /^increased (?:chaos|elemental) damage \/ increased magnitude of ailments you inflict$/,
-  /^increased chaos damage \/ (?:increased withered magnitude|enemies you curse have to chaos resistance|enemies you kill have a chance to explode, dealing a quarter of their maximum life as chaos damage)$/,
-  /^increased attack speed \/ (?:increased attack speed while your companion is in your presence|companions have increased attack speed)$/,
-  /^companions deal increased damage \/ (?:increased damage while your companion is in your presence|companions have increased maximum life)$/,
-  /^increased chance to poison \/ increased magnitude of poison you inflict$/,
-  /^increased chance to inflict bleeding \/ increased magnitude of bleeding you inflict$/,
-  /^increased grenade damage \/ increased skill effect duration for grenade skills$/,
-  /^increased spell physical damage \/ increased pin buildup$/,
-  /^increased physical damage \/ reduced attack speed$/,
-  /^increased global physical damage \/ break increased armour$/,
-  /^increased cold damage \/ increased freeze buildup$/,
-  /^increased fire damage \/ increased ignite magnitude$/,
-  /^increased lightning damage \/ increased magnitude of shock you inflict$/,
-  /^increased duration of elemental ailments on enemies \/ increased elemental damage$/,
-  /^increased presence area of effect \/ aura skills have increased magnitudes$/,
-  /^increased cost efficiency \/ of spell mana cost converted to life cost$/,
-  /^increased warcry buff effect \/ increased damage with warcries$/,
-  /^increased magnitude of unholy might buffs you grant \/ you have unholy might$/,
-  /^to spirit \/ increased spirit reservation efficiency$/,
-  /^of physical damage taken as lightning damage while blocking \/ you take of damage from blocked hits while blocking$/,
-  /^chance when collecting an elemental infusion to gain an \/ additional elemental infusion of the same type$/,
-  /^skills which can be boosted by elemental ground surfaces can \/ also be boosted by blood ground$/,
-  /^your sand disks are vampiric \/ trigger blood pool when your sand disks expire$/,
-];
+// Normalized ordered lines of PoB2 0.27 prefix, suffix, veiled and bloodmarked
+// mods (Data/Mod*.lua). Keep the signatures available for XML-only imports.
+const customAffixesByFirstLine = new Map();
+for (const signature of require('./custom-affix-signatures.json')) {
+  const choices = customAffixesByFirstLine.get(signature[0]) || [];
+  choices.push(signature);
+  customAffixesByFirstLine.set(signature[0], choices);
+}
+
+function countHybridLines(lines) {
+  let extra = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const choices = customAffixesByFirstLine.get(lines[i]?.text);
+    if (!choices) continue;
+    let length = 1;
+    for (const signature of choices) {
+      if (signature.length > length && signature.every((text, j) =>
+        lines[i + j]?.kind === lines[i].kind && lines[i + j]?.text === text)) length = signature.length;
+    }
+    extra += length - 1;
+    i += length - 1;
+  }
+  return extra;
+}
 
 function parsePobItemBlock(rawBody = '') {
   const lines = String(rawBody || '')
@@ -1160,8 +1154,7 @@ function parsePobItemBlock(rawBody = '') {
   let sanctified = false;
   let unmodifiable = false;
   let customAffixes = 0;
-  let previousCustom = null;
-  let hybridLines = 0;
+  const customLines = [];
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
@@ -1263,14 +1256,9 @@ function parsePobItemBlock(rawBody = '') {
     if (!isImplicit && /\{custom\}/i.test(line)) {
       const text = cleaned.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '').replace(/\s+/g, ' ').trim();
       const kind = line.match(/\{(?:desecrated|bloodmarked)\}/i)?.[0]?.toLowerCase() || '';
-      if (previousCustom?.kind === kind && HYBRID_CUSTOM_MODS.some((pattern) => pattern.test(previousCustom.text + ' / ' + text))) {
-        hybridLines++;
-        previousCustom = null;
-      } else {
-        customAffixes++;
-        previousCustom = { kind, text };
-      }
-    } else previousCustom = null;
+      customLines[mods.length] = { kind, text };
+      customAffixes++;
+    }
     mods.push(cleaned);
   }
 
@@ -1281,7 +1269,8 @@ function parsePobItemBlock(rawBody = '') {
   const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
   // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if nothing can be added any more)!
   // A hybrid affix has multiple display lines, but only one PoB affix record.
-  const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes : Math.max(0, mods.length - implicits.length - hybridLines);
+  const hybridLines = countHybridLines(customLines);
+  const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes - hybridLines : Math.max(0, mods.length - implicits.length - hybridLines);
   const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified && !unmodifiable ? Math.max(0, 6 - explicitModCount) : 0;
 
   return {
@@ -1596,8 +1585,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const lightningRes = Number(stats.LightningResist ?? -60);
   const chaosRes = Number(stats.ChaosResist ?? 0);
   const activeWeaponSet = Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1);
-  const { number: measuredSet } = mainWeaponSet({ equipped, activeWeaponSet, skills, mainSocketGroup: mainSkillGroup?.index, mainSkillName });
-  const wornMods = Object.values(equipped).filter(({ slot }) => !/^Weapon /.test(slot)
+  // PoB selects the active set even if both hands are empty, unless the
+  // measured group explicitly excludes it. Shopping can infer a weapon separately.
+  const allowedSets = mainSkillGroup?.weaponSets || [];
+  const measuredSet = allowedSets.includes(activeWeaponSet) ? activeWeaponSet : allowedSets[0] || activeWeaponSet;
+  const wornMods = [...Object.values(equipped), ...jewels].filter(({ slot }) => !/^Weapon /.test(slot)
     || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet).flatMap((item) => [...item.mods, ...item.runes]);
   const resistanceCap = (element) => {
     const value = Number(stats[element + 'Resist']);
@@ -3404,9 +3396,13 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   /** "15 ex (10 ex base + 5 ex craft)" only explains the first price. */
   const withoutBreakdown = (text) => text.replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
     const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
+    if (/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|crafting)\b/i.test(inner) && !/\d/.test(inner)) return '';
+    if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\b.*\b(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
     const parts = readCostParts(inner);
     if (!first || !parts.every((part) => part.prices)) return whole;
-    const isPart = /\bincl/i.test(inner) || parts.length > 1 && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
+    const isPart = /\bincl/i.test(inner) || parts.length > 1
+      && (/\bbase\b/i.test(inner) || !/\b(?:omens?|essences?|craft\w*)\b/i.test(inner))
+      && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
     return isPart ? '' : whole;
   });
   /** The part of these prices that can be counted in the currency of the budget. */
@@ -3836,6 +3832,7 @@ module.exports = {
   extractPobConfigResistancePenalty,
   extractPobQuestRewards,
   detectEquippedWeaponProfile,
+  weaponClassOf,
   filterExpeditionRunesForBuild,
   getEffectiveActResistances,
   analyzeBuild,

@@ -54,6 +54,41 @@ function progressWithoutCredits(now, before) {
  * login is over already: all of it can have been written while the app was closed.
  */
 function takeBackCredits(config, { otherPlayers, player, ...login }) {
+  const edits = config.guideEdits;
+  if (edits?.owner && otherPlayers.includes(edits.owner) && edits.session === config.guideSession) {
+    // Undo just the fields assigned from the queue. Other manual records and
+    // the friend's own progress must survive both correction and later restarts.
+    const { owner, before, ...pending } = edits;
+    const prior = before.progress;
+    const progress = { ...config.characterProgress[owner] };
+    for (const { patch, moves } of pending.actions) {
+      if (moves) {
+        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone']) progress[key] = prior?.[key];
+      } else if (patch?.manualToggle) {
+        const id = patch.manualToggle.rewardId;
+        for (const key of ['checkedRewards', 'uncheckedRewards']) {
+          progress[key] = (progress[key] || []).filter((value) => value !== id);
+          if (prior?.[key]?.includes(id)) progress[key].push(id);
+        }
+        progress.rewardSources = { ...progress.rewardSources };
+        if (prior?.rewardSources?.[id]) progress.rewardSources[id] = prior.rewardSources[id];
+        else delete progress.rewardSources[id];
+      }
+    }
+    const scopes = { ...config.verisiumProgressByScope };
+    for (const [scope, records] of Object.entries(before.scopes)) {
+      const restored = { ...scopes[scope] };
+      for (const [id, previous] of Object.entries(records)) {
+        if (previous) restored[id] = previous;
+        else delete restored[id];
+      }
+      scopes[scope] = restored;
+    }
+    const reverted = { characterProgress: { [owner]: progress }, verisiumProgressByScope: scopes, guideEdits: pending };
+    const credits = takeBackCredits({ ...config, ...reverted, characterProgress: { ...config.characterProgress, [owner]: progress } },
+      { otherPlayers, player, ...login });
+    return { ...reverted, ...credits };
+  }
   const remembered = config.creditsBefore;
   if (!remembered || !otherPlayers.includes(remembered.name) || !isFromLogin(remembered, login)) return null;
   const now = entryOf(config.characterProgress, remembered.name);

@@ -120,10 +120,24 @@ function findTargetSkill(skills, { skillId, label, group, occurrence }) {
 }
 
 // PoB2's finalEntries keeps open-ended entries and every interval ending at the last specified level.
-function finalEntries(list) {
+// A final addition must start after every earlier phase, and after its last prerequisite starts.
+function finalPhase(list, parent) {
+  const entries = listOf(list);
+  const last = Number(parent?.level_interval?.[1]) || entries.reduce((max, p) =>
+    Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
+  if (!last) return null;
+  let first = Number(parent?.level_interval?.[0]) || 1;
+  for (const p of entries) {
+    const [start, end] = Array.isArray(p?.level_interval) ? p.level_interval : [];
+    first = Math.max(first, end && end < last ? Number(end) + 1 : Number(start) || 1);
+  }
+  return [first, last];
+}
+
+function finalEntries(list, parent) {
   const entries = listOf(list);
   const endLevel = (p) => Number(p?.level_interval?.[1]) || Infinity;
-  const lastLevel = entries.reduce((last, p) => Number.isFinite(endLevel(p)) ? Math.max(last, endLevel(p)) : last, 0);
+  const lastLevel = finalPhase(entries, parent)?.[1] || 0;
   return entries.filter((p) => endLevel(p) >= lastLevel);
 }
 
@@ -152,29 +166,22 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const alreadyThere = ({ name }) => { if (name) notAdded.push({ name, reason: 'This file already has it.' }); };
 
   // Match PoB2's finalEntries. Earlier intervals remain in the guide but cannot supply a final prerequisite.
+  const phase = finalPhase(out.passives);
   const final = new Set(finalEntries(out.passives));
 
   // 1. Take out respecced passives, then merge new ones (preserve BOTH string-form and object-form entries without duplicating!)
   for (const { name, ids } of listOf(added.removedPassives)) {
-    const kept = out.passives.filter((p) => !final.has(p) || !ids.includes(passiveIdOf(p)));
-    if (kept.length === out.passives.length) notAdded.push({ name, reason: 'This file does not have this passive.' });
-    removedPassives += out.passives.length - kept.length;
-    out.passives = kept;
-  }
-  // PoB2 promotes the previous leveling interval when its last finite endpoint disappears.
-  // Retain that endpoint on a surviving open allocation so the guide keeps its leveling history.
-  if (removedPassives && finalEntries(out.passives).some((p) => !final.has(p))) {
-    const lastLevel = [...final].reduce((max, p) => Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
-    const anchor = out.passives.findIndex((p) => final.has(p));
-    if (anchor >= 0) {
-      const p = out.passives[anchor];
-      const bounded = { ...(typeof p === 'string' ? { id: p } : p), level_interval: [p?.level_interval?.[0] || 1, lastLevel] };
-      out.passives[anchor] = bounded;
-      final.add(bounded);
-    } else {
-      // An empty final tree cannot have an earlier interval in this format.
-      out.passives = [];
-    }
+    const previousCount = removedPassives;
+    out.passives = out.passives.flatMap((p) => {
+      if (!final.has(p) || !ids.includes(passiveIdOf(p))) return [p];
+      removedPassives++;
+      const start = p?.level_interval?.[0] || 1;
+      if (!phase || start >= phase[0]) return [];
+      // A refunded node may also be part of the path used while leveling.
+      const record = typeof p === 'string' ? { id: p } : p;
+      return [{ ...record, level_interval: [start, phase[0] - 1] }];
+    });
+    if (removedPassives === previousCount) notAdded.push({ name, reason: 'This file does not have this passive.' });
   }
   const passiveIdx = new Map();
   out.passives.forEach((p, idx) => {
@@ -199,11 +206,29 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       }
       alreadyThere(p);
     } else {
-      const rec = { id: key, weapon_set: Number(p.weapon_set || 0) };
+      const rec = { id: key, weapon_set: Number(p.weapon_set || 0), ...(phase && { level_interval: phase }) };
       if (note) rec.additional_text = note;
       passiveIdx.set(key, out.passives.length);
       out.passives.push(rec);
       addedPassives += 1;
+    }
+  }
+
+  // PoB2 infers the final level from the greatest remaining finite endpoint. A new path
+  // carries it already. Otherwise keep an open survivor through the game's level cap.
+  if (removedPassives && phase && finalEntries(out.passives).some((p) => p?.level_interval?.[1] < phase[1])) {
+    const anchor = out.passives.findIndex((p) => !p?.level_interval?.[1]);
+    if (anchor >= 0) {
+      const p = out.passives[anchor];
+      out.passives[anchor] = { ...(typeof p === 'string' ? { id: p } : p), level_interval: [p?.level_interval?.[0] || 1, Math.max(100, phase[1])] };
+    } else {
+      // There is no representation for an empty last phase. Leave the original tree intact.
+      out.passives = [...existing.passives];
+      removedPassives = 0;
+      for (const { name } of listOf(added.removedPassives)) {
+        if (notAdded.some((entry) => entry.name === name)) continue;
+        notAdded.push({ name, reason: 'Refunding the entire final tree would restore an earlier leveling tree. Choose a replacement path too.' });
+      }
     }
   }
 
@@ -233,13 +258,16 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       continue;
     }
     if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
-    const activeSupports = finalEntries(targetSkill.support_skills);
+    const activeSupports = finalEntries(targetSkill.support_skills, targetSkill);
+    const supportPhase = targetSkill.support_skills.some((support) => support?.level_interval)
+      ? finalPhase(targetSkill.support_skills, targetSkill) : null;
     if (activeSupports.some((support) => normalizeSupportId(support) === sid)) {
       skip(`${label} already has it in this file.`);
       continue;
     }
     const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';
-    const entry = note ? { id: sid, additional_text: note } : sid;
+    const entry = note || supportPhase
+      ? { id: sid, ...(note && { additional_text: note }), ...(supportPhase && { level_interval: supportPhase }) } : sid;
     if (!addedToSkill.has(targetSkill)) addedToSkill.set(targetSkill, new Map());
     const addedHere = addedToSkill.get(targetSkill);
     const placeOf = (id) => targetSkill.support_skills.findIndex((support) => activeSupports.includes(support) && normalizeSupportId(support) === id);
@@ -250,8 +278,15 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }
     if (replacedId) {
       const index = placeOf(replacedId);
-      const interval = targetSkill.support_skills[index]?.level_interval;
-      targetSkill.support_skills[index] = interval ? { id: sid, level_interval: interval, ...(note && { additional_text: note }) } : entry;
+      const previous = targetSkill.support_skills[index];
+      const start = previous?.level_interval?.[0] || targetSkill.level_interval?.[0] || 1;
+      if (supportPhase && start < supportPhase[0]) {
+        // Keep the original support for leveling. Only the final phase gets the swap.
+        targetSkill.support_skills[index] = { ...(typeof previous === 'string' ? { id: previous } : previous), level_interval: [start, supportPhase[0] - 1] };
+        targetSkill.support_skills.push(entry);
+      } else {
+        targetSkill.support_skills[index] = entry;
+      }
     } else if (activeSupports.length < MAX_SUPPORTS) {
       targetSkill.support_skills.push(entry);
     } else {

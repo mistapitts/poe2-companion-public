@@ -45,6 +45,7 @@ const {
   isUniqueItemCard,
   isChaosInoculationBuild,
   detectEquippedWeaponProfile,
+  weaponClassOf,
   buildRestrictions,
   adviceSkillGroup,
   getEffectiveActResistances,
@@ -198,7 +199,7 @@ const easyRoll = (kind, level) => EASY_ROLLS[kind].filter(([from]) => from <= le
 function weaponTargetOf(build, family) {
   const { types, weapons, weaponTypes, weaponSet } = detectEquippedWeaponProfile(build);
   const preferred = family === 'Minion' ? ['sceptre'] : family === 'Spell' ? ['wand', 'staff'] : [];
-  const shieldAttack = /^Resonating Shield$/i.test(build.mainSkillName);
+  const shieldAttack = /^(?:Resonating Shield|Shield Wall|Shield Charge|Magma Barrier)$/i.test(build.mainSkillName);
   const type = shieldAttack ? 'shield' : preferred.find((name) => types.has(name))
     || [...types].find((name) => toTradeCategory(name).startsWith('weapon'));
   if (!type) return {};
@@ -224,14 +225,27 @@ function isKeptSlot(build, playstyle, slot) {
     kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
   }
   if (!kept) return false;
+  const hand = slot.match(/^Weapon ([12])/);
+  if (hand) {
+    const off = hand[1] === '2';
+    const item = build.equipped?.[slot] || build.equipped?.[off ? 'Off Hand' : 'Main Hand'];
+    const type = weaponClassOf(item)?.[0];
+    const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
+    if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
+    if (/\b(?:off|main)[- ]?hand\b|\bweapon [12]\b/.test(kept)) return false;
+    if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
+    if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
+    if (off && /\b(?:shield|buckler)s?\b/.test(kept) && (!type || type === 'shield')) return true;
+    if (type === 'mace' && /\b\w*(?:mace|hammer|maul)s?\b/.test(kept)) return true;
+    if (type?.endsWith('staff') && /\b\w*(?:staffs?|staves)\b/.test(kept)) return true;
+    if (!type && !off && /\b(?:\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|\w*axe|dagger|claw|flail|talisman)s?\b/.test(kept)) return true;
+  }
   const words = {
-    'Weapon 2': /\b(?:shield|buckler|off[- ]?hand|sceptre|wand)s?\b/,
-    'Weapon 1': /\b(?:weapon|main[- ]?hand|\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|\w*axe|dagger|claw|flail|talisman)s?\b/,
     'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
     Amulet: /\bamulet\b/, 'Ring 1': /\brings?\b/, Belt: /\bbelt\b/,
   };
   const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
-  return words[slot.replace(/ (?:Swap|Set 3)$/, '')].test(kept) || (wornName.length >= 4 && kept.includes(wornName));
+  return words[slot]?.test(kept) || (wornName.length >= 4 && kept.includes(wornName));
 }
 
 /**
@@ -264,7 +278,7 @@ function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats
       if (weapon === 'armour.shield') {
         const min = easyRoll('shieldArmour', level);
         return { category: weapon, name: 'Shield', stats: [min + '+ Armour'], equipmentFilters: { ar: { min } },
-          why: 'Resonating Shield scales with the Armour of your shield.' };
+          why: `${skillName} scales with the Armour of your shield.` };
       }
       if ((skillKind === 'Spell' && !['weapon.wand', 'weapon.staff'].includes(weapon)) ||
           (skillKind === 'Minion' && weapon !== 'weapon.sceptre')) {

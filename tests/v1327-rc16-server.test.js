@@ -1024,3 +1024,26 @@ test('RC19 offline Shopper follows the skill to the right hand, defence and weap
   const bow = await target('Lightning Arrow', { 'Weapon 1': 'Warpick', 'Weapon 1 Swap': 'Dualstring Bow' }, [2]);
   assert.deepEqual([bow.slot, bow.tradeCategory], ['Weapon 1 Swap', 'weapon.bow']);
 });
+
+test('RC20 offline Shopper respects the equipped hand and scales each shield attack with Armour', async (t) => {
+  const { call } = await startHub(t);
+  const plan = (name, mustKeep, off = 'Rattling Sceptre') => instantPlan(call, { playstyle: { mustKeep }, build: {
+    ...BUILD, mainSkillName: name, skills: [skill(1, name)], equipped: {
+      'Weapon 1': { baseType: off.endsWith('Shield') ? 'Warpick' : 'Dueling Wand' },
+      'Weapon 2': { baseType: off },
+    },
+  } });
+  for (const keep of ['keep my weapon', 'keep both weapons', 'keep my off-hand', 'keep my sceptre']) {
+    assert.ok(!cardsOf(await plan('Raise Zombie', keep)).some((card) => /^Weapon/.test(card.slot)), keep);
+  }
+  for (const keep of ['keep my main-hand wand', 'keep my wand']) {
+    assert.ok(cardsOf(await plan('Raise Zombie', keep)).some((card) => card.slot === 'Weapon 2'), keep);
+  }
+  for (const name of ['Shield Wall', 'Shield Charge', 'Magma Barrier']) {
+    const card = (await plan(name, '', 'Omen Crest Shield')).shoppingOptions.A.items[0];
+    assert.deepEqual([card.slot, card.tradeCategory], ['Weapon 2', 'armour.shield']);
+    assert.match(card.title, /Armour/);
+    assert.doesNotMatch(card.title, /DPS/);
+    assert.ok(queryOf(card.tradeUrl).filters.equipment_filters.filters.ar.min > 0);
+  }
+});

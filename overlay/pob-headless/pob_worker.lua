@@ -531,7 +531,7 @@ local function findSocketGroupByName(skillName, measuredGroups)
   local target = tostring(skillName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if target == "" then return nil end
   local measured = {}
-  for _, gIdx in ipairs(measuredGroups or {}) do measured[gIdx] = true end
+  for _, gIdx in ipairs(measuredGroups or {}) do measured[tonumber(gIdx) or gIdx] = true end
   local bestIdx, bestRank = nil, 0
   for i, grp in ipairs(build.skillsTab.socketGroupList) do
     if grp.gemList and grp.gemList[1] then
@@ -554,7 +554,14 @@ local function findSocketGroupByName(skillName, measuredGroups)
           compare((g.gemData and g.gemData.name) or g.nameSpec)
         end
       end
-      local rank = match * 4 + (grp.enabled ~= false and hasActiveGem(grp) and 2 or 0) + (measured[i] and 1 or 0)
+      local enabledMatch = match
+      for _, g in ipairs(grp.gemList) do
+        if g.enabled == false and not isSupportGem(g.gemData) then
+          compare((g.gemData and g.gemData.name) or g.nameSpec)
+        end
+      end
+      local rank = match * 4 + (measured[i] and 2 or 0)
+        + (enabledMatch == match and grp.enabled ~= false and hasActiveGem(grp) and 1 or 0)
       if match > 0 and rank > bestRank then
         bestIdx, bestRank = i, rank
       end
@@ -702,30 +709,50 @@ local function addToMeasurement(m, p, lost)
   end
 end
 
--- Pin each target group's exact active sub-skill ONCE before item mutations (prevents comparing two different sub-skills & cuts recalcs by 50%+!)
+local function calculateInactiveGroup(grp, gIdx)
+  -- PoB calculates the main group even when switched off. Select its weapon set
+  -- with no active gems so it cannot supply damage, buffs or reservations.
+  local gems = grp.gemList
+  grp.gemList = {}
+  build.mainSocketGroup = gIdx
+  local ok, err = pcall(rebuildCalcs)
+  grp.gemList = gems
+  if not ok then error(err, 0) end
+end
+
+-- Pin the measured effect and its source gem before changing the build.
 local function pinTargetSkillGroups(targetGroups, enabling)
   local pinned = {}
   local before = { snaps = {}, pobWarnings = {} }
   for _, gIdx in ipairs(targetGroups) do
-    local off = enabling and enabling[gIdx]
-    local grp, activeIdx, fullLabel, shortLabel
+    local grp = build.skillsTab.socketGroupList[gIdx]
+    local off = enabling and (grp.enabled == false or not hasActiveGem(grp))
+    local requestedGem = enabling and type(enabling[gIdx]) == "table" and enabling[gIdx] or nil
+    local activeIdx, fullLabel, shortLabel
     if off then
-      -- Keep every gem and reservation in its original state until all baselines have been read.
-      grp = build.skillsTab.socketGroupList[gIdx]
+      calculateInactiveGroup(grp, gIdx)
       activeIdx = num(grp.mainActiveSkill, 1)
       fullLabel, shortLabel = formatGroupSkillLabels(grp, activeIdx)
     else
       grp, activeIdx, fullLabel, shortLabel = activateBestSubSkillForGroup(gIdx)
     end
     if grp then
-      local p = { gIdx = gIdx, group = grp, activeIdx = activeIdx, skillName = fullLabel, shortName = shortLabel, isEnabled = grp.enabled ~= false }
+      -- A named disabled spell may share an enabled group with another spell.
+      -- Keep the other spell's reservations, but never use its damage as the baseline.
+      local p = {
+        gIdx = gIdx, group = grp, activeIdx = activeIdx, skillName = fullLabel, shortName = shortLabel,
+        wasOff = off or requestedGem ~= nil, requestedGem = requestedGem,
+        respectDisabled = enabling ~= nil or grp.enabled ~= false,
+      }
+      local skill = (grp.displaySkillList or {})[activeIdx]
+      p.source = skill and skill.activeEffect.srcInstance
       p.measured = build.calcsTab.mainEnv.player.mainSkill.socketGroup == grp
       p.effectName = select(3, formatGroupSkillLabels(grp, activeIdx))
       if not off and not p.measured and not hasActiveGem(grp) then
         error("Path of Building 2 cannot calculate " .. fullLabel .. ". Check that the gem is switched on and recognised.", 0)
       end
       table.insert(pinned, p)
-      addToMeasurement(before, p, off)
+      addToMeasurement(before, p, p.wasOff)
     end
   end
   -- A build without skills still has defences to compare.
@@ -750,7 +777,7 @@ end
 -- Why a change has taken a measured skill away, or nil. PoB2 then calculates another skill in its place.
 local function whyLost(p, group)
   if not socketGroupIndexOf(group) then return "comes from an item that is taken off here" end
-  if p.isEnabled and group.enabled == false then return "is switched off here" end
+  if p.respectDisabled and group.enabled == false then return "is switched off here" end
   if p.measured and build.calcsTab.mainEnv.player.mainSkill.socketGroup ~= group then return "is removed here" end
   return nil
 end
@@ -762,17 +789,51 @@ local function measurePinnedGroups(pinned)
     build.mainSocketGroup = socketGroupIndexOf(p.group) or build.mainSocketGroup
     p.group.mainActiveSkill = p.activeIdx
     p.group.mainActiveSkillCalcs = p.activeIdx
-    rebuildCalcs()
+    if p.respectDisabled and p.group.enabled == false and socketGroupIndexOf(p.group) then
+      calculateInactiveGroup(p.group, build.mainSocketGroup)
+    else
+      rebuildCalcs()
+    end
     local group = groupAfterChange(p)
     if group ~= p.group then
       build.mainSocketGroup = socketGroupIndexOf(group)
       rebuildCalcs()
     end
+    -- Enabling a trigger can insert a new display skill before its spell.
+    -- Follow the original gem and effect through reordering, even with several spells.
+    if group == p.group and group.enabled ~= false and socketGroupIndexOf(group) then
+      if p.requestedGem then
+        for i, skill in ipairs(group.displaySkillList or {}) do
+          if skill.activeEffect.srcInstance == p.requestedGem then
+            group.mainActiveSkill, group.mainActiveSkillCalcs = i, i
+            rebuildCalcs()
+            break
+          end
+        end
+      elseif p.wasOff or not p.source or not p.measured then
+        activateBestSubSkillForGroup(build.mainSocketGroup)
+      else
+        for i, skill in ipairs(group.displaySkillList or {}) do
+          local effect = skill.activeEffect
+          if effect.srcInstance == p.source and effect.grantedEffect.name == p.effectName then
+            if i ~= group.mainActiveSkill then
+              group.mainActiveSkill, group.mainActiveSkillCalcs = i, i
+              rebuildCalcs()
+            end
+            break
+          end
+        end
+        local score = extractSkillScore(build.calcsTab.mainOutput)
+        if score.rawDps < 1 and score.rawAvg < 1 and #(group.displaySkillList or {}) > 1 then
+          activateBestSubSkillForGroup(build.mainSocketGroup)
+        end
+      end
+    end
     addToMeasurement(after, p, whyLost(p, group))
     local snap = after.snaps[#after.snaps]
     if not snap.lost then
       local newName, shortName, effectName = formatGroupSkillLabels(group, num(group.mainActiveSkill, p.activeIdx))
-      if newName ~= p.skillName and effectName == p.effectName then
+      if newName ~= p.skillName and (p.wasOff or effectName == p.effectName) then
         snap.skillName, snap.shortName = newName, shortName
       elseif newName ~= p.skillName then
         snap.becomes, snap.newShortName, snap.changedWeapon = newName, shortName, group ~= p.group
@@ -1939,7 +2000,7 @@ local function readWornAnoints()
   local item = build.itemsTab.items[slot.selItemId]
   if not item then return { problem = "no amulet is worn", capacity = 0 } end
   local worn = { item = item, slot = slot, capacity = item.canHaveFourEnchants and 4 or item.canHaveThreeEnchants and 3 or item.canHaveTwoEnchants and 2 or 1 }
-  if item.corrupted or item.mirrored or item.sanctified then worn.problem = item.name .. " can no longer be anointed" end
+  if item.companionLocked or item.corrupted or item.mirrored or item.sanctified then worn.problem = item.name .. " can no longer be anointed" end
   for i, modLine in ipairs(item.enchantModLines) do
     local nodes = {}
     for _, mod in ipairs(modLine.modList or {}) do
@@ -2141,7 +2202,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       end
 
       -- 3. All Anointable Notables
-      local recipe = includeAnoints and not isAlloc and not wornNodes[id] and anointRecipe(node)
+      local recipe = includeAnoints and not (worn.item and worn.item.companionLocked) and not isAlloc and not wornNodes[id] and anointRecipe(node)
       if recipe then
         local m = measure({ addNodes = { [node] = true }, removeNodes = replaced and replaced.removed or nil })
         -- A swap that costs more than it gives is no advice.
@@ -2213,7 +2274,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
     ascendancyOrder = takeTop(ascendancyOrder, 8),
     anointments = takeTop(anointments, 20),
     -- Who asks for no anointments shows the list of an earlier run.
-    anointProblem = (#anointments > 0 or not includeAnoints) and worn.problem or nil,
+    anointProblem = (#anointments > 0 or not includeAnoints or worn.item and worn.item.companionLocked) and worn.problem or nil,
     bestWornAnoint = #anointments == 0 and replaced and replaced.name or nil,
   }
 end
@@ -2421,6 +2482,7 @@ local function missingExtras(entry, slot)
   local anoint = #worn.enchantModLines > 0 and #itemObj.enchantModLines == 0 and (itemObj.canBeAnointed or itemObj.base.type == "Amulet")
   local runes = #worn.runeModLines > 0 and #itemObj.runeModLines == 0
   if not anoint and not runes then return nil end
+  if itemObj.companionLocked then return { anoint = anoint, runes = runes } end
   local copy = new("Item"):Item(entry.itemText)
   itemsTab:CopyAnointsAndAugments(copy, runes, false, slot.slotName)
   local isComplete = (not anoint or #copy.enchantModLines > 0) and (not runes or #copy.runeModLines > 0)
@@ -3173,8 +3235,11 @@ local function simulateWhatIf(req)
       local gem = at and grp.gemList[at]
       if grp and name == "" and grp.enabled == false and hasActiveGem(grp) then
         enable[target] = true
-      elseif gem and gem.enabled == false and gem.gemData and not isSupportGem(gem.gemData) and not hasActiveGem(grp) then
+      elseif gem and gem.enabled == false and gem.gemData and not isSupportGem(gem.gemData) then
         enable[target] = true
+        for _, selected in ipairs(wantedGroups or {}) do
+          if trimmed(selected):lower() == name:lower() and damageSkillOf({ gem }) then enable[target] = gem end
+        end
       end
     end
   end
@@ -3615,10 +3680,38 @@ local function exportPoe2BuildPayload(req)
     local key = tostring(name or ""):lower()
     if key ~= "" and not groupByName[key] then groupByName[key] = grpIdx end
   end
-  local entriesPerId = {}
+  -- The .build importer sockets every support_skills entry, including active
+  -- spells inside a trigger. The stock exporter emits only support gems there.
+  local function includeTriggeredGems(entry, grp)
+    local trigger
+    for _, gem in ipairs(grp.gemList) do
+      local types = gem.gemData.grantedEffect and gem.gemData.grantedEffect.skillTypes or {}
+      if gem.enabled ~= false and (types[SkillType.Meta] or types[SkillType.TriggersOtherSkill]) then
+        trigger = gem
+        break
+      end
+    end
+    if not trigger or trigger.gemData.gameId ~= entry.id then return end
+    local sockets = {}
+    for _, gem in ipairs(grp.gemList) do
+      if gem ~= trigger and gem.enabled ~= false and not isSupportGem(gem.gemData) and gem.gemData.gameId then
+        table.insert(sockets, gem.gemData.gameId)
+      end
+    end
+    if #sockets > 0 then
+      for _, support in ipairs(entry.support_skills or {}) do table.insert(sockets, support) end
+      entry.support_skills = sockets
+    end
+  end
+  local entriesPerId, exportedCount = {}, 0
   for grpIdx, grp in ipairs(sgList) do
     local gid = exportedSkillId(grp)
     if gid ~= "" then
+      exportedCount = exportedCount + 1
+      local entry = baseObj.skills[exportedCount]
+      if entry and entry.id == gid then
+        includeTriggeredGems(entry, grp)
+      end
       entriesPerId[gid] = (entriesPerId[gid] or 0) + 1
       exportedByGroup[grpIdx] = { group = grp, id = gid, occurrence = entriesPerId[gid] }
       local fullLabel, shortLabel = formatGroupSkillLabels(grp, num(grp.mainActiveSkill, 1))

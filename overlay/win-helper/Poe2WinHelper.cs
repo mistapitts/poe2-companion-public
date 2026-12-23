@@ -488,7 +488,7 @@ namespace Poe2WinHelper
                 Interlocked.Increment(ref _menuVersion);
         }
 
-        internal void ObserveMenuKey(Native.RAWKEYBOARD kb, bool controlHeld)
+        internal void ObserveMenuKey(Native.RAWKEYBOARD kb)
         {
             bool released = (kb.Flags & Native.RI_KEY_BREAK) != 0;
             // Follow raw events in order, even if Ctrl was already released when the queue drained.
@@ -497,7 +497,7 @@ namespace Poe2WinHelper
                 int side = kb.VKey == Native.VK_RCONTROL || (kb.Flags & 2) != 0 ? 2 : 1;
                 _ctrlMask = released ? _ctrlMask & ~side : _ctrlMask | side;
             }
-            if (released || (kb.VKey == Native.VK_C && (controlHeld || _ctrlMask != 0 || kb.ExtraInformation == CopyMarker))) return;
+            if (released || (kb.VKey == Native.VK_C && (_ctrlMask != 0 || kb.ExtraInformation == CopyMarker))) return;
             if (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U ||
                 kb.VKey == (ushort)Keys.I || kb.VKey == (ushort)Keys.C || kb.VKey == (ushort)Keys.G ||
                 kb.VKey == (ushort)Keys.M || kb.VKey == (ushort)Keys.O || kb.VKey == (ushort)Keys.J ||
@@ -521,7 +521,8 @@ namespace Poe2WinHelper
                 var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
                 if (hdr.dwType != Native.RIM_TYPEKEYBOARD) return;
                 var kb = (Native.RAWKEYBOARD)Marshal.PtrToStructure(IntPtr.Add(buf, (int)hdrSize), typeof(Native.RAWKEYBOARD));
-                ObserveMenuKey(kb, kb.VKey == Native.VK_C && (Native.GetAsyncKeyState(Native.VK_CONTROL) & 0x8000) != 0);
+                // Async key state may already include a later Ctrl press in the queue.
+                ObserveMenuKey(kb);
                 if (vkWant == 0 || kb.VKey != vkWant) return;
                 bool isUp = (kb.Flags & Native.RI_KEY_BREAK) != 0;
                 if (isUp)

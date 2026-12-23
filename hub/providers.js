@@ -114,13 +114,25 @@ function ensureDataUrl(b64, mime = 'image/png') {
 function localServerBaseUrl(rawUrl) {
   const typed = String(rawUrl || '').trim().replace(/\/+$/, '') || PROVIDERS.ollama.defaultBaseUrl;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `http://${typed}`;
-  if (/\/chat\/completions$/i.test(url)) {
-    const root = url.replace(/\/chat\/completions$/i, '');
-    if (/^[a-z][a-z\d+.-]*:\/\/[^/?#]+$/i.test(root)) return root + '/v1';
+  const endpoint = /\/(?:chat\/completions|models)$/i;
+  if (endpoint.test(url)) {
+    const root = url.replace(endpoint, '');
+    // The standard desktop ports traditionally use /v1. Try the literal root
+    // on a missing route too, since a compatible server can use either port.
+    if (/^https?:\/\/[^/]+:(?:11434|1234)$/i.test(root)) return root + '/v1';
     return root.replace(/:11434\/api$/i, ':11434/v1');
   }
-  const bare = url.match(/^([a-z][a-z\d+.-]*:\/\/[^/?#]+)(\/api(?:\/\w+)?)?$/i);
-  return bare && (!bare[2] || /^\/api(?:\/(?:chat|generate|tags))?$/i.test(bare[2]) || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
+  if (/\/api(?:\/(?:chat|generate|tags))?$/i.test(url)) return url.replace(/\/api(?:\/[^/]+)?$/i, '/v1');
+  if (/^https?:\/\/[^/]+$/i.test(url) || /\/ollama$/i.test(url)) return url + '/v1';
+  return url;
+}
+
+function explicitLocalFallback(raw, base) {
+  const literal = String(raw || '').trim().replace(/\/+$/, '');
+  if (!/\/(?:models|chat\/completions)$/i.test(literal)) return '';
+  const root = literal.replace(/\/(?:models|chat\/completions)$/i, '');
+  const url = /^https?:\/\//i.test(root) ? root : 'http://' + root;
+  return base === url + '/v1' ? url : '';
 }
 
 // Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.
@@ -324,7 +336,9 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
     const base = localServerBaseUrl(baseUrl);
     const headers = key ? { Authorization: `Bearer ${key}` } : {};
     try {
-      const res = await fetchImpl(`${base}/models`, { headers });
+      let res = await fetchImpl(base + '/models', { headers });
+      const alternate = explicitLocalFallback(baseUrl, base);
+      if (res.status === 404 && alternate) res = await fetchImpl(alternate + '/models', { headers });
       if (res.ok) {
         const data = await res.json();
         const rows = data.data || data.models || [];
@@ -650,11 +664,16 @@ async function callAiProvider({
   try {
     data = await requestReply(meta, request);
   } catch (err) {
-    // OpenRouter reserves credit for the longest possible reply. A small balance is often enough for a shorter one.
-    if (provider !== 'openrouter' || err.status !== 402) throw err;
-    const affordable = Number(err.detail.match(/can only afford (\d+)/i)?.[1] || 4096);
-    if (affordable < 256) throw err;
-    data = await requestReply(meta, { ...request, body: { ...body, max_tokens: affordable } });
+    const alternate = provider === 'ollama' && err.status === 404 && explicitLocalFallback(baseUrl, localServerBaseUrl(baseUrl));
+    if (alternate) {
+      data = await requestReply(meta, { ...request, url: alternate + '/chat/completions' });
+    } else {
+      // OpenRouter reserves credit for the longest reply. A smaller balance may cover a shorter one.
+      if (provider !== 'openrouter' || err.status !== 402) throw err;
+      const affordable = Number(err.detail.match(/can only afford (\d+)/i)?.[1] || 4096);
+      if (affordable < 256) throw err;
+      data = await requestReply(meta, { ...request, body: { ...body, max_tokens: affordable } });
+    }
   }
   const choice = data?.choices?.[0];
   const msg = choice?.message?.content;

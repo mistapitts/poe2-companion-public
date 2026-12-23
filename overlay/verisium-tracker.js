@@ -375,7 +375,7 @@ function mergeEntryStatus(map, id, nextRec) {
  *
  * Returns { ok, detected: { [id]: { status, source, evidence, ts, character } }, visitedZones: [...], scannedLines, matchedCharacter }
  */
-async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null, currentLoginOnly = false } = {}) {
+async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null, currentLoginOnly = false, historyFor = null } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, error: 'PoE 2 Client.txt not found. Launch PoE 2 or set your Client.txt path in Settings.' };
   }
@@ -383,6 +383,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   const targetChar = String(characterName || '').trim().toLowerCase();
   const filterByChar = Boolean(targetChar) && (onlyMatchingCharacter === null || Boolean(onlyMatchingCharacter));
   const detected = {};
+  let history, historyOwner;
   const visitedSet = new Set();
   const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
   let zone = '';
@@ -469,20 +470,39 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
 
     rl.on('close', () => {
       endSession(player.notPlaying);
-      if (currentLoginOnly) creditLogin(logins.at(-1));
-      else logins.forEach(creditLogin);
+      if (currentLoginOnly) {
+        // Keep old finds separate. Only one named character can supply a preview,
+        // and those records must never follow the pending login to another name.
+        const named = logins.slice(0, -1).filter((login) => login.playedName);
+        const owner = (historyFor || named[0]?.playedName || '').trim().toLowerCase();
+        if (historyFor !== null && owner && named.length && !player.everAround.has(owner)
+            && named.every((login) => login.playedName.toLowerCase() === owner)) {
+          historyOwner = named[0].playedName;
+          history = {};
+          let level = 0;
+          for (const login of named) {
+            if (login.levels[0] < level) history = {};
+            level = login.levels.at(-1);
+            for (const { ids, ...find } of login.finds) {
+              for (const id of ids) mergeEntryStatus(history, id, { ...find, source: 'clientlog', character: historyOwner });
+            }
+          }
+        }
+        creditLogin(logins.at(-1));
+      } else logins.forEach(creditLogin);
       resolve();
     });
     rl.on('error', reject);
   });
 
-  const autoCount = Object.values(detected).filter((d) => d.status === 'auto').length;
+  const autoCount = Object.values(mergeVerisiumMaps(history, detected)).filter((d) => d.status === 'auto').length;
   const nearbyCount = Object.values(detected).filter((d) => d.status === 'nearby').length;
   const visitedCount = Object.values(detected).filter((d) => d.status === 'visited').length;
 
   return {
     ok: true,
     detected,
+    ...(history && { history, historyOwner }),
     visitedZones: Array.from(visitedSet),
     scannedLines,
     filteredByCharacter: filterByChar,

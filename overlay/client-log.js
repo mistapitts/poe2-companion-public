@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
-const { CharacterTracker, PLAYER_CHAT_RE, isEnglishClient, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
+const { CharacterTracker, PLAYER_CHAT_RE, isEnglishClient, isLoggedOut, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
 const { parseVerisiumLine } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
@@ -376,13 +376,14 @@ class ClientLogWatcher extends EventEmitter {
    * `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker.
    * `collectedRewards(name)` lists the ids of the rewards a character is known to have.
    */
-  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false, collectedRewards = () => [] } = {}) {
+  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false, collectedRewards = () => [], guideEdits = () => null } = {}) {
     super();
     this.customPath = customPath;
     this.getRunningExeFn = getRunningExeFn;
     this._lastCharacter = lastCharacter;
     this._isOwnCharacter = isOwnCharacter;
     this._collectedRewards = collectedRewards;
+    this._guideEdits = guideEdits;
     this.filePath = null;
     this._lastFilePath = null;
     this.offset = 0;
@@ -398,9 +399,49 @@ class ClientLogWatcher extends EventEmitter {
     return this._player.character;
   }
 
+  // Timestamps alone collide on rapid relogs. The file and the byte position
+  // of the last character-select line stay the same across Companion restarts.
+  get guideSession() {
+    const file = this._fileIdentity;
+    if (!file || !(this._loginOffset || this._zones.length || this.character)) return '';
+    return [file.dev, file.ino, file.birthtimeMs, this._loginOffset].join('/');
+  }
+
+  get completeOffset() {
+    const decoder = this._utf8Decoder;
+    const pending = decoder?.lastNeed ? decoder.lastTotal - decoder.lastNeed : 0;
+    return this.offset - pending - Buffer.byteLength(this._lineRemainder || '');
+  }
+
+  // A long session can outgrow the startup tail. Check the gap since the last
+  // edit in bounded chunks, without replaying old quests, chat or notifications.
+  _resumeGuideSession(fd, tailStart) {
+    const edits = this._guideEdits();
+    if (!edits?.session || !tailStart || !Number.isSafeInteger(edits.through) || edits.through > this.offset) return;
+    const { dev, ino, birthtimeMs } = this._fileIdentity;
+    const prefix = [dev, ino, birthtimeMs, ''].join('/');
+    const savedId = String(edits.session);
+    if (!savedId.startsWith(prefix)) return;
+    const boundary = Number(savedId.slice(prefix.length));
+    if (!(boundary > 0 && boundary <= tailStart && boundary <= edits.through)) return;
+    let start = edits.through;
+    let carry = '';
+    const buf = Buffer.alloc(65536);
+    while (start < tailStart) {
+      const size = fs.readSync(fd, buf, 0, Math.min(buf.length, tailStart - start), start);
+      if (!size) return;
+      start += size;
+      const lines = (carry + buf.toString('utf8', 0, size)).split('\n');
+      carry = lines.pop();
+      if (lines.some((line) => isLoggedOut(readLogMessage(line.trimEnd()) || ''))) return;
+    }
+    this._loginOffset = boundary;
+  }
+
   _forgetSession() {
     this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
     this.currentZone = '';
+    this._loginOffset = 0;
     this._loginSince = ''; // when this login began, or how far back it is known
     this._lastTime = '';
     this._levelsSeen = []; // level-ups that listeners have not heard of yet
@@ -528,11 +569,13 @@ class ClientLogWatcher extends EventEmitter {
   _feedBuffer(buf, initial = false, unnamedReason = '') {
     if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
     const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
-    const lines = combined.split(/\r?\n/);
+    const lines = combined.split('\n');
     // Always preserve any unfinished trailing line across ALL read paths (initial tail, replacement tail, and live poll)!
     this._lineRemainder = lines.pop() || '';
     if (lines.length || unnamedReason) {
-      this._parseChunk(lines.join('\n'), initial, unnamedReason);
+      const text = lines.join('\n');
+      const start = this.completeOffset - Buffer.byteLength(text) - (lines.length ? 1 : 0);
+      this._parseChunk(text, initial, unnamedReason, start);
     }
   }
 
@@ -555,7 +598,10 @@ class ClientLogWatcher extends EventEmitter {
         fs.readSync(fd, tail, 0, tail.length, startPos);
         this.offset = stat.size;
         // Discard leading mid-line fragment when starting mid-file
-        if (startPos > 0) tail = tail.subarray(tail.indexOf(0x0a) + 1);
+        if (startPos > 0) {
+          tail = tail.subarray(tail.indexOf(0x0a) + 1);
+          this._resumeGuideSession(fd, this.offset - tail.length);
+        }
       } finally {
         fs.closeSync(fd);
       }
@@ -697,7 +743,7 @@ class ClientLogWatcher extends EventEmitter {
           };
         }
         if (stat.size < this.offset || fileReplaced) {
-          const hadPrev = Boolean(this.character || this.currentZone);
+          const hadPrev = Boolean(this.character || this.currentZone || this.guideSession);
           this._forgetSession();
           this._fileIdentity = {
             ino: stat.ino || 0,
@@ -752,7 +798,7 @@ class ClientLogWatcher extends EventEmitter {
    * `initial` marks lines that were written before the app looked at the file. `unnamedReason` is given
    * when the file was just opened: listeners then have to know if it does not say who is playing.
    */
-  _parseChunk(text, initial, unnamedReason = '') {
+  _parseChunk(text, initial, unnamedReason = '', byteOffset = 0) {
     const before = this.character;
     const previousAreaId = this.currentAreaId;
     let resetReason = unnamedReason;
@@ -762,7 +808,9 @@ class ClientLogWatcher extends EventEmitter {
     let earnedBeforeLogin = 0;
     let isEnglish = null; // as far as the latest line tells
 
-    for (const line of text.split(/\r?\n/)) {
+    for (const raw of text.split('\n')) {
+      byteOffset += Buffer.byteLength(raw) + 1;
+      const line = raw.replace(/\r$/, '');
       const message = readLogMessage(line);
       if (!message) continue;
 
@@ -774,6 +822,7 @@ class ClientLogWatcher extends EventEmitter {
         // Said now, because what comes next belongs to another login.
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
         if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
+        this._loginOffset = byteOffset;
         this._loginSince = this._lastTime;
         loggedOut = true;
         resetReason = 'character-select';

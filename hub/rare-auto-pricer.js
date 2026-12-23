@@ -391,6 +391,7 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     if (group.type === 'weight' && positive(group.value?.min)) group.value.min = round(group.value.min * 0.85);
     if (group.type === 'and' || group.type === 'count') for (const filter of group.filters || []) {
       if (positive(filter.value?.min)) filter.value.min = round(filter.value.min * 0.82);
+      if (filter.value?.max < 0) filter.value.max = round(filter.value.max * 0.82);
     }
   }
   for (const filter of Object.values(fallback.query.filters?.equipment_filters?.filters || {})) {

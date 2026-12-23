@@ -1691,24 +1691,26 @@ function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
   }
   const enabled = Boolean(cfg.autoStartWithPoe2);
   if (enabled !== appliedAutoStart) {
-    applyAutoStartSetting(enabled);
+    if (!applyAutoStartSetting(enabled)) return;
     if (!quitting) updateTrayStatusMenu();
   } else if (portableRefreshPending && enabled) {
-    applyAutoStartSetting(true, true);
+    if (!applyAutoStartSetting(true, true)) return;
   }
   portableRefreshPending = false;
 }
 
 function applyAutoStartSetting(enabled, refreshPath = false) {
-  appliedAutoStart = Boolean(enabled);
-  if ((process.platform !== 'win32' && process.platform !== 'darwin') || !app.isPackaged) return;
+  if ((process.platform !== 'win32' && process.platform !== 'darwin') || !app.isPackaged) {
+    appliedAutoStart = Boolean(enabled);
+    return true;
+  }
   try {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     // Leave a matching entry alone even when the player disabled it in Windows.
     if (refreshPath) {
       let registered;
       try { registered = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).launchItems; } catch {}
-      if (registered?.some((item) => item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart'))) return;
+      if (registered?.some((item) => item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart'))) return true;
     }
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
@@ -1716,8 +1718,10 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
       path: exePath,
       args: ['--autostart'],
     });
+    appliedAutoStart = Boolean(enabled);
+    return true;
   } catch {
-    // ignore
+    return false; // Keep the pending change for the next settings sync.
   }
 }
 
@@ -1877,6 +1881,7 @@ async function initializeAcceptedServices(cfg) {
   warmPobDiscoveryCache();
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
+    guideEdits: () => loadClientConfig().guideEdits,
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
     isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
     collectedRewards: (name) => new Map(Object.entries(loadClientConfig().characterProgress)).get(name.toLowerCase())?.checkedRewards || [],
@@ -1884,7 +1889,7 @@ async function initializeAcceptedServices(cfg) {
   const saveCredits = (patch) => {
     const saved = saveClientConfig(patch);
     // The page skips a reward that it still shows as credited.
-    if (patch.verisiumProgressByScope) sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
+    if (patch.verisiumProgressByScope || patch.guideSession !== undefined) sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
   };
   const noteOtherPlayers = (login) => {
     login.otherPlayers.forEach((name) => otherPlayersOfLogin.add(name));
@@ -1897,6 +1902,7 @@ async function initializeAcceptedServices(cfg) {
     if (patch) saveCredits(patch);
   });
   logWatcher.on('zone', ({ zone, initial }) => {
+    if (logWatcher.guideSession && !loadClientConfig().guideSession) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId) });
   });
@@ -1911,6 +1917,11 @@ async function initializeAcceptedServices(cfg) {
       detail: 'PoE2 Companion can only read the English game. Price checks, trade whispers, zones and levels do not work until you choose English in the language options of the game and restart it.',
     });
   });
+  const guideSessionPatch = () => {
+    const guideSession = logWatcher.guideSession;
+    const edits = loadClientConfig().guideEdits;
+    return { guideSession, ...(edits && edits.session !== guideSession ? { guideEdits: null } : {}) };
+  };
   logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '' }) => {
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
     if (reason === 'path-changed') isGameInAnotherLanguage = false;
@@ -1923,13 +1934,15 @@ async function initializeAcceptedServices(cfg) {
     const known = reason === 'path-changed' ? null
       : [autoCharacter, characterBefore].find((ch) => ch?.name && !otherPlayersOfLogin.has(ch.name.toLowerCase()));
     const unconfirmed = known ? { ...known, identityConfirmed: false } : null;
-    const isNewLogin = reason === 'character-select' || reason === 'path-changed';
-    saveClientConfig({
+    const isNewLogin = ['character-select', 'path-changed', 'replaced', 'truncated'].includes(reason);
+    const saved = saveClientConfig({
+      ...guideSessionPatch(),
       autoCharacter: unconfirmed,
       ...(isNewLogin ? { characterBefore: null } : {}),
       // At the start of the app this can be the login of the last run. The times in the log tell.
       ...(isNewLogin && !initial ? endLogin(loadClientConfig(), strangers) : {}),
     });
+    sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
     latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
@@ -1950,6 +1963,7 @@ async function initializeAcceptedServices(cfg) {
     zonesOfLatestCharacter = zonesSinceLogin;
     const isReplaced = !isSameName && previous.name && (isNewLogin || !characterBefore);
     saveCredits({
+      ...guideSessionPatch(),
       autoCharacter: latestCharacterUpdate,
       ...(isReplaced ? { characterBefore: previous } : {}),
       // After a restart of the app the login may still be the same one. The times in the log tell.
@@ -2115,6 +2129,7 @@ function registerAcceptedRuntimeIpc() {
         characterName: charName,
         onlyMatchingCharacter: opts?.onlyMatchingCharacter !== undefined ? Boolean(opts.onlyMatchingCharacter) : Boolean(charName),
         currentLoginOnly: opts?.currentLoginOnly === true,
+        historyFor: typeof opts?.historyFor === 'string' ? opts.historyFor : null,
       });
       diagLog?.record('main', 'verisium:scan-log', res.ok ? { ...res.summary, dialogueEnabled: dialogueLog.enabled } : res.error);
       return { ...res, dialogueLog };
@@ -2135,17 +2150,7 @@ function registerAcceptedRuntimeIpc() {
     const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: merged } });
     return { ok: true, scopeKey: safeKey, progress: merged, clientConfig: saved };
   });
-  ipcMain.handle('char-progress:patch', (_e, { charKey = 'default', patch = {} } = {}) => {
-    const safeKey = String(charKey || 'default').trim().toLowerCase().slice(0, 96) || 'default';
-    const curCfg = loadClientConfig();
-    const allProg = { ...(curCfg.characterProgress || {}) };
-    const prev = (allProg[safeKey] && typeof allProg[safeKey] === 'object')
-      ? allProg[safeKey]
-      : { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
-    // A credit from the log can still be on its way when its owner turns out to be another player.
-    const isFromPlayerOrPob = patch.manualToggle || patch.allowQuestRewind || patch.autoAddSource === 'pob2';
-    if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
-
+  function applyProgressPatch(prev, patch) {
     // In the order of the latest visit, which tells the guide in which branch of an act the player is.
     const visitedMap = new Map();
     for (const z of [prev.visitedZones, patch.addVisitedZones, patch.visitedZones].filter(Array.isArray).flat()) {
@@ -2224,14 +2229,25 @@ function registerAcceptedRuntimeIpc() {
         ? [...new Set([...prev.stepsMarkedDone, ...marks])] : marks;
     }
 
+    return nextEntry;
+  }
+
+  ipcMain.handle('char-progress:patch', (_e, { charKey = 'default', patch = {} } = {}) => {
+    const safeKey = String(charKey || 'default').trim().toLowerCase().slice(0, 96) || 'default';
+    const curCfg = loadClientConfig();
+    const allProg = { ...(curCfg.characterProgress || {}) };
+    const prev = (allProg[safeKey] && typeof allProg[safeKey] === 'object')
+      ? allProg[safeKey]
+      : { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
+    // A credit from the log can still be on its way when its owner turns out to be another player.
+    const isFromPlayerOrPob = patch.manualToggle || patch.allowQuestRewind || patch.autoAddSource === 'pob2';
+    if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
+
+    const nextEntry = applyProgressPatch(prev, patch);
     const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry } });
     return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
   });
-  ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false, reset = false } = {}) => {
-    if (!entryId) return { ok: false, error: 'Missing entryId' };
-    const curCfg = loadClientConfig();
-    const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const cur = readVerisiumScope(curCfg, safeKey);
+  function toggleRecord(cur, entryId, checked, reset) {
     if (reset || checked === null) {
       delete cur[entryId];
     } else {
@@ -2239,6 +2255,51 @@ function registerAcceptedRuntimeIpc() {
         ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
         : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
     }
+  }
+
+  // Assign the entire queue and its undo information in one settings write.
+  // A second level-up or an old renderer cannot apply the same relative move twice.
+  ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatch }) => {
+    const cfg = loadClientConfig();
+    const edits = cfg.guideEdits;
+    const owner = String(name).trim().toLowerCase();
+    if (!edits || edits.owner || edits.session !== session || session !== logWatcher.guideSession
+        || owner !== logWatcher.character?.name.toLowerCase()) return cfg;
+    const scopes = { ...cfg.verisiumProgressByScope };
+    let progress = cfg.characterProgress[owner];
+    const before = { progress: progress || null, scopes: {} };
+    for (const action of edits.actions) {
+      if (action.moves || action.patch) {
+        progress = applyProgressPatch(progress || {}, action.moves ? questPatch : action.patch);
+        continue;
+      }
+      const scope = action.scopeKey.split('|')[0] + '|' + getVerisiumScopeKey('', owner).split('|')[1];
+      if (action.onlyOwner && action.onlyOwner !== owner) continue;
+      const records = readVerisiumScope({ ...cfg, verisiumProgressByScope: scopes }, scope);
+      before.scopes[scope] ||= {};
+      for (const id of action.incoming ? Object.keys(action.incoming) : [action.entryId]) {
+        if (!Object.hasOwn(before.scopes[scope], id)) before.scopes[scope][id] = records[id] || null;
+      }
+      if (action.incoming) scopes[scope] = mergeVerisiumMaps(records, action.incoming);
+      else {
+        if (!action.reset || records[action.entryId]?.status === 'manual_off') {
+          toggleRecord(records, action.entryId, action.checked, action.reset);
+        }
+        scopes[scope] = records;
+      }
+    }
+    return saveClientConfig({
+      guideEdits: { ...edits, owner, before },
+      ...(progress && { characterProgress: { [owner]: progress } }),
+      verisiumProgressByScope: scopes,
+    });
+  });
+  ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false, reset = false } = {}) => {
+    if (!entryId) return { ok: false, error: 'Missing entryId' };
+    const curCfg = loadClientConfig();
+    const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
+    const cur = readVerisiumScope(curCfg, safeKey);
+    toggleRecord(cur, entryId, checked, reset);
     const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: cur } });
     diagLog?.record('main', 'verisium:toggle', { entryId, checked: reset ? 'reset' : checked });
     return { ok: true, scopeKey: safeKey, progress: cur, clientConfig: saved };
@@ -2353,6 +2414,9 @@ function registerAcceptedRuntimeIpc() {
       safePatch.autoCheckUpdatesAndGuides = safePatch.autoCheckUpdatesAndGuides === true;
     }
     const prevCfg = loadClientConfig();
+    if (safePatch.guideEdits && (safePatch.guideEdits.session !== logWatcher?.guideSession
+        || prevCfg.guideEdits?.owner)) delete safePatch.guideEdits;
+    if (safePatch.guideEdits) safePatch.guideEdits.through = logWatcher.completeOffset;
     if (safePatch.hotkeys) Object.assign(safePatch, readAskHotkeys(safePatch.hotkeys, prevCfg.askHotkeysCustomized));
     const next = saveClientConfig(safePatch);
     if (configFile.hasPendingWrite() || readClientConfig().isUnread) {

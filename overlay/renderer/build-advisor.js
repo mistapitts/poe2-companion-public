@@ -699,7 +699,8 @@
 
     let drawerRequest = 0;
     let drawerNeedsRefresh = false;
-    async function openBuildPlannerExportDrawer(result = null) {
+    let drawerResult = null;
+    async function openBuildPlannerExportDrawer() {
       if (bState.exportingBuild) {
         drawerNeedsRefresh = true;
         return;
@@ -715,6 +716,8 @@
       const s = bState.exportSelections;
       const drawerChar = bState.build.characterName;
       const updating = !drawer.classList.contains('hidden');
+      if (!updating || drawerResult?.character !== drawerChar) drawerResult = null;
+      const result = drawerResult;
       const total = getExportSelectionCount();
       const summaryBits = [];
       if (s.passives.size) summaryBits.push(`${s.passives.size} Passive${s.passives.size === 1 ? '' : 's'}`);
@@ -896,6 +899,7 @@
           return;
         }
         ++drawerRequest; // Invalidate pending file lists so they cannot detach the save result.
+        drawerResult = null;
         bState.exportingBuild = true;
         $('build-exp-save-btn').disabled = true;
         skippedEl?.classList.add('hidden');
@@ -951,11 +955,13 @@
           if (statusEl) statusEl.textContent = `Export failed: ${err.message}`;
         } finally {
           bState.exportingBuild = false;
-          if (drawerNeedsRefresh && !drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
-            await openBuildPlannerExportDrawer({
+          if (!drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
+            drawerResult = {
+              character: drawerChar,
               status: statusEl?.textContent || '',
               skipped: skippedEl && !skippedEl.classList.contains('hidden') ? skippedEl.innerHTML : '',
-            });
+            };
+            if (drawerNeedsRefresh) await openBuildPlannerExportDrawer();
           }
           if ($('build-exp-save-btn')) $('build-exp-save-btn').disabled = false;
         }
@@ -6202,7 +6208,7 @@
             }
             // PoB2 puts an item where it fits. "Weapon 1" can be the one of the other weapon set.
             updatedSlot = swapSim?.slots?.[0] || slot;
-            const fittingSlot = updatedSlot.replace(/ Swap$/, '');
+            const fittingSlot = updatedSlot.replace(/ (?:Swap|Set 3)$/, '');
             if (fittingSlot !== slot) {
               const canChoose = [...$('build-quick-slot-select').options].some(({ value }) => value === fittingSlot);
               showToast('Wrong Slot — Gear Not Changed', `This item goes in ${fittingSlot}, not in ${slot}. ${canChoose ? `Choose ${fittingSlot} and click Update Slot again.` : 'Import your character again to add it.'}`);
