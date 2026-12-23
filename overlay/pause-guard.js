@@ -19,11 +19,12 @@ const SAFE_TOWN_NAMES = new Set([
   'the ziggurat refuge',
 ]);
 
-function isSafeTownOrHideout(zoneName) {
+function isSafeTownOrHideout(zoneName, areaId = '') {
   if (!zoneName || typeof zoneName !== 'string') return false;
   const norm = zoneName.trim().toLowerCase();
   if (!norm) return false;
-  if (/\bhideout\b/i.test(norm)) return true;
+  if (/^Map|_Claimable/i.test(areaId)) return false;
+  if (/\bhideout\b/i.test(norm)) return /^Hideout/i.test(areaId);
   return SAFE_TOWN_NAMES.has(norm);
 }
 

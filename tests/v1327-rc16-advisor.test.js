@@ -645,10 +645,10 @@ test('RC16 a budget without a usable amount is refused instead of replaced', asy
 
   await tab(page, 'lab');
   await page.type('build-goal-budget-input', '0');
-  await page.click('.build-goal-quick-btn');
+  await page.click('.build-goal-quick-btn[data-goal="budget"]');
   assert.deepEqual(page.sent('POST /api/build/goal-triage'), []);
   await page.type('build-goal-budget-input', '');
-  await page.click('.build-goal-quick-btn');
+  await page.click('.build-goal-quick-btn[data-goal="budget"]');
   assert.equal(page.sent('POST /api/build/goal-triage')[0].budgetText, '40 ex');
 });
 
@@ -817,7 +817,7 @@ test('RC16 anoints are calculated again for another skill and when Refresh Anoin
 // The Snapshot and Quick Gear
 // ------------------------------------------------------------------------------------------------------------
 test('RC16 the Snapshot names the act and measures resistances against what that act needs', async (t) => {
-  for (const [level, res, label, cls] of [[10, 30, 'Act 1 (0%)', 'ok'], [32, 45, 'Act 3 (-20%)', 'warn'], [45, 60, 'Act 4 (-30%)', 'warn'], [70, 75, 'Endgame (-60%)', 'ok']]) {
+  for (const [level, res, label, cls] of [[10, 30, 'Act 1 (0%)', 'ok'], [32, 45, 'Act 3 (-20%)', 'warn'], [45, 60, 'Act 4 (-30%)', 'warn'], [70, 75, 'Endgame (-60%)', 'warn']]) {
     await t.test(`level ${level}`, async (t2) => {
       const page = await openHero(t2, { builds: [savedBuild('Hero', { level, build: { stats: statsOf({ fireRes: res, coldRes: res, lightningRes: res }), configResistancePenalty: 0 } })], clientLog: '' });
       assert.ok(page.text('build-char-summary').includes(label), page.text('build-char-summary'));
@@ -931,4 +931,139 @@ test('RC16 Quick Gear without PoB2 keeps the rarity, the base type and the free 
     assert.deepEqual([rarity, name, baseType, openSlots], fields);
     page.close();
   }
+});
+
+test('RC17 an open export follows new supports, preserves the filename and the tier filter retains unranked gems', async (t) => {
+  const lab = labFor('Spark', { supportGems: { mainSkill: 'Spark', socketGroupIndex: 1,
+    availableNow: [gem('Bleed II', 18, { tier: 0, metricLabel: 'Avg Hit' }), gem('Poison I', 15, { tier: 0 })] } });
+  const page = await openHero(t, { answers: withLab(lab) });
+  await refreshLab(page);
+  await page.click('#build-sub-lab .build-export-open-btn');
+  await page.type('build-exp-new-name', 'My route');
+  await tick(page, 'supports', 'Bleed II');
+  await tick(page, 'supports', 'Poison I');
+  await removeSave(page, 'build-lab-tier-filter', '2');
+  assert.match(page.text('build-export-drawer'), /2 Supports/);
+  assert.equal(page.el('build-exp-new-name').value, 'My route');
+  assert.equal(page.all('.build-exp-sup-target-select').length, 2);
+  const gemTip = page.all('.gem-name-tip').find((node) => node.textContent.includes('Bleed II'));
+  gemTip.dispatch('mouseover');
+  assert.match(page.el('.gem-tooltip-floating').textContent, /Impact:\s*\+18% Avg Hit/);
+});
+
+test('RC17 newer league prices win, then expiry requests fresh prices without another Lab run', async (t) => {
+  const lab = labFor('Spark', { anointments: [{ name: 'Swift Blood', dpsDeltaPct: 6, ehpDeltaPct: 0, emotions: ['Ire'] }] });
+  const page = await openHero(t, { answers: withLab(lab) });
+  const pricing = page.hold('GET /api/build/emotion-prices');
+  const quote = (value) => ({ ok: true, exaltedConversionVerified: true, emotions: { ire: { exaltedValue: value, fullName: 'Liquid Ire' } } });
+  await refreshLab(page);
+  await page.evaluate("saveHubSettings({poe2League: 'Standard'})");
+  await page.idle();
+  await pricing[1].answer(quote(7));
+  await pricing[0].answer(quote(99));
+  const text = () => page.el('build-lab-content').textContent;
+  assert.match(text(), /Swift Blood[\s\S]*7 ex/);
+  assert.doesNotMatch(text(), /99 ex/);
+  page.evaluate('const realNow = Date.now; Date.now = () => realNow() + 16 * 60_000');
+  await removeSave(page, 'build-lab-tier-filter', '2');
+  assert.equal(pricing.length, 3);
+  await pricing[2].answer(quote(9));
+  assert.match(text(), /Swift Blood[\s\S]*9 ex/);
+  assert.equal(labRuns(page), 1);
+});
+
+test('RC17 cancel also cancels the deferred anointment rescan', async (t) => {
+  const page = await openHero(t, { answers: withLab() });
+  await refreshLab(page);
+  const scans = page.hold('pob:engine-lab-report');
+  await refreshLab(page);
+  page.el('build-lab-anoint-refresh-btn').click();
+  await page.idle();
+  await page.click('build-lab-cancel-btn');
+  await scans[0].answer({ ok: false, error: 'Cancelled' });
+  assert.equal(scans.length, 1);
+});
+
+test('RC17 no gear offers no purchase and an unlinked target leaves no old linked label', async (t) => {
+  const page = await openHero(t, { subTab: 'shopper', answers: {
+    'POST /api/build/advise': { ok: true, importIncomplete: true, plan: { summary: 'Import equipped gear first.', shoppingOptions: {} } },
+    'POST /api/build/target': { ok: true, target: { kind: 'note', label: 'My guide' } },
+  } });
+  await page.type('build-target-input', 'my guide');
+  await page.click('build-target-save-btn');
+  await page.click('build-target-clear-btn');
+  assert.doesNotMatch(page.text('build-advisor-status') + page.text('build-target-linked-pill'), /My guide/);
+  await page.click('build-generate-btn');
+  assert.match(page.text('build-advisor-status'), /equipped gear/);
+  assert.doesNotMatch(page.text('build-recs-main'), /Recommended Pick/);
+});
+
+test('RC17 history searches cannot match the new question or claim a PoB2 calculation', async (t) => {
+  let first = true;
+  const page = await openHero(t, { subTab: 'coach', answers: { 'POST /api/build/chat': () => {
+    const simRequests = first ? [{ kind: 'history', query: 'amulet sale', label: 'Earlier messages' }] : [];
+    first = false;
+    return { ...COACH_ANSWERS, simRequests };
+  } } });
+  await ask(page, 'Did I mention an amulet sale?');
+  assert.equal(lastAsked(page).simulationResults[0].matches?.length || 0, 0);
+  assert.doesNotMatch(page.el('build-coach-thread').textContent, /Verified in local PoB2/);
+});
+
+test('RC17 the next page of listings is tested even when another page is still running', async (t) => {
+  const item = upgrade('Helmet', 'Crown', ['One', 'Two', 'Three', 'Four'], { extraListingIds: ['Five'], liveQueryId: 'query' });
+  const page = await openHero(t, { subTab: 'shopper', answers: {
+    'POST /api/build/advise': planOf({ A: { title: 'Crowns', items: [item] } }),
+    'pob:engine-simulate-item': { ok: true, dpsDeltaPct: 5, ehpDeltaPct: 5 },
+    'POST /api/trade/fetch-more': { listings: [listing('Five')] },
+  } });
+  await page.click('build-generate-btn');
+  const pending = page.hold('pob:engine-simulate-item');
+  const more = page.el('.more-listings-details');
+  more.open = true;
+  more.dispatch('toggle');
+  await page.idle();
+  page.el('.build-load-more-listings-btn').click();
+  await page.idle();
+  pending.stop();
+  await pending[0].go();
+  assert.deepEqual(page.sent('pob:engine-simulate-item').map((entry) => entry.itemText.split('\n')[1]), ['One', 'Two', 'Three', 'Four', 'Five']);
+});
+
+test('RC17 reimport preserves the unfinished goals of this character and clears its success line', async (t) => {
+  const page = await openHero(t, { subTab: 'coach', answers: withLab() });
+  await page.click('build-coach-goals-btn');
+  await page.type('build-intake-planned', 'Finish the campaign');
+  await page.click('build-paste-toggle-btn');
+  await page.type('build-paste-input', pobCode({ name: 'Hero' }));
+  await page.click('build-paste-import-btn');
+  assert.match(page.text('build-pob-progress'), /Loaded Hero/);
+  assert.equal(page.el('build-intake-planned').value, 'Finish the campaign');
+  await page.advance(6100);
+  assert.doesNotMatch(page.text('build-pob-progress'), /Loaded Hero/);
+});
+
+test('RC17 league and purchase type notices clear when the original choices return', async (t) => {
+  const page = await openHero(t, { subTab: 'shopper', answers: { 'POST /api/build/advise': oneCrown() } });
+  await page.click('build-generate-btn');
+  const text = () => page.text('build-recs-main');
+  const league = async (name) => {
+    await page.evaluate(`saveHubSettings({poe2League: ${JSON.stringify(name)}})`);
+    await page.idle();
+  };
+  const old = page.evaluate('state.hubSettings.poe2League');
+  await removeSave(page, 'build-trade-mode-select', 'instant');
+  await league('Standard');
+  assert.match(text(), /Purchase Type filter changed/);
+  assert.match(text(), /Active league changed/);
+  await removeSave(page, 'build-trade-mode-select', 'both');
+  await league(old);
+  assert.doesNotMatch(text(), /Purchase Type filter changed|Active league changed/);
+});
+
+test('RC17 Slim Mode describes manual refresh and older imports show the date', async (t) => {
+  const hero = savedBuild('Hero', { build: { importedAt: '2022-05-01T15:00:00Z' } });
+  const page = await openHero(t, { builds: [hero], subTab: 'lab', config: { slimMode: true } });
+  assert.match(page.text('build-lab-content'), /Slim Mode pauses automatic Lab runs/);
+  assert.match(page.el('.build-char-title-row').textContent, /2022/);
 });

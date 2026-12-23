@@ -279,7 +279,7 @@ test('RC16 an unidentified item is priced among unidentified items, and a unique
   await manual(client, parsePoe2Item(text('Belts', 'Rare', ['Heavy Belt'], [['Item Level: 80'], ['Unidentified']])));
   assert.equal(site.searches[1].filters.misc_filters.filters.identified.option, 'false');
   await manual(client, ring());
-  assert.equal(site.searches[2].filters.misc_filters.filters.identified, undefined);
+  assert.equal(site.searches[2].filters.misc_filters.filters.identified.option, 'true');
 });
 
 test('RC16 an unidentified item is priced from its own tier on', async (t) => {
@@ -287,8 +287,8 @@ test('RC16 an unidentified item is priced from its own tier on', async (t) => {
   const client = new Poe2TradeClient(tempDir('unidentified-tier'));
   for (const status of ['Unidentified (Tier 5)', 'Unidentified']) await manual(client, parsePoe2Item(text('Belts', 'Rare', ['Heavy Belt'], [['Item Level: 80'], [status]])));
   assert.deepEqual(site.searches.map(({ filters }) => filters.misc_filters.filters), [
-    { corrupted: { option: 'false' }, identified: { option: 'false' }, unidentified_tier: { min: 5 } },
-    { corrupted: { option: 'false' }, identified: { option: 'false' } },
+    { mirrored: { option: 'false' }, sanctified: { option: 'false' }, corrupted: { option: 'false' }, identified: { option: 'false' }, unidentified_tier: { min: 5 } },
+    { mirrored: { option: 'false' }, sanctified: { option: 'false' }, corrupted: { option: 'false' }, identified: { option: 'false' } },
   ]);
 });
 
@@ -704,4 +704,19 @@ test('RC16 a saved price follows the exchange rates, and keeps a rate that is mi
   }
   assert.deepEqual(seen, [[4, 9, 10], [8, 9, 40], [8, 18, 40], [8, 18, 40]]);
   assert.equal(site.searches.length, 1);
+});
+
+test('RC17 defensive filtering excludes wrong item states even when the site returns them', async (t) => {
+  const gem = (id, price, quality, sockets, twiceCorrupted = false) => listing(id, price, { item: {
+    typeLine: 'Spark', baseType: 'Spark', frameType: 4, corrupted: true, twiceCorrupted,
+    properties: [{ name: 'Quality', values: [['+' + quality + '%', 1]] }], sockets: Array(sockets).fill({ sColour: 'G' }),
+  } });
+  tradeSite(t, [[listing('hidden', 7, { item: { identified: false } }), listing('shown', 81)],
+    [gem('low', 10, 0, 5), gem('few', 12, 20, 3), gem('twice', 15, 20, 5, true), gem('right', 100, 20, 5)]]);
+  const client = new Poe2TradeClient(tempDir('rc17-states'));
+  assert.deepEqual((await manual(client, ring())).listings.map((row) => row.id), ['shown']);
+  const parsed = parsePoe2Item(text('Skill Gems', 'Gem', ['Spark'], [['Level: 20', 'Quality: +20%', 'Sockets: S S S S S'], ['Corrupted']]));
+  const result = await manual(client, parsed);
+  assert.deepEqual(result.listings.map((row) => row.id), ['right']);
+  assert.equal(result.summary.median, 100);
 });

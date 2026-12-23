@@ -7,7 +7,7 @@ const KEY_REPEAT_MS = 150;
  * Keeps the wanted shortcuts registered with Windows, and no others: a registered key is taken from every other
  * program. Remembers in plain words why a shortcut does not work.
  */
-function createShortcutRegistry(globalShortcut) {
+function createShortcutRegistry(globalShortcut, isHeld = null) {
   const registered = new Map(); // key -> the shortcut it belongs to
   const refusals = new Map(); // id of a shortcut -> { key, problem }
   let clashes = [];
@@ -17,12 +17,21 @@ function createShortcutRegistry(globalShortcut) {
   const press = async (key) => {
     const last = presses.get(key);
     const at = Date.now();
-    if (last?.isWorking && at - last.at < KEY_REPEAT_MS) {
+    if (last?.held || (last?.isWorking && at - last.at < KEY_REPEAT_MS)) {
       last.at = at;
       return;
     }
     const current = { at, isWorking: true };
     presses.set(key, current);
+    if (isHeld && /^(?:\w+Ask|chat\d+)$/.test(registered.get(key)?.id)) {
+      current.held = true;
+      const checkRelease = async () => {
+        if (presses.get(key) !== current) return;
+        current.held = await isHeld(key).catch(() => false);
+        if (current.held) setTimeout(checkRelease, 50);
+      };
+      void checkRelease();
+    }
     try {
       await registered.get(key)?.run();
     } finally {
@@ -78,6 +87,7 @@ function createShortcutRegistry(globalShortcut) {
     },
 
     clear() {
+      presses.clear();
       registered.clear();
       globalShortcut.unregisterAll();
     },

@@ -257,7 +257,7 @@ test('actual renderer intake controller cancels drafts, syncs Guidance both ways
     $: elements,
     document: { createElement() { return { dataset: {} }; } },
     api: { pobSaveMemory(character, patch) { saves++; return bridge.saveCharacterMemory(character, JSON.parse(JSON.stringify(patch))); } },
-    renderHistoryPanel() {}, renderFeatureAnswers() {}, showToast() {}, bumpCalcRev() {},
+    renderHistoryPanel() {}, renderFeatureAnswers() {}, showToast() {}, bumpCalcRev() {}, runLabAfterChange() {},
     syncPlaystyleControlsFromState() {
       elements('build-goal-select').value = context.bState.playstyle.farmingGoal;
       elements('build-buttons-select').value = context.bState.playstyle.buttonComfort;

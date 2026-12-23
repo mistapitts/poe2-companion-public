@@ -51,7 +51,7 @@ function saveQuestion(jsonPath, meta) {
 }
 
 function answerTextOf(payload) {
-  const value = payload.answer || payload.body || '';
+  const value = typeof payload.answer === 'number' ? payload.answer : payload.answer || (payload.body ?? '');
   if (Array.isArray(value) && value.every((line) => typeof line === 'string')) return value.join('\n').trim();
   // The answer to "how many" can be a plain number.
   return ['string', 'number'].includes(typeof value) ? String(value).trim() : '';

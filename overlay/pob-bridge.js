@@ -433,10 +433,14 @@ function chatMessageKey(m) {
   return `raw:${m.role || ''}|${m.at || ''}|${String(m.text || '').slice(0, 120)}`;
 }
 
+function goalControls(playstyle) {
+  return Object.fromEntries(['farmingGoal', 'buttonComfort', 'deathPattern'].map((key) => [key, playstyle?.[key]]));
+}
+
 function goalStateMatches(memory, snapshot) {
   return snapshot !== null && typeof snapshot === 'object' &&
     isDeepStrictEqual(memory.coreProfile, snapshot.coreProfile) &&
-    isDeepStrictEqual(memory.playstyle, snapshot.playstyle) &&
+    isDeepStrictEqual(goalControls(memory.playstyle), goalControls(snapshot.playstyle)) &&
     isDeepStrictEqual(memory.decisions, snapshot.decisions);
 }
 
@@ -989,7 +993,7 @@ class Pob2Bridge {
         if (!goalStateMatches(cur, expected)) return reject('stale');
         const previous = {
           coreProfile: undoGoalUpdate.previousCoreProfile,
-          playstyle: undoGoalUpdate.previousPlaystyle,
+          playstyle: { ...cur.playstyle, ...goalControls(undoGoalUpdate.previousPlaystyle) },
           decisions: undoGoalUpdate.previousDecisions,
         };
         const restored = normalizeCharacterMemory({ ...cur, ...previous, memorySchemaVersion: 2 }, characterName);

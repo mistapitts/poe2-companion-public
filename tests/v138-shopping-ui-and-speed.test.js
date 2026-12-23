@@ -37,7 +37,7 @@ test('v1.3.8 Perf: Ctrl+D skips blocking 1080p Ritual OCR, timeout-safe pause ch
   assert.match(mainJs, /if \(!identity \|\| await winInput\.getForegroundPoe2Identity\(\) !== identity\)/);
   assert.match(mainJs, /if \(ocrText === null \|\| !String\(ocrText\)\.trim\(\)\) return 'unknown';/);
   assert.match(mainJs, /if \(pauseState !== false\) return \{ paused: false, inSafeZone, reason: 'ocr-uncertain' \}/);
-  assert.match(mainJs, /winInput\.sendPauseKey\(cfg\.pauseKey \|\| 'esc', identity\)/);
+  assert.match(mainJs, /winInput\.sendPauseKey\(cfg\.pauseKey \|\| 'esc', identity, frame\.menuVersion\)/);
   assert.match(mainJs, /paused: false, inSafeZone, reason: 'pause-dispatched-unconfirmed'/);
 
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');

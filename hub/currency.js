@@ -132,9 +132,8 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 
   // Tablets (Precursor & Unique)
   if (/tablet/i.test(c) || /tablet\b/i.test(n)) {
-    if (r === 'unique') add('UniqueTablets');
-    add('PrecursorTablets');
-    if (r !== 'unique') add('UniqueTablets');
+    if (r !== 'unique') add('PrecursorTablets');
+    if (!r || r === 'unique') add('UniqueTablets');
     return out;
   }
 
@@ -344,6 +343,7 @@ class CurrencyRatesClient {
             name,
             baseType: baseType || null,
             variant: variant || null,
+            ...(line.rarity != null ? { rarity: line.rarity } : {}),
             subLabel: subLabel || null,
             exaltedValue: exVal,
             primaryValue: origPrimaryVal,
@@ -624,7 +624,12 @@ class CurrencyRatesClient {
     const cleanName = String(itemName || '').trim();
     if (!cleanName) return null;
     const candidates = guessNinjaCategories(cleanName, itemClass, rarity);
-    if (!candidates.length) return null;
+    // Exchange names do not always identify their category. Consult the same index as Economy on a miss.
+    const exchange = !equipmentCategory(itemClass) && !/^unique$/i.test(rarity) &&
+      !/waystone|charm|flask|jewel|tablet/i.test(itemClass) && !candidates.includes('PrecursorTablets') &&
+      (!itemClass || /currency|fragment|stackable|reliquary|crest|forgemark|bloodmark|verisium|alloy|socketable|ore\b/i.test(itemClass) ||
+        /\b(?:shard|crest|ore|forgemark|iron)$|reliquary key:/i.test(cleanName));
+    if (!candidates.length && !exchange) return null;
 
     const rawBase = String(baseType || '').trim().toLowerCase();
     const cleanBase = rawBase && rawBase !== cleanName.toLowerCase() ? rawBase : '';
@@ -662,16 +667,37 @@ class CurrencyRatesClient {
     }
 
     let unavailable = false;
+    if (exchange) candidates.push(null);
     for (const catId of candidates) {
+      if (catId === null) {
+        const index = await this.getSearchIndex(league).catch(() => null);
+        if (!index) unavailable = true;
+        for (const { id, view } of NINJA_CATEGORIES) {
+          if (view === 'exchange' && !candidates.includes(id) && Array.isArray(index?.[id]) && index[id].some((it) => targets.includes(String(it?.name || '').toLowerCase()))) candidates.push(id);
+        }
+        continue;
+      }
       const catData = await this.getCategory(league, catId);
       if (catData?.unavailable) unavailable = true;
       const list = catData?.rates || [];
       const isUniqueCategory = /^Unique/i.test(catId) || /^unique$/i.test(String(rarity || '').trim());
+      if (catId === 'PrecursorTablets' && /^(normal|magic|rare)$/i.test(rarity)) {
+        const name = (rawBase || cleanName.toLowerCase()).replace(/^superior /, '');
+        const tablet = list.find((it) => {
+          const base = String(it.name || '').toLowerCase();
+          const tag = String(['normal', 'magic', 'rare'][it.rarity] || it.rarity || it.variant || it.detailsId || it.id || '').toLowerCase();
+          return base && (' ' + name + ' ').includes(' ' + base + ' ') && tag.split(/[^a-z]+/).includes(rarity.toLowerCase());
+        });
+        if (tablet) return { ...tablet, category: catId, categoryLabel: catData.categoryLabel, tabletRarity: rarity, divineExaltedRate: catData.divineExaltedRate, league, source: catData.source };
+        continue;
+      }
       for (const target of targets) {
         const matches = list.filter((it) => String(it.name || '').toLowerCase() === target);
         if (!matches.length) continue;
         let hit = null;
-        if (cleanBase) {
+        if (!isUniqueCategory && !wantsSpecialBase && matches.length === 1) {
+          hit = matches[0];
+        } else if (cleanBase) {
           const exactMatches = matches.filter((it) => {
             const rowRaw = String(it.baseType || '').trim().toLowerCase();
             if (!rowRaw) return false;

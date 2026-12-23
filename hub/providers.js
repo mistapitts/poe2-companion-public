@@ -115,7 +115,7 @@ function localServerBaseUrl(rawUrl) {
   const typed = String(rawUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '') || PROVIDERS.ollama.defaultBaseUrl;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `http://${typed}`;
   const bare = url.match(/^([a-z][a-z\d+.-]*:\/\/[^/?#]+)(\/api(?:\/\w+)?)?$/i);
-  return bare && (!bare[2] || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
+  return bare && (!bare[2] || /^\/api$/i.test(bare[2]) || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
 }
 
 // Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.

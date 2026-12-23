@@ -115,6 +115,8 @@ function createFakeHelper(clipboard) {
       IS_SNIP_ACTIVE: '0',
       WATCH_POE2_KEY: (arg) => (arg === 'OFF' ? 'off' : 'watching'),
       CHAT: 'sent',
+      MENU_VERSION: '1',
+      SHORTCUT_HELD: '0',
       PAUSE: 'dispatched',
       FOCUS_POE: 'focused',
       LIST_BROWSER_WINDOWS_DETAILED: '',
@@ -190,6 +192,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
   const app = {
     dir, userData, logPath, pobBuilds, clipboard, helper, messages: [], hotkeys: new Map(), errorBoxes: [], opened: [], windows: [], quits: 0, hubServer: null, intervals: [],
     hotkeysOfOthers: new Set(), // keys that Windows refuses, because another program has them
+    loginSettings: [],
     questions: [], // what the app asked in message boxes
     triedPorts: [],
     displays: [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
@@ -206,7 +209,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     getPath: (name) => paths[name] || dir,
     setPath: (name, target) => { paths[name] = target; },
     getAppPath: () => ROOT,
-    setLoginItemSettings() {},
+    setLoginItemSettings(settings) { app.loginSettings.push(settings); },
     quit() { app.quits += 1; },
   });
   class BrowserWindow extends EventEmitter {

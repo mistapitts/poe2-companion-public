@@ -131,6 +131,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }) : [],
     inventory_slots: Array.isArray(existing?.inventory_slots) ? existing.inventory_slots.map((s) => (s && typeof s === 'object' ? { ...s } : s)) : [],
   };
+  const wrongAscendancy = added.treeAscendancy && out.ascendancy && added.treeAscendancy !== out.ascendancy;
   if (added.ascendancy && !out.ascendancy) out.ascendancy = added.ascendancy;
 
   let removedPassives = 0;
@@ -154,6 +155,10 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   });
   for (const p of listOf(added.passives)) {
     if (!p || !p.id) continue;
+    if (wrongAscendancy && added.ascendancyIds?.includes(p.id)) {
+      if (p.name) notAdded.push({ name: p.name, reason: 'This file uses a different Ascendancy.' });
+      continue;
+    }
     const key = String(p.id);
     const note = p.additional_text ? stripPoE2MarkupBraces(p.additional_text) : '';
     if (passiveIdx.has(key)) {
@@ -287,6 +292,8 @@ function writeOrMergeBuildFile({
   skippedSupports = [],
   notAdded = [],
   customDir = '',
+  inspectOnly = false,
+  expectedTree,
 } = {}) {
   const dir = getBuildPlannerDir(customDir);
   const dirLabel = customDir ? path.basename(dir) : EXPORTS_DIR_LABEL;
@@ -330,6 +337,14 @@ function writeOrMergeBuildFile({
     }
     if (!isBuildObject(existing)) {
       return { ok: false, error: 'That file is not a PoE 2 .build file this app can add to. It was left as it is.' };
+    }
+
+    // Only the destination tree is sent to PoB2. A later edit invalidates its paths and point counts.
+    const tree = { ascendancy: existing.ascendancy || '', passives: listOf(existing.passives).map((p) =>
+      typeof p === 'string' ? { id: p } : p) };
+    if (inspectOnly) return { ok: true, tree };
+    if (expectedTree && JSON.stringify(tree) !== JSON.stringify(expectedTree)) {
+      return { ok: false, error: 'The passive tree changed during export. Open the updated file and try again.' };
     }
 
     // Require a verified backup before modifying an existing user .build file

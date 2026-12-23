@@ -18,7 +18,7 @@ const DEFAULT_CLIENT_LOG_PATHS = [
 const WHISPER_FROM_RE = /^@From\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
 const WHISPER_TO_RE = /^@To\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
 const TRADE_TELEPORT_RE = /^:\s*You have entered [^\r\n]*Hideout\b/i;
-const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
+const TRADE_WHISPER_RE = /I(?: would|['’]d) like to buy your (.+?)(?: (?:listed for|for my) ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
 
 // System & authentic NPC/Boss dialogue quest & permanent-buff detectors (strictly ignores player chat #, $, %, &, @)
 const PASSIVE_BOOK_GRANT_RE = /^:\s*You have received\s+2\s+(?:Weapon Set\s+)?Passive Skill Points\.?$/i;
@@ -409,6 +409,8 @@ class ClientLogWatcher extends EventEmitter {
 
   // What was logged since the last login all belongs to one character: the one the log names in the end.
   _forgetLogin() {
+    this.currentAreaId = '';
+    this._pendingAreaId = '';
     this._rewards = [];
     this._rewardedName = '';
     this._zones = [];
@@ -433,7 +435,7 @@ class ClientLogWatcher extends EventEmitter {
     const { rewardId, ...rest } = event;
     const collected = this._collectedRewards(this.character?.name || '') || [];
     const mayBeEarlier = [...this._leftBooks].some((id) => id !== rewardId && !collected.includes(id));
-    if (mayBeEarlier) return { ...rest, kind: 'reward-prompt' };
+    if (mayBeEarlier || collected.includes(rewardId) || this._usedBooks.has(rewardId)) return { ...rest, kind: 'reward-prompt' };
     this._usedBooks.add(rewardId);
     this._leftBooks.delete(rewardId);
     return event;
@@ -593,20 +595,24 @@ class ClientLogWatcher extends EventEmitter {
   /** Resolves, and never rejects, once every line that is in the log now has been read and its events were sent. */
   async refreshNow() {
     const { filePath, _generation: generation } = this;
-    if (!filePath || !this.timer) return;
+    if (!filePath || !this.timer) return false;
     let size = 0;
     try {
       ({ size } = await fs.promises.stat(filePath));
     } catch {
-      return;
+      return false;
     }
     // A poll that is already running may have looked at the file before that.
     await this._polling;
-    let readBefore = -1;
-    while (this._generation === generation && this.filePath === filePath && this.offset !== size && this.offset !== readBefore) {
-      readBefore = this.offset;
-      await this._poll();
+    // Check the open handle even at the same size. The log may have been replaced or locked.
+    while (this._generation === generation && this.filePath === filePath) {
+      const readBefore = this.offset;
+      if (await this._poll() === false || this._isTailMissing) return false;
+      if (this._generation !== generation || this.filePath !== filePath) return false;
+      if (this.offset >= size) return !this._lineRemainder && !this._pendingAreaId;
+      if (this.offset === readBefore) break;
     }
+    return false;
   }
 
   _poll() {
@@ -737,7 +743,8 @@ class ClientLogWatcher extends EventEmitter {
       this.offset += bytesRead;
       this._feedBuffer(chunkBuf.subarray(0, bytesRead), false);
     } catch {
-      // Ignore transient lock
+      // Leave the position intact for the next poll. A stale town is unsafe for Auto-Pause.
+      return false;
     }
   }
 
@@ -776,7 +783,7 @@ class ClientLogWatcher extends EventEmitter {
         continue;
       }
       if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
-      if (change === 'named') this._levelsSeen.push({ name: this.character.name, level: this.character.level, at: this._player.characterTime });
+      if (change === 'named') this._levelsSeen.push({ name: this.character.name, level: this.character.level, since: this._loginSince, at: this._player.characterTime });
       const isAnotherName = change === 'named' && this.character.name !== this._rewardedName;
       if (change === 'mistaken' || isAnotherName) {
         // What this chunk already gave to the name before was not theirs.
@@ -789,14 +796,25 @@ class ClientLogWatcher extends EventEmitter {
           earned.push({ type, event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }
       }
+      const areaId = message.match(/^(?:\[.+?\]\s*)?Generating level \d+ area "([^"]+)"/i)?.[1];
+      if (areaId) {
+        this._pendingAreaId = areaId;
+        this.currentAreaId = '';
+      }
       const entered = readZone(message);
       if (entered) {
+        if (this._pendingAreaId || entered !== (zone || this.currentZone)) this.currentAreaId = this._pendingAreaId;
+        this._pendingAreaId = '';
         this._noteZone(entered, zone || this.currentZone);
         zone = entered;
       }
       const here = zone || this.currentZone;
       const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
-      if (initial) continue;
+      if (initial) {
+        // Only carry unassigned books in this login forward. Never replay old whispers or prompts.
+        if (questEvent && !this.character && PASSIVE_BOOK_GRANT_RE.test(message)) this._rewards.push({ type: 'quest-progress', event: questEvent });
+        continue;
+      }
 
       const whisper = parseWhisperLine(line);
       if (whisper) this.emit('whisper', whisper);
@@ -815,7 +833,7 @@ class ClientLogWatcher extends EventEmitter {
     // a zone that was entered after it, or a reward could reach the previous character.
     const now = this.character;
     const login = { otherPlayers: this._player.notPlaying, strangers: this._player.strangers, since: this._loginSince };
-    if (!now && (before || unnamedReason)) {
+    if (!now && (before || unnamedReason || (loggedOut && !initial))) {
       this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
     const newlyNamed = Boolean(now && (!before || loggedOut || now.name !== before.name));

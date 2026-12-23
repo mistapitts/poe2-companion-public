@@ -99,6 +99,7 @@ function createSettingsFile(getPath) {
       if (unsavedSince) store(6);
     },
 
+    hasPendingWrite: () => Boolean(unsavedSince),
     unsavedForMs: () => (unsavedSince ? Date.now() - unsavedSince : 0),
   };
 }

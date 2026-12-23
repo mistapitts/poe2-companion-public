@@ -302,6 +302,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     mapPackSize: null,
     isWaystone: false,
     corrupted: false,
+    twiceCorrupted: false,
     mirrored: false,
     sanctified: false,
     desecrated: false,
@@ -377,6 +378,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
     const label = line.toLowerCase().replace(/^(unidentified|foil unique)\s*\(.*\)$/, '$1');
     if (!Object.hasOwn(statusFlags, label)) return false;
     item[statusFlags[label]] = true;
+    if (label === 'twice corrupted') item.twiceCorrupted = true;
     if (label === 'unidentified') item.unidentifiedTier = Number(/\(tier (\d+)\)/i.exec(line)?.[1]) || null;
     item.propertyLines.push(line);
     return true;

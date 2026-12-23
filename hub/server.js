@@ -45,6 +45,8 @@ const {
   isUniqueItemCard,
   isChaosInoculationBuild,
   detectEquippedWeaponProfile,
+  buildRestrictions,
+  adviceSkillGroup,
   getEffectiveActResistances,
   FOCUS_LABELS,
   MAX_ITEMS_PER_PLAN_OPTION,
@@ -103,15 +105,19 @@ const isSelfFound = (playstyle) => playstyle?.economyMode === 'ssf';
 
 /** The skill the player picked for the Lab and the Shopper, else Path of Building's main skill. */
 function pickedSkillName(build, playstyle) {
+  const picked = adviceSkillGroup(build, playstyle?.primarySkills, playstyle?.selectedSkillGroups);
+  if (picked && playstyle?.selectedSkillGroups?.length) return picked.displayLabel || picked.activeSkill.name;
   const known = new Set((Array.isArray(build?.skills) ? build.skills : [])
     .flatMap((group) => [group?.displayLabel, group?.activeSkill?.name]).filter(Boolean).map((name) => String(name).toLowerCase()));
   return textList(playstyle?.primarySkills).find((name) => known.has(name.trim().toLowerCase())) || build?.mainSkillName || '';
 }
 
 /** Whether a Lab row was ranked for the picked skill. Rows of an older Lab do not name their skill. */
-function isForSkill(row, skillName) {
+function isForSkill(row, skillName, playstyle) {
+  const selected = Number(playstyle?.selectedSkillGroups?.[0]);
+  if (row?.socketGroupIndex && selected) return Number(row.socketGroupIndex) === selected;
   const clean = (name) => String(name || '').trim().toLowerCase();
-  return !clean(row?.forSkill) || !clean(skillName) || clean(row.forSkill) === clean(skillName);
+  return !clean(row?.forSkill) || !clean(skillName) || clean(row.forSkill).split(' → ')[0] === clean(skillName).split(' → ')[0];
 }
 
 /** What the player told the app about how they play, for the AI. The free text is theirs. */
@@ -191,21 +197,24 @@ const easyRoll = (kind, level) => EASY_ROLLS[kind].filter(([from]) => from <= le
 function weaponCategoryOf(build) {
   const type = [...detectEquippedWeaponProfile(build).types].find((name) => toTradeCategory(name).startsWith('weapon'));
   if (!type) return '';
-  const [slot, item] = Object.entries(build.equipped || {}).find(([name, worn]) => (
+  const [, item] = Object.entries(build.equipped || {}).find(([name, worn]) => (
     /^weapon/i.test(name) && worn && detectEquippedWeaponProfile({ equipped: { 'Weapon 1': worn } }).types.has(type))) || [];
   const base = String(item?.baseType || item?.name || '');
   const category = [base, type].map((name) => toTradeCategory(name)).find((id) => id.startsWith('weapon.'));
   if (category) return category;
   // Trade keeps one- and two-handed maces, swords and axes apart. Few bases say it in their name.
-  const isTwoHanded = /great|maul|sledge|longsword|claymore|flamberge|halberd|glaive/i.test(base)
-    || (/^weapon 1/i.test(slot) && !build.equipped[slot.replace('1', '2')]
-      && !/hatchet|cleaver|\bclub|pick\b|hammer|mace|shortsword|broadsword|cutlass|falchion|sabre/i.test(base));
+  const isTwoHanded = /(?:great(?:club|mace|hammer|axe|sword)|maul|sledge|longsword|claymore|montante|khanda|flamberge|halberd|glaive|(?:bastard|ritual|chieftain|ancestral) sword|(?:arced|saw|lithe|tyrant|covetous|cursed|primordial) blade|keyblade)$/i.test(base);
   return `weapon.${isTwoHanded ? 'two' : 'one'}${type}`;
 }
 
 /** Whether the player's "must keep" text names this slot or the item in it. */
 function isKeptSlot(build, playstyle, slot) {
-  const kept = oneLine(playstyle?.mustKeep).toLowerCase();
+  let kept = oneLine(playstyle?.mustKeep).toLowerCase();
+  for (const name of [build.mainSkillName, ...(build.skills || []).map((sk) => sk.activeSkill?.name), ...(playstyle?.primarySkills || [])]) {
+    if (!name) continue;
+    const literal = String(name).toLowerCase().replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
+    kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
+  }
   if (!kept) return false;
   const words = {
     'Weapon 1': /\b(?:weapon|main[- ]?hand|\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|\w*axe|dagger|claw|flail|talisman)s?\b/,
@@ -220,6 +229,8 @@ function isKeptSlot(build, playstyle, slot) {
  * What a rare item for `slot` should have, for the plan without an AI, or null when that slot has nothing to offer. The
  * card shows exactly these stats and its Trade link asks for exactly these stats.
  */
+// Active gem level families from the PoB2 0.27 gem tags, with minion and spell before projectile.
+const skillLevelTypes = require('./skill-level-types.json');
 function describeRareTarget(slot, { build, isCi, skillName, labStats }) {
   const level = Number(build.level) || 1;
   const lifeRoll = (kind) => (isCi ? '' : `+${easyRoll(kind, level)} to maximum Life`);
@@ -227,10 +238,10 @@ function describeRareTarget(slot, { build, isCi, skillName, labStats }) {
   const missing = elementalResistances(build, labStats).filter(({ value, target }) => value < target).sort((a, b) => (a.value - a.target) - (b.value - b.target));
   const resistances = missing.map(({ name }) => `+${easyRoll('resistance', level)}% to ${name} Resistance`);
   const weapon = weaponCategoryOf({ ...build, mainSkillName: skillName });
-  const skillKind = { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
+  const skillKind = skillLevelTypes[skillName.toLowerCase().split(' → ')[0]] || { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
     || (/^weapon\.(?:one|two|flail)/.test(weapon) ? 'Melee' : '');
   const skillLevels = (roll) => (roll && skillKind ? `+${roll} to Level of all ${skillKind} Skills` : '');
-  const spirit = easyRoll('spirit', level) ? `+${easyRoll('spirit', level)} to Spirit` : '';
+  const spirit = !buildRestrictions(build).noSpirit && easyRoll('spirit', level) ? `+${easyRoll('spirit', level)} to Spirit` : '';
   const armour = (category, name, esKind, stats) => {
     const es = isCi ? easyRoll(esKind, level) : 0;
     return { category, name, stats: [...stats, es ? `${es}+ Energy Shield` : lifeRoll(esKind === 'bodyEs' ? 'bodyLife' : 'life')], ...(es ? { equipmentFilters: { es: { min: es } } } : {}) };
@@ -905,7 +916,7 @@ function createLocalHubServer({
   app.get('/api/kb/search', (req, res) => {
     const q = String(req.query.q || '');
     const zone = req.query.zone ? String(req.query.zone) : null;
-    res.json({ results: kb.search(q, { maxSections: 8, zone }) });
+    res.json({ results: kb.browse(q, zone) });
   });
 
   app.get('/api/kb/zone', (req, res) => {
@@ -1226,6 +1237,7 @@ function createLocalHubServer({
         needsRuneQuote ? lookup('Runes') : null,
       ]);
       const currencyRates = {
+        fullSnapshot: true,
         divineExaltedRate: currencyQuote?.divineExaltedRate ?? null,
         exaltedConversionVerified: Boolean(currencyQuote),
         rates: [...(currencyQuote?.rates || []), ...(runeQuote?.rates || [])],
@@ -1259,7 +1271,7 @@ function createLocalHubServer({
       if (!xml) return res.status(400).json({ error: 'Could not read that Path of Building 2 code or link.' });
       const build = parsePobXml(xml, { characterNameHint });
       if (!build) return res.status(400).json({ error: 'That text did not contain a valid Path of Building 2 build.' });
-      const analysis = analyzeBuild(build, { focusTick, budget, league, primarySkills: textList(req.body?.playstyle?.primarySkills) });
+      const analysis = analyzeBuild(build, { focusTick, budget, league, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       res.json({ ok: true, build, analysis });
     } catch (err) {
       res.status(400).json({ error: err.message || 'Failed to decode PoB2 build.' });
@@ -1315,12 +1327,12 @@ function createLocalHubServer({
           mode: 'import-incomplete',
           importIncomplete: true,
           modelLabel: 'Import Check ($0)',
-          analysis: analyzeBuild(build, { focusTick: Math.max(1, Math.min(7, Number(focusTick || 4))), budget, league, primarySkills: textList(playstyle?.primarySkills) }),
+          analysis: analyzeBuild(build, { focusTick: Math.max(1, Math.min(7, Number(focusTick || 4))), budget, league, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) }),
           targetBuildInfo: null,
           plan: {
             summary: 'Your imported character shows 0 equipped gear items — re-import from Path of Building 2 before shopping so upgrades are accurate.',
             parseWarning: 'Zero equipped items detected on this character import. Re-import your build first.',
-            recommendedOption: 'A',
+            recommendedOption: '',
             recommendedReason: 'Re-import your character with equipped gear first.',
             shoppingOptions: {},
             easyCrafts: [],
@@ -1334,7 +1346,7 @@ function createLocalHubServer({
 
       const isCiBuild = isChaosInoculationBuild(build, req.body?.pobLab || null);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null, primarySkills: textList(playstyle?.primarySkills) });
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
       if (targetBuildInfo?.kind === 'invalid') {
         return res.status(400).json({ ok: false, error: `Your target guide cannot be used. ${targetBuildInfo.error} To shop without a guide, clear it with ✕ next to Link.` });
@@ -1434,6 +1446,8 @@ function createLocalHubServer({
             estimatedCost: selfFound ? 'Self-found' : isSaveUp ? saveUpText : priceText(maxPrice, budgetCap.currency),
             why: target.why,
             tradeUrl: null,
+            tradeSearchStatus: 'link_only',
+            tradeSearchNote: 'Open Trade to see current listings.',
             liveListings: [],
             tradeMode,
           };
@@ -1443,6 +1457,7 @@ function createLocalHubServer({
           }
           const search = {
             category: target.category,
+            requiredLevel: build.level,
             targetStats: target.stats,
             equipmentFilters: target.equipmentFilters || null,
             minDps: target.minDps || null,
@@ -1493,8 +1508,8 @@ function createLocalHubServer({
         }
         const wantedOption = isInsufficientOfflineBudget ? 'C' : (analysis.bottlenecks.length >= 2 ? 'B' : 'A');
         const recommendedOption = shoppingOptions[wantedOption] ? wantedOption : Object.keys(shoppingOptions)[0] || null;
-        const nextPassives = labRows(pobLab?.nextPassives).filter((row) => isForSkill(row, skillName)).slice(0, 3);
-        const bestAnoint = labRows(pobLab?.anointments).find((row) => isForSkill(row, skillName));
+        const nextPassives = labRows(pobLab?.nextPassives).filter((row) => isForSkill(row, skillName, playstyle)).slice(0, 3);
+        const bestAnoint = labRows(pobLab?.anointments).find((row) => isForSkill(row, skillName, playstyle));
         const offlinePlan = {
           league,
           budget: String(budget || budgetCap.label || ''),
@@ -1678,6 +1693,10 @@ function createLocalHubServer({
             skipTradeSearch(item, 'ci_blocked', 'Requires a Life or Chaos Resistance modifier that does nothing with Chaos Inoculation, so no Trade search was run.');
             continue;
           }
+          if (!itemIsUnique && (/\b(?:orbs?|prisms?|essences?|omens?|gems?|runes?|currency|jeweller's)\b/i.test([item.slot, item.tradeCategory, item.baseType, item.title].join(' ')) && !category)) {
+            skipTradeSearch(item, 'not_equipment', 'This is not equipment. Check its price in Economy.');
+            continue;
+          }
           if (itemIsUnique && !cleanUnique) {
             skipTradeSearch(item, 'invalid_unique', 'Unique item name was missing or a placeholder, so no generic Trade search was run.');
             continue;
@@ -1691,6 +1710,7 @@ function createLocalHubServer({
           const baseNote = wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
 
           const prebuiltQuery = buildUpgradeTradeQuery({
+            requiredLevel: build.level,
             uniqueName: itemIsUnique && cleanUnique ? cleanUnique : '',
             baseType,
             category,
@@ -1742,6 +1762,7 @@ function createLocalHubServer({
           tradeCalls += 1;
           try {
             const res = await trade.searchUpgradeListing({
+              requiredLevel: build.level,
               league,
               uniqueName: itemIsUnique ? cleanUnique : '',
               baseType,
@@ -1863,7 +1884,7 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const pobLabForAsk = req.body?.pobLab || null;
       const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, primarySkills: textList(req.body?.playstyle?.primarySkills) });
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
       const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\nLeague: ${league}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
@@ -1982,7 +2003,7 @@ function createLocalHubServer({
         league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
         isCi: isCiTriage,
         pobLab,
-        primarySkills: textList(playstyle?.primarySkills),
+        selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills),
       });
 
       const rawShopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
@@ -2358,7 +2379,7 @@ function createLocalHubServer({
             : (isAnointPriceValid(a) && (Number.isFinite(numericEx) && numericEx > 0
                 ? (requestedBudgetEx !== null && numericEx <= requestedBudgetEx)
                 : costFitsBudget(a?.costLabel || a?.costText || '')));
-          if (fits && isForSkill(a, skillName)) eligibleAnointNames.add(nm);
+          if (fits && isForSkill(a, skillName, playstyle)) eligibleAnointNames.add(nm);
           else rawBlockedAnointNames.push(nm);
         }
       }
@@ -2384,7 +2405,7 @@ function createLocalHubServer({
           if (!nm) continue;
           // A support for survival or sustain is no worse for adding no damage.
           const isHelpful = Number(sg?.dpsDeltaPct) > 0 || (g === 'dying' && !(Number(sg?.ehpDeltaPct) < 0));
-          const okTier = !(maxSupportTierNow > 0) || (!sg?.lineage && Number(sg?.tier) >= 1 && Number(sg.tier) <= maxSupportTierNow);
+          const okTier = !(maxSupportTierNow > 0) || (!sg?.lineage && Number(sg.tier || 0) <= maxSupportTierNow);
           if (isHelpful && okTier && requiredLevelOf(sg) <= characterLevel) eligibleSupportNames.add(nm);
           else if (!wornSupportNames.has(nm)) rawBlockedSupportNames.push(nm);
         }
@@ -2414,14 +2435,14 @@ function createLocalHubServer({
           .filter((x) => Number(x.dpsDeltaPct) > 0 && requiredLevelOf(x) <= characterLevel)
           .sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct));
         const tierSups = maxTier > 0
-          ? allSups.filter((x) => !x?.lineage && Number(x?.tier) >= 1 && Number(x.tier) <= maxTier)
+          ? allSups.filter((x) => !x?.lineage && Number(x.tier || 0) <= maxTier)
           : allSups;
         const topSup = tierSups[0] || (maxTier > 0 ? null : allSups[0]);
         if (topSup) {
           const tLbl = Number(topSup.tier) > 0 ? ` (Tier ${topSup.tier})` : '';
           recs.push({ source: 'PoB2 Lab · Support Gems', title: `${topSup.replaces ? `Replace ${topSup.replaces} with` : 'Try'} ${topSup.name}${tLbl} (${signedPct(topSup.dpsDeltaPct)} ${dpsLabelOf(topSup)})`, detail: textList(topSup.warnings).join(' ') || `Top calculated support gain${topSup.skillName ? ` for ${topSup.skillName}` : ''}.`, actionTab: 'lab' });
         }
-        const topPas = labRows(pobLab?.nextPassives).filter((n) => Number(n.dpsDeltaPct) > 0 && isForSkill(n, skillName)).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
+        const topPas = labRows(pobLab?.nextPassives).filter((n) => Number(n.dpsDeltaPct) > 0 && isForSkill(n, skillName, playstyle)).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
         if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (${signedPct(topPas.dpsDeltaPct)} ${dpsLabelOf(topPas)})`, detail: passiveDetail(topPas), actionTab: 'lab' });
         const dmgPick = pickEligibleShopOption(['A', effectiveShopperPlan?.recommendedOption]);
         if (dmgPick) recs.push({ source: `Upgrade Shopper · Option ${dmgPick.key}`, title: dmgPick.opt.title, detail: dmgPick.opt.why || 'Single big damage upgrade.', actionTab: 'shopper' });
@@ -2430,7 +2451,7 @@ function createLocalHubServer({
         const recKey = effectiveShopperPlan?.recommendedOption;
         const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
         if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
-        const anointList = labRows(pobLab?.anointments).filter((a) => isAnointPriceValid(a) && isForSkill(a, skillName));
+        const anointList = labRows(pobLab?.anointments).filter((a) => isAnointPriceValid(a) && isForSkill(a, skillName, playstyle));
         const affordableAnoints = (g === 'budget' && budgetText)
           ? anointList.filter((a) => {
               const num = Number(a?.totalEx ?? a?.costExalted);
@@ -2676,7 +2697,7 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, primarySkills: textList(playstyle?.primarySkills) });
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)

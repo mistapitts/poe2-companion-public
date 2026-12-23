@@ -720,11 +720,22 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return this._send('COPY', identity);
   }
 
-  async sendPauseKey(pauseKey = 'esc', expectedIdentity = null) {
+  async menuVersion() {
+    const result = await this._send('MENU_VERSION');
+    return result.ok && /^\d+$/.test(result.value) ? result.value : '';
+  }
+
+  async shortcutHeld(key) {
+    const button = key.split('+').pop();
+    const result = await this._send('SHORTCUT_HELD', /^\d$/.test(button) ? 'D' + button : button);
+    return result.ok && result.value === '1';
+  }
+
+  async sendPauseKey(pauseKey = 'esc', expectedIdentity = null, menuVersion = '') {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, value: 'not-focused' };
     const normalized = String(pauseKey || 'esc').toLowerCase() === 'p' ? 'p' : 'esc';
-    return this._send('PAUSE', identity + '|' + normalized, 1500);
+    return this._send('PAUSE', identity + '|' + normalized + (menuVersion ? '|' + menuVersion : ''), 1500);
   }
 
   async sendChatCommand(command) {

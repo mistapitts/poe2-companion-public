@@ -588,6 +588,31 @@ function gemLevelFloor(parsedItem, options) {
 
 const isGemItem = (parsedItem) => /\bgems?\b/i.test(`${parsedItem?.itemClass || ''} ${parsedItem?.rarity || ''}`) || /^uncut .+ gem\b/i.test(parsedItem?.baseType || '');
 
+function gemSocketCount(item) {
+  if (Array.isArray(item.sockets)) return item.sockets.length;
+  const text = String(item.gemSockets ?? item.sockets ?? '').trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  return /^[A-Z](?:[\s-]+[A-Z])*$/i.test(text) ? text.split(/[\s-]+/).length : null;
+}
+
+function matchesListingState(item, parsed, corrupted) {
+  if (!item) return false;
+  if (corrupted !== null && Boolean(item.corrupted || item.twiceCorrupted) !== corrupted) return false;
+  if (corrupted && Boolean(item.twiceCorrupted) !== Boolean(parsed.twiceCorrupted)) return false;
+  if (item.identified === Boolean(parsed.unidentified) && (parsed.unidentified || /^(rare|unique|magic)$/i.test(parsed.rarity))) return false;
+  if (typeof parsed.mirrored === 'boolean' && parsed.mirrored !== Boolean(item.mirrored || item.duplicated)) return false;
+  if (typeof parsed.sanctified === 'boolean' && parsed.sanctified !== Boolean(item.sanctified)) return false;
+  if (isGemItem(parsed)) {
+    const prop = item.properties?.find((p) => /^Quality/i.test(p.name));
+    const quality = item.quality ?? prop?.values?.[0]?.[0];
+    if (parseFloat(quality ?? 0) !== Number(parsed.quality || 0)) return false;
+    const count = gemSocketCount(parsed);
+    const actual = gemSocketCount(item);
+    if (count !== null && actual !== null && count !== actual) return false;
+  }
+  return true;
+}
+
 /** Corrupted copies have prices of their own. Null where the state is unknown or an item cannot be corrupted. */
 function wantedCorruption(parsedItem, options) {
   if (typeof options.corrupted === 'boolean') return options.corrupted;
@@ -1047,7 +1072,7 @@ class Poe2TradeClient {
     } else if (parsedItem.isWaystone) {
       // The name of a waystone contains its tier, so it only fits a search from that tier on.
       const ownTier = parsedItem.waystoneTier || Number(/\(Tier (\d+)\)/i.exec(parsedItem.baseType || '')?.[1]) || null;
-      const isOtherTier = ownTier && Number(options.minWaystoneTier) > 0 && Number(options.minWaystoneTier) !== ownTier;
+      const isOtherTier = ownTier && options.minWaystoneTier !== undefined && Number(options.minWaystoneTier) !== ownTier;
       if (options.matchBaseType !== false && parsedItem.baseType && !isOtherTier) {
         query.type = parsedItem.baseType;
       } else {
@@ -1078,7 +1103,7 @@ class Poe2TradeClient {
     // Waystone / Map filters (Tier, Rarity, Pack Size)
     if (parsedItem.isWaystone) {
       const mapFilters = {};
-      const tierMin = options.minWaystoneTier ? Number(options.minWaystoneTier) : parsedItem.waystoneTier;
+      const tierMin = options.minWaystoneTier !== undefined ? Number(options.minWaystoneTier) : parsedItem.waystoneTier;
       if (tierMin && tierMin > 0) mapFilters.map_tier = { min: tierMin };
       if (options.minMapRarity && Number(options.minMapRarity) > 0) mapFilters.map_iir = { min: Number(options.minMapRarity) };
       if (options.minPackSize && Number(options.minPackSize) > 0) mapFilters.map_packsize = { min: Number(options.minPackSize) };
@@ -1095,7 +1120,20 @@ class Poe2TradeClient {
     }
     const corrupted = wantedCorruption(parsedItem, options);
     if (corrupted !== null) miscFilters.corrupted = { option: String(corrupted) };
-    if (parsedItem.unidentified) miscFilters.identified = { option: 'false' };
+    if (corrupted) miscFilters.twice_corrupted = { option: String(Boolean(parsedItem.twiceCorrupted)) };
+    if (parsedItem.unidentified || /^(rare|magic|unique)$/.test(rarity)) miscFilters.identified = { option: String(!parsedItem.unidentified) };
+    if (/^(rare|magic|unique|normal)$/.test(rarity)) {
+      for (const flag of ['mirrored', 'sanctified']) {
+        if (typeof parsedItem[flag] === 'boolean') miscFilters[flag] = { option: String(parsedItem[flag]) };
+      }
+    }
+    if (isGemItem(parsedItem) && !/uncut/i.test(parsedItem.baseType || '')) {
+      const quality = Number(parsedItem.quality || 0);
+      query.filters.type_filters ||= { filters: {} };
+      query.filters.type_filters.filters.quality = { min: quality, max: quality };
+      const count = gemSocketCount(parsedItem);
+      if (count !== null) miscFilters.gem_sockets = { min: count, max: count };
+    }
     if (parsedItem.unidentified && parsedItem.unidentifiedTier) miscFilters.unidentified_tier = { min: parsedItem.unidentifiedTier };
     const minGemLevel = isGemItem(parsedItem) ? gemLevelFloor(parsedItem, options) : null;
     // An uncut gem has its level in its name, so another level is another name.
@@ -1219,8 +1257,7 @@ class Poe2TradeClient {
     const fetchRes = await this._fetchJson(fetchUrl, { signal });
     const corrupted = wantedCorruption(parsedItem, effectiveOptions);
     // Trade answers null for a listing that is gone by now.
-    const rawEntries = (fetchRes.result || []).filter((entry) => entry && (!entry.item
-      || ((corrupted === null || Boolean(entry.item.corrupted) === corrupted) && !(parsedItem?.unidentified && entry.item.identified === true))));
+    const rawEntries = (fetchRes.result || []).filter((entry) => entry && matchesListingState(entry.item, parsedItem, corrupted));
     const specialVariantBaseRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
     const queriedBaseNormPre = plainBaseName(parsedItem?.baseType || '').replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim();
     const preDetectedDifferentBases = Boolean(
@@ -1280,6 +1317,9 @@ class Poe2TradeClient {
         whisper: entry?.listing?.whisper || '',
         ilvl: entryItem.ilvl || null,
         corrupted: Boolean(entryItem.corrupted),
+        twiceCorrupted: Boolean(entryItem.twiceCorrupted),
+        mirrored: Boolean(entryItem.mirrored || entryItem.duplicated),
+        sanctified: Boolean(entryItem.sanctified),
         rarity: entryRarity.toLowerCase(),
         frameType: typeof entryItem.frameType === 'number' ? entryItem.frameType : null,
         itemName: entryItem.name || entryItem.typeLine || '',
@@ -1490,7 +1530,7 @@ class Poe2TradeClient {
         typeof price.currency !== 'string' || !price.currency.trim()) return null;
     const rarity = tradeItemRarity(actual);
     if (!['Normal', 'Magic', 'Rare'].includes(rarity) || rarity.toLowerCase() !== String(targetItem.rarity).toLowerCase() || actual.identified === false) return null;
-    if (Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || Boolean(actual.mirrored || actual.duplicated) !== Boolean(targetItem.mirrored)) return null;
+    if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || Boolean(actual.mirrored || actual.duplicated) !== Boolean(targetItem.mirrored)) return null;
     const baseType = cleanPoe2Markup(actual.baseType || actual.typeLine);
     if (!baseType || (payload.query.type && baseType.toLowerCase() !== String(payload.query.type).toLowerCase())) return null;
     const itemClass = cleanPoe2Markup(actual.itemClass || targetItem.itemClass);
@@ -1975,6 +2015,7 @@ class Poe2TradeClient {
    * budget min/max caps, Trade purchase mode filtering, and Whisper-Only Price-Fix Risk scoring!).
    */
   async searchUpgradeListing({
+    requiredLevel = null,
     league = 'Conquerors of Wraeclast',
     uniqueName = '',
     category = '',
@@ -1994,6 +2035,7 @@ class Poe2TradeClient {
     signal,
   } = {}) {
     const baseOpts = {
+      requiredLevel,
       uniqueName,
       category,
       baseType,

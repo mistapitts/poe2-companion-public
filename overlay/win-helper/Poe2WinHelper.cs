@@ -420,11 +420,21 @@ namespace Poe2WinHelper
             ushort vk;
             string canonical;
             if (!TryParseFunctionKey(keyName, out vk, out canonical)) return false;
+            _targetVk = vk;
+            _targetName = canonical;
+            _keyDown = false;
+            return EnsureRunning();
+        }
+
+        // A menu key pressed during screen recognition invalidates the picture.
+        // Include the helper lifetime so a restart cannot validate an old picture.
+        private long _menuVersion = DateTime.UtcNow.Ticks;
+        public string MenuVersion { get { return Interlocked.Read(ref _menuVersion).ToString(); } }
+
+        public bool EnsureRunning()
+        {
             lock (_gate)
             {
-                _targetVk = vk;
-                _targetName = canonical;
-                _keyDown = false;
                 if (!_running)
                 {
                     var readyEvt = new ManualResetEventSlim(false);
@@ -471,7 +481,6 @@ namespace Poe2WinHelper
         private void HandleRawInput(IntPtr lParam)
         {
             var vkWant = _targetVk;
-            if (vkWant == 0) return;
             uint size = 0;
             uint hdrSize = (uint)Marshal.SizeOf(typeof(Native.RAWINPUTHEADER));
             if (Native.GetRawInputData(lParam, Native.RID_INPUT, IntPtr.Zero, ref size, hdrSize) != 0 || size == 0 || size > 4096)
@@ -485,7 +494,10 @@ namespace Poe2WinHelper
                 var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
                 if (hdr.dwType != Native.RIM_TYPEKEYBOARD) return;
                 var kb = (Native.RAWKEYBOARD)Marshal.PtrToStructure(IntPtr.Add(buf, (int)hdrSize), typeof(Native.RAWKEYBOARD));
-                if (kb.VKey != vkWant) return;
+                if ((kb.Flags & Native.RI_KEY_BREAK) == 0 &&
+                    (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U))
+                    Interlocked.Increment(ref _menuVersion);
+                if (vkWant == 0 || kb.VKey != vkWant) return;
                 bool isUp = (kb.Flags & Native.RI_KEY_BREAK) != 0;
                 if (isUp)
                 {
@@ -2210,6 +2222,15 @@ namespace Poe2WinHelper
                     string val;
                     switch (cmd)
                     {
+                        case "MENU_VERSION":
+                            val = keyWatcher.EnsureRunning() ? keyWatcher.MenuVersion : "";
+                            break;
+                        case "SHORTCUT_HELD":
+                        {
+                            Keys key;
+                            val = Enum.TryParse<Keys>(arg, true, out key) && (Native.GetAsyncKeyState((int)key) & 0x8000) != 0 ? "1" : "0";
+                            break;
+                        }
                         case "WATCH_POE2_KEY":
                         {
                             var trimmedKey = (arg ?? "").Trim();
@@ -2388,7 +2409,8 @@ namespace Poe2WinHelper
                             }
                             var separator = arg.IndexOf('|');
                             var identity = separator > 0 ? arg.Substring(0, separator) : "";
-                            var pauseKey = separator > 0 ? arg.Substring(separator + 1) : "";
+                            var pauseParts = arg.Split('|');
+                            var pauseKey = pauseParts.Length >= 2 ? pauseParts[1] : "";
                             var waited = 0;
                             while (waited < 280 && Control.ModifierKeys != Keys.None)
                             {
@@ -2411,6 +2433,11 @@ namespace Poe2WinHelper
                             else
                             {
                                 var vkPause = string.Equals(pauseKey, "p", StringComparison.OrdinalIgnoreCase) ? Native.VK_P : Native.VK_ESCAPE;
+                                if (pauseParts.Length != 3 || pauseParts[2] != keyWatcher.MenuVersion)
+                                {
+                                    val = "screen-changed";
+                                    break;
+                                }
                                 if (SendKeyEvent(vkPause, false))
                                 {
                                     SleepWithMessagePump(14);

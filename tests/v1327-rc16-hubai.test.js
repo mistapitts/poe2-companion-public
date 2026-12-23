@@ -139,7 +139,7 @@ test('RC16 local AI: the address works in every usual spelling, and a stopped se
     assert.deepEqual(await seen(typed), ['http://127.0.0.1:11434/v1/chat/completions', 'http://127.0.0.1:11434/v1/models'], typed);
   }
   assert.equal((await seen('https://my-server.example/openai/v2'))[0], 'https://my-server.example/openai/v2/chat/completions', 'Another path is taken as it is');
-  assert.equal((await seen('http://localhost:3000/api'))[0], 'http://localhost:3000/api/chat/completions', 'Only Ollama itself has no chat under /api');
+  assert.equal((await seen('http://localhost:3000/api'))[0], 'http://localhost:3000/v1/chat/completions', 'Ollama can use another port');
 
   const stopped = http.createServer();
   await new Promise((resolve) => stopped.listen(0, '127.0.0.1', resolve));

@@ -150,9 +150,9 @@ function normalizeModelCouncil(raw, fallbackCfg = null) {
     const base = defaults.slots[i];
     const incoming = rawSlots[i] && typeof rawSlots[i] === 'object' ? rawSlots[i] : {};
     const provider = PROVIDERS[incoming.provider] ? incoming.provider : base.provider;
-    const defaultModelForProvider = migrateRetiredModelId(fallbackCfg?.aiModels?.[provider], provider) || PROVIDERS[provider]?.defaultModel || base.model;
+    const defaultModelForProvider = fallbackCfg?.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || base.model;
     const rawIncomingModel = typeof incoming.model === 'string' && incoming.model.trim()
-      ? migrateRetiredModelId(incoming.model.trim().slice(0, 120), provider)
+      ? (fallbackCfg?.modelChoicesSaved ? incoming.model.trim().slice(0, 120) : migrateRetiredModelId(incoming.model.trim().slice(0, 120), provider))
       : '';
     const model = rawIncomingModel || defaultModelForProvider;
     const effortRaw = typeof incoming.effort === 'string' ? incoming.effort.trim().toLowerCase() : base.effort;
@@ -276,7 +276,7 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
     try {
       const mergedAiModels = { ...defaults.aiModels, ...(saved.aiModels || {}) };
       for (const prov of Object.keys(mergedAiModels)) {
-        mergedAiModels[prov] = migrateRetiredModelId(mergedAiModels[prov], prov) || defaults.aiModels[prov];
+        mergedAiModels[prov] = (saved.modelChoicesSaved ? mergedAiModels[prov] : migrateRetiredModelId(mergedAiModels[prov], prov)) || defaults.aiModels[prov];
       }
       const savedProvider = PROVIDERS[saved.aiProvider] ? saved.aiProvider : defaults.aiProvider;
       const migrateOverride = (defOv, savedOv) => {
@@ -306,7 +306,7 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
           // Preserve explicit provider bindings and bind ambiguous legacy Ollama aliases (e.g. llama3.2)
           // to Ollama during migration so switching global provider to OpenAI never leaks them into cloud providers!
           const ovProv = explicitProv || (matchesSavedOllamaModel ? 'ollama' : null) || inferredCloudFamily || savedProvider;
-          merged.model = migrateRetiredModelId(merged.model, ovProv);
+          if (!saved.modelChoicesSaved) merged.model = migrateRetiredModelId(merged.model, ovProv);
           if (!explicitProv) {
             if (matchesSavedOllamaModel) {
               merged.provider = 'ollama';
@@ -339,7 +339,7 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
           buildCoach: migrateOverride(defaults.aiFeatureOverrides.buildCoach, saved.aiFeatureOverrides?.buildCoach),
           memoryRollover: migrateOverride(defaults.aiFeatureOverrides.memoryRollover, saved.aiFeatureOverrides?.memoryRollover),
         },
-        modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: mergedAiModels }),
+        modelCouncil: normalizeModelCouncil(saved.modelCouncil, { aiModels: mergedAiModels, modelChoicesSaved: saved.modelChoicesSaved }),
       };
     } catch {
       file.broken = true;
@@ -378,16 +378,17 @@ function applyConfigPatch(current, patch) {
       }
     }
   }
+  next.modelChoicesSaved = true;
   if (patch.aiProvider && PROVIDERS[patch.aiProvider]) {
     next.aiProvider = patch.aiProvider;
   }
   if (patch.aiModel && next.aiProvider) {
-    next.aiModels[next.aiProvider] = migrateRetiredModelId(String(patch.aiModel).trim(), next.aiProvider);
+    next.aiModels[next.aiProvider] = String(patch.aiModel).trim();
   }
   if (patch.aiModels && typeof patch.aiModels === 'object') {
     for (const [prov, modelId] of Object.entries(patch.aiModels)) {
       if (PROVIDERS[prov] && typeof modelId === 'string' && modelId.trim()) {
-        next.aiModels[prov] = migrateRetiredModelId(modelId.trim(), prov);
+        next.aiModels[prov] = modelId.trim();
       }
     }
   }
@@ -438,7 +439,7 @@ function applyConfigPatch(current, patch) {
           : unchangedEchoAcrossSwitch
             ? prevProv
             : (incoming.model !== undefined ? next.aiProvider : prev.provider);
-        const nextModel = nextModelRaw ? migrateRetiredModelId(nextModelRaw, explicitProv || next.aiProvider) : '';
+        const nextModel = nextModelRaw ? nextModelRaw : '';
         next.aiFeatureOverrides[key] = {
           model: nextModel,
           effort: incoming.effort !== undefined ? String(incoming.effort || '').trim() : prev.effort,

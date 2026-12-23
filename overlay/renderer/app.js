@@ -227,6 +227,9 @@ async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
 }
 
 async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false, scopeKey = getActiveVerisiumScopeKey() } = {}) {
+  if (scopeKey.endsWith('|all') && !getShownCharacterName()) {
+    unnamedActions.set('verisium:' + scopeKey + ':' + entryId, { scopeKey, entryId, checked, reset });
+  }
   if (api.toggleVerisiumEntry) {
     const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked: reset ? null : checked, reset });
     adoptClientConfig(res?.clientConfig);
@@ -581,8 +584,12 @@ function updateActiveProviderPill() {
 
 // Every settings answer from the hub also lists the Agent Inbox folders that cannot be used right now.
 function applyHubSettings({ settings, agentInboxWarnings = [] }) {
+  const previousLeague = state.hubSettings?.poe2League;
   state.hubSettings = settings;
   followSettingsLeague();
+  if (previousLeague && previousLeague !== settings.poe2League) {
+    buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league: settings.poe2League });
+  }
   updateActiveProviderPill();
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = settings.goalTriageMode || 'math';
   const box = $('agent-inbox-warnings');
@@ -679,12 +686,14 @@ function applyHudLayout() {
     const el = $(`widget-${key}`);
     const box = layout[key];
     if (!el || !box) continue;
-    const left = box.x < 0 ? Math.max(8, vw + box.x) : Math.min(vw - 120, box.x);
-    const top = box.y < 0 ? Math.max(8, vh + box.y) : Math.min(vh - 80, box.y);
+    const width = Math.min(box.width, Math.max(1, vw - 16));
+    const height = Math.min(key === 'toastStack' && box.height <= 90 ? 150 : box.height, Math.max(1, vh - 16));
+    const left = Math.max(8, Math.min(vw - width - 8, box.x < 0 ? vw + box.x : box.x));
+    const top = Math.max(8, Math.min(vh - height - 8, box.y < 0 ? vh + box.y : box.y));
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     if (key === 'zoneGuide') {
-      const minimized = !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
+      const minimized = !state.previewZone && !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
       el.classList.toggle('zone-minimized', minimized);
       el.classList.toggle('hud-interactive', minimized);
       const minBtn = $('zone-minimize-btn');
@@ -706,17 +715,19 @@ function applyHudLayout() {
         el.style.minWidth = '24px';
         el.style.maxWidth = '24px';
         el.style.height = 'auto';
+        el.style.maxBlockSize = '';
         el.style.maxHeight = '210px';
       } else {
-        el.style.width = `${box.width}px`;
-        el.style.minWidth = '';
+        el.style.width = `${width}px`;
+        el.style.minWidth = '0';
         el.style.maxWidth = '';
-        el.style.maxHeight = box.heightSet ? `${box.height}px` : 'none';
+        el.style.maxHeight = box.heightSet ? `${height}px` : 'none';
+        el.style.maxBlockSize = box.heightSet ? '' : `${Math.max(1, vh - top - 8)}px`;
       }
     } else {
-      el.style.width = `${box.width}px`;
+      el.style.width = `${width}px`;
       // 90 is what moving the empty notification area used to store. It would cut messages off.
-      el.style.maxHeight = key === 'toastStack' && box.height <= 90 ? '150px' : `${box.height}px`;
+      el.style.maxHeight = `${height}px`;
     }
   }
 }
@@ -870,7 +881,7 @@ function setHudEditMode(enabled) {
 function getActiveCharKey() {
   if (state.autoCharacterUnverified) return '';
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
-  return (ch?.name || 'default').trim().toLowerCase() || 'default';
+  return (ch?.name || getLoadedBuildCharacterName() || 'default').trim().toLowerCase() || 'default';
 }
 
 function getLoadedBuildCharacterName() {
@@ -994,10 +1005,31 @@ function correctFurthestAct() {
   if (reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
 }
 
+// Only replay explicit choices made since this login. Older anonymous data might belong to another character.
+const unnamedActions = new Map();
+async function assignUnnamedActions(name) {
+  if (!isRealCharacterName(name) || !unnamedActions.size) return;
+  const actions = [...unnamedActions.values()];
+  unnamedActions.clear();
+  const key = name.trim().toLowerCase();
+  const scopeOwner = getActiveVerisiumScopeKey(name).split('|')[1];
+  try {
+    await Promise.all(actions.map((action) => action.scopeKey
+      ? toggleVerisiumEntryAtomic(action.entryId, action.checked, { reset: action.reset, scopeKey: action.scopeKey.split('|')[0] + '|' + scopeOwner })
+      : patchCharProgressAtomic(key, action.patch, { replay: true })));
+    renderGuideTabIfOpen();
+    renderZoneGuideWidget();
+  } catch {
+    showToast('Check Your Guide', 'Some earlier check marks could not be saved for ' + name + '.');
+  }
+}
+
 function applyCharacterUpdate(update) {
-  const { startedOver = false, zonesSinceLogin = [], ...ch } = update || {};
+  const { startedOver = false, zonesSinceLogin = [], newLogin = false, ...ch } = update || {};
+  if (newLogin) unnamedActions.clear();
   const previous = state.autoCharacter;
   if (!String(ch?.name || '').trim()) {
+    unnamedActions.clear();
     // Another log file, or nobody known yet. Nothing in this log may be credited to the previous character.
     clearZoneState();
     state.autoCharacter = null;
@@ -1031,7 +1063,10 @@ function applyCharacterUpdate(update) {
     // The build that is open belongs to the old one.
     buildAdvisor?.onCharacterChanged?.(null);
   }
-  if (!state.autoCharacterUnverified) recordZonesSinceLogin(zonesSinceLogin);
+  if (!state.autoCharacterUnverified) {
+    void assignUnnamedActions(ch.name);
+    recordZonesSinceLogin(zonesSinceLogin);
+  }
   correctFurthestAct();
   renderAutoCharacterStrip();
   buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
@@ -1078,9 +1113,13 @@ function getActiveCharProgress() {
   return getUnnamedProgressFor(key) || map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
 }
 
-async function patchCharProgressAtomic(charKey, patch) {
+async function patchCharProgressAtomic(charKey, patch, { replay = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
-  const unnamed = getUnnamedProgressFor(safeKey);
+  if (safeKey === 'default' && !getShownCharacterName()) {
+    if (patch.manualToggle) unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch });
+    else if (patch.allowQuestRewind || patch.stepsMarkedDone) unnamedActions.set('quest', { patch });
+  }
+  const unnamed = !replay && getUnnamedProgressFor(safeKey);
   if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
   if (api.patchCharProgress) {
     const res = await api.patchCharProgress(safeKey, patch);
@@ -1184,6 +1223,14 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
 }
 
 async function nudgeQuestStep(delta) {
+  if (state.previewZone) {
+    state.previewZone = null;
+    ++state.previewZoneReqSeq;
+    applyHudLayout();
+    renderZoneGuideWidget();
+    showToast('Preview Closed', 'Your current quest is unchanged.');
+    return;
+  }
   cancelPendingQuestDwell();
   const orderedZones = (state.allCampaignZones || []).filter((z) => typeof z.stepOrder === 'number');
   const steps = orderedZones
@@ -1223,7 +1270,18 @@ async function nudgeQuestStep(delta) {
   const curOrder = shownOrder || (state.currentZoneGuide?.stepOrder || steps[0]);
   let idx = steps.findIndex((s) => s >= curOrder);
   if (idx === -1) idx = steps.length;
-  const nextIdx = Math.max(0, idx + delta);
+  let nextIdx = Math.max(0, idx + (delta > 0 && steps[idx] > curOrder ? 0 : delta));
+  if (delta > 0) {
+    const finished = new Set([...(progress.completedDialogueZones || []), ...marked].map(normalizeZoneKey));
+    const visited = new Set((progress.visitedZones || []).map(normalizeZoneKey));
+    const isDone = (z) => {
+      const key = normalizeZoneKey(z.name);
+      const rewards = (z.rewards || []).filter((r) => r.permanent && r.id);
+      return OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(z.name)) && (finished.has(key) ||
+        (visited.has(key) && rewards.length && rewards.every((r) => progress.checkedRewards?.includes(r.id))));
+    };
+    while (nextIdx < steps.length && orderedZones.filter((z) => !z.isTown && z.stepOrder === steps[nextIdx]).every(isDone)) nextIdx++;
+  }
   if (nextIdx >= steps.length) {
     // Nothing is left to pin. The guide follows the player into the endgame.
     const campaignDone = Math.max(...orderedZones.map((z) => z.stepOrder));
@@ -1469,7 +1527,8 @@ function renderZoneGuideWidget() {
   const preview = state.previewZone;
   const g = preview ? preview.guide : state.currentZoneGuide;
   const zoneName = preview ? preview.name : state.currentZone;
-  const zoneKbEntries = preview ? preview.entries : state.currentZoneKbEntries;
+  const zoneKbEntries = (preview ? preview.entries : state.currentZoneKbEntries)
+    .filter((e) => !e.characterName || e.characterName.toLowerCase() === getShownCharacterName().toLowerCase());
 
   if (opts.enabled === false || (!g && !zoneKbEntries.length && !zoneName)) {
     if (!state.hudEditMode) widget.classList.add('hidden');
@@ -1622,8 +1681,12 @@ function renderZoneGuideWidget() {
   }
 
   if (zoneKbEntries.length) {
-    const notes = zoneKbEntries.slice(0, 2).map((e) => `<div class="reward-item"><strong>KB · ${escapeHtml(e.heading)}</strong></div>`).join('');
-    parts.push(`<div class="zone-section"><div class="zone-section-label">Personal Notes</div>${notes}</div>`);
+    const notes = zoneKbEntries.slice(0, 2).map((e) => {
+      const personal = e.sourceFile === 'personal_notes.md';
+      const body = personal ? String(e.body || '').replace(/^(?:- \*\*(?:Zone|Tags|QuestionId|Revision|Character|Saved):\*\*[^\n]*\n)+/, '').trim() : '';
+      return `<div class="reward-item"><strong>${personal ? 'Your note' : 'Guide'} · ${escapeHtml(e.heading)}</strong>${body ? '<br>' + escapeHtml(body) : ''}</div>`;
+    }).join('');
+    parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Notes</div>${notes}</div>`);
   }
 
   $('zone-widget-body').innerHTML = parts.join('');
@@ -1731,6 +1794,12 @@ async function refreshShownZoneGuides() {
   }
 }
 
+function inTownOrHideout(zone) {
+  const safety = state.lastZoneSafety;
+  if (safety?.zone === zone && typeof safety?.inSafeZone === 'boolean') return safety.inSafeZone;
+  return Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zone || '');
+}
+
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
   const known = findCampaignZoneByName(zoneName);
@@ -1741,6 +1810,7 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
       if (previewSeq !== state.previewZoneReqSeq) return;
       state.previewZone = { name: data.campaignGuide?.name || zoneName, guide: data.campaignGuide || null, entries: data.entries || [] };
+      applyHudLayout();
       renderZoneGuideWidget();
     } catch { /* leave the live guide intact */ }
     return;
@@ -1783,9 +1853,8 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
     // and a guide that the player opened in town stays open then.
     if (state.isAutoMinimizeDue) {
       state.isAutoMinimizeDue = false;
-      const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
       if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
-        state.zoneHudAutoMinimized = inTownOrHideout;
+        state.zoneHudAutoMinimized = inTownOrHideout(zoneName);
         state.zoneHudPanelOverride = false;
       } else if (state.zoneHudAutoMinimized) {
         state.zoneHudAutoMinimized = false;
@@ -1932,7 +2001,7 @@ function showNextWhisper() {
   } else {
     $('widget-whisperBar').classList.add('hidden');
     whisperBarHovering = false;
-    api.setHoverPassthrough(false);
+    reconcileHudHoverPassthrough();
   }
 }
 
@@ -2394,6 +2463,14 @@ function renderNinjaList() {
       if (r.ninjaUrl) openExternalLink(r.ninjaUrl);
     };
     listEl.appendChild(row);
+  }
+  const total = isGlobal ? Number(data.totalMatches) || filtered.length : filtered.length;
+  const shown = Math.min(filtered.length, 150);
+  if (total > shown) {
+    const hint = document.createElement('div');
+    hint.className = 'muted small';
+    hint.textContent = `Showing ${shown} of ${total} items. Narrow your search to see more.`;
+    listEl.prepend(hint);
   }
 }
 
@@ -3496,6 +3573,7 @@ function renderAskCoachFreshness() {
   const wrap = $('ask-coach-freshness-wrap');
   if (!wrap) return;
   const info = window.POE2_BUILD_COACH_BRIDGE.getBuildInfo();
+  if (info.confirmed) { wrap.classList.add('hidden'); return; }
   const when = info.updatedAt ? new Date(info.updatedAt).toLocaleString() : 'Unknown';
   wrap.dataset.character = info.characterName;
   wrap.classList.remove('hidden');
@@ -5210,7 +5288,9 @@ function renderItemHeader(item) {
   if (item.defences?.armour) addPill(`AR ${item.defences.armour}`);
   if (item.defences?.evasion) addPill(`EV ${item.defences.evasion}`);
   if (item.defences?.energyShield) addPill(`ES ${item.defences.energyShield}`);
-  if (item.corrupted) addPill('Corrupted', 'corrupted');
+  if (item.corrupted) addPill(item.twiceCorrupted ? 'Twice Corrupted' : 'Corrupted', 'corrupted');
+  if (item.mirrored) addPill('Mirrored');
+  if (item.sanctified) addPill('Sanctified');
 }
 
 function renderParsedItem(item, data, filter) {
@@ -5273,7 +5353,7 @@ function renderNinjaPrice(match, note = '') {
       : '';
   banner.innerHTML = `
     <div>
-      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(match.categoryLabel || match.category)}):</strong> ${unitHtml} ${trendHtml}</div>
+      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
       ${stackHtml}
     </div>
     <div class="form-actions">
@@ -5290,8 +5370,10 @@ function showItemModsNote(text) {
 
 function renderItemMods(item, craftEval) {
   const highValueMap = new Map((craftEval?.highValueMods || []).map((h) => [h.modIndex, h.tag]));
+  const eligibleMod = (m) => Boolean(m.tradeStatId) && /^(explicit|fractured|crafted|desecrated)$/.test(m.type);
+  let eligibleIndex = 0;
   const hasAnyMatchedHighValue = (item.mods || []).some(
-    (m, i) => Boolean(m.tradeStatId) && highValueMap.has(i) && m.type === 'explicit'
+    (m, i) => eligibleMod(m) && highValueMap.has(i)
   );
   const modsEl = $('price-mods-list');
   modsEl.innerHTML = '';
@@ -5306,9 +5388,8 @@ function renderItemMods(item, craftEval) {
     const autoCheck =
       !isUnique &&
       !item.isWaystone &&
-      matched &&
-      mod.type === 'explicit' &&
-      (hasAnyMatchedHighValue ? Boolean(hvTag) : idx < 3);
+      eligibleMod(mod) &&
+      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3);
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
       <span class="mod-tag ${mod.type}">${row.dataset.tag}</span>
@@ -5456,6 +5537,9 @@ async function runTradeSearch() {
         : '';
       const variantLabels = [];
       if (l.isFoil) variantLabels.push('Foil');
+      if (l.twiceCorrupted) variantLabels.push('Twice Corrupted');
+      if (l.mirrored) variantLabels.push('Mirrored');
+      if (l.sanctified) variantLabels.push('Sanctified');
       if (l.variant && !variantLabels.some((v) => v.toLowerCase() === String(l.variant).toLowerCase())) {
         variantLabels.push(String(l.variant));
       }
@@ -5528,7 +5612,16 @@ function splitRegexTokens(text = '') {
     if (part === '|' && !depth) tokens.push('');
     else tokens[tokens.length - 1] += part;
   }
-  return tokens.filter(Boolean);
+  const compounds = (window.POE2_REGEX_CATALOG || []).flatMap((cat) => cat.subgroups || [])
+    .flatMap((sub) => sub.options || []).map((opt) => opt.token).filter((t) => t?.includes('|'))
+    .sort((a, b) => b.length - a.length);
+  const picks = [];
+  for (let i = 0; i < tokens.length;) {
+    const match = compounds.find((t) => tokens.slice(i, i + t.split('|').length).join('|') === t);
+    picks.push(match || tokens[i]);
+    i += match ? match.split('|').length : 1;
+  }
+  return picks.filter(Boolean);
 }
 
 // The builder takes over the picks of a saved regex, so that what it shows is also what "Save as Waystone Danger Filter"
@@ -6115,7 +6208,10 @@ async function init() {
       copyText,
       renderCleanMarkdown,
       renderGroundingHtml,
-      onSavedBuildLoaded: syncAskCoachWithBuild,
+      onSavedBuildLoaded: () => {
+        if (!state.autoCharacter?.name) void assignUnnamedActions(getLoadedBuildCharacterName());
+        syncAskCoachWithBuild();
+      },
     });
     buildAdvisor.init();
   }
@@ -6713,9 +6809,14 @@ async function init() {
       $('agent-status-line').classList.remove('hidden');
     }
   });
-  $('agent-open-folder-btn').addEventListener('click', () => {
+  $('agent-open-folder-btn').addEventListener('click', async () => {
     const dir = $('agent-inbox-dir').value.trim() || state.agentInstructions?.inboxDir;
-    if (dir) api.openFolder(dir);
+    try {
+      const result = dir ? await api.openFolder(dir) : false;
+      if (result === false || (typeof result === 'string' && result)) throw new Error();
+    } catch {
+      showToast('Could Not Open Agent Inbox', 'Check the folder path and make sure you can open it in File Explorer.');
+    }
   });
   $('agent-copy-api-btn').addEventListener('click', async () => {
     const url = `${state.apiBase}/api/agent/instructions`;
@@ -6755,6 +6856,7 @@ async function init() {
   });
   $('ai-clear-key-btn').addEventListener('click', async () => {
     const provider = $('ai-provider-select').value;
+    const draft = $('ai-api-key-input').value;
     // Clear ONLY the selected provider's credential without switching the active AI provider!
     try {
       await saveHubSettings({ apiKeys: { [provider]: '' } });
@@ -6762,8 +6864,10 @@ async function init() {
       showToast('API Key Not Cleared', err.message);
       return;
     }
-    clearEdits($('ai-direct-panel'), [$('ai-api-key-input')]);
-    syncProviderUiFields();
+    if ($('ai-provider-select').value === provider && $('ai-api-key-input').value === draft) {
+      clearEdits($('ai-direct-panel'), [$('ai-api-key-input')]);
+      syncProviderUiFields();
+    }
     showToast('API Key Cleared', `Removed saved key for ${provider}.`);
   });
   $('ai-save-btn').addEventListener('click', async () => {
@@ -6842,6 +6946,7 @@ async function init() {
     const f = getActiveDangerFilter();
     state.regexInc = [];
     state.regexExc = (f.rules || []).map((t) => ({ label: t, token: t }));
+    $('regex-limit-error').classList.add('hidden');
     $('regex-custom-name').value = f.name;
     renderRegexOutputAndChips();
   });
@@ -6855,9 +6960,13 @@ async function init() {
   $('regex-save-danger-btn').addEventListener('click', async () => {
     const rules = (state.regexExc.length ? state.regexExc : state.regexInc).map((x) => x.token);
     if (!rules.length) return showToast('Add Mods First', 'Click + Danger (!) on mods from the dropdowns below first.');
-    const name = $('regex-custom-name').value.trim() || `Waystone Filter ${(state.clientConfig?.dangerFilters?.length || 0) + 1}`;
-    const id = `df_${Date.now().toString(36)}`;
     const existing = state.clientConfig?.dangerFilters || [];
+    let n = existing.length + 1;
+    const used = new Set(existing.map((f) => f.name.toLowerCase()));
+    while (used.has('waystone filter ' + n)) n++;
+    const name = $('regex-custom-name').value.trim() || 'Waystone Filter ' + n;
+    let id = 'df_' + Date.now().toString(36);
+    while (existing.some((f) => f.id === id)) id += '_';
     const next = [...existing.filter((f) => f.name.toLowerCase() !== name.toLowerCase()), { id, name, rules }];
     if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: id })) showToast('Saved & Activated Waystone Danger Filter!', name);
   });
@@ -6918,7 +7027,10 @@ async function init() {
     renderNinjaList();
   });
   $('ninja-open-site-btn').addEventListener('click', () => {
-    openExternalLink(state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency');
+    const league = getSelectedNinjaLeague().trim().toLowerCase();
+    const slug = league.replace(/^hc\s+(.+)$/, '$1hc').replace(/[^a-z0-9]+/g, '');
+    const data = state.ninjaData;
+    openExternalLink((data?.league?.toLowerCase() === league && data.browseUrl) || `https://poe.ninja/poe2/economy/${slug}/currency`);
   });
   $('ninja-patreon-btn').addEventListener('click', () => {
     openExternalLink('https://www.patreon.com/join/rasmuskl');
@@ -6943,6 +7055,7 @@ async function init() {
       $('kb-new-body').value = '';
       $('kb-new-form').classList.add('hidden');
       loadKbList();
+      void refreshShownZoneGuides();
       showToast('Saved to Knowledge Base!');
     } catch (err) {
       showToast('Save Error', err.message);
@@ -7020,11 +7133,7 @@ async function init() {
     let leagueErr = '';
     if (league) {
       try {
-        const prevLeague = state.hubSettings?.poe2League || '';
         await saveHubSettings({ poe2League: league });
-        if (prevLeague && prevLeague !== league) {
-          buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league });
-        }
       } catch (err) {
         leagueErr = err?.message || 'Could not sync league';
       }
@@ -7035,7 +7144,9 @@ async function init() {
     fillSettingsForm();
     syncHotkeyUi();
     applySlimModeConfig();
-    if (wasAutoMinimizing && !settings.zoneGuideOptions.autoMinimizeInTown) state.zoneHudAutoMinimized = false;
+    if (wasAutoMinimizing !== settings.zoneGuideOptions.autoMinimizeInTown) {
+      state.zoneHudAutoMinimized = settings.zoneGuideOptions.autoMinimizeInTown && inTownOrHideout(state.currentZone);
+    }
     applyHudLayout();
     renderZoneGuideWidget();
     if (leagueErr) {
@@ -7143,10 +7254,9 @@ async function init() {
   api.onOpenAsk(({ itemText, copyStatus, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
     const safeItemText = typeof itemText === 'string' ? itemText : '';
-    startNewAskDraft();
-    state.askAttachments.itemText = safeItemText;
-    state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
-    state.askAttachments.screenshotBase64 = screenshotBase64 || null;
+    if (safeItemText || screenshotBase64) startNewAskDraft();
+    if (safeItemText) state.askAttachments.itemText = safeItemText;
+    if (screenshotBase64) addAskScreenshotDataUrl(screenshotBase64);
     renderAskChips();
     openModal('ask');
     if (!safeItemText && copyStatus) {
@@ -7249,7 +7359,10 @@ async function init() {
     const btn = $('price-ritual-ocr-btn');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Snipping...'; }
     try {
+      const scan = state.priceParseSeq;
+      const input = $('price-ritual-name-input').value;
       const res = await api.scanRitualOcr();
+      if (scan !== state.priceParseSeq || input !== $('price-ritual-name-input').value) return;
       if (res?.ok) {
         lookupRitualItemByName(res.text, { isFreshScan: true });
       } else if (res?.needsManualPaste) {
@@ -7286,6 +7399,7 @@ async function init() {
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
   api.onZoneChanged(({ zone, inSafeZone }) => {
+    state.lastZoneSafety = { zone, inSafeZone };
     // A window that was opened in town did not pause the game. By now the player can be outside.
     if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
     loadZoneGuide(zone);

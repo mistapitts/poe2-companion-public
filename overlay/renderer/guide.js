@@ -1054,8 +1054,7 @@
         for (const r of z.rewards || []) {
           if (!r.permanent) continue;
           const hay = `${z.act} ${z.name} ${z.questName || ''} ${r.target} ${r.reward}`.toLowerCase();
-          if (q && !hay.includes(q)) continue;
-          perms.push({ z, r });
+          perms.push({ z, r, hay });
         }
       }
       const rewardSources = (charProgress?.rewardSources && typeof charProgress.rewardSources === 'object') ? charProgress.rewardSources : {};
@@ -1078,7 +1077,8 @@
 
       const list = document.createElement('div');
       list.className = 'rx-option-list';
-      for (const { z, r } of perms) {
+      for (const { z, r, hay } of perms) {
+        if (q && !hay.includes(q)) continue;
         const row = document.createElement('label');
         row.className = 'rx-option-row';
         row.style.cursor = 'pointer';
@@ -1288,7 +1288,7 @@
         {
           icon: '⛵',
           title: "Act 4 — The Runeseeker (4 Map Pieces, Plunder's Point & Verisium Anvil)",
-          reward: 'Unlocks the Verisium Anvil (+300 Verisium), Armor & Weapon Runeforging, and the 13 Ancient Runes in your Runeshape Tome.',
+          reward: 'Unlocks the Verisium Anvil (+300 Verisium), Armor & Weapon Runeforging, and the 16 Ancient Runes in your Runeshape Tome.',
           items: [
             { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Torn Map Piece 1/4)', detail: 'Search the Flayed Sailor by the wreck on Isle of Kin, then hand it to Dannig in Kingsmarch.' },
             { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Frayed Map Piece 2/4)', detail: 'Search the Petrified Pirate on Whakapanu Island, then hand it to Dannig in Kingsmarch.' },
@@ -1299,13 +1299,16 @@
         },
         {
           icon: '🔮',
-          title: 'Endgame — The 13 Ancient Runes (Check in Runeshape Tome · Press B)',
+          title: 'Endgame — The 16 Ancient Runes (Check in Runeshape Tome · Press B)',
           reward: 'Open underground caves in Endgame Expedition maps using explosives to uncover any recipes still marked "Undiscovered" in your Tome.',
           collapsedByDefault: true,
           items: [
             { id: 'v_ar_splinters', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Splinters', detail: 'Weapon Runeforging recipe — click Scan Runeshape Tome (B) or check off manually.' },
             { id: 'v_ar_horde', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of the Horde', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
             { id: 'v_ar_animosity', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Animosity', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_blades', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Blades', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_extraction', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Extraction', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+            { id: 'v_ar_mechanism', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Mechanism', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
             { id: 'v_ar_detonation', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Detonation', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
             { id: 'v_ar_retaliation', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Retaliation', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
             { id: 'v_ar_dueling', kind: 'ancient_rune', zone: 'Runeshape Tome (B)', label: 'Ancient Rune of Dueling', detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },

@@ -2070,6 +2070,15 @@
       "areaLevel": 34,
       "stepOrder": 22,
       "questName": "Legacy of the Vaal / The Slithering Dead",
+      "questStages": [
+        {
+          "ifVisited": ["Jiquani's Sanctum"],
+          "unlessVisited": ["The Matlan Waterways"],
+          "label": "Legacy of the Vaal",
+          "objective": "Place Zicoatl's Large Soul Core on the Stone Altar in Jungle Ruins.",
+          "nextZone": "The Matlan Waterways"
+        }
+      ],
       "requiredObjective": "Clear Jungle Ruins into Infested Barrens (and optional Venom Crypts). Later, bring Zicoatl's Large Soul Core back to the Stone Altar in Jungle Ruins to enter The Matlan Waterways!",
       "nextZone": "Infested Barrens",
       "exitTip": "Follow the stone road; Silverfist spawns in an open clearing along the jungle path.",
@@ -2190,7 +2199,7 @@
       "name": "The Azak Bog",
       "act": 3,
       "areaLevel": 40,
-      "stepOrder": 25,
+      "stepOrder": 27.5,
       "questName": "Tribal Vengeance",
       "requiredObjective": "Defeat Ignagduk, the Bog Witch and consume the Gemrot Skull for +30 Permanent Maximum Spirit!",
       "nextZone": "Ziggurat Encampment",
@@ -3741,7 +3750,7 @@
       "act": 5,
       "areaLevel": 54,
       "stepOrder": 36,
-      "isTown": true,
+      "isTown": false,
       "infoPending": false,
       "questName": "Act 5 Arrival — Oriath Harbour → The Hideaway",
       "requiredObjective": "Free Cedrus and defeat Odyg, the Watch Sergeant to unlock The Hideaway (Act 5 town hub).",
@@ -4246,7 +4255,7 @@
       "name": "Blighted Crypt",
       "act": 5,
       "areaLevel": 58,
-      "stepOrder": 45,
+      "stepOrder": 42.5,
       "questName": "Act 5 — The Blighted (+40 Spirit!)",
       "requiredObjective": "Destroy the Heart of the Blight, defeat the Blighted Revulsion, consume the Gemcrust Skull (+40 Permanent Spirit), and turn in The Blighted in The Hideaway!",
       "nextZone": "The Hallowed Tombs",

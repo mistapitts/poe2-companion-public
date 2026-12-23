@@ -74,7 +74,7 @@ test('RC16 what cannot be written is kept, tried again, and the player hears of 
   const app = await startMainApp(t, { config: { characterProgress: PROGRESS } });
   let isHeld = true;
   holdConfig(t, 'renameSync', 'EPERM', () => isHeld, 1);
-  await app.invoke('overlay:save-client-config', { buildCard: 'New goal' });
+  await assert.rejects(async () => app.invoke('overlay:save-client-config', { buildCard: 'New goal' }), /blocking the settings file/);
   assert.equal((await app.invoke('overlay:get-client-config')).buildCard, 'New goal', 'It counts in this session all the same');
   await app.pollFocus();
   assert.deepEqual(toasts(app), []);
@@ -294,7 +294,7 @@ test('RC16 the build and the chat of an earlier character are recognised by thei
     });
     return [app.pobBridge.loadSavedBuild('Hero')?.level ?? null, app.pobBridge.loadCharacterMemory('Hero').chatMessages.length];
   };
-  const [before, after] = ['2026-12-01T12:00:00.000Z', '2026-12-20T12:00:00.000Z'];
+  const [before, after] = ['2026-12-01T12:00:00.000Z', '2026-12-23T12:00:00.000Z'];
   const seen = '2026/12/10 10:00:00';
   assert.deepEqual(await reach(before, before, seen), [null, 0], 'The app was closed until the new character was level 25');
   assert.deepEqual(await reach(after, before, seen), [20, 0], 'The new build with the chat of the earlier character');

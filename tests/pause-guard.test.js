@@ -13,8 +13,8 @@ test('isSafeTownOrHideout recognizes PoE2 towns and hideouts but never combat zo
   assert.equal(isSafeTownOrHideout('Kingsmarch'), true);
   assert.equal(isSafeTownOrHideout('The Hideaway'), true);
   assert.equal(isSafeTownOrHideout('All That Remains'), true);
-  assert.equal(isSafeTownOrHideout('Felled Hideout'), true);
-  assert.equal(isSafeTownOrHideout('Dreadnought Hideout'), true);
+  assert.equal(isSafeTownOrHideout('Felled Hideout', 'HideoutFelled'), true);
+  assert.equal(isSafeTownOrHideout('Dreadnought Hideout', 'HideoutDreadnought'), true);
 
   assert.equal(isSafeTownOrHideout('The Red Vale'), false);
   assert.equal(isSafeTownOrHideout('The Cisterns'), false);

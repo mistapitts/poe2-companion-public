@@ -106,6 +106,8 @@ async function mockMain(t, initialConfig = null) {
       return mockFrame;
     }
     async getForegroundPoe2Identity() { return foregroundIdentity; }
+    async shortcutHeld() { return false; }
+    async menuVersion() { return '1'; }
     async isPoe2Focused() { return Boolean(foregroundIdentity); }
     async copyHoveredItem() { calls.itemCopy++; return { ok: false }; }
     async ocrImageFile() { calls.ocr++; return pausedText; }

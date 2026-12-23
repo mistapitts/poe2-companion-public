@@ -212,6 +212,9 @@ const VERISIUM_CATALOG = [
   { id: 'v_ar_splinters', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Splinters', zone: 'Runeshape Tome (B)', aliases: ['Rune of Splinters', 'Splinters'], detail: 'Weapon Runeforging recipe — unlock via Act 4 Plunder\'s Point & Endgame Expedition underground caves.' },
   { id: 'v_ar_horde', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of the Horde', zone: 'Runeshape Tome (B)', aliases: ['Rune of the Horde', 'the Horde'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_animosity', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Animosity', zone: 'Runeshape Tome (B)', aliases: ['Rune of Animosity', 'Animosity'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_blades', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Blades', zone: 'Runeshape Tome (B)', aliases: ['Rune of Blades', 'Blades'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_extraction', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Extraction', zone: 'Runeshape Tome (B)', aliases: ['Rune of Extraction', 'Extraction'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_mechanism', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Mechanism', zone: 'Runeshape Tome (B)', aliases: ['Rune of Mechanism', 'Mechanism'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_detonation', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Detonation', zone: 'Runeshape Tome (B)', aliases: ['Rune of Detonation', 'Detonation'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_retaliation', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Retaliation', zone: 'Runeshape Tome (B)', aliases: ['Rune of Retaliation', 'Retaliation'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_dueling', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Dueling', zone: 'Runeshape Tome (B)', aliases: ['Rune of Dueling', 'Dueling'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
@@ -396,8 +399,10 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
     if (visited) visitedSet.add(visited);
     for (const id of ids) mergeEntryStatus(detected, id, { ...found, source: 'clientlog', character: name || null });
   };
+  const levelsThisLogin = new Set();
   const endSession = (otherNames) => {
-    logins.push({ finds, playedName, levels, otherNames });
+    logins.push({ finds, playedName, levels, otherNames: otherNames.filter((name) => levelsThisLogin.has(name.toLowerCase())) });
+    levelsThisLogin.clear();
     finds = [];
     playedName = '';
     levels = [];
@@ -430,6 +435,8 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       const message = readLogMessage(line);
       if (!message) return;
 
+      const levelName = message.match(/^:\s*([^\s:(]+)\s*\([^)]+\)\s+is now level\s+\d+/i)?.[1];
+      if (levelName) levelsThisLogin.add(levelName.toLowerCase());
       const change = player.read(message);
       if (change === 'logged-out') {
         endSession(player.notPlayingBefore);

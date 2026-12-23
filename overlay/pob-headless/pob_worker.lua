@@ -382,6 +382,7 @@ local function clearCombatState(cfg)
     end
   end
   for _, var in ipairs(combatOptions) do cfg[var] = nil end
+  cfg.scavengedPlatingStacks = nil
 end
 
 local function applyScenario(scenario, opts)
@@ -578,7 +579,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         table.insert(leftOut, (tonumber(rawEntry) and "Skill group " or "") .. tostring(rawEntry) .. " is not in this build")
       elseif not seen[gIdx] then
         seen[gIdx] = true
-        if grp.enabled == false and not allowDisabled then
+        if grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
           table.insert(leftOut, describeSkillGroup(gIdx) .. " is switched off in this build")
         elseif #list >= MAX_TARGET_GROUPS then
           table.insert(leftOut, string.format("%s, because at most %d skills are calculated at once", describeSkillGroup(gIdx), MAX_TARGET_GROUPS))
@@ -680,6 +681,10 @@ local function pinTargetSkillGroups(targetGroups)
     local grp, activeIdx, fullLabel, shortLabel = activateBestSubSkillForGroup(gIdx)
     if grp then
       local p = { gIdx = gIdx, group = grp, activeIdx = activeIdx, skillName = fullLabel, shortName = shortLabel, isEnabled = grp.enabled ~= false }
+      p.measured = build.calcsTab.mainEnv.player.mainSkill.socketGroup == grp
+      if not p.measured and grp.gemList[1] and (not grp.gemList[1].gemData or grp.gemList[1].enabled == false) then
+        error("Path of Building 2 cannot calculate " .. fullLabel .. ". Check that the gem is switched on and recognised.", 0)
+      end
       table.insert(pinned, p)
       addToMeasurement(before, p)
     end
@@ -707,7 +712,7 @@ end
 local function whyLost(p, group)
   if not socketGroupIndexOf(group) then return "comes from an item that is taken off here" end
   if p.isEnabled and group.enabled == false then return "is switched off here" end
-  if not group.displaySkillList or not group.displaySkillList[1] then return "is removed here" end
+  if p.measured and build.calcsTab.mainEnv.player.mainSkill.socketGroup ~= group then return "is removed here" end
   return nil
 end
 
@@ -1412,7 +1417,7 @@ local function analyzeSupportTraps(gemName, descText, statLines, baseOut, newOut
     table.insert(warnings, "Disables Shock, Freeze & Ignite on this skill — hurts Herald / Combat Frenzy / Shock synergies!")
     table.insert(tags, "no-ailments")
   end
-  if n:find("brutality") or full:find("deal no elemental") or full:find("deal no chaos") then
+  if n == "pure brutality" or (full:find("deal no elemental") and full:find("chaos")) then
     table.insert(warnings, "Removes ALL Elemental & Chaos damage — only use on pure Physical builds.")
     table.insert(tags, "pure-phys-only")
   end
@@ -1436,7 +1441,16 @@ local function analyzeSupportTraps(gemName, descText, statLines, baseOut, newOut
     table.insert(warnings, "Requires point-blank melee range — risky & inflated on a ranged skill!")
     table.insert(tags, "conditional")
   end
-  if n:find("controlled destruction") or full:find("less critical") then
+  local amount, resource = full:match("require[s]? (%d+) (%a+) to use")
+  if resource == "glory" or resource == "combo" then
+    table.insert(warnings, "Requires " .. amount .. (resource == "glory" and " Glory" or " Combo") .. " to use this skill.")
+    table.insert(tags, "conditional")
+  end
+  if num(newOut.LifeCost, 0) > 0 and num(newOut.LifeCost, 0) >= num(newOut.LifeUnreserved, newOut.Life) then
+    table.insert(warnings, "You do not have enough Life to use this skill.")
+    table.insert(tags, "life-cost")
+  end
+  if full:find("less critical hit chance") or full:find("less critical strike chance") then
     table.insert(warnings, "Reduces Crit Chance — avoid if your build scales Crit or Cast on Crit.")
     table.insert(tags, "anti-crit")
   end
@@ -1875,6 +1889,21 @@ local function readWornAnoints()
   return worn
 end
 
+local function anointToReplace(worn, calcFunc, calcBase, focusTick)
+  -- An amulet without room for one more anointment loses the one that is worth the least.
+  local replaced, replacedScore = nil, nil
+  for _, anoint in ipairs(#worn >= worn.capacity and worn or {}) do
+    local removed = {}
+    for _, node in ipairs(anoint.nodes) do removed[node.id] = true end
+    local ok, out = pcall(calcFunc, { removeNodes = removed }, false, nil, false)
+    local score = ok and out and scoreMetric(num(computeSkillDelta(calcBase, out).pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP), focusTick) or -math.huge
+    if not replaced or score > replacedScore then
+      replaced, replacedScore = { name = anoint.nodes[1].dn, removed = removed, index = anoint.index, nodes = anoint.nodes }, score
+    end
+  end
+  return replaced
+end
+
 local ASCENDANCY_POINTS = 8
 local MAX_BRANCH_POINTS = 8
 
@@ -1885,14 +1914,36 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
   -- Nothing connects to an anointed passive, but PoB2 would start paths there. It puts it back when it calculates the build again.
   spec:SetGrantedPassiveNodes()
 
-  local function measure(override)
+  local function measure(override, ascNode, choice)
     local cOk, out = pcall(calcFunc, override, false, nil, false)
+    -- CALCULATOR mode cannot add the socket group of a granted skill. Rebuild in MAIN mode
+    -- with the real path and choice, then put the tree back before trying the next row.
+    if ascNode then
+      local grants = false
+      for n in pairs(override.addNodes) do
+        if (n.grantedSkills and next(n.grantedSkills)) or table.concat(n.sd or {}, " "):find("Grants Skill") then grants = true end
+      end
+      if grants then
+        local saved = spec:CreateUndoState()
+        cOk, out = pcall(function()
+          spec:AllocNode(ascNode)
+          if choice then spec:AllocNode(choice) end
+          rebuildCalcs()
+          return build.calcsTab.mainOutput
+        end)
+        spec:RestoreUndoState(saved)
+        rebuildCalcs()
+        spec:SetGrantedPassiveNodes()
+      end
+    end
     if not cOk or not out then return nil end
     local dPct, ePct = num(computeSkillDelta(calcBase, out).pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP)
     return {
       dps = dPct,
       ehp = ePct,
       score = scoreMetric(dPct, ePct, focusTick),
+      warnings = num(out.LifeCost, 0) > 0 and num(out.LifeCost, 0) >= num(out.LifeUnreserved, out.Life)
+        and { "You do not have enough Life to use " .. forSkill .. "." } or nil,
       lifeDelta = math.floor(num(out.Life, 0) - num(calcBase.Life, 0) + 0.5),
       esDelta = math.floor(num(out.EnergyShield, 0) - num(calcBase.EnergyShield, 0) + 0.5),
     }
@@ -1922,7 +1973,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
     local function try(option, optionNode)
       local added = asSet(node.path)
       if optionNode then added[optionNode] = true end
-      local m = measure({ addNodes = added })
+      local m = measure({ addNodes = added }, node, optionNode)
       if m and (not best or m.score > best.score) then
         best = m
         best.option = option
@@ -1950,6 +2001,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       pointsNeeded = points,
       requires = requires,
       chooseOne = best.option and true or nil,
+      warnings = best.warnings,
       dpsDeltaPct = best.dps,
       ehpDeltaPct = best.ehp,
       score = round1(best.score),
@@ -1972,16 +2024,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
   for _, anoint in ipairs(worn) do
     for _, node in ipairs(anoint.nodes) do wornNodes[node.id] = true end
   end
-  -- An amulet without room for one more anointment loses the one that is worth the least.
-  local replaced, replacedScore = nil, nil
-  for _, anoint in ipairs(includeAnoints and #worn >= worn.capacity and worn or {}) do
-    local removed = {}
-    for _, node in ipairs(anoint.nodes) do removed[node.id] = true end
-    local m = #worn > 1 and measure({ removeNodes = removed })
-    if not replaced or m and m.score > replacedScore then
-      replaced, replacedScore = { name = anoint.nodes[1].dn, removed = removed }, m and m.score or -math.huge
-    end
-  end
+  local replaced = includeAnoints and anointToReplace(worn, calcFunc, calcBase, focusTick)
 
   for id, node in pairs(spec.nodes) do
     if node.dn and node.dn ~= "" and not node.ascendancyName then
@@ -1996,10 +2039,11 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             id = tostring(id),
             name = node.dn,
             type = node.type,
-            forSkill = forSkill,
+            forSkill = forSkill, socketGroupIndex = build.mainSocketGroup,
             points = pts,
             dpsDeltaPct = m.dps,
             ehpDeltaPct = m.ehp,
+            warnings = m.warnings,
             dpsPerPoint = round1(m.dps / pts),
             ehpPerPoint = round1(m.ehp / pts),
             scorePerPoint = round1(m.score / pts),
@@ -2022,7 +2066,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
           table.insert(respecCandidates, {
             id = tostring(id),
             name = node.dn,
-            forSkill = forSkill,
+            forSkill = forSkill, socketGroupIndex = build.mainSocketGroup,
             points = #node.depends,
             dpsLossPct = round1(-m.dps),
             ehpLossPct = round1(-m.ehp),
@@ -2044,9 +2088,10 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
           table.insert(anointments, {
             id = tostring(id),
             name = node.dn,
-            forSkill = forSkill,
+            forSkill = forSkill, socketGroupIndex = build.mainSocketGroup,
             replaces = replaced and replaced.name or "",
             emotions = emotions,
+            warnings = m.warnings,
             dpsDeltaPct = m.dps,
             ehpDeltaPct = m.ehp,
             score = round1(m.score),
@@ -2122,19 +2167,19 @@ local function runStatWeights(calcFunc, calcBase, mechanicProfile)
     { label = "+100 Maximum Life", mod = "+100 to maximum Life", jewelMod = false },
     { label = "+15% Maximum Energy Shield", mod = "15% increased maximum Energy Shield", jewelMod = true },
     { label = "+20% Armour / Evasion", mod = "20% increased Armour and Evasion", jewelMod = true },
-    { label = "+15% All Elemental Resistances", mod = "+15% to all Elemental Resistances", jewelMod = true },
+    { label = "+15% All Elemental Resistances", mod = "+15% to all Elemental Resistances" },
     { label = "+15% Chaos Resistance", mod = "+15% to Chaos Resistance", jewelMod = false },
   }
   if mechanicProfile and mechanicProfile.isAttack then
     table.insert(probes, { label = "Adds 10 to 20 Physical Damage to Attacks", mod = "Adds 10 to 20 Physical Damage to Attacks", jewelMod = false })
     table.insert(probes, { label = "Adds 10 to 20 Lightning Damage to Attacks", mod = "Adds 10 to 20 Lightning Damage to Attacks", jewelMod = false })
-    table.insert(probes, { label = "+250 Accuracy Rating", mod = "+250 to Accuracy Rating", jewelMod = true })
+    table.insert(probes, { label = "+250 Accuracy Rating", mod = "+250 to Accuracy Rating" })
   end
   if mechanicProfile and not mechanicProfile.hasRakiataFlow then
-    table.insert(probes, { label = "Damage Penetrates 10% Elemental Resistances", mod = "Damage Penetrates 10% Elemental Resistances", jewelMod = true })
+    table.insert(probes, { label = "Damage Penetrates 10% Elemental Resistances", mod = "Damage Penetrates 10% Elemental Resistances" })
   end
   if num(calcBase.Evasion, 0) >= 300 then
-    table.insert(probes, { label = "+200 Deflection Rating", mod = "+200 to Deflection Rating", jewelMod = true })
+    table.insert(probes, { label = "+200 Deflection Rating", mod = "+200 to Deflection Rating" })
   end
   if num(calcBase.EnergyShield, 0) >= 200 then
     table.insert(probes, { label = "+15% Faster Start of ES Recharge", mod = "15% faster start of Energy Shield Recharge", jewelMod = true })
@@ -2712,7 +2757,11 @@ local function allocPassive(node, name, weaponSet)
   local spec, title = build.spec, ownName(node)
   -- Who has no ascendancy yet gets the one of the passive.
   local ascendancy = node.ascendancyName and num(spec.curAscendClassId, 0) == 0 and spec.tree.ascendNameMap[node.ascendancyName]
-  if ascendancy and ascendancy.classId == spec.curClassId then spec:SelectAscendClass(ascendancy.ascendClassId) end
+  if node.ascendancyName then
+    local required = spec.tree.ascendNameMap[node.ascendancyName]
+    if not required or required.classId ~= spec.curClassId or (not ascendancy and required.ascendClassId ~= spec.curAscendClassId) then return nil end
+    if ascendancy then spec:SelectAscendClass(ascendancy.ascendClassId) end
+  end
   local option = findOption(node, name)
   if option and option.effectId then spec:SwitchVariantNode(node.id, option.effectId) end
   -- A few passives can only be taken for one weapon set.
@@ -2979,6 +3028,8 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
       leaveOut("passive " .. trimmed(name) .. " (not allocated on your tree)")
     end
   end
+  local beforeAdding = {}
+  for id in pairs(spec.allocNodes) do beforeAdding[id] = true end
   for _, name in ipairs(type(req.addNodeNames) == "table" and req.addNodeNames or {}) do
     local node = findTreeNode(name, isOpen, function(n) return n.pathDist or 1000 end)
     if node then
@@ -2998,13 +3049,16 @@ local function applyPassiveChanges(req, weaponSet, notes, leaveOut)
         leaveOut("passive " .. node.dn .. " (not reachable from your tree)")
       end
     else
-      leaveOut("passive " .. trimmed(name) .. (findTreeNode(name, hasPassive, function() return 0 end) and " (you already have it)" or " (not found)"))
+      local existing = findTreeNode(name, hasPassive, function() return 0 end)
+      if not existing or beforeAdding[existing.id] then
+        leaveOut("passive " .. trimmed(name) .. (existing and " (you already have it)" or " (not found)"))
+      end
     end
   end
 end
 
 -- Anoints the worn amulet. It holds one anointment, so the new one replaces the old, unless the amulet has room for more.
-local function applyAnoint(notableName, test, notes, leaveOut)
+local function applyAnoint(notableName, test, notes, leaveOut, focusTick)
   local node = findTreeNode(notableName, function(n) return anointRecipe(n) ~= nil end, function() return 0 end)
   if not node then return leaveOut("anointment " .. trimmed(notableName) .. " (no such anointment)") end
   if build.spec.allocNodes[node.id] and not node.isGrantedPassive then
@@ -3017,7 +3071,8 @@ local function applyAnoint(notableName, test, notes, leaveOut)
   end
   local amulet = new("Item"):Item(worn.item:BuildRaw())
   local line = { enchant = true, line = "Allocates " .. node.dn }
-  local replaced = #worn >= worn.capacity and worn[1] or nil
+  local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+  local replaced = anointToReplace(worn, calcFunc, calcBase, focusTick or 4)
   if replaced then amulet.enchantModLines[replaced.index] = line else table.insert(amulet.enchantModLines, line) end
   amulet:BuildAndParseRaw()
   build.itemsTab:AddItem(amulet, true)
@@ -3035,7 +3090,14 @@ local function simulateWhatIf(req)
     wantedGroups = req.skillGroupIndex and { req.skillGroupIndex } or trimmed(req.skillGroupName) ~= "" and { req.skillGroupName } or nil
   end
   -- What was asked for but is not in the numbers.
-  local targetGroups, unapplied = resolveTargetSkillGroups(wantedGroups)
+  local enable = {}
+  for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
+    if ch.action == "toggle" and ch.enabled ~= false and trimmed(ch.gemName) == "" then
+      local target = tonumber(ch.skillGroupIndex or req.skillGroupIndex) or findSocketGroupByName(ch.skillGroupName or req.skillGroupName or "")
+      if target then enable[target] = true end
+    end
+  end
+  local targetGroups, unapplied = resolveTargetSkillGroups(wantedGroups, enable)
   if #targetGroups == 0 and #unapplied > 0 then
     return { ok = false, error = table.concat(unapplied, "; ") .. "." }
   end
@@ -3111,7 +3173,7 @@ local function simulateWhatIf(req)
   end
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end
   for _, left in ipairs(test.leftOut) do leaveOut((left.slot ~= "" and left.slot or "item " .. left.index) .. " (" .. left.reason .. ")") end
-  if trimmed(req.anointNotable) ~= "" then applyAnoint(req.anointNotable, test, notes, leaveOut) end
+  if trimmed(req.anointNotable) ~= "" then applyAnoint(req.anointNotable, test, notes, leaveOut, req.focusTick) end
   if #notes == 0 and #unapplied > 0 then
     local reason = table.concat(unapplied, "; ") .. "."
     -- Zero worn items is how the page knows that a gear update has to be refused instead of being saved as a note.
@@ -3473,7 +3535,7 @@ local function exportPoe2BuildPayload(req)
     local gid = exportedSkillId(grp)
     if gid ~= "" then
       entriesPerId[gid] = (entriesPerId[gid] or 0) + 1
-      exportedByGroup[grpIdx] = { id = gid, occurrence = entriesPerId[gid] }
+      exportedByGroup[grpIdx] = { group = grp, id = gid, occurrence = entriesPerId[gid] }
       local fullLabel, shortLabel = formatGroupSkillLabels(grp, num(grp.mainActiveSkill, 1))
       rememberName(fullLabel, grpIdx)
       rememberName(shortLabel, grpIdx)
@@ -3503,6 +3565,15 @@ local function exportPoe2BuildPayload(req)
   -- the way to a new one is in it as well.
   local respecRows, passiveRows, ascendancyRows = tickedRows(req.selectedRespecs), tickedRows(req.selectedPassives), tickedRows(req.selectedAscendancy)
   if #respecRows + #passiveRows + #ascendancyRows > 0 then buildChanged = true end
+  if buildChanged and type(req.destinationTree) == "table" then
+    local unknown, disconnected, hasAscendancy = expMod.ImportTree(spec, req.destinationTree)
+    if trimmed(req.destinationTree.ascendancy) ~= "" and not hasAscendancy then
+      return { ok = false, error = "Path of Building 2 does not recognise the file's Ascendancy." }
+    end
+    if #unknown > 0 or disconnected > 0 then
+      return { ok = false, error = "Path of Building 2 could not connect every passive in the selected file. Check its tree before merging." }
+    end
+  end
   local hadBefore = {}
   for id in pairs(spec.allocNodes) do hadBefore[id] = true end
   local function isAllocated(node) return spec.allocNodes[node.id] ~= nil end
@@ -3536,13 +3607,20 @@ local function exportPoe2BuildPayload(req)
       elseif hadBefore[node.id] and isAllocated(node) then
         leaveOut(row.name, "You already have it.")
       else
+        local saved = node.ascendancyName and spec:CreateUndoState()
         local isTaken, option = allocPassive(node, row.name, build.calcsTab.mainEnv.weaponSet)
-        for id in pairs(spec.allocNodes) do wayTo[id] = wayTo[id] or row.name end
-        if isTaken then
-          local note = trimmed(row.note)
-          textOf[node.id] = stripMarkupBraces(label .. (note ~= "" and ": " .. note or "") .. (option and "\nChoose " .. option or ""))
+        local _, used = spec:CountAllocNodes()
+        if saved and used > ASCENDANCY_POINTS then
+          spec:RestoreUndoState(saved)
+          leaveOut(row.name, "This would use more than eight Ascendancy points.")
         else
-          leaveOut(row.name, "It cannot be reached from your tree.")
+          for id in pairs(spec.allocNodes) do wayTo[id] = wayTo[id] or row.name end
+          if isTaken then
+            local note = trimmed(row.note)
+            textOf[node.id] = stripMarkupBraces(label .. (note ~= "" and ": " .. note or "") .. (option and "\nChoose " .. option or ""))
+          else
+            leaveOut(row.name, "It cannot be reached from your tree.")
+          end
         end
       end
     end
@@ -3550,9 +3628,10 @@ local function exportPoe2BuildPayload(req)
   takePassives(passiveRows, "PoE2 Companion Recommended Passive")
   takePassives(ascendancyRows, "PoE2 Companion Recommended Ascendancy")
 
-  local addedPassives, removedPassives = {}, {}
+  local addedPassives, removedPassives, ascendancyIds = {}, {}, {}
   for id, node in pairs(spec.allocNodes) do
     if not hadBefore[id] and node.stringId then
+      if node.ascendancyName then table.insert(ascendancyIds, node.stringId) end
       table.insert(addedPassives, {
         id = node.stringId,
         name = textOf[id] and node.dn or nil,
@@ -3571,7 +3650,8 @@ local function exportPoe2BuildPayload(req)
     if #ids > 0 then table.insert(removedPassives, { name = respec.name, ids = ids }) end
   end
   -- Who has no ascendancy yet gets the one of the ticked passives.
-  local ascendancyId = not baseObj.ascendancy and #ascendancyRows > 0 and expMod.BuildTable(build, {}, { specIndex = specIdx }).ascendancy or nil
+  local treeAscendancy = buildChanged and expMod.BuildTable(build, {}, { specIndex = specIdx }).ascendancy or baseObj.ascendancy
+  local ascendancyId = #ascendancyIds > 0 and treeAscendancy or nil
 
   -- An active skill can have the name of a support gem, such as Unleash.
   local supportByName = {}
@@ -3603,7 +3683,9 @@ local function exportPoe2BuildPayload(req)
       target = exportedByGroup[groupByName[targetSkillName:lower()] or 0]
     end
     local g = supportByName[row.name:lower()]
-    if g and target then
+    if g and target and not canSupportGroup(g, target.group) then
+      table.insert(skippedSupports, { name = row.name, targetSkill = targetSkillName, reason = "This support does not work with the selected skill." })
+    elseif g and target then
       table.insert(addedSupports, {
         id = g.gameId,
         name = row.name,
@@ -3682,6 +3764,8 @@ local function exportPoe2BuildPayload(req)
     notAdded = notAdded,
     addedEntries = {
       ascendancy = ascendancyId,
+      treeAscendancy = treeAscendancy,
+      ascendancyIds = ascendancyIds,
       passives = addedPassives,
       removedPassives = removedPassives,
       supports = addedSupports,

@@ -38,7 +38,8 @@ function noteCharacterLevel(config, { name, level, initial = false, levels: seen
   // The clock of the PC can go back, so what stands before the last level-up in the log is not later than it, whatever its time says.
   const sinceLast = seen.slice(seen.findIndex((levelUp) => levelUp.level === last?.level && levelUp.at === last.at) + 1);
   // The level-ups since a login are also those that led to the last level.
-  const wasLower = level < last?.level || (last?.at && !last.isAtLogin && sinceLast.some((levelUp) => levelUp.level < last.level && levelUp.at > last.at));
+  const restart = last?.at && !last.isAtLogin && sinceLast.find((entry) => entry.level < last.level && entry.at > last.at);
+  const wasLower = level < last?.level || restart;
   if (!wasLower) return { startedOver: false, patch };
 
   const scopes = Object.entries(config.verisiumProgressByScope || {});
@@ -49,7 +50,8 @@ function noteCharacterLevel(config, { name, level, initial = false, levels: seen
   const archived = { name: key, level: last.level, until: now, progress: entryOf(config.characterProgress, key) || null, verisium: Object.fromEntries(scopes.filter(isOld)) };
   return {
     startedOver: true,
-    lastSeen: last.at,
+    // Imports after the old level-up can still belong to the old character.
+    lastSeen: restart && restart.since > last.at ? restart.since : restart?.at || last.at,
     patch: {
       ...patch,
       characterProgress: { [key]: null },

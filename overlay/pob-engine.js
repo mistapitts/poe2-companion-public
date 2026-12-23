@@ -101,7 +101,7 @@ let registryScanInFlight = false;
 
 function invalidatePobDiscoveryCache() {
   cachedPob2DirResult = { initialized: false, dir: null, customDir: '', expiresAt: 0 };
-  cachedRegistryPob2Dirs = [];
+  // Keep discovered candidates across installer polls. Each path is validated again.
 }
 
 function warmPobDiscoveryCache() {
@@ -373,14 +373,14 @@ class Pob2HeadlessEngine {
         fs.mkdirSync(path.join(profile, 'Path of Building (PoE2)', 'Builds'), { recursive: true });
       } catch {
         if (profile) {
-          try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* private scratch only */ }
+          try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* private scratch only */ }
         }
         resolve({ ok: false, error: 'Could not create the disposable PoB2 profile.' });
         return;
       }
       const removeProfile = () => {
         try {
-          fs.rmSync(profile, { recursive: true, force: true });
+          fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
           return !fs.existsSync(profile);
         } catch { return false; }
       };
@@ -474,6 +474,7 @@ if ($rc -ne 0) {
           windowsHide: true,
           env: {
             ...env,
+            TEMP: profile, TMP: profile,
             POE2_POB_DIR: pobDir,
             POE2_HEADLESS_DIR: headlessDir,
             POE2_WORKER_LUA: workerLua,
@@ -778,6 +779,7 @@ if ($rc -ne 0) {
   async exportPoe2Build(xml, req = {}) {
     return this.sendCommand({
       cmd: 'EXPORT_POE2_BUILD',
+      destinationTree: req.destinationTree,
       xml,
       characterName: req.characterName || '',
       buildName: req.buildName || req.characterName || 'PoE2 Companion Build',

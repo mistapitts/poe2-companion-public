@@ -42,7 +42,7 @@ function adoptOldSourceData(app) {
   const wasCutShort = waiting().length > 0;
   if (wasCutShort && PLAYER_DATA.some((name) => has(ready, name) && has(target, name))) {
     try {
-      addMissingFiles(path.join(ready, 'builds'), path.join(target, 'builds'));
+      for (const dir of ['builds', 'data']) addMissingFiles(path.join(ready, dir), path.join(target, dir));
       remove(ready);
     } catch { /* the next start tries again */ }
     return;

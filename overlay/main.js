@@ -559,8 +559,10 @@ async function captureGameFrame(expectedIdentity = null) {
   try {
     const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
     if (!identity) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
+    const menuVersion = await winInput.menuVersion();
+    const capturedAt = Date.now();
     const frame = await winInput.captureForegroundPoe2Frame(identity);
-    return frame?.ok && frame.dataUrl ? { ...frame, identity } : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
+    return frame?.ok && frame.dataUrl ? { ...frame, identity, menuVersion, capturedAt } : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
   } catch {
     return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
   }
@@ -796,13 +798,13 @@ const FRESH_ZONE_WAIT_MS = 300;
 async function isInSafeZoneNow() {
   if (!logWatcher) return false;
   const isUpToDate = await Promise.race([
-    logWatcher.refreshNow().then(() => true, () => false),
+    logWatcher.refreshNow().catch(() => false),
     new Promise((resolve) => { setTimeout(() => resolve(false), FRESH_ZONE_WAIT_MS); }),
   ]);
-  return isUpToDate && isSafeTownOrHideout(logWatcher.currentZone);
+  return Boolean(isUpToDate) && isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId);
 }
 
-async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0, expectedIdentity } = {}) {
+async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCapturedAt = 0, expectedIdentity } = {}) {
   if (maybePausePoe2BeforeOpening._inFlight) {
     return maybePausePoe2BeforeOpening._inFlight;
   }
@@ -835,9 +837,14 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
     // Avoid an undisclosed initial screenshot even for local-only pause OCR.
     // A screen hotkey already provides its single explicitly authorized frame.
     if (capturedFrame === undefined && !cfg.jitSeen?.screenCapture) return { paused: false, inSafeZone, reason: 'needs-screenshot-consent' };
-    const frameForPause = capturedFrame === undefined ? (await captureGameFrame(identity)).dataUrl : capturedFrame;
+    const frame = capturedFrame === undefined ? await captureGameFrame(identity)
+      : { dataUrl: capturedFrame, menuVersion, capturedAt: frameCapturedAt };
+    const frameForPause = frame.dataUrl;
     const pressesEscape = String(cfg.pauseKey || 'esc').toLowerCase() !== 'p';
     const pauseState = await isPoe2ScreenAlreadyPaused(frameForPause, { pressesEscape });
+    if (!frame.menuVersion || frame.menuVersion !== await winInput.menuVersion() || Date.now() - frame.capturedAt > 3000) {
+      return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
+    }
     if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
       overlayPausedGame = true;
       return { paused: true, inSafeZone, reason: 'already-paused' };
@@ -845,11 +852,12 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, frameCapturedAt = 0,
     if (pauseState === 'panel-open') return { paused: false, inSafeZone, reason: 'panel-open' };
     if (pauseState !== false) return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
 
-    const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity);
+    const res = await winInput.sendPauseKey(cfg.pauseKey || 'esc', identity, frame.menuVersion);
     const definiteNoDispatch =
       res?.value === 'not-focused' ||
       res?.value === 'invalid-key' ||
       res?.value === 'modifiers-held' ||
+      res?.value === 'screen-changed' ||
       res?.reason === 'not-focused' ||
       (res?.ok === false && res?.value === 'verified-native-helper-required');
     if (res?.ok && res.value === 'dispatched') {
@@ -907,8 +915,8 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
       : { text: '', status: 'skipped' };
     if (request !== newestOpenRequest) return;
     const pauseInfo = captureError && identity
-      ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
-      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt, expectedIdentity: frame?.identity || identity });
+      ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone, logWatcher?.currentAreaId), reason: 'capture-unavailable' }
+      : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt: frame?.capturedAt || frameCapturedAt, menuVersion: frame?.menuVersion, expectedIdentity: frame?.identity || identity });
     // The player went to another program meanwhile. This window must not take the keyboard from it. (The question about
     // screenshots is a window of the app itself, and the game need not be in front again after it.)
     if (identity && !hasAskedForConsent && await winInput.getForegroundPoe2Identity() !== identity) return;
@@ -1087,7 +1095,7 @@ function describeChatFailure(value) {
   }
 }
 
-const shortcuts = createShortcutRegistry(globalShortcut);
+const shortcuts = createShortcutRegistry(globalShortcut, (key) => winInput.shortcutHeld(key));
 // Whose window is in front: 'game', 'overlay' (one of the app's own), 'other', or 'unknown' until Windows has said so.
 let frontWindow = 'unknown';
 let movesWithWasd = null; // by the last certain answer of the game's settings
@@ -1371,7 +1379,8 @@ async function checkFrontWindow() {
   unansweredTitles = answer === null ? unansweredTitles + 1 : 0;
   if (answer === null && unansweredTitles < 4) return;
   const title = String(answer || '').trim();
-  const inPoe2 = isPoe2GameTitle(title);
+  const inPoe2 = isPoe2GameTitle(title) && Boolean(await winInput.getForegroundPoe2Identity() || winInput.gameRunsAsAdmin || winInput.isNativeHelperMissing);
+  if (shutdownInProgress) return;
   const inOverlay = isOverlayTitle(title);
   const inTradeWin = /poe2 trade/i.test(title) || tradeBrowser.isTradeWindowFocused();
   const wasInGame = frontWindow === 'game';
@@ -1671,6 +1680,7 @@ function applyAutoStartSetting(enabled) {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
+      enabled: Boolean(enabled),
       path: exePath,
       args: ['--autostart'],
     });
@@ -1831,7 +1841,6 @@ async function initializeAcceptedServices(cfg) {
   winInput.cancelShutdown();
   winInput.start();
   warmPobDiscoveryCache();
-  if (cfg.autoStartWithPoe2) applyAutoStartSetting(true);
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
@@ -1855,7 +1864,7 @@ async function initializeAcceptedServices(cfg) {
   });
   logWatcher.on('zone', ({ zone, initial }) => {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
-    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone) });
+    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId) });
   });
   logWatcher.on('game-language', ({ english }) => {
     const title = 'Path of Exile 2 Is Not Set to English';
@@ -1915,7 +1924,7 @@ async function initializeAcceptedServices(cfg) {
     });
     // A guided import that is waiting for the player's Copy is meant for the character they are playing.
     pobBridge.currentCharacterHint = latestCharacterUpdate.name;
-    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, ...(startedOver ? { startedOver: true } : {}) });
+    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, ...(isNewLogin && !ch.initial ? { newLogin: true } : {}), ...(startedOver ? { startedOver: true } : {}) });
   });
   logWatcher.on('whisper', (whisper) => {
     diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
@@ -1994,7 +2003,7 @@ function registerAcceptedRuntimeIpc() {
     const cfg = loadClientConfig();
     sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
-      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone) });
+      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
@@ -2309,10 +2318,13 @@ function registerAcceptedRuntimeIpc() {
     const prevLogPath = String(prevCfg.clientLogPath || '').trim();
     if (safePatch.hotkeys) Object.assign(safePatch, readAskHotkeys(safePatch.hotkeys, prevCfg.askHotkeysCustomized));
     const next = saveClientConfig(safePatch);
+    if (configFile.hasPendingWrite() || readClientConfig().isUnread) {
+      throw new Error('Windows is blocking the settings file. Close any program using it and save again before quitting.');
+    }
     if (safePatch.clientLogPath !== undefined && logWatcher && String(next.clientLogPath || '').trim() !== prevLogPath) {
       logWatcher.setPath(next.clientLogPath);
     }
-    if (safePatch.autoStartWithPoe2 !== undefined) {
+    if (safePatch.autoStartWithPoe2 !== undefined && next.autoStartWithPoe2 !== prevCfg.autoStartWithPoe2) {
       applyAutoStartSetting(next.autoStartWithPoe2);
       updateTrayStatusMenu();
     }
@@ -2510,11 +2522,12 @@ function registerAcceptedRuntimeIpc() {
     }
     return { ok: true, build: toSave, analysis: analyzeBuild(toSave) };
   };
-  ipcMain.handle('pob:analyze-build', (_e, { build, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
+  ipcMain.handle('pob:analyze-build', (_e, { build, primarySkills, selectedSkillGroups, pobLab = null, focusTick = 4, budget = '1-5 div', league = 'Conquerors of Wraeclast' } = {}) => {
     if (!build || typeof build !== 'object') return { ok: false, analysis: null };
     return {
       ok: true,
       analysis: analyzeBuild(build, {
+        primarySkills, selectedSkillGroups,
         focusTick: Number(focusTick || 4),
         budget: String(budget || '1-5 div'),
         league: String(league || 'Conquerors of Wraeclast'),
@@ -2599,10 +2612,15 @@ function registerAcceptedRuntimeIpc() {
     return shell.openPath(dir);
   });
   ipcMain.handle('pob:export-build-planner', onBuildXml(async (xml, payload) => {
-    const exp = await pobEngine.exportPoe2Build(xml, payload);
+    const destination = payload.mode === 'merge'
+      ? writeOrMergeBuildFile({ mode: 'merge', targetFileName: payload.targetFileName, inspectOnly: true })
+      : null;
+    if (destination && !destination.ok) return destination;
+    const exp = await pobEngine.exportPoe2Build(xml, { ...payload, destinationTree: destination?.tree });
     if (!exp?.ok) return { ok: false, error: exp?.error || 'Path of Building 2 could not create the .build file.' };
     return writeOrMergeBuildFile({
       ...exp,
+      expectedTree: destination?.tree,
       mode: payload.mode === 'merge' ? 'merge' : 'new',
       targetFileName: payload.targetFileName || '',
       buildName: payload.buildName || payload.characterName || 'PoE2 Companion Build',

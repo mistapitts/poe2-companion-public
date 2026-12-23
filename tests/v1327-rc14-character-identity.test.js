@@ -71,7 +71,8 @@ test('RC14 a reward after a character switch goes to the new character, with and
     assert.deepEqual(rewards(app).slice(1), [['a1_crowbell_sp', 'Alt', false]], 'It is not lost either: the next level-up tells whose it was');
     assert.equal(characters(app).at(-1).name, 'Alt');
     await app.gameLogs([...enter('Hunting Grounds'), PASSIVE_BOOK].map(format));
-    assert.deepEqual(rewards(app).slice(2), [['a1_crowbell_sp', 'Alt', false]]);
+    assert.deepEqual(rewards(app).slice(2), [[undefined, 'Alt', false]]);
+    assert.equal(app.sentTo('overlay:quest-progress').at(-1).kind, 'reward-prompt', 'A second book cannot give the same reward twice');
   }
 });
 

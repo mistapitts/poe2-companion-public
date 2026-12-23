@@ -909,3 +909,55 @@ test('RC16 Build Coach tells the AI and the player about calculations that did n
   net.ai = aiJson({ answer: 'Nothing to calculate.' });
   assert.deepEqual((await turn({})).simulationNotes, [], 'the next question starts without old notes');
 });
+
+test('RC17 offline Shopper uses gem tags, real weapon hands and ignores weapon words in skill names', async (t) => {
+  const { call } = await startHub(t);
+  for (const [name, baseType, category, family] of [
+    ['Spark', 'Rattling Sceptre', 'sceptre', 'Spell'],
+    ['Skeletal Sniper', 'Dueling Wand', 'wand', 'Minion'],
+    ['Fireball', 'Morning Star', 'onemace', 'Spell'],
+    ['Glacial Hammer', 'Hook Axe', 'oneaxe', 'Melee'],
+    ['Lightning Spear', 'Hunting Spear', 'spear', 'Projectile'],
+    ['Glacial Hammer', 'Scimitar', 'onesword', 'Melee'],
+    ['Glacial Hammer', 'Cultist Greathammer', 'twomace', 'Melee'],
+  ]) {
+    const build = { ...BUILD, mainSkillName: name, skills: [skill(1, name)], equipped: { 'Weapon 1': { baseType } } };
+    const plan = await instantPlan(call, { build, playstyle: { mustKeep: 'Keep ' + name } });
+    const cards = cardsOf(plan);
+    const weapon = cards.find((item) => item.slot === 'Weapon 1');
+    assert.equal(weapon?.tradeCategory, 'weapon.' + category, name + ' on ' + baseType);
+    assert.equal(weapon.tradeSearchStatus, 'link_only');
+    assert.match(cards.find((item) => item.slot === 'Amulet').title, new RegExp('all ' + family + ' Skills'));
+  }
+});
+
+test('RC17 a Lab group survives subskill labels, rejects other groups and respects support types at tier zero', async (t) => {
+  const { call } = await startHub(t);
+  const name = 'Elemental Invocation';
+  const build = { ...BUILD, mainSkillName: name, skills: [skill(1, name), skill(2, name)] };
+  const playstyle = { primarySkills: [name], selectedSkillGroups: [2], maxSupportTier: 2 };
+  const row = { forSkill: name + ' → Comet, Frost Bomb', dpsDeltaPct: 8, socketGroupIndex: 2 };
+  const pobLab = { ...LAB, nextPassives: [{ ...row, socketGroupIndex: 1, name: 'Other copy' }, { ...row, name: 'Right copy' }],
+    anointments: [{ ...row, name: 'Honed Blade', costLabel: '2 ex' }], supportGems: { availableNow: [
+      { name: 'Lineage', tier: 0, lineage: true, dpsDeltaPct: 50 }, { name: 'Bleed II', tier: 0, dpsDeltaPct: 25 },
+    ] } };
+  const plan = await instantPlan(call, { build, playstyle, pobLab });
+  assert.match(plan.passiveAndAnoint.nextNodes.join(), /Right copy/);
+  assert.doesNotMatch(plan.passiveAndAnoint.nextNodes.join(), /Other copy/);
+  assert.match(plan.passiveAndAnoint.bestAnoint, /Honed Blade/);
+  const result = await triage(call, { goal: 'bosses', playstyle, build, pobLab });
+  assert.match(result.recommendations[0].title, /Bleed II/);
+});
+
+test('RC17 AI cards for currency never issue a rare gear search, and craft caps and level reach Trade', async (t) => {
+  const { net, call } = await startHub(t, WITH_AI);
+  net.ai = aiJson(planWith([rare('Currency', { title: "Greater Jeweller's Orb", tradeCategory: 'currency', targetStats: [] })]));
+  const plan = await instantPlan(call, { budget: '20 ex' });
+  assert.equal(net.searches().length, 0);
+  assert.equal(cardsOf(plan)[0].tradeSearchStatus, 'not_equipment');
+  net.ai = aiJson(planWith([rare('Ring 1', { estimatedCost: '10 ex for the base, 15 ex for an Omen' })]));
+  await instantPlan(call, { budget: '20 ex' });
+  const filters = net.searches().at(-1).body.query.filters;
+  assert.equal(filters.req_filters.filters.lvl.max, BUILD.level);
+  assert.equal(filters.trade_filters.filters.price.max, 5);
+});

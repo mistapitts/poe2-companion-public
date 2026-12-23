@@ -186,7 +186,7 @@ const MEMORY_SHORTHAND_RES = [
 ];
 const MEMORY_VAGUE_OBJECT_RE = /^(?:(?:to|with|for|on|doing|about|against) )*(?:it|that|this|these|those|them|you|your|u|how|when|what|why|which|where|who|(?:some |more |any |an? )?(?:help|advice|info\w*|answers?|explanation|opinion|idea))\b(?!-)|^(?:more|something|anything|everything|nothing|one|some)\W*$|^(?:the )?(?:(?:first|second|third|last|other) )?(?:option\b|one\W*$)/;
 // "the left ring", "both belts": which one it was is forgotten with the chat.
-const MEMORY_POINTED_OBJECT_RE = /^(?:(?:to|with|on) )*(?:(?:the|both|an?) (?:[\w+-]+ ){0,2}?(?:ones?|rings?|belts?|amulets?|gloves|boots|helmets?|orbs?|items?|essences?|quests?|bridge)|(?:the|both) (?:left|right|first|second|third|other|new|old|same|cheaper|better) (?:weapon|bow|crossbow|wand|spear|staff|quarterstaff|mace|sceptre|shield|focus|quiver|chest|armour|map|option))\b(?! (?:slot|with)\b)/;
+const MEMORY_POINTED_OBJECT_RE = /^(?:(?:to|with|on) )*(?:(?:the|both|an?) (?:(?:left|right|first|second|third|other|new|old|same|cheaper|better|rare|unique|magic|current|equipped|two|of the) ){0,2}(?:ones?|rings?|belts?|amulets?|gloves|boots|helmets?|orbs?|items?|essences?|quests?|bridge)|(?:the|both) (?:left|right|first|second|third|other|new|old|same|cheaper|better) (?:weapon|bow|crossbow|wand|spear|staff|quarterstaff|mace|sceptre|shield|focus|quiver|chest|armour|map|option))\b(?! (?:slot|with)\b)/;
 // "I will farm a bit more", "I want to play some maps": what happens in this session, not how the build should be.
 const MEMORY_SESSION_AMOUNT = '(?:some|another|a (?:bit|little|few|while|couple)|for a (?:bit|while))\\b';
 const MEMORY_IDIOM_OBJECT_RES = {

@@ -433,10 +433,23 @@ class KnowledgeBase {
     const target = String(zoneName).trim().toLowerCase();
     if (!target) return [];
     this._readPersonalNotesIfNeeded();
-    return this.sections.filter((sec) => {
-      const z = (sec.zone || '').toLowerCase();
-      const h = sec.heading.toLowerCase();
-      return (z && (z.includes(target) || target.includes(z))) || h.includes(target);
+    const words = (s) => ' ' + String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, '') + ' ';
+    const zone = words(target);
+    if (!zone.trim()) return [];
+    const matches = this.sections.filter((sec) => sec.zone
+      ? sec.zone.split(/[,;]/).some((part) => words(part) === zone)
+      : words(sec.heading).includes(zone));
+    const rank = (sec) => sec.sourceFile !== PERSONAL_FILE ? 2 : sec.sourceQuestionId ? 1 : 0;
+    return matches.reverse().sort((a, b) => rank(a) - rank(b));
+  }
+
+  // The browser searches literal parts of words. The coach uses separate relevance and coverage limits.
+  browse(query, zone = null) {
+    const terms = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const sections = zone ? this.findByZone(zone) : this.listAll();
+    return sections.filter((sec) => {
+      const text = [sec.heading, sec.zone, ...(sec.tags || []), sec.body].join(' ').toLowerCase();
+      return terms.every((term) => text.includes(term));
     });
   }
 
@@ -573,7 +586,10 @@ class KnowledgeBase {
     const isAboutAnAct = queryActs.size > 0 && !/\bendgame\b/i.test(effectiveQuery);
     const topical = hits.filter((hit) => qualifies(hit) && !answersOppositeQuestion(effectiveQuery, hit) && !(isAboutAnAct && isEndgameNote(hit)) &&
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
-    const complete = topical.filter((hit) => holdsAnswer([hit]));
+    // Life recovery from flasks isn't a bonus to maximum Life.
+    const wantsLife = /\bpermanent\b/i.test(effectiveQuery) && /\blife\b/i.test(effectiveQuery) && !/\b(?:flasks?|recovery|regen\w*)\b/i.test(effectiveQuery);
+    const complete = topical.filter((hit) => holdsAnswer([hit]) && (!wantsLife || /\bmax(?:imum)? life\b/i.test(hit.body)));
+    if (wantsLife && !complete.length) return [];
     const qualified = complete.length && queryActs.size < 2 ? complete : topical;
     if (!qualified.length || (!complete.length && !queryActs.size)) return [];
 

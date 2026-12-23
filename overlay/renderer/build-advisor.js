@@ -319,6 +319,9 @@
 
     /** Another build takes over: whatever was asked for the one before it ends here. */
     function stopRequestsForBuild() {
+      unansweredQuestion = null;
+      bState.labLastRefreshedAt = null;
+      if ($('build-pob-progress')) $('build-pob-progress').textContent = '';
       const stopped = [bState.loadingPlan && 'Upgrade Shopper', bState.loadingGoal && 'Quick Help'].filter(Boolean).join(' and ');
       cancelActiveShopperUi();
       clearQuickHelp();
@@ -413,8 +416,13 @@
       return calcRev;
     }
 
+    function localTimestamp(value) {
+      const date = new Date(value);
+      return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleString();
+    }
+
     function getEnabledSkillGroups() {
-      return (bState.build?.skills || []).filter((sk) => sk && sk.enabled !== false && sk.activeSkill);
+      return (bState.build?.skills || []).filter((sk) => sk && sk.enabled !== false && sk.activeSkill && sk.activeSkill.enabled !== false && !sk.pendingNoteOnly);
     }
 
     function skillMatchesName(sk, targetName) {
@@ -675,6 +683,8 @@
             }
           });
           updateAllExportButtons();
+          const drawer = $('build-export-drawer');
+          if (drawer && !drawer.classList.contains('hidden')) openBuildPlannerExportDrawer();
         });
       });
       rootEl.querySelectorAll('.build-export-open-btn').forEach((btn) => {
@@ -686,7 +696,9 @@
       updateAllExportButtons();
     }
 
+    let drawerRequest = 0;
     async function openBuildPlannerExportDrawer() {
+      const request = ++drawerRequest;
       const drawer = $('build-export-drawer');
       if (!drawer) return;
       if (!bState.build?.rawXml) {
@@ -695,6 +707,7 @@
       }
       const s = bState.exportSelections;
       const drawerChar = bState.build.characterName;
+      const updating = !drawer.classList.contains('hidden');
       const total = getExportSelectionCount();
       const summaryBits = [];
       if (s.passives.size) summaryBits.push(`${s.passives.size} Passive${s.passives.size === 1 ? '' : 's'}`);
@@ -718,7 +731,7 @@
         } catch {
           existingFiles = [];
         }
-        if (!bState.build?.rawXml || bState.build.characterName !== drawerChar) return;
+        if (request !== drawerRequest || !bState.build?.rawXml || bState.build.characterName !== drawerChar) return;
       }
 
       const activeSkillGroups = (bState.build?.skills || [])
@@ -728,7 +741,8 @@
           name: sk.activeSkill.name,
           label: sk.displayLabel || sk.activeSkill.name,
         }));
-      const primaryDefaultGroup = activeSkillGroups.find((g) => g.index === Number(bState.build?.mainSocketGroup))
+      const selectedIndex = getResolvedSelectedSkillGroups()[0] || Number(bState.build?.mainSocketGroup);
+      const primaryDefaultGroup = activeSkillGroups.find((g) => g.index === selectedIndex)
         || activeSkillGroups.find((g) => g.label === (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0]) || g.name === (bState.playstyle.primarySkills && bState.playstyle.primarySkills[0]))
         || activeSkillGroups[0]
         || null;
@@ -768,6 +782,12 @@
         : '';
 
       const defaultName = `PoE2 Companion - ${bState.build.characterName || 'Exile'}`;
+      if (updating && drawer.classList.contains('hidden')) return;
+      const draft = updating && {
+        name: $('build-exp-new-name')?.value,
+        target: $('build-exp-existing-select')?.value,
+        merge: drawer.querySelector('input[name="build-exp-mode"]:checked')?.value === 'merge',
+      };
       drawer.classList.remove('hidden');
       drawer.innerHTML = `
         <div class="build-section-head">
@@ -833,7 +853,18 @@
           $('build-exp-merge-row')?.classList.toggle('hidden', !isMerge);
         });
       });
-      $('build-exp-close-btn')?.addEventListener('click', () => drawer.classList.add('hidden'));
+      if (draft) {
+        $('build-exp-new-name').value = draft.name ?? defaultName;
+        if (existingFiles.some((f) => f.fileName === draft.target)) {
+          $('build-exp-existing-select').value = draft.target;
+          if (draft.merge) {
+            for (const radio of drawer.querySelectorAll('input[name="build-exp-mode"]')) radio.checked = radio.value === 'merge';
+            $('build-exp-new-row').classList.add('hidden');
+            $('build-exp-merge-row').classList.remove('hidden');
+          }
+        }
+      }
+      $('build-exp-close-btn')?.addEventListener('click', () => { ++drawerRequest; drawer.classList.add('hidden'); });
       $('build-exp-clear-btn')?.addEventListener('click', () => {
         clearExportSelections();
         document.querySelectorAll('.export-select-chk').forEach((c) => { c.checked = false; });
@@ -1006,6 +1037,7 @@
       const { economyMode, mustKeep, avoidThings, plannedGoal, playstyleFeel } = bState.memory?.coreProfile || {};
       return {
         ...bState.playstyle,
+        selectedSkillGroups: getResolvedSelectedSkillGroups(),
         focusTick: getEffectiveFocusTick(),
         waystoneTier: getEffectiveWaystoneTier(),
         economyMode, mustKeep, avoidThings, plannedGoal, playstyleFeel,
@@ -1177,7 +1209,10 @@
       for (const key of ['farmingGoal', 'buttonComfort', 'deathPattern']) {
         if (Object.hasOwn(saved, key)) bState.playstyle[key] = saved[key];
       }
-      if (previousGoal !== bState.playstyle.farmingGoal) bumpCalcRev();
+      if (previousGoal !== bState.playstyle.farmingGoal) {
+        bumpCalcRev();
+        runLabAfterChange();
+      }
       syncPlaystyleControlsFromState();
     }
 
@@ -1621,7 +1656,20 @@
     }
 
     const EMOTION_PRICES_TTL_MS = 15 * 60 * 1000;
-    async function fetchEmotionPricesIfNeeded() {
+    let priceRequest = 0;
+    let pricePending = null;
+    function fetchEmotionPricesIfNeeded() {
+      const league = getCurrentLeague();
+      if (pricePending?.league === league) return pricePending.promise;
+      const request = ++priceRequest;
+      const promise = loadEmotionPrices(request).finally(() => {
+        if (request === priceRequest) pricePending = null;
+      });
+      pricePending = { league, promise };
+      return promise;
+    }
+
+    async function loadEmotionPrices(request) {
       const league = getCurrentLeague();
       if (
         bState.emotionPrices &&
@@ -1634,6 +1682,7 @@
       }
       try {
         const res = await hubFetch(`/api/build/emotion-prices?league=${encodeURIComponent(league)}`);
+        if (request !== priceRequest || getCurrentLeague() !== league) return null;
         if (res?.ok && res.exaltedConversionVerified === true && !res.error) {
           bState.emotionPrices = {
             ...res,
@@ -1688,7 +1737,7 @@
     function priceLabAnointsLater() {
       fetchEmotionPricesIfNeeded().then((prices) => {
         const anoints = bState.pobLab?.anointments;
-        if (!prices || !anoints?.length || anoints.every((a) => a.pricedAt === prices.fetchedAt)) return;
+        if (!prices || prices !== bState.emotionPrices || !anoints?.length || anoints.every((a) => a.pricedAt === prices.fetchedAt)) return;
         bState.pobLab = { ...bState.pobLab, anointments: priceAnointments(anoints) };
         renderLabView();
       });
@@ -1706,6 +1755,7 @@
         budget: getEffectiveBudget(),
         league: getCurrentLeague(),
         primarySkills: bState.playstyle.primarySkills || [],
+        selectedSkillGroups: getResolvedSelectedSkillGroups(),
       }).catch(() => null);
       if (!res?.analysis || bState.build !== build || calcRev !== askedRev) return;
       bState.analysis = res.analysis;
@@ -2021,7 +2071,7 @@
       bState.build = build;
       bState.analysis = analysis;
       bState.memory = null;
-      intakeFormCharacter = null;
+      if (!sameCharacter) intakeFormCharacter = null;
       renderCoachIntake();
       if (sameCharacter && bState.aiPlan) {
         const updatedTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -2063,6 +2113,7 @@
       syncPlaystyleControlsFromState();
       syncTargetUi();
       renderAll();
+      onSavedBuildLoaded();
       if (waitingGuide && !bState.targetBuildInput) {
         await linkTargetGuide(waitingGuide.input, waitingGuide.label)
           .catch((err) => showToast('Target Guide Not Linked', err.message));
@@ -2153,16 +2204,16 @@
       const resContext = getResistanceContext(getPobCharLevel());
       const actLabel = `${resContext.act ? `Act ${resContext.act}` : 'Endgame'} (${resContext.penalty}%)`;
       // PoB2 exports a build with the endgame penalty unless the player set another one there.
-      const penaltyShift = !bState.scenarios && !b.liveResAdjusted && Number(b.configResistancePenalty) === -60 ? 60 + resContext.penalty : 0;
+      const penaltyShift = !bState.scenarios && !b.liveResAdjusted && Number.isFinite(b.configResistancePenalty) ? resContext.penalty - b.configResistancePenalty : 0;
       const resCell = (label, field) => {
         const raw = Number(s[field] || 0);
         const cap = Math.max(raw, Number(s[`${field}Max`] ?? 75));
-        const val = Math.min(cap, raw + penaltyShift);
+        const val = Math.min(cap, raw + penaltyShift + (penaltyShift < 0 ? Math.max(0, Number(s[`${field}OverCap`]) || 0) : 0));
         const cls = val < (resContext.target < 75 ? Math.min(resContext.target, cap) : cap) ? 'warn' : 'ok';
         return `<div class="build-res-cell ${cls}"><div style="font-size:9.5px;opacity:0.8;">${label}</div><strong>${val}%</strong></div>`;
       };
 
-      const importedAgo = b.importedAt ? new Date(b.importedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Just now';
+      const importedAgo = b.importedAt ? localTimestamp(b.importedAt) : 'Just now';
       // An imported build without DPS has the average hit in a field of its own.
       const isHitOnly = !Number(s.combinedDps) && Number(s.averageHit) > 0;
       // PoB2 saves no damage for a Spell Totem and the like. That is no DPS of 0: the Lab can calculate it.
@@ -2281,7 +2332,7 @@
         if (!activeGroups.length) {
           bState.playstyle.primarySkills = [];
           bState.playstyle.selectedSkillGroups = [];
-          skillsEl.innerHTML = '<span class="muted small">No skills imported yet — click "Import / Update (PoB2)" or add a skill manually.</span>';
+          skillsEl.innerHTML = '<span class="muted small">No skills ready for the Lab. Import your updated skills from PoB2.</span>';
           renderMainSkillBanner();
         } else {
           const selectedGroupSet = new Set(getResolvedSelectedSkillGroups());
@@ -2498,7 +2549,7 @@
           <div class="build-card" style="padding:14px;text-align:center;">
             <strong class="gold-text">${canRunLab ? 'No PoB2 Lab Numbers for This Build Yet' : 'Unlock Instant Local Path of Building 2 Math ($0 AI Cost)'}</strong>
             <div class="small muted" style="margin-top:4px;">
-              ${!bState.engineStatus?.available
+              ${slimModeEnabled() ? 'Slim Mode pauses automatic Lab runs. Click Refresh Lab to calculate now.' : !bState.engineStatus?.available
                 ? 'Install Path of Building 2 using the gold button above to run local support gem rankings, passive path efficiency, top 20 anointments, and live trade item simulations!'
                 : canRunLab
                 ? 'Your saved build is ready. Click <strong>🔄 Refresh Lab</strong> above to calculate it.'
@@ -2517,7 +2568,7 @@
         if (!maxTier || maxTier <= 0) return true;
         if (g?.lineage) return true;
         const t = Number(g?.tier || 0);
-        return t >= 1 && t <= maxTier;
+        return t <= maxTier;
       };
       const allNormalSupps = sg.availableNow || [];
       const normalSupps = allNormalSupps.filter(matchesTier).slice(0, 10);
@@ -2541,6 +2592,7 @@
         (Number(an?.pricedAt || 0) > 0 && (Date.now() - Number(an.pricedAt)) >= EMOTION_PRICES_TTL_MS)
       );
       const anoints = anointsNeedReprice ? priceAnointments(rawLabAnoints) : rawLabAnoints;
+      if (anointsNeedReprice || rawLabAnoints.some((an) => !an.pricedAt && an.emotions?.length)) priceLabAnointsLater();
       if (anointsNeedReprice) {
         // Persist repriced/expired-stripped anointments back onto shared Lab data so Quick Help & Coach never see expired prices!
         lab.anointments = anoints;
@@ -2552,8 +2604,9 @@
       const jewelPriority = (lab.jewelPriority || []).slice(0, 6);
 
       // Identify Best Budget Anoint (< 25 ex) vs Best Overall Anoint
-      const budgetAnoint = anoints.find((x) => x.totalEx != null && x.totalEx <= 25);
-      const topAnoint = anoints[0];
+      const safeAnoints = anoints.filter((x) => !x.warnings?.length);
+      const budgetAnoint = safeAnoints.find((x) => x.totalEx != null && x.totalEx <= 25);
+      const topAnoint = safeAnoints[0];
       const anointCachedNote = bState.memory?.cachedAnointmentsAt
         ? `Calculated ${new Date(bState.memory.cachedAnointmentsAt).toLocaleDateString()}. Refresh Lab calculates them again after a change of build, skills or settings.`
         : 'Refresh Lab calculates them again after a change of build, skills or settings.';
@@ -2640,7 +2693,7 @@
         bestNextMoves.push(`<strong>Support (${esc(activeSkillLabel)}):</strong> ${esc(topSafeSupp.name)}${tTxt} (${esc(joinParts(`${fmtDelta(topSafeSupp.dpsDeltaPct)} ${topSafeSupp.metricLabel || 'DPS'}`, formatReplaces(topSafeSupp)))})`);
       }
       const deltaText = (pct, label) => (Math.abs(pct) > 0.2 ? `${fmtDelta(pct)} ${label}` : '');
-      if (nextPassives[0]) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${esc(joinParts(`${nextPassives[0].points} pts`, deltaText(nextPassives[0].dpsDeltaPct, 'DPS'), deltaText(nextPassives[0].ehpDeltaPct, 'EHP'), formatForSkill(nextPassives[0])))})`);
+      if (nextPassives[0] && !nextPassives[0].warnings?.length) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${esc(joinParts(`${nextPassives[0].points} pts`, deltaText(nextPassives[0].dpsDeltaPct, 'DPS'), deltaText(nextPassives[0].ehpDeltaPct, 'EHP'), formatForSkill(nextPassives[0])))})`);
       if (budgetAnoint || topAnoint) {
         const pick = budgetAnoint || topAnoint;
         bestNextMoves.push(`<strong>Anoint:</strong> ${esc(pick.name)} (${esc(joinParts(pick.costLabel, formatForSkill(pick), formatReplaces(pick)))})`);
@@ -2768,6 +2821,7 @@
                       ${deltaPill(n.ehpDeltaPct, 'EHP', 'neutral')}
                     </div>
                   </div>
+                  ${n.warnings?.length ? `<div class="warn">${esc(n.warnings.join(' '))}</div>` : ''}
                   ${n.stats?.length ? `<div class="muted" style="font-size:10.5px;padding-left:20px;">${esc(n.stats.slice(0, 2).join(' · '))}</div>` : ''}
                 </div>
               `;
@@ -2808,6 +2862,7 @@
                         <input type="checkbox" class="export-select-chk" data-exp-kind="ascendancy" data-exp-key="${esc(aKey)}" data-exp-name="${esc(an.name)}" data-exp-node-id="${esc(an.id || an.nodeId || '')}" data-exp-note="${esc(aNote)}" ${aChecked} />
                         <strong>${esc(an.name)}</strong> <span class="muted" style="font-size:10px;">(${esc(an.ascendancy)})</span>
                         ${renderHint(aNeeds)}
+                      ${an.warnings?.length ? `<span class="warn">${esc(an.warnings.join(" "))}</span>` : ""}
                       </label>
                       <div class="build-lab-metrics">
                         <span class="pob-delta-pill">${fmtDelta(an.dpsDeltaPct)} DPS</span>
@@ -2845,6 +2900,7 @@
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       <input type="checkbox" class="export-select-chk" data-exp-kind="anoints" data-exp-key="${esc(anKey)}" data-exp-name="${esc(an.name)}" data-exp-note="${esc(anNote)}" ${anChecked} title="Check to Ask Build Coach" />
                       <strong>#${idx + 1} ${esc(an.name)}</strong>
+                      ${an.warnings?.length ? `<span class="warn">${esc(an.warnings.join(" "))}</span>` : ""}
                       ${isTop ? '<span class="badge badge-gold">👑 Best Overall</span>' : ''}
                       ${an.replaces ? `<span class="muted" style="font-size:10px;">replaces ${esc(an.replaces)}</span>` : ''}
                       ${isBudget ? '<span class="pob-delta-pill">💰 Best Budget</span>' : ''}
@@ -2938,7 +2994,7 @@
         // A checked support that this filter hides must not stay in the export or the Coach question.
         for (const [key, sel] of Array.from(bState.exportSelections.supports.entries())) {
           const tier = Number(sel.tier || 0);
-          const aboveMaxTier = mt > 0 && !sel.lineage && !(tier >= 1 && tier <= mt);
+          const aboveMaxTier = mt > 0 && !sel.lineage && tier > mt;
           if (aboveMaxTier || (shownBefore.has(key) && !renderedSupportKeys.has(key))) bState.exportSelections.supports.delete(key);
         }
         updateAllExportButtons();
@@ -3786,7 +3842,7 @@
 
     function renderCoachVerifiedSimsHtml(verifiedSims) {
       if (!Array.isArray(verifiedSims) || !verifiedSims.length) return '';
-      const checks = verifiedSims.filter((v) => v.kind !== 'note');
+      const checks = verifiedSims.filter((v) => !['note', 'history'].includes(v.kind));
       const okCount = checks.filter((v) => v.ok).length;
       const rows = verifiedSims.map((v) => `
         <div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}">
@@ -3794,6 +3850,7 @@
           <span class="muted">${esc(v.summary || (v.ok ? 'Verified' : v.error || 'Failed'))}</span>
         </div>
       `).join('');
+      if (!checks.length) return `<details class="coach-sim-receipt"><summary>Chat history and notes</summary>${rows}</details>`;
       const headline = okCount ? '✓ Verified in local PoB2' : '⚠ Local PoB2 checks failed';
       return `
         <details class="coach-sim-receipt${okCount ? '' : ' failed'}">
@@ -3914,7 +3971,8 @@
     function renderCoachThread() {
       const thread = $('build-coach-thread');
       if (!thread) return;
-      const msgs = bState.memory?.chatMessages || [];
+      const msgs = [...(bState.memory?.chatMessages || [])];
+      if (unansweredQuestion) msgs.push(unansweredQuestion);
       $('build-coach-starters')?.classList.toggle('hidden', msgs.length > 0);
       if (!msgs.length) {
         thread.innerHTML = `
@@ -3932,7 +3990,7 @@
             const viaBadge = m.source === 'ask' ? ' <span class="pill" style="font-size:9px;padding:1px 5px;">via Ask AI</span>' : '';
             return `
               <div class="coach-msg user">
-                <div class="coach-msg-meta"><strong>You${viaBadge}</strong><span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span></div>
+                <div class="coach-msg-meta"><strong>You${viaBadge}</strong><span class="muted">${m.at ? localTimestamp(m.at) : ''}</span></div>
                 ${m.attachedLabels?.length ? `<div class="small gold-text" style="margin-bottom:3px;">📎 ${esc(m.attachedLabels.join(' · '))}</div>` : ''}
                 <div>${esc(m.text)}</div>
               </div>
@@ -3970,7 +4028,7 @@
             <div class="coach-msg assistant">
               <div class="coach-msg-meta">
                 <strong class="gold-text">Build Coach · ${esc(m.modelLabel || 'AI')}</strong>
-                <span class="muted">${m.at ? new Date(m.at).toLocaleTimeString() : ''}</span>
+                <span class="muted">${m.at ? localTimestamp(m.at) : ''}</span>
               </div>
               <div>${renderCleanMarkdown(m.text || '')}</div>
               ${renderGroundingHtml(m)}
@@ -4203,12 +4261,12 @@
       const parsedGoalNum = Number(rawGoalAmt);
       const hasExplicitCustomGoalBudget = isAmount(rawGoalAmt);
       // A number field with unreadable text in it reports an empty value.
-      if (!hasExplicitCustomGoalBudget && (rawGoalAmt || goalAmtInput?.validity?.badInput || !hasValidBudget())) {
+      if (goal === 'budget' && !hasExplicitCustomGoalBudget && (rawGoalAmt || goalAmtInput?.validity?.badInput || !hasValidBudget())) {
         showToast('Enter a Budget', 'The budget for Quick Goal Help needs an amount above 0.');
         goalAmtInput?.focus();
         return;
       }
-      const budgetText = hasExplicitCustomGoalBudget ? `${parsedGoalNum} ${rawGoalCur}` : getEffectiveBudget();
+      const budgetText = goal !== 'budget' ? '' : hasExplicitCustomGoalBudget ? `${parsedGoalNum} ${rawGoalCur}` : getEffectiveBudget();
       const goalMode = $('build-goal-mode-select')?.value || '';
       const turnImportedAt = bState.build?.importedAt || '';
       const turnAdviceRev = adviceRev;
@@ -4242,7 +4300,7 @@
           if (box) box.innerHTML = '<div class="small" style="color:#fcd34d;">Your build, level or settings changed while Quick Help was working, so its answer no longer fits. Click a goal again for a fresh one.</div>';
           return;
         }
-        bState.goalResult = { res, goal, customBudgetObj: hasExplicitCustomGoalBudget ? { amount: String(parsedGoalNum), currency: rawGoalCur } : null, calcRev, planOptions };
+        bState.goalResult = { res, goal, customBudgetObj: goal === 'budget' && hasExplicitCustomGoalBudget ? { amount: String(parsedGoalNum), currency: rawGoalCur } : null, calcRev, planOptions };
         renderGoalQuickResult();
       } catch (err) {
         if (myGoalRun !== goalRunSeq) return;
@@ -4409,7 +4467,11 @@
       const expectedRev = calcRev;
       const myPlanGen = shopperRunGen;
       const selectedSkillGroups = getResolvedSelectedSkillGroups();
-      if (itemObj._checkingMoreRev === expectedRev || bState.shopperPlanStale) return;
+      if (bState.shopperPlanStale) return;
+      if (itemObj._checkingMoreRev === expectedRev) {
+        itemObj._checkAgain = true;
+        return;
+      }
       if (!build?.rawXml || !selectedSkillGroups.length || !bState.engineStatus?.available || !api.pobEngineSimulateItem) return;
       const campCtx = detectCampaignContext();
       const isStale = () =>
@@ -4444,7 +4506,13 @@
           updateSingleListingBadgeDom(`${optKey}_${itemIdx}_${origIdx}`, l);
         }
       } finally {
-        if (itemObj._checkingMoreRev === expectedRev) itemObj._checkingMoreRev = null;
+        if (itemObj._checkingMoreRev === expectedRev) {
+          itemObj._checkingMoreRev = null;
+          if (!isStale() && itemObj._checkAgain) {
+            itemObj._checkAgain = false;
+            await simulateExtraListingsInLocalPob(optKey, itemIdx, itemObj);
+          }
+        }
       }
     }
 
@@ -4709,6 +4777,7 @@
         else showToast('Target Guide Not Cleared', err.message);
         return;
       }
+      if (!raw) st.textContent = '';
       if (raw) st.textContent = `✓ Linked Target Build: ${label}${unreadNote}`;
       if (bState.aiPlan) {
         bState.targetChangedNotice = bState.planTargetInput !== raw;
@@ -4818,8 +4887,8 @@
           bState.exportSelections.items.clear();
           $('build-export-drawer')?.classList.add('hidden');
         }
-        bState.aiPlan = res.plan
-          ? { ...res.plan, calcRev: turnRev, _budget: effBudget, _league: planLeague, ...(buildUpdated ? { staleAfterBuildUpdate: true } : {}) }
+        bState.aiPlan = res.importIncomplete ? null : res.plan
+          ? { ...res.plan, calcRev: turnRev, _budget: effBudget, _league: planLeague, _tradeMode: turnPlaystyle.tradeMode || 'both', ...(buildUpdated ? { staleAfterBuildUpdate: true } : {}) }
           : null;
         bState.budgetChangedNotice = effBudget !== getEffectiveBudget();
         bState.leagueChangedNotice = planLeague !== getCurrentLeague();
@@ -4848,6 +4917,13 @@
         bState.loadingPlanBudget = '';
         stopShopperElapsedTimer();
 
+        if (res.importIncomplete) {
+          st.textContent = res.plan?.summary || 'Import your equipped gear before shopping.';
+          st.classList.remove('hidden');
+          hasFailed = true;
+          renderAll();
+          return;
+        }
         // Render the finished AI plan & live Trade listings IMMEDIATELY — BEFORE persistence awaits or background PoB2 sims!
         renderAll();
         renderGoalQuickResult();
@@ -5284,10 +5360,8 @@
       const isTurnStale = () => !isTurnCharLoaded() || bState.build.importedAt !== turnImportedAt;
       const rollbackOptimisticCoachTurn = () => {
         if (source !== 'coach' || !isSameCharName(bState.build?.characterName, turnChar)) return;
-        if (userEntry && Array.isArray(bState.memory?.chatMessages)) {
-          bState.memory.chatMessages = bState.memory.chatMessages.filter(
-            (m) => !(m === userEntry || (m.role === 'user' && m.at === userEntry.at && m.text === userEntry.text))
-          );
+        if (userEntry && unansweredQuestion === userEntry) {
+          unansweredQuestion = null;
           renderCoachThread();
         }
         if (submittedCoachAttachments.length) {
@@ -5319,9 +5393,7 @@
           if (usesDraft) bState.attachments = [];
           renderCoachChips();
           unansweredQuestion = userEntry;
-          // Optimistically show user message in Coach thread immediately without mutating saved archive until turn finishes
-          bState.memory = bState.memory || {};
-          bState.memory.chatMessages = [...(bState.memory.chatMessages || []), userEntry];
+          // Keep this draft out of saves, history searches and memory rollover.
           renderCoachThread();
         }
 
@@ -5781,6 +5853,7 @@
       const looksLikeItemCompare = /\b(is this|better than what i|worth (swapping|equipping|buying)|upgrade over my|compare this)\b/i.test(q);
       const hasPastedStats = /Rarity:|Item Class:|--------/i.test(q);
       if (input && looksLikeItemCompare && bState.attachments.length === 0 && !hasPastedStats && traceEl) {
+        showToast('No Item Attached', 'Copy an item in the game and click Attach Copied Item for a PoB2 comparison.');
         traceEl.innerHTML = '💡 Tip: No item is attached to this question yet — press <strong>Ctrl+C</strong> on an item in PoE 2, click <strong>📎 Attach Copied Item</strong> above, and ask again for exact PoB2 math!';
         traceEl.classList.remove('hidden');
       }
@@ -5943,6 +6016,8 @@
           return;
         }
         st.textContent = `✅ Loaded ${importedBuild.characterName}! ${hasSelectedMainSkills() ? getLabStartHint('Running local PoB2 Lab...') : 'Select your Main Damage Skill(s) on the left panel to begin!'}`;
+        const notice = st.textContent;
+        setTimeout(() => { if (st.textContent === notice && mySession === importSessionGen) st.textContent = ''; }, 6000);
         runLocalPobLab({ forceRefreshAnoints: false, isAuto: true });
       } catch (err) {
         if (mySession === importSessionGen) st.textContent = `Could not import that PoB2 code: ${err.message}`;
@@ -6313,7 +6388,7 @@
       });
       $('build-goal-select')?.addEventListener('change', async (e) => {
         const nextGoal = normalizeSharedGoal(e.target.value);
-        if (await saveGuidanceGoalPatch({ targetContent: nextGoal })) runLabAfterChange();
+        await saveGuidanceGoalPatch({ targetContent: nextGoal });
       });
       $('build-buttons-select')?.addEventListener('change', async (e) => {
         const nextButtons = normalizeSharedButtons(e.target.value);
@@ -6323,7 +6398,7 @@
         bState.playstyle.tradeMode = e.target.value || 'both';
         await persistMemoryPatch({ playstyle: bState.playstyle });
         if (bState.aiPlan) {
-          bState.tradeModeChangedNotice = true;
+          bState.tradeModeChangedNotice = bState.aiPlan._tradeMode !== bState.playstyle.tradeMode;
           renderInstantAnalysisAndPlan();
           testListingsNewAtTop();
         }
@@ -6477,7 +6552,7 @@
               ${g.description ? `<div class="gem-tip-desc">${esc(g.description)}</div>` : ''}
               ${statsHtml}
               <div class="gem-tip-pob">
-                <strong>PoB2 Impact:</strong> ${fmtDelta(g.dpsDeltaPct)} DPS${g.manaCostDelta > 0 ? ` · +${g.manaCostDelta} mana/cast` : ''}${g.replaces ? ` · replaces ${esc(g.replaces)}` : ''}
+                <strong>PoB2 Impact:</strong> ${fmtDelta(g.dpsDeltaPct)} ${esc(g.metricLabel || 'DPS')}${g.manaCostDelta > 0 ? ` · +${g.manaCostDelta} mana/cast` : ''}${g.replaces ? ` · replaces ${esc(g.replaces)}` : ''}
                 ${g.warnings?.length ? `<div style="color:#fca5a5;margin-top:2px;">⚠ ${esc(g.warnings.join(' · '))}</div>` : ''}
               </div>
             </div>
@@ -6575,6 +6650,9 @@
 
       $('build-lab-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: false, isAuto: false, explicitRefresh: true }));
       $('build-lab-cancel-btn')?.addEventListener('click', async () => {
+        bState.pendingLabRescan = false;
+        pendingLabExplicitRefresh = false;
+        pendingLabAnointRefresh = false;
         if (api.pobEngineCancel) await api.pobEngineCancel();
       });
       $('build-lab-anoint-refresh-btn')?.addEventListener('click', () => runLocalPobLab({ forceRefreshAnoints: true, isAuto: false, explicitRefresh: true }));
@@ -6810,9 +6888,11 @@
       onSettingsChanged({ leagueChanged = false } = {}) {
         adviceRev += 1;
         if (leagueChanged) {
+          priceRequest++;
+          pricePending = null;
           bState.emotionPrices = null;
           if (bState.aiPlan) {
-            bState.leagueChangedNotice = true;
+            bState.leagueChangedNotice = bState.aiPlan._league !== getCurrentLeague();
             renderInstantAnalysisAndPlan();
           }
           if (bState.pobLab && Array.isArray(bState.pobLab.anointments) && bState.pobLab.anointments.length) {
@@ -6851,6 +6931,7 @@
           selectedMainSkills: getResolvedSelectedSkillLabels(),
           maxSupportTier: Number(bState.playstyle?.maxSupportTier || 0),
           updatedAt: b.importedAt || null,
+          confirmed: Boolean(bState.freshnessConfirmedAt && Date.now() - bState.freshnessConfirmedAt < 30 * 60_000 && getLiveCharLevel() <= Number(b.level || 0)),
           passiveCount: b.passiveNodeCount || 0,
           gearList,
           skillList,
