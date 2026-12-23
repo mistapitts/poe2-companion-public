@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
-const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
+const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason, folderProblem, inboxDirs, folderKey } = require('./inbox-folders');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -35,6 +35,12 @@ function normalizeFeatureInboxes(raw) {
     out[k] = val ? path.resolve(val) : '';
   }
   return out;
+}
+
+/** The folder of this feature's own agent, or '' if the main agent answers it. Naming the main inbox again is no own agent. */
+function ownFolder(key, { singleInbox, featureInboxes, inboxDir }) {
+  const root = singleInbox ? '' : featureInboxes[key];
+  return root && folderKey(root) !== folderKey(inboxDir) ? root : '';
 }
 
 const MAX_SCREENSHOTS = 4;
@@ -75,14 +81,18 @@ function buildAgentInstructionsData({
   const base = apiBaseUrl || 'http://127.0.0.1:4829';
   const normalizedFeatures = normalizeFeatureInboxes(featureInboxes);
   const featureRoutes = {};
+  // Whoever watches a folder sees every question in it, so features that share a folder share one agent.
+  const agentOf = {};
   for (const key of AGENT_FEATURE_KEYS) {
     const pausedReason = !singleInbox && pausedFeatures[key] ? pausedFeatures[key] : '';
     if (pausedReason) {
+      agentOf[key] = `paused ${key}`;
       featureRoutes[key] = { ...AGENT_FEATURES[key], usesCustomFolder: true, paused: true, pausedReason, inboxDir: '', questionsDir: '', answersDir: '', openQuestionsUrl: '' };
       continue;
     }
-    const customRoot = !singleInbox && normalizedFeatures[key] ? normalizedFeatures[key] : '';
+    const customRoot = ownFolder(key, { singleInbox, featureInboxes: normalizedFeatures, inboxDir });
     const fRoot = customRoot || inboxDir;
+    agentOf[key] = folderKey(fRoot);
     const fQuestions = path.join(fRoot, 'questions');
     const fAnswers = customRoot ? path.join(fRoot, 'answers') : resolvedAnswersDir;
     featureRoutes[key] = {
@@ -95,8 +105,10 @@ function buildAgentInstructionsData({
     };
   }
   const activeRoute = featureRoutes[focusFeature] || null;
-  // The main agent answers every feature that has no agent of its own.
-  const features = activeRoute ? [activeRoute.key] : AGENT_FEATURE_KEYS.filter((key) => !featureRoutes[key].usesCustomFolder);
+  const thisAgent = activeRoute ? agentOf[focusFeature] : folderKey(inboxDir);
+  const features = AGENT_FEATURE_KEYS.filter((key) => agentOf[key] === thisAgent);
+  const otherFeatures = AGENT_FEATURE_KEYS.filter((key) => !features.includes(key));
+  const labels = features.map((key) => AGENT_FEATURES[key].label).join(', ');
   const allOpenUrl = `${base}/api/agent/questions?status=open`;
   const displayInboxDir = activeRoute ? activeRoute.inboxDir : inboxDir;
   const displayQuestionsDir = activeRoute ? activeRoute.questionsDir : questionsDir;
@@ -173,15 +185,15 @@ function buildAgentInstructionsData({
   const featureRoutingMd = singleInbox
     ? `- **Routing Mode:** Single shared inbox for all features (\`${displayInboxDir}\`). You can still filter via \`?feature=askAi|goalTriage|upgradeShopper|buildCoach\` on the HTTP API.`
     : [
-        `- **Routing Mode:** Per-Feature Agent Inboxes. You answer: **${features.map((k) => AGENT_FEATURES[k].label).join(', ') || 'nothing, every feature has its own agent'}**. Leave the other features to their own agents:`,
-        ...AGENT_FEATURE_KEYS.map((k) => {
+        `- **Routing Mode:** Per-Feature Agent Inboxes. You answer: **${labels || 'nothing, every feature has its own agent'}**.${otherFeatures.length ? ' Leave the other features to their own agents:' : ''}`,
+        ...otherFeatures.map((k) => {
           const r = featureRoutes[k];
           if (r.paused) return `  - **${r.label} (\`${k}\`):** Paused, no questions are written. ${r.pausedReason}`;
           return `  - **${r.label} (\`${k}\`):** Questions \`${r.questionsDir}\` → Answers \`${r.answersDir}\` · Poll \`${r.openQuestionsUrl}\``;
         }),
       ].join('\n');
 
-  const markdown = `# PoE2 Companion — Local AI Agent Setup Instructions${activeRoute ? ` (${activeRoute.label})` : ''}
+  const markdown = `# PoE2 Companion — Local AI Agent Setup Instructions${activeRoute ? ` (${labels})` : ''}
 
 PoE2 Companion is running locally on this PC and waiting for your AI agent to answer in-game Path of Exile 2 questions!
 
@@ -197,7 +209,7 @@ ${featureRoutingMd}
 Whenever the player asks a question in the overlay, PoE2 Companion creates a new subfolder inside \`questions/\`:
 \`\`\`
 ${displayQuestionsDir}/<question_id>/
-  ├── question.json    # Structured metadata (id, feature, question, zone, buildCard, files)
+  ├── question.json    # Structured metadata (id, feature, question, zone, buildCard, league, files)
   ├── question.md      # Easy-to-read summary
   ├── item.txt         # Hovered PoE2 item text (if captured with Alt+Q / Alt+A)
   ├── screenshot.png   # Full game screenshot (if captured with Alt+S / Alt+A)
@@ -225,7 +237,7 @@ Write \`${displayAnswersDir}/<question_id>.json\`:
 - **Fetch open questions:** \`GET ${displayOpenUrl}\`
 - **Submit answer:** \`POST ${base}/api/agent/questions/<question_id>/answer\` with the JSON body above
 - **Configure custom folders:** \`POST ${base}/api/agent/config\` with \`{ "agentInboxDir": "...", "agentAnswersDir": "...", "agentSingleInbox": true, "agentFeatureInboxes": { ... } }\`
-- **Read machine-readable instructions:** \`GET ${base}/api/agent/instructions\`
+- **Read machine-readable instructions:** \`GET ${base}/api/agent/instructions${activeRoute?.usesCustomFolder ? `?feature=${focusFeature}` : ''}\`
 
 ## Live Build Coach & Path of Building 2 Tool APIs (No Plugin Needed!)
 When answering a \`buildCoach\` question (or any gear/passive/support question), **DO NOT guess DPS, EHP, or resistance numbers** — PoE2 Companion exposes its live local headless **Path of Building 2** calculation engine and **PoE 2 Trade** client right on \`${base}\` so any local subscription agent (Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor) can run exact calculations before replying!
@@ -256,7 +268,7 @@ When answering a \`buildCoach\` question (or any gear/passive/support question),
   \`{ "queryType": "skills|gems|nodes|uniques|stats", "query": "Lightning", "limit": 15 }\`
 - **Run Full PoB2 Lab Report (top supports + next passives + diagnostics):** \`POST ${base}/api/agent/pob/lab\`
 - **Live PoE 2 Trade Price Search:** \`POST ${base}/api/agent/trade/search\`
-  \`{ "itemText": "<PoE 2 item text>", "league": "Conquerors of Wraeclast" }\`
+  \`{ "itemText": "<PoE 2 item text>", "league": "<league from question.json>" }\`
 
 ### Build Coach Coaching Checklist
 1. **Verify math in PoB2 first** using the endpoints above before recommending gem swaps, passives, anoints, or gear upgrades.
@@ -515,8 +527,8 @@ class AgentInboxManager extends EventEmitter {
     if (!this.singleInbox && this.pausedFeatures[featureKey]) {
       return { featureKey, isCustom: true, pausedReason: this.pausedFeatures[featureKey], inboxDir: '', questionsDir: '', answersDir: '' };
     }
-    if (!this.singleInbox && this.featureInboxes[featureKey]) {
-      const root = path.resolve(this.featureInboxes[featureKey]);
+    const root = ownFolder(featureKey, this);
+    if (root) {
       return {
         featureKey,
         isCustom: true,
@@ -576,7 +588,7 @@ class AgentInboxManager extends EventEmitter {
     safeEnsureDir(this.answersDir);
     if (!this.singleInbox) {
       for (const fk of AGENT_FEATURE_KEYS) {
-        if (this.featureInboxes[fk]) {
+        if (ownFolder(fk, this)) {
           const target = this._resolveFeatureTarget(fk);
           safeEnsureDir(target.inboxDir);
           safeEnsureDir(target.questionsDir);
@@ -612,13 +624,16 @@ class AgentInboxManager extends EventEmitter {
   /** What the player should know about the inbox folders right now: `[{ feature, message }]`, empty when all is well. */
   getWarnings() {
     const warnings = [...this.notices];
-    const missing = (dir) => `The folder ${dir} is not available right now, so questions cannot be sent there. Reconnect it or choose another folder in AI Setup.`;
-    if (!this._dirExists(this.inboxDir)) warnings.push({ feature: 'global', message: missing(this.inboxDir) });
+    const advice = 'Questions cannot be sent until that is fixed. Reconnect the folder or choose another one in AI Setup.';
+    const mainProblem = folderProblem(...inboxDirs(this.inboxDir, this.answersDir));
+    if (mainProblem) warnings.push({ feature: 'global', message: `${mainProblem} ${advice}` });
     if (this.singleInbox) return warnings;
     for (const key of AGENT_FEATURE_KEYS) {
       const { label } = AGENT_FEATURES[key];
+      const root = ownFolder(key, this);
+      const problem = !this.pausedFeatures[key] && root ? folderProblem(...inboxDirs(root)) : '';
       if (this.pausedFeatures[key]) warnings.push({ feature: key, message: `${label} questions are paused. ${this.pausedFeatures[key]}` });
-      else if (this.featureInboxes[key] && !this._dirExists(this.featureInboxes[key])) warnings.push({ feature: key, message: `${label}: ${missing(this.featureInboxes[key])}` });
+      else if (problem) warnings.push({ feature: key, message: `${label}: ${problem} ${advice}` });
     }
     return warnings;
   }
@@ -636,20 +651,13 @@ class AgentInboxManager extends EventEmitter {
   }
 
   writeInstructionsFile() {
-    try {
-      const data = this.getInstructions();
-      fs.writeFileSync(path.join(this.inboxDir, 'AGENT_INSTRUCTIONS.md'), data.markdown, 'utf8');
-      if (!this.singleInbox) {
-        for (const fk of AGENT_FEATURE_KEYS) {
-          const customDir = this.featureInboxes[fk];
-          if (customDir && customDir.toLowerCase() !== this.inboxDir.toLowerCase()) {
-            const fData = this.getInstructions(fk);
-            fs.writeFileSync(path.join(customDir, 'AGENT_INSTRUCTIONS.md'), fData.markdown, 'utf8');
-          }
-        }
+    for (const fk of [null, ...AGENT_FEATURE_KEYS.filter((key) => ownFolder(key, this))]) {
+      const { inboxDir, markdown } = this.getInstructions(fk);
+      try {
+        fs.writeFileSync(path.join(inboxDir, 'AGENT_INSTRUCTIONS.md'), markdown, 'utf8');
+      } catch {
+        // Ignore if folder temporarily unavailable
       }
-    } catch {
-      // Ignore if folder temporarily unavailable
     }
   }
 
@@ -659,6 +667,7 @@ class AgentInboxManager extends EventEmitter {
     zone = null,
     buildCard = '',
     characterName = '',
+    league = '',
     itemText = '',
     screenshotBase64 = null,
     screenshots = [],
@@ -674,24 +683,26 @@ class AgentInboxManager extends EventEmitter {
 
     const target = this._resolveFeatureTarget(feature);
     if (target.pausedReason) throw inboxUnavailableError(target.featureKey, target.pausedReason);
+    // Checked now, because a question whose answer cannot be written would wait forever.
+    const problem = folderProblem(...inboxDirs(target.inboxDir, target.answersDir));
+    if (problem) throw inboxUnavailableError(target.featureKey, problem);
     const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const rand = Math.random().toString(36).slice(2, 6);
     const id = `q_${ts}_${rand}`;
     const qDir = path.join(target.questionsDir, id);
     try {
       this._ensureWorkspace();
-      ensureDir(target.answersDir);
       ensureDir(qDir);
       this._rememberTarget(target);
-      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, itemText, pictures, audioBase64, audioMimeType });
+      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, pictures, audioBase64, audioMimeType });
     } catch (err) {
       // The chosen folder is the only place this question may go. Nothing half-written stays behind either.
       try { fs.rmSync(qDir, { recursive: true, force: true }); } catch { /* the drive is gone */ }
-      throw inboxUnavailableError(target.featureKey, `The folder ${target.inboxDir} is not available (${err.code || err.message}).`);
+      throw inboxUnavailableError(target.featureKey, `The folder ${target.questionsDir} is not available (${err.code || err.message}).`);
     }
   }
 
-  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, itemText, pictures, audioBase64, audioMimeType }) {
+  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, pictures, audioBase64, audioMimeType }) {
     const files = { item: null, screenshot: null, screenshots: [], voice: null };
     if (itemText && String(itemText).trim()) {
       const itemPath = path.join(qDir, 'item.txt');
@@ -731,6 +742,7 @@ class AgentInboxManager extends EventEmitter {
       zone: zone || null,
       buildCard: String(buildCard || '').trim(),
       characterName: String(characterName || '').trim() || null,
+      league: String(league || '').replace(/\s+/g, ' ').trim().slice(0, 100) || null,
       hasItem: Boolean(files.item),
       hasScreenshot: files.screenshots.length > 0,
       screenshotCount: files.screenshots.length,
@@ -751,6 +763,7 @@ class AgentInboxManager extends EventEmitter {
       `- **Created:** ${meta.createdAt}`,
       `- **Current PoE2 Zone:** ${meta.zone || 'Unknown'}`,
       meta.buildCard ? `- **Character / Build:** ${meta.buildCard}` : null,
+      meta.league ? `- **League (Trade searches and prices):** ${meta.league}` : null,
       '',
       '## Question',
       meta.question || '(See attached voice clip / screenshot / item file below)',

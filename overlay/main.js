@@ -42,6 +42,7 @@ const {
   readVerisiumScope,
   readPoe2DialogueLogStatus,
 } = require('./verisium-tracker');
+const { endLogin, isVerisiumScopeOf, returnCredits, startCredits, takeBackCredits, withoutLogRecords } = require('./login-credits');
 const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
@@ -160,6 +161,7 @@ const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell })
 let pobBridge = null;
 let logWatcher = null;
 let latestCharacterUpdate = null; // sent again whenever the renderer (re)loads
+let otherPlayersOfLogin = new Set(); // lower-case names the log showed that are not the player's
 let diagLog = null;
 let acceptedServicesStarted = false;
 let acceptedServicesStart = null;
@@ -176,6 +178,8 @@ function getDefaultClientConfig() {
     buildCard: '',
     autoCharacter: null,
     characterBefore: null, // the one on screen before this login, in case the log names another player first
+    creditsBefore: null, // the progress the named character had before this login, for the same case
+    creditsTaken: {}, // what was taken back, per name, in case that was the mistake
     characterProgress: {},
     verisiumProgress: {},
     verisiumProgressByScope: {},
@@ -347,7 +351,7 @@ function saveClientConfig(patch) {
     },
     dangerFilters: patch.dangerFilters !== undefined ? patch.dangerFilters : current.dangerFilters,
     characterProgress: patch.characterProgress !== undefined
-      ? { ...(current.characterProgress || {}), ...patch.characterProgress }
+      ? Object.fromEntries(Object.entries({ ...current.characterProgress, ...patch.characterProgress }).filter(([, entry]) => entry))
       : (current.characterProgress || {}),
     hudLayout: patch.hudLayout
       ? {
@@ -369,20 +373,42 @@ function saveClientConfig(patch) {
   return next;
 }
 
-function createLocalPobService() {
-  const resolveXml = (payload = {}) => {
-    const raw = String(payload?.rawXml || '').trim();
-    if (raw) return raw;
-    if (!pobBridge) return '';
-    const charName = String(payload?.characterName || loadClientConfig()?.autoCharacter?.name || '').trim();
-    return pobBridge.loadSavedBuild(charName)?.rawXml || '';
+// The tools the player's own AI agents can use. An agent that names no character works on a question that was asked
+// lately, so it gets the character that question is about, who need not be the one being played by now.
+const AGENT_WORK_MS = 2 * 60 * 60 * 1000;
+
+function createLocalPobService(listOpenQuestions) {
+  const findCharacter = (given) => {
+    const name = String(given || '').trim();
+    if (name) return { name };
+    const active = String(loadClientConfig()?.autoCharacter?.name || '').trim();
+    const byKey = (names) => new Map(names.map((n) => String(n || '').trim()).filter(Boolean).map((n) => [n.toLowerCase(), n]));
+    const recent = listOpenQuestions().filter((q) => Date.now() - Date.parse(q.createdAt) < AGENT_WORK_MS);
+    const asked = byKey(recent.map((q) => q.characterName || active));
+    if (asked.size > 1) return { error: `The open questions are about different characters. Send characterName with one of: ${[...byKey([...asked.values(), active]).values()].join(', ')}.` };
+    return { name: [...asked.values()][0] || active };
+  };
+  const calculate = (run, { isAboutCharacter = true } = {}) => async (payload = {}) => {
+    let xml = String(payload?.rawXml || '').trim();
+    let characterName = String(payload?.characterName || '').trim();
+    if (!xml) {
+      const { name, error } = findCharacter(characterName);
+      if (error && isAboutCharacter) return { ok: false, error };
+      const build = pobBridge?.loadSavedBuild(name || loadClientConfig()?.autoCharacter?.name);
+      xml = build?.rawXml || '';
+      characterName = build?.characterName || name;
+    }
+    if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
+    const result = await run(xml, { ...payload, characterName });
+    return characterName ? { ...result, characterName } : result;
   };
 
   return {
     getAvailability: () => pobEngine.getAvailability(),
     getCharacterSnapshot: (characterName = '') => {
       const cfg = loadClientConfig();
-      const targetName = String(characterName || cfg?.autoCharacter?.name || '').trim();
+      const { name: targetName, error } = findCharacter(characterName);
+      if (error) return { ok: false, error };
       const build = pobBridge ? pobBridge.loadSavedBuild(targetName) : null;
       const analysis = build ? analyzeBuild(build) : null;
       const memory = pobBridge ? pobBridge.loadCharacterMemory(build?.characterName || targetName) : null;
@@ -412,31 +438,12 @@ function createLocalPobService() {
         memory,
       };
     },
-    runLabReport: async (payload = {}) => {
-      const xml = resolveXml(payload);
-      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-      return pobEngine.runLabReport(xml, payload);
-    },
-    simulateWhatIf: async (payload = {}) => {
-      const xml = resolveXml(payload);
-      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-      return pobEngine.simulateWhatIf(xml, payload);
-    },
-    simulateItem: async (payload = {}) => {
-      const xml = resolveXml(payload);
-      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-      return pobEngine.simulateItem(xml, payload);
-    },
-    simulateBundle: async (payload = {}) => {
-      const xml = resolveXml(payload);
-      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-      return pobEngine.simulateBundle(xml, payload);
-    },
-    queryPobData: async (payload = {}) => {
-      const xml = resolveXml(payload);
-      if (!xml) return { ok: false, error: 'No saved PoB2 build XML found yet. Ask the player to import their character from Path of Building 2 first.' };
-      return pobEngine.queryPobData(xml, payload);
-    },
+    runLabReport: calculate((xml, payload) => pobEngine.runLabReport(xml, payload)),
+    simulateWhatIf: calculate((xml, payload) => pobEngine.simulateWhatIf(xml, payload)),
+    simulateItem: calculate((xml, payload) => pobEngine.simulateItem(xml, payload)),
+    simulateBundle: calculate((xml, payload) => pobEngine.simulateBundle(xml, payload)),
+    // Gems, passives and uniques are the same for everybody. A build only has to be open to look them up.
+    queryPobData: calculate((xml, payload) => pobEngine.queryPobData(xml, payload), { isAboutCharacter: false }),
   };
 }
 
@@ -447,7 +454,7 @@ async function startEmbeddedLocalApi() {
     dataDir,
     kbDir,
     localAuthToken: localApiToken,
-    pobService: createLocalPobService(),
+    pobService: createLocalPobService(() => agentInbox.listQuestions({ status: 'open' })),
     safeStorage,
     isLegalAccepted: () => hasCurrentLegalAcceptance(loadClientConfig()),
   });
@@ -900,7 +907,7 @@ async function captureScreenSnipFromUser() {
     return {
       ok: false,
       needsManualPaste: true,
-      error: 'A new picture is on your clipboard, but PoE2 Companion could not confirm that it is this snip, so it was not used. If it is the one you want, paste it with Ctrl+V.',
+      error: 'PoE2 Companion could not confirm that the picture on your clipboard is this snip, so it was not used. If it is the one you want, paste it with Ctrl+V.',
     };
   }
   if (snip.status !== 'captured') {
@@ -1488,7 +1495,7 @@ function createWindow() {
 
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch((err) => console.error(`The app window did not load: ${err.message}`));
   mainWindow.webContents.once('did-finish-load', () => {
     // NEVER turn interactive or fire IPC here before renderer init() registers its listeners
     // (otherwise the fullscreen transparent window captures all desktop clicks with no UI shown!).
@@ -1677,32 +1684,63 @@ async function initializeAcceptedServices(cfg) {
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
     isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
   });
+  const saveCredits = (patch) => {
+    const saved = saveClientConfig(patch);
+    if (!patch.verisiumProgressByScope) return;
+    // The page skips a reward that it still shows as credited.
+    const { cfg, wasdDetected, effectivePriceCheckKey } = resolveAndSyncPriceCheckHotkey(saved, { persist: false });
+    notifyRendererClientConfig(cfg, wasdDetected, effectivePriceCheckKey);
+  };
+  const noteOtherPlayers = (login) => {
+    login.otherPlayers.forEach((name) => otherPlayersOfLogin.add(name));
+    const patch = takeBackCredits(loadClientConfig(), login);
+    if (patch) saveCredits(patch);
+  };
+  logWatcher.on('login-ended', (login) => {
+    noteOtherPlayers(login);
+    const patch = returnCredits(loadClientConfig(), login);
+    if (patch) saveCredits(patch);
+  });
   logWatcher.on('zone', ({ zone, initial }) => {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial });
   });
-  logWatcher.on('character-reset', ({ path: nextPath, reason, otherPlayers = [] }) => {
+  logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '' }) => {
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
+    noteOtherPlayers({ otherPlayers, since });
     // Another log file means another installation. In every other case the player most likely goes on with
     // the same character, so it stays on screen with its build, and is credited again once the log names it.
     // If the log had named another player by mistake, the character from before this login comes back.
     const { autoCharacter, characterBefore } = loadClientConfig();
     const known = reason === 'path-changed' ? null
-      : [autoCharacter, characterBefore].find((ch) => ch?.name && !otherPlayers.includes(ch.name.toLowerCase()));
+      : [autoCharacter, characterBefore].find((ch) => ch?.name && !otherPlayersOfLogin.has(ch.name.toLowerCase()));
     const unconfirmed = known ? { ...known, identityConfirmed: false } : null;
     const isNewLogin = reason === 'character-select' || reason === 'path-changed';
-    saveClientConfig({ autoCharacter: unconfirmed, ...(isNewLogin ? { characterBefore: null } : {}) });
+    saveClientConfig({
+      autoCharacter: unconfirmed,
+      ...(isNewLogin ? { characterBefore: null } : {}),
+      // At the start of the app this can be the login of the last run. The times in the log tell.
+      ...(isNewLogin && !initial ? endLogin(loadClientConfig(), strangers) : {}),
+    });
     latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
-  logWatcher.on('character', (ch, { isNewLogin }) => {
+  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now }) => {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
-    const { autoCharacter, characterBefore } = loadClientConfig();
+    otherPlayersOfLogin.clear();
+    noteOtherPlayers({ otherPlayers, since });
+    const cfgNow = loadClientConfig();
+    const { autoCharacter, characterBefore } = cfgNow;
     const previous = autoCharacter || {};
     const sameCharacter = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
     latestCharacterUpdate = { ...(sameCharacter ? previous : {}), ...ch, identityConfirmed: true };
     const isReplaced = !sameCharacter && previous.name && (isNewLogin || !characterBefore);
-    saveClientConfig({ autoCharacter: latestCharacterUpdate, ...(isReplaced ? { characterBefore: previous } : {}) });
+    saveCredits({
+      autoCharacter: latestCharacterUpdate,
+      ...(isReplaced ? { characterBefore: previous } : {}),
+      // After a restart of the app the login may still be the same one. The times in the log tell.
+      ...startCredits(cfgNow, ch.name, { strangers, since, now, isNewLogin: isNewLogin && !ch.initial }),
+    });
     // A guided import that is waiting for the player's Copy is meant for the character they are playing.
     pobBridge.currentCharacterHint = latestCharacterUpdate.name;
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
@@ -1874,7 +1912,8 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('verisium:merge', (_e, { scopeKey = 'default|all', incoming = {} } = {}) => {
     const curCfg = loadClientConfig();
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const merged = mergeVerisiumMaps(readVerisiumScope(curCfg, safeKey), incoming);
+    const isOtherPlayers = [...otherPlayersOfLogin].some((name) => isVerisiumScopeOf(safeKey, name));
+    const merged = mergeVerisiumMaps(readVerisiumScope(curCfg, safeKey), isOtherPlayers ? withoutLogRecords(incoming) : incoming);
     const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: merged } });
     return { ok: true, scopeKey: safeKey, progress: merged, clientConfig: saved };
   });
@@ -1885,6 +1924,9 @@ function registerAcceptedRuntimeIpc() {
     const prev = (allProg[safeKey] && typeof allProg[safeKey] === 'object')
       ? allProg[safeKey]
       : { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
+    // A credit from the log can still be on its way when its owner turns out to be another player.
+    const isFromPlayerOrPob = patch.manualToggle || patch.allowQuestRewind || patch.autoAddSource === 'pob2';
+    if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
 
     const visitedMap = new Map();
     for (const z of [...(prev.visitedZones || []), ...(Array.isArray(patch.addVisitedZones) ? patch.addVisitedZones : []), ...(Array.isArray(patch.visitedZones) ? patch.visitedZones : [])]) {
@@ -2392,7 +2434,7 @@ function registerAcceptedRuntimeIpc() {
       return { ok: false, error: err.message || 'The .build file could not be saved.' };
     }
   });
-  ipcMain.handle('overlay:read-clipboard', () => clipboardIo.readText());
+  ipcMain.handle('overlay:read-clipboard', async () => (await clipboardIo.readText()) ?? '');
   ipcMain.handle('overlay:read-clipboard-image', async () => {
     try {
       const img = (await clipboardIo.readImage())?.image;

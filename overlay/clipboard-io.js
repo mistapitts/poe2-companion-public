@@ -10,11 +10,12 @@ const DECODABLE_IMAGE_TYPES = ['image/png', 'image/jpeg'];
  */
 function createClipboardIo({ clipboard, nativeImage }) {
   return {
+    // Resolves null when the clipboard could not be read. That says nothing about what is on it.
     async readText() {
       try {
         return String((await clipboard.readText()) || '');
       } catch {
-        return '';
+        return null;
       }
     },
 

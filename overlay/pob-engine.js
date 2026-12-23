@@ -4,7 +4,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { isPob2BuildXml } = require('../hub/pob-parser');
-const { QUERY_TYPES, GEM_ACTIONS, normalizeGemChange, normalizeQueryType } = require('../hub/coach-sim-schema');
+const { QUERY_TYPES, findSimProblem, normalizeGemChange, normalizeQueryType } = require('../hub/coach-sim-schema');
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -25,7 +25,14 @@ const NEGATIVE_DISCOVERY_TTL_MS = 5000;
 const WORKER_EXIT_GRACE_MS = 2000;
 const MAX_JOB_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-const MAX_GEM_CHANGES = 8;
+
+/** Puts what PoB2 could not apply first among the warnings, so nobody takes the numbers for the whole request. */
+function withLeftOutWarning(res) {
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const leftOut = [...list(res?.unapplied), ...list(res?.skippedItems).map((it) => `${it.slot || `Item ${it.index}`} (${it.reason})`)];
+  if (!leftOut.length) return res;
+  return { ...res, warnings: [`Not included in these numbers: ${leftOut.join('; ')}`, ...list(res.warnings)] };
+}
 
 function encodeXmlToPobCode(xmlText = '') {
   if (!isPob2BuildXml(xmlText)) return '';
@@ -666,7 +673,9 @@ if ($rc -ne 0) {
       ...it,
       itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
     }));
-    return this.sendCommand({
+    const emptyAt = cleanItems.findIndex((it) => !it.itemText);
+    if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
+    const res = await this.sendCommand({
       cmd: 'SIMULATE_BUNDLE',
       xml,
       items: cleanItems,
@@ -677,37 +686,29 @@ if ($rc -ne 0) {
       farmingGoal,
       selectedSkillGroups: this.normalizeSkillGroupTargets(selectedSkillGroups),
     }, 30000);
+    return withLeftOutWarning(res);
   }
 
   async simulateWhatIf(xml, req = {}) {
-    const cleanItems = Array.isArray(req.items)
-      ? req.items.slice(0, 6).map((it) => ({
-          slot: String(it?.slot || ''),
-          itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
-        })).filter((it) => it.itemText)
-      : undefined;
     // Leaving out a change that cannot be used would return numbers for something nobody asked about.
-    const requestedGemChanges = Array.isArray(req.gemChanges) ? req.gemChanges : [];
-    if (requestedGemChanges.length > MAX_GEM_CHANGES) {
-      return { ok: false, error: `One calculation takes at most ${MAX_GEM_CHANGES} gem changes.` };
-    }
-    const gemChanges = requestedGemChanges.map(normalizeGemChange);
-    const invalidAt = gemChanges.indexOf(null);
-    if (invalidAt >= 0) {
-      return {
-        ok: false,
-        error: `Gem change ${invalidAt + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), and a toggle without gemName needs skillGroupIndex.`,
-      };
-    }
+    const problem = findSimProblem(req);
+    if (problem) return { ok: false, error: problem };
+    const cleanItem = (it) => ({ slot: String(it?.slot || ''), itemText: sanitizePoe2ItemTextForPob(it?.itemText || '') });
+    const items = (req.items || []).map(cleanItem);
+    const emptyAt = items.findIndex((it) => !it.itemText);
+    if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
+    // The worker looks at the single item only when there is no list.
+    if (items.length && req.itemText) items.push(cleanItem(req));
+    const gemChanges = (req.gemChanges || []).map(normalizeGemChange);
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
       xml,
-      addNodeNames: Array.isArray(req.addNodeNames) ? req.addNodeNames.slice(0, 12) : [],
-      removeNodeNames: Array.isArray(req.removeNodeNames) ? req.removeNodeNames.slice(0, 12) : [],
+      addNodeNames: (req.addNodeNames || []).filter((name) => name.trim()),
+      removeNodeNames: (req.removeNodeNames || []).filter((name) => name.trim()),
       anointNotable: typeof req.anointNotable === 'string' ? req.anointNotable.trim().slice(0, 100) : '',
       slot: req.slot || '',
       itemText: sanitizePoe2ItemTextForPob(req.itemText || ''),
-      items: cleanItems && cleanItems.length ? cleanItems : undefined,
+      items: items.length ? items : undefined,
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
@@ -729,7 +730,7 @@ if ($rc -ne 0) {
       res.pobShareCode = encodeXmlToPobCode(res.exportedXml);
       if (!req.exportXml) delete res.exportedXml;
     }
-    return res;
+    return withLeftOutWarning(res);
   }
 
   async queryPobData(xml, req = {}) {

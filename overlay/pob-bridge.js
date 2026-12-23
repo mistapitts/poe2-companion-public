@@ -6,7 +6,7 @@ const { spawn } = require('child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
 const {
-  looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild,
+  POB_PARSER_VERSION, looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild,
   hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
 } = require('../hub/pob-parser');
 const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
@@ -202,9 +202,14 @@ function savedBuildOwner(build) {
   return String(build?.characterName || '').trim() || `${build?.className || 'exile'}_${build?.level || 1}`;
 }
 
+// Builds saved by older versions hold the hash only in their XML.
+function savedCharacterHash({ pobCharacterHash, rawXml }) {
+  return pobCharacterHash || (String(rawXml || '').match(/<Import\b[^>]*\blastCharacterHash="([0-9a-f]{40})"/i)?.[1] || '').toLowerCase();
+}
+
 // What PoB2 would keep as the hash of this build's character, or '' while nobody knows which one it is.
-function characterHashOf({ characterName, pobCharacterHash = '' }) {
-  return isUnnamedCharacterLabel(characterName) ? pobCharacterHash : hashCharacterName(characterName);
+function characterHashOf(build) {
+  return isUnnamedCharacterLabel(build.characterName) ? savedCharacterHash(build) : hashCharacterName(build.characterName);
 }
 
 // A character never changes class and never loses levels.
@@ -269,17 +274,26 @@ function applyPendingQuickEdits(parsed, { gear = {}, skills = [] } = {}) {
 
 /**
  * Quick gear edits recorded on a saved build. Versions before the edit log existed wrote the pasted
- * item straight into its slot with the item name doubling as the base type, so an item like that which
- * the XML does not have in the same slot is one of those edits.
+ * item straight into its slot, with the item name doubling as the base type. Items read from the XML
+ * always say which sockets they have, so those edits can still be told apart.
  */
 function pendingQuickGear(saved, parsed) {
-  if (saved.pendingQuickEdits) return { ...(saved.pendingQuickEdits.gear || {}) };
   const gear = {};
   for (const [slot, item] of Object.entries(saved.equipped || {})) {
-    const xmlItem = parsed.equipped?.[slot];
-    if (item?.name && item.name === item.baseType && xmlItem && xmlItem.name !== item.name) gear[slot] = item;
+    const isQuickEdit = item?.name && item.name === item.baseType && !('sockets' in item);
+    if (isQuickEdit && parsed.equipped?.[slot]?.name !== item.name) gear[slot] = item;
   }
-  return gear;
+  return { ...gear, ...saved.pendingQuickEdits?.gear };
+}
+
+/** The same for quick skill edits: gems read from the XML always carry a skill id. */
+function pendingQuickSkills(saved) {
+  const logged = Array.isArray(saved.pendingQuickEdits?.skills) ? saved.pendingQuickEdits.skills : [];
+  const loggedNames = new Set(logged.map(quickSkillKey));
+  const unlogged = (Array.isArray(saved.skills) ? saved.skills : []).filter((skill) => (
+    quickSkillKey(skill) && !loggedNames.has(quickSkillKey(skill)) && !skill.gems?.some((gem) => 'skillId' in gem)
+  ));
+  return [...unlogged, ...logged];
 }
 
 function buildGuideSteps({ needsAuth }) {
@@ -367,10 +381,12 @@ class Pob2Bridge {
     this.statusMessage = '';
     this.statusTone = '';
     this.importedName = '';
-    this.lastClipboardSnapshot = '';
+    // What the clipboard held at the last look; null until it could be read once.
+    this.lastClipboardSnapshot = null;
     this.lastClipSeq = null;
     this.importInFlight = false;
     this.sessionGen = 0;
+    this.sessionStartedAt = 0;
     this.knownBuildFileMtimes = new Map();
     this.trackTimer = null;
     this.watchTimer = null;
@@ -470,7 +486,8 @@ class Pob2Bridge {
     const charHintAtStart = this.currentCharacterHint;
     this.importInFlight = true;
     try {
-      const clip = String(clipOverride !== null ? clipOverride : await clipboardIo.readText()).trim();
+      const copied = clipOverride !== null ? clipOverride : await clipboardIo.readText();
+      const clip = String(copied || '').trim();
       if (gen !== this.sessionGen || !this.sessionActive || this.completed) return false;
       if (clip) {
         if (looksLikePobCode(clip)) {
@@ -510,7 +527,9 @@ class Pob2Bridge {
         const fileImported = await this._checkBuildsFolderForChanges(gen, charHintAtStart);
         if (fileImported) return true;
         if (gen !== this.sessionGen) return false;
-        this.statusMessage = 'Clipboard is empty — click "Generate" and then "Copy" in Path of Building 2 first!';
+        this.statusMessage = copied === null
+          ? 'Another program is using the clipboard right now. Click "Import Copied Build" again in a moment.'
+          : 'Clipboard is empty — click "Generate" and then "Copy" in Path of Building 2 first!';
         this.statusTone = 'error';
         this._pushGuideState();
         return false;
@@ -530,7 +549,9 @@ class Pob2Bridge {
         if (!f.toLowerCase().endsWith('.xml')) continue;
         const full = path.join(dir, f);
         const st = fs.statSync(full);
-        const prevMtime = this.knownBuildFileMtimes.get(full) || 0;
+        // A file the first look missed (locked, or PoB2's folder setting changed since) is only new if it was
+        // written during this session.
+        const prevMtime = this.knownBuildFileMtimes.get(full) ?? this.sessionStartedAt;
         if (st.mtimeMs > prevMtime) {
           this.knownBuildFileMtimes.set(full, st.mtimeMs);
           const xml = fs.readFileSync(full, 'utf8');
@@ -557,7 +578,7 @@ class Pob2Bridge {
               level: parsed.level || 1,
               className: parsed.ascendClassName || parsed.className || 'Exile',
               mainSkillName: parsed.mainSkillName || '',
-              pobCharacterHash: parsed.pobCharacterHash || '',
+              pobCharacterHash: savedCharacterHash(parsed),
               importedAt: parsed.importedAt || null,
             };
           } catch {
@@ -573,8 +594,7 @@ class Pob2Bridge {
 
   _upgradeSavedBuildIfStale(saved) {
     if (!saved || typeof saved !== 'object') return saved;
-    let changed = false;
-    if (saved.rawXml && Number(saved.parserVersion || 0) < 2) {
+    if (saved.rawXml && Number(saved.parserVersion || 0) < POB_PARSER_VERSION) {
       try {
         // Explicitly preserve saved.characterName during legacy migration so an XML with a different
         // characterName attribute can NEVER overwrite another character's independently saved build!
@@ -586,7 +606,7 @@ class Pob2Bridge {
         if (reparsed) {
           const edits = applyPendingQuickEdits(reparsed, {
             gear: pendingQuickGear(saved, reparsed),
-            skills: saved.pendingQuickEdits?.skills || [],
+            skills: pendingQuickSkills(saved),
           });
           // Only what the XML describes is replaced; everything else on the saved build is the player's.
           const upgraded = {
@@ -612,59 +632,6 @@ class Pob2Bridge {
       } catch {
         // non-fatal; return original saved build
       }
-    }
-    if (saved.rawXml && !saved.pobQuestBuffs) {
-      try {
-        saved.pobQuestBuffs = extractPobQuestRewards(saved.rawXml, saved.level);
-        changed = true;
-      } catch {
-        // non-fatal
-      }
-    }
-    // Migrate legacy note-only Quick Skill entries against the source XML so stale numeric indices
-    // can NEVER resolve to an unrelated XML socket group during PoB2 simulation!
-    if (saved.rawXml && Array.isArray(saved.skills) && saved.skills.length > 0) {
-      try {
-        const xmlParsed = parsePobXml(saved.rawXml, { characterNameHint: saved.characterName || '' });
-        const xmlSkills = Array.isArray(xmlParsed?.skills) ? xmlParsed.skills : [];
-        const xmlByIndex = new Map(xmlSkills.map((sk) => [Number(sk.index), String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase()]));
-        const xmlNames = new Set(xmlSkills.map((sk) => String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase()).filter(Boolean));
-        const pendingNames = new Set(
-          (Array.isArray(saved.pendingQuickEdits?.skills) ? saved.pendingQuickEdits.skills : [])
-            .map((sk) => String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase())
-            .filter(Boolean)
-        );
-        let skillsMigrated = false;
-        const migratedSkills = saved.skills.map((sk) => {
-          if (!sk || typeof sk !== 'object') return sk;
-          const skName = String(sk?.activeSkill?.name || sk?.label || '').trim().toLowerCase();
-          const idxNum = Number(sk.index);
-          const hasNumericIdx = Number.isInteger(idxNum) && idxNum > 0;
-          const matchesXmlAtIndex = hasNumericIdx && xmlByIndex.has(idxNum) && xmlByIndex.get(idxNum) === skName;
-          const isExplicitNote = Boolean(sk.pendingNoteOnly || sk.quickNoteOnly || (skName && pendingNames.has(skName) && !xmlNames.has(skName)));
-          const mismatchedNote = Boolean(hasNumericIdx && skName && !matchesXmlAtIndex && !xmlNames.has(skName));
-          if ((isExplicitNote || mismatchedNote) && (!sk.pendingNoteOnly || hasNumericIdx)) {
-            skillsMigrated = true;
-            return { ...sk, pendingNoteOnly: true, index: null };
-          }
-          return sk;
-        });
-        if (skillsMigrated) {
-          saved.skills = migratedSkills;
-          if (Array.isArray(saved.pendingQuickEdits?.skills)) {
-            saved.pendingQuickEdits = {
-              ...saved.pendingQuickEdits,
-              skills: saved.pendingQuickEdits.skills.map((sk) => (sk && typeof sk === 'object' ? { ...sk, pendingNoteOnly: true, index: null } : sk)),
-            };
-          }
-          changed = true;
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-    if (changed) {
-      try { this.saveBuild(saved); } catch { /* ignore */ }
     }
     return saved;
   }
@@ -701,12 +668,12 @@ class Pob2Bridge {
     const label = this.listSavedBuilds().find((item) => isUnnamedCharacterLabel(item.characterName) && item.pobCharacterHash === hash)?.characterName;
     if (!label) return null;
     const build = { ...readJsonFile(this._characterFile(label, '.json')), characterName };
-    if (typeof this.saveBuild(build) !== 'string') return null;
+    // The memory goes first: once the build has the real name, nothing asks for the label's memory again.
     const [oldMemory, newMemory] = [label, characterName].map((name) => this._characterFile(name, '.memory.json'));
-    if (fs.existsSync(oldMemory) && !fs.existsSync(newMemory)) {
-      this._writeCharacterMemory({ ...this.loadCharacterMemory(label), characterName });
-      fs.rmSync(oldMemory);
-    }
+    const hasMemoryToMove = fs.existsSync(oldMemory) && !fs.existsSync(newMemory);
+    if (hasMemoryToMove) this._writeCharacterMemory({ ...this.loadCharacterMemory(label), characterName });
+    if (typeof this.saveBuild(build) !== 'string') return null;
+    if (hasMemoryToMove) fs.rmSync(oldMemory);
     fs.rmSync(this._characterFile(label, '.json'));
     return build;
   }
@@ -1906,7 +1873,7 @@ class Pob2Bridge {
     });
     this.guideWindow.setAlwaysOnTop(true, 'screen-saver');
     this.guideWindow.setIgnoreMouseEvents(true, { forward: true });
-    this.guideWindow.loadFile(path.join(__dirname, 'pob-guide.html'));
+    this.guideWindow.loadFile(path.join(__dirname, 'pob-guide.html')).catch((err) => console.error(`The PoB2 guide window did not load: ${err.message}`));
     this.guideWindow.webContents.once('did-finish-load', () => {
       this._pushGuideState();
     });
@@ -2011,8 +1978,10 @@ class Pob2Bridge {
 
     // Take the clipboard baseline before the session goes live, sequence number first: a Copy that
     // lands between the two reads then still counts as new on the next check.
-    const baselineSeq = await this._readClipboardSequence();
-    const baselineText = await clipboardIo.readText();
+    const startedAt = Date.now();
+    let baselineSeq = await this._readClipboardSequence();
+    let baselineText = await clipboardIo.readText();
+    if (this._isLentText(baselineText)) [baselineSeq, baselineText] = [null, null];
     if (activeGen !== this.sessionGen) return { ok: false, error: 'Superseded by a newer guide session.' };
 
     const alreadyAuthed = isPobAuthenticated(this.customDir);
@@ -2028,6 +1997,8 @@ class Pob2Bridge {
     this.lastBoundsKey = '';
     this.lastClipSeq = baselineSeq;
     this.lastClipboardSnapshot = baselineText;
+    this.lastClipboardLoans = this.winInput?.clipboardLoans;
+    this.sessionStartedAt = startedAt;
     this._snapshotBuildFiles();
     this._createGuideWindow();
 
@@ -2095,6 +2066,11 @@ class Pob2Bridge {
     return this.winInput.getClipboardSequenceNumber().catch(() => null);
   }
 
+  // A chat command is on the clipboard, and what the player copied is still to be put back.
+  _isLentText(clip) {
+    return Boolean(this.winInput?.isBorrowingClipboard || (clip && clip.trim() === this.winInput?.lentText));
+  }
+
   async _watchTick(activeGen) {
     const isLive = () => this.sessionActive && !this.completed && activeGen === this.sessionGen;
     if (!isLive()) return;
@@ -2113,12 +2089,17 @@ class Pob2Bridge {
     // Leave the baseline alone while a manual import is running, so a copy made meanwhile is still
     // seen as new afterwards.
     if (!isLive() || this.importInFlight) return;
-    const seqChanged = curSeq !== null && this.lastClipSeq !== null && curSeq !== this.lastClipSeq;
-    const textChanged = Boolean(clip && clip !== this.lastClipboardSnapshot);
-    if (seqChanged || textChanged) {
+    // An unreadable clipboard says nothing: whatever is on it is judged at the next look.
+    if (clip !== null && !this._isLentText(clip)) {
+      // After a chat command the app puts the player's text back, which is no new copy.
+      const isPutBack = this.winInput?.clipboardLoans !== this.lastClipboardLoans && clip === this.lastClipboardSnapshot;
+      const seqChanged = !isPutBack && curSeq !== null && this.lastClipSeq !== null && curSeq !== this.lastClipSeq;
+      // Without an earlier look there is nothing to compare with, and the text may be days old.
+      const textChanged = this.lastClipboardSnapshot !== null && clip !== this.lastClipboardSnapshot;
       if (curSeq !== null) this.lastClipSeq = curSeq;
       this.lastClipboardSnapshot = clip;
-      if (clip && looksLikePobCode(clip)) {
+      this.lastClipboardLoans = this.winInput?.clipboardLoans;
+      if ((seqChanged || textChanged) && looksLikePobCode(clip)) {
         const ok = await this.importFromClipboardNow({ manualTrigger: false, clipOverride: clip });
         if (ok || !isLive()) return;
         // Show visible feedback instead of silently swallowing errors!

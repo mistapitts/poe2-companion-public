@@ -5,6 +5,7 @@ const { redactText, isSecretKey, isIdentityKey, isNestedIdentityKey } = require(
 
 const MAX_DIAGNOSTIC_EVENTS = 250;
 const MAX_DETAIL_LEN = 320;
+const MAX_VALUE_LEN = 800;
 const MAX_BUNDLE_JSON_BYTES = 110_000;
 
 const ALLOWLISTED_CONFIG_KEYS = new Set([
@@ -35,8 +36,8 @@ const OS_USERNAMES = (() => {
 })();
 
 /** `names` are the character names this PC knows about; they are removed wherever they appear. */
-function redactSecretStrings(raw, names = []) {
-  return redactText(raw, { names, usernames: OS_USERNAMES, style: 'log' });
+function redactSecretStrings(raw, names = [], maxLength = Infinity) {
+  return redactText(raw, { names, usernames: OS_USERNAMES, style: 'log', maxLength });
 }
 
 function sanitizeValue(val, depth = 0, keyName = '', { names = [], identity = false } = {}) {
@@ -50,10 +51,7 @@ function sanitizeValue(val, depth = 0, keyName = '', { names = [], identity = fa
     const hasContent = typeof val === 'string' ? val.trim().length > 0 : Boolean(val);
     return hasContent ? '[REDACTED:SET]' : '[REDACTED:EMPTY]';
   }
-  if (typeof val === 'string') {
-    const cleaned = redactSecretStrings(val, names);
-    return cleaned.length > 800 ? `${cleaned.slice(0, 800)}...[truncated ${cleaned.length} chars]` : cleaned;
-  }
+  if (typeof val === 'string') return redactSecretStrings(val, names, MAX_VALUE_LEN);
   if (typeof val === 'number' || typeof val === 'boolean') return val;
   if (depth >= 5) return '[MAX_DEPTH]';
   // `character: { name, level }` and `characters: ['A', 'B']` keep their shape but lose the names.
@@ -97,7 +95,7 @@ function summarizeCharacterProgress(progressMap = {}) {
 
 function summarizeSavedBuild(build, names = []) {
   if (!build || typeof build !== 'object') return null;
-  const clean = (value, max) => redactSecretStrings(String(value || ''), names).slice(0, max);
+  const clean = (value, max) => redactSecretStrings(value || '', names, max);
   const skills = Array.isArray(build.skills) ? build.skills : [];
   const equippedList = Array.isArray(build.items)
     ? build.items
@@ -185,12 +183,12 @@ function sanitizeEventEntry(raw, names = []) {
   if (!raw || typeof raw !== 'object') return null;
   const entry = {
     ts: typeof raw.ts === 'string' ? raw.ts.slice(0, 32) : new Date().toISOString(),
-    source: redactSecretStrings(String(raw.source || 'app'), names).slice(0, 24),
-    action: redactSecretStrings(String(raw.action || 'event'), names).slice(0, 64),
+    source: redactSecretStrings(raw.source || 'app', names, 24),
+    action: redactSecretStrings(raw.action || 'event', names, 64),
   };
   if (raw.detail !== null && raw.detail !== undefined) {
     if (typeof raw.detail === 'string') {
-      entry.detail = redactSecretStrings(raw.detail, names).slice(0, MAX_DETAIL_LEN);
+      entry.detail = redactSecretStrings(raw.detail, names, MAX_DETAIL_LEN);
     } else {
       entry.detail = sanitizeValue(raw.detail, 1, '', { names });
     }
@@ -242,12 +240,12 @@ function fitBundleToByteCap(bundle, maxBytes = MAX_BUNDLE_JSON_BYTES) {
   });
 }
 
-function sanitizeRuntimeForLog(runtime = {}, names = []) {
+function sanitizeRuntimeForLog(runtime = {}, names = [], isCharacterKnown = false) {
   if (!runtime || typeof runtime !== 'object') return {};
   const pobSt = runtime.pobStatus && typeof runtime.pobStatus === 'object' ? runtime.pobStatus : null;
   const engSt = runtime.pobEngineStatus && typeof runtime.pobEngineStatus === 'object' ? runtime.pobEngineStatus : null;
   return {
-    currentZone: runtime.currentZone ? redactSecretStrings(String(runtime.currentZone), names).slice(0, 120) : null,
+    currentZone: runtime.currentZone ? redactSecretStrings(runtime.currentZone, names, 120) : null,
     clientLogFound: Boolean(runtime.clientLogFound),
     poe2Running: Boolean(runtime.poe2Running),
     poe2Focused: Boolean(runtime.poe2Focused),
@@ -257,13 +255,14 @@ function sanitizeRuntimeForLog(runtime = {}, names = []) {
       authenticated: Boolean(pobSt.authenticated),
       hasSavedBuild: Array.isArray(pobSt.savedBuilds) && pobSt.savedBuilds.length > 0,
       savedBuildCount: Array.isArray(pobSt.savedBuilds) ? pobSt.savedBuilds.length : 0,
-      hasBuildForCurrentCharacter: Boolean(pobSt.hasCurrentChar),
+      // Without a known character the app offers any saved build, which says nothing about the current one.
+      hasBuildForCurrentCharacter: isCharacterKnown && Boolean(pobSt.hasCurrentChar),
       stateCode: pobSt.stateCode ? String(pobSt.stateCode) : null,
     } : null,
     pobEngineStatus: engSt ? {
       available: Boolean(engSt.available),
       version: engSt.pobVersion ? String(engSt.pobVersion) : null,
-      reason: engSt.reason ? redactSecretStrings(String(engSt.reason), names).slice(0, 200) : null,
+      reason: engSt.reason ? redactSecretStrings(engSt.reason, names, 200) : null,
     } : null,
   };
 }
@@ -377,7 +376,7 @@ class DiagnosticLogRecorder {
         node: process.versions?.node || null,
         uptimeSec: Math.round(process.uptime()),
       },
-      runtime: sanitizeRuntimeForLog(runtime || {}, names),
+      runtime: sanitizeRuntimeForLog(runtime || {}, names, Boolean(clientConfig?.autoCharacter?.name || rendererState?.characterName)),
       savedConfig: sanitizeClientConfigForLog(clientConfig || {}, names),
       savedBuild: summarizeSavedBuild(savedBuild, names),
       rendererState: sanitizeRendererStateForLog(rendererState || {}, names),

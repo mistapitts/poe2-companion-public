@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
-const { CharacterTracker, PLAYER_CHAT_RE, readLevelUp, readLogMessage, readZone } = require('./client-log-lines');
+const { CharacterTracker, PLAYER_CHAT_RE, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
 const { parseVerisiumLine } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
@@ -370,6 +370,8 @@ class ClientLogWatcher extends EventEmitter {
   _forgetSession() {
     this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
     this.currentZone = '';
+    this._loginSince = ''; // when this login began, or how far back it is known
+    this._lastTime = '';
     this._forgetRewards();
   }
 
@@ -642,22 +644,36 @@ class ClientLogWatcher extends EventEmitter {
     let loggedOut = false;
     let zone = '';
     const earned = [];
+    let earnedBeforeLogin = 0;
 
     for (const line of text.split(/\r?\n/)) {
       const message = readLogMessage(line);
       if (!message) continue;
 
+      this._lastTime = readLogTime(line) || this._lastTime;
+      this._loginSince ||= this._lastTime;
       const change = this._player.read(message);
       if (change === 'logged-out') {
+        // Said now, because what comes next belongs to another login.
+        const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
+        if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: [...this._player.otherPlayers], player, since: this._loginSince, until: this._lastTime });
+        this._loginSince = this._lastTime;
         loggedOut = true;
         resetReason = 'character-select';
         zone = '';
         this.currentZone = '';
         this._forgetRewards();
+        earnedBeforeLogin = earned.length;
         continue;
       }
       if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
-      if (change === 'named' && this.character.name !== this._rewardedName) {
+      const isAnotherName = change === 'named' && this.character.name !== this._rewardedName;
+      if (change === 'mistaken' || isAnotherName) {
+        // What this chunk already gave to the name before was not theirs.
+        const unnamed = earned.splice(earnedBeforeLogin).filter(({ event }) => event.unverifiedCharacter);
+        earned.push(...unnamed);
+      }
+      if (isAnotherName) {
         this._rewardedName = this.character.name;
         for (const { type, event } of this._rewards) {
           earned.push({ type, event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
@@ -683,12 +699,13 @@ class ClientLogWatcher extends EventEmitter {
     // Listeners hear who is playing first, then where, then what was earned. Otherwise a reset would wipe
     // a zone that was entered after it, or a reward could reach the previous character.
     const now = this.character;
+    const login = { otherPlayers: this._player.notPlaying, strangers: [...this._player.otherPlayers], since: this._loginSince };
     if (!now && (before || unnamedReason)) {
-      this.emit('character-reset', { path: this.filePath, reason: resetReason, otherPlayers: [...this._player.otherPlayers] });
+      this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
     const newlyNamed = Boolean(now && (!before || loggedOut || now.name !== before.name));
     if (now && (newlyNamed || now.className !== before.className || now.level !== before.level)) {
-      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial });
+      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._lastTime, ...login });
     }
     const here = zone || this.currentZone;
     if (here && (here !== this.currentZone || newlyNamed)) {

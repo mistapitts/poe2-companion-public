@@ -157,8 +157,10 @@ test('RC14 P2 a budget stays in its own currency when its exchange rate is unkno
   const poor = await call('/api/build/advise', { build: BUILD, budget: '10 chaos' });
   assert.deepEqual(net.caps(), [], '10 chaos is 0.2 ex at the real rate, which no Trade cap can express');
   assert.match(poor.body.plan.shoppingOptions.A.items[0].tradeSearchNote, /worth less than 1 Exalted Orb/);
+  net.log.length = 0;
   const unreadable = await call('/api/build/advise', { build: BUILD, budget: 'a lot' });
-  assert.match(unreadable.body.plan.shoppingOptions.A.items[0].tradeSearchNote, /could not be read as an amount/);
+  assert.deepEqual([unreadable.status, net.count('ai')], [400, 0]);
+  assert.match(unreadable.body.error, /could not be read as an amount/);
 });
 
 test('RC14 P2 the items of one option together never cost more than the budget, with or without a rate', async (t) => {

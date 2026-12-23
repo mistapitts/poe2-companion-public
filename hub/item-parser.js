@@ -431,7 +431,9 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         continue;
       }
 
-      const modType = pendingMeta?.typeOverride || detectModType(line);
+      let modType = pendingMeta?.typeOverride || detectModType(line);
+      // A skill that the base itself grants takes up no affix slot.
+      if (modType === 'explicit' && !pendingMeta && /^Grants Skill:/i.test(line)) modType = 'implicit';
       const parsedMod = normalizeModTemplate(line);
       if (!parsedMod.text) continue;
       const fractured = !!pendingMeta?.fractured || /\(fractured\)/i.test(line);

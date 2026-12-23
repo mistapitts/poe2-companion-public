@@ -66,7 +66,8 @@ function unsupportedFolderReason(raw) {
 /** Creates the folder if needed and tries to write to it. Returns why that is not possible, or ''. */
 function unusableFolderReason(dir, onCreated = () => {}) {
   try {
-    const firstCreated = fs.mkdirSync(dir, { recursive: true });
+    // Windows refuses to make a drive root such as D:\, also when it exists.
+    const firstCreated = fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? '' : fs.mkdirSync(dir, { recursive: true });
     // Windows returns it with a \\?\ prefix.
     if (firstCreated) onCreated({ dir, firstCreated: firstCreated.replace(/^\\\\\?\\/, '') });
     const probe = path.join(dir, `.poe2_write_probe_${process.pid}.tmp`);
@@ -76,6 +77,33 @@ function unusableFolderReason(dir, onCreated = () => {}) {
   } catch (err) {
     if (err.code === 'EEXIST' || err.code === 'ENOTDIR') return 'This path is a file, not a folder.';
     return `The app cannot open or write to this folder (${err.code || err.message}).`;
+  }
+}
+
+/**
+ * What is wrong with the first of these folders that cannot be used right now, or ''. Names that folder: it can be the
+ * answers folder that is gone while the inbox itself is fine.
+ */
+function folderProblem(...dirs) {
+  for (const dir of dirs) {
+    const reason = unsupportedFolderReason(dir) || unusableFolderReason(path.resolve(dir));
+    if (reason) return `The folder ${dir} cannot be used. ${reason}`;
+  }
+  return '';
+}
+
+/** The folders of an inbox. Its agent reads questions from one and writes answers to the other. */
+function inboxDirs(root, answersDir = '') {
+  return [root, path.join(root, 'questions'), answersDir || path.join(root, 'answers')];
+}
+
+/** The same for every spelling of a folder: letter case, short names and links. */
+function folderKey(dir) {
+  const resolved = path.resolve(dir);
+  try {
+    return fs.realpathSync.native(resolved).toLowerCase();
+  } catch {
+    return resolved.toLowerCase();
   }
 }
 
@@ -91,7 +119,7 @@ function listConfiguredFolders(cfg) {
   const answersDir = String(cfg.agentAnswersDir || '').trim();
   const folders = [{
     field: 'agentInboxDir', feature: 'global', path: inboxDir, active: true,
-    use: [inboxDir, path.join(inboxDir, 'questions'), ...(answersDir ? [] : [path.join(inboxDir, 'answers')])],
+    use: answersDir ? inboxDirs(inboxDir).slice(0, 2) : inboxDirs(inboxDir),
   }];
   if (answersDir) folders.push({ field: 'agentAnswersDir', feature: 'global', path: answersDir, active: true, use: [answersDir] });
   for (const key of AGENT_FEATURE_KEYS) {
@@ -99,7 +127,7 @@ function listConfiguredFolders(cfg) {
     if (!root) continue;
     folders.push({
       field: `agentFeatureInboxes.${key}`, feature: key, path: root, active: cfg.agentSingleInbox === false,
-      use: [root, path.join(root, 'questions'), path.join(root, 'answers')],
+      use: inboxDirs(root),
     });
   }
   return folders;
@@ -129,6 +157,7 @@ function findInvalidInboxes(cfg) {
 /**
  * Turns saved settings into ones the app can start with, whatever they contain. The main inbox falls back to a
  * local folder. A feature with its own folder is paused instead: its questions were meant for one agent only.
+ * It is not paused for a folder that is only missing right now, because that one works again once it is back.
  */
 function resolveInboxSettings(cfg, fallbackDirs) {
   const notices = [];
@@ -136,16 +165,15 @@ function resolveInboxSettings(cfg, fallbackDirs) {
   let inboxDir = String(cfg.agentInboxDir || '').trim() || getDefaultInboxDir();
   let answersDir = String(cfg.agentAnswersDir || '').trim();
 
-  const inboxReason = unsupportedFolderReason(inboxDir);
-  if (inboxReason) {
-    const rejected = inboxDir;
-    inboxDir = fallbackDirs.find((dir) => !unsupportedFolderReason(dir));
-    notices.push({ feature: 'global', message: `Your agent inbox ${rejected} cannot be used. ${inboxReason} Until then, questions go to ${inboxDir}.` });
+  const answersProblem = answersDir ? folderProblem(answersDir) : '';
+  if (answersProblem) answersDir = '';
+  const inboxProblem = folderProblem(...inboxDirs(inboxDir, answersDir));
+  if (inboxProblem) {
+    inboxDir = fallbackDirs.find((dir) => !folderProblem(...inboxDirs(dir, answersDir))) || fallbackDirs.find((dir) => !unsupportedFolderReason(dir));
+    notices.push({ feature: 'global', message: `Agent inbox: ${inboxProblem} Until that is fixed, questions go to ${inboxDir}.` });
   }
-  const answersReason = answersDir ? unsupportedFolderReason(answersDir) : '';
-  if (answersReason) {
-    notices.push({ feature: 'global', message: `Your answers folder ${answersDir} cannot be used. ${answersReason} Until then, answers are read from ${path.join(inboxDir, 'answers')}.` });
-    answersDir = '';
+  if (answersProblem) {
+    notices.push({ feature: 'global', message: `Answers folder: ${answersProblem} Until that is fixed, answers are read from ${path.join(inboxDir, 'answers')}.` });
   }
 
   const singleInbox = cfg.agentSingleInbox !== false;
@@ -167,6 +195,9 @@ module.exports = {
   fallbackInboxDirs,
   unsupportedFolderReason,
   unusableFolderReason,
+  folderProblem,
+  inboxDirs,
+  folderKey,
   findInvalidInboxes,
   resolveInboxSettings,
 };

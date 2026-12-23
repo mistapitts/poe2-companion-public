@@ -15,6 +15,11 @@
   // The lookups the local PoB2 worker implements (`queryPobData` in pob_worker.lua).
   const QUERY_TYPES = ['skills', 'gems', 'nodes', 'uniques', 'stats'];
   const GEM_ACTIONS = ['add', 'remove', 'swap', 'toggle', 'setLevel'];
+  // More than this is refused, never cut off: numbers without part of the request answer another question.
+  const MAX_PER_CALCULATION = {
+    gemChanges: [8, 'gem changes'], items: [6, 'items'], addNodeNames: [12, 'passives to add'], removeNodeNames: [12, 'passives to remove'],
+  };
+  const MAX_PER_PASS = 6;
 
   // Everyday names models use for those five lookups.
   const QUERY_TYPE_ALIASES = {
@@ -118,6 +123,22 @@
     return isPlainObject(entry) && Boolean(text(entry.itemText) || text(entry.listingId));
   }
 
+  /** Why a calculation could not include every change `req` asks for, or '' when it can. */
+  function findSimProblem(req) {
+    for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
+      if (req[field] && !Array.isArray(req[field])) return `"${field}" has to be a list.`;
+      if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
+    }
+    const badGem = (req.gemChanges || []).findIndex((change) => !normalizeGemChange(change));
+    if (badGem >= 0) {
+      return `Gem change ${badGem + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), and a toggle without gemName needs skillGroupIndex.`;
+    }
+    const badItem = (req.items || []).findIndex((entry) => !isValidItemEntry(entry));
+    if (badItem >= 0) return `Item ${badItem + 1} has no item text.`;
+    const hasBadNode = [...(req.addNodeNames || []), ...(req.removeNodeNames || [])].some((name) => typeof name !== 'string');
+    return hasBadNode ? 'Passives have to be given by name.' : '';
+  }
+
   function isValidCoachSimRequest(sr) {
     if (!isPlainObject(sr)) return false;
     // A missing kind means "whatif"; any other unknown kind is rejected.
@@ -140,5 +161,17 @@
     );
   }
 
-  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, normalizeKind, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest };
+  /** Splits an AI's requests into those one pass runs and the others, which the player and the AI are told about. */
+  function planSimPass(requests) {
+    const list = Array.isArray(requests) ? requests : [];
+    const usable = list.filter(isValidCoachSimRequest);
+    const run = usable.slice(0, MAX_PER_PASS);
+    const notRun = list.filter((sr) => !run.includes(sr)).map((sr) => ({
+      label: (text(sr?.label) || text(sr?.queryType) || 'PoB2 Check').slice(0, 80),
+      error: usable.includes(sr) ? `Not calculated: one pass runs at most ${MAX_PER_PASS} checks.` : 'Not calculated: the request was incomplete.',
+    }));
+    return { run, notRun };
+  }
+
+  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, normalizeKind, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
 }));

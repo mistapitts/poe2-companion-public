@@ -2,6 +2,8 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
+// Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
+const POB_PARSER_VERSION = 3;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1367,7 +1369,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     || unnamedCharacterLabel({ ...buildAttrs, ascendClassName, pobCharacterHash });
 
   return {
-    parserVersion: 2,
+    parserVersion: POB_PARSER_VERSION,
     importedAt: new Date().toISOString(),
     source: 'pob2',
     characterName: resolvedCharName,
@@ -1503,10 +1505,26 @@ const POE2_FALLBACK_STAT_IDS = {
 
 const PLACEHOLDER_UNIQUE_NAME_RE = /^(?:tbd|todo|to\s+be\s+determined|pending|placeholder|n\/a|na|none|null|unknown|any|various|\?+|-+|\.+)$/i;
 
-function normalizeUniqueName(raw) {
-  const clean = typeof raw === 'string' ? raw.trim() : '';
-  if (!clean || PLACEHOLDER_UNIQUE_NAME_RE.test(clean)) return '';
-  return clean;
+// Models also write "Headhunter, Heavy Belt", "Headhunter (Corrupted)" or "Headhunter - Heavy Belt". No unique name
+// contains any of these marks; a hyphen inside a name has no spaces around it.
+const UNIQUE_NAME_END_RE = /\s*[,;:|()[\]"\u201c\u201d]\s*|\s+[-\u2013\u2014/]\s+/;
+const UNIQUE_VARIANT_RE = /\b(double\s+corrupted|corrupted|uncorrupted|reliquary|foil|runemastered|runeforged|foulborn|replica|anointed)\b/gi;
+
+/** The name alone, as the trade site knows it, or '' if there is none. */
+function normalizeUniqueName(raw, baseType = '') {
+  const base = String(baseType || '').trim().toLowerCase();
+  const parts = (typeof raw === 'string' ? raw : '').split(UNIQUE_NAME_END_RE).map((part) => part.trim()).filter(Boolean);
+  let name = parts.find((part) => part.toLowerCase() !== base && !/^unique\b/i.test(part)) || '';
+  name = name.replace(/^(?:(?:double\s+)?corrupted|uncorrupted|foil|anointed)\s+/i, '');
+  // "Headhunter Heavy Belt". A base of one word ("Ring") can be the end of the name itself.
+  if (base.includes(' ') && name.toLowerCase().endsWith(` ${base}`)) name = name.slice(0, -base.length).trim();
+  return PLACEHOLDER_UNIQUE_NAME_RE.test(name) ? '' : name;
+}
+
+/** The versions ("Corrupted", "Foil") this text asks for that the item's name and title do not mention. */
+function missingUniqueVariants(text, ...known) {
+  const mentioned = known.join(' ').toLowerCase();
+  return [...String(text || '').matchAll(UNIQUE_VARIANT_RE)].map(([word]) => word).filter((word) => !mentioned.includes(word.toLowerCase()));
 }
 
 function isUniqueItemCard(item) {
@@ -1720,6 +1738,8 @@ function inferDesiredStatScope(statKey, { category = '', baseType = '', title = 
   return null;
 }
 
+const scopesAgree = (...scopes) => new Set(scopes.filter(Boolean)).size <= 1;
+
 function getCandidateScope(cand) {
   const text = String(cand?.text || '').toLowerCase();
   if (/\(local\)/.test(text)) return 'local';
@@ -1740,7 +1760,7 @@ function fallbackStatId(key, desiredScope, category) {
   if (key === '#% more spell damage') return MORE_SPELL_DAMAGE_IDS[category] || null;
   if (desiredScope === 'local' && Object.hasOwn(POE2_FALLBACK_LOCAL_ID_FOR_KEY, key)) return POE2_FALLBACK_LOCAL_ID_FOR_KEY[key];
   const id = Object.hasOwn(POE2_FALLBACK_STAT_IDS, key) ? POE2_FALLBACK_STAT_IDS[key] : null;
-  return desiredScope === 'global' && getCandidateScope({ id }) === 'local' ? null : id;
+  return scopesAgree(desiredScope, getCandidateScope({ id })) ? id : null;
 }
 
 /**
@@ -1748,10 +1768,8 @@ function fallbackStatId(key, desiredScope, category) {
  * also `listed` as fractured can roll on a normal item; one that is not belongs to unique items or implicits.
  */
 function pickStatCandidate(candidates, key, { scope = null, category = '', listed = candidates } = {}) {
-  const inScope = scope
-    ? candidates.filter((c) => getCandidateScope(c) === scope || (scope === 'global' && getCandidateScope(c) !== 'local'))
-    : candidates;
-  const pool = inScope.length || scope === 'global' ? inScope : candidates;
+  const local = scope === 'local' ? candidates.filter((c) => getCandidateScope(c) === 'local') : [];
+  const pool = local.length ? local : candidates.filter((c) => scopesAgree(scope, getCandidateScope(c)));
   const usual = statIdCore(fallbackStatId(key, scope, category));
   const canRoll = new Set(listed.filter((c) => c.type === 'fractured').map((c) => statIdCore(c.id)));
   const usualFirst = [...pool.filter((c) => statIdCore(c.id) === usual), ...pool.filter((c) => canRoll.has(statIdCore(c.id))), ...pool];
@@ -1765,8 +1783,6 @@ function findTradeStatId(key, rawText, statsIndex, scope, category) {
   // Shorthand is for single stats only (never compound phrases like "+80 Life + 30% Fire Res"!)
   return fallbackStatId(key, scope, category) || (isCompoundModPhrase(rawText) ? null : fallbackStatId(shorthandStatText(key), scope, category));
 }
-
-const scopesAgree = (...scopes) => new Set(scopes.filter(Boolean)).size <= 1;
 
 /**
  * An id is used exactly as given or not at all. It has to be an official id, mean the stat its
@@ -1814,6 +1830,10 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
     if (scopesAgree(explicitScope, itemScope)) statId = findTradeStatId(key, rawInputText, loadedIndex, explicitScope || itemScope, context.category);
   }
   if (!statId) return null;
+  // The official list marks local stats, so one without the mark is not what "(Local)" asks for.
+  const listed = loadedIndex?.get(key);
+  const official = Array.isArray(listed) ? listed.find((c) => c.id === statId) : null;
+  if (explicitScope === 'local' && getCandidateScope(official || { id: statId }) !== 'local') return null;
   // Preserve explicit zero and negative numeric bounds (never drop max: 0 or signed bounds!)
   const value = {};
   if (parsed.min !== null && parsed.min !== undefined && Number.isFinite(parsed.min)) value.min = parsed.min;
@@ -1978,14 +1998,9 @@ function buildUpgradeTradeQuery({
         /(?:>=|<=|>|<)\s*\d/.test(lbl) ||
         /(?:\b\d+\s*\+|\+\s*\d+|\d+\s*%|\b\d+\s*-\s*\d+)/i.test(lbl);
     };
-    const titleVariantRe = /\b(double\s+corrupted|corrupted|uncorrupted|reliquary|foil|runemastered|runeforged|foulborn|replica|anointed)\b/gi;
-    const uNameLower = uName.toLowerCase();
-    for (const tm of String(title || '').matchAll(titleVariantRe)) {
-      const tok = String(tm[1] || '').trim();
-      if (tok && !uNameLower.includes(tok.toLowerCase())) {
-        requestedModCount += 1;
-        recordUnresolved(`${tok} variant (${String(title).trim()})`);
-      }
+    for (const variant of missingUniqueVariants(title, uName)) {
+      requestedModCount += 1;
+      recordUnresolved(`${variant} variant (${String(title).trim()})`);
     }
     for (const m of [...(Array.isArray(targetMods) ? targetMods : []), ...(Array.isArray(targetStats) ? targetStats : [])]) {
       const lbl = labelOf(m);
@@ -2623,6 +2638,12 @@ function floorPrice(value) {
   return Number((Math.floor(Number((value * scale).toPrecision(12))) / scale).toPrecision(12));
 }
 
+/** Keeps five digits: at most a hundredth of a percent less. */
+function floorDigits(value) {
+  const scale = 10 ** (4 - Math.floor(Math.log10(value)));
+  return Number((Math.floor(Number((value * scale).toPrecision(12))) / scale).toPrecision(12));
+}
+
 const BUDGET_PRESETS = {
   '<20 ex': { label: '< 20 ex', currency: 'exalted', amount: 20, saveUp: [21, 60] },
   '1-5 div': { label: '1–5 div', currency: 'divine', amount: 5, saveUp: [6, 12] },
@@ -2864,7 +2885,7 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
   if (key === 'C') {
     const { saveUpCurrency: currency, saveUpMin: minPrice, saveUpMax } = budgetCap;
     const asked = askedPriceIn(currency, item.priceCurrency ? askedCurrency : currency);
-    const maxPrice = asked ? floorPrice(Math.min(asked, saveUpMax * 1.5)) : 0;
+    const maxPrice = !asked ? 0 : asked <= saveUpMax * 1.5 ? floorDigits(asked) : floorPrice(saveUpMax * 1.5);
     return { ...result, currency, minPrice, maxPrice: maxPrice > minPrice ? maxPrice : saveUpMax };
   }
 
@@ -2886,12 +2907,185 @@ function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remai
   const most = isTracked ? left - (slots - 1) * Math.min(evenShare, total * 0.2) : evenShare;
   const asked = askedPriceIn(unit, askedCurrency);
   const target = asked ? Math.min(asked, most) : evenShare;
+  // A price of the plan that fits is searched for as it is, any other limit as a round number.
+  const isAsPlanned = Boolean(asked) && asked <= most * (1 + 1e-9);
 
-  if (unit !== 'exalted') return { ...result, currency: unit, maxPrice: floorPrice(target) };
+  if (unit !== 'exalted') return { ...result, currency: unit, maxPrice: isAsPlanned ? floorDigits(target) : floorPrice(target) };
   if (rate && target >= rate && (askedCurrency === 'divine' || target >= rate * 1.2)) {
-    return { ...result, currency: 'divine', maxPrice: floorPrice(target / rate) };
+    return { ...result, currency: 'divine', maxPrice: (isAsPlanned ? floorDigits : floorPrice)(target / rate) };
   }
-  return { ...result, currency: 'exalted', maxPrice: target >= 1 ? Math.floor(target) : floorPrice(target) };
+  const round = isAsPlanned ? floorDigits : target >= 1 ? Math.floor : floorPrice;
+  return { ...result, currency: 'exalted', maxPrice: round(target) };
+}
+
+const priceText = (amount, currency) => `${amount} ${{ exalted: 'ex', divine: 'div' }[currency] || currency}`;
+
+/** The most that a cost such as "2-3 div" stands for, or null if that is open or its currency is missing. */
+function readCostText(raw) {
+  const text = String(raw || '').trim();
+  return /[a-z]/i.test(text) && !/[+>]/.test(text) ? readBudgetText(text) : null;
+}
+
+function pricesInText(text) {
+  const prices = String(text || '').replace(/(\d),(?=\d{3})/g, '$1').matchAll(/(\d+(?:\.\d+)?)(k?)\+?(?:\s*|-)(mirrors?|div(?:ines?|s)?|ex(?:a|alts?|alted)?|chaos orbs?)\b/gi);
+  return [...prices].map(([, amount, thousands, currency]) => ({ amount: Number(amount) * (thousands ? 1000 : 1), currency: tradeCurrencyId(currency) }));
+}
+
+/** Leaves out the sentences with a price that does not pass `fits`. What saving up would buy may cost more. */
+function withoutOtherPrices(text, fits, readPrices) {
+  const isFine = (sentence) => /\b(?:option c|sav(?:e|ing) (?:up|for|towards?))\b/i.test(sentence) || readPrices(sentence).every(fits);
+  const sentences = text.split(/(?<=[.!?])\s+|\n+/);
+  return sentences.every(isFine) ? text : sentences.filter(isFine).join(' ');
+}
+
+/**
+ * Makes an AI plan say what its Trade searches really ask for: every item costs at most its share of the budget, a
+ * total is the sum of its items, and no text names a higher price. Option C is what the player saves up for instead.
+ * Returns the price limits of each item.
+ */
+function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRatesMap = null }) {
+  const limits = new Map();
+  const worth = ({ amount, currency }) => amount * (exaltedRateFromMap(currencyRatesMap, currency) ?? NaN);
+  const isWithin = (cost, limit, tolerance = 1e-9) => (cost.currency === limit.currency ? cost.amount <= limit.amount * (1 + tolerance) : worth(cost) <= worth(limit) * (1 + tolerance));
+  const ROUNDING = 1e-4; // the most that floorDigits takes off
+  const countsInExalted = budgetCap.maxExalted !== null;
+  const budget = countsInExalted ? { amount: budgetCap.maxExalted, currency: 'exalted' } : { amount: budgetCap.maxAmount, currency: budgetCap.currency };
+  const inBudgetCurrency = (cost) => (cost.currency === budget.currency ? cost.amount : countsInExalted ? worth(cost) : NaN);
+  /** "20 ex (~0.07 div)" names one price twice. The second one is rounded, so it says nothing about the budget. */
+  const withoutConversions = (text) => String(text || '').replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
+    const [second, ...others] = pricesInText(inner);
+    const first = pricesInText(all.slice(0, start)).at(-1);
+    if (!first || !second || others.length || !/^\W*(?:(?:about|approx\w*|roughly|around|or|currently)\W+)?\d[\d.,]*k?[\s-]*[a-z]+(?: orbs?)?\W*$/i.test(inner)) return whole;
+    const ratio = worth(second) / worth(first);
+    return ratio < 0.75 || ratio > 1.34 ? whole : ''; // without a rate nothing speaks against it
+  });
+  const reword = (holder, field, fits, fallback = '') => {
+    if (!holder[field] || typeof holder[field] !== 'string') return;
+    holder[field] = withoutOtherPrices(holder[field], fits, (sentence) => pricesInText(withoutConversions(sentence))) || fallback;
+  };
+  /** The dearest of some prices, as far as the rates allow to compare them. */
+  const dearest = (prices) => prices.filter(Boolean).reduce((best, price) => (
+    !best || Number.isNaN(inBudgetCurrency(best)) || inBudgetCurrency(price) > inBudgetCurrency(best) ? price : best), null);
+  const sumOf = (prices) => prices.reduce((sum, price) => sum + (price ? inBudgetCurrency(price) : NaN), 0); // NaN if any is unknown
+  /** What an item costs in total, and `estimate` without the `extras` that come on top, as in "15 ex + 10 ex crafting". */
+  const readPlannedPrices = (item) => {
+    const text = withoutConversions(item.estimatedCost).trim();
+    if (/^\W*(?:free\b|no cost\b|0(?:\.0+)?(?![\d.]))/i.test(text)) return { isFree: true, cost: { ...budget, amount: 0 } };
+    const parts = text.split(/(?:\+|&|\bplus\b|\band\b)(?=\D{0,12}\d)/i);
+    const [first, ...more] = parts.map((part) => (/[+>]/.test(part) ? null : dearest([readCostText(part), ...pricesInText(part)])));
+    const isOpen = !first || more.includes(null); // such as "4+ div"
+    const estimate = isOpen ? null : first;
+    const extras = isOpen ? [] : more;
+    const inText = pricesInText(text);
+    const amount = positiveNumber(item.maxPrice);
+    const currency = tradeCurrencyId(item.priceCurrency) || inText.find((price) => price.amount === amount)?.currency || estimate?.currency;
+    const asked = amount && currency ? { amount, currency } : null;
+    const cost = extras.length ? { ...budget, amount: sumOf([estimate, ...extras]) } : estimate || asked;
+    return { estimate, extras, extrasText: extras.length ? ` + ${text.slice(parts[0].length).replace(/^(?:\+|&|plus|and)\s*/i, '')}` : '', cost, highest: dearest([asked, estimate]), openPrices: isOpen ? inText : [] };
+  };
+  /** The same price in a currency that every search can be limited in. */
+  const inSearchCurrency = (price) => (['exalted', 'divine', budget.currency].includes(price.currency) || Number.isNaN(inBudgetCurrency(price))
+    ? price : { amount: inBudgetCurrency(price), currency: budget.currency });
+  let isAnyLowered = false;
+
+  for (const key of ['A', 'B', 'C', 'D']) {
+    const option = plan.shoppingOptions?.[key];
+    if (!option || !Array.isArray(option.items)) continue;
+    option.items = option.items.filter((item) => item && typeof item === 'object').slice(0, key === 'B' ? 3 : 2);
+    const { items } = option;
+    // All items of an option together stay inside the budget. Without a verified rate it is counted in its own currency.
+    let remaining = key === 'C' ? null : budget.amount;
+    let isLowered = false;
+    const costs = [];
+    const planned = items.map(readPlannedPrices);
+    const isAffordable = key !== 'C' && sumOf(planned.map(({ cost }) => cost)) <= budget.amount * (1 + 1e-9);
+    for (const [idx, item] of items.entries()) {
+      const { isFree, estimate, extras, extrasText, cost, highest, openPrices } = planned[idx];
+      if (isFree) {
+        limits.set(item, { isFree });
+        item.maxPrice = 0;
+        continue;
+      }
+      let price = highest && inSearchCurrency(highest);
+      // A plan that fits as a whole stays as it is: every item may cost what the later ones leave over.
+      const onTop = sumOf(extras) || 0;
+      const later = planned.slice(idx + 1);
+      const setAside = onTop + (isAffordable ? sumOf(later.map((other) => other.cost)) : sumOf(later.flatMap((other) => other.extras || [])) || 0);
+      const room = remaining - setAside > budget.amount * 1e-9 ? remaining - setAside : 0; // sums leave binary noise
+      if (isAffordable && inBudgetCurrency(price) > room) price = { ...price, amount: price.amount * (room / inBudgetCurrency(price)) };
+      const limit = normalizeShoppingItemPrice({
+        item: price ? { ...item, maxPrice: price.amount, priceCurrency: price.currency } : item,
+        key,
+        itemCount: items.length,
+        [countsInExalted ? 'remainingBudgetEx' : 'remainingBudgetNative']: remaining === null ? null : room,
+        remainingItems: isAffordable ? 1 : items.length - idx,
+        budgetCap,
+        divineExaltedRate,
+      });
+      limits.set(item, limit);
+      const most = { amount: limit.maxPrice, currency: limit.currency };
+      const isKept = Boolean(estimate) && isWithin(estimate, most, ROUNDING) && (!limit.minPrice || isWithin({ ...most, amount: limit.minPrice }, cost));
+      if (remaining !== null && !limit.insufficientBudget) {
+        const cap = countsInExalted && limit.currency === 'divine' ? limit.maxPrice * divineExaltedRate : limit.maxPrice;
+        remaining -= onTop + (isKept ? Math.max(cap, inBudgetCurrency(estimate)) : cap);
+      }
+      const isUnclear = extras.length > 0 && Number.isNaN(cost.amount);
+      if (key !== 'C' && (isUnclear || [estimate || cost, ...openPrices].some((planned) => planned && !isWithin(planned, most, ROUNDING)))) isLowered = true;
+      if (!isKept) {
+        item.estimatedCost = limit.insufficientBudget ? 'Above your budget'
+          : `${limit.minPrice ? `${limit.minPrice}–` : 'up to '}${priceText(most.amount, most.currency)}${extrasText}`;
+      }
+      item.maxPrice = most.amount;
+      item.priceCurrency = most.currency;
+      costs.push(isKept ? estimate : most, ...(limit.insufficientBudget ? [] : extras));
+    }
+
+    delete option.totalEstimate;
+    if (items.length > 1 && !costs.length) {
+      option.totalEstimatedCost = 'Free';
+    } else if (items.length > 1) {
+      const sums = {};
+      for (const { amount, currency } of costs) sums[currency] = (sums[currency] || 0) + amount;
+      option.totalEstimatedCost = budgetCap.insufficientBudget && key !== 'C' ? 'Above your budget'
+        : `up to ${Object.entries(sums).map(([currency, amount]) => priceText(Number(amount.toPrecision(12)), currency)).join(' + ')}`;
+    } else if (items.length) {
+      option.totalEstimatedCost = items[0].estimatedCost;
+    } else if (key !== 'C') {
+      const total = readCostText(option.totalEstimatedCost);
+      if (!total || !isWithin(total, budget)) option.totalEstimatedCost = '';
+    }
+
+    if (key === 'C') {
+      option.extraNeeded = option.extraNeeded || `Save up to ~${priceText(budgetCap.saveUpMax, budgetCap.saveUpCurrency)}`;
+      continue;
+    }
+    delete option.extraNeeded;
+    // Once a price is lowered, the prices in the texts are those of a dearer plan.
+    const fits = (cost) => !isLowered && isWithin(cost, budget);
+    reword(option, 'title', fits, `Option ${key}`);
+    reword(option, 'why', fits);
+    for (const item of items) {
+      reword(item, 'title', fits, item.uniqueName || `${item.slot || 'Gear'} upgrade`);
+      reword(item, 'why', fits);
+    }
+    if (isLowered && !budgetCap.insufficientBudget) {
+      option.why = [option.why, `Prices were limited to your budget (${budgetCap.label}), so there may be nothing for sale at them.`].filter(Boolean).join(' ');
+    }
+    isAnyLowered = isAnyLowered || isLowered;
+  }
+
+  const fits = (cost) => !isAnyLowered && isWithin(cost, budget);
+  reword(plan, 'summary', fits, `Upgrade plan for a budget of ${budgetCap.label}.`);
+  const recommended = String(plan.recommendedOption || '').trim().toUpperCase();
+  if (budgetCap.insufficientBudget && recommended !== 'C') {
+    const canSaveUp = Boolean(plan.shoppingOptions?.C?.items?.length);
+    plan.recommendedOption = canSaveUp ? 'C' : null;
+    plan.noEligibleRecommendation = !canSaveUp;
+    plan.recommendedReason = `Your budget (${budgetCap.label}) is worth less than 1 Exalted Orb. ${canSaveUp ? 'Use Option C to save up or enter' : 'Enter'} a higher budget.`;
+  } else if (recommended !== 'C') {
+    reword(plan, 'recommendedReason', fits, `This pick fits your budget (${budgetCap.label}).`);
+  }
+  return limits;
 }
 
 function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
@@ -3054,6 +3248,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 }
 
 module.exports = {
+  POB_PARSER_VERSION,
   isPob2BuildXml,
   hashCharacterName,
   isUnnamedCharacterLabel,
@@ -3080,6 +3275,9 @@ module.exports = {
   normalizeRecommendedMainSkills,
   POE2_FALLBACK_STAT_IDS,
   normalizeUniqueName,
+  missingUniqueVariants,
+  priceText,
+  fitPlanToBudget,
   isUniqueItemCard,
   isChaosInoculationBuild,
   isLifeCentricTradeStat,

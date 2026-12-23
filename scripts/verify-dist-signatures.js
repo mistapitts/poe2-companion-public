@@ -212,6 +212,17 @@ function parsePackagePath(rel) {
   return match && { dir: match[1], name: match[2], file: match[3] };
 }
 
+/** The files Node can load when something requires or imports this installed package. */
+function entryPoints(dir) {
+  const { main, exports } = readJson(path.join(dir, 'package.json'));
+  const base = path.posix.normalize(main || 'index.js').replace(/\/$/, '');
+  const mains = [base, `${base}.js`, `${base}.json`, `${base}.node`, `${base}/index.js`, `${base}/index.json`, 'index.js'];
+  const targets = (value) => (typeof value === 'string' ? [value] : Object.values(value || {}).flatMap(targets));
+  const isFile = (file) => fs.statSync(path.join(dir, file), { throwIfNoEntry: false })?.isFile();
+  const exported = targets(exports).map((file) => path.posix.normalize(file)).filter((file) => !/\.d\.[cm]?ts$/.test(file) && isFile(file));
+  return [...new Set([mains.find(isFile), ...exported].filter(Boolean))];
+}
+
 function verifyAppResources({ rootDir, unpackedDir }) {
   const pkg = readJson(path.join(rootDir, 'package.json'));
   const asarPath = requireFile(path.join(unpackedDir, 'resources', 'app.asar'), 'packaged app');
@@ -236,6 +247,11 @@ function verifyAppResources({ rootDir, unpackedDir }) {
   }
   const included = new Set(packagedIds.values());
   for (const id of installed.keys()) if (!included.has(id)) fail(`The packaged app is missing the dependency ${id}.`);
+  for (const [dir, id] of packagedIds) {
+    for (const file of installed.has(id) ? entryPoints(path.join(rootDir, installed.get(id))) : []) {
+      if (!packaged.has(`${dir}/${file}`)) fail(`The packaged app is missing ${file} of the dependency ${id}.`);
+    }
+  }
 
   const mustBeLoose = new Set([...expandPatterns(rootDir, pkg.build.asarUnpack), HELPER_PATH]);
   for (const [rel, entry] of packaged) {
@@ -414,9 +430,11 @@ async function verifyRelease({
 }
 
 if (require.main === module) {
+  // Only a build may be an unsigned development one. Run on its own, this is the check before an upload.
+  const finalize = process.argv.includes('--finalize');
   verifyRelease({
-    finalize: process.argv.includes('--finalize'),
-    signed: process.env.ALLOW_UNSIGNED_DEV !== '1' || process.env.REQUIRE_CODE_SIGN === '1',
+    finalize,
+    signed: !finalize || process.env.ALLOW_UNSIGNED_DEV !== '1' || process.env.REQUIRE_CODE_SIGN === '1',
   }).catch((err) => {
     console.error(err.message || err);
     process.exit(1);

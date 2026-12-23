@@ -294,11 +294,16 @@ function livePseudo(feature, index) {
   return null;
 }
 
+/** Any buyer can socket the same rune, so what it adds is no part of what makes two items comparable. */
+function withoutRunes(item) {
+  return { ...item, mods: listMods(item).filter(mod => lower(mod?.type) !== 'rune' && !mod?.rune) };
+}
+
 function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, weightSupported = false } = {}) {
   const rarity = lower(item?.rarity);
   if (!isAutoPriceEligible(item)) return null;
   const normalized = normalizeProspectiveItem(item, { currencyRates });
-  const features = extractEconomicFeatures(item, { currencyRates });
+  const features = extractEconomicFeatures(withoutRunes(item), { currencyRates });
   const typeFilters = { rarity: { option: rarity } };
   if (typeof category === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(category)) typeFilters.category = { option: category };
   const ilvl = finite(item.itemLevel);
@@ -540,7 +545,7 @@ function sameRarityAndState(target, candidate) {
 function comparableAcrossBases(target, features, candidate) {
   const core = [...features].sort((a, b) => b.weight - a.weight).slice(0, 4);
   if (lower(target.rarity) !== 'rare' || slotOf(target) === 'jewel' || !core.length) return false;
-  const actual = new Map(extractEconomicFeatures(candidate, { prospective: false }).map(feature => [feature.key, feature.value]));
+  const actual = new Map(extractEconomicFeatures(withoutRunes(candidate), { prospective: false }).map(feature => [feature.key, feature.value]));
   return core.every(feature => (actual.get(feature.key) || 0) >= feature.value * 0.6);
 }
 function listingDeltas(features, comparedItem) {
@@ -557,6 +562,7 @@ function listingDeltas(features, comparedItem) {
 function debiasAndPriceComparables(item, listings = [], { currencyRates, uniquePrices, queryMeta = {}, nowMs = Date.now() } = {}) {
   const projected = normalizeProspectiveItem(item, { currencyRates });
   const features = extractEconomicFeatures(item, { currencyRates, prospective: false });
+  const ownFeatures = extractEconomicFeatures(withoutRunes(item), { currencyRates, prospective: false });
   const exactFractures = verifiedFractureMods(item).map(mod => lower(textOf(mod)));
   const conversion = divineRate(currencyRates);
   const rows = [];
@@ -565,7 +571,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     if (!listing || !sameRarityAndState(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
     if (!queryMeta.usedOnlineFallback && listing.isInstantBuyout !== true) continue;
     const otherBase = Boolean(item.baseType) && lower(listing.item.baseType) !== lower(item.baseType);
-    if (otherBase && !comparableAcrossBases(item, features, listing.item)) continue;
+    if (otherBase && !comparableAcrossBases(item, ownFeatures, listing.item)) continue;
     const amount = finite(listing.amount);
     const priceEx = priceInEx(amount, listing.currency, currencyRates);
     if (priceEx === null || !Number.isFinite(priceEx)) { unknownRates++; continue; }
@@ -682,6 +688,8 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       reason: reasons.join('. '), sampleSize: trimmed.length, effectiveSampleSize: effective },
     drivers: drivers.slice(0, 5), chassisAlerts: detectCraftingChassis(item, { comparables: trimmed.map(row => row.listing) }),
     ...(uniqueCeilingWarning ? { uniqueCeilingWarning } : {}), comparables,
+    // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
+    missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),

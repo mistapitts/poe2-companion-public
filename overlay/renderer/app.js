@@ -69,6 +69,7 @@ const state = {
   priceParseSeq: 0,
   priceSearchSeq: 0,
   priceAutoSeq: 0,
+  priceRequests: null, // the AbortController of everything running for the item and league on screen
   priceAutoEligible: false,
   priceManualTouched: false,
   priceAutoTradeUrl: null,
@@ -443,6 +444,7 @@ function updateActiveProviderPill() {
 // Every settings answer from the hub also lists the Agent Inbox folders that cannot be used right now.
 function applyHubSettings({ settings, agentInboxWarnings = [] }) {
   state.hubSettings = settings;
+  followSettingsLeague();
   updateActiveProviderPill();
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = settings.goalTriageMode || 'math';
   const box = $('agent-inbox-warnings');
@@ -2875,7 +2877,7 @@ function renderAskChatThread() {
             return `
               <div class="coach-clarify-box">
                 <div class="small gold-text"><strong>Quick Question:</strong> ${escapeHtml(cq.question || '')}</div>
-                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-reply="${escapeHtml(qr)}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
+                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-reply="${escapeHtml(qr)}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
               </div>
             `;
           }).join('')
@@ -2891,7 +2893,11 @@ function renderAskChatThread() {
       if (reply) {
         // Keep Build Coach clarifications routed to Coach mode even after idle timeout,
         // and send directly without overwriting any half-typed draft in the composer!
-        submitAsk({ overrideQuestion: reply, forceCoachMode: true });
+        submitAsk({
+          overrideQuestion: reply,
+          forceCoachMode: true,
+          answeringFor: { forChar: btn.dataset.char || '', forImportedAt: btn.dataset.importedAt || '' },
+        });
       }
     });
   });
@@ -3075,9 +3081,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     box.classList.remove('hidden');
     return;
   }
-  const priceSeq = ++state.priceParseSeq;
-  state.priceAutoSeq += 1;
-  state.priceSearchSeq += 1;
+  const priceSeq = startPriceLookup();
   state.priceAutoEligible = false;
   state.parsedItem = null;
   state.lastTradeUrl = null;
@@ -3263,19 +3267,17 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   } else if (succeededCount === 0) {
     box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⚠ Could not reach poe.ninja right now to check <strong>${escapeHtml(bestQuery)}</strong>. Check your connection or open Trade directly:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
-      const url = `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`;
-      api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url);
+      openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
     });
   } else {
     box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>No exact poe.ninja match for <strong>${escapeHtml(bestQuery)}</strong>:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
-      const url = `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`;
-      api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url);
+      openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
     });
   }
 }
 
-async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {}) {
+async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answeringFor = null } = {}) {
   if (state.askInFlight) return;
   // Acquire submission lock BEFORE awaiting voice dictation finalization so double-Enter / double-click can NEVER duplicate requests!
   state.askInFlight = true;
@@ -3359,6 +3361,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false } = {
         }
         const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
           message: question,
+          answeringFor,
           extraChips,
           screenshots: shots,
           onStatus: (txt) => {
@@ -4118,16 +4121,22 @@ function isNewerAnswerVersion(versionKey, knownKey) {
 
 // Puts an agent's reply in the Ask AI chat. Returns whether the saved chat has it.
 function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
-  const { active, archived } = loadAskChatStore();
-  // Chats saved by older versions hold agent replies without their question ID; the text tells whether a reply
-  // picked up at startup was already shown.
-  const isInChat = [...active, ...archived].some((m) => m?.role === 'assistant' && (m.sourceQuestionId
-    ? m.sourceQuestionId === questionId && m.answerVersionKey === versionKey
-    : isReplay && m.text === rec.answer));
-  if (isInChat) return true;
-
+  const store = loadAskChatStore();
+  const { archived } = store;
   const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
   const answeredMs = Date.parse(rec.answeredAt || '') || 0;
+  const messages = [...store.active, ...archived];
+  if (messages.some((m) => m?.role === 'assistant' && m.sourceQuestionId === questionId && m.answerVersionKey === versionKey)) return true;
+  // Up to v1.3.26 agent replies were saved without their question ID. One that was shown then gets its ID now,
+  // so that it stands for this question only.
+  const shownBefore = isReplay && messages.find((m) => m?.role === 'assistant' && !m.sourceQuestionId
+    && m.badge === badge && m.meta === (rec.zone || questionId) && m.text === rec.answer && Date.parse(m.ts) >= answeredMs);
+  if (shownBefore) {
+    Object.assign(shownBefore, { sourceQuestionId: questionId, answerVersionKey: versionKey });
+    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { return false; }
+    return true;
+  }
+
   // A full archive keeps only newer messages than this one. It counts as delivered, or every start would offer it.
   const oldestKeptMs = archived.length >= ASK_ARCHIVE_MAX_ARCHIVED ? Date.parse(archived.at(-1).ts || '') || 0 : 0;
   if (isReplay && answeredMs && answeredMs < oldestKeptMs) return true;
@@ -4187,10 +4196,8 @@ async function deliverAgentAnswer(rec, { isReplay = false } = {}) {
   if (isCoachReply) isStored = await bridge?.receiveLocalAgentAnswer(rec, { isReplay });
   else if (isFeatureReply && hasOwner) isStored = await bridge?.receiveFeatureAgentAnswer(rec, { isReplay });
   else isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
-  // A coach reply that names no character and answers nothing in the open coach chat is still shown when it arrives.
-  if (!isStored && isCoachReply && !hasOwner && !isReplay) {
-    isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
-  }
+  // A coach reply that belongs to no coach chat is still shown.
+  if (isCoachReply && isStored === null) isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
 
   if (!isStored) {
     if (!isReplay) {
@@ -4266,11 +4273,14 @@ function safeOfficialPriceTradeUrl(raw) {
   } catch { return null; }
 }
 
+async function openTradePage(url) {
+  const res = await (api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url));
+  if (res?.ok === false) showToast('Trade Did Not Open', res.error);
+}
+
 function openOfficialPriceTradeUrl(raw) {
   const url = safeOfficialPriceTradeUrl(raw);
-  if (!url) return;
-  if (api.openTradeUrl) return api.openTradeUrl(url);
-  return api.openExternal?.(url);
+  if (url) return openTradePage(url);
 }
 
 function setPriceManualOpen(open = true) {
@@ -4417,6 +4427,15 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   else if (!state.priceManualTouched) setPriceManualOpen(false);
 }
 
+/** Starts looking up another item or league. What still runs for the one before is stopped, in the hub too. */
+function startPriceLookup() {
+  state.priceRequests?.abort();
+  state.priceRequests = new AbortController();
+  state.priceAutoSeq += 1;
+  state.priceSearchSeq += 1;
+  return ++state.priceParseSeq;
+}
+
 async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   const autoSeq = ++state.priceAutoSeq;
   const activePriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
@@ -4429,7 +4448,7 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   showAutoPriceStatus('', 'Checking comparable equipment on PoE 2 Trade…');
   try {
     const result = await localFetch('/api/trade/auto-price', {
-      method: 'POST', body: JSON.stringify({ rawText, item, league }),
+      method: 'POST', body: JSON.stringify({ rawText, item, league }), signal: state.priceRequests.signal,
     });
     if (!isCurrent()) return;
     if (!result?.ok || !result.autoPrice) throw new Error('No automatic price estimate was returned.');
@@ -4445,9 +4464,7 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
 
 async function loadPriceCheckItem(rawText) {
   openModal('price');
-  const seq = ++state.priceParseSeq;
-  state.priceSearchSeq += 1;
-  state.priceAutoSeq += 1;
+  const seq = startPriceLookup();
   state.priceAutoEligible = false;
   state.priceManualTouched = false;
   state.parsedItem = null;
@@ -4484,6 +4501,7 @@ async function loadPriceCheckItem(rawText) {
     const data = await localFetch('/api/item/parse', {
       method: 'POST',
       body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [], league }),
+      signal: state.priceRequests.signal,
     });
     if (seq !== state.priceParseSeq || activePriceLeague() !== league) return;
     $('price-search-status').textContent = '';
@@ -4505,25 +4523,35 @@ async function loadPriceCheckItem(rawText) {
   }
 }
 
-async function ensureLeaguesDropdown() {
+function addPriceLeague(id, text = id) {
   const select = $('price-league-select');
-  if (select.options.length > 0) return;
+  if ([...select.options].some((opt) => opt.value === id)) return;
+  const opt = document.createElement('option');
+  opt.value = id;
+  opt.textContent = text;
+  select.appendChild(opt);
+}
+
+// The Price tab uses the league from Settings, until the player picks another one there.
+function followSettingsLeague() {
+  const select = $('price-league-select');
+  const league = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  if (!select || league === state.priceSettingsLeague) return;
+  state.priceSettingsLeague = league;
+  const before = select.value;
+  addPriceLeague(league);
+  select.value = league;
+  if (before && before !== league) select.dispatchEvent(new Event('change'));
+}
+
+async function ensureLeaguesDropdown() {
+  if (state.priceLeaguesLoaded) return;
   try {
-    const data = await localFetch('/api/trade/leagues');
-    const defaultLeague = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-    for (const l of data.leagues || []) {
-      const opt = document.createElement('option');
-      opt.value = l.id;
-      opt.textContent = l.text;
-      if (l.id === defaultLeague) opt.selected = true;
-      select.appendChild(opt);
-    }
-  } catch {
-    const opt = document.createElement('option');
-    opt.value = 'Conquerors of Wraeclast';
-    opt.textContent = 'Conquerors of Wraeclast';
-    select.appendChild(opt);
-  }
+    const { leagues = [] } = await localFetch('/api/trade/leagues');
+    for (const l of leagues) addPriceLeague(l.id, l.text);
+    // Without Trade the hub only names the two permanent leagues. The next item asks again.
+    state.priceLeaguesLoaded = leagues.some((l) => !['Standard', 'Hardcore'].includes(l.id));
+  } catch { /* the league from Settings is there, and the next item asks again */ }
 }
 
 function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', craftEval = null, ninjaMatch = null) {
@@ -4697,6 +4725,7 @@ async function runTradeSearch() {
   try {
     const res = await localFetch('/api/trade/search', {
       method: 'POST',
+      signal: state.priceRequests.signal,
       body: JSON.stringify({
         league: searchedLeague,
         item: searchedItem,
@@ -6001,9 +6030,7 @@ async function init() {
   $('price-manual-details')?.addEventListener('input', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('change', () => { state.priceManualTouched = true; });
   $('price-league-select')?.addEventListener('change', () => {
-    state.priceParseSeq += 1;
-    state.priceAutoSeq += 1;
-    state.priceSearchSeq += 1;
+    startPriceLookup();
     state.priceManualTouched = true;
     clearAutoPriceCard();
     state.lastTradeUrl = null;
@@ -6027,6 +6054,7 @@ async function init() {
       localFetch('/api/item/parse', {
         method: 'POST',
         body: JSON.stringify({ itemText: activeItem.raw, avoidMods: dangerFilter.rules, league: targetLeague }),
+        signal: state.priceRequests.signal,
       }).then((refreshed) => {
         // Refresh ONLY the poe.ninja banner without replacing state.parsedItem or wiping manual filters / in-flight Trade searches!
         if (ninjaRefreshSeq !== state.priceNinjaRefreshSeq || state.parsedItem !== activeItem || ($('price-league-select')?.value || '') !== targetLeague) return;
@@ -6236,7 +6264,7 @@ async function init() {
       replies.push({ label: lblEl.value.trim(), template: tplEl ? tplEl.value.trim() : '' });
     });
 
-    state.clientConfig = await api.saveClientConfig({
+    const settings = {
       buildCard: $('set-build-card').value.trim(),
       clientLogPath: $('set-client-log').value.trim(),
       voiceTldrEnabled: $('set-voice-tldr').checked,
@@ -6270,7 +6298,14 @@ async function init() {
         tradeOnly: $('set-whisper-trade-only').checked,
         replies,
       },
-    });
+    };
+    try {
+      state.clientConfig = await api.saveClientConfig(settings);
+    } catch (err) {
+      flashButtonFeedback($('save-client-settings-btn'), 'Not Saved', { isError: true });
+      showToast('Settings Not Saved', err.message);
+      return;
+    }
 
     syncPriceCheckHotkeyUi(state.clientConfig);
     applySlimModeConfig();

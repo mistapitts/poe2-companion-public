@@ -76,7 +76,7 @@ async function mockMain(t, initialConfig = null) {
     hide() { this.visible = false; }
     isVisible() { return this.visible; }
     isDestroyed() { return false; }
-    loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
+    async loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
   }
   class Tray extends EventEmitter {
     setToolTip() {}

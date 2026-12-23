@@ -970,7 +970,7 @@ test('RC14 an item whose base the trade site does not list is priced by similar 
   assert.equal(confidence.level, 'amber');
 });
 
-test('RC14 an automatic price made without exchange rates is not kept', async (t) => {
+test('RC14 an automatic price made without exchange rates is worked out again once they are known', async (t) => {
   const calls = laneATradeSite(t, [Array.from({ length: 6 }, (_, i) => laneAListing(`lanediv${i}`, 1, 'divine', { instant: true }))]);
   const client = laneATradeClient(t);
   const price = async (currencyRates) => {
@@ -979,9 +979,9 @@ test('RC14 an automatic price made without exchange rates is not kept', async (t
   };
   const rates = { exaltedConversionVerified: true, divineExaltedRate: 300, rates: [] };
   assert.deepEqual(await price(null), [null, false], 'Divine Orbs have no known value yet');
-  assert.deepEqual(await price(rates), [300, false], 'RC13 repeated the empty result for ten minutes');
   const sent = calls.length;
-  assert.deepEqual([await price(rates), calls.length], [[300, true], sent]);
+  assert.deepEqual(await price(rates), [300, true], 'RC13 repeated the empty result for ten minutes');
+  assert.deepEqual([await price(null), calls.length], [[300, true], sent], 'The listings are kept, so Trade is asked once');
 });
 
 test('RC14 a jewel is never searched without its base', async (t) => {

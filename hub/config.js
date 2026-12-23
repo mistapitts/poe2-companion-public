@@ -14,8 +14,13 @@ function ensureDir(dir) {
 function atomicWriteJson(filePath, data) {
   ensureDir(path.dirname(filePath));
   const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 const VALID_EFFORTS = new Set(['', 'default', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -451,20 +456,23 @@ function createConfigStore(settingsPath, safeStorage) {
   }
   function persist(cfg, existingEncrypted = {}) {
     const encryptedApiKeys = { ...existingEncrypted };
+    const unencrypted = {};
     let mode = canEncrypt() ? 'encrypted' : 'session-only';
     for (const [provider, key] of Object.entries(cfg.apiKeys || {})) {
       if (!PROVIDERS[provider] || !key) continue;
       if (mode === 'encrypted') {
         try {
           encryptedApiKeys[provider] = safeStorage.encryptString(key).toString('base64');
-          delete sessionKeys[provider];
           continue;
         } catch { mode = 'session-only'; }
       }
-      sessionKeys[provider] = key;
+      unencrypted[provider] = key;
     }
     const { apiKeys, keyStorageMode, ...diskConfig } = cfg;
     atomicWriteJson(settingsPath, { ...diskConfig, encryptedApiKeys });
+    // Only once it is written: after a failed save the earlier keys still have to work.
+    for (const provider of Object.keys(sessionKeys)) delete sessionKeys[provider];
+    Object.assign(sessionKeys, unencrypted);
     return { ...cfg, keyStorageMode: mode, encryptedApiKeys };
   }
   function load() {
@@ -485,7 +493,12 @@ function createConfigStore(settingsPath, safeStorage) {
     // Scrub legacy plaintext immediately, including keys present in older files.
     // No write is necessary for ordinary encrypted reads.
     if (Object.prototype.hasOwnProperty.call(disk, 'apiKeys') || (canEncrypt() && Object.keys(sessionKeys).length)) {
-      return persist(loaded, encrypted);
+      try {
+        return persist(loaded, encrypted);
+      } catch {
+        // The file is read-only or locked. The app works with what it could read, and the next load tries again.
+        return { ...loaded, keyStorageMode: Object.values(disk.apiKeys || {}).some(Boolean) ? 'plaintext' : mode };
+      }
     }
     return loaded;
   }
@@ -499,7 +512,6 @@ function createConfigStore(settingsPath, safeStorage) {
       const mapChanged = patch.apiKeys && patch.apiKeys[provider] !== undefined && patch.apiKeys[provider] !== '__KEEP__';
       if (directlyChanged || mapChanged) {
         delete encrypted[provider];
-        delete sessionKeys[provider];
       }
     }
     return persist(next, encrypted);

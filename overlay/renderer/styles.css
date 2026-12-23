@@ -291,8 +291,7 @@ body.hud-edit-mode .resize-handle { display: block; }
 }
 .pill-zone { background: rgba(90, 155, 240, 0.18); color: #b4d4ff; border: 1px solid rgba(90, 155, 240, 0.35); }
 
-.tabs { display: flex; flex-wrap: nowrap; gap: 3px; flex: 1; min-width: 0; justify-content: safe center; overflow-x: auto; scrollbar-width: none; }
-.tabs::-webkit-scrollbar { display: none; }
+.tabs { display: flex; flex-wrap: wrap; gap: 3px; flex: 1; min-width: 0; justify-content: center; }
 .tab-btn {
   background: transparent;
   color: var(--muted);

@@ -242,7 +242,7 @@ function mockPriceRenderer() {
   const calls = [], opened = [];
   let respond = async () => { throw new Error('No fixture response configured'); };
   const context = {
-    URL, $, document: { createElement: classNode },
+    AbortController, URL, $, document: { createElement: classNode },
     state: { priceParseSeq: 0, priceSearchSeq: 0, priceAutoSeq: 0, priceAutoEligible: false, priceManualTouched: false, hubSettings: { poe2League: league } },
     openModal() {}, getActiveDangerFilter: () => ({ rules: [], name: 'Fixture' }), showToast() {},
     api: { openTradeUrl(url) { opened.push(url); } },

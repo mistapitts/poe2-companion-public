@@ -83,7 +83,7 @@ test('RC14 clipboard pictures are read through ClipboardItem blobs', async () =>
 
   fake.state.busy = true;
   await assert.rejects(io.readImage(), /in use by another program/, 'A clipboard that cannot be read is not an empty one');
-  assert.equal(await io.readText(), '');
+  assert.equal(await io.readText(), null, 'Neither is one with text on it');
   assert.equal(await io.writeText('x'), false, 'A failed copy is reported');
 });
 

@@ -31,6 +31,9 @@ function resolveNativeHelperPath() {
 // restores the clipboard, 2 s of restore attempts and 4 s of further recovery. Ending it sooner could
 // destroy the only copy of what the player had on the clipboard.
 const CLIPBOARD_RECOVERY_WAIT_MS = 9000;
+// Same limit as FocusBudgetMs in Poe2WinHelper.cs. The PowerShell fallback handles one command after the other
+// and cannot tell how long one has waited, so it is told when a focus command is too old.
+const focusDeadline = () => String(Date.now() + 600);
 // The local hub accepts screenshots up to this size.
 const MAX_FRAME_BYTES = 5 * 1024 * 1024;
 
@@ -57,6 +60,11 @@ class WindowsInputBridge {
     this._foregroundWatchLostListeners = new Set();
     this._activeForegroundKey = '';
     this._shuttingDown = false;
+    // While a chat command is being sent, it is on the clipboard instead of what the player copied.
+    // It can stay there for longer when another program blocks the clipboard.
+    this.isBorrowingClipboard = false;
+    this.clipboardLoans = 0;
+    this.lentText = '';
     // The helper may still be holding the player's clipboard content (its last restore did not finish).
     this._clipboardAtRisk = false;
     this._clipboardLost = false;
@@ -186,10 +194,10 @@ class WindowsInputBridge {
   }
 
   _noteClipboardLost() {
-    if (this._chatInFlight || this._clipboardAtRisk) {
+    if (this.isBorrowingClipboard || this._clipboardAtRisk) {
       if (this._shuttingDown) {
         this._clipboardLost = true;
-      } else if (!this._chatInFlight) {
+      } else if (!this.isBorrowingClipboard) {
         // A chat command that is still waiting reports this in its own result.
         for (const fn of this._clipboardLostListeners) {
           try { fn(); } catch { /* ignore */ }
@@ -256,7 +264,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   $arg = if ($parts.Length -gt 2) { $parts[2] } else { '' }
   $reply = { param($st, $val) [Console]::Out.WriteLine($st + "|" + $reqId + "|" + $val) }
   try {
-    if ($cmd -eq 'TITLE') {
+    if ($cmd -like 'FOCUS_*' -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$arg) {
+      # It waited behind a slow command. The player may be doing something else by now.
+      & $reply 'OK' 'stale'
+    } elseif ($cmd -eq 'TITLE') {
       $h = [WinUser32]::GetForegroundWindow()
       $sb = New-Object System.Text.StringBuilder 256
       [void][WinUser32]::GetWindowText($h, $sb, 256)
@@ -541,7 +552,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async focusPoe2() {
-    const res = await this._send('FOCUS_POE', '', 800);
+    const res = await this._send('FOCUS_POE', focusDeadline(), 800);
     return Boolean(res.ok && res.value === 'focused');
   }
 
@@ -566,7 +577,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async focusPob() {
-    const res = await this._send('FOCUS_POB', '', 800);
+    const res = await this._send('FOCUS_POB', focusDeadline(), 800);
     return Boolean(res.ok && res.value === 'focused');
   }
 
@@ -592,7 +603,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     const res = await this._send('CLIP_SEQ', '', 500);
     if (!res.ok) return null;
     const n = Number(String(res.value || '').trim());
-    return Number.isFinite(n) ? n : null;
+    // Windows answers 0 when it does not let us look at the clipboard.
+    return Number.isFinite(n) && n > 0 ? n : null;
   }
 
   async isSnipToolActive() {
@@ -641,6 +653,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       // Safety: only fire chat commands when Path of Exile 2 is focused
       const identity = await this.getForegroundPoe2Identity();
       if (!identity) return { ok: false, value: 'not-focused' };
+      this.isBorrowingClipboard = true;
+      this.clipboardLoans += 1;
+      this.lentText = String(command).trim();
       // Wait past native 1200ms expiry + 450ms post-paste settle + clipboard restore retries so response is always authoritative!
       const res = await this._send('CHAT', identity + '|' + command, 2600);
       const value = res?.value || 'failed';
@@ -653,6 +668,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       };
     } finally {
       this._chatInFlight = false;
+      this.isBorrowingClipboard = false;
     }
   }
 

@@ -231,8 +231,9 @@ test('RC14 the setup prompt of a feature that is paused is not copied, and the m
   await page.click('.agent-feat-copy-btn[data-feat="askAi"]');
   await page.click('agent-copy-prompt-btn');
   const [ask, everythingElse] = copied();
-  assert.match(ask, /watcher for Ask AI \(askAi\) .*status=open&feature=askAi\)/s);
-  assert.match(everythingElse, /status=open&feature=askAi,goalTriage,upgradeShopper\)/);
+  for (const prompt of [ask, everythingElse]) {
+    assert.match(prompt, /watcher for Ask AI \(askAi\), Quick Goal Help \(goalTriage\), Upgrade Shopper \(upgradeShopper\) .*status=open&feature=askAi,goalTriage,upgradeShopper\)/s);
+  }
   for (const prompt of copied()) {
     assert.ok(prompt.includes(path.join(main, 'questions')));
     assert.doesNotMatch(prompt, /buildCoach|all PoE2 Companion|status=open(?!&feature)/);

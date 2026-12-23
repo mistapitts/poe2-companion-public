@@ -102,6 +102,45 @@ function tokenize(text) {
   return tokens;
 }
 
+// Words that ask for something without saying what. A note that answers the question need not repeat them.
+const QUESTION_WORDS = new Set(`act permanent permanently campaign buff bonus reward quest boss side optional option choice list location located locate place spot zone area
+  find give giving given grant obtain earn receive acquire collect claim offer kill fight beat defeat face drop hand turn talk speak visit go going
+  need want tell show know see look looking available exactly please many every each both complete full there one ones thing player character
+  come from happen possible able help quick guide info information name called`.split(/\s+/));
+const SHORT_FACT_WORDS = new Set(['es', 'hp', 'xp', 'ci']);
+const WORD_ALIASES = { max: 'maximum', res: 'resistance' };
+
+const readWord = (raw) => {
+  const word = raw.length > 3 ? raw.replace(/(?<=(?:ss|us|x|ch|sh))es$|(?<=[^su])s$/, '') : raw;
+  return WORD_ALIASES[word] || word;
+};
+
+/**
+ * What a question asks for, as groups of words that stand together: "maximum cold resistance and spirit" gives
+ * [maximum, cold, resistance] and [spirit].
+ */
+function readAskedFacts(question) {
+  const facts = [[]];
+  for (const raw of parseActRefs(question).remainder.match(/[a-z0-9]+(?:\.\d+)*|[^\sa-z0-9]/g) || []) {
+    const word = readWord(raw);
+    if (QUESTION_WORDS.has(word)) continue;
+    const isFact = /^\d/.test(raw) || SHORT_FACT_WORDS.has(raw) || (raw.length > 2 && !STOP_WORDS.has(raw));
+    if (isFact) facts[facts.length - 1].push(word);
+    else if (raw !== '+' && raw !== '%') facts.push([]);
+  }
+  return facts.filter((fact) => fact.length);
+}
+
+/**
+ * Which of the asked facts the notes do not hold. The words of one fact must stand in one line: "Fire" in one bullet
+ * and "Resistance" in another say nothing about Fire Resistance.
+ */
+function findMissingFacts(facts, notes) {
+  const lines = notes.flatMap((note) => [note.heading, (note.tags || []).join(', '), ...note.body.split('\n')])
+    .map((line) => (line.toLowerCase().match(/[a-z0-9]+(?:\.\d+)*/g) || []).map(readWord));
+  return facts.filter((fact) => !lines.some((line) => fact.every((word) => line.some((other) => other === word || (word.length > 4 && other.startsWith(word))))));
+}
+
 // "Have I finished Act 3?", "which rewards am I missing" ask about this player's progress, which a static note cannot know.
 const PERSONAL_PROGRESS_RE = new RegExp([
   "\\b(?:have|has|had|did|am|was|were|haven['\u2019]?t|hasn['\u2019]?t|didn['\u2019]?t)\\s+(?:i|we|my)\\b",
@@ -111,7 +150,10 @@ const PERSONAL_PROGRESS_RE = new RegExp([
   "\\bi(?:['\u2019]m|\\s+am)\\s+(?:missing|done|finished)\\b",
   "\\b(?:do|can|should|could|must)\\s+(?:i|we)\\s+(?:still|already|have\\b(?!\\s+to\\b))",
   "\\b(?:left|remaining|missing)\\s+(?:for|on)\\s+(?:me|my)\\b",
-  "\\bmy\\s+(?:campaign\\s+|quest\\s+|act\\s+)?(?:progress|completion|checklist)\\b",
+  "\\bmy\\s+(?:\\w+\\s+){0,4}(?:progress|completion|checklist|list|tracker|log|journal)\\b",
+  "\\b(?:is|are)\\s+(?:still\\s+)?(?:missing|left|remaining|outstanding|incomplete|unfinished|undone|unclaimed|uncollected)\\b",
+  "\\b(?:missing|remaining|outstanding|incomplete|unfinished|undone|unclaimed|uncollected)\\b.{0,120}\\b(?:my|me|i)\\b",
+  "\\b(?:my|me|i)\\b.{0,120}\\b(?:missing|remaining|outstanding|incomplete|unfinished|undone|unclaimed|uncollected)\\b",
   "\\b(?:have|has)\\s+been\\s+(?:done|finished|completed|collected|claimed|taken|missed)\\b",
   "^\\s*(?:is|are)\\b.*\\b(?:done|finished|complete|completed|collected|claimed|missing)\\s*\\??\\s*$",
 ].join('|'), 'i');
@@ -303,6 +345,10 @@ class KnowledgeBase {
     if (isPersonalBuildOrReadinessQuestion) {
       return [];
     }
+    // The notes list what is where. They do not say what is absent, or how a fight is won.
+    if (/\b(?:not|except|excluding|besides|other\s+than)\b|n['\u2019]t\b|\bhow\s+(?:do|can|could|to|would)\b[^?]{0,120}\b(?:beat|kill|fight|defeat|survive|counter|dodge|avoid|cheese|solo)\b/i.test(effectiveQuery)) {
+      return [];
+    }
     // The notes only say which quest choices can be changed later, not how to take back passive points.
     if (/\b(?:respec|refund|reset|unallocate|reallocate)\w*\b/i.test(effectiveQuery) && /\b(?:passives?|points?|tree|nodes?|ascendanc(?:y|ies)|skills?|character)\b/i.test(effectiveQuery)) {
       return [];
@@ -324,6 +370,8 @@ class KnowledgeBase {
     const nonActTokens = [...qTokens].filter((tok) => tok !== 'act' && tok !== 'acts' && !/^[1-6]$/.test(tok) && !/^act[1-6]$/.test(tok));
     if (nonActTokens.length < 2) return [];
     const queryActs = extractActNumbers(effectiveQuery);
+    const facts = readAskedFacts(effectiveQuery);
+    const holdsAnswer = (notes) => !findMissingFacts(facts, notes).length;
     const zoneTokens = tokenize(zone || '');
     const limit = Math.max(maxSections, queryActs.size > 1 ? queryActs.size * 5 : 8);
     const hits = this.search(effectiveQuery, { maxSections: limit, zone });
@@ -343,8 +391,11 @@ class KnowledgeBase {
       return true;
     };
 
-    const qualified = hits.filter(qualifies);
-    if (!qualified.length) return [];
+    // A note that only shares some words with the question, or lies in the player's zone, is no answer to it.
+    const topical = hits.filter(qualifies);
+    const complete = topical.filter((hit) => holdsAnswer([hit]));
+    const qualified = complete.length && queryActs.size < 2 ? complete : topical;
+    if (!qualified.length || (!complete.length && !queryActs.size)) return [];
 
     if (queryActs.size >= 2) {
       const sectionsByAct = new Map();
@@ -372,7 +423,7 @@ class KnowledgeBase {
           }
         }
       }
-      return unique;
+      return holdsAnswer(unique) ? unique : [];
     }
     if (queryActs.size === 1) {
       const targetAct = [...queryActs][0];
@@ -382,7 +433,8 @@ class KnowledgeBase {
         const secActs = extractActNumbers(`${h.heading} ${(h.tags || []).join(' ')}`);
         return secActs.has(targetAct);
       });
-      if (siblingHits.length > 1) return siblingHits.slice(0, 3);
+      if (siblingHits.length > 1) return holdsAnswer(siblingHits.slice(0, 3)) ? siblingHits.slice(0, 3) : [];
+      if (!complete.length) return [];
     }
     if (!queryActs.size && this.fitsSeveralActs(qualified, nonActTokens, effectiveQuery)) {
       // "Permanent buffs list" names no Act: answering with the first one alone would hide the others.

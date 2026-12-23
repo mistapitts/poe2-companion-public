@@ -2550,6 +2550,11 @@ local function simulateWhatIf(req)
   end
 
   local notes = {}
+  local unapplied = {} -- requested changes the numbers below do not contain
+  local function leaveOut(text)
+    table.insert(notes, text)
+    table.insert(unapplied, text)
+  end
   local parsedItems = {}
   local cfg = build.configTab and build.configTab.input
   local pinnedGroups, beforeSnaps, beforePrimaryRaw = nil, nil, nil
@@ -2629,6 +2634,8 @@ local function simulateWhatIf(req)
               cfg[toggleKey] = (nVal > 0)
               table.insert(notes, "Config " .. toggleKey .. "=" .. tostring(nVal > 0))
             end
+          else
+            leaveOut("Config " .. tostring(k) .. " needs a number")
           end
         elseif k == "enemyIsBoss" then
           local sVal = tostring(v or "")
@@ -2636,10 +2643,10 @@ local function simulateWhatIf(req)
             cfg[k] = sVal
             table.insert(notes, "Config enemyIsBoss=" .. sVal)
           else
-            table.insert(notes, "Ignored unsupported enemyIsBoss=" .. sVal)
+            leaveOut("Ignored unsupported enemyIsBoss=" .. sVal)
           end
         else
-          table.insert(notes, "Ignored unsupported PoB2 config key: " .. tostring(rawK))
+          leaveOut("Ignored unsupported PoB2 config key: " .. tostring(rawK))
         end
       end
     end
@@ -2676,19 +2683,25 @@ local function simulateWhatIf(req)
           gemData = matchedGem,
         }
         table.insert(notes, replaced and ("Swap Support -> " .. matchedGem.name) or ("+Support: " .. matchedGem.name))
+        if not replaced and req.removeSupportName and tostring(req.removeSupportName):match("%S") then
+          leaveOut("Support gem not found to replace: " .. tostring(req.removeSupportName))
+        end
       else
-        table.insert(notes, "Support gem not found in PoB2: " .. tostring(req.addSupportName))
+        leaveOut("Support gem not found in PoB2: " .. tostring(req.addSupportName))
       end
     elseif req.removeSupportName and tostring(req.removeSupportName):gsub("^%s+", ""):gsub("%s+$", "") ~= "" and primaryTargetGrp and primaryTargetGrp.gemList then
       local remLower = tostring(req.removeSupportName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+      local foundSupport = false
       for idx = #primaryTargetGrp.gemList, 2, -1 do
         local gn = tostring((primaryTargetGrp.gemList[idx].gemData and primaryTargetGrp.gemList[idx].gemData.name) or primaryTargetGrp.gemList[idx].nameSpec or ""):lower()
         if gn == remLower or gn:find(remLower, 1, true) then
           table.remove(primaryTargetGrp.gemList, idx)
           table.insert(notes, "-Support: " .. tostring(req.removeSupportName))
+          foundSupport = true
           break
         end
       end
+      if not foundSupport then leaveOut("Support gem not found to remove: " .. tostring(req.removeSupportName)) end
     end
 
     -- 3. General gemChanges array (add / remove / swap / toggle / setLevel on explicit or target skill group)
@@ -2705,7 +2718,7 @@ local function simulateWhatIf(req)
           end
           local grp = gIdx and sgList[gIdx] or nil
           if not grp or not grp.gemList then
-            table.insert(notes, "Skill group not found for gemChange: " .. tostring(ch.skillGroupName or ch.skillGroupIndex or "?"))
+            leaveOut("Skill group not found for gemChange: " .. tostring(ch.skillGroupName or ch.skillGroupIndex or "?"))
           else
             local act = tostring(ch.action or "add"):lower()
             local cleanGemName = tostring(ch.gemName or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -2722,7 +2735,7 @@ local function simulateWhatIf(req)
                     break
                   end
                 end
-                if not foundGem then table.insert(notes, "Gem not found to toggle: " .. cleanGemName) end
+                if not foundGem then leaveOut("Gem not found to toggle: " .. cleanGemName) end
               else
                 grp.enabled = (ch.enabled == nil) and (not (grp.enabled ~= false)) or (ch.enabled == true)
                 table.insert(notes, "Group #" .. tostring(gIdx) .. " enabled=" .. tostring(grp.enabled))
@@ -2739,7 +2752,7 @@ local function simulateWhatIf(req)
                   break
                 end
               end
-              if not foundGem then table.insert(notes, "Gem not found for setLevel: " .. cleanGemName) end
+              if not foundGem then leaveOut("Gem not found for setLevel: " .. cleanGemName) end
             elseif act == "remove" and gl ~= "" then
               local foundGem = false
               for idx = #grp.gemList, 1, -1 do
@@ -2751,7 +2764,7 @@ local function simulateWhatIf(req)
                   break
                 end
               end
-              if not foundGem then table.insert(notes, "Gem not found to remove: " .. cleanGemName) end
+              if not foundGem then leaveOut("Gem not found to remove: " .. cleanGemName) end
             elseif (act == "add" or act == "swap") and gl ~= "" then
               local matchedGem = findGemByName(cleanGemName, nil)
               if matchedGem then
@@ -2770,7 +2783,7 @@ local function simulateWhatIf(req)
                     end
                   end
                   if not didReplace then
-                    table.insert(notes, "Target gem '" .. tostring(ch.replaceGemName or "") .. "' not found; appended " .. matchedGem.name .. " instead")
+                    leaveOut("Target gem '" .. tostring(ch.replaceGemName or "") .. "' not found; appended " .. matchedGem.name .. " instead")
                   end
                 end
                 local safeLvl = tonumber(ch.level)
@@ -2791,7 +2804,7 @@ local function simulateWhatIf(req)
                 }
                 table.insert(notes, (didReplace and "Swap -> " or "+Gem: ") .. matchedGem.name)
               else
-                table.insert(notes, "Gem not found in PoB2: " .. cleanGemName)
+                leaveOut("Gem not found in PoB2: " .. cleanGemName)
               end
             end
           end
@@ -2821,10 +2834,13 @@ local function simulateWhatIf(req)
           slot = "Ring 2"
         end
         local slotObj = build.itemsTab.slots[slot]
-        if slotObj then
-          usedSlots[slot] = true
+        if slotObj and usedSlots[slot] then
+          failedItemCount = failedItemCount + 1
+          leaveOut("Second item for " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
+        elseif slotObj then
           build.itemsTab:AddItem(itemObj, true)
           if itemObj.id then
+            usedSlots[slot] = true
             slotObj:SetSelItemId(itemObj.id)
             table.insert(parsedItems, itemObj)
             equippedItemCount = equippedItemCount + 1
@@ -2834,14 +2850,15 @@ local function simulateWhatIf(req)
             table.insert(notes, "Equip " .. slot .. ": " .. (itemObj.name or itemObj.baseName or "Item"))
           else
             failedItemCount = failedItemCount + 1
+            leaveOut("Could not equip " .. slot)
           end
         else
           failedItemCount = failedItemCount + 1
-          table.insert(notes, "Slot not found in PoB2: " .. tostring(slot))
+          leaveOut("Slot not found in PoB2: " .. tostring(slot))
         end
       else
         failedItemCount = failedItemCount + 1
-        table.insert(notes, "Could not parse item for " .. tostring(entry.slot or "slot"))
+        leaveOut("Could not parse item for " .. tostring(entry.slot or "slot"))
       end
     end
     req._appliedItemCount = equippedItemCount
@@ -2864,10 +2881,10 @@ local function simulateWhatIf(req)
             touchedTree = true
             table.insert(notes, "+Node: " .. node.dn .. (node.pathDist and (" (" .. tostring(node.pathDist) .. " pts)") or ""))
           else
-            table.insert(notes, "Node not reachable from current tree: " .. tostring(node.dn))
+            leaveOut("Node not reachable from current tree: " .. tostring(node.dn))
           end
         else
-          table.insert(notes, "Node not found: " .. tostring(targetName))
+          leaveOut("Node not found: " .. tostring(targetName))
         end
       end
     end
@@ -2891,12 +2908,14 @@ local function simulateWhatIf(req)
           if newAm.id then
             amSlot:SetSelItemId(newAm.id)
             table.insert(notes, "Amulet Anoint: Allocates " .. aNode.dn)
+          else
+            leaveOut("Could not apply amulet anoint for: " .. aNode.dn)
           end
         else
-          table.insert(notes, "Could not apply amulet anoint for: " .. aNode.dn)
+          leaveOut("Could not apply amulet anoint for: " .. aNode.dn)
         end
       else
-        table.insert(notes, "Valid anointable Notable not found: " .. tostring(req.anointNotable))
+        leaveOut("Valid anointable Notable not found: " .. tostring(req.anointNotable))
       end
     end
     if type(req.removeNodeNames) == "table" and #req.removeNodeNames > 0 and build.spec then
@@ -2911,7 +2930,7 @@ local function simulateWhatIf(req)
           touchedTree = true
           table.insert(notes, "-Node: " .. node.dn)
         else
-          table.insert(notes, "Node not found: " .. tostring(targetName))
+          leaveOut("Node not found: " .. tostring(targetName))
         end
       end
     end
@@ -2997,6 +3016,7 @@ local function simulateWhatIf(req)
   return {
     ok = true,
     notes = notes,
+    unapplied = unapplied,
     dpsDeltaPct = headlinePct,
     dpsMetricLabel = headlineMetric,
     fromZero = headlineFromZero,

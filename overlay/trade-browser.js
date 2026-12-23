@@ -157,6 +157,20 @@ class TradeBrowserManager {
     );
   }
 
+  async _loadTradePage(win, url, label) {
+    try {
+      await win.loadURL(url);
+    } catch (err) {
+      // Another page was opened in the window meanwhile, or the player closed it.
+      const isReplaced = err?.code === 'ERR_ABORTED' || win.isDestroyed();
+      if (!isReplaced) {
+        win.close();
+        return { ok: false, error: `The Trade page could not be loaded (${err?.code || err?.message || 'unknown error'}). Check your internet connection and try again.` };
+      }
+    }
+    return { ok: true, mode: 'in-overlay', label };
+  }
+
   async openTradeUrl(url, { preference = 'system', bounds = null } = {}) {
     if (typeof url !== 'string' || !ALLOWED_TRADE_URL_RE.test(url)) {
       return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
@@ -172,15 +186,11 @@ class TradeBrowserManager {
 
     // Reuse active in-overlay trade window when in-overlay mode is selected
     if (info.mode === 'in-overlay' && this.activePopup && this.activePopup.mode === 'in-overlay' && this.activePopup.win && !this.activePopup.win.isDestroyed()) {
-      try {
-        this.activePopup.win.loadURL(url);
-        this.activePopup.win.show();
-        this.activePopup.win.focus();
-        this.activePopup.openedAt = Date.now();
-        return { ok: true, mode: 'in-overlay', label: info.label };
-      } catch {
-        // Recreate below
-      }
+      const { win } = this.activePopup;
+      win.show();
+      win.focus();
+      this.activePopup.openedAt = Date.now();
+      return this._loadTradePage(win, url, info.label);
     }
 
     if (info.mode === 'in-overlay' && this.BrowserWindow) {
@@ -228,9 +238,8 @@ class TradeBrowserManager {
           this.activePopup = null;
         }
       });
-      win.loadURL(url);
       this.activePopup = { mode: 'in-overlay', win, openedAt: Date.now() };
-      return { ok: true, mode: 'in-overlay', label: info.label };
+      return this._loadTradePage(win, url, info.label);
     }
 
     if ((info.mode === 'app-popup' || info.mode === 'external-window') && info.browser && info.browser.exePath) {

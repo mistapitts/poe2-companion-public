@@ -140,6 +140,14 @@ function checkElectronUsage(source, { processType = 'Main' } = {}) {
   }
   if (aliases.get('electronIpcMain')) aliases.delete('ipcMain'); // main.js wraps it under the same name
 
+  // `nameEnd` is where the called name ends, with its opening bracket next.
+  const isPromiseHandled = (start, nameEnd) => {
+    let depth = 0;
+    let end = nameEnd;
+    do { if (code[end] === '(') depth += 1; if (code[end] === ')') depth -= 1; end += 1; } while (depth > 0 && end < code.length);
+    return /(?:\bawait|\breturn|=>)\s*$/.test(code.slice(0, start)) || /^\s*\.(?:then|catch|finally)\(/.test(code.slice(end));
+  };
+
   for (const [alias, name] of aliases) {
     const { type, isClass } = electronModule(name, processType) || {};
     if (!type) continue;
@@ -149,19 +157,19 @@ function checkElectronUsage(source, { processType = 'Main' } = {}) {
       if (!member) { problems.push(`${label} does not exist`); continue; }
       if (use[2] && !member.method) problems.push(`${label} is not a function`);
       if (!use[2] || !member.returnsPromise) continue;
-      const before = code.slice(0, use.index);
-      const awaited = /(?:\bawait|\breturn|=>)\s*$/.test(before);
-      let depth = 0;
-      let end = use.index + use[0].length - 1;
-      do { if (code[end] === '(') depth += 1; if (code[end] === ')') depth -= 1; end += 1; } while (depth > 0 && end < code.length);
-      const chained = /^\s*\.(?:then|catch|finally)\(/.test(code.slice(end));
-      if (!awaited && !chained) problems.push(`${label}() returns a Promise that is not awaited`);
+      if (!isPromiseHandled(use.index, use.index + use[0].length - 1)) problems.push(`${label}() returns a Promise that is not awaited`);
     }
   }
   for (const [name, type] of Object.entries(INSTANCE_NAMES)) {
     if (!types.has(type)) continue;
-    for (const use of code.matchAll(new RegExp(`\\b${name}\\??\\.(\\w+)`, 'g'))) {
-      if (!findMember(type, use[1])) problems.push(`${at(use.index)}: ${type}.${use[1]} does not exist`);
+    // The match starts where the whole expression does, as in this.activePopup.win.loadURL(url).
+    for (const use of code.matchAll(new RegExp(`(?:[\\w$]+\\??\\.)*\\b${name}\\??\\.(\\w+)(\\s*\\()?`, 'g'))) {
+      const member = findMember(type, use[1]);
+      const label = `${at(use.index)}: ${type}.${use[1]}`;
+      if (!member) problems.push(`${label} does not exist`);
+      else if (use[2] && member.returnsPromise && !isPromiseHandled(use.index, use.index + use[0].length - 1)) {
+        problems.push(`${label}() returns a Promise that is not awaited`);
+      }
     }
   }
   return problems;

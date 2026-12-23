@@ -120,6 +120,7 @@
       aiSources: [],
       aiSearchEntryPoint: null,
       bundleSimB: null,
+      unsavedChats: new Map(), // per character: the messages its chat shows although they are not on disk
       shopperSimActive: false,
       shopperSimProgress: null,
       planSkillMismatchNotice: '',
@@ -351,6 +352,13 @@
         const timer = setTimeout(() => finish({ status: 'timedOut' }), maxMs);
         labFinishWaiters.push(finish);
       });
+    }
+
+    // The numbers of all Option B items together, on the plan's badge and for Build Coach.
+    function showBundleResult(sim) {
+      bState.bundleSimB = sim;
+      const slot = $('shopper-bundle-sim-slot');
+      if (slot) slot.innerHTML = sim ? renderPobSimBadges(sim, { isBundle: true }) : '';
     }
 
     function stopListingChecks() {
@@ -984,9 +992,13 @@
       const loadSeq = savedBuildLoadSeq;
       const saveSeq = ++memorySaveSeq;
       try {
-        const saved = await api.pobSaveMemory(expectedCharacter, patch);
-        if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
+        const isChatIncluded = Boolean(bState.memory && bState.unsavedChats?.has(expectedCharacter));
+        const chatToo = isChatIncluded ? { chatMessages: bState.memory.chatMessages } : {};
+        const saved = await api.pobSaveMemory(expectedCharacter, { ...chatToo, ...patch });
         if (!saved || typeof saved !== 'object') return false;
+        // A change of goals that is refused saves nothing at all.
+        if (isChatIncluded && saved.goalChange?.applied !== false) bState.unsavedChats.delete(expectedCharacter);
+        if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
         const { goalChange, ...savedMemory } = saved;
         adoptSavedMemory(savedMemory, saveSeq);
         return goalChange ? { ...savedMemory, goalChange } : savedMemory;
@@ -995,11 +1007,23 @@
       }
     }
 
+    /** The memory of the loaded character with the messages that could not be saved yet. */
+    function withUnsavedChat(memory) {
+      const messages = bState.unsavedChats?.get(bState.build?.characterName);
+      if (!messages) return memory;
+      const saved = memory?.chatMessages || [];
+      const isSaved = (msg) => saved.some((m) => m.role === msg.role && (msg.questionId ? m.questionId === msg.questionId : m.at === msg.at && m.text === msg.text));
+      return { ...memory, chatMessages: [...saved, ...messages.filter((msg) => !isSaved(msg))].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) };
+    }
+
     // Every save returns the whole memory, so only the newest reply may replace what is on screen.
     function adoptSavedMemory(savedMemory, saveSeq) {
       if (saveSeq <= memorySaveAppliedSeq) return;
       memorySaveAppliedSeq = saveSeq;
-      bState.memory = savedMemory;
+      bState.memory = withUnsavedChat(savedMemory);
+      const character = bState.build?.characterName;
+      // Something else was saved, so the chat can be saved now as well.
+      if (bState.unsavedChats?.has(character)) persistMemoryPatch({}, character).then(() => renderCoachThread());
       renderHistoryPanel();
       renderFeatureAnswers();
     }
@@ -1593,6 +1617,7 @@
       activeLabExplicitRefresh = explicitRefresh;
       renderLabEnginePill();
       renderLabView();
+      let lostBecause = 'Your build, level or settings changed while PoB2 was calculating.';
 
       try {
         const campCtx = detectCampaignContext();
@@ -1615,6 +1640,7 @@
               await persistMemoryPatch({ passiveTreeOutline: loadOnly.passiveTreeOutline });
             }
           }
+          lostBecause = '';
           return;
         }
 
@@ -1667,6 +1693,7 @@
         // Guard against character switches, fresh imports, mid-run skill/playstyle changes, OR mid-run level threshold changes!
         if (bState.build?.characterName !== runChar || bState.build?.importedAt !== runImportedAt || calcRev !== runCalcRev || levelChangedMidRun) return;
         if (labRes?.cancelled || loadRes?.cancelled) {
+          lostBecause = '';
           showToast('Build Lab Cancelled', 'Click Refresh Calculated Recommendations whenever you want to run it.');
           return;
         }
@@ -1703,6 +1730,7 @@
             scenarios: bState.scenarios,
             anointments: pricedAnoints,
           };
+          lostBecause = '';
           if (api.pobAnalyzeBuild && bState.build) {
             try {
               const aRes = await api.pobAnalyzeBuild({
@@ -1748,10 +1776,15 @@
             bState.pendingLabRescan = true;
           }
           await persistMemoryPatch(memPatch, runChar);
+        } else {
+          lostBecause = `PoB2 could not finish: ${labRes?.error || 'no result came back'}.`;
         }
-      } catch {
-        // non-fatal
+      } catch (err) {
+        if (lostBecause) lostBecause = `PoB2 could not finish: ${err.message}.`;
       } finally {
+        if (lostBecause && !isAuto && !bState.pendingLabRescan && bState.build?.characterName === runChar) {
+          showToast('No New PoB2 Lab Numbers', `${lostBecause} Click Refresh Lab to run it again.`);
+        }
         bState.loadingLab = false;
         activeLabExplicitRefresh = false;
         logBuildAction('lab:done', { hasLab: Boolean(bState.pobLab), mainSkill: bState.pobLab?.supportGems?.mainSkill || null });
@@ -1869,7 +1902,7 @@
       if (api.pobLoadMemory) {
         const memory = await api.pobLoadMemory(build.characterName);
         if (savedBuildLoadSeq !== loadSeq) return false;
-        bState.memory = memory;
+        bState.memory = withUnsavedChat(memory);
         if (bState.memory?.playstyle) {
           bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
         }
@@ -1922,7 +1955,7 @@
           bState.playstyle = createDefaultPlaystyle();
           bState.targetBuildInput = res.build.targetBuildInput || '';
           bState.targetBuildLabel = res.build.targetBuildLabel || '';
-          bState.memory = memory;
+          bState.memory = withUnsavedChat(memory);
           if (bState.memory?.playstyle) {
             bState.playstyle = { ...createDefaultPlaystyle(), ...bState.memory.playstyle };
           }
@@ -2286,12 +2319,15 @@
             </div>
           `);
         }
+        const canRunLab = Boolean(bState.engineStatus?.available && bState.build?.rawXml);
         fallbackBlocks.push(`
           <div class="build-card" style="padding:14px;text-align:center;">
-            <strong class="gold-text">Unlock Instant Local Path of Building 2 Math ($0 AI Cost)</strong>
+            <strong class="gold-text">${canRunLab ? 'No PoB2 Lab Numbers for This Build Yet' : 'Unlock Instant Local Path of Building 2 Math ($0 AI Cost)'}</strong>
             <div class="small muted" style="margin-top:4px;">
               ${!bState.engineStatus?.available
                 ? 'Install Path of Building 2 using the gold button above to run local support gem rankings, passive path efficiency, top 20 anointments, and live trade item simulations!'
+                : canRunLab
+                ? 'Your saved build is ready. Click <strong>🔄 Refresh Lab</strong> above to calculate it.'
                 : 'Click <strong>Update Character Sheet (Opens PoB)</strong> once (or paste a fresh PoB2 code) so PoE2 Companion saves your full build tree for instant local calculations!'}
             </div>
           </div>
@@ -3690,7 +3726,7 @@
                   <div class="small gold-text"><strong>Quick Question:</strong> ${esc(cq.question)}</div>
                   <div class="coach-quick-replies">
                     ${(cq.quickReplies || []).map((qr) => `
-                      <button class="btn btn-secondary btn-sm coach-qr-btn" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}">${esc(qr)}</button>
+                      <button class="btn btn-secondary btn-sm coach-qr-btn" data-profile-key="${esc(cq.profileKey || '')}" data-reply="${esc(qr)}" data-imported-at="${esc(m.forImportedAt || '')}">${esc(qr)}</button>
                     `).join('')}
                   </div>
                 </div>
@@ -3759,6 +3795,13 @@
           const loadSeq = savedBuildLoadSeq;
           const reply = btn.dataset.reply || '';
           const key = btn.dataset.profileKey || '';
+          // This chat only holds the loaded character's messages.
+          const answeringFor = { forChar: character, forImportedAt: btn.dataset.importedAt || '' };
+          const mismatch = findAnswerMismatch(answeringFor);
+          if (mismatch) {
+            showToast('Answer Not Sent', mismatch);
+            return;
+          }
           if (key === 'deathPattern') {
             bState.playstyle.deathPattern = reply;
             await persistMemoryPatch({ playstyle: bState.playstyle });
@@ -3769,7 +3812,7 @@
           }
           if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return;
           if ($('build-ask-input')) $('build-ask-input').value = reply;
-          handleBuildCoachSend();
+          handleBuildCoachSend({ answeringFor });
         });
       });
 
@@ -3961,7 +4004,7 @@
         });
         if (myGoalRun !== goalRunSeq) return;
         if (bState.build?.importedAt !== turnImportedAt || adviceRev !== turnAdviceRev) {
-          if (box) box.classList.add('hidden');
+          if (box) box.innerHTML = '<div class="small" style="color:#fcd34d;">Your build, level or settings changed while Quick Help was working, so its answer no longer fits. Click a goal again for a fresh one.</div>';
           return;
         }
         bState.goalResult = res;
@@ -4197,7 +4240,7 @@
         return;
       }
       const myRunId = ++shopperSimRunId;
-      bState.bundleSimB = null;
+      showBundleResult(null);
       const opts = plan.shoppingOptions;
       const optionBItemsForBundle = [];
       const optionBExpectedSlots = Array.isArray(opts?.B?.items) ? opts.B.items.length : 0;
@@ -4293,11 +4336,7 @@
               farmingGoal: ps.farmingGoal || 'balanced',
               selectedSkillGroups: selectedSkillGroups.length ? selectedSkillGroups : undefined,
             });
-            if (!isStale() && bSim?.ok) {
-              bState.bundleSimB = { ...bSim, expectedSlots: optionBExpectedSlots };
-              const bundleSlot = $('shopper-bundle-sim-slot');
-              if (bundleSlot) bundleSlot.innerHTML = renderPobSimBadges(bState.bundleSimB, { isBundle: true });
-            }
+            if (!isStale() && bSim?.ok) showBundleResult({ ...bSim, expectedSlots: optionBExpectedSlots });
           } catch {
             // ignore
           }
@@ -4351,12 +4390,18 @@
       return true;
     }
 
+    let guideReadSeq = 0;
     async function handleSaveTargetBuild() {
       const raw = $('build-target-input')?.value.trim() || '';
       const st = $('build-advisor-status');
       const loadSeq = savedBuildLoadSeq;
       const opSeq = ++targetBuildSaveSeq;
       let label = '';
+      const readSeq = raw ? ++guideReadSeq : 0;
+      // This run ends without a result of its own to show.
+      const dropReadingNotice = () => {
+        if (readSeq && readSeq === guideReadSeq) st.classList.add('hidden');
+      };
       if (raw) {
         st.textContent = 'Reading your Build Guide link / Target PoB2 code...';
         st.classList.remove('hidden');
@@ -4371,9 +4416,12 @@
           readError = err.message;
         }
         // A newer Link or Clear click reports its own result.
-        if (opSeq !== targetBuildSaveSeq) return;
+        if (opSeq !== targetBuildSaveSeq) {
+          dropReadingNotice();
+          return;
+        }
         if (loadSeq !== savedBuildLoadSeq) {
-          st.classList.add('hidden');
+          dropReadingNotice();
           showToast('Target Guide Not Linked', 'Another build was opened while the guide was being read, so nothing was linked.');
           return;
         }
@@ -4384,7 +4432,10 @@
         label = res?.target?.label || raw.slice(0, 60);
       }
       try {
-        if (!(await linkTargetGuide(raw, label))) return;
+        if (!(await linkTargetGuide(raw, label))) {
+          dropReadingNotice();
+          return;
+        }
       } catch (err) {
         if (raw) st.textContent = `Could not save target guide/PoB: ${err.message}`;
         else showToast('Target Guide Not Cleared', err.message);
@@ -4485,9 +4536,10 @@
         const buildUpdated = bState.build.importedAt !== turnBuild.importedAt;
         const changedDuringGen = calcRev !== turnRev || adviceRev !== turnAdviceRev;
         bState.planSkillMismatchNotice = changedDuringGen && !buildUpdated
-          ? 'You changed a skill or filter while this plan was generating — PoB2 numbers below reflect your current selection. Click Shop & Generate Plan again if you want fresh AI picks.'
+          ? 'Your skills, filters, level or area changed while this plan was generating. The PoB2 numbers below are for how things are now. Click Shop & Generate Plan again if you want fresh AI picks.'
           : '';
         if (res.analysis && !buildUpdated) bState.analysis = res.analysis;
+        showBundleResult(null); // those numbers belong to the plan this one replaces
         bState.aiPlan = res.plan
           ? { ...res.plan, _budget: effBudget, _league: planLeague, ...(buildUpdated ? { staleAfterBuildUpdate: true } : {}) }
           : null;
@@ -4755,6 +4807,22 @@
       return null;
     }
 
+    /** The items a calculation is about, with Shopper listings replaced by their text, or the `problem` that prevents it. */
+    function resolveSimItems(sr, plan) {
+      const resolve = (entry) => {
+        if (String(entry.itemText || '').trim()) return { slot: entry.slot || '', itemText: entry.itemText };
+        const found = findListingItemTextById(plan, entry.listingId);
+        return found && { slot: entry.slot || found.slot, itemText: found.itemText };
+      };
+      const problem = window.POE2_COACH_SIM.findSimProblem(sr);
+      if (problem) return { problem };
+      const items = (sr.items || []).map(resolve);
+      const single = sr.itemText || sr.listingId ? resolve(sr) : { slot: sr.slot || '', itemText: '' };
+      return [...items, single].includes(null)
+        ? { problem: 'A Shopper listing it asks about is not on this PC any more. Run Shop & Generate Plan again, or paste the item.' }
+        : { items, single };
+    }
+
     function summarizeSimForReceipt(sr, res) {
       if (!res?.ok) return res?.error || 'Calculation failed';
       if (res.kind === 'history') {
@@ -4782,8 +4850,18 @@
       return Array.isArray(fallbackGroups) && fallbackGroups.length ? fallbackGroups : undefined;
     }
 
+    /** Why an answer to Build Coach's own question does not fit the loaded build, or '' when it does. */
+    function findAnswerMismatch({ forChar, forImportedAt }) {
+      if (!forChar) return 'The app does not know which character Build Coach asked this about. Ask Build Coach again.';
+      if (!isSameCharName(bState.build?.characterName, forChar)) return `Build Coach asked this about ${forChar}. Open that character to answer it.`;
+      return forImportedAt && forImportedAt !== bState.build.importedAt
+        ? 'Your build was updated after Build Coach asked this. If your answer still fits, type it and send it.'
+        : '';
+    }
+
     async function executeCoachTurn({
       question = '',
+      answeringFor = null,
       extraAttachments = [],
       screenshots = [],
       forceSmarter = false,
@@ -4811,6 +4889,8 @@
       if (bState.loadingChat || clearChatInFlight) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
       }
+      const mismatch = answeringFor && findAnswerMismatch(answeringFor);
+      if (mismatch) return { ok: false, reply: mismatch, modelLabel: 'Build Coach' };
 
       const sendBtn = $('build-ask-send-btn');
       // Pin ALL turn state synchronously BEFORE any await so mid-turn character switches never mix data!
@@ -4978,8 +5058,9 @@
         const simSchema = window.POE2_COACH_SIM;
 
         // Run up to 2 rounds of on-demand local PoB2 simulations / lookups / archive searches (up to 6 per round)!
-        while (simRound < 2 && Array.isArray(res?.simRequests) && res.simRequests.length) {
-          const validSims = res.simRequests.filter(simSchema.isValidCoachSimRequest).slice(0, 6);
+        while (simRound < 2 && (res?.simRequests?.length || res?.notRunSims?.length)) {
+          const { run: validSims, notRun } = simSchema.planSimPass(res.simRequests);
+          const notRunSims = [...notRun, ...(res.notRunSims || [])];
           if (!validSims.length) {
             failedRound = [];
             break;
@@ -4992,8 +5073,11 @@
             const kind = simSchema.normalizeKind(sr.kind);
             const label = String(sr.label || sr.queryType || kind || 'PoB2 Check').slice(0, 80);
             let simRes = null;
+            const { problem, items, single } = ['history', 'query'].includes(kind) ? {} : resolveSimItems(sr, turnShopperPlan);
             try {
-              if (kind === 'history') {
+              if (problem) {
+                simRes = { ok: false, kind, error: problem };
+              } else if (kind === 'history') {
                 const matches = searchLocalCoachHistory(sr.query || '');
                 simRes = { ok: true, kind: 'history', query: String(sr.query || ''), matches };
               } else if (!pobAvailable) {
@@ -5015,16 +5099,11 @@
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
                 simRes = { ...(qRes || { ok: false, error: 'Query failed' }), kind: 'query' };
-              } else if (kind === 'bundle' && Array.isArray(sr.items) && sr.items.length && api.pobEngineSimulateBundle) {
-                const resolvedItems = sr.items.slice(0, 6).map((it) => {
-                  if (it?.itemText) return it;
-                  const found = it?.listingId ? findListingItemTextById(turnShopperPlan, it.listingId) : null;
-                  return found ? { slot: it.slot || found.slot, itemText: found.itemText } : it;
-                });
+              } else if (kind === 'bundle' && api.pobEngineSimulateBundle) {
                 const bRes = await api.pobEngineSimulateBundle({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,
-                  items: resolvedItems,
+                  items,
                   waystoneTier: turnPlaystyle.waystoneTier,
                   campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
                   liveCharLevel: liveLevel,
@@ -5033,42 +5112,32 @@
                 });
                 simRes = { ...(bRes || { ok: false, error: 'Bundle simulation failed' }), kind: 'bundle' };
               } else if (kind === 'item' && api.pobEngineSimulateItem) {
-                const fromListing = (!sr.itemText && sr.listingId) ? findListingItemTextById(turnShopperPlan, sr.listingId) : null;
-                const effectiveItemText = typeof sr.itemText === 'string' && sr.itemText.trim() ? sr.itemText : (fromListing?.itemText || '');
-                const effectiveSlot = typeof sr.slot === 'string' && sr.slot.trim() ? sr.slot : (fromListing?.slot || '');
-                if (!effectiveItemText) {
-                  simRes = { ok: false, kind: 'item', error: 'No item text or matching Shopper listingId provided' };
-                } else {
-                  const iRes = await api.pobEngineSimulateItem({
-                    characterName: turnChar,
-                    rawXml: turnBuild.rawXml,
-                    slot: effectiveSlot,
-                    itemText: effectiveItemText,
-                    waystoneTier: turnPlaystyle.waystoneTier,
-                    campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
-                    liveCharLevel: liveLevel,
-                    farmingGoal: turnPlaystyle.farmingGoal,
-                    selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
-                  });
-                  simRes = { ...(iRes || { ok: false, error: 'Item simulation failed' }), kind: 'item' };
-                }
+                const iRes = await api.pobEngineSimulateItem({
+                  characterName: turnChar,
+                  rawXml: turnBuild.rawXml,
+                  slot: single.slot,
+                  itemText: single.itemText,
+                  waystoneTier: turnPlaystyle.waystoneTier,
+                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  liveCharLevel: liveLevel,
+                  farmingGoal: turnPlaystyle.farmingGoal,
+                  selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                });
+                simRes = { ...(iRes || { ok: false, error: 'Item simulation failed' }), kind: 'item' };
               } else if (api.pobEngineSimulateWhatIf) {
-                const fromListing = (!sr.itemText && sr.listingId) ? findListingItemTextById(turnShopperPlan, sr.listingId) : null;
-                const askedGemChanges = Array.isArray(sr.gemChanges) ? sr.gemChanges.slice(0, 8) : [];
-                const gemChanges = askedGemChanges.map(simSchema.normalizeGemChange).filter(Boolean);
                 const wRes = await api.pobEngineSimulateWhatIf({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,
-                  addNodeNames: Array.isArray(sr.addNodeNames) ? sr.addNodeNames.filter((x) => typeof x === 'string').slice(0, 12) : [],
-                  removeNodeNames: Array.isArray(sr.removeNodeNames) ? sr.removeNodeNames.filter((x) => typeof x === 'string').slice(0, 12) : [],
+                  addNodeNames: sr.addNodeNames || [],
+                  removeNodeNames: sr.removeNodeNames || [],
                   anointNotable: typeof sr.anointNotable === 'string' ? sr.anointNotable : '',
                   addSupportName: typeof sr.addSupportName === 'string' ? sr.addSupportName : '',
                   removeSupportName: typeof sr.removeSupportName === 'string' ? sr.removeSupportName : '',
-                  gemChanges: gemChanges.length ? gemChanges : undefined,
+                  gemChanges: sr.gemChanges || undefined,
                   configOverrides: sr.configOverrides && typeof sr.configOverrides === 'object' && !Array.isArray(sr.configOverrides) ? sr.configOverrides : undefined,
-                  slot: typeof sr.slot === 'string' && sr.slot.trim() ? sr.slot : (fromListing?.slot || ''),
-                  itemText: typeof sr.itemText === 'string' && sr.itemText.trim() ? sr.itemText : (fromListing?.itemText || ''),
-                  items: Array.isArray(sr.items) ? sr.items.slice(0, 6) : undefined,
+                  slot: single.slot,
+                  itemText: single.itemText,
+                  items,
                   skillGroupIndex: sr.skillGroupIndex ? Number(sr.skillGroupIndex) : undefined,
                   skillGroupName: typeof sr.skillGroupName === 'string' ? sr.skillGroupName : undefined,
                   selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
@@ -5079,9 +5148,6 @@
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
                 simRes = { ...(wRes || { ok: false, error: 'What-if simulation failed' }), kind: 'whatif' };
-                if (gemChanges.length < askedGemChanges.length) {
-                  simRes.warnings = ['Some requested gem changes were incomplete and were not tested', ...(Array.isArray(simRes.warnings) ? simRes.warnings : [])];
-                }
               } else {
                 simRes = { ok: false, kind, error: 'PoB2 engine method unavailable' };
               }
@@ -5107,6 +5173,10 @@
               ok: Boolean(safeSim.ok),
               summary: summarizeSimForReceipt(sr, safeSim),
             });
+          }
+          for (const { label, error } of notRunSims) {
+            allSimResults.push({ ok: false, label, kind: 'whatif', error });
+            verifiedSims.push({ label, kind: 'whatif', ok: false, summary: error });
           }
 
           if (isTurnStale()) return endStaleTurn();
@@ -5250,6 +5320,7 @@
 
         if (!isTurnCharLoaded()) return { ok: false, stale: true, reply: '', modelLabel: res.modelLabel || 'Build Coach' };
 
+        let isChatSaved = Boolean(saved);
         let goalApplied = false;
         if (pendingGoalUpdate.goalUpdate) {
           if (saved?.goalChange?.applied) {
@@ -5261,6 +5332,7 @@
             // the latest memory returned by the bridge, without replaying the rejected goal patch.
             const answerSaved = await persistMemoryPatch(latestTurnHistoryPatch(), turnChar);
             if (!isTurnCharLoaded()) return { ok: false, stale: true, reply: '', modelLabel: res.modelLabel || 'Build Coach' };
+            isChatSaved = Boolean(answerSaved);
             if (saved?.goalChange?.reason === 'stale') {
               syncSavedGoalControls();
               showToast('Goals Already Changed', answerSaved ? 'Your newer saved goals were preserved. Build Coach’s answer was saved to your chat.' : 'Your newer saved goals were preserved. The answer could not be saved to disk.');
@@ -5270,6 +5342,13 @@
           }
         } else if (saved && mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length) {
           syncSavedGoalControls();
+        }
+        if (!isChatSaved) {
+          const unsaved = latestTurnHistoryPatch();
+          const earlier = bState.unsavedChats.get(turnChar) || [];
+          bState.memory = { ...bState.memory, ...unsaved };
+          bState.unsavedChats.set(turnChar, [...earlier, ...[userEntry, assistantEntry].filter((msg) => unsaved.chatMessages.includes(msg))]);
+          showToast('Answer Not Saved Yet', 'Build Coach answered, but the app could not save the chat to disk. Check your free disk space. The app tries again with your next question or change.');
         }
         renderCoachIntake();
 
@@ -5328,7 +5407,7 @@
       }
     }
 
-    async function handleBuildCoachSend({ forceSmarter = false } = {}) {
+    async function handleBuildCoachSend({ forceSmarter = false, answeringFor = null } = {}) {
       const input = $('build-ask-input');
       const q = input?.value.trim() || '';
       if (!bState.build || !q || bState.loadingChat) return;
@@ -5344,6 +5423,7 @@
       try {
         const result = await executeCoachTurn({
           question: q,
+          answeringFor,
           forceSmarter,
           source: 'coach',
           onStatus: (txt) => {
@@ -5555,7 +5635,18 @@
         else showToast('Quick Update Cancelled', 'Active build changed while saving — no other character was overwritten.');
       };
 
-      $('build-quick-slot-apply-btn')?.addEventListener('click', async () => {
+      // The second click of a double click would report the first one's save as a build change.
+      const onQuickUpdateClick = (id, apply) => $(id)?.addEventListener('click', async ({ currentTarget: btn }) => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await apply();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      onQuickUpdateClick('build-quick-slot-apply-btn', async () => {
         if (!bState.build) {
           showToast('Build Advisor', 'Import your character first before quick-swapping a single slot.');
           return;
@@ -5573,7 +5664,11 @@
           calcRev === origCalcRev &&
           savedBuildLoadSeq === origLoadSeq;
         const text = $('build-quick-slot-text').value.trim() || (await api.readClipboard());
-        if (!text || !isSameOrigBuild()) return;
+        if (!isSameOrigBuild()) return;
+        if (!/^(?:Item Class|Rarity):/m.test(text)) {
+          showToast('No Item Found — Gear Not Changed', 'Press Ctrl+C on an item in PoE 2 and click Update Slot, or paste the full text of an item.');
+          return;
+        }
         const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const name = lines.find((l) => !/^Item Class|^Rarity|^---/.test(l)) || 'Updated Item';
         const mods = lines.filter((l) => /[+\d%]/.test(l) && !/^Item Level|^Requires|^Quality|^Armour|^Evasion|^Energy Shield/.test(l));
@@ -5704,10 +5799,11 @@
           showToast('Gear Slot Updated', `${slot} → ${name}`);
         }
         renderAll();
+        runLocalPobLab({ isAuto: true });
       });
 
       let quickSkillSaveSeq = 0;
-      $('build-quick-skill-apply-btn')?.addEventListener('click', async () => {
+      onQuickUpdateClick('build-quick-skill-apply-btn', async () => {
         if (!bState.build) {
           showToast('Build Advisor', 'Import your character first before adding a skill.');
           return;
@@ -5817,6 +5913,7 @@
           showToast('Recent Skill Updated', `${skillName}${supports.length ? ` (${supports.length} supports)` : ''}`);
         }
         renderAll();
+        runLocalPobLab({ isAuto: true });
       });
 
       // Playstyle Controls + Optional Slider
@@ -6430,8 +6527,9 @@
         }
         return { type: 'Copied Item', label, detail, itemText: text };
       },
-      askDirect: async ({ message, extraChips = [], screenshots = [], onStatus = null }) => {
+      askDirect: async ({ message, answeringFor = null, extraChips = [], screenshots = [], onStatus = null }) => {
         const res = await executeCoachTurn({
+          answeringFor,
           question: String(message || '').trim() || 'Analyze my build and attached items.',
           extraAttachments: extraChips,
           screenshots,
@@ -6503,16 +6601,23 @@
           });
           return next;
         };
+        // Questions from older versions did not record their character. The chat that holds the question tells;
+        // up to v1.3.26 its waiting message had the question's ID only in its text.
+        const findChatOf = async (qid) => {
+          const holds = (memory) => [...(memory?.chatMessages || []), ...(memory?.chatArchive || [])].some((m) =>
+            m?.role === 'assistant' && (m.questionId ? String(m.questionId).trim() === qid : String(m.text).includes(qid)));
+          if (!qid) return '';
+          if (bState.build && holds(bState.memory)) return bState.build.characterName;
+          const { savedBuilds = [] } = (await api.pobGetStatus?.()) || {};
+          for (const { characterName } of savedBuilds) if (holds(await api.pobLoadMemory(characterName))) return characterName;
+          return '';
+        };
+        // Resolves null when the reply names no character and no saved chat holds its question.
         return async (rec, { isReplay = false } = {}) => {
           if (!rec || !rec.answer) return false;
           const qid = rec.questionId ? String(rec.questionId).trim() : '';
-          // Questions from older versions did not record their character. Such an answer belongs to the loaded
-          // character only when that chat holds exactly this question.
-          const askedInLoadedChat = () => Boolean(qid) && (bState.memory?.chatMessages || []).some((m) =>
-            m?.role === 'assistant' && String(m.questionId || '').trim() === qid);
-          const owner = String(rec.characterName || '').trim()
-            || (askedInLoadedChat() ? String(bState.build?.characterName || '').trim() : '');
-          if (!owner) return false;
+          const owner = String(rec.characterName || '').trim() || await findChatOf(qid);
+          if (!owner) return null;
           const msg = {
             role: 'assistant',
             text: String(rec.answer || ''),

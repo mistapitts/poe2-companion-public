@@ -455,6 +455,16 @@ function waitFor(ms, signal) {
   });
 }
 
+/** Waits for a search that several requests share, but no longer than this request wants to. */
+function orAborted(task, signal) {
+  if (!signal) return task;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 class Poe2TradeClient {
   constructor(cacheDir) {
     this.cacheDir = path.resolve(cacheDir);
@@ -609,7 +619,7 @@ class Poe2TradeClient {
     atomicWriteJson(p, { savedAt: Date.now(), data });
   }
 
-  async getLeagues() {
+  async getLeagues({ signal } = {}) {
     if (this.leaguesCache) return this.leaguesCache;
     const cached = this._readCache('leagues');
     if (cached) {
@@ -617,7 +627,7 @@ class Poe2TradeClient {
       return cached;
     }
     try {
-      const data = await this._fetchJson(`${POE2_TRADE_API}/data/leagues`);
+      const data = await this._fetchJson(`${POE2_TRADE_API}/data/leagues`, { signal });
       const leagues = (data?.result || []).map((l) => ({ id: l.id, text: l.text || l.id }));
       if (leagues.length) {
         this.leaguesCache = leagues;
@@ -625,6 +635,7 @@ class Poe2TradeClient {
         return leagues;
       }
     } catch {
+      throwIfAborted(signal);
       // Offline / rate-limited fallback
     }
     return [
@@ -759,11 +770,11 @@ class Poe2TradeClient {
     return { baseType: rawBase, matched: false, groupId: null, catalogLoaded: true };
   }
 
-  async matchItemMods(parsedItem) {
+  async matchItemMods(parsedItem, { signal } = {}) {
     if (!parsedItem || !Array.isArray(parsedItem.mods)) return parsedItem;
     const [index, resolvedBase] = await Promise.all([
-      this._ensureStatsIndex(),
-      this.resolveCanonicalBaseType(parsedItem),
+      this._ensureStatsIndex({ signal }),
+      this.resolveCanonicalBaseType(parsedItem, { signal }),
     ]);
     return this._matchItemModsUsingIndex(parsedItem, index, resolvedBase);
   }
@@ -786,6 +797,7 @@ class Poe2TradeClient {
           : ofType.length
             ? ofType
             : (candidates.filter((c) => c.type === 'explicit').length ? candidates.filter((c) => c.type === 'explicit') : candidates);
+        // This is the text of a real item, so a stat that is the only one with it is right in any case.
         chosen = pickStatCandidate(pool, key, {
           scope: inferDesiredStatScope(key, { category }) || 'global', category, listed: isUnique ? [] : candidates,
         }) || pool[0];
@@ -1304,8 +1316,9 @@ class Poe2TradeClient {
     };
   }
 
-  async autoPriceItem(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices } = {}) {
-    const { isAutoPriceEligible, autoPriceSignature } = require('./rare-auto-pricer');
+  async autoPriceItem(parsedItem, { league = 'Conquerors of Wraeclast', currencyRates, uniquePrices, signal } = {}) {
+    const { isAutoPriceEligible, autoPriceSignature, debiasAndPriceComparables } = require('./rare-auto-pricer');
+    throwIfAborted(signal);
     if (!isAutoPriceEligible(parsedItem) || typeof league !== 'string' || !league.trim() || league.length > 100) {
       const error = new Error('This item or league is not supported by the automatic price checker.');
       error.status = 400;
@@ -1313,51 +1326,71 @@ class Poe2TradeClient {
     }
     const signature = autoPriceSignature(parsedItem, league);
     const cached = this.autoPriceCache.get(signature);
-    const reuse = (result) => {
-      const copy = structuredClone(result);
+    const price = ({ item, listings, queryMeta }) => debiasAndPriceComparables(item, listings, { currencyRates, uniquePrices, queryMeta, nowMs: Date.now() });
+    const reuse = (found) => {
+      // The listings are still good, but a price that lacked an exchange rate may be complete with the rates known now.
+      if (found.result.missingRates > 0) {
+        const result = price(found);
+        if (result.missingRates < found.result.missingRates) found.result = result;
+      }
+      const copy = structuredClone(found.result);
       return { ...copy, queryMeta: { ...copy.queryMeta, fromCache: true, probesUsed: 0 } };
     };
     if (cached && Date.now() - cached.savedAt < AUTO_PRICE_TTL_MS) {
       this.autoPriceCache.delete(signature);
       this.autoPriceCache.set(signature, cached);
-      return reuse(cached.result);
+      return reuse(cached);
     }
     if (cached) this.autoPriceCache.delete(signature);
-    const pending = this.autoPriceInFlight.get(signature);
-    if (pending) return reuse((await pending).result);
-    if (this.autoPriceInFlight.size >= AUTO_PRICE_IN_FLIGHT_LIMIT) {
-      const error = new Error('Automatic price checker is busy. Retry shortly.');
-      error.status = 429;
-      error.retryAfterMs = 1000;
-      throw error;
-    }
-    const task = this._autoPriceUncached(parsedItem, { league, currencyRates, uniquePrices });
-    this.autoPriceInFlight.set(signature, task);
-    try {
-      const { result, cacheable } = await task;
-      // Incomplete cooldown/error responses are useful for this attempt, but a
-      // subsequent manual action may recover once the server permits a search.
-      if (cacheable) {
-        this.autoPriceCache.set(signature, { savedAt: Date.now(), result: structuredClone(result) });
-        while (this.autoPriceCache.size > AUTO_PRICE_CACHE_LIMIT) {
-          this.autoPriceCache.delete(this.autoPriceCache.keys().next().value);
-        }
+    let search = this.autoPriceInFlight.get(signature);
+    const isShared = Boolean(search);
+    if (!search) {
+      if (this.autoPriceInFlight.size >= AUTO_PRICE_IN_FLIGHT_LIMIT) {
+        const error = new Error('Automatic price checker is busy. Retry shortly.');
+        error.status = 429;
+        error.retryAfterMs = 1000;
+        throw error;
       }
-      return result;
+      const controller = new AbortController();
+      const task = this._findAutoPriceListings(parsedItem, { league, signal: controller.signal }).then((found) => {
+        found.result = price(found);
+        // Incomplete cooldown/error responses are useful for this attempt, but a
+        // subsequent manual action may recover once the server permits a search.
+        if (found.cacheable) {
+          this.autoPriceCache.set(signature, found);
+          while (this.autoPriceCache.size > AUTO_PRICE_CACHE_LIMIT) {
+            this.autoPriceCache.delete(this.autoPriceCache.keys().next().value);
+          }
+        }
+        return found;
+      });
+      search = { controller, task, waiting: 0 };
+      this.autoPriceInFlight.set(signature, search);
+    }
+    search.waiting += 1;
+    try {
+      const found = await orAborted(search.task, signal);
+      return isShared ? reuse(found) : structuredClone(found.result);
     } finally {
-      this.autoPriceInFlight.delete(signature);
+      search.waiting -= 1;
+      // Everyone has the answer, or nobody is left who wants it.
+      if (!search.waiting) {
+        this.autoPriceInFlight.delete(signature);
+        search.controller.abort();
+      }
     }
   }
 
-  async _autoPriceUncached(parsedItem, { league, currencyRates, uniquePrices }) {
-    const { buildAutoPriceQuery, buildFallbackAutoPriceQuery, debiasAndPriceComparables } = require('./rare-auto-pricer');
-    const [index, resolvedBase] = await Promise.all([this._ensureStatsIndex(), this.resolveCanonicalBaseType(parsedItem)]);
+  /** Searches Trade for items like this one. Everything that a price is made of, but the exchange rates. */
+  async _findAutoPriceListings(parsedItem, { league, signal }) {
+    const { buildAutoPriceQuery, buildFallbackAutoPriceQuery } = require('./rare-auto-pricer');
+    const [index, resolvedBase] = await Promise.all([this._ensureStatsIndex({ signal }), this.resolveCanonicalBaseType(parsedItem, { signal })]);
     const matchedItem = this._matchItemModsUsingIndex({ ...parsedItem, mods: parsedItem.mods || [] }, index, resolvedBase);
     // If a catalog is available and this base is not recognized, do not send an
     // invalid item name. The official class category and verified stats remain.
     const queryItem = resolvedBase.catalogLoaded && !resolvedBase.matched ? { ...matchedItem, baseType: '' } : matchedItem;
     const category = itemClassToTradeCategory(matchedItem.itemClass);
-    const primary = buildAutoPriceQuery(queryItem, { category, currencyRates, resolvedStatIds: index });
+    const primary = buildAutoPriceQuery(queryItem, { category, resolvedStatIds: index });
     if (!primary?.query || (!primary.query.type && !primary.query.filters?.type_filters?.filters?.category?.option)) {
       const error = new Error('No verified base or equipment category is available for this item.');
       error.status = 400;
@@ -1369,8 +1402,7 @@ class Poe2TradeClient {
     const usedCoreFallback = String(matchedItem.rarity).toLowerCase() !== 'normal' &&
       !primary.query.stats?.some(group => Array.isArray(group.filters) && group.filters.length > 0);
     let rateLimitNote = usedCoreFallback ? 'No verified stat filters matched; compared the available core equipment and base filters.' : '';
-    // Without verified rates some listings have no price in Exalted Orbs yet, so the next check has to search again.
-    let cacheable = currencyRates?.exaltedConversionVerified === true;
+    let cacheable = true;
     const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
     const safeQueryId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,4096}$/.test(value);
     const safeId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -1378,7 +1410,7 @@ class Poe2TradeClient {
       // Automatic evaluation never retries a POST. A short 429 still updates
       // the shared cooldown, but it cannot silently create a third probe.
       const result = await this._fetchJson(searchUrl, {
-        method: 'POST', body: JSON.stringify(payload),
+        method: 'POST', body: JSON.stringify(payload), signal,
       }, { maxAttempts: 1, onAttempt: () => { probesUsed += 1; } });
       if (!safeQueryId(result?.id) || !Array.isArray(result?.result)) throw new Error('Unexpected PoE2 trade search response.');
       const ids = [...new Set(result.result.filter(safeId))].slice(0, 10);
@@ -1386,7 +1418,7 @@ class Poe2TradeClient {
       const tradeUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(result.id)}`;
       if (!ids.length) return { totalFound, tradeUrl, listings: [] };
       const url = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(result.id)}&realm=poe2`;
-      const fetched = await this._fetchJson(url);
+      const fetched = await this._fetchJson(url, { signal });
       if (!Array.isArray(fetched?.result)) throw new Error('Unexpected PoE2 trade listing response.');
       const requestedIds = new Set(ids);
       const listings = fetched.result.filter(entry => requestedIds.has(entry?.id))
@@ -1427,6 +1459,7 @@ class Poe2TradeClient {
           rateLimitNote = [rateLimitNote, 'Fallback returned no additional usable listings; showing the available primary sample.'].filter(Boolean).join(' ');
         }
       } catch (error) {
+        throwIfAborted(signal);
         cacheable = false;
         const reason = error.status === 429
           ? 'Trade rate limit deferred the fallback; showing the available primary sample.'
@@ -1435,12 +1468,10 @@ class Poe2TradeClient {
       }
     }
     return {
-      result: debiasAndPriceComparables(matchedItem, listings, {
-        currencyRates,
-        uniquePrices,
-        queryMeta: { probesUsed, usedOnlineFallback, usedRelaxedFallback, usedCoreFallback, fromCache: false, totalFound, tradeUrl, rateLimitNote },
-        nowMs: Date.now(),
-      }),
+      item: matchedItem,
+      listings,
+      queryMeta: { probesUsed, usedOnlineFallback, usedRelaxedFallback, usedCoreFallback, fromCache: false, totalFound, tradeUrl, rateLimitNote },
+      savedAt: Date.now(),
       cacheable,
     };
   }

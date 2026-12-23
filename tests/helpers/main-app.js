@@ -216,7 +216,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     close() { this.destroyed = true; this.emit('closed'); }
     destroy() { this.close(); }
     async loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
-    async loadURL() {}
+    async loadURL() { if (app.pageError) throw app.pageError; }
   }
   for (const name of ['setMenu', 'setMenuBarVisibility', 'setVisibleOnAllWorkspaces', 'setIgnoreMouseEvents', 'setFocusable', 'setAlwaysOnTop',
     'setSkipTaskbar', 'setBounds', 'focus', 'blur']) BrowserWindow.prototype[name] = function noop() {};

@@ -32,6 +32,11 @@ const SCENES_WITHOUT_ZONE = new Set([
   'cruel', 'interlude', 'endgame', 'atlas',
 ]);
 
+/** When a line was written, as text that sorts by time ("2026/12/22 10:00:00"), or ''. */
+function readLogTime(line) {
+  return String(line || '').match(/^\s*(\d{4}\/\d{2}\/\d{2}\s\d{2}:\d{2}:\d{2})\b/)?.[1] || '';
+}
+
 /** The message of an engine line, or '' for anything else. */
 function readLogMessage(line) {
   return String(line || '').trim().match(INFO_LINE_RE)?.[1].trim() || '';
@@ -74,6 +79,15 @@ class CharacterTracker {
     this._isOwn = isOwn;
     this.otherPlayers = new Set(); // lower-case names
     this._levelUps = new Map(); // the latest per lower-case name since the last login, without other players
+    this.notPlayingBefore = []; // `notPlaying` when the login before this one ended
+    this.playerBefore = ''; // and who was playing then
+  }
+
+  /** Lower-case names the log showed that are not the player's. */
+  get notPlaying() {
+    const names = new Set([...this.otherPlayers, ...this._levelUps.keys()]);
+    if (this.character) names.delete(this.character.name.toLowerCase());
+    return [...names];
   }
 
   _pickPlayer() {
@@ -91,7 +105,9 @@ class CharacterTracker {
    */
   read(message) {
     if (isLoggedOut(message)) {
+      this.playerBefore = this.character?.name || '';
       if (this.character) this._lastKnown = this.character.name.toLowerCase();
+      this.notPlayingBefore = this.notPlaying;
       this.character = null;
       this._levelUps.clear();
       return 'logged-out';
@@ -120,5 +136,6 @@ module.exports = {
   isLoggedOut,
   readLevelUp,
   readLogMessage,
+  readLogTime,
   readZone,
 };

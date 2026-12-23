@@ -254,6 +254,9 @@ function normalizeCharacterMemory(raw, characterName) {
   return memory;
 }
 
+// Saved character goals change only when the player edits them.
+const isGoalRecord = (decision) => /^Character goals updated/.test(decision.statement);
+
 function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
   const result = normalizeCharacterMemory(memory);
   const timestamp = date(now, result.updatedAt);
@@ -267,9 +270,8 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
     const statement = text(operation.op === 'supersede' ? operation.replacementStatement : operation.statement);
     const duplicateStatement = statement && result.decisions.some(decision =>
       decision !== current && decision.statement.toLowerCase() === statement.toLowerCase());
-    // Withdrawn by the player, not replaced by another decision.
     const withdrawn = operation.op === 'restate' && result.decisions.find(decision =>
-      decision.id === operation.id && decision.status === 'superseded' && !decision.supersededBy);
+      decision.id === operation.id && decision.status === 'superseded' && !isGoalRecord(decision));
     if (operation.op === 'add' && TOPICS.includes(operation.topic) && statement) {
       if (duplicateStatement || current?.statement.toLowerCase() === statement.toLowerCase()) continue;
       result.decisions.push(newDecision(result.decisions, topic, statement, decisionSource, timestamp));
@@ -297,6 +299,18 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
     } else if (withdrawn) {
       if (result.decisions.some(decision => decision.status === 'active' &&
         decision.statement.toLowerCase() === withdrawn.statement.toLowerCase())) continue;
+      // The decision that replaced it, directly or in several steps, gives way again.
+      let replacement = withdrawn;
+      for (let steps = result.decisions.length; steps > 0 && replacement?.status === 'superseded'; steps -= 1) {
+        const { supersededBy } = replacement;
+        replacement = result.decisions.find(decision => decision.id === supersededBy);
+      }
+      if (replacement?.status === 'active' && !isGoalRecord(replacement)) {
+        replacement.status = 'superseded';
+        replacement.supersededBy = withdrawn.id;
+        replacement.updatedAt = timestamp;
+      }
+      withdrawn.supersededBy = null;
       withdrawn.status = 'active';
       withdrawn.source = decisionSource;
       withdrawn.updatedAt = timestamp;
@@ -429,7 +443,7 @@ function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
 }
 
 module.exports = {
-  normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock,
+  normalizeCharacterMemory, applyMemoryOps, isGoalRecord, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
   sanitizeCoreProfilePatch, applyCoreProfilePatch, upsertFeatureAnswer,
 };

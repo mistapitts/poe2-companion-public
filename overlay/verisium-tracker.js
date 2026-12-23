@@ -384,7 +384,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
   let zone = '';
   let finds = []; // since the last login; they all belong to the character the log names in the end
-  let creditedName = '';
+  let playedName = '';
   let targetCharSeen = false;
   let scannedLines = 0;
 
@@ -393,16 +393,12 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
     if (visited) visitedSet.add(visited);
     for (const id of ids) mergeEntryStatus(detected, id, { ...found, source: 'clientlog', character: name || null });
   };
-  const creditFinds = (name) => {
-    if (name === creditedName) return;
-    creditedName = name;
-    for (const find of finds) credit(find, name);
-  };
   const endSession = () => {
-    // Nobody was named before the player left again, so these finds cannot be told apart from another character's.
-    if (!creditedName) for (const find of finds) credit(find, '');
+    if (targetChar && playedName.toLowerCase() === targetChar) targetCharSeen = true;
+    // Without a name, nobody can tell these finds apart from another character's.
+    for (const find of finds) credit(find, playedName);
     finds = [];
-    creditedName = '';
+    playedName = '';
   };
 
   await new Promise((resolve, reject) => {
@@ -422,10 +418,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
         zone = '';
         return;
       }
-      if (change === 'named') {
-        if (player.character.name.toLowerCase() === targetChar) targetCharSeen = true;
-        creditFinds(player.character.name);
-      }
+      if (change) playedName = player.character?.name || '';
 
       const entered = readZone(message);
       if (entered) zone = entered;
@@ -434,18 +427,15 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       if (!entry && !ev) return;
 
       const ts = line.match(/^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}/)?.[0] || null;
-      let find;
       if (entry) {
-        find = { ids: [entry.id], visited: entry.zone, status: 'visited', evidence: `Entered ${entered}${ts ? ` on ${ts}` : ''}`, ts };
+        finds.push({ ids: [entry.id], visited: entry.zone, status: 'visited', evidence: `Entered ${entered}${ts ? ` on ${ts}` : ''}`, ts });
       } else if (ev.regionComplete && typeof ev.act === 'number') {
         // If Farrow explicitly said "That's it! The last one!" in Act 1/2/3, all 3 Runestones in that Act are complete!
         const ids = VERISIUM_CATALOG.filter((item) => item.kind === 'runestone' && item.act === ev.act).map((item) => item.id);
-        find = { ids, status: 'auto', evidence: `Act ${ev.act} complete (${ev.evidence})`, ts };
+        finds.push({ ids, status: 'auto', evidence: `Act ${ev.act} complete (${ev.evidence})`, ts });
       } else {
-        find = { ids: [ev.id], status: ev.status, evidence: ev.evidence, ts };
+        finds.push({ ids: [ev.id], status: ev.status, evidence: ev.evidence, ts });
       }
-      finds.push(find);
-      if (player.character) credit(find, player.character.name);
     });
 
     rl.on('close', () => {
