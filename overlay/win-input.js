@@ -721,8 +721,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return this._send('COPY', identity);
   }
 
-  async menuVersion() {
-    const result = await this._send('MENU_VERSION');
+  async menuVersion(inventoryKey = 73) {
+    const result = await this._send('MENU_VERSION', String(inventoryKey));
     return result.ok && /^\d+$/.test(result.value) ? result.value : '';
   }
 

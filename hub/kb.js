@@ -591,7 +591,7 @@ class KnowledgeBase {
     if (wantsLife && !queryActs.size && facts.flat().every((word) => ['maximum', 'life'].includes(word))) {
       // A broad reward question can score below a nearby flask note. Match the reward lines themselves.
       const rewards = this.sections.filter((note) => note.sourceFile === 'poe2_campaign_buffs.md')
-        .map((note) => ({ ...note, body: note.body.split('\n').filter((line) => !NOTE_META_RE.test(line) && /\bmaximum life\b/i.test(line)).join('\n') }))
+        .map((note) => ({ ...note, body: note.body.split('\n').filter((line) => !NOTE_META_RE.test(line) && /\b(?:maximum life|Expedition remnant)\b/i.test(line)).join('\n') }))
         .filter((note) => note.body);
       if (rewards.length && !topical.some((hit) => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) return rewards;
     }

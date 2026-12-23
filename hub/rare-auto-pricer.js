@@ -236,6 +236,10 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     const line = textOf(mod);
     const first = Number(line.match(/[+-]?\d+(?:\.\d+)?/)?.[0]);
     if (!line || !Number.isFinite(first) || first <= 0) continue;
+    if (/(?:reduced Critical (?:Hit |Strike )?Chance against you|Hits against you have [\d.]+% reduced Critical (?:Hit |Strike )?Chance)/i.test(line)) {
+      add('critChanceProtection', 'Reduced chance to take a critical hit', first, mod);
+      continue;
+    }
     if (/light radius|stun threshold|thorns|reflects.*damage|^\d+(?:\.\d+)?% (?:reduced|less) /i.test(line)) continue;
     const resistance = line.match(/^\+?(\d+(?:\.\d+)?)% to (.+) Resistances?$/i);
     if (resistance && !/maximum/i.test(resistance[2])) {
@@ -258,7 +262,6 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     else if (/^\d+% increased Cast Speed$/i.test(line)) add('castSpeed', 'Cast speed', first, mod);
     else if (/Hits against you have [\d.]+% reduced Critical Damage Bonus/i.test(line)) add('critProtection', 'Reduced critical damage taken', first, mod);
     else if (/Critical (?:Hit |Strike )?Damage Bonus/i.test(line)) add('critBonus', 'Critical damage bonus', first, mod);
-    else if (/Critical (?:Hit |Strike )?Chance against you/i.test(line)) add('critProtection', 'Reduced chance to take a critical hit', first, mod);
     else if (/Critical (?:Hit |Strike )?Chance/i.test(line)) add('critChance', 'Critical chance', first, mod);
     else if (/^\+?\d+ to Spirit$/i.test(line) && !positive(normalized.spirit)) add('spirit', 'Spirit', first, mod);
     else if (/Shield Parry/i.test(line)) add('shieldParry', 'Shield Parry', first, mod);

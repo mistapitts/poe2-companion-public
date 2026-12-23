@@ -375,7 +375,7 @@ function mergeEntryStatus(map, id, nextRec) {
  *
  * Returns { ok, detected: { [id]: { status, source, evidence, ts, character } }, visitedZones: [...], scannedLines, matchedCharacter }
  */
-async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null } = {}) {
+async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null, currentLoginOnly = false } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, error: 'PoE 2 Client.txt not found. Launch PoE 2 or set your Client.txt path in Settings.' };
   }
@@ -469,7 +469,8 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
 
     rl.on('close', () => {
       endSession(player.notPlaying);
-      logins.forEach(creditLogin);
+      if (currentLoginOnly) creditLogin(logins.at(-1));
+      else logins.forEach(creditLogin);
       resolve();
     });
     rl.on('error', reject);

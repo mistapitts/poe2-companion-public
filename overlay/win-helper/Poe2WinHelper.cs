@@ -478,6 +478,33 @@ namespace Poe2WinHelper
             }
         }
 
+        private int _inventoryKey = (int)Keys.I;
+        private int _ctrlMask;
+        internal const int CopyMarker = 0x504F4543;
+
+        internal void WatchInventory(int key)
+        {
+            if (key > 0 && key < 255 && Interlocked.Exchange(ref _inventoryKey, key) != key)
+                Interlocked.Increment(ref _menuVersion);
+        }
+
+        internal void ObserveMenuKey(Native.RAWKEYBOARD kb, bool controlHeld)
+        {
+            bool released = (kb.Flags & Native.RI_KEY_BREAK) != 0;
+            // Follow raw events in order, even if Ctrl was already released when the queue drained.
+            if (kb.VKey == Native.VK_CONTROL || kb.VKey == Native.VK_LCONTROL || kb.VKey == Native.VK_RCONTROL)
+            {
+                int side = kb.VKey == Native.VK_RCONTROL || (kb.Flags & 2) != 0 ? 2 : 1;
+                _ctrlMask = released ? _ctrlMask & ~side : _ctrlMask | side;
+            }
+            if (released || (kb.VKey == Native.VK_C && (controlHeld || _ctrlMask != 0 || kb.ExtraInformation == CopyMarker))) return;
+            if (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U ||
+                kb.VKey == (ushort)Keys.I || kb.VKey == (ushort)Keys.C || kb.VKey == (ushort)Keys.G ||
+                kb.VKey == (ushort)Keys.M || kb.VKey == (ushort)Keys.O || kb.VKey == (ushort)Keys.J ||
+                kb.VKey == Volatile.Read(ref _inventoryKey))
+                Interlocked.Increment(ref _menuVersion);
+        }
+
         private void HandleRawInput(IntPtr lParam)
         {
             var vkWant = _targetVk;
@@ -494,11 +521,7 @@ namespace Poe2WinHelper
                 var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
                 if (hdr.dwType != Native.RIM_TYPEKEYBOARD) return;
                 var kb = (Native.RAWKEYBOARD)Marshal.PtrToStructure(IntPtr.Add(buf, (int)hdrSize), typeof(Native.RAWKEYBOARD));
-                if ((kb.Flags & Native.RI_KEY_BREAK) == 0 &&
-                    (kb.VKey == Native.VK_ESCAPE || kb.VKey == Native.VK_P || kb.VKey == (ushort)Keys.U ||
-                     kb.VKey == (ushort)Keys.I || kb.VKey == (ushort)Keys.C || kb.VKey == (ushort)Keys.G ||
-                     kb.VKey == (ushort)Keys.M || kb.VKey == (ushort)Keys.O || kb.VKey == (ushort)Keys.J))
-                    Interlocked.Increment(ref _menuVersion);
+                ObserveMenuKey(kb, kb.VKey == Native.VK_C && (Native.GetAsyncKeyState(Native.VK_CONTROL) & 0x8000) != 0);
                 if (vkWant == 0 || kb.VKey != vkWant) return;
                 bool isUp = (kb.Flags & Native.RI_KEY_BREAK) != 0;
                 if (isUp)
@@ -1007,7 +1030,7 @@ namespace Poe2WinHelper
                         wScan = scan,
                         dwFlags = keyUp ? Native.KEYEVENTF_KEYUP : 0,
                         time = 0,
-                        dwExtraInfo = IntPtr.Zero
+                        dwExtraInfo = vk == Native.VK_C ? new IntPtr(Poe2ForegroundKeyWatcher.CopyMarker) : IntPtr.Zero
                     }
                 }
             };
@@ -2225,6 +2248,8 @@ namespace Poe2WinHelper
                     switch (cmd)
                     {
                         case "MENU_VERSION":
+                            int inventoryKey;
+                            if (Int32.TryParse(arg, out inventoryKey)) keyWatcher.WatchInventory(inventoryKey);
                             val = keyWatcher.EnsureRunning() ? keyWatcher.MenuVersion : "";
                             break;
                         case "SHORTCUT_HELD":

@@ -55,6 +55,7 @@ const {
   ASK_HOTKEY_DEFAULTS,
   canonicalHotkey,
   detectPoe2WasdMode,
+  detectInventoryKey,
   detectPoe2BoundFunctionKeys,
   resolveAskHotkeys,
   resolveEffectivePriceCheckHotkey,
@@ -559,7 +560,7 @@ async function captureGameFrame(expectedIdentity = null) {
   try {
     const identity = expectedIdentity || await winInput.getForegroundPoe2Identity();
     if (!identity) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
-    const menuVersion = await winInput.menuVersion();
+    const menuVersion = await winInput.menuVersion(detectInventoryKey());
     const capturedAt = Date.now();
     const frame = await winInput.captureForegroundPoe2Frame(identity);
     return frame?.ok && frame.dataUrl ? { ...frame, identity, menuVersion, capturedAt } : { ok: false, code: frame?.code || 'CAPTURE_UNAVAILABLE' };
@@ -842,7 +843,7 @@ async function maybePausePoe2BeforeOpening({ capturedFrame, menuVersion, frameCa
     const frameForPause = frame.dataUrl;
     const pressesEscape = String(cfg.pauseKey || 'esc').toLowerCase() !== 'p';
     const pauseState = await isPoe2ScreenAlreadyPaused(frameForPause, { pressesEscape });
-    if (!frame.menuVersion || frame.menuVersion !== await winInput.menuVersion() || Date.now() - frame.capturedAt > 3000) {
+    if (!frame.menuVersion || frame.menuVersion !== await winInput.menuVersion(detectInventoryKey()) || Date.now() - frame.capturedAt > 3000) {
       return { paused: false, inSafeZone, reason: 'ocr-uncertain' };
     }
     if (pauseState === true && await winInput.getForegroundPoe2Identity() === identity) {
@@ -1681,18 +1682,21 @@ function recoverPage(reason) {
 }
 
 let appliedAutoStart;
-function syncSavedSettings(cfg, checkPortable = false) {
+let portableRefreshPending = false;
+function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
+  portableRefreshPending ||= checkPortable && Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
   if (configFile.hasPendingWrite()) return;
-  if (logWatcher && String(logWatcher.customPath || '').trim() !== String(cfg.clientLogPath || '').trim()) {
+  if (!quitting && logWatcher && String(logWatcher.customPath || '').trim() !== String(cfg.clientLogPath || '').trim()) {
     logWatcher.setPath(cfg.clientLogPath);
   }
   const enabled = Boolean(cfg.autoStartWithPoe2);
   if (enabled !== appliedAutoStart) {
     applyAutoStartSetting(enabled);
-    updateTrayStatusMenu();
-  } else if (checkPortable && enabled && process.env.PORTABLE_EXECUTABLE_FILE) {
+    if (!quitting) updateTrayStatusMenu();
+  } else if (portableRefreshPending && enabled) {
     applyAutoStartSetting(true, true);
   }
+  portableRefreshPending = false;
 }
 
 function applyAutoStartSetting(enabled, refreshPath = false) {
@@ -2110,6 +2114,7 @@ function registerAcceptedRuntimeIpc() {
       const res = await scanClientLogForVerisium(logPath, {
         characterName: charName,
         onlyMatchingCharacter: opts?.onlyMatchingCharacter !== undefined ? Boolean(opts.onlyMatchingCharacter) : Boolean(charName),
+        currentLoginOnly: opts?.currentLoginOnly === true,
       });
       diagLog?.record('main', 'verisium:scan-log', res.ok ? { ...res.summary, dialogueEnabled: dialogueLog.enabled } : res.error);
       return { ...res, dialogueLog };
@@ -2742,7 +2747,8 @@ app.on('before-quit', (event) => {
 });
 
 app.on('will-quit', () => {
-  configFile.flush();
+  const saved = configFile.flush();
+  if (saved && appliedAutoStart !== undefined) syncSavedSettings(saved, false, true);
   if (diagLog) diagLog.flush();
   if (focusPollTimer) {
     clearInterval(focusPollTimer);

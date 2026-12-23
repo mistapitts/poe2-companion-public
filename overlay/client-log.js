@@ -801,7 +801,6 @@ class ClientLogWatcher extends EventEmitter {
       const areaId = message.match(/^(?:\[.+?\]\s*)?Generating level \d+ area "([^"]+)"/i)?.[1];
       if (areaId) {
         this._pendingAreaId = areaId;
-        this.currentAreaId = '';
       }
       const entered = readZone(message);
       if (entered) {
@@ -813,10 +812,11 @@ class ClientLogWatcher extends EventEmitter {
       const here = zone || this.currentZone;
       const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
       if (initial) {
-        // Replay confirmed books from the current login only, including grants after the level-up.
-        if (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message)) {
-          this._rewards.push({ type: 'quest-progress', event: questEvent });
-          if (this.character) earned.push({ type: 'quest-progress', event: { ...questEvent, characterName: this.character.name, unverifiedCharacter: false } });
+        // Keep the startup flag through delayed identification. Only the current login is replayed.
+        if (questEvent?.kind === 'quest-complete' || (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message))) {
+          const event = { ...questEvent, initial: true };
+          this._rewards.push({ type: 'quest-progress', event });
+          if (this.character) earned.push({ type: 'quest-progress', event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }
         continue;
       }

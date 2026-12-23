@@ -27,6 +27,23 @@ function Test-Stale([int]$limit, [int]$waitedMs) {
   $isStale.Invoke($null, @($limit))
 }
 $result = @{ location = $types[0].Assembly.Location; limits = @{} }
+# Feed raw key records directly without registering a window or injecting input.
+$watchType = $types | Where-Object { $_.Name -eq 'Poe2ForegroundKeyWatcher' }
+$keyType = $types | Where-Object { $_.Name -eq 'RAWKEYBOARD' }
+$watcher = $watchType.GetConstructors()[0].Invoke(@($null, $null))
+$instance = [Reflection.BindingFlags]'NonPublic,Public,Instance'
+$watchType.GetMethod('WatchInventory', $instance).Invoke($watcher, @(66))
+$observe = $watchType.GetMethod('ObserveMenuKey', $instance)
+function Test-MenuChange([int]$vk, [int]$up = 0, [int]$marker = 0, [bool]$held = $false) {
+  $key = [Activator]::CreateInstance($keyType)
+  $key.VKey = $vk
+  $key.Flags = $up
+  $key.ExtraInformation = $marker
+  $before = $watcher.MenuVersion
+  [void]$observe.Invoke($watcher, @($key.PSObject.BaseObject, $held))
+  $watcher.MenuVersion -ne $before
+}
+$result.keys = @((Test-MenuChange 17), (Test-MenuChange 67), (Test-MenuChange 17 1), (Test-MenuChange 67), (Test-MenuChange 67 1), (Test-MenuChange 66), (Test-MenuChange 73), (Test-MenuChange 67 0 0x504F4543), (Test-MenuChange 67 0 0 $true))
 foreach ($name in '${LIMITS.join("', '")}') {
   $limit = [int]$program.GetField($name, $flags).GetRawConstantValue()
   $result.limits[$name] = @{ ms = $limit; early = (Test-Stale $limit ($limit - 250)); late = (Test-Stale $limit ($limit + 1)) }
@@ -54,6 +71,9 @@ test('RC14 the Windows helper compiles, drops window commands that waited too lo
   assert.equal(run.stderr.trim(), '');
   const result = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
   assert.equal(result.location, '', 'Nothing may be written to disk');
+
+  assert.deepEqual(result.keys, [false, false, false, true, false, true, true, false, false],
+    'Ctrl+C and injected copy keep the frame, bare C and both Inventory bindings invalidate it');
 
   // What the app really waits for each command.
   const waits = {};

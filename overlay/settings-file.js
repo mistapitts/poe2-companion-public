@@ -97,6 +97,8 @@ function createSettingsFile(getPath) {
 
     flush() {
       if (unsavedSince) store(6);
+      // Shutdown may no longer have a usable Electron path. Return only a durable snapshot.
+      return !unsavedSince && known !== null ? parseObject(known) : null;
     },
 
     hasPendingWrite: () => Boolean(unsavedSince),

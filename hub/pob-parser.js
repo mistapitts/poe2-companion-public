@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 5;
+const POB_PARSER_VERSION = 6;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -629,7 +629,7 @@ function weaponNeededBySkill(text) {
 }
 
 /** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
-function mainWeapons(build) {
+function mainWeaponSet(build) {
   const eq = build?.equipped || {};
   const sets = [
     [eq['Weapon 1'] || eq['Main Hand'], eq['Weapon 2'] || eq['Off Hand']],
@@ -637,12 +637,11 @@ function mainWeapons(build) {
     [eq['Weapon 1 Set 3'], eq['Weapon 2 Set 3']],
   ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items }) => items.length);
   const mainGroup = (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
-  const usable = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
-  const candidates = usable.length ? usable : sets;
+  const candidates = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
   candidates.sort((a, b) => Number(b.number === build?.activeWeaponSet) - Number(a.number === build?.activeWeaponSet));
   const needed = weaponNeededBySkill(build?.mainSkillName);
   const chosen = candidates.find(({ items }) => needed && items.some((item) => weaponClassOf(item)?.[0] === needed)) || candidates[0];
-  return chosen?.items || [];
+  return chosen || { number: mainGroup?.weaponSets?.[0] || build?.activeWeaponSet || 1, items: [] };
 }
 
 function detectEquippedWeaponProfile(build) {
@@ -653,7 +652,7 @@ function detectEquippedWeaponProfile(build) {
     if (family) types.add(family);
     labels.push(label);
   };
-  const weapons = mainWeapons(build);
+  const { items: weapons, number: weaponSet } = mainWeaponSet(build);
   const classes = weapons.map(weaponClassOf);
   classes.filter(Boolean).forEach(add);
 
@@ -672,6 +671,8 @@ function detectEquippedWeaponProfile(build) {
   return {
     types,
     weapons,
+    weaponSet,
+    weaponTypes: classes.map((entry) => entry?.[0]),
     // A trap has no sockets, so nothing about weapon runes applies to it.
     hasAnyWeapon: classes.some((found) => found?.[0] !== 'trap') || (!classes.length && types.size > 0),
     isMartial: types.has('martial'),
@@ -1108,6 +1109,37 @@ function numericTag(line, tag) {
   return Number.isFinite(value) ? value : undefined;
 }
 
+// PoB2 0.27 tags each line of a custom Desecrated or Bloodmarked affix separately.
+// Only join known pairs. Adjacent unrelated custom modifiers still cost one slot each.
+const HYBRID_CUSTOM_MODS = [
+  /^increased (?:armour|evasion rating|maximum energy shield) \/ (?:increased (?:attack|thorns|totem) damage|minions deal increased damage)$/,
+  /^(?:increased|more) spell damage \/ (?:increased (?:armour|evasion rating|maximum energy shield)|minions deal increased damage)$/,
+  /^increased (fire|cold|lightning) damage \/ damage penetrates \1 resistance$/,
+  /^increased (?:chaos|elemental) damage \/ increased magnitude of ailments you inflict$/,
+  /^increased chaos damage \/ (?:increased withered magnitude|enemies you curse have to chaos resistance|enemies you kill have a chance to explode, dealing a quarter of their maximum life as chaos damage)$/,
+  /^increased attack speed \/ (?:increased attack speed while your companion is in your presence|companions have increased attack speed)$/,
+  /^companions deal increased damage \/ (?:increased damage while your companion is in your presence|companions have increased maximum life)$/,
+  /^increased chance to poison \/ increased magnitude of poison you inflict$/,
+  /^increased chance to inflict bleeding \/ increased magnitude of bleeding you inflict$/,
+  /^increased grenade damage \/ increased skill effect duration for grenade skills$/,
+  /^increased spell physical damage \/ increased pin buildup$/,
+  /^increased physical damage \/ reduced attack speed$/,
+  /^increased global physical damage \/ break increased armour$/,
+  /^increased cold damage \/ increased freeze buildup$/,
+  /^increased fire damage \/ increased ignite magnitude$/,
+  /^increased lightning damage \/ increased magnitude of shock you inflict$/,
+  /^increased duration of elemental ailments on enemies \/ increased elemental damage$/,
+  /^increased presence area of effect \/ aura skills have increased magnitudes$/,
+  /^increased cost efficiency \/ of spell mana cost converted to life cost$/,
+  /^increased warcry buff effect \/ increased damage with warcries$/,
+  /^increased magnitude of unholy might buffs you grant \/ you have unholy might$/,
+  /^to spirit \/ increased spirit reservation efficiency$/,
+  /^of physical damage taken as lightning damage while blocking \/ you take of damage from blocked hits while blocking$/,
+  /^chance when collecting an elemental infusion to gain an \/ additional elemental infusion of the same type$/,
+  /^skills which can be boosted by elemental ground surfaces can \/ also be boosted by blood ground$/,
+  /^your sand disks are vampiric \/ trigger blood pool when your sand disks expire$/,
+];
+
 function parsePobItemBlock(rawBody = '') {
   const lines = String(rawBody || '')
     .split(/\r?\n/)
@@ -1126,7 +1158,10 @@ function parsePobItemBlock(rawBody = '') {
   let corrupted = false;
   let mirrored = false;
   let sanctified = false;
+  let unmodifiable = false;
   let customAffixes = 0;
+  let previousCustom = null;
+  let hybridLines = 0;
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
@@ -1175,6 +1210,10 @@ function parsePobItemBlock(rawBody = '') {
       mirrored = true;
       continue;
     }
+    if (/^Unmodifiable$/i.test(line)) {
+      unmodifiable = true;
+      continue;
+    }
     if (/^Sanctified$/i.test(line)) {
       sanctified = true;
       continue;
@@ -1221,7 +1260,17 @@ function parsePobItemBlock(rawBody = '') {
       continue;
     }
     if (isImplicit) implicits.push(cleaned);
-    else if (/\{custom\}/i.test(line)) customAffixes++;
+    if (!isImplicit && /\{custom\}/i.test(line)) {
+      const text = cleaned.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '').replace(/\s+/g, ' ').trim();
+      const kind = line.match(/\{(?:desecrated|bloodmarked)\}/i)?.[0]?.toLowerCase() || '';
+      if (previousCustom?.kind === kind && HYBRID_CUSTOM_MODS.some((pattern) => pattern.test(previousCustom.text + ' / ' + text))) {
+        hybridLines++;
+        previousCustom = null;
+      } else {
+        customAffixes++;
+        previousCustom = { kind, text };
+      }
+    } else previousCustom = null;
     mods.push(cleaned);
   }
 
@@ -1232,8 +1281,8 @@ function parsePobItemBlock(rawBody = '') {
   const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
   // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if nothing can be added any more)!
   // A hybrid affix has multiple display lines, but only one PoB affix record.
-  const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes : Math.max(0, mods.length - implicits.length);
-  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified ? Math.max(0, 6 - explicitModCount) : 0;
+  const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes : Math.max(0, mods.length - implicits.length - hybridLines);
+  const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified && !unmodifiable ? Math.max(0, 6 - explicitModCount) : 0;
 
   return {
     rarity,
@@ -1249,6 +1298,7 @@ function parsePobItemBlock(rawBody = '') {
     corrupted,
     mirrored,
     sanctified,
+    unmodifiable,
     mods,
     openSlots,
     hasAdvancedTags,
@@ -1400,11 +1450,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const isSupportGemAttr = (ga, gName) => {
     const sid = String(ga.skillId || '');
     const gid = String(ga.gemId || '');
-    if (/support/i.test(sid) || /SupportGem/i.test(gid)) return true;
-    // Check explicit active gem identifiers BEFORE name heuristics so active skills ending in Roman numerals are never misclassified!
-    if (/SkillGem/i.test(gid) && !/Support/i.test(gid)) return false;
-    if (/Player$/i.test(sid) && !/^Support/i.test(sid)) return false;
-    if (Object.hasOwn(SKILL_LEVEL_TYPES, gName.toLowerCase())) return false;
+    // PoB2 uses SkillGem for both kinds. Support is a token in effect and gem IDs,
+    // while SupportingFirePlayer is an active minion skill.
+    if (/SupportGem/i.test(gid) || /Support(?![a-z])/.test(sid) || /Support(?![a-z])/.test(gid)) return true;
+    if (/SkillGem/i.test(gid) || /Player$/i.test(sid) || Object.hasOwn(SKILL_LEVEL_TYPES, gName.toLowerCase())) return false;
     if (/\bsupport\b/i.test(gName)) return true;
     // PoE 2 Tiered Support Gems end in Roman numerals (e.g. "Efficiency II", "Overabundance II", "Boundless Energy II")
     if (/\s+(?:I|II|III|IV|V)$/i.test(gName)) return true;
@@ -1513,7 +1562,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const emptyJewelSockets = passiveNodes.filter((id) => (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id))) && !filledSockets.has(id));
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
-  const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills[mainGroupIdx - 1] || skills.find((s) => s.enabled) || skills[0] || null;
+  const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills.find((s) => s.enabled && s.activeSkill.enabled) || skills[0] || null;
   const mainSkillName = mainSkillGroup?.displayLabel || mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
 
   // Build normalized summary metrics directly from PoB2 calculations (avoid tiny/zero CombinedDPS masking TotalDPS!)
@@ -1547,8 +1596,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const lightningRes = Number(stats.LightningResist ?? -60);
   const chaosRes = Number(stats.ChaosResist ?? 0);
   const activeWeaponSet = Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1);
+  const { number: measuredSet } = mainWeaponSet({ equipped, activeWeaponSet, skills, mainSocketGroup: mainSkillGroup?.index, mainSkillName });
   const wornMods = Object.values(equipped).filter(({ slot }) => !/^Weapon /.test(slot)
-    || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === activeWeaponSet).flatMap((item) => item.mods);
+    || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet).flatMap((item) => [...item.mods, ...item.runes]);
   const resistanceCap = (element) => {
     const value = Number(stats[element + 'Resist']);
     if (Number(stats[element + 'ResistOverCap']) > 0) return Math.round(value);
@@ -1557,8 +1607,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     // Saved builds may omit the missing amount. Only unconditional, equipped modifiers are known here.
     let bonus = 0;
     for (const line of wornMods) {
-      const mod = line.match(/^([+-]\d+)% to (?:all )?Maximum (Fire|Cold|Lightning|Elemental) Resistances?$/i);
-      if (mod && ['elemental', element.toLowerCase()].includes(mod[2].toLowerCase())) bonus += Number(mod[1]);
+      const mod = line.match(/^([+-]\d+)% to (?:all )?Maximum (?:(Fire|Cold|Lightning|Elemental) )?Resistances?$/i);
+      if (mod && ['elemental', element.toLowerCase()].includes((mod[2] || 'elemental').toLowerCase())) bonus += Number(mod[1]);
     }
     return bonus ? Math.min(90, 75 + bonus) : null;
   };
@@ -1591,7 +1641,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     className: buildAttrs.className || 'Exile',
     ascendClassName,
     mainSkillName,
-    mainSocketGroup: mainGroupIdx,
+    mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
     activeWeaponSet,
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
@@ -2619,7 +2669,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   const gearSlots = Object.values(build.equipped || {});
   for (const item of gearSlots) {
     if (!item) continue;
-    const locked = Boolean(item.corrupted || item.mirrored || item.sanctified);
+    const locked = Boolean(item.corrupted || item.mirrored || item.sanctified || item.unmodifiable);
     const issues = [];
     if (item.rarity?.toUpperCase() === 'RARE' && !locked && item.openSlots > 0) {
       issues.push(`${item.openSlots} open mod slot(s) — Exalt / Omen craftable`);
@@ -2859,7 +2909,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
       const modSummary = cleanMods.join(' ; ');
       const runeSummary = runeList.length ? ` | Socketed Runes/Cores: ${runeList.join(' ; ')}` : '';
-      const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : '', item.sanctified ? 'Sanctified' : ''].filter(Boolean).join(', ');
+      const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : '', item.sanctified ? 'Sanctified' : '', item.unmodifiable ? 'Unmodifiable' : ''].filter(Boolean).join(', ');
       const craftTag = flags ? flags : `${item.openSlots} open craft slots`;
       lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${craftTag}): ${modSummary}${runeSummary}`);
     }
@@ -3277,7 +3327,7 @@ function pricesInText(text, currencies = PROSE_CURRENCIES) {
 
 const CURRENCY_WORD_RE = new RegExp(`^\\s*(?:${COST_CURRENCIES})\\b`, 'i');
 // "Almost free", "free, but needs an omen", "no cost known" and "0+ ex" do not say what somebody has to pay.
-const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|(?<!\bno |n['\u2019]t )\b(?:almost|nearly|mostly|practically|virtually|or|but|if|unless|provided|assuming|except|varies|extra|needs?|requires?|omens?|slams?|craft\w*)\b|\bno cost\W+(?:(?:is|was|yet)\W+)?(?:listed|known|given|found|available|estimate\w*|info\w*|data)\b/i;
+const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|(?<!\bno |n['\u2019]t )\b(?:almost|nearly|mostly|practically|virtually|or|but|if|unless|provided(?!\s+by\b)|assuming|when|once|as long as|with your own|except|varies|extra|needs?|requires?|omens?|slams?|craft\w*)\b|\bno cost\W+(?:(?:is|was|yet)\W+)?(?:listed|known|given|found|available|estimate\w*|info\w*|data)\b/i;
 
 /**
  * Reads what a plan writes as a cost, part by part: "Free base + 50 ex crafting" is a free part and one of 50 ex. Every
@@ -3288,7 +3338,7 @@ function readCostParts(raw) {
   const text = plainNumbers(raw);
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
-  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;(](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omen|essence|craft)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omens?|essences?|craft)\b)|\((?=[^()]{0,50}\b(?:omens?|essences?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
     const rest = text.slice(m.index + m[0].length);
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);

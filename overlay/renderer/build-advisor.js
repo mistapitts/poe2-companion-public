@@ -698,8 +698,13 @@
     }
 
     let drawerRequest = 0;
-    async function openBuildPlannerExportDrawer() {
-      if (bState.exportingBuild) return;
+    let drawerNeedsRefresh = false;
+    async function openBuildPlannerExportDrawer(result = null) {
+      if (bState.exportingBuild) {
+        drawerNeedsRefresh = true;
+        return;
+      }
+      drawerNeedsRefresh = false;
       const request = ++drawerRequest;
       const drawer = $('build-export-drawer');
       if (!drawer) return;
@@ -829,6 +834,11 @@
         <div id="build-exp-skipped" class="shopper-notice-bar hidden"></div>
       `;
 
+      if (result) {
+        $('build-exp-status').textContent = result.status;
+        $('build-exp-skipped').innerHTML = result.skipped;
+        $('build-exp-skipped').classList.toggle('hidden', !result.skipped);
+      }
       drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       drawer.querySelectorAll('.build-exp-sup-target-select').forEach((sel) => {
@@ -941,6 +951,12 @@
           if (statusEl) statusEl.textContent = `Export failed: ${err.message}`;
         } finally {
           bState.exportingBuild = false;
+          if (drawerNeedsRefresh && !drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
+            await openBuildPlannerExportDrawer({
+              status: statusEl?.textContent || '',
+              skipped: skippedEl && !skippedEl.classList.contains('hidden') ? skippedEl.innerHTML : '',
+            });
+          }
           if ($('build-exp-save-btn')) $('build-exp-save-btn').disabled = false;
         }
       });
@@ -1757,8 +1773,9 @@
       if (!api.pobAnalyzeBuild || !bState.build) return;
       const { build } = bState;
       const askedRev = calcRev;
+      const level = getPobCharLevel();
       const res = await api.pobAnalyzeBuild({
-        build,
+        build: { ...build, level, campaignAct: getResistanceContext(level).act || 7 },
         pobLab: getCurrentLab(),
         focusTick: getEffectiveFocusTick(),
         budget: getEffectiveBudget(),

@@ -1005,3 +1005,22 @@ test('RC18 Quick Help and rune advice share the explicit Act 4 scenario before t
   const analysis = (await call('/api/build/advise', { build, budget: '5 ex' })).body.analysis;
   assert.match(JSON.stringify(analysis), /Raises Fire Res from 50%/);
 });
+
+test('RC19 offline Shopper follows the skill to the right hand, defence and weapon set', async (t) => {
+  const { call } = await startHub(t);
+  const target = async (name, hands, weaponSets = [1]) => {
+    const equipped = Object.fromEntries(Object.entries(hands).map(([slot, baseType]) => [slot, { slot, baseType }]));
+    const build = { ...BUILD, mainSkillName: name, skills: [{ ...skill(1, name), weaponSets }], equipped };
+    return (await instantPlan(call, { build })).shoppingOptions.A.items[0];
+  };
+  const minion = await target('Skeletal Sniper', { 'Weapon 1': 'Dueling Wand', 'Weapon 2': 'Rattling Sceptre' });
+  assert.deepEqual([minion.slot, minion.tradeCategory], ['Weapon 2', 'weapon.sceptre']);
+  assert.equal(filtersOf(queryOf(minion.tradeUrl))['explicit.stat_2162097452'], 2);
+  const shield = await target('Resonating Shield', { 'Weapon 1': 'Warpick', 'Weapon 2': 'Omen Crest Shield' });
+  assert.deepEqual([shield.slot, shield.tradeCategory], ['Weapon 2', 'armour.shield']);
+  assert.match(shield.title, /Armour/);
+  assert.doesNotMatch(shield.title, /DPS/);
+  assert.ok(queryOf(shield.tradeUrl).filters.equipment_filters.filters.ar.min > 0);
+  const bow = await target('Lightning Arrow', { 'Weapon 1': 'Warpick', 'Weapon 1 Swap': 'Dualstring Bow' }, [2]);
+  assert.deepEqual([bow.slot, bow.tradeCategory], ['Weapon 1 Swap', 'weapon.bow']);
+});

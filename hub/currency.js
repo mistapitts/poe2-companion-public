@@ -683,11 +683,14 @@ class CurrencyRatesClient {
       const isUniqueCategory = /^Unique/i.test(catId) || /^unique$/i.test(String(rarity || '').trim());
       if (catId === 'PrecursorTablets' && /^(normal|magic|rare)$/i.test(rarity)) {
         const name = (rawBase || cleanName.toLowerCase()).replace(/^superior /, '');
-        const tablet = list.filter((it) => {
+        const names = list.map((it) => String(it.name || '').toLowerCase())
+          .filter((base) => base && (' ' + name + ' ').includes(' ' + base + ' '));
+        const wanted = /^magic$/i.test(rarity) ? names.sort((a, b) => b.length - a.length)[0] : name;
+        const tablet = list.find((it) => {
           const base = String(it.name || '').toLowerCase();
           const tag = String(['normal', 'magic', 'rare'][it.rarity] || it.rarity || it.variant || it.detailsId || it.id || '').toLowerCase();
-          return base && (' ' + name + ' ').includes(' ' + base + ' ') && tag.split(/[^a-z]+/).includes(rarity.toLowerCase());
-        }).sort((a, b) => b.name.length - a.name.length)[0]; // Most specific matching base, even inside a magic name.
+          return base && base === wanted && tag.split(/[^a-z]+/).includes(rarity.toLowerCase());
+        });
         if (tablet) return { ...tablet, category: catId, categoryLabel: catData.categoryLabel, tabletRarity: rarity, divineExaltedRate: catData.divineExaltedRate, league, source: catData.source };
         continue;
       }

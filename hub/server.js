@@ -187,24 +187,32 @@ const EASY_ROLLS = {
   bodyEs: [[1, 30], [16, 60], [33, 100], [46, 160], [60, 250]],
   armourEs: [[1, 10], [16, 20], [33, 30], [46, 45], [60, 60]],
   bootsEs: [[1, 15], [16, 30], [33, 45], [46, 60], [60, 80]],
+  shieldArmour: [[1, 20], [16, 60], [33, 120], [46, 200], [60, 300]],
   weaponDps: [[1, 15], [11, 30], [21, 50], [33, 80], [45, 130], [55, 180], [65, 250]],
   weaponSkillLevel: [[5, 1], [35, 2]],
   amuletSkillLevel: [[10, 1], [60, 2]],
 };
 const easyRoll = (kind, level) => EASY_ROLLS[kind].filter(([from]) => from <= level).at(-1)?.[1] || 0;
 
-/** The Trade category of the kind of weapon the build fights with, or '' when that is not known. */
-function weaponCategoryOf(build) {
-  const { types, weapons } = detectEquippedWeaponProfile(build);
-  const type = [...types].find((name) => toTradeCategory(name).startsWith('weapon'));
-  if (!type) return '';
-  const item = weapons.find((worn) => detectEquippedWeaponProfile({ equipped: { 'Weapon 1': worn } }).types.has(type));
+/** Keep the selected hand and weapon set with the category through Trade and .build export. */
+function weaponTargetOf(build, family) {
+  const { types, weapons, weaponTypes, weaponSet } = detectEquippedWeaponProfile(build);
+  const preferred = family === 'Minion' ? ['sceptre'] : family === 'Spell' ? ['wand', 'staff'] : [];
+  const shieldAttack = /^Resonating Shield$/i.test(build.mainSkillName);
+  const type = shieldAttack ? 'shield' : preferred.find((name) => types.has(name))
+    || [...types].find((name) => toTradeCategory(name).startsWith('weapon'));
+  if (!type) return {};
+  const item = weapons[weaponTypes.indexOf(type)];
+  const suffix = ['', '', ' Swap', ' Set 3'][weaponSet] || '';
+  const offHand = shieldAttack || (item && (build.equipped?.['Weapon 2' + suffix] === item || build.equipped?.['Off Hand'] === item));
+  const slot = (offHand ? 'Weapon 2' : 'Weapon 1') + suffix;
+  if (shieldAttack) return { category: 'armour.shield', slot };
   const base = String(item?.baseType || item?.name || '');
   const category = [base, type].map((name) => toTradeCategory(name)).find((id) => id.startsWith('weapon.'));
-  if (category) return category;
+  if (category) return { category, slot };
   // Trade keeps one- and two-handed maces, swords and axes apart. Few bases say it in their name.
   const isTwoHanded = /(?:great(?:club|mace|hammer|axe|sword)|maul|sledge|longsword|claymore|montante|khanda|flamberge|halberd|glaive|(?:bastard|ritual|chieftain|ancestral) sword|(?:arced|saw|lithe|tyrant|covetous|cursed|primordial) blade|keyblade)$/i.test(base);
-  return `weapon.${isTwoHanded ? 'two' : 'one'}${type}`;
+  return { category: 'weapon.' + (isTwoHanded ? 'two' : 'one') + type, slot };
 }
 
 /** Whether the player's "must keep" text names this slot or the item in it. */
@@ -217,12 +225,13 @@ function isKeptSlot(build, playstyle, slot) {
   }
   if (!kept) return false;
   const words = {
+    'Weapon 2': /\b(?:shield|buckler|off[- ]?hand|sceptre|wand)s?\b/,
     'Weapon 1': /\b(?:weapon|main[- ]?hand|\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|\w*axe|dagger|claw|flail|talisman)s?\b/,
     'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
     Amulet: /\bamulet\b/, 'Ring 1': /\brings?\b/, Belt: /\bbelt\b/,
   };
   const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
-  return words[slot].test(kept) || (wornName.length >= 4 && kept.includes(wornName));
+  return words[slot.replace(/ (?:Swap|Set 3)$/, '')].test(kept) || (wornName.length >= 4 && kept.includes(wornName));
 }
 
 /**
@@ -237,8 +246,11 @@ function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats
   const life = lifeRoll('life');
   const missing = elementalResistances(build, labStats).filter(({ value, target }) => value < target).sort((a, b) => (a.value - a.target) - (b.value - b.target));
   const resistances = missing.map(({ name }) => `+${easyRoll('resistance', level)}% to ${name} Resistance`);
-  const weapon = weaponCategoryOf({ ...build, mainSkillName: skillName, mainSocketGroup: skillGroup?.index ?? build.mainSocketGroup });
-  const skillKind = skillLevelTypes[skillName.toLowerCase().split(' → ')[0]] || { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
+  const family = skillLevelTypes[skillName.toLowerCase().split(' → ')[0]];
+  const { category: weapon, slot: weaponSlot } = weaponTargetOf({
+    ...build, mainSkillName: skillName, mainSocketGroup: skillGroup?.index ?? build.mainSocketGroup,
+  }, family);
+  const skillKind = family || { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
     || (/^weapon\.(?:one|two|flail)/.test(weapon) ? 'Melee' : '');
   const skillLevels = (roll) => (roll && skillKind ? `+${roll} to Level of all ${skillKind} Skills` : '');
   const spirit = !buildRestrictions(build).noSpirit && easyRoll('spirit', level) ? `+${easyRoll('spirit', level)} to Spirit` : '';
@@ -249,6 +261,11 @@ function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats
   const target = {
     'Weapon 1': () => {
       if (!weapon) return null;
+      if (weapon === 'armour.shield') {
+        const min = easyRoll('shieldArmour', level);
+        return { category: weapon, name: 'Shield', stats: [min + '+ Armour'], equipmentFilters: { ar: { min } },
+          why: 'Resonating Shield scales with the Armour of your shield.' };
+      }
       if ((skillKind === 'Spell' && !['weapon.wand', 'weapon.staff'].includes(weapon)) ||
           (skillKind === 'Minion' && weapon !== 'weapon.sceptre')) {
         const source = skillKind === 'Spell' ? 'wands and staves' : 'sceptres';
@@ -267,7 +284,7 @@ function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats
     Belt: () => ({ category: 'accessory.belt', name: 'Belt', stats: [resistances[0], life], why: 'A cheap slot for defence.' }),
   }[slot]();
   const stats = target?.stats.filter(Boolean);
-  return stats?.length || target?.stats.length === 0 ? { ...target, slot, stats } : null;
+  return stats?.length || target?.stats.length === 0 ? { ...target, slot: slot === 'Weapon 1' ? weaponSlot : slot, stats } : null;
 }
 
 const SELF_FOUND_NOTE = 'You play self-found, so there is no Trade search. Look for these modifiers on drops and crafts.';
@@ -1438,9 +1455,9 @@ function createLocalHubServer({
         const skillGroup = adviceSkillGroup(build, playstyle?.primarySkills, playstyle?.selectedSkillGroups);
         const usedSlots = new Set();
         const makeOfflineItem = (slots, { maxPrice, isSaveUp = false }) => {
-          const target = slots.filter((slot) => !usedSlots.has(slot) && !isKeptSlot(build, playstyle, slot))
+          const target = slots
             .map((slot) => describeRareTarget(slot, { build, isCi: isCiBuild, skillName, skillGroup, labStats: pobLab?.scenarios?.bossing || pobLab?.stats || null }))
-            .find(Boolean);
+            .find((item) => item && !usedSlots.has(item.slot) && !isKeptSlot(build, playstyle, item.slot));
           if (!target) return null;
           usedSlots.add(target.slot);
           const card = {

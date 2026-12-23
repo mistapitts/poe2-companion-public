@@ -114,9 +114,13 @@ function ensureDataUrl(b64, mime = 'image/png') {
 function localServerBaseUrl(rawUrl) {
   const typed = String(rawUrl || '').trim().replace(/\/+$/, '') || PROVIDERS.ollama.defaultBaseUrl;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `http://${typed}`;
-  if (/\/chat\/completions$/i.test(url)) return url.replace(/\/chat\/completions$/i, '');
+  if (/\/chat\/completions$/i.test(url)) {
+    const root = url.replace(/\/chat\/completions$/i, '');
+    if (/^[a-z][a-z\d+.-]*:\/\/[^/?#]+$/i.test(root)) return root + '/v1';
+    return root.replace(/:11434\/api$/i, ':11434/v1');
+  }
   const bare = url.match(/^([a-z][a-z\d+.-]*:\/\/[^/?#]+)(\/api(?:\/\w+)?)?$/i);
-  return bare && (!bare[2] || /^\/api(?:\/chat)?$/i.test(bare[2]) || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
+  return bare && (!bare[2] || /^\/api(?:\/(?:chat|generate|tags))?$/i.test(bare[2]) || /:11434$/.test(bare[1])) ? `${bare[1]}/v1` : url;
 }
 
 // Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.

@@ -463,6 +463,11 @@
    * taking into account the character's visited zones so revisiting Town or Grelwood
    * shows the CURRENT quest objective instead of reverting to Step 1!
    */
+  function campaignPin(order, zones) {
+    // RC16 pinned Blighted Crypt at 45. No current step occupies that position.
+    return order === 45 ? zones.find((z) => z.name === 'Blighted Crypt')?.stepOrder ?? order : order;
+  }
+
   function resolveSmartZoneView({ guide, allZones = [], charProgress = null }) {
     const visited = new Set((charProgress?.visitedZones || []).map(norm));
     const campaignSteps = (allZones || [])
@@ -493,10 +498,7 @@
     // Once the player has moved past the last step, a choice of that step means it is done.
     const lastOrder = campaignSteps[campaignSteps.length - 1]?.stepOrder;
     const afterCampaign = allOrderedSteps.find((z) => z.stepOrder > lastOrder && (visited.has(norm(z.name)) || norm(z.name) === norm(guide?.name)));
-    // RC16 pinned Blighted Crypt at 45. No current step occupies that position.
-    const savedOrder = Number(charProgress?.manualStepOrder) || 0;
-    const manualStepOrder = savedOrder === 45
-      ? allOrderedSteps.find((z) => z.name === 'Blighted Crypt')?.stepOrder ?? savedOrder : savedOrder;
+    const manualStepOrder = campaignPin(Number(charProgress?.manualStepOrder) || 0, allOrderedSteps);
     const hasManualOverride = manualStepOrder > 0 && !(afterCampaign && manualStepOrder >= lastOrder);
     const effectiveOrder = hasManualOverride ? manualStepOrder : Math.max(autoFurthestOrder, afterCampaign?.stepOrder || 0);
 
@@ -1514,6 +1516,7 @@
     findZoneRoute,
     findCampaignZone,
     applyPrerequisiteQuestCompletions,
+    campaignPin,
     resolveSmartZoneView,
     buildBossDirectory,
     renderPoE2GuideTab,

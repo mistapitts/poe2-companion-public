@@ -180,6 +180,21 @@ function normalizePriceCheckHotkey(raw, fallback = 'CommandOrControl+D') {
   return fallback;
 }
 
+function detectInventoryKey(options = {}) {
+  try {
+    const ini = fs.readFileSync(getDefaultPoe2ConfigPath(options), 'utf8');
+    const wasd = parsePoe2WasdFromIni(ini) && /^\s*\[WASD_ACTION_KEYS\]\s*$/im.test(ini);
+    let active = false;
+    for (const raw of ini.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith('[')) active = line.toUpperCase() === (wasd ? '[WASD_ACTION_KEYS]' : '[ACTION_KEYS]');
+      const vk = active && Number(line.match(/^open_inventory_panel\s*=\s*(\d+)\b/i)?.[1]);
+      if (vk > 0 && vk < 255) return vk;
+    }
+  } catch { /* No readable game settings. Keep watching the default. */ }
+  return 73; // I
+}
+
 function isPoe2KeyBoundInIni(iniText, keyName = 'F2', { wasdMode = null } = {}) {
   if (!iniText || typeof iniText !== 'string') return false;
   const cleanKey = String(keyName || '').trim().toUpperCase();
@@ -254,6 +269,7 @@ function formatHotkeyDisplay(accelerator) {
 }
 
 module.exports = {
+  detectInventoryKey,
   PRICE_CHECK_PRESETS,
   getCandidatePoe2ConfigPaths,
   getDefaultPoe2ConfigPath,

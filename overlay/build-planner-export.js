@@ -99,12 +99,14 @@ const positiveInt = (value) => (Number.isInteger(Number(value)) && Number(value)
  * in a file that has them. Otherwise "the 2nd Spark" decides.
  */
 function findTargetSkill(skills, { skillId, label, group, occurrence }) {
+  const current = new Set(finalEntries(skills));
   const same = skills
     .map((skill, index) => ({ index, id: skillIdOf(skill), group: groupNumberOf(skill) }))
+    .filter(({ index }) => current.has(skills[index]))
     .filter((entry) => !skillId || entry.id === skillId);
   if (!same.length) return { reason: `This file has no ${label} skill.` };
   const nth = skillId && occurrence ? same[occurrence - 1] : null;
-  if (group && skills.some((skill) => groupNumberOf(skill) > 0)) {
+  if (group && [...current].some((skill) => groupNumberOf(skill) > 0)) {
     const numbered = same.find((entry) => entry.group === group);
     if (!numbered) return { reason: `This file has no ${label} skill in group ${group}.` };
     if (nth && nth !== numbered) return { reason: `It is unclear which ${label} skill in this file is meant.` };
@@ -118,8 +120,8 @@ function findTargetSkill(skills, { skillId, label, group, occurrence }) {
 }
 
 // PoB2's finalEntries keeps open-ended entries and every interval ending at the last specified level.
-function finalPassives(passives) {
-  const entries = listOf(passives);
+function finalEntries(list) {
+  const entries = listOf(list);
   const endLevel = (p) => Number(p?.level_interval?.[1]) || Infinity;
   const lastLevel = entries.reduce((last, p) => Number.isFinite(endLevel(p)) ? Math.max(last, endLevel(p)) : last, 0);
   return entries.filter((p) => endLevel(p) >= lastLevel);
@@ -150,7 +152,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const alreadyThere = ({ name }) => { if (name) notAdded.push({ name, reason: 'This file already has it.' }); };
 
   // Match PoB2's finalEntries. Earlier intervals remain in the guide but cannot supply a final prerequisite.
-  const final = new Set(finalPassives(out.passives));
+  const final = new Set(finalEntries(out.passives));
 
   // 1. Take out respecced passives, then merge new ones (preserve BOTH string-form and object-form entries without duplicating!)
   for (const { name, ids } of listOf(added.removedPassives)) {
@@ -158,6 +160,21 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     if (kept.length === out.passives.length) notAdded.push({ name, reason: 'This file does not have this passive.' });
     removedPassives += out.passives.length - kept.length;
     out.passives = kept;
+  }
+  // PoB2 promotes the previous leveling interval when its last finite endpoint disappears.
+  // Retain that endpoint on a surviving open allocation so the guide keeps its leveling history.
+  if (removedPassives && finalEntries(out.passives).some((p) => !final.has(p))) {
+    const lastLevel = [...final].reduce((max, p) => Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
+    const anchor = out.passives.findIndex((p) => final.has(p));
+    if (anchor >= 0) {
+      const p = out.passives[anchor];
+      const bounded = { ...(typeof p === 'string' ? { id: p } : p), level_interval: [p?.level_interval?.[0] || 1, lastLevel] };
+      out.passives[anchor] = bounded;
+      final.add(bounded);
+    } else {
+      // An empty final tree cannot have an earlier interval in this format.
+      out.passives = [];
+    }
   }
   const passiveIdx = new Map();
   out.passives.forEach((p, idx) => {
@@ -216,7 +233,8 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       continue;
     }
     if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
-    if (targetSkill.support_skills.some((support) => normalizeSupportId(support) === sid)) {
+    const activeSupports = finalEntries(targetSkill.support_skills);
+    if (activeSupports.some((support) => normalizeSupportId(support) === sid)) {
       skip(`${label} already has it in this file.`);
       continue;
     }
@@ -224,15 +242,17 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     const entry = note ? { id: sid, additional_text: note } : sid;
     if (!addedToSkill.has(targetSkill)) addedToSkill.set(targetSkill, new Map());
     const addedHere = addedToSkill.get(targetSkill);
-    const placeOf = (id) => targetSkill.support_skills.findIndex((support) => normalizeSupportId(support) === id);
+    const placeOf = (id) => targetSkill.support_skills.findIndex((support) => activeSupports.includes(support) && normalizeSupportId(support) === id);
     const replacedId = listOf(s.replaces_ids).find((id) => placeOf(id) >= 0);
     if (addedHere.has(replacedId)) {
       skip(`${label} takes only one of these, and ${addedHere.get(replacedId)} was added first.`);
       continue;
     }
     if (replacedId) {
-      targetSkill.support_skills[placeOf(replacedId)] = entry;
-    } else if (targetSkill.support_skills.length < MAX_SUPPORTS) {
+      const index = placeOf(replacedId);
+      const interval = targetSkill.support_skills[index]?.level_interval;
+      targetSkill.support_skills[index] = interval ? { id: sid, level_interval: interval, ...(note && { additional_text: note }) } : entry;
+    } else if (activeSupports.length < MAX_SUPPORTS) {
       targetSkill.support_skills.push(entry);
     } else {
       skip(`${label} already has ${MAX_SUPPORTS} supports in this file.`);
@@ -420,7 +440,7 @@ module.exports = {
   sanitizeBuildFileBase,
   stripPoE2MarkupBraces,
   listExistingBuildFiles,
-  finalPassives,
+  finalPassives: finalEntries,
   mergeAdditionsIntoBuildJson,
   writeOrMergeBuildFile,
 };
