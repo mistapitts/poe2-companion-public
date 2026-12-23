@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/isolated-env');
 const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,

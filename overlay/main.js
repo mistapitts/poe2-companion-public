@@ -18,9 +18,12 @@ const {
 } = require('electron');
 
 const { createLocalHubServer } = require('../hub/server');
+const { adoptOldSourceData } = require('./old-source-data');
+const { createClipboardIo } = require('./clipboard-io');
+const { waitForScreenSnip } = require('./screen-snip');
 const { WindowsInputBridge } = require('./win-input');
 const { TradeBrowserManager } = require('./trade-browser');
-const { Pob2Bridge } = require('./pob-bridge');
+const { Pob2Bridge, applyPendingQuickEdits } = require('./pob-bridge');
 const { Pob2HeadlessEngine, isValidPob2Dir, warmPobDiscoveryCache } = require('./pob-engine');
 const {
   getBuildPlannerDir,
@@ -36,6 +39,7 @@ const {
   matchRuneshapeTomeOcr,
   mergeVerisiumMaps,
   getVerisiumScopeKey,
+  readVerisiumScope,
   readPoe2DialogueLogStatus,
 } = require('./verisium-tracker');
 const {
@@ -50,7 +54,12 @@ const {
 } = require('./wasd-guard');
 
 const pobEngine = new Pob2HeadlessEngine();
+const clipboardIo = createClipboardIo({ clipboard, nativeImage });
 let mainWindow = null;
+// Set before anything is awaited while quitting. Hotkeys, the focus poll and anything already on its way
+// to opening the overlay check it, so none of them can press a key or reopen a window during shutdown.
+let shutdownInProgress = false;
+let readyToQuit = false;
 // All overlay IPC is restricted to the actual top-level local overlay frame.
 function assertTrustedOverlaySender(event) {
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents ||
@@ -80,6 +89,7 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  adoptOldSourceData(app);
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (legalWelcomeActive) showLegalWelcomeWindow();
@@ -149,6 +159,7 @@ const winInput = new WindowsInputBridge();
 const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell });
 let pobBridge = null;
 let logWatcher = null;
+let latestCharacterUpdate = null; // sent again whenever the renderer (re)loads
 let diagLog = null;
 let acceptedServicesStarted = false;
 let acceptedServicesStart = null;
@@ -164,6 +175,7 @@ function getDefaultClientConfig() {
     configSchemaVersion: 1,
     buildCard: '',
     autoCharacter: null,
+    characterBefore: null, // the one on screen before this login, in case the log names another player first
     characterProgress: {},
     verisiumProgress: {},
     verisiumProgressByScope: {},
@@ -789,6 +801,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
     const pauseInfo = captureError
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone), reason: 'capture-unavailable' }
       : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt, expectedIdentity: frame?.identity || identity });
+    if (shutdownInProgress) return;
     dispatchToRenderer('overlay:open-ask', {
       itemText,
       copyStatus,
@@ -826,68 +839,47 @@ async function captureScreenSnipFromUser() {
   snipInProgress = true;
   snipStartedAt = Date.now();
   suppressBlurCloseUntil = Date.now() + 48000;
-  const prevImg = clipboard.readImage();
-  const prevSig = prevImg && !prevImg.isEmpty() ? prevImg.toDataURL().slice(0, 200) + ':' + prevImg.toPNG().length : '';
 
   const wasVisible = mainWindow.isVisible();
   const wasInteractive = modalOrEditInteractive;
-  let capturedDataUrl = '';
-  const startedAt = snipStartedAt;
+  const isSnipWindow = (t) => /^(?:snipping tool overlay|screen snipping|screen clipping|snip & sketch)$/i.test(String(t || '').trim());
+  let pickerFailed = false;
+  let snip = { status: 'cancelled' };
   try {
-    try {
-      mainWindow.setAlwaysOnTop(false);
-      if (wasVisible) mainWindow.hide();
-    } catch { /* ignore */ }
-
-    await new Promise((r) => setTimeout(r, 180));
-    if (myGen !== snipGen) return { ok: false, cancelled: true, error: 'Snip superseded.' };
-    try {
-      shell.openExternal('ms-screenclip:');
-    } catch {
-      // fallback: user can still press Win+Shift+S
-    }
-
-    const deadline = Date.now() + 45000;
-    let sawSnipUi = false;
-    let leftSnipUiAt = 0;
-    const isSnipWindow = (t) => /^(?:screen snipping|screen clipping|snip & sketch|windows shell experience)$/i.test(String(t || '').trim());
-    while (Date.now() < deadline && myGen === snipGen && snipInProgress) {
-      await new Promise((r) => setTimeout(r, 250));
-      if (myGen !== snipGen || !snipInProgress) break;
-      const curImg = clipboard.readImage();
-      if (curImg && !curImg.isEmpty()) {
-        const curPng = curImg.toPNG();
-        const curSig = curImg.toDataURL().slice(0, 200) + ':' + curPng.length;
-        if (curSig !== prevSig) {
-          const sz = curImg.getSize();
-          const resized = sz.width > 1400 ? curImg.resize({ width: 1400 }) : curImg;
-          capturedDataUrl = `data:image/jpeg;base64,${resized.toJPEG(82).toString('base64')}`;
-          break;
-        }
-      }
-      const [fg, snipHostAlive] = await Promise.all([
-        winInput.getActiveWindowTitle().catch(() => ''),
-        winInput.isSnipToolActive().catch(() => false),
-      ]);
-      if (myGen !== snipGen) break;
-      if (isSnipWindow(fg) || snipHostAlive) {
-        sawSnipUi = true;
-        leftSnipUiAt = 0;
-      } else if (sawSnipUi) {
-        if (!leftSnipUiAt) leftSnipUiAt = Date.now();
-        else if (Date.now() - leftSnipUiAt >= 900) break;
-      } else if (Date.now() - startedAt >= 3500 && (isPoe2GameTitle(fg) || /poe2 companion/i.test(fg) || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()))) {
-        break;
-      }
-    }
+    snip = await waitForScreenSnip({
+      openPicker: async () => {
+        try {
+          mainWindow.setAlwaysOnTop(false);
+          if (wasVisible) mainWindow.hide();
+        } catch { /* ignore */ }
+        await new Promise((r) => setTimeout(r, 180));
+        if (myGen !== snipGen || shutdownInProgress) return;
+        // The player can still press Win+Shift+S if this Windows version cannot open the picker for us.
+        shell.openExternal('ms-screenclip:').catch(() => { pickerFailed = true; });
+      },
+      isPickerOpen: async () => {
+        const [fg, pickerActive] = await Promise.all([
+          winInput.getActiveWindowTitle().catch(() => ''),
+          winInput.isSnipToolActive().catch(() => false),
+        ]);
+        return isSnipWindow(fg) || pickerActive;
+      },
+      isBackInFront: async () => {
+        const fg = await winInput.getActiveWindowTitle().catch(() => '');
+        return pickerFailed || isPoe2GameTitle(fg) || /poe2 companion/i.test(fg) || Boolean(!mainWindow.isDestroyed() && mainWindow.isVisible());
+      },
+      getClipboardSequence: () => winInput.getClipboardSequenceNumber(),
+      readClipboardImage: () => clipboardIo.readImage(),
+      isSuperseded: () => myGen !== snipGen || !snipInProgress || shutdownInProgress,
+    });
   } finally {
     if (myGen === snipGen) {
       snipInProgress = false;
       suppressBlurCloseUntil = Date.now() + 1500;
       try {
-        if (wasVisible && !mainWindow.isDestroyed()) {
+        if (wasVisible && !shutdownInProgress && !mainWindow.isDestroyed()) {
           const fgAfter = String(await winInput.getActiveWindowTitle().catch(() => '')).trim();
-          const switchedAwayOnCancel = !capturedDataUrl && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
+          const switchedAwayOnCancel = snip.status === 'cancelled' && Boolean(fgAfter && !isPoe2GameTitle(fgAfter) && !/poe2 companion/i.test(fgAfter) && !isTransientWindowsShellTitle(fgAfter));
           if (wasInteractive && !switchedAwayOnCancel) {
             setOverlayInteractive(true);
           } else if (switchedAwayOnCancel) {
@@ -904,10 +896,18 @@ async function captureScreenSnipFromUser() {
     }
   }
 
-  if (!capturedDataUrl) {
-    return { ok: false, cancelled: true, error: 'Snip cancelled or timed out. You can also press Win+Shift+S anytime and Ctrl+V right into the report!' };
+  if (snip.status === 'unconfirmed') {
+    return {
+      ok: false,
+      needsManualPaste: true,
+      error: 'A new picture is on your clipboard, but PoE2 Companion could not confirm that it is this snip, so it was not used. If it is the one you want, paste it with Ctrl+V.',
+    };
   }
-  return { ok: true, dataUrl: capturedDataUrl };
+  if (snip.status !== 'captured') {
+    return { ok: false, cancelled: true, error: 'Snip cancelled or timed out. Click the button again to retry.' };
+  }
+  const picture = snip.image.getSize().width > 1400 ? snip.image.resize({ width: 1400 }) : snip.image;
+  return { ok: true, dataUrl: `data:image/jpeg;base64,${picture.toJPEG(82).toString('base64')}` };
 }
 
 async function triggerPriceCheck() {
@@ -944,6 +944,7 @@ async function triggerPriceCheck() {
       return;
     }
   }
+  if (shutdownInProgress) return;
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     copyStatus,
@@ -954,6 +955,33 @@ async function triggerPriceCheck() {
     inSafeZone: pauseInfo.inSafeZone,
     pauseReason: pauseInfo.reason,
   });
+}
+
+// What the player should know when a chat command was not sent, or could not be confirmed.
+function describeChatFailure(value) {
+  switch (String(value || '').toLowerCase()) {
+    case 'clipboard-preserve-unsafe':
+      return 'Skipped to protect unsupported or very large content on your Windows clipboard (e.g., spreadsheet or graphic object). Copy plain text or clear your clipboard to send chat commands.';
+    case 'clipboard-changed':
+      return 'Skipped because your Windows clipboard changed mid-send — your newer clipboard content was kept.';
+    case 'clipboard-busy':
+    case 'clipboard-recovery-pending':
+      return 'Windows clipboard was busy — skipped so your clipboard stays intact. Try again in a moment.';
+    case 'clipboard-restore-failed':
+      return 'Not sent, and your Windows clipboard could not be put back — copy your text or picture again before you paste.';
+    case 'timeout':
+    case 'bridge exited':
+      return 'Could not confirm that the command was sent. Check the chat box, and copy your text or picture again before you paste.';
+    case 'modifiers-held':
+      return 'Release Ctrl/Alt/Shift cleanly before sending a chat command.';
+    case 'stale':
+      return 'The chat command waited too long and was dropped — send it again if you still need it.';
+    case 'not-focused':
+    case 'focus-lost-after-copy':
+      return 'Keep Path of Exile 2 focused to send chat commands.';
+    default:
+      return 'Could not send the chat command to Path of Exile 2 right now.';
+  }
 }
 
 function unregisterPoe2Macros() {
@@ -982,6 +1010,14 @@ if (typeof winInput.onForegroundScopedKey === 'function') {
 if (typeof winInput.onForegroundWatchLost === 'function') {
   winInput.onForegroundWatchLost(() => {
     activeFocusScopedAutoF2 = false;
+  });
+}
+if (typeof winInput.onClipboardLost === 'function') {
+  winInput.onClipboardLost(() => {
+    dispatchToRenderer('overlay:toast', {
+      title: 'Check Your Clipboard',
+      detail: 'The Windows helper stopped before it could put your clipboard back after a chat command. Copy your text or picture again before you paste.',
+    });
   });
 }
 
@@ -1105,6 +1141,7 @@ function resolveAndSyncPriceCheckHotkey(cfg, { persist = true, reRegisterIfChang
 }
 
 function registerPrimaryHotkeys(cfg) {
+  if (shutdownInProgress) return;
   globalShortcut.unregisterAll();
   registeredPoe2MacroKeys = [];
   unregisterFocusScopedAutoF2();
@@ -1160,6 +1197,7 @@ function registerPrimaryHotkeys(cfg) {
   }
   tryReg('Open Overlay', hk.drawer, async () => {
     const pauseInfo = await maybePausePoe2BeforeOpening();
+    if (shutdownInProgress) return;
     dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
   });
   tryReg('Connected Zones', hk.connectedZones, () => dispatchToRenderer('overlay:toggle-connected-zones'));
@@ -1199,6 +1237,7 @@ function armFocusPoll(cfg) {
 
 async function syncPoe2FocusAndMacros() {
   const title = await winInput.getActiveWindowTitle();
+  if (shutdownInProgress) return;
   const inPoe2 = isPoe2GameTitle(title);
   const inOverlay = /poe2 companion/i.test(title);
   lastPoe2Focused = inPoe2;
@@ -1231,24 +1270,11 @@ async function syncPoe2FocusAndMacros() {
           global._poe2MacroLastAt.set(k, now);
           winInput.sendChatCommand(cmd).then((res) => {
             if (!res?.ok) {
-              const reason = String(res?.value || '').toLowerCase();
-              let detail = 'Could not send chat macro to Path of Exile 2 right now.';
-              if (reason === 'clipboard-preserve-unsafe') {
-                detail = 'Skipped macro to protect unsupported or very large content on your Windows clipboard (e.g., spreadsheet or graphic object). Copy plain text or clear clipboard to use chat macros.';
-              } else if (reason === 'clipboard-changed') {
-                detail = 'Skipped macro because your Windows clipboard changed mid-send — your newer clipboard content was kept.';
-              } else if (reason === 'clipboard-busy' || reason === 'clipboard-recovery-pending') {
-                detail = 'Windows clipboard was busy — macro skipped so your clipboard stays intact. Try again in a moment.';
-              } else if (reason === 'clipboard-restore-failed') {
-                detail = 'Macro aborted and Windows clipboard could not be restored cleanly — check your clipboard before pasting.';
-              } else if (reason === 'modifiers-held') {
-                detail = 'Release Ctrl/Alt/Shift cleanly before pressing the chat macro.';
-              } else if (reason === 'stale') {
-                detail = 'Chat macro expired while queued — press again if needed.';
-              } else if (reason === 'not-focused' || reason === 'focus-lost-after-copy') {
-                detail = 'Keep Path of Exile 2 focused to send chat macros.';
-              }
-              dispatchToRenderer('overlay:toast', { title: `Chat Macro Skipped (${k})`, detail });
+              const unconfirmed = res?.value === 'timeout' || res?.value === 'bridge exited';
+              dispatchToRenderer('overlay:toast', {
+                title: `Chat Macro ${unconfirmed ? 'Not Confirmed' : 'Skipped'} (${k})`,
+                detail: describeChatFailure(res?.value),
+              });
             } else if (res?.clipboardRestoreFailed) {
               dispatchToRenderer('overlay:toast', {
                 title: `Chat Macro Sent (${k})`,
@@ -1274,6 +1300,7 @@ async function syncPoe2FocusAndMacros() {
   } else if (lastPoe2Running === null || nowMs - lastRunningCheckAt >= 2500) {
     lastRunningCheckAt = nowMs;
     const runningNow = await winInput.isPoe2Running().catch(() => false);
+    if (shutdownInProgress) return;
     if (runningNow !== lastPoe2Running) {
       lastPoe2Running = runningNow;
       updateTrayStatusMenu();
@@ -1641,37 +1668,44 @@ async function initializeAcceptedServices(cfg) {
   }
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
   await startEmbeddedLocalApi();
+  winInput.cancelShutdown();
   winInput.start();
   warmPobDiscoveryCache();
   if (cfg.autoStartWithPoe2) applyAutoStartSetting(true);
 
-  logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath());
+  logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
+    lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
+    isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
+  });
   logWatcher.on('zone', ({ zone, initial }) => {
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial });
   });
-  logWatcher.on('character-reset', ({ path: nextPath, reason } = {}) => {
-    diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason: reason || 'reset' });
-    const cur = loadClientConfig();
-    if ((reason === 'startup-unverified' || reason === 'discovered-unverified' || reason === 'no-log' || reason === 'source-lost') && cur.autoCharacter?.name) {
-      // Do NOT wipe a saved character when Client.txt is missing/temporarily unavailable or has no recent level-up line!
-      // Keep the saved character visible with identityConfirmed: false so automatic reward credit waits until confirmed.
-      const unconfirmed = { ...cur.autoCharacter, identityConfirmed: false };
-      saveClientConfig({ autoCharacter: unconfirmed });
-      dispatchToRenderer('overlay:character-updated', unconfirmed);
-      return;
-    }
-    saveClientConfig({ autoCharacter: null });
-    dispatchToRenderer('overlay:character-updated', null);
+  logWatcher.on('character-reset', ({ path: nextPath, reason, otherPlayers = [] }) => {
+    diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
+    // Another log file means another installation. In every other case the player most likely goes on with
+    // the same character, so it stays on screen with its build, and is credited again once the log names it.
+    // If the log had named another player by mistake, the character from before this login comes back.
+    const { autoCharacter, characterBefore } = loadClientConfig();
+    const known = reason === 'path-changed' ? null
+      : [autoCharacter, characterBefore].find((ch) => ch?.name && !otherPlayers.includes(ch.name.toLowerCase()));
+    const unconfirmed = known ? { ...known, identityConfirmed: false } : null;
+    const isNewLogin = reason === 'character-select' || reason === 'path-changed';
+    saveClientConfig({ autoCharacter: unconfirmed, ...(isNewLogin ? { characterBefore: null } : {}) });
+    latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason };
+    dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
-  logWatcher.on('character', (ch) => {
+  logWatcher.on('character', (ch, { isNewLogin }) => {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
-    const cur = loadClientConfig();
-    const previous = cur.autoCharacter || {};
+    const { autoCharacter, characterBefore } = loadClientConfig();
+    const previous = autoCharacter || {};
     const sameCharacter = String(previous.name || '').trim().toLowerCase() === String(ch?.name || previous.name || '').trim().toLowerCase();
-    const merged = { ...(sameCharacter ? previous : {}), ...ch, identityConfirmed: true };
-    saveClientConfig({ autoCharacter: merged });
-    dispatchToRenderer('overlay:character-updated', merged);
+    latestCharacterUpdate = { ...(sameCharacter ? previous : {}), ...ch, identityConfirmed: true };
+    const isReplaced = !sameCharacter && previous.name && (isNewLogin || !characterBefore);
+    saveClientConfig({ autoCharacter: latestCharacterUpdate, ...(isReplaced ? { characterBefore: previous } : {}) });
+    // A guided import that is waiting for the player's Copy is meant for the character they are playing.
+    pobBridge.currentCharacterHint = latestCharacterUpdate.name;
+    dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
   logWatcher.on('whisper', (whisper) => {
     diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
@@ -1751,13 +1785,7 @@ function registerAcceptedRuntimeIpc() {
     if (rendererReady || !acceptedServicesStarted) return;
     rendererReady = true;
     const cfg = loadClientConfig();
-    if (logWatcher?.character) {
-      sendToRenderer('overlay:character-updated', { ...logWatcher.character, identityConfirmed: true });
-    } else if (cfg.autoCharacter?.name) {
-      sendToRenderer('overlay:character-updated', { ...cfg.autoCharacter, identityConfirmed: false });
-    } else {
-      sendToRenderer('overlay:character-updated', null);
-    }
+    sendToRenderer('overlay:character-updated', latestCharacterUpdate);
     if (logWatcher?.currentZone) {
       sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false });
     }
@@ -1781,6 +1809,14 @@ function registerAcceptedRuntimeIpc() {
     if (!payload || !diagLog) return;
     diagLog.record(payload.source || 'renderer', payload.action || 'action', payload.detail ?? null);
   });
+  /** Every character name this PC has stored, so none of them survives in an exported diagnostic log. */
+  const knownCharacterNames = (cfg) => [
+    cfg.autoCharacter?.name,
+    cfg.characterBefore?.name,
+    ...Object.keys(cfg.characterProgress || {}),
+    ...Object.keys(cfg.verisiumProgressByScope || {}).map((scope) => scope.split('|').pop()),
+    ...(pobBridge ? pobBridge.listSavedBuilds().map((build) => build.characterName) : []),
+  ].filter((name) => name && !/^(?:all|default)$/i.test(name));
   ipcMain.handle('overlay:get-diagnostic-log', (_e, rendererState = {}) => {
     const curCfg = loadClientConfig();
     const activeChar = curCfg.autoCharacter?.name || rendererState?.characterName || '';
@@ -1808,6 +1844,7 @@ function registerAcceptedRuntimeIpc() {
       runtime,
       savedBuild,
       rendererState,
+      knownNames: knownCharacterNames(curCfg),
     });
     return { ok: true, ...result };
   });
@@ -1836,15 +1873,9 @@ function registerAcceptedRuntimeIpc() {
   });
   ipcMain.handle('verisium:merge', (_e, { scopeKey = 'default|all', incoming = {} } = {}) => {
     const curCfg = loadClientConfig();
-    const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
-    const existing = hasScoped
-      ? byScope[safeKey]
-      : (Object.keys(byScope).length === 0 && curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
-    const merged = mergeVerisiumMaps(existing, incoming);
-    byScope[safeKey] = merged;
-    const saved = saveClientConfig({ verisiumProgressByScope: byScope });
+    const merged = mergeVerisiumMaps(readVerisiumScope(curCfg, safeKey), incoming);
+    const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: merged } });
     return { ok: true, scopeKey: safeKey, progress: merged, clientConfig: saved };
   });
   ipcMain.handle('char-progress:patch', (_e, { charKey = 'default', patch = {} } = {}) => {
@@ -1932,12 +1963,8 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false, reset = false } = {}) => {
     if (!entryId) return { ok: false, error: 'Missing entryId' };
     const curCfg = loadClientConfig();
-    const byScope = { ...(curCfg.verisiumProgressByScope || {}) };
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
-    const hasScoped = Object.prototype.hasOwnProperty.call(byScope, safeKey) && Boolean(byScope[safeKey] && typeof byScope[safeKey] === 'object');
-    const cur = hasScoped
-      ? { ...byScope[safeKey] }
-      : (Object.keys(byScope).length === 0 && curCfg.verisiumProgress && typeof curCfg.verisiumProgress === 'object' ? { ...curCfg.verisiumProgress } : {});
+    const cur = readVerisiumScope(curCfg, safeKey);
     if (reset || checked === null) {
       delete cur[entryId];
     } else {
@@ -1945,8 +1972,7 @@ function registerAcceptedRuntimeIpc() {
         ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
         : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
     }
-    byScope[safeKey] = cur;
-    const saved = saveClientConfig({ verisiumProgressByScope: byScope });
+    const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: cur } });
     diagLog?.record('main', 'verisium:toggle', { entryId, checked: reset ? 'reset' : checked });
     return { ok: true, scopeKey: safeKey, progress: cur, clientConfig: saved };
   });
@@ -2019,10 +2045,7 @@ function registerAcceptedRuntimeIpc() {
     }
     return { ok: true, dir: res.filePaths[0] };
   });
-  ipcMain.handle('overlay:copy-clipboard', (_e, text) => {
-    clipboard.writeText(String(text || ''));
-    return true;
-  });
+  ipcMain.handle('overlay:copy-clipboard', (_e, text) => clipboardIo.writeText(text));
   ipcMain.handle('overlay:acknowledge-legal-notice', (_e, kind) => {
     if (!['screenCapture', 'voiceDictation'].includes(kind)) {
       return { ok: false, error: 'Unknown notice.' };
@@ -2071,12 +2094,13 @@ function registerAcceptedRuntimeIpc() {
     // (especially clipboard-preserve-unsafe / clipboard-changed / clipboard-busy); Whisper Bar offers an explicit manual Copy button!
     return {
       ...res,
+      ...(res?.ok ? {} : { reason: describeChatFailure(res?.value) }),
+      clipboardRestoreFailed: Boolean(res?.clipboardRestoreFailed),
       clipboardProtected: Boolean(!res?.ok && [
         'clipboard-preserve-unsafe',
         'clipboard-changed',
         'clipboard-busy',
         'clipboard-recovery-pending',
-        'clipboard-restore-failed',
       ].includes(String(res?.value || '').toLowerCase())),
     };
   });
@@ -2195,64 +2219,16 @@ function registerAcceptedRuntimeIpc() {
       // Preserve pending note-only quick edits (gear & skills) + provenance (source, league, pobFilePath) across XML reparse!
       const prevPending = prevSaved?.pendingQuickEdits && typeof prevSaved.pendingQuickEdits === 'object' ? prevSaved.pendingQuickEdits : null;
       const incomingPending = toSave.pendingQuickEdits && typeof toSave.pendingQuickEdits === 'object' ? toSave.pendingQuickEdits : null;
-      const mergedPendingGear = { ...(prevPending?.gear || {}), ...(incomingPending?.gear || {}) };
-      if (updatedGearSlot) delete mergedPendingGear[updatedGearSlot];
-      const rawPendingSkills = Array.isArray(incomingPending?.skills)
-        ? incomingPending.skills
-        : (Array.isArray(prevPending?.skills) ? prevPending.skills : []);
-      // Deduplicate pending note-only skills by stable name|slot key so repeated saves remain strictly idempotent!
-      const dedupedPendingSkillsMap = new Map();
-      for (const pSk of rawPendingSkills) {
-        const pName = String(pSk?.activeSkill?.name || pSk?.label || '').trim().toLowerCase();
-        if (!pName) continue;
-        const pSlot = String(pSk?.slot || '').trim().toLowerCase();
-        dedupedPendingSkillsMap.set(`${pName}|${pSlot}`, { ...pSk, pendingNoteOnly: true, index: null });
-      }
-      const mergedPendingSkills = Array.from(dedupedPendingSkillsMap.values());
-      const pendingEdits = (Object.keys(mergedPendingGear).length > 0 || mergedPendingSkills.length > 0)
-        ? { gear: mergedPendingGear, skills: mergedPendingSkills }
-        : null;
-      const mergedEquipped = { ...(reparsed.equipped || {}) };
-      if (pendingEdits?.gear && typeof pendingEdits.gear === 'object') {
-        for (const [slotKey, gearObj] of Object.entries(pendingEdits.gear)) {
-          if (gearObj && typeof gearObj === 'object') mergedEquipped[slotKey] = gearObj;
-        }
-      }
-      const mergedSkills = Array.isArray(reparsed.skills) ? [...reparsed.skills] : [];
-      const unmatchedPendingSkills = [];
-      const claimedIndices = new Set();
-      for (const safeSk of mergedPendingSkills) {
-        const pName = String(safeSk?.activeSkill?.name || safeSk?.label || '').trim().toLowerCase();
-        const pSlot = String(safeSk?.slot || '').trim().toLowerCase();
-        let exIdx = mergedSkills.findIndex((sk, idx) =>
-          !claimedIndices.has(idx) &&
-          String(sk?.activeSkill?.name || '').trim().toLowerCase() === pName &&
-          (!pSlot || String(sk?.slot || '').trim().toLowerCase() === pSlot)
-        );
-        if (exIdx < 0 && pSlot) {
-          exIdx = mergedSkills.findIndex((sk, idx) =>
-            !claimedIndices.has(idx) &&
-            String(sk?.activeSkill?.name || '').trim().toLowerCase() === pName
-          );
-        }
-        if (exIdx >= 0) {
-          claimedIndices.add(exIdx);
-          mergedSkills[exIdx] = safeSk;
-        } else {
-          unmatchedPendingSkills.push(safeSk);
-        }
-      }
-      const finalMergedSkills = unmatchedPendingSkills.length
-        ? [...unmatchedPendingSkills, ...mergedSkills]
-        : mergedSkills;
-      const hasPending = Boolean(
-        (pendingEdits?.gear && Object.keys(pendingEdits.gear).length > 0) ||
-        (Array.isArray(pendingEdits?.skills) && pendingEdits.skills.length > 0)
-      );
+      const pendingGear = { ...(prevPending?.gear || {}), ...(incomingPending?.gear || {}) };
+      if (updatedGearSlot) delete pendingGear[updatedGearSlot];
+      const edits = applyPendingQuickEdits(reparsed, {
+        gear: pendingGear,
+        skills: [incomingPending?.skills, prevPending?.skills].find(Array.isArray) || [],
+      });
       toSave = {
         ...reparsed,
-        equipped: mergedEquipped,
-        skills: finalMergedSkills,
+        equipped: edits.equipped,
+        skills: edits.skills,
         source: toSave.source || prevSaved?.source || reparsed.source || '',
         league: toSave.league || prevSaved?.league || reparsed.league || '',
         importSource: toSave.importSource || prevSaved?.importSource || '',
@@ -2266,21 +2242,25 @@ function registerAcceptedRuntimeIpc() {
           : (toSave.targetBuildLabel ?? prevSaved?.targetBuildLabel ?? ''),
         selectedMainSkills: Array.isArray(toSave.selectedMainSkills) ? toSave.selectedMainSkills : reparsed.selectedMainSkills,
         selectedSkillGroups: Array.isArray(toSave.selectedSkillGroups) ? toSave.selectedSkillGroups : reparsed.selectedSkillGroups,
-        ...(pendingEdits ? { pendingQuickEdits: pendingEdits } : {}),
-        quickSwapPendingReimport: Boolean(hasPending || toSave.quickSwapPendingReimport),
+        ...(edits.pendingQuickEdits ? { pendingQuickEdits: edits.pendingQuickEdits } : {}),
+        quickSwapPendingReimport: Boolean(edits.pendingQuickEdits || toSave.quickSwapPendingReimport),
         importedAt: toSave.importedAt || new Date().toISOString(),
         saveRev: Number(prevSaved?.saveRev || toSave.saveRev || 0),
       };
     } else if (prevSaved) {
       if (!toSave.source && prevSaved.source) toSave.source = prevSaved.source;
       if (!toSave.importSource && prevSaved.importSource) toSave.importSource = prevSaved.importSource;
-      if (preserveNewerTarget) {
+      // A build that says nothing about a target guide must not erase the one saved for this character.
+      if (preserveNewerTarget || toSave.targetBuildInput === undefined) {
         toSave.targetBuildInput = prevSaved.targetBuildInput ?? toSave.targetBuildInput ?? '';
         toSave.targetBuildLabel = prevSaved.targetBuildLabel ?? toSave.targetBuildLabel ?? '';
       }
     }
     const saveRes = pobBridge.saveBuild(toSave, { expectedSaveRev });
-    if (saveRes && typeof saveRes === 'object' && saveRes.stale) {
+    if (saveRes && typeof saveRes === 'object' && !saveRes.stale) {
+      return { ok: false, error: saveRes.error || 'Build could not be saved.' };
+    }
+    if (saveRes && typeof saveRes === 'object') {
       return {
         ok: false,
         stale: true,
@@ -2303,12 +2283,27 @@ function registerAcceptedRuntimeIpc() {
       }),
     };
   });
-  ipcMain.handle('pob:parse-code', async (_e, { code, characterName, focusTick, budget, league }) => {
+  ipcMain.handle('pob:parse-code', async (_e, { code, characterName, identityChoice = '', focusTick, budget, league }) => {
     try {
       const xml = await resolvePobInputToXml(code || '');
       if (!xml) return { ok: false, error: 'Could not read that Path of Building 2 code or pobb.in link.' };
-      const build = parsePobXml(xml, { overrideCharacterName: String(characterName || '').trim() });
+      const build = parsePobXml(xml);
       if (!build) return { ok: false, error: 'That text did not contain a valid Path of Building 2 build.' };
+      // A code of another character is only imported once the player has said whose build it is.
+      const activeName = String(characterName || '').trim();
+      const owner = pobBridge.identifyImport(build, activeName);
+      if (owner.isOther && !['import-name', 'active-character'].includes(identityChoice)) {
+        const importedCharacterText = owner.isNamed ? owner.name : `another character (level ${build.level} ${build.ascendClassName || build.className})`;
+        return {
+          ok: false,
+          needsIdentityConfirmation: true,
+          importedCharacterName: owner.name,
+          importedCharacterText,
+          activeCharacterName: activeName,
+          error: `This code is for ${importedCharacterText}, but ${activeName} is your active character. Choose whose build it is.`,
+        };
+      }
+      build.characterName = owner.isOther && identityChoice === 'active-character' ? activeName : owner.name;
       // Side-effect-free decode: tag canonical pob2-paste provenance and let the renderer perform one authoritative save
       // AFTER checking import generation, character identity, and expected revision!
       build.source = 'pob2-paste';
@@ -2380,9 +2375,9 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('pob:export-build-planner', async (_e, payload = {}) => {
     try {
       const xml = payload.rawXml || pobBridge.loadSavedBuild(payload.characterName || '')?.rawXml || '';
-      if (!xml) return { ok: false, error: 'Re-import your character from Path of Building 2 once before exporting to the in-game Build Planner.' };
+      if (!xml) return { ok: false, error: 'Re-import your character from Path of Building 2 once before exporting a .build file.' };
       const exp = await pobEngine.exportPoe2Build(xml, payload);
-      if (!exp?.ok) return { ok: false, error: exp?.error || 'Could not generate PoE 2 Build Planner export.' };
+      if (!exp?.ok) return { ok: false, error: exp?.error || 'Path of Building 2 could not create the .build file.' };
       return writeOrMergeBuildFile({
         mode: payload.mode === 'merge' ? 'merge' : 'new',
         targetFileName: payload.targetFileName || '',
@@ -2391,16 +2386,17 @@ function registerAcceptedRuntimeIpc() {
         fullBuildObj: exp.fullBuildObj,
         addedEntries: exp.addedEntries || {},
         mainSkillId: exp.mainSkillId || '',
+        skippedSupports: exp.skippedSupports,
       });
     } catch (err) {
-      return { ok: false, error: err.message || 'Build Planner export failed.' };
+      return { ok: false, error: err.message || 'The .build file could not be saved.' };
     }
   });
-  ipcMain.handle('overlay:read-clipboard', () => clipboard.readText() || '');
-  ipcMain.handle('overlay:read-clipboard-image', () => {
+  ipcMain.handle('overlay:read-clipboard', () => clipboardIo.readText());
+  ipcMain.handle('overlay:read-clipboard-image', async () => {
     try {
-      const img = clipboard.readImage();
-      if (!img || img.isEmpty()) return { ok: false, empty: true };
+      const img = (await clipboardIo.readImage())?.image;
+      if (!img) return { ok: false, empty: true };
       const sz = img.getSize();
       let outImg = img;
       if (sz.width > 1400) {
@@ -2447,39 +2443,49 @@ app.whenReady().then(async () => {
   app.quit();
 });
 
-let quitAfterPobDrain = false;
-let pobDrainInFlight = false;
-app.on('before-quit', (event) => {
-  if (quitAfterPobDrain || !acceptedServicesStarted) return;
-  event.preventDefault();
-  if (pobDrainInFlight) return;
-  pobDrainInFlight = true;
-  // Stop polling & hotkeys BEFORE draining native helpers so no command producer can restart a helper mid-shutdown!
+// Everything here runs before the first await, so whatever is already on its way finds the app closing.
+function beginShutdown() {
+  shutdownInProgress = true;
   if (focusPollTimer) {
     clearInterval(focusPollTimer);
     focusPollTimer = null;
   }
   unregisterPoe2Macros();
   try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
-  Promise.resolve().then(() => pobEngine.close()).then(async (result) => {
-    if (!result?.workerExited) throw new Error('Worker exit unconfirmed.');
-    if (!result.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');
-    const winRes = typeof winInput.stopGracefully === 'function'
-      ? await winInput.stopGracefully(1800).catch(() => ({ ok: false, clipboardRecoveryFailed: true }))
-      : (winInput.stop?.(), { ok: true, clipboardRecoveryFailed: false });
-    if (winRes?.clipboardRecoveryFailed) {
-      diagLog?.record('main', 'wininput:clipboard-recovery-unconfirmed');
-    }
-    quitAfterPobDrain = true;
-    app.quit();
-  }).catch(() => {
-    // Keep ownership of a worker whose exit is unconfirmed. Re-arm focus poll & hotkeys so the app stays responsive until the user retries Quit.
-    pobDrainInFlight = false;
-    const cfg = loadClientConfig();
-    if (acceptedServicesStarted) {
-      registerPrimaryHotkeys(cfg);
-      if (!focusPollTimer) armFocusPoll(cfg);
-    }
+  unregisterFocusScopedAutoF2();
+  winInput.beginShutdown();
+}
+
+function abortShutdown() {
+  shutdownInProgress = false;
+  winInput.cancelShutdown();
+  pobEngine.reopen();
+  const cfg = loadClientConfig();
+  registerPrimaryHotkeys(cfg);
+  if (!focusPollTimer) armFocusPoll(cfg);
+}
+
+async function drainWorkersAndQuit() {
+  const pobResult = await pobEngine.close();
+  if (!pobResult?.workerExited) throw new Error('Worker exit unconfirmed.');
+  if (!pobResult.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');
+  const { clipboardRecoveryFailed } = await winInput.stopGracefully();
+  if (clipboardRecoveryFailed) {
+    diagLog?.record('main', 'wininput:clipboard-recovery-unconfirmed');
+    dialog.showErrorBox('Check your clipboard', 'PoE2 Companion could not confirm that your clipboard was put back after a chat command. It may hold the chat command instead of what you last copied, so copy your text or picture again before you paste.');
+  }
+  readyToQuit = true;
+  app.quit();
+}
+
+app.on('before-quit', (event) => {
+  if (readyToQuit || !acceptedServicesStarted) return;
+  event.preventDefault();
+  if (shutdownInProgress) return;
+  beginShutdown();
+  drainWorkersAndQuit().catch(() => {
+    // Keep ownership of a worker whose exit is unconfirmed, and stay usable until the player retries Quit.
+    abortShutdown();
     diagLog?.record('main', 'pob:shutdown-unconfirmed');
     dialog.showErrorBox('PoE2 Companion', 'Could not confirm the local Path of Building 2 worker has exited. Please try Quit again.');
   });
@@ -2495,7 +2501,7 @@ app.on('will-quit', () => {
   if (logWatcher) logWatcher.stop();
   if (tradeBrowser) tradeBrowser.dispose();
   if (pobBridge) pobBridge.dispose();
-  if (pobEngine && !quitAfterPobDrain) pobEngine.stop();
+  if (pobEngine && !readyToQuit) pobEngine.stop();
   winInput.stop();
   globalShortcut.unregisterAll();
   if (localServer) {

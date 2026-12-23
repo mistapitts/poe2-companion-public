@@ -15,6 +15,8 @@ const DEFAULT_CORE_PROFILE = Object.freeze({
 });
 const TOPICS = ['archetype', 'skill', 'defense', 'gear', 'economy', 'playstyle', 'general'];
 const SOURCES = ['intake', 'coach', 'council', 'dream'];
+const ANSWER_FEATURES = ['upgradeShopper', 'goalTriage'];
+const MAX_ANSWERS_PER_FEATURE = 10;
 const EPOCH = new Date(0).toISOString();
 const DEFAULT_PLAYSTYLE = Object.freeze({
   waystoneTier: 'auto', farmingGoal: 'balanced', buttonComfort: 'medium',
@@ -115,6 +117,72 @@ function projectDreamNotes(memory = {}) {
   return [...new Set([...extractCoreProfileLines(memory), ...active])].slice(0, 16);
 }
 
+// One stored Quick Help / Shopper reply from the player's own agent, or null when it is unusable.
+function normalizeFeatureAnswer(raw) {
+  if (!isRecord(raw)) return null;
+  const questionId = text(raw.questionId);
+  const answer = typeof raw.answer === 'string' ? raw.answer.trim() : '';
+  if (!questionId || !answer) return null;
+  const revision = Number(raw.answerRevision);
+  return {
+    questionId,
+    answer,
+    answeredAt: date(raw.answeredAt, null),
+    answerRevision: Number.isInteger(revision) && revision > 0 ? revision : 0,
+    versionKey: createHash('sha1').update(answer).digest('hex').slice(0, 16),
+    agentName: text(raw.agentName),
+    title: text(raw.title),
+    zone: text(raw.zone),
+    league: text(raw.league),
+    savedAt: date(raw.savedAt, null),
+  };
+}
+
+// The inbox numbers every correction of an answer. The answer time only decides when a side has no number.
+function isNewerAnswer(incoming, stored) {
+  const bothNumbered = incoming.answerRevision > 0 && stored.answerRevision > 0;
+  if (bothNumbered || incoming.versionKey === stored.versionKey) return incoming.answerRevision > stored.answerRevision;
+  return (Date.parse(incoming.answeredAt) || 0) > (Date.parse(stored.answeredAt) || 0);
+}
+
+// Newest first, one entry per question, never an older revision in place of a newer one.
+function normalizeFeatureAnswers(raw) {
+  const result = {};
+  for (const feature of ANSWER_FEATURES) {
+    const byQuestion = new Map();
+    for (const entry of Array.isArray(raw?.[feature]) ? raw[feature] : []) {
+      const answer = normalizeFeatureAnswer(entry);
+      const stored = answer && byQuestion.get(answer.questionId);
+      if (answer && (!stored || isNewerAnswer(answer, stored))) byQuestion.set(answer.questionId, answer);
+    }
+    result[feature] = [...byQuestion.values()]
+      .sort((a, b) => (Date.parse(b.answeredAt || b.savedAt) || 0) - (Date.parse(a.answeredAt || a.savedAt) || 0))
+      .slice(0, MAX_ANSWERS_PER_FEATURE);
+  }
+  return result;
+}
+
+/**
+ * Store one agent reply on the memory of the character it was asked for. Returns the same memory
+ * object when the stored reply is already as new, and throws when the reply cannot be filed.
+ */
+function upsertFeatureAnswer(memory, raw, { now = new Date().toISOString() } = {}) {
+  if (!ANSWER_FEATURES.includes(raw?.feature)) throw new Error('Unknown feature for a saved agent answer.');
+  const incoming = normalizeFeatureAnswer({ ...raw, savedAt: now });
+  if (!incoming) throw new Error('A saved agent answer needs its question ID and text.');
+  const answers = normalizeFeatureAnswers(memory.featureAnswers);
+  const stored = answers[raw.feature].find((entry) => entry.questionId === incoming.questionId);
+  if (stored && !isNewerAnswer(incoming, stored)) return memory;
+  return {
+    ...memory,
+    updatedAt: now,
+    featureAnswers: normalizeFeatureAnswers({
+      ...answers,
+      [raw.feature]: [incoming, ...answers[raw.feature].filter((entry) => entry !== stored)],
+    }),
+  };
+}
+
 function normalizeCharacterMemory(raw, characterName) {
   const saved = isRecord(raw) ? raw : {};
   const timestamp = date(saved.updatedAt);
@@ -181,6 +249,7 @@ function normalizeCharacterMemory(raw, characterName) {
     }
   }
   memory.deliveredAgentAnswerVersions = cleanVers;
+  memory.featureAnswers = normalizeFeatureAnswers(saved.featureAnswers);
   memory.dreamNotes = projectDreamNotes(memory);
   return memory;
 }
@@ -198,6 +267,9 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
     const statement = text(operation.op === 'supersede' ? operation.replacementStatement : operation.statement);
     const duplicateStatement = statement && result.decisions.some(decision =>
       decision !== current && decision.statement.toLowerCase() === statement.toLowerCase());
+    // Withdrawn by the player, not replaced by another decision.
+    const withdrawn = operation.op === 'restate' && result.decisions.find(decision =>
+      decision.id === operation.id && decision.status === 'superseded' && !decision.supersededBy);
     if (operation.op === 'add' && TOPICS.includes(operation.topic) && statement) {
       if (duplicateStatement || current?.statement.toLowerCase() === statement.toLowerCase()) continue;
       result.decisions.push(newDecision(result.decisions, topic, statement, decisionSource, timestamp));
@@ -222,6 +294,13 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
       current.supersededBy = null;
       current.updatedAt = timestamp;
       appliedOps.push({ op: 'retire', id: current.id, ...(text(operation.reason) ? { reason: text(operation.reason) } : {}) });
+    } else if (withdrawn) {
+      if (result.decisions.some(decision => decision.status === 'active' &&
+        decision.statement.toLowerCase() === withdrawn.statement.toLowerCase())) continue;
+      withdrawn.status = 'active';
+      withdrawn.source = decisionSource;
+      withdrawn.updatedAt = timestamp;
+      appliedOps.push({ op: 'restate', id: withdrawn.id, topic: withdrawn.topic, statement: withdrawn.statement });
     }
   }
   if (appliedOps.length) result.updatedAt = timestamp;
@@ -352,5 +431,5 @@ function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
 module.exports = {
   normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
-  sanitizeCoreProfilePatch, applyCoreProfilePatch,
+  sanitizeCoreProfilePatch, applyCoreProfilePatch, upsertFeatureAnswer,
 };

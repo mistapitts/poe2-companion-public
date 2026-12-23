@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const tracker = require('../overlay/verisium-tracker');
 const {
@@ -99,7 +100,7 @@ test('v1.3.11 Strictly Read-Only PoE 2 Config Policy: zero writes anywhere in ov
   assert.match(mainJs, /ipcMain\.handle\('verisium:dialogue-status'/);
   assert.match(mainJs, /ipcMain\.handle\('verisium:dismiss-dialogue-notice'/);
   assert.match(mainJs, /if \(reset \|\| checked === null\)/);
-  assert.match(mainJs, /const hasScoped = Object\.prototype\.hasOwnProperty\.call\(byScope, safeKey\)/);
+  assert.match(mainJs, /const cur = readVerisiumScope\(curCfg, safeKey\)/);
 
   const preload = read('overlay/preload.js');
   assert.doesNotMatch(preload, /enableVerisiumDialogueLogging|onVerisiumDialogueStatus/);

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 
 function loadMarkdownRenderer() {
   const src = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'app.js'), 'utf8');

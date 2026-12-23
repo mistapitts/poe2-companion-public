@@ -6,10 +6,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
+require('./helpers/isolated-env');
 
 const ROOT = path.resolve(__dirname, '..');
 
-const { verifyBinarySignature, verifyPortableZipSignatures } = require('../scripts/verify-dist-signatures');
+const { verifyBinarySignature, verifyPortableZip } = require('../scripts/verify-dist-signatures');
 const {
   parsePobXml,
   resolveTradeStatFilter,
@@ -48,7 +49,7 @@ test('RC13 P1-2 / Sol P1-15: real verifyBinarySignature passes on signed Windows
     const unsignedExe = path.join(tmpDir, 'unsigned.exe');
     fs.writeFileSync(unsignedExe, 'not a signed PE binary', 'utf8');
     assert.throws(() => verifyBinarySignature(unsignedExe));
-    assert.equal(typeof verifyPortableZipSignatures, 'function');
+    assert.throws(() => verifyPortableZip(unsignedExe, tmpDir), /not a \.zip archive/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -98,8 +99,8 @@ test('RC13 P1-1: build-advisor sends object _atomicPatch and main.js rejects non
 
 test('RC13 Sol P1-2, P1-3, P1-4, P1-5: paste/guided completion comparison, side-effect-free parse-code, migration char preservation, identity loss reset', () => {
   const advisorSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'build-advisor.js'), 'utf8');
-  assert.match(advisorSrc, /bState\.build !== finalPasteBuild/);
-  assert.match(advisorSrc, /bState\.build !== importedBuild/);
+  assert.match(advisorSrc, /const memory = await api\.pobLoadMemory\(build\.characterName\);\s*if \(savedBuildLoadSeq !== loadSeq\) return false;/);
+  assert.equal(advisorSrc.match(/if \(!\(await adoptImportedBuild\(/g).length, 2, 'paste and guided import must both stop when another build took over');
   assert.ok(!advisorSrc.includes('bState.build !== res.build'));
   assert.ok(!advisorSrc.includes('bState.build !== data.build'));
   assert.match(advisorSrc, /onCharacterChanged\(ch\)\s*\{\s*const nextName = String\(ch\?\.name \|\| ''\)\.trim\(\);\s*if \(!nextName\)\s*\{[\s\S]{0,400}clearCurrentBuild\(\)/);
@@ -136,7 +137,8 @@ test('RC13 Sol P1-2, P1-3, P1-4, P1-5: paste/guided completion comparison, side-
 
 test('RC13 P2-3 / Sol P1-6, P1-7, P1-8: unified login/logout boundary, split-chunk streaming, and post-boundary zone dispatch', async () => {
   assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:00 12345 [INFO Client 1] Connecting to login server'), true);
-  assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:01 12346 [INFO Client 1] Got Instance Details from login server'), true);
+  assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:01 12346 [INFO Client 1] Async connecting to lon01.login.pathofexile2.com:21269'), true);
+  assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:01 12346 [DEBUG Client 1] Got Instance Details from login server'), false, 'The game writes this on every area change');
   assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:02 12347 [INFO Client 1] Abnormal disconnect: An unexpected disconnection occurred.'), true);
   assert.equal(isCharacterSelectOrLoginBoundary('2026/12/22 10:00:03 12348 [INFO Client 1] [SCENE] Set Source [Login]'), true);
 
@@ -147,14 +149,18 @@ test('RC13 P2-3 / Sol P1-6, P1-7, P1-8: unified login/logout boundary, split-chu
       '2026/12/22 10:00:00 100 [INFO Client 1] : HeroOne (Ranger) is now level 12',
       '2026/12/22 10:00:01 101 [INFO Client 1] : You have entered Clearfell.',
       '2026/12/22 10:00:02 102 [INFO Client 1] Connecting to login server',
-      '2026/12/22 10:00:03 103 [INFO Client 1] : You have entered The Grelwood.',
-      '2026/12/22 10:00:04 104 [INFO Client 1] Farrow: You have uncovered the Verisium Runestone in the Grim Tangle!',
-    ].join('\r\n') + '\r\n';
-    fs.writeFileSync(logPath, lines, 'utf8');
+      '2026/12/22 10:00:03 103 [INFO Client 1] : You have entered The Grim Tangle.',
+      "2026/12/22 10:00:04 104 [INFO Client 1] Farrow: These inscriptions... I've never laid eyes on them before.",
+    ];
+    fs.writeFileSync(logPath, lines.filter((l) => !l.includes('login server')).join('\r\n') + '\r\n', 'utf8');
+    const sameSession = await scanClientLogForVerisium(logPath, { characterName: 'HeroOne', onlyMatchingCharacter: true });
+    assert.equal(sameSession.detected.v_a1_grim_tangle?.character, 'HeroOne', 'Without a logout the same lines credit HeroOne');
+    fs.writeFileSync(logPath, lines.join('\r\n') + '\r\n', 'utf8');
 
     const scan = await scanClientLogForVerisium(logPath, { characterName: 'HeroOne', onlyMatchingCharacter: true });
     assert.equal(scan.ok, true);
-    assert.equal(Object.keys(scan.progress || {}).length, 0, 'Post-logout Farrow line must NOT credit HeroOne');
+    assert.deepEqual(scan.detected, {}, 'Post-logout Farrow line must NOT credit HeroOne');
+    assert.deepEqual(scan.visitedZones, [], 'Post-logout zones must NOT credit HeroOne');
 
     const liveLog = path.join(tmpDir, 'LiveClient.txt');
     fs.writeFileSync(liveLog, '2026/12/22 10:00:00 100 [INFO Client 1] : HeroOne (Ranger) is now level 12\r\n2026/12/22 10:00:01 101 [INFO Client 1] : You have entered Clearfell.\r\n', 'utf8');
@@ -363,7 +369,8 @@ test('RC13 Sol P1-18 & P2 local API token auth + standalone crypto import + over
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-rc13-srv-'));
   const token = 'test-local-token-rc13';
-  const { server, agentInbox } = createLocalHubServer({ dataDir: tmpDir, localAuthToken: token });
+  const { server, agentInbox } = createLocalHubServer({ dataDir: tmpDir, localAuthToken: token, watchAnswers: false });
+  assert.equal(agentInbox.inboxDir, process.env.POE2_AGENT_INBOX_DIR);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {

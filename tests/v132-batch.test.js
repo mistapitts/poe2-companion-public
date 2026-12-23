@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+require('./helpers/isolated-env');
 
 const { AgentInboxManager } = require('../hub/agent-inbox');
 const { createLocalHubServer } = require('../hub/server');

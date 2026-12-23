@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const os = require('os');
+require('./helpers/isolated-env');
 const { parseZoneFromLine, parseWhisperLine } = require('../overlay/client-log');
 const { isSafeWaystoneRegex } = require('../hub/item-parser');
 const { loadConfig } = require('../hub/config');

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { ensureDir, atomicWriteJson } = require('./config');
+const { equipmentCategory } = require('./item-parser');
 
 const POE_NINJA_EXCHANGE = 'https://poe.ninja/poe2/api/economy/exchange/current/overview';
 const POE_NINJA_STASH = 'https://poe.ninja/poe2/api/economy/stash/current/item/overview';
@@ -9,6 +10,9 @@ const POE_NINJA_SEARCH = 'https://poe.ninja/poe2/api/economy/exchange/current/se
 const { version } = require('../package.json');
 const USER_AGENT = `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+// Payloads saved under an older version can hold a guessed Divine rate, so they
+// are fetched again instead of being reused or revalidated by a 304.
+const CACHE_SCHEMA_VERSION = 3;
 
 function readCache(filePath) {
   try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; }
@@ -103,13 +107,19 @@ function leagueToSlug(league) {
     .replace(/[^a-z0-9]+/g, '');
 }
 
-function roundPrice(val) {
-  if (!Number.isFinite(val) || val <= 0) return 0;
-  if (val >= 100) return Number(val.toFixed(0));
-  if (val >= 10) return Number(val.toFixed(1));
-  if (val >= 0.05) return Number(val.toFixed(2));
-  return Number(val.toPrecision(3));
+function positiveNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
+
+// These prices also serve as exchange rates, so low quotes keep their digits;
+// each view shortens them for display.
+function roundPrice(val) {
+  const price = positiveNumber(val);
+  return price ? Number(price.toPrecision(6)) : 0;
+}
+
+const UNIQUE_GEAR_CATEGORIES = { weapon: 'UniqueWeapons', armour: 'UniqueArmours', accessory: 'UniqueAccessories' };
 
 function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
   const n = String(itemName || '').toLowerCase();
@@ -130,17 +140,10 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
   }
 
   // Unique equippable gear, flasks, charms, jewels & relics
+  const gear = equipmentCategory(itemClass);
   if (r === 'unique') {
-    if (/bow|crossbow|wand|staff|quarterstaff|mace|sceptre|spear|flail|sword|axe|dagger|claw|talon/i.test(c)) {
-      add('UniqueWeapons');
-      return out;
-    }
-    if (/helmet|body armour|gloves|boots|shield|focus|buckler|quiver/i.test(c)) {
-      add('UniqueArmours');
-      return out;
-    }
-    if (/ring|amulet|belt/i.test(c)) {
-      add('UniqueAccessories');
+    if (gear) {
+      add(UNIQUE_GEAR_CATEGORIES[gear.split('.')[0]]);
       return out;
     }
     if (/flask/i.test(c)) { add('UniqueFlasks'); return out; }
@@ -151,7 +154,7 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 
   // Skip rolled non-unique equippable gear & waystones (not on poe.ninja PoE2 exchange/stash tables)
   if (
-    /waystone|bow|crossbow|wand|staff|quarterstaff|mace|sceptre|spear|flail|sword|axe|dagger|claw|quiver|shield|focus|buckler|helmet|body armour|gloves|boots|belt|ring|amulet|charm|flask|jewel/i.test(c) &&
+    (gear || /waystone|charm|flask|jewel/i.test(c)) &&
     !/currency|socketable|omen|essence|catalyst|fragment|idol|rune|soul core|uncut|verisium|alloy|forgemark|blood/i.test(c)
   ) {
     return [];
@@ -207,7 +210,7 @@ class CurrencyRatesClient {
     const cached = readCache(p);
     if (
       cached?.url === url &&
-      Number(cached.data?.schemaVersion || 0) >= 2 &&
+      Number(cached.data?.schemaVersion || 0) >= CACHE_SCHEMA_VERSION &&
       cached.data?.exaltedConversionVerified === true &&
       Number(cached.data?.divineExaltedRate || 0) > 0
     ) {
@@ -222,14 +225,14 @@ class CurrencyRatesClient {
     const url = categoryUrl(league, cat);
 
     const record = readCache(p);
-    // Schema v2 requires explicit conversion verification metadata on EVERY cached payload
-    // so pre-RC12 / RC10 caches can NEVER silently display an unverified Divine quote as Exalted!
-    const hasSchemaV2 = Boolean(
+    // Every reused payload must say whether its Exalted conversion was verified,
+    // so an unconverted Divine quote is never shown as Exalted.
+    const isCurrentSchema = Boolean(
       record?.url === url &&
-      Number(record?.data?.schemaVersion || 0) >= 2 &&
+      Number(record?.data?.schemaVersion || 0) >= CACHE_SCHEMA_VERSION &&
       typeof record?.data?.exaltedConversionVerified === 'boolean'
     );
-    const cached = hasSchemaV2 && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
+    const cached = isCurrentSchema && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
     if (!forceRefresh && cached?.data && Date.now() - (cached.savedAt || 0) < CACHE_TTL_MS) {
       return { ...cached.data, cached: true };
     }
@@ -251,33 +254,18 @@ class CurrencyRatesClient {
       }
 
       const lSlug = leagueToSlug(league);
-      const primaryUnit = String(json?.core?.primary || 'exalted').toLowerCase();
-      const coreRates = json?.core?.rates || {};
-      // Auto-pricing can decline a quote when this response does not establish
-      // its conversion to Exalted Orbs. Keep the legacy display fallback.
+      // One unit of core.primary buys core.rates[x] of currency x. poe.ninja flips core.primary
+      // between "exalted" (early league) and "divine" (mid/late league), and a page that does not
+      // state its own currency or its Exalted rate is left unconverted.
       const pricePrimaryCurrency = typeof json?.core?.primary === 'string' ? json.core.primary.trim().toLowerCase() || null : null;
-      const directExaltedRate = Number(coreRates.exalted);
-
-      // poe.ninja flips core.primary between "exalted" (early league) and "divine" (mid/late league)!
-      let primaryToExalted = 1;
-      let divineInEx = null;
-      if (primaryUnit === 'divine') {
-        divineInEx = Number(coreRates.exalted) > 0 ? roundPrice(Number(coreRates.exalted)) : null;
-        if (!divineInEx && cat.id !== 'Currency') {
-          divineInEx = await this._getDivineExaltedRate(league);
-        }
-        primaryToExalted = divineInEx && divineInEx > 0 ? divineInEx : 1;
-      } else if (primaryUnit === 'chaos') {
-        const chaosToEx = Number(coreRates.exalted) > 0 ? Number(coreRates.exalted) : 1;
-        primaryToExalted = chaosToEx;
-        divineInEx = Number(coreRates.divine) > 0 ? roundPrice(chaosToEx / Number(coreRates.divine)) : null;
-      } else {
-        primaryToExalted = 1;
-        divineInEx = Number(coreRates.divine) > 0 ? roundPrice(1 / Number(coreRates.divine)) : null;
-      }
-      const exaltedConversionVerified = primaryUnit === 'exalted' && pricePrimaryCurrency === 'exalted' ||
-        primaryUnit === 'divine' && pricePrimaryCurrency === 'divine' && roundPrice(directExaltedRate) > 0 && primaryToExalted === roundPrice(directExaltedRate) ||
-        primaryUnit === 'chaos' && pricePrimaryCurrency === 'chaos' && Number.isFinite(directExaltedRate) && directExaltedRate > 0 && primaryToExalted === directExaltedRate;
+      const boughtByPrimary = (currency) => {
+        if (!pricePrimaryCurrency) return null;
+        return pricePrimaryCurrency === currency ? 1 : positiveNumber(json.core.rates?.[currency]);
+      };
+      const primaryToExalted = boughtByPrimary('exalted');
+      const primaryToDivine = boughtByPrimary('divine');
+      const exaltedConversionVerified = primaryToExalted !== null;
+      let divineInEx = primaryToExalted && primaryToDivine ? roundPrice(primaryToExalted / primaryToDivine) : null;
 
       const rawItems = [];
       const byLower = new Map();
@@ -286,10 +274,9 @@ class CurrencyRatesClient {
         // Stash overview items (Unique Weapons/Armours/Accessories/Flasks/Charms/Jewels/Relics & Precursor/Unique Tablets)
         for (const line of json?.lines || []) {
           const name = String(line?.name || '').trim();
-          const valPrimary = Number(line?.primaryValue || 0);
-          if (!name || valPrimary <= 0) continue;
+          const valPrimary = positiveNumber(line?.primaryValue);
+          if (!name || !valPrimary) continue;
           const origPrimaryVal = roundPrice(valPrimary);
-          const origPrimaryCur = pricePrimaryCurrency || primaryUnit;
           const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
           const baseType = line?.baseType && line.baseType !== name ? String(line.baseType).trim() : '';
           const variant = line?.variant ? String(line.variant).trim() : '';
@@ -303,11 +290,11 @@ class CurrencyRatesClient {
             subLabel: subLabel || null,
             exaltedValue: exVal,
             primaryValue: origPrimaryVal,
-            primaryCurrency: origPrimaryCur,
+            primaryCurrency: pricePrimaryCurrency,
             originalValue: origPrimaryVal,
-            originalCurrency: origPrimaryCur,
+            originalCurrency: pricePrimaryCurrency,
             exaltedConversionVerified,
-            ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
+            ...(pricePrimaryCurrency === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkLine?.totalChange ?? line?.sparkline?.totalChange ?? null,
             volume: line?.listingCount ? Number(line.listingCount) : null,
             icon: line?.icon || null,
@@ -325,21 +312,20 @@ class CurrencyRatesClient {
         for (const line of json?.lines || []) {
           const meta = itemMeta.get(line.id);
           const name = meta?.name || line.id;
-          const valPrimary = Number(line.primaryValue || 0);
-          if (!name || valPrimary <= 0) continue;
+          const valPrimary = positiveNumber(line.primaryValue);
+          if (!name || !valPrimary) continue;
           const origPrimaryVal = roundPrice(valPrimary);
-          const origPrimaryCur = pricePrimaryCurrency || primaryUnit;
           const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
           const entry = {
             id: line.id,
             name,
             exaltedValue: exVal,
             primaryValue: origPrimaryVal,
-            primaryCurrency: origPrimaryCur,
+            primaryCurrency: pricePrimaryCurrency,
             originalValue: origPrimaryVal,
-            originalCurrency: origPrimaryCur,
+            originalCurrency: pricePrimaryCurrency,
             exaltedConversionVerified,
-            ...(origPrimaryCur === 'divine' ? { divineValue: origPrimaryVal } : {}),
+            ...(pricePrimaryCurrency === 'divine' ? { divineValue: origPrimaryVal } : {}),
             changePct: line?.sparkline?.totalChange ?? line?.sparkLine?.totalChange ?? null,
             volume: line?.volumePrimaryValue ? Math.round(line.volumePrimaryValue) : null,
             icon: meta?.image || null,
@@ -358,7 +344,7 @@ class CurrencyRatesClient {
         const divEntry = {
           id: 'divine',
           name: 'Divine Orb',
-          exaltedValue: exaltedConversionVerified ? divineInEx : null,
+          exaltedValue: divineInEx,
           primaryValue: 1,
           primaryCurrency: 'divine',
           originalValue: 1,
@@ -400,7 +386,7 @@ class CurrencyRatesClient {
       });
 
       const payload = {
-        schemaVersion: 2,
+        schemaVersion: CACHE_SCHEMA_VERSION,
         league,
         category: cat.id,
         categoryLabel: cat.label,
@@ -432,6 +418,7 @@ class CurrencyRatesClient {
         source: 'offline-fallback',
         updatedAt: new Date().toISOString(),
         exaltedConversionVerified: false,
+        divineExaltedRate: null,
         verified: false,
         error: `Live poe.ninja API unavailable (${err.message}). Refresh when online.`,
         totalItems: 0,

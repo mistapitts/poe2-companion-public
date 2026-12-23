@@ -2,6 +2,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const EXPORTS_DIR_LABEL = 'Documents\\PoE2 Companion Exports';
+
 function getBuildPlannerDir(customDir = '') {
   if (customDir && String(customDir).trim()) return path.resolve(String(customDir).trim());
   // Default to a Companion exports directory; a chosen destination may differ.
@@ -59,6 +61,34 @@ function normalizeSupportId(s) {
   return typeof s === 'string' ? s : String(s.id || '');
 }
 
+const skillIdOf = (skill) => (typeof skill === 'string' ? skill : String(skill?.id || ''));
+const groupNumberOf = (skill) => (skill && typeof skill === 'object' ? Number(skill.group_index || skill.socket_group_index) || 0 : 0);
+const positiveInt = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0);
+
+/**
+ * Finds the skill entry a support belongs to: `{ index }`, or `{ reason }` if this file has no such entry.
+ * PoB2's exporter writes no group numbers and leaves disabled groups out, so a group number only means something
+ * in a file that has them. Otherwise "the 2nd Spark" decides.
+ */
+function findTargetSkill(skills, { skillId, label, group, occurrence }) {
+  const same = skills
+    .map((skill, index) => ({ index, id: skillIdOf(skill), group: groupNumberOf(skill) }))
+    .filter((entry) => !skillId || entry.id === skillId);
+  if (!same.length) return { reason: `This file has no ${label} skill.` };
+  const nth = skillId && occurrence ? same[occurrence - 1] : null;
+  if (group && skills.some((skill) => groupNumberOf(skill) > 0)) {
+    const numbered = same.find((entry) => entry.group === group);
+    if (!numbered) return { reason: `This file has no ${label} skill in group ${group}.` };
+    if (nth && nth !== numbered) return { reason: `It is unclear which ${label} skill in this file is meant.` };
+    return numbered;
+  }
+  if (skillId && occurrence) {
+    return nth || { reason: `It belongs to ${label} number ${occurrence}, but this file has only ${same.length}.` };
+  }
+  if (group) return same.find((entry) => entry.index === group - 1) || { reason: `It is unclear which ${label} skill in this file is meant.` };
+  return same[0];
+}
+
 function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const out = {
     ...(existing && typeof existing === 'object' ? existing : {}),
@@ -105,85 +135,38 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }
   }
 
-  // 2. Merge selected support gems into EACH support's exact target active skill (supports 1–4 skill rotations & duplicate skill IDs!)
-  let skippedSupports = 0;
-  const newSupports = Array.isArray(added.supports) ? added.supports.filter((s) => s && s.id) : [];
-  if (newSupports.length && out.skills.length) {
-    for (const s of newSupports) {
-      const desiredSkillId = String(s.target_skill_id || mainSkillId || '');
-      const desiredGroupIdx = Number.isInteger(Number(s.target_skill_group_index)) && Number(s.target_skill_group_index) > 0
-        ? Number(s.target_skill_group_index)
-        : null;
-      const desiredOccurrence = Number.isInteger(Number(s.target_skill_occurrence)) && Number(s.target_skill_occurrence) > 0
-        ? Number(s.target_skill_occurrence)
-        : null;
-      const getSkillId = (sk) => (typeof sk === 'string' ? sk : String(sk?.id || ''));
-      let byGroupIdx = -1;
-      if (desiredGroupIdx !== null) {
-        byGroupIdx = out.skills.findIndex((sk) =>
-          sk && typeof sk === 'object' &&
-          Number(sk.group_index || sk.socket_group_index || 0) === desiredGroupIdx &&
-          (!desiredSkillId || getSkillId(sk) === desiredSkillId)
-        );
-        // Positional 1-based fallback ONLY when no metadata group_index exists on entries and no explicit occurrence disagrees
-        if (byGroupIdx < 0 && desiredOccurrence === null && desiredGroupIdx <= out.skills.length) {
-          const hasAnyGroupMeta = out.skills.some((sk) => sk && typeof sk === 'object' && Number(sk.group_index || sk.socket_group_index || 0) > 0);
-          const candidate = out.skills[desiredGroupIdx - 1];
-          if (!hasAnyGroupMeta && (!desiredSkillId || getSkillId(candidate) === desiredSkillId)) {
-            byGroupIdx = desiredGroupIdx - 1;
-          }
-        }
-      }
-      let byOccurrence = -1;
-      if (desiredOccurrence !== null && desiredSkillId) {
-        let occ = 0;
-        for (let i = 0; i < out.skills.length; i += 1) {
-          if (getSkillId(out.skills[i]) === desiredSkillId) {
-            occ += 1;
-            if (occ === desiredOccurrence) {
-              byOccurrence = i;
-              break;
-            }
-          }
-        }
-      }
-      let targetIdx = -1;
-      if (desiredGroupIdx !== null && desiredOccurrence !== null) {
-        // Both explicit group index and explicit occurrence supplied: require exact agreement; reject contradictions!
-        if (byGroupIdx >= 0 && byOccurrence >= 0 && byGroupIdx === byOccurrence) {
-          targetIdx = byGroupIdx;
-        }
-      } else if (desiredGroupIdx !== null) {
-        targetIdx = byGroupIdx;
-      } else if (desiredOccurrence !== null) {
-        targetIdx = byOccurrence;
-      } else {
-        targetIdx = desiredSkillId
-          ? out.skills.findIndex((sk) => getSkillId(sk) === desiredSkillId)
-          : 0;
-      }
-      if (targetIdx < 0) {
-        skippedSupports += 1;
-        continue;
-      }
-      if (typeof out.skills[targetIdx] === 'string') {
-        out.skills[targetIdx] = { id: out.skills[targetIdx], support_skills: [] };
-      }
-      const targetSkill = out.skills[targetIdx];
-      if (!targetSkill || typeof targetSkill !== 'object') {
-        skippedSupports += 1;
-        continue;
-      }
-      if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
-      const existingSupIds = new Set(targetSkill.support_skills.map(normalizeSupportId));
-      const sid = String(s.id);
-      if (existingSupIds.has(sid)) continue;
-      const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';
-      targetSkill.support_skills.push(note ? { id: sid, additional_text: note } : sid);
-      addedSupports += 1;
+  // 2. Add each support to the exact skill it was chosen for, or say why that is not possible
+  const skippedSupportDetails = [];
+  for (const s of Array.isArray(added.supports) ? added.supports : []) {
+    if (!s || !s.id) continue;
+    const sid = String(s.id);
+    const skillId = String(s.target_skill_id || mainSkillId || '');
+    const label = String(s.target_skill_name || skillId || 'main');
+    const skip = (reason) => skippedSupportDetails.push({ name: String(s.name || sid), targetSkill: String(s.target_skill_name || ''), reason });
+    const target = findTargetSkill(out.skills, {
+      skillId,
+      label,
+      group: positiveInt(s.target_skill_group_index),
+      occurrence: positiveInt(s.target_skill_occurrence),
+    });
+    if (target.reason) {
+      skip(target.reason);
+      continue;
     }
-  } else if (newSupports.length) {
-    skippedSupports = newSupports.length;
+    if (typeof out.skills[target.index] === 'string') out.skills[target.index] = { id: out.skills[target.index], support_skills: [] };
+    const targetSkill = out.skills[target.index];
+    if (!targetSkill || typeof targetSkill !== 'object') {
+      skip(`The ${label} skill in this file cannot be read.`);
+      continue;
+    }
+    if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
+    if (targetSkill.support_skills.some((support) => normalizeSupportId(support) === sid)) {
+      skip(`${label} already has it in this file.`);
+      continue;
+    }
+    const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';
+    targetSkill.support_skills.push(note ? { id: sid, additional_text: note } : sid);
+    addedSupports += 1;
   }
 
   // 3. Merge selected gear upgrade notes into inventory_slots (preserve existing slot metadata!)
@@ -214,7 +197,11 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }
   }
 
-  return { merged: out, counts: { addedPassives, addedSupports, addedItems, skippedSupports } };
+  return {
+    merged: out,
+    counts: { addedPassives, addedSupports, addedItems, skippedSupports: skippedSupportDetails.length },
+    skippedSupportDetails,
+  };
 }
 
 function writeOrMergeBuildFile({
@@ -225,9 +212,16 @@ function writeOrMergeBuildFile({
   fullBuildObj = null,
   addedEntries = {},
   mainSkillId = '',
+  skippedSupports = [],
   customDir = '',
 } = {}) {
   const dir = getBuildPlannerDir(customDir);
+  const dirLabel = customDir ? path.basename(dir) : EXPORTS_DIR_LABEL;
+  // Supports the PoB2 engine could not place plus those this file has no room for, in one list for the player.
+  const report = ({ counts, skippedSupportDetails }) => {
+    const all = [...(Array.isArray(skippedSupports) ? skippedSupports : []), ...skippedSupportDetails];
+    return { dir, dirLabel, counts: { ...counts, skippedSupports: all.length }, skippedSupportDetails: all };
+  };
   fs.mkdirSync(dir, { recursive: true });
   const uniqueTmp = (p) => `${p}.${process.pid}.${Date.now()}.tmp`;
 
@@ -238,7 +232,7 @@ function writeOrMergeBuildFile({
     }
     const targetPath = path.resolve(dir, safeName);
     if (path.dirname(targetPath) !== path.resolve(dir) || !fs.existsSync(targetPath)) {
-      return { ok: false, error: 'Selected .build file was not found in your BuildPlanner folder.' };
+      return { ok: false, error: `That .build file is no longer in ${dirLabel}.` };
     }
     try {
       const st = fs.lstatSync(targetPath);
@@ -263,7 +257,7 @@ function writeOrMergeBuildFile({
       return { ok: false, error: `Could not back up existing .build file before merging: ${err.message}` };
     }
 
-    const { merged, counts } = mergeAdditionsIntoBuildJson(existing, addedEntries, mainSkillId);
+    const { merged, ...outcome } = mergeAdditionsIntoBuildJson(existing, addedEntries, mainSkillId);
     const tmp = uniqueTmp(targetPath);
     fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
     fs.renameSync(tmp, targetPath);
@@ -273,7 +267,7 @@ function writeOrMergeBuildFile({
       filePath: targetPath,
       fileName: safeName,
       backupPath,
-      counts,
+      ...report(outcome),
     };
   }
 
@@ -301,7 +295,7 @@ function writeOrMergeBuildFile({
   seed.name = String(buildName || seed.name || baseName).trim().slice(0, 80);
   seed.author = seed.author || 'PoE2 Companion';
 
-  const { merged, counts } = mergeAdditionsIntoBuildJson(seed, addedEntries, mainSkillId);
+  const { merged, ...outcome } = mergeAdditionsIntoBuildJson(seed, addedEntries, mainSkillId);
   const tmp = uniqueTmp(targetPath);
   fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
   fs.renameSync(tmp, targetPath);
@@ -310,7 +304,7 @@ function writeOrMergeBuildFile({
     mode: 'new',
     filePath: targetPath,
     fileName,
-    counts,
+    ...report(outcome),
   };
 }
 

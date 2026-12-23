@@ -13,6 +13,8 @@ const positive = value => finite(value) > 0 ? value : null;
 const boundedText = (value, max = 300) => typeof value === 'string' ? value.slice(0, max).trim() : '';
 const lower = value => boundedText(value).toLowerCase();
 const round = (value, decimals = 2) => Number(value.toFixed(decimals));
+// Prices below 1 keep significant digits instead, so a 0.004 Ex quote does not become 0.
+const roundPrice = (value, digits = 2) => Number(value >= 1 ? value.toFixed(digits) : value.toPrecision(digits));
 const listMods = item => Array.isArray(item?.mods) ? item.mods.slice(0, MAX_MODS) : [];
 const textOf = mod => boundedText(mod?.text || mod?.rawText).replace(/\s*\((?:fractured|desecrated|sanctified|crafted|rune|implicit|enchant)\)\s*/gi, ' ').replace(/\s+/g, ' ').trim();
 
@@ -38,7 +40,7 @@ function rateFor(currencyRates, names) {
   if (!currencyRates || currencyRates.exaltedConversionVerified !== true) return null;
   const normalized = names.map(lower);
   const rows = Array.isArray(currencyRates.rates) ? currencyRates.rates.slice(0, 600) : [];
-  const row = rows.find(entry => normalized.includes(lower(entry?.name)));
+  const row = rows.find(entry => normalized.includes(lower(entry?.id)) || normalized.includes(lower(entry?.name)));
   if (positive(row?.exaltedValue)) return row.exaltedValue;
   for (const name of normalized) {
     const value = currencyRates.map?.[name] ?? currencyRates[name];
@@ -182,7 +184,7 @@ function normalizeProspectiveItem(item, { currencyRates } = {}) {
       costEx: unit === null ? null : runesAdded * unit, estimatedQuantity: false });
   }
   const costKnown = upgrades.every(upgrade => upgrade.costEx !== null);
-  const upgradeCostEx = costKnown ? round(upgrades.reduce((sum, upgrade) => sum + upgrade.costEx, 0)) : null;
+  const upgradeCostEx = costKnown ? roundPrice(upgrades.reduce((sum, upgrade) => sum + upgrade.costEx, 0)) : null;
   return {
     ...item, ...prospective, actualStats: stats, prospectiveStats: prospective,
     actualQuality, quality: targetQuality, qualityGain, runeEffect, runesAdded, socketsAdded,
@@ -361,8 +363,9 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     return fallback;
   }
   // Keep actual rarity and modification states. Relax numeric comparison
-  // thresholds (and broaden strict rare base lock to equipment category when
-  // available) so exactly one follow-up probe can locate live comparables.
+  // thresholds (and broaden strict rare base lock to one equipment class like
+  // accessory.ring when available) so exactly one follow-up probe can locate
+  // live comparables. Jewel bases stay exact: each has its own modifier pool.
   for (const group of fallback.query.stats || []) {
     if (group.type === 'weight' && positive(group.value?.min)) group.value.min = round(group.value.min * 0.85);
     if (group.type === 'and' || group.type === 'count') for (const filter of group.filters || []) {
@@ -373,7 +376,7 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     if (positive(filter.min)) filter.min = round(filter.min * 0.85, 1);
   }
   if (fallback.query.filters?.type_filters?.filters?.rarity?.option === 'rare' &&
-      fallback.query.type && fallback.query.filters?.type_filters?.filters?.category?.option) {
+      fallback.query.type && fallback.query.filters?.type_filters?.filters?.category?.option?.includes('.')) {
     delete fallback.query.type;
   }
   return JSON.stringify(fallback) === JSON.stringify(primary) ? null : fallback;
@@ -523,14 +526,22 @@ function weightedQuantile(sorted, q) {
 }
 function displayBand(value, conversion) {
   if (value === null) return 'Unavailable';
-  if (conversion && value >= conversion) return round(value / conversion, 2) + ' Div';
-  return round(value, 2) + ' Ex';
+  if (conversion && value >= conversion) return roundPrice(value / conversion) + ' Div';
+  return roundPrice(value) + ' Ex';
 }
-function sameRareClass(target, candidate) {
+function sameRarityAndState(target, candidate) {
   return candidate && lower(candidate.rarity) === lower(target.rarity) &&
-    (!target.baseType || lower(candidate.baseType) === lower(target.baseType)) &&
     ['corrupted', 'mirrored', 'sanctified', 'fractured', 'desecrated'].every(key =>
       typeof target[key] !== 'boolean' || typeof candidate[key] !== 'boolean' || target[key] === candidate[key]);
+}
+// Searches without a base restriction return other bases of the same class. Such a listing only says something about
+// the price of a rare item when it has all of the item's most valuable properties at a similar strength. The relaxed
+// search asks for about two thirds of each value, so 0.6 leaves room for rounding.
+function comparableAcrossBases(target, features, candidate) {
+  const core = [...features].sort((a, b) => b.weight - a.weight).slice(0, 4);
+  if (lower(target.rarity) !== 'rare' || slotOf(target) === 'jewel' || !core.length) return false;
+  const actual = new Map(extractEconomicFeatures(candidate, { prospective: false }).map(feature => [feature.key, feature.value]));
+  return core.every(feature => (actual.get(feature.key) || 0) >= feature.value * 0.6);
 }
 function listingDeltas(features, comparedItem) {
   const actual = new Map(extractEconomicFeatures(comparedItem, { prospective: false }).map(feature => [feature.key, feature]));
@@ -551,8 +562,10 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   const rows = [];
   let unknownRates = 0, unmatchedFinish = 0;
   for (const listing of Array.isArray(listings) ? listings.slice(0, MAX_LISTINGS) : []) {
-    if (!listing || !sameRareClass(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
+    if (!listing || !sameRarityAndState(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
     if (!queryMeta.usedOnlineFallback && listing.isInstantBuyout !== true) continue;
+    const otherBase = Boolean(item.baseType) && lower(listing.item.baseType) !== lower(item.baseType);
+    if (otherBase && !comparableAcrossBases(item, features, listing.item)) continue;
     const amount = finite(listing.amount);
     const priceEx = priceInEx(amount, listing.currency, currencyRates);
     if (priceEx === null || !Number.isFinite(priceEx)) { unknownRates++; continue; }
@@ -576,7 +589,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     }
     const age = ageWeight(listing.indexed, nowMs);
     const account = boundedText(listing.accountName || listing.account, 150);
-    rows.push({ listing, amount, priceEx, adjusted, weight: age.weight, ageLabel: age.label, account,
+    rows.push({ listing, amount, priceEx, adjusted, otherBase, weight: age.weight * (otherBase ? 0.5 : 1), ageLabel: age.label, account,
       fracturedMatch: exactFractures.length > 0 && exactFractures.every(line => fracturedLines(cmp).has(line)) });
   }
   // Each account may influence the market sample only once. Missing seller
@@ -594,15 +607,15 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   const effective = trimmed.length ? round(trimmed.reduce((sum, row) => sum + row.weight, 0) ** 2 /
     trimmed.reduce((sum, row) => sum + row.weight ** 2, 0), 2) : 0;
   const fair = weightedQuantile(trimmed, 0.5);
-  const fast = trimmed.length ? round(weightedQuantile(trimmed, 0.25) * 0.9) : null;
+  const fast = trimmed.length ? roundPrice(weightedQuantile(trimmed, 0.25) * 0.9) : null;
   const patient = weightedQuantile(trimmed, 0.75);
   const band = {
-    fastSellEx: fast, fairMarketEx: fair === null ? null : round(fair), patientAskEx: patient === null ? null : round(patient),
+    fastSellEx: fast, fairMarketEx: fair === null ? null : roundPrice(fair), patientAskEx: patient === null ? null : roundPrice(patient),
     displayFast: displayBand(fast, conversion), displayFair: displayBand(fair, conversion), displayPatient: displayBand(patient, conversion),
     currencyUnit: fair === null ? 'unknown' : conversion && fair >= conversion ? 'divine' : 'exalted',
-    fastSellDiv: conversion && fast !== null ? round(fast / conversion, 3) : null,
-    fairMarketDiv: conversion && fair !== null ? round(fair / conversion, 3) : null,
-    patientAskDiv: conversion && patient !== null ? round(patient / conversion, 3) : null,
+    fastSellDiv: conversion && fast !== null ? roundPrice(fast / conversion, 3) : null,
+    fairMarketDiv: conversion && fair !== null ? roundPrice(fair / conversion, 3) : null,
+    patientAskDiv: conversion && patient !== null ? roundPrice(patient / conversion, 3) : null,
   };
   let level = 'green';
   const reasons = [];
@@ -614,8 +627,12 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   }
   if (queryMeta.usedRelaxedFallback || queryMeta.usedCoreFallback) {
     if (level === 'green') level = 'amber';
-    reasons.push(queryMeta.usedRelaxedFallback ? 'Comparison thresholds were relaxed after an empty primary sample'
+    reasons.push(queryMeta.usedRelaxedFallback ? 'Nothing close to this item was listed, so weaker rolls were compared and it may be worth more'
       : 'Only core trade filters could be resolved');
+  }
+  if (trimmed.some(row => row.otherBase)) {
+    if (level === 'green') level = 'amber';
+    reasons.push('Includes other base types with similar key stats');
   }
   if (projected.uncertainProjection || projected.qualityAssumedZero || projected.upgrades.some(upgrade => upgrade.estimatedQuantity)) {
     if (level === 'green') level = 'amber';
@@ -638,10 +655,11 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   drivers.push(`${trimmed.length} distinct seller(s) after deduplication and outlier checks`);
   if (drivers.length < 2) drivers.push('No reliable economic modifiers were identified');
   const comparables = trimmed.slice(0, 5).map(row => ({
-    id: row.listing.id, priceDisplay: row.amount + ' ' + boundedText(row.listing.currency, 30), priceEx: round(row.priceEx),
+    id: row.listing.id, priceDisplay: row.amount + ' ' + boundedText(row.listing.currency, 30), priceEx: roundPrice(row.priceEx),
     currency: boundedText(row.listing.currency, 30), amount: row.amount, account: row.account,
     ageLabel: row.ageLabel, isInstantBuyout: row.listing.isInstantBuyout === true,
-    tradeUrl: safeTradeUrl(row.listing.tradeUrl || queryMeta.tradeUrl), deltas: listingDeltas(features, row.listing.item),
+    tradeUrl: safeTradeUrl(row.listing.tradeUrl || queryMeta.tradeUrl),
+    deltas: [...(row.otherBase ? ['Other base: ' + boundedText(row.listing.item.baseType, 60)] : []), ...listingDeltas(features, row.listing.item)].slice(0, 4),
     fracturedMatch: row.fracturedMatch,
   }));
   let uniqueCeilingWarning;
@@ -653,7 +671,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       const uniqueFeatures = new Map(extractEconomicFeatures(entry.item, { prospective: false }).map(feature => [feature.key, feature.value]));
       if (measuredCore.every(feature => (uniqueFeatures.get(feature.key) || 0) >= feature.value) &&
           measuredCore.some(feature => uniqueFeatures.get(feature.key) > feature.value)) {
-        uniqueCeilingWarning = `Cached unique ${boundedText(entry.item.name || entry.item.baseType)} has stronger measured core stats at ${round(entry.priceEx)} Ex; compare its other tradeoffs.`;
+        uniqueCeilingWarning = `Cached unique ${boundedText(entry.item.name || entry.item.baseType)} has stronger measured core stats at ${roundPrice(entry.priceEx)} Ex; compare its other tradeoffs.`;
         break;
       }
     }

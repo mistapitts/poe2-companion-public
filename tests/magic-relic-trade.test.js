@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
+require('./helpers/isolated-env');
 const { parsePoe2Item } = require('../hub/item-parser');
 const { Poe2TradeClient, buildSellerListingTradeUrl } = require('../hub/trade');
 const { analyzeBuild } = require('../hub/pob-parser');

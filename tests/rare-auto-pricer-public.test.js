@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const { parsePoe2Item } = require('../hub/item-parser');
 const { Poe2TradeClient } = require('../hub/trade');
 const { CurrencyRatesClient } = require('../hub/currency');

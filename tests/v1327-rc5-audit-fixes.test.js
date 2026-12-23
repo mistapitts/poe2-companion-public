@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const { detectPoe2PausedFromOcrText } = require('../overlay/pause-guard');
 const { getDefaultPoe2ConfigPath } = require('../overlay/wasd-guard');

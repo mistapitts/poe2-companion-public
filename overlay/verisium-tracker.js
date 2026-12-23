@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
+const { CharacterTracker, isLoggedOut, readLogMessage, readZone } = require('./client-log-lines');
 
 /**
  * Read-only Verisium Runestones, Runic Vaults & Ancient Runes catalog +
@@ -233,14 +234,23 @@ const STATUS_RANK = {
   manual_off: 6,
 };
 
+/** Letters of every language stay in the key, so "Zoë" and "Zoé" have finds of their own. */
 function getVerisiumScopeKey(league = '', characterName = '') {
-  const lg = String(league || 'default').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'default';
-  const ch = String(characterName || 'all').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'all';
-  return `${lg}|${ch}`;
+  const toKey = (value) => String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_');
+  return `${toKey(league) || 'default'}|${toKey(characterName) || 'all'}`;
 }
 
-// Strict Client.txt message-envelope parser (matches real PoE 2 Client.txt AND rejects spoofed chat channels #, $, %, &, @)
-const CLIENT_LOG_ENVELOPE_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d+(?:\s+[0-9a-f]+)?)?\s+\[INFO Client \d+\]\s*(.+)$/i;
+/**
+ * What the config holds for one character. Older versions replaced letters outside a-z, so such characters
+ * shared a key: what was stored there is what each of them starts with.
+ */
+function readVerisiumScope(config, scopeKey) {
+  const byScope = config.verisiumProgressByScope || {};
+  const scoped = byScope[scopeKey] || byScope[scopeKey.replace(/[^a-z0-9_|-]+/g, '_')];
+  if (scoped && typeof scoped === 'object') return { ...scoped };
+  const legacy = config.verisiumProgress;
+  return Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+}
 
 // Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt (matched strictly against extracted envelope payload!)
 const FARROW_NPC_LINE_RE = /^Farrow:\s*(.+)$/i;
@@ -256,46 +266,7 @@ const FARROW_REGION_COMPLETE_RE = /that's it!\s*the last one!/i;
 const FARROW_VAULT_COMPLETE_RE =
   /(?:and this\.\.\.\s*liquid verisium|good\.\s*now i'll be able to get that out of here|best we get a move on soon|well well\.\.\.\s*none of this is maraketh|i'd say we shouldn't linger too long here|the jungle holds many secrets|so\.\.\.\s*are we done here\?|buried knowledge\.\.\.\s*heh!|so all this just\.\.\.\s*explodes\?|i suppose\.\.\.\s*we could get moving now)/i;
 
-const SCENE_ZONE_RE = /^\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
-const LOADING_ZONE_RE = /^\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
-const ENTERED_ZONE_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
-// Strict anchor to system log message body (": Name (Class) is now level N") — ignores chat lines starting with # $ % & @
-const LEVEL_UP_CHAR_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
-
-const IGNORED_ZONES = new Set([
-  '(null)', 'null', '(unknown)', 'unknown', 'login', 'character select', 'characterselect',
-  'character selection', 'characterselection', 'selectcharacter', 'title', 'world map', 'act 1', 'act 2', 'act 3',
-  'act 4', 'act 5', 'act 6', 'cruel', 'interlude', 'endgame', 'atlas',
-]);
-
-const VERISIUM_BOUNDARY_SCENES = new Set([
-  'login', 'character select', 'characterselect', 'character selection', 'characterselection', 'selectcharacter', 'title',
-]);
-
-// Canonical PoE 2 Client.txt character-select / login / disconnect boundary detector shared by BOTH
-// the live watcher (client-log.js) and the historical scanner (verisium-tracker.js)!
-function isCharacterSelectOrLoginBoundary(line) {
-  const s = String(line || '');
-  const env = s.match(CLIENT_LOG_ENVELOPE_RE);
-  if (!env) return false;
-  const payload = String(env[1] || '').trim();
-  if (!payload || /^[#$%&@]/.test(payload)) return false;
-  const ls = payload.match(LOADING_ZONE_RE);
-  if (ls && VERISIUM_BOUNDARY_SCENES.has(ls[1].trim().toLowerCase())) return true;
-  const sc = payload.match(SCENE_ZONE_RE);
-  if (sc && VERISIUM_BOUNDARY_SCENES.has(sc[1].trim().toLowerCase())) return true;
-  if (/^\[(?:LOGIN|CHARACTER\s*SELECT|SCENE)\b[^\]]*\]\s*(?:.*(?:character\s*select|returning\s+to\s+login|logged\s+out|disconnected\s+from\s+game))/i.test(payload)) {
-    return true;
-  }
-  // Real PoE 2 Client.txt login-server & disconnect lifecycle lines (character select returns to login server / disconnects instance)
-  if (/^(?:Connecting\s+to\s+login\s+server|Connected\s+to\s+login\s+server|Got\s+Instance\s+Details\s+from\s+login\s+server|Abnormal\s+disconnect|Disconnected\s+from\s+(?:game|instance)|Returning\s+to\s+login|Logged\s+out)/i.test(payload)) {
-    return true;
-  }
-  if (/^\[(?:NETWORK|CLIENT|INSTANCE)\b[^\]]*\]\s*(?:Connecting\s+to\s+login\s+server|Connected\s+to\s+login\s+server|Got\s+Instance\s+Details\s+from\s+login\s+server|Abnormal\s+disconnect|Disconnected\s+from\s+(?:game|instance))/i.test(payload)) {
-    return true;
-  }
-  return false;
-}
+const isCharacterSelectOrLoginBoundary = (line) => isLoggedOut(readLogMessage(line));
 
 function normZone(z) {
   return String(z || '').trim().toLowerCase().replace(/^the\s+/, '');
@@ -317,11 +288,7 @@ function findCatalogEntryByZone(zoneName) {
  * Returns null or { id, status, act, zone, line, regionComplete? }
  */
 function parseVerisiumLine(line, currentZone = '') {
-  const s = String(line || '');
-  const env = s.match(CLIENT_LOG_ENVELOPE_RE);
-  if (!env) return null;
-  const msg = env[1];
-  const m = msg.match(FARROW_NPC_LINE_RE);
+  const m = readLogMessage(line).match(FARROW_NPC_LINE_RE);
   if (!m) return null;
   const speech = m[1].trim();
   const entry = findCatalogEntryByZone(currentZone);
@@ -411,13 +378,32 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   }
 
   const targetChar = String(characterName || '').trim().toLowerCase();
-  const filterByChar = onlyMatchingCharacter !== null ? Boolean(onlyMatchingCharacter) : Boolean(targetChar);
+  const filterByChar = Boolean(targetChar) && (onlyMatchingCharacter === null || Boolean(onlyMatchingCharacter));
   const detected = {};
   const visitedSet = new Set();
-  let curZone = '';
-  let curChar = '';
+  const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
+  let zone = '';
+  let finds = []; // since the last login; they all belong to the character the log names in the end
+  let creditedName = '';
   let targetCharSeen = false;
   let scannedLines = 0;
+
+  const credit = ({ ids, visited, ...found }, name) => {
+    if (filterByChar && name.toLowerCase() !== targetChar) return;
+    if (visited) visitedSet.add(visited);
+    for (const id of ids) mergeEntryStatus(detected, id, { ...found, source: 'clientlog', character: name || null });
+  };
+  const creditFinds = (name) => {
+    if (name === creditedName) return;
+    creditedName = name;
+    for (const find of finds) credit(find, name);
+  };
+  const endSession = () => {
+    // Nobody was named before the player left again, so these finds cannot be told apart from another character's.
+    if (!creditedName) for (const find of finds) credit(find, '');
+    finds = [];
+    creditedName = '';
+  };
 
   await new Promise((resolve, reject) => {
     const rl = readline.createInterface({
@@ -425,83 +411,47 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       crlfDelay: Infinity,
     });
 
-    const isCharEligible = () => {
-      if (!filterByChar || !targetChar) return true;
-      return targetCharSeen && curChar.toLowerCase() === targetChar;
-    };
-
     rl.on('line', (line) => {
       scannedLines += 1;
-      if (isCharacterSelectOrLoginBoundary(line)) {
-        // Character-select / login / disconnect boundary invalidates active character identity until the next verified level-up!
-        curChar = '';
-        curZone = '';
+      const message = readLogMessage(line);
+      if (!message) return;
+
+      const change = player.read(message);
+      if (change === 'logged-out') {
+        endSession();
+        zone = '';
         return;
       }
-      const env = line.match(CLIENT_LOG_ENVELOPE_RE);
-      if (!env) return;
-      const msg = env[1];
-
-      const ch = msg.match(LEVEL_UP_CHAR_RE);
-      if (ch) {
-        curChar = ch[1].trim();
-        if (targetChar && curChar.toLowerCase() === targetChar) targetCharSeen = true;
+      if (change === 'named') {
+        if (player.character.name.toLowerCase() === targetChar) targetCharSeen = true;
+        creditFinds(player.character.name);
       }
 
-      const zMatch = msg.match(LOADING_ZONE_RE) || msg.match(SCENE_ZONE_RE) || msg.match(ENTERED_ZONE_RE);
-      if (zMatch) {
-        const z = zMatch[1].trim();
-        const zLower = z.toLowerCase();
-        if (z && !IGNORED_ZONES.has(zLower)) {
-          curZone = z;
-          const catEntry = findCatalogEntryByZone(curZone);
-          if (catEntry && isCharEligible()) {
-            visitedSet.add(catEntry.zone);
-            const tsMatch = line.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})/);
-            mergeEntryStatus(detected, catEntry.id, {
-              status: 'visited',
-              source: 'clientlog',
-              evidence: `Entered ${curZone}${tsMatch ? ` on ${tsMatch[1]}` : ''}`,
-              ts: tsMatch ? tsMatch[1] : null,
-              character: curChar || null,
-            });
-          }
-        }
-        return;
+      const entered = readZone(message);
+      if (entered) zone = entered;
+      const entry = entered && findCatalogEntryByZone(entered);
+      const ev = /^Farrow:/i.test(message) ? parseVerisiumLine(line, zone) : null;
+      if (!entry && !ev) return;
+
+      const ts = line.match(/^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}/)?.[0] || null;
+      let find;
+      if (entry) {
+        find = { ids: [entry.id], visited: entry.zone, status: 'visited', evidence: `Entered ${entered}${ts ? ` on ${ts}` : ''}`, ts };
+      } else if (ev.regionComplete && typeof ev.act === 'number') {
+        // If Farrow explicitly said "That's it! The last one!" in Act 1/2/3, all 3 Runestones in that Act are complete!
+        const ids = VERISIUM_CATALOG.filter((item) => item.kind === 'runestone' && item.act === ev.act).map((item) => item.id);
+        find = { ids, status: 'auto', evidence: `Act ${ev.act} complete (${ev.evidence})`, ts };
+      } else {
+        find = { ids: [ev.id], status: ev.status, evidence: ev.evidence, ts };
       }
-
-      if (!/^Farrow:/i.test(msg)) return;
-      const ev = parseVerisiumLine(line, curZone);
-      if (!ev) return;
-      if (!isCharEligible()) return;
-
-      const tsMatch = line.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})/);
-      const ts = tsMatch ? tsMatch[1] : null;
-      mergeEntryStatus(detected, ev.id, {
-        status: ev.status,
-        source: 'clientlog',
-        evidence: ev.evidence,
-        ts,
-        character: curChar || null,
-      });
-
-      // If Farrow explicitly said "That's it! The last one!" in Act 1/2/3, all 3 Runestones in that Act are complete!
-      if (ev.regionComplete && typeof ev.act === 'number') {
-        for (const item of VERISIUM_CATALOG) {
-          if (item.kind === 'runestone' && item.act === ev.act) {
-            mergeEntryStatus(detected, item.id, {
-              status: 'auto',
-              source: 'clientlog',
-              evidence: `Act ${ev.act} complete (${ev.evidence})`,
-              ts,
-              character: curChar || null,
-            });
-          }
-        }
-      }
+      finds.push(find);
+      if (player.character) credit(find, player.character.name);
     });
 
-    rl.on('close', resolve);
+    rl.on('close', () => {
+      endSession();
+      resolve();
+    });
     rl.on('error', reject);
   });
 
@@ -514,7 +464,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
     detected,
     visitedZones: Array.from(visitedSet),
     scannedLines,
-    filteredByCharacter: Boolean(filterByChar && targetChar),
+    filteredByCharacter: filterByChar,
     targetCharFound: targetCharSeen,
     summary: { autoCount, nearbyCount, visitedCount },
   };
@@ -769,6 +719,7 @@ module.exports = {
   VERISIUM_CATALOG,
   STATUS_RANK,
   getVerisiumScopeKey,
+  readVerisiumScope,
   findCatalogEntryByZone,
   isCharacterSelectOrLoginBoundary,
   parseVerisiumLine,

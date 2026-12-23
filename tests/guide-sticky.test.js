@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+require('./helpers/isolated-env');
 
 const ROOT = path.resolve(__dirname, '..');
 const guideSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'guide.js'), 'utf8');

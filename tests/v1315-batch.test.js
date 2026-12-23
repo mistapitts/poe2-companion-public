@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+require('./helpers/isolated-env');
 
 const {
   formatShopperPlanForCoach,
@@ -62,7 +63,8 @@ test('Public Build Coach archives chat history locally and has zero silent phone
   assert.ok(!srv.includes('build-coach-audit'), 'Public server must NEVER phone home or file remote Squad ideas');
 
   const ba = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'build-advisor.js'), 'utf8');
-  assert.match(ba, /buildPublicFeedbackIssueUrl/);
+  assert.match(ba, /window\.POE2_OPEN_FEEDBACK_REVIEW\(fb\)/, 'Coach feedback only opens the review window, where the player decides');
+  assert.ok(!ba.includes('/issues/new'), 'Build Advisor must not build a GitHub issue link that skips the review window');
   assert.match(ba, /executeCoachTurn/);
   assert.match(ba, /getEnabledSkillGroups\(bState\.build\)/);
   assert.ok(!ba.includes('getSelectableMainSkills'), 'Must NOT call undefined getSelectableMainSkills');

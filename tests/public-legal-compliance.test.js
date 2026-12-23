@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { createRequire } = require('node:module');
+require('./helpers/isolated-env');
 const {
   defaultLegalAcceptance, makeLegalAcceptance, hasCurrentLegalAcceptance, readLegalDocument,
 } = require('../overlay/legal-consent');
@@ -89,6 +90,9 @@ async function mockMain(t, initialConfig = null) {
   class WindowsInputBridge {
     start() { calls.helper++; }
     stop() {}
+    beginShutdown() {}
+    cancelShutdown() {}
+    async stopGracefully() { return { ok: true, forcedKill: false, clipboardRecoveryFailed: false }; }
     async captureForegroundPoe2Frame(expected) {
       assert.equal(expected, foregroundIdentity);
       calls.frames++;

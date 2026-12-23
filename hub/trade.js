@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { ensureDir, atomicWriteJson } = require('./config');
+const { EQUIPMENT_CATEGORIES, equipmentCategory } = require('./item-parser');
+const { tradeCurrencyId, exaltedRateFromMap, buildUpgradeTradeQuery, buildTradeSearchUrl, inferDesiredStatScope, pickStatCandidate } = require('./pob-parser');
 
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
 const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
@@ -109,69 +111,72 @@ function formatAge(isoString) {
   return `${Math.floor(hr / 24)}d ago`;
 }
 
-function toExaltedEquivalent(amount, currency = '', divineExaltedRate = 120, currencyRatesMap = null) {
+// null means "cannot be converted": a price in another currency is never guessed without a verified rate.
+function toExaltedEquivalent(amount, currency = '', divineExaltedRate = null, currencyRatesMap = null) {
   const amt = Number(amount);
   if (!Number.isFinite(amt) || amt <= 0) return null;
-  const c = String(currency || '').trim().toLowerCase();
-  const divRate = Number.isFinite(Number(divineExaltedRate)) && Number(divineExaltedRate) > 10 ? Number(divineExaltedRate) : 120;
-  if (c === 'exalted' || c === 'ex' || c === 'exa' || c === 'exalted orb') return amt;
-  if (c === 'divine' || c === 'div' || c === 'divine orb') return amt * divRate;
-  // Prefer live poe.ninja exchange rate when available (e.g. chaos, alchemy, regal, vaal, annul, chance, mirror)
-  if (currencyRatesMap && typeof currencyRatesMap === 'object') {
-    const liveRate = Number(currencyRatesMap[c] ?? currencyRatesMap[c.replace(/\s+orb$/, '')] ?? currencyRatesMap[`${c} orb`]);
-    if (Number.isFinite(liveRate) && liveRate > 0) return amt * liveRate;
-  }
-  if (c === 'chaos' || c === 'c' || c === 'chaos orb') return amt * 2.0;
-  if (c === 'vaal' || c === 'vaal orb') return amt * 1.2;
-  if (c === 'annul' || c === 'orb-of-annulment' || c === 'orb of annulment') return amt * 6.0;
-  if (c === 'chance' || c === 'orb-of-chance' || c === 'orb of chance') return amt * 0.35;
-  if (c === 'regal' || c === 'regal orb') return amt * 0.25;
-  if (c === 'alch' || c === 'alchemy' || c === 'orb of alchemy') return amt * 0.15;
-  if (c === 'aug' || c === 'augment' || c === 'transmute') return amt * 0.03;
-  if (c === 'mirror' || c === 'mirror of kalandra') return amt * divRate * 350;
-  return null;
+  const id = tradeCurrencyId(currency);
+  if (id === 'exalted') return amt;
+  const divineRate = Number(divineExaltedRate);
+  const rate = id === 'divine' && Number.isFinite(divineRate) && divineRate > 0
+    ? divineRate
+    : exaltedRateFromMap(currencyRatesMap, currency);
+  return rate ? amt * rate : null;
 }
 
 /**
  * Multi-signal Whisper-Only Price-Fixing Likelihood Scorer (0–98%, heuristic estimate).
  * Instant Buyout listings (fee > 0 / hideout_token) cannot be price-fixed (anyone can teleport & buy), so they return null.
  * Evaluates whisper-only listings against like-for-like seller clusters without letting outliers or small samples hide fair listings.
+ * A listing whose currency has no verified exchange rate is only compared with others priced in that same currency.
  */
 function scoreWhisperPriceFixRisk(
   listings = [],
-  { divineExaltedRate = 120, nowMs = Date.now(), ninjaAnchorEx = null, marketAnchorEx = null, currencyRatesMap = null } = {}
+  { divineExaltedRate = null, nowMs = Date.now(), ninjaAnchorEx = null, marketAnchorEx = null, currencyRatesMap = null } = {}
 ) {
   if (!Array.isArray(listings) || !listings.length) return listings;
 
-  const enriched = listings.map((l, idx) => {
+  const groups = new Map();
+  listings.forEach((l, idx) => {
+    if (!(Number(l.amount) > 0)) {
+      l.priceFixRisk = null;
+      return;
+    }
     const priceEx = toExaltedEquivalent(l.amount, l.currency, divineExaltedRate, currencyRatesMap);
+    const unit = priceEx !== null ? 'ex' : tradeCurrencyId(l.currency) || String(l.currency).trim().toLowerCase();
     const indexedMs = l.indexed ? Date.parse(l.indexed) : NaN;
     const ageMin = Number.isFinite(indexedMs) ? Math.max(0, (nowMs - indexedMs) / 60000) : null;
     const acctKey = String(l.accountName || l.seller || `row_${idx}`).trim().toLowerCase();
-    return { l, idx, priceEx, ageMin, acctKey };
+    if (!groups.has(unit)) groups.set(unit, []);
+    groups.get(unit).push({ l, price: priceEx ?? Number(l.amount), ageMin, acctKey });
   });
+  for (const [unit, rows] of groups) {
+    // Market anchors are in Exalted, so they say nothing about a group that cannot be converted.
+    const anchors = unit === 'ex' ? { ninjaAnchor: ninjaAnchorEx, marketAnchor: marketAnchorEx } : {};
+    scoreComparablePrices(rows, { unit, partial: groups.size > 1, ...anchors });
+  }
+  return listings;
+}
 
+// `price` is in `unit`: Exalted, or the shared currency of a group that cannot be converted.
+function scoreComparablePrices(enriched, { unit, partial, ninjaAnchor = null, marketAnchor = null }) {
   // Deduplicate by seller account (cheapest listing per seller) so 1 fixer spamming 4 listings cannot skew the baseline!
   const cheapestBySeller = new Map();
   const cheapestWhisperBySeller = new Map();
   let instantCount = 0;
-  let minInstantEx = null;
+  let minInstant = null;
   let nonCorruptedCount = 0;
   for (const row of enriched) {
     if (row.l.isInstantBuyout) {
       instantCount += 1;
-      if (row.priceEx !== null && (minInstantEx === null || row.priceEx < minInstantEx)) {
-        minInstantEx = row.priceEx;
-      }
+      if (minInstant === null || row.price < minInstant) minInstant = row.price;
     }
     if (!row.l.corrupted) nonCorruptedCount += 1;
-    if (row.priceEx !== null) {
-      const prev = cheapestBySeller.get(row.acctKey);
-      if (prev === undefined || row.priceEx < prev) cheapestBySeller.set(row.acctKey, row.priceEx);
-      if (!row.l.isInstantBuyout) {
-        const prevW = cheapestWhisperBySeller.get(row.acctKey);
-        if (prevW === undefined || row.priceEx < prevW) cheapestWhisperBySeller.set(row.acctKey, row.priceEx);
-      }
+    const prev = cheapestBySeller.get(row.acctKey);
+    if (prev === undefined || row.price < prev) cheapestBySeller.set(row.acctKey, row.price);
+    if (!row.l.isInstantBuyout) {
+      const prevW = cheapestWhisperBySeller.get(row.acctKey);
+      if (prevW === undefined || row.price < prevW) cheapestWhisperBySeller.set(row.acctKey, row.price);
     }
   }
 
@@ -180,50 +185,45 @@ function scoreWhisperPriceFixRisk(
   const whisperSellerPrices = Array.from(cheapestWhisperBySeller.values()).sort((a, b) => a - b);
   const uniqueWhisperSellers = whisperSellerPrices.length;
 
-  let peerAnchorEx = null;
-  if (uniqueSellers >= 4) {
-    // 65th percentile of unique sellers — immune to 1–3 price fixers sitting at the bottom
-    peerAnchorEx = uniqueSellerPrices[Math.min(uniqueSellers - 1, Math.floor((uniqueSellers - 1) * 0.65))];
-  } else if (uniqueSellers >= 2) {
-    // Small market (2–3 sellers): use lower-median (NEVER max!) so one 500ex outlier cannot hide normal 50-55ex sellers!
-    peerAnchorEx = uniqueSellerPrices[Math.floor((uniqueSellers - 1) / 2)];
-  } else if (uniqueSellers === 1) {
-    peerAnchorEx = uniqueSellerPrices[0];
-  }
+  // 65th percentile of unique sellers — immune to 1–3 price fixers sitting at the bottom. With only 2–3 sellers this
+  // is the lower median (NEVER the max!), so one 500ex outlier cannot hide normal 50-55ex sellers!
+  const peerAnchor = uniqueSellerPrices[Math.floor((uniqueSellers - 1) * 0.65)];
 
   // If 3+ distinct Whisper sellers already form a tight like-for-like Whisper cluster (e.g. 10-13 ex),
   // never let overpriced merchant listings (e.g. 100-105 ex) override the Whisper baseline!
-  const whisperMedianEx = uniqueWhisperSellers >= 3
+  const whisperMedian = uniqueWhisperSellers >= 3
     ? whisperSellerPrices[Math.floor((uniqueWhisperSellers - 1) * 0.5)]
     : null;
   const whisperClusterTight = Boolean(
     uniqueWhisperSellers >= 3 &&
-    whisperMedianEx &&
+    whisperMedian &&
     whisperSellerPrices[uniqueWhisperSellers - 1] <= whisperSellerPrices[0] * 1.5
   );
 
-  let anchorEx = peerAnchorEx;
-  if (Number.isFinite(Number(marketAnchorEx)) && Number(marketAnchorEx) > 0) {
-    anchorEx = Number(marketAnchorEx);
+  let anchor = peerAnchor;
+  if (Number.isFinite(Number(marketAnchor)) && Number(marketAnchor) > 0) {
+    anchor = Number(marketAnchor);
   } else if (whisperClusterTight) {
-    anchorEx = whisperMedianEx;
+    anchor = whisperMedian;
   } else if (
-    minInstantEx !== null &&
     instantCount >= 2 &&
-    (anchorEx === null || (minInstantEx > anchorEx && (uniqueWhisperSellers <= 2 || minInstantEx <= anchorEx * 2.5)))
+    minInstant > anchor &&
+    (uniqueWhisperSellers <= 2 || minInstant <= anchor * 2.5)
   ) {
-    anchorEx = minInstantEx;
+    anchor = minInstant;
   }
-  if (Number.isFinite(Number(ninjaAnchorEx)) && Number(ninjaAnchorEx) > 0 && uniqueSellers < 4 && !marketAnchorEx) {
-    anchorEx = anchorEx !== null ? Math.min(Math.max(anchorEx, Number(ninjaAnchorEx)), Number(ninjaAnchorEx) * 1.5) : Number(ninjaAnchorEx);
+  if (Number.isFinite(Number(ninjaAnchor)) && Number(ninjaAnchor) > 0 && uniqueSellers < 4 && !marketAnchor) {
+    anchor = Math.min(Math.max(anchor, Number(ninjaAnchor)), Number(ninjaAnchor) * 1.5);
   }
 
-  const instantShare = enriched.length > 0 ? instantCount / enriched.length : 0;
-  const nonCorruptedShare = enriched.length > 0 ? nonCorruptedCount / enriched.length : 1;
+  const instantShare = instantCount / enriched.length;
+  const nonCorruptedShare = nonCorruptedCount / enriched.length;
 
+  // With part of the page not comparable, a price that has no other seller to stand next to gets no estimate at all.
+  const nothingToCompare = partial && uniqueSellers < 2 && !marketAnchor;
   for (const row of enriched) {
     const l = row.l;
-    if (l.isInstantBuyout) {
+    if (l.isInstantBuyout || nothingToCompare) {
       l.priceFixRisk = null;
       continue;
     }
@@ -231,28 +231,26 @@ function scoreWhisperPriceFixRisk(
     const reasons = [];
     let score = 4; // Baseline floor for any whisper-only trade
     let strongSignalCount = 0;
-    const priceEx = row.priceEx;
-    const undercutRatio = anchorEx && priceEx ? Math.max(0, (anchorEx - priceEx) / anchorEx) : 0;
+    const price = row.price;
+    const undercutRatio = Math.max(0, (anchor - price) / anchor);
     const undercutPct = Math.round(undercutRatio * 100);
 
     // Count how many listings in the cheap tier belong to this same account (multi-listing price wall)
     const sellerCheapCount = enriched.filter((other) =>
       other.acctKey === row.acctKey &&
       !other.l.isInstantBuyout &&
-      other.priceEx !== null &&
-      priceEx !== null &&
-      (other.priceEx <= priceEx * 1.2 || (anchorEx && other.priceEx <= anchorEx * 0.85))
+      (other.price <= price * 1.2 || other.price <= anchor * 0.85)
     ).length;
 
     // 1. Undercut vs. deduplicated market anchor (0–38 pts)
     if (undercutRatio >= 0.55) {
       score += 38;
       strongSignalCount += 1;
-      reasons.push(`Listed ${undercutPct}% below market cluster (~${anchorEx >= 10 ? Math.round(anchorEx) : anchorEx.toFixed(1)} ex)`);
+      reasons.push(`Listed ${undercutPct}% below market cluster (~${anchor >= 10 ? Math.round(anchor) : Number(anchor.toPrecision(2))} ${unit})`);
     } else if (undercutRatio >= 0.40) {
       score += 28;
       strongSignalCount += 1;
-      reasons.push(`Listed ${undercutPct}% below market cluster (~${anchorEx >= 10 ? Math.round(anchorEx) : anchorEx.toFixed(1)} ex)`);
+      reasons.push(`Listed ${undercutPct}% below market cluster (~${anchor >= 10 ? Math.round(anchor) : Number(anchor.toPrecision(2))} ${unit})`);
     } else if (undercutRatio >= 0.25) {
       score += 18;
       strongSignalCount += 1;
@@ -301,12 +299,12 @@ function scoreWhisperPriceFixRisk(
     }
 
     // 4. Price cliff to next distinct seller (0–12 pts)
-    if (priceEx !== null && undercutRatio >= 0.15) {
+    if (undercutRatio >= 0.15) {
       const nextDistinct = enriched
-        .filter((o) => o.acctKey !== row.acctKey && o.priceEx !== null && o.priceEx > priceEx)
-        .sort((a, b) => a.priceEx - b.priceEx)[0];
+        .filter((o) => o.acctKey !== row.acctKey && o.price > price)
+        .sort((a, b) => a.price - b.price)[0];
       if (nextDistinct) {
-        const jump = nextDistinct.priceEx / priceEx;
+        const jump = nextDistinct.price / price;
         if (jump >= 1.75) {
           score += 12;
           strongSignalCount += 1;
@@ -348,7 +346,7 @@ function scoreWhisperPriceFixRisk(
       score -= 14;
       reasons.push('Corrupted item — discount may be a real brick/roll penalty');
     }
-    if (anchorEx !== null && anchorEx < 3 && sellerCheapCount < 3) {
+    if (unit === 'ex' && anchor < 3 && sellerCheapCount < 3) {
       score -= 12;
       score = Math.min(score, 35);
       reasons.push('Low-value item (<3 ex) — rarely price-fixed');
@@ -357,11 +355,12 @@ function scoreWhisperPriceFixRisk(
       score = Math.min(score, st === 'dnd' ? 25 : 18);
       if (!reasons.length) reasons.push('Priced near normal market cluster');
     }
-    const effectiveSampleSize = marketAnchorEx ? Math.max(uniqueSellers, 4) : uniqueSellers;
+    const effectiveSampleSize = marketAnchor ? Math.max(uniqueSellers, 4) : uniqueSellers;
     if (effectiveSampleSize < 4) {
       score = Math.min(score, effectiveSampleSize < 2 ? (st === 'dnd' ? 40 : 30) : 55);
       reasons.push('Small seller sample (<4 sellers) — heuristic estimate capped');
     }
+    if (partial) reasons.unshift('No verified exchange rate for some listings — not compared with those');
 
     const finalScore = Math.max(2, Math.min(98, Math.round(score)));
     const level = finalScore >= 60 ? 'high' : finalScore >= 30 ? 'medium' : 'low';
@@ -371,11 +370,10 @@ function scoreWhisperPriceFixRisk(
       level,
       likelyFixed,
       reasons: reasons.slice(0, 5),
-      anchorEx: anchorEx !== null ? Number(anchorEx.toFixed(2)) : null,
-      listingEx: priceEx !== null ? Number(priceEx.toFixed(2)) : null,
+      anchorEx: unit === 'ex' ? Number(anchor.toPrecision(6)) : null,
+      listingEx: unit === 'ex' ? Number(price.toPrecision(6)) : null,
     };
   }
-  return listings;
 }
 
 function itemClassToTradeGroup(itemClass = '') {
@@ -386,9 +384,8 @@ function itemClassToTradeGroup(itemClass = '') {
   if (/jewel/.test(cls)) return 'jewel';
   if (/waystone|tablet|map|fragment|barya|ultimatum|inscribed|logbook|pinnacle|contract/.test(cls)) return 'map';
   if (/gem/.test(cls)) return 'gem';
-  if (/ring|amulet|belt/.test(cls)) return 'accessory';
-  if (/armour|helmet|glove|boot|shield|buckler|focus|quiver/.test(cls)) return 'armour';
-  if (/bow|crossbow|spear|staff|quarterstaff|wand|sceptre|mace|hammer|sword|axe|claw|dagger|flail|talisman/.test(cls)) return 'weapon';
+  const equipment = equipmentCategory(cls);
+  if (equipment) return equipment.split('.')[0];
   if (/currency|omen|essence|rune|soul core|catalyst|splinter|oil|emotion|distilled/.test(cls)) return 'currency';
   return null;
 }
@@ -399,22 +396,26 @@ function itemClassToTradeCategory(itemClass = '') {
   if (/relic/.test(cls)) return 'sanctum.relic';
   if (/waystone/.test(cls)) return 'map.waystone';
   if (/tablet/.test(cls)) return 'map.tablet';
-  if (/jewel/.test(cls)) return 'jewel';
+  if (/\bjewels?\b/.test(cls)) return 'jewel';
   if (/life flask/.test(cls)) return 'flask.life';
   if (/mana flask/.test(cls)) return 'flask.mana';
   if (/charm/.test(cls)) return 'flask.charm';
-  if (/ring/.test(cls)) return 'accessory.ring';
-  if (/amulet/.test(cls)) return 'accessory.amulet';
-  if (/belt/.test(cls)) return 'accessory.belt';
-  if (/body armour/.test(cls)) return 'armour.chest';
-  if (/helmet/.test(cls)) return 'armour.helmet';
-  if (/glove/.test(cls)) return 'armour.gloves';
-  if (/boot/.test(cls)) return 'armour.boots';
-  if (/shield/.test(cls)) return 'armour.shield';
-  if (/buckler/.test(cls)) return 'armour.buckler';
-  if (/focus/.test(cls)) return 'armour.focus';
-  if (/quiver/.test(cls)) return 'armour.quiver';
-  return null;
+  return equipmentCategory(cls);
+}
+
+const TRADE_CATEGORY_IDS = [
+  ...EQUIPMENT_CATEGORIES.map(([id]) => id), 'weapon.one', 'weapon.onemelee', 'weapon.twomelee', 'weapon.ranged', 'weapon.caster',
+  'armour', 'accessory', 'jewel', 'flask', 'flask.life', 'flask.mana',
+];
+
+/** The category that the first usable text names. An AI may answer "armour.body", and Trade refuses a search with an unknown id. */
+function toTradeCategory(...texts) {
+  for (const text of texts) {
+    const id = String(text || '').trim().toLowerCase();
+    const category = TRADE_CATEGORY_IDS.includes(id) ? id : itemClassToTradeCategory(id.replace(/[._]+/g, ' '));
+    if (category) return category;
+  }
+  return '';
 }
 
 function hasWordBoundaryMatch(haystackLower, needleLower) {
@@ -430,6 +431,28 @@ function hasWordBoundaryMatch(haystackLower, needleLower) {
     pos = idx + 1;
   }
   return false;
+}
+
+const abortError = () => new DOMException('The Trade request was cancelled.', 'AbortError');
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+// A cancelled wait ends at once and leaves neither a timer nor a listener behind.
+function waitFor(ms, signal) {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 class Poe2TradeClient {
@@ -498,7 +521,7 @@ class Poe2TradeClient {
     return err;
   }
 
-  async _waitForRateLimit() {
+  async _waitForRateLimit(signal) {
     // Another in-flight response may extend either deadline during a wait.
     // Fail fast with an actionable rate-limit message if GGG requires a long cooldown (>15s, e.g. 300s)!
     const MAX_SILENT_PACE_WAIT_MS = 15000;
@@ -513,13 +536,24 @@ class Poe2TradeClient {
         err.retryAfterMs = paceMs;
         throw err;
       }
-      await new Promise((r) => setTimeout(r, paceMs));
+      await waitFor(paceMs, signal);
     }
   }
 
-  async _fetchJson(url, options = {}, { maxAttempts = 2, onAttempt } = {}) {
+  async _fetchJson(url, options = {}, limits = {}) {
+    try {
+      return await this._requestJson(url, options, limits);
+    } finally {
+      // However a cancelled request ended (a dropped connection, a rate limit, even data), its caller gets an AbortError.
+      throwIfAborted(options.signal);
+    }
+  }
+
+  async _requestJson(url, options, { maxAttempts = 2, onAttempt } = {}) {
+    const { signal } = options;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      await this._waitForRateLimit();
+      await this._waitForRateLimit(signal);
+      throwIfAborted(signal);
       if (onAttempt) onAttempt();
       const res = await fetch(url, {
         ...options,
@@ -537,7 +571,7 @@ class Poe2TradeClient {
         const remainingMs = this.cooldownUntil - Date.now();
         // Only auto-retry once if GGG asked for a short wait (<= 5s); never retry on long 60s+ rate-limit blocks!
         if (attempt + 1 < maxAttempts && remainingMs <= 5000) {
-          await new Promise((r) => setTimeout(r, Math.max(0, remainingMs)));
+          await waitFor(Math.max(0, remainingMs), signal);
           continue;
         }
         throw this._rateLimitError();
@@ -599,15 +633,16 @@ class Poe2TradeClient {
     ];
   }
 
-  async _ensureStatsIndex() {
+  async _ensureStatsIndex({ signal } = {}) {
     if (this.statsIndex) return this.statsIndex;
     let rawGroups = this._readCache('stats');
     if (!rawGroups) {
       try {
-        const data = await this._fetchJson(`${POE2_TRADE_API}/data/stats`);
+        const data = await this._fetchJson(`${POE2_TRADE_API}/data/stats`, { signal });
         rawGroups = data?.result || [];
         if (rawGroups.length) this._writeCache('stats', rawGroups);
       } catch {
+        throwIfAborted(signal);
         rawGroups = [];
       }
     }
@@ -624,7 +659,8 @@ class Poe2TradeClient {
         index.get(key).push({
           id: entry.id,
           text: entry.text,
-          type: entry.type || groupType,
+          // The site files runes, soul cores and talismans under "augment"; the item parser calls them all runes.
+          type: String(entry.type || groupType).replace(/^augment$/, 'rune'),
         });
       }
     }
@@ -635,15 +671,16 @@ class Poe2TradeClient {
     return index;
   }
 
-  async _ensureItemsIndex() {
+  async _ensureItemsIndex({ signal } = {}) {
     if (this.itemsCatalog) return this.itemsCatalog;
     let rawGroups = this._readCache('items');
     if (!rawGroups) {
       try {
-        const data = await this._fetchJson(`${POE2_TRADE_API}/data/items`);
+        const data = await this._fetchJson(`${POE2_TRADE_API}/data/items`, { signal });
         rawGroups = data?.result || [];
         if (rawGroups.length) this._writeCache('items', rawGroups);
       } catch {
+        throwIfAborted(signal);
         rawGroups = [];
       }
     }
@@ -678,12 +715,12 @@ class Poe2TradeClient {
     return catalog;
   }
 
-  async resolveCanonicalBaseType(parsedItem) {
+  async resolveCanonicalBaseType(parsedItem, { signal } = {}) {
     const rawBase = String(parsedItem?.baseType || '').trim();
     if (!rawBase) {
       return { baseType: '', matched: false, groupId: null, catalogLoaded: false };
     }
-    const catalog = await this._ensureItemsIndex();
+    const catalog = await this._ensureItemsIndex({ signal });
     const catalogLoaded = catalog.entries.length > 0;
     const strippedSuperior = rawBase.replace(/^(?:Superior|Synthesised|Blighted)\s+/i, '').trim() || rawBase;
     if (!catalogLoaded) {
@@ -732,10 +769,9 @@ class Poe2TradeClient {
   }
 
   _matchItemModsUsingIndex(parsedItem, index, resolvedBase) {
-    const cls = String(parsedItem.itemClass || '').toLowerCase();
-    const isRelic = /relic/.test(cls);
-    const isWeapon = /bow|crossbow|spear|staff|quarterstaff|wand|sceptre|mace|hammer|sword|axe|claw|dagger|flail|talisman/.test(cls);
-    const isArmour = /body armour|helmet|gloves|boots|shield|buckler|focus/.test(cls);
+    const isRelic = /relic/i.test(parsedItem.itemClass);
+    const isUnique = String(parsedItem.rarity).toLowerCase() === 'unique';
+    const category = equipmentCategory(parsedItem.itemClass) || '';
 
     const matchedMods = parsedItem.mods.map((mod) => {
       const key = normalizeKey(mod.template);
@@ -750,15 +786,9 @@ class Poe2TradeClient {
           : ofType.length
             ? ofType
             : (candidates.filter((c) => c.type === 'explicit').length ? candidates.filter((c) => c.type === 'explicit') : candidates);
-        const tmplLow = String(mod.template || '').toLowerCase();
-        const wantsLocal =
-          (isWeapon && /attack speed|critical.*chance|physical damage|adds # to # .* damage|accuracy/.test(tmplLow)) ||
-          (isArmour && /armour|evasion|energy shield|block/.test(tmplLow));
-        if (wantsLocal) {
-          chosen = pool.find((c) => /\(local\)/i.test(c.text)) || pool[0];
-        } else {
-          chosen = pool.find((c) => !/\(local\)/i.test(c.text)) || pool[0];
-        }
+        chosen = pickStatCandidate(pool, key, {
+          scope: inferDesiredStatScope(key, { category }) || 'global', category, listed: isUnique ? [] : candidates,
+        }) || pool[0];
       }
 
       return {
@@ -882,14 +912,14 @@ class Poe2TradeClient {
     };
   }
 
-  async search({ league = 'Standard', parsedItem, selectedMods = [], options = {} }) {
+  async search({ league = 'Standard', parsedItem, selectedMods = [], options = {}, divineExaltedRate = null, currencyRatesMap = null, signal }) {
     let effectiveItem = parsedItem;
     let effectiveOptions = { ...options };
     const isUniqueQuery = String(parsedItem?.rarity || '').toLowerCase() === 'unique';
     let baseTypeBroadened = false;
     let warning = null;
     if (parsedItem?.baseType) {
-      const resolvedBase = await this.resolveCanonicalBaseType(parsedItem);
+      const resolvedBase = await this.resolveCanonicalBaseType(parsedItem, { signal });
       if (resolvedBase.matched) {
         effectiveItem = { ...parsedItem, baseType: resolvedBase.baseType };
       } else if (resolvedBase.catalogLoaded) {
@@ -910,6 +940,7 @@ class Poe2TradeClient {
     const searchRes = await this._fetchJson(searchUrl, {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     });
 
     const queryId = searchRes.id;
@@ -929,7 +960,7 @@ class Poe2TradeClient {
     }
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-    const fetchRes = await this._fetchJson(fetchUrl);
+    const fetchRes = await this._fetchJson(fetchUrl, { signal });
     const rawEntries = fetchRes.result || [];
     const stripSuperiorLocal = (b) => String(b || '').trim().replace(/^superior\s+/i, '').trim().toLowerCase();
     const specialVariantBaseRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/i;
@@ -1023,9 +1054,10 @@ class Poe2TradeClient {
         .map((l) => l.amount)
         .sort((a, b) => a - b);
       const mid = Math.floor(amounts.length / 2);
+      // toPrecision only removes binary noise; rounding to a fixed number of decimals would turn small quotes into 0.
       const median =
         amounts.length % 2 === 0
-          ? Number(((amounts[mid - 1] + amounts[mid]) / 2).toFixed(1))
+          ? Number(((amounts[mid - 1] + amounts[mid]) / 2).toPrecision(12))
           : amounts[mid];
       return {
         currency: primaryCurrency,
@@ -1047,7 +1079,7 @@ class Poe2TradeClient {
     let exactCohortLabel = '';
     let hasMixedVariants = false;
     let allSpecialOnly = false;
-    const rateOpt = { divineExaltedRate: Number(options.divineExaltedRate || 120) };
+    const rateOpt = { divineExaltedRate, currencyRatesMap };
 
     if (isUniqueQuery && listings.length) {
       const stripSuperior = (b) => String(b || '').trim().replace(/^superior\s+/i, '').trim().toLowerCase();
@@ -1337,7 +1369,8 @@ class Poe2TradeClient {
     const usedCoreFallback = String(matchedItem.rarity).toLowerCase() !== 'normal' &&
       !primary.query.stats?.some(group => Array.isArray(group.filters) && group.filters.length > 0);
     let rateLimitNote = usedCoreFallback ? 'No verified stat filters matched; compared the available core equipment and base filters.' : '';
-    let cacheable = true;
+    // Without verified rates some listings have no price in Exalted Orbs yet, so the next check has to search again.
+    let cacheable = currencyRates?.exaltedConversionVerified === true;
     const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
     const safeQueryId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,4096}$/.test(value);
     const safeId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -1387,7 +1420,8 @@ class Poe2TradeClient {
           usedOnlineFallback = fallback.query.status?.option === 'onlineleague';
           usedRelaxedFallback = initial.totalFound === 0 && fallback.query.status?.option === 'securable';
           if (usedRelaxedFallback) {
-            rateLimitNote = [rateLimitNote, 'No exact securable matches; used relaxed numeric comparison filters.'].filter(Boolean).join(' ');
+            const alsoOtherBases = primary.query.type && !fallback.query.type ? ' and other bases of the same class' : '';
+            rateLimitNote = [rateLimitNote, `No close securable match; searched again with lower stat minimums${alsoOtherBases}.`].filter(Boolean).join(' ');
           }
         } else {
           rateLimitNote = [rateLimitNote, 'Fallback returned no additional usable listings; showing the available primary sample.'].filter(Boolean).join(' ');
@@ -1581,10 +1615,11 @@ class Poe2TradeClient {
     ids = [],
     continuationToken = '',
     league = 'Conquerors of Wraeclast',
-    divineExaltedRate = 120,
+    divineExaltedRate = null,
     currencyRatesMap = null,
     tradeMode = 'both',
     ninjaAnchorEx = null,
+    signal,
   } = {}) {
     const cleanQid = String(queryId || '').trim();
     const cleanToken = String(continuationToken || '').trim();
@@ -1629,7 +1664,7 @@ class Poe2TradeClient {
     const actualSearchUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(effLeague)}/${encodeURIComponent(cleanQid)}`;
     const fetchUrl = `${POE2_TRADE_API}/fetch/${cleanIds.join(',')}?query=${encodeURIComponent(cleanQid)}&realm=poe2`;
     try {
-      const fetchRes = await this._fetchJson(fetchUrl);
+      const fetchRes = await this._fetchJson(fetchUrl, { signal });
       if (!Array.isArray(fetchRes?.result)) throw new Error('PoE2 Trade API returned an invalid listing response.');
       let listings = this._mapFetchedUpgradeEntries(fetchRes.result, {
         actualSearchUrl,
@@ -1683,12 +1718,11 @@ class Poe2TradeClient {
     minDps = null,
     equipmentFilters = null,
     tradeMode = 'both',
-    divineExaltedRate = 120,
+    divineExaltedRate = null,
+    currencyRatesMap = null,
     limit = 10,
+    signal,
   } = {}) {
-    const { buildUpgradeTradeQuery, buildTradeSearchUrl } = require('./pob-parser');
-    const index = await this._ensureStatsIndex();
-
     const baseOpts = {
       uniqueName,
       category,
@@ -1701,12 +1735,12 @@ class Poe2TradeClient {
       priceCurrency,
       minDps,
       equipmentFilters,
-      statsIndex: index,
+      statsIndex: this.statsIndex,
       tradeMode,
     };
-    const primaryPayload = buildUpgradeTradeQuery(baseOpts);
-    const fullFilterUrl = buildTradeSearchUrl({ league, ...baseOpts });
-    if (primaryPayload?.insufficientBudget) {
+    // Whether the price cap is usable does not depend on the stat list, so check it before any network call.
+    let primaryPayload = buildUpgradeTradeQuery(baseOpts);
+    if (primaryPayload.insufficientBudget) {
       return {
         league,
         queryId: '',
@@ -1715,16 +1749,19 @@ class Poe2TradeClient {
         relaxed: false,
         statlessFallback: false,
         insufficientBudget: true,
-        unresolvedTargetMods: Array.isArray(primaryPayload?.unresolvedTargetMods) ? primaryPayload.unresolvedTargetMods : [],
+        unresolvedTargetMods: primaryPayload.unresolvedTargetMods,
         listings: [],
         extraListingIds: [],
       };
     }
+    baseOpts.statsIndex = await this._ensureStatsIndex({ signal });
+    primaryPayload = buildUpgradeTradeQuery(baseOpts);
+    const fullFilterUrl = buildTradeSearchUrl({ league, prebuiltQuery: primaryPayload });
 
     const runSearch = async (payload) => {
       const url = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
       // Post ONLY official PoE2 Trade fields { query, sort } — never internal bookkeeping counters!
-      return this._fetchJson(url, { method: 'POST', body: JSON.stringify({ query: payload.query, sort: payload.sort }) });
+      return this._fetchJson(url, { method: 'POST', body: JSON.stringify({ query: payload.query, sort: payload.sort }), signal });
     };
 
     let searchRes = await runSearch(primaryPayload);
@@ -1771,7 +1808,7 @@ class Poe2TradeClient {
     }
 
     const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-    const fetchRes = await this._fetchJson(fetchUrl);
+    const fetchRes = await this._fetchJson(fetchUrl, { signal });
     let listings = this._mapFetchedUpgradeEntries(Array.isArray(fetchRes?.result) ? fetchRes.result : [], {
       actualSearchUrl,
       usedRelaxedSearch,
@@ -1783,9 +1820,13 @@ class Poe2TradeClient {
       // Rare / non-unique upgrade searches must never return Unique items!
       listings = listings.filter((l) => String(l?.rarity || '').toLowerCase() !== 'unique');
     }
-    scoreWhisperPriceFixRisk(listings, { divineExaltedRate });
+    scoreWhisperPriceFixRisk(listings, { divineExaltedRate, currencyRatesMap });
+    const knownPrices = listings
+      .map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate, currencyRatesMap))
+      .filter((v) => v !== null)
+      .sort((a, b) => a - b);
     const page1Anchor = listings.find((l) => l?.priceFixRisk?.anchorEx)?.priceFixRisk?.anchorEx
-      || listings.map((l) => toExaltedEquivalent(l.amount, l.currency, divineExaltedRate)).filter((v) => v !== null).sort((a, b) => a - b)[Math.floor(listings.length * 0.5)]
+      || knownPrices[Math.floor(knownPrices.length * 0.5)]
       || null;
     let continuationToken = '';
     if (extraListingIds.length) {
@@ -1824,4 +1865,4 @@ class Poe2TradeClient {
   }
 }
 
-module.exports = { Poe2TradeClient, normalizeKey, toExaltedEquivalent, scoreWhisperPriceFixRisk, buildSellerListingTradeUrl };
+module.exports = { Poe2TradeClient, TRADE_CATEGORY_IDS, normalizeKey, toExaltedEquivalent, toTradeCategory, scoreWhisperPriceFixRisk, buildSellerListingTradeUrl };

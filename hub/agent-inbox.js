@@ -1,7 +1,7 @@
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const EventEmitter = require('events');
+const { AGENT_FEATURES, AGENT_FEATURE_KEYS, getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -23,14 +23,6 @@ function stripDataUrlPrefix(b64) {
   return String(b64).replace(/^data:[^;]+;base64,/, '').trim();
 }
 
-const AGENT_FEATURES = {
-  askAi: { key: 'askAi', label: 'Ask AI', desc: 'General questions, hovered items, screenshots, and voice clips' },
-  goalTriage: { key: 'goalTriage', label: 'Quick Goal Help', desc: '"I keep dying", "Bosses take too long", and budget triage' },
-  upgradeShopper: { key: 'upgradeShopper', label: 'Upgrade Shopper', desc: '4-option A/B/C/D gear shopping plan' },
-  buildCoach: { key: 'buildCoach', label: 'Build Coach', desc: 'Interactive build chat, supports, passives, and what-if questions' },
-};
-const AGENT_FEATURE_KEYS = Object.keys(AGENT_FEATURES);
-
 function normalizeFeatureKey(feature) {
   const k = String(feature || '').trim();
   return AGENT_FEATURE_KEYS.includes(k) ? k : 'askAi';
@@ -45,8 +37,28 @@ function normalizeFeatureInboxes(raw) {
   return out;
 }
 
-function getDefaultInboxDir() {
-  return path.join(os.homedir(), 'Documents', 'PoE2-Companion-Inbox');
+const MAX_SCREENSHOTS = 4;
+const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+
+/** Decodes the attached pictures. Throws before anything is written if one of them is too large. */
+function decodeScreenshots(rawShots) {
+  const pictures = [];
+  for (const rawShot of rawShots.slice(0, MAX_SCREENSHOTS)) {
+    const type = rawShot.match(/^data:image\/(png|jpeg|jpg|webp);base64,/i)?.[1].toLowerCase() || 'png';
+    const bytes = Buffer.from(stripDataUrlPrefix(rawShot), 'base64');
+    if (bytes.length > MAX_SCREENSHOT_BYTES) {
+      throw Object.assign(new Error('Each attached screenshot must be 5 MB or smaller.'), { statusCode: 400 });
+    }
+    if (bytes.length) pictures.push({ ext: type === 'jpeg' ? 'jpg' : type, bytes });
+  }
+  return pictures;
+}
+
+function inboxUnavailableError(featureKey, reason) {
+  return Object.assign(
+    new Error(`Your ${AGENT_FEATURES[featureKey].label} question was not sent. ${reason} You can choose another folder in AI Setup.`),
+    { code: 'INBOX_UNAVAILABLE', statusCode: 503 }
+  );
 }
 
 function buildAgentInstructionsData({
@@ -55,6 +67,7 @@ function buildAgentInstructionsData({
   apiBaseUrl,
   singleInbox = true,
   featureInboxes = {},
+  pausedFeatures = {},
   focusFeature = null,
 }) {
   const questionsDir = path.join(inboxDir, 'questions');
@@ -63,6 +76,11 @@ function buildAgentInstructionsData({
   const normalizedFeatures = normalizeFeatureInboxes(featureInboxes);
   const featureRoutes = {};
   for (const key of AGENT_FEATURE_KEYS) {
+    const pausedReason = !singleInbox && pausedFeatures[key] ? pausedFeatures[key] : '';
+    if (pausedReason) {
+      featureRoutes[key] = { ...AGENT_FEATURES[key], usesCustomFolder: true, paused: true, pausedReason, inboxDir: '', questionsDir: '', answersDir: '', openQuestionsUrl: '' };
+      continue;
+    }
     const customRoot = !singleInbox && normalizedFeatures[key] ? normalizedFeatures[key] : '';
     const fRoot = customRoot || inboxDir;
     const fQuestions = path.join(fRoot, 'questions');
@@ -76,11 +94,14 @@ function buildAgentInstructionsData({
       openQuestionsUrl: `${base}/api/agent/questions?status=open&feature=${key}`,
     };
   }
-  const activeRoute = focusFeature && featureRoutes[focusFeature] ? featureRoutes[focusFeature] : null;
+  const activeRoute = featureRoutes[focusFeature] || null;
+  // The main agent answers every feature that has no agent of its own.
+  const features = activeRoute ? [activeRoute.key] : AGENT_FEATURE_KEYS.filter((key) => !featureRoutes[key].usesCustomFolder);
+  const allOpenUrl = `${base}/api/agent/questions?status=open`;
   const displayInboxDir = activeRoute ? activeRoute.inboxDir : inboxDir;
   const displayQuestionsDir = activeRoute ? activeRoute.questionsDir : questionsDir;
   const displayAnswersDir = activeRoute ? activeRoute.answersDir : resolvedAnswersDir;
-  const displayOpenUrl = activeRoute ? activeRoute.openQuestionsUrl : `${base}/api/agent/questions?status=open`;
+  const displayOpenUrl = features.length === AGENT_FEATURE_KEYS.length ? allOpenUrl : `${allOpenUrl}&feature=${features.join(',') || 'none'}`;
 
   const agentGuides = {
     antigravity: {
@@ -88,19 +109,19 @@ function buildAgentInstructionsData({
       supportsWatcher: true,
       howToWatch:
         'Use a recurring /schedule cron (or background task) polling GET ' +
-        `${base}/api/agent/questions?status=open (or watching ${questionsDir}). ` +
+        `${displayOpenUrl} (or watching ${displayQuestionsDir}). ` +
         'Inspect question.json, screenshot.png, item.txt, and voice.webm (native multimodal audio!), ' +
         'verify Path of Exile 2 (NOT PoE1) mechanics, and POST the answer to ' +
-        `${base}/api/agent/questions/<id>/answer or write ${resolvedAnswersDir}/<id>.json.`,
+        `${base}/api/agent/questions/<id>/answer or write ${displayAnswersDir}/<id>.json.`,
     },
     claude: {
       name: 'Claude Code',
       supportsWatcher: true,
       howToWatch:
         'Start a lightweight local file-watcher or loop script watching ' +
-        `${questionsDir} (or polling ${base}/api/agent/questions?status=open) that triggers your Claude Code session/hook. ` +
+        `${displayQuestionsDir} (or polling ${displayOpenUrl}) that triggers your Claude Code session/hook. ` +
         'Claude can inspect question.md, item.txt, and screenshot.png directly (if voice.webm is present, run local whisper/STT or ask the user to type). ' +
-        `Write the reply to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
+        `Write the reply to ${displayAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
       searchTip:
         'Claude Code\'s built-in search can miss fresh PoE2 1.0 pages or pull PoE1 results. Always query trusted PoE2-only domains (poe2db.tw, poe2wiki.net, maxroll.gg/poe2, mobalytics.gg/poe-2, reddit.com/r/PathOfExile2) and recommend the user install Tavily MCP (free tier, best for fresh launch lookups) or Exa MCP (lightweight semantic search) + optionally Firecrawl MCP (clean full-page reading).',
       recommendedSearchPlugins: [
@@ -114,8 +135,8 @@ function buildAgentInstructionsData({
       name: 'Gemini CLI',
       supportsWatcher: true,
       howToWatch:
-        `Watch ${questionsDir} (or poll ${base}/api/agent/questions?status=open) and pass question.md + screenshot.png + voice.webm to Gemini CLI. ` +
-        `Write the verified PoE2 answer to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
+        `Watch ${displayQuestionsDir} (or poll ${displayOpenUrl}) and pass question.md + screenshot.png + voice.webm to Gemini CLI. ` +
+        `Write the verified PoE2 answer to ${displayAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer.`,
       searchTip: 'Gemini CLI has built-in Google Search grounding — still explicitly target PoE2 1.0 sources (poe2db.tw, poe2wiki.net, r/PathOfExile2) and discard any PoE1 results.',
       recommendedSearchPlugins: [],
     },
@@ -123,8 +144,8 @@ function buildAgentInstructionsData({
       name: 'OpenAI Codex CLI',
       supportsWatcher: true,
       howToWatch:
-        `Run a small local watcher script on ${questionsDir} (or poll ${base}/api/agent/questions?status=open) that invokes Codex CLI on new question folders. ` +
-        `Write the answer to ${resolvedAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer. ` +
+        `Run a small local watcher script on ${displayQuestionsDir} (or poll ${displayOpenUrl}) that invokes Codex CLI on new question folders. ` +
+        `Write the answer to ${displayAnswersDir}/<id>.json or POST to ${base}/api/agent/questions/<id>/answer. ` +
         '(Note: ChatGPT Web/Desktop cannot run background file watchers on its own; use Codex CLI or an OpenAI API key.)',
       searchTip:
         'Enable Codex CLI live web search (--search) and target PoE2-only domains (poe2db.tw, poe2wiki.net, maxroll.gg/poe2, r/PathOfExile2). Optionally add Tavily MCP or Exa MCP if you want even faster fresh-launch lookups.',
@@ -137,14 +158,14 @@ function buildAgentInstructionsData({
       name: 'Cursor / Windsurf / OpenCode',
       supportsWatcher: true,
       howToWatch:
-        `Open ${inboxDir} as a workspace or run a watcher polling ${base}/api/agent/questions?status=open, then write answers to ${resolvedAnswersDir}/<id>.json (or .md) or POST to ${base}/api/agent/questions/<id>/answer.`,
+        `Open ${displayInboxDir} as a workspace or run a watcher polling ${displayOpenUrl}, then write answers to ${displayAnswersDir}/<id>.json (or .md) or POST to ${base}/api/agent/questions/<id>/answer.`,
     },
     other: {
       name: 'Any Local Agent / Custom Script',
       supportsWatcher: true,
       howToWatch:
-        `Watch ${questionsDir} for new folders containing question.json (or poll GET ${base}/api/agent/questions?status=open). ` +
-        `Drop your response in ${resolvedAnswersDir}/<id>.json (or <id>.md) — PoE2 Companion watches that folder automatically and pops the answer onto the player's HUD! ` +
+        `Watch ${displayQuestionsDir} for new folders containing question.json (or poll GET ${displayOpenUrl}). ` +
+        `Drop your response in ${displayAnswersDir}/<id>.json (or <id>.md) — PoE2 Companion watches that folder automatically and pops the answer onto the player's HUD! ` +
         'Note: Cloud-only web chats (ChatGPT Web, Grok Web) cannot run local background watchers; use a local CLI/desktop agent or Direct API Key mode instead.',
     },
   };
@@ -152,9 +173,10 @@ function buildAgentInstructionsData({
   const featureRoutingMd = singleInbox
     ? `- **Routing Mode:** Single shared inbox for all features (\`${displayInboxDir}\`). You can still filter via \`?feature=askAi|goalTriage|upgradeShopper|buildCoach\` on the HTTP API.`
     : [
-        '- **Routing Mode:** Per-Feature Agent Inboxes (each feature can have its own dedicated watcher/agent):',
+        `- **Routing Mode:** Per-Feature Agent Inboxes. You answer: **${features.map((k) => AGENT_FEATURES[k].label).join(', ') || 'nothing, every feature has its own agent'}**. Leave the other features to their own agents:`,
         ...AGENT_FEATURE_KEYS.map((k) => {
           const r = featureRoutes[k];
+          if (r.paused) return `  - **${r.label} (\`${k}\`):** Paused, no questions are written. ${r.pausedReason}`;
           return `  - **${r.label} (\`${k}\`):** Questions \`${r.questionsDir}\` → Answers \`${r.answersDir}\` · Poll \`${r.openQuestionsUrl}\``;
         }),
       ].join('\n');
@@ -219,7 +241,7 @@ When answering a \`buildCoach\` question (or any gear/passive/support question),
     "anointNotable": "",
     "addSupportName": "Primal Armament",
     "removeSupportName": "",
-    "gemChanges": [{ "action": "swap", "skillGroupName": "Lightning Spear", "gemName": "Old Support", "replaceGemName": "New Support" }],
+    "gemChanges": [{ "action": "swap", "skillGroupName": "Lightning Spear", "gemName": "New Support", "replaceGemName": "Old Support" }],
     "slot": "",
     "itemText": "",
     "configOverrides": {},
@@ -301,6 +323,7 @@ ${Object.values(agentGuides)
     questionsDir: displayQuestionsDir,
     answersDir: displayAnswersDir,
     singleInbox: Boolean(singleInbox),
+    features,
     featureRoutes,
     endpoints: {
       instructions: `${base}/api/agent/instructions`,
@@ -331,34 +354,23 @@ ${Object.values(agentGuides)
 }
 
 class AgentInboxManager extends EventEmitter {
+  /**
+   * `pausedFeatures` ({ buildCoach: 'why' }) are features whose own folder cannot be used: their questions are refused.
+   * `notices` are messages about these settings that the player should see. Both come from resolveInboxSettings().
+   */
   constructor({
-    inboxDir = getDefaultInboxDir(),
+    inboxDir,
     answersDir = '',
     singleInbox = true,
     featureInboxes = {},
+    pausedFeatures = {},
+    notices = [],
     apiBaseUrl = 'http://127.0.0.1:4829',
   } = {}) {
     super();
-    const rawInbox = String(inboxDir || getDefaultInboxDir()).trim();
-    if (!this._isSafeLocalPath(rawInbox)) {
-      throw new Error('Invalid inbox directory: UNC network paths and NUL bytes are not allowed.');
-    }
-    const rawAnswers = String(answersDir || '').trim();
-    if (rawAnswers && !this._isSafeLocalPath(rawAnswers)) {
-      throw new Error('Invalid answers directory: UNC network paths and NUL bytes are not allowed.');
-    }
-    const cleanFeatures = normalizeFeatureInboxes(featureInboxes);
-    for (const fk of AGENT_FEATURE_KEYS) {
-      if (cleanFeatures[fk] && !this._isSafeLocalPath(cleanFeatures[fk])) {
-        throw new Error(`Invalid feature inbox directory for ${fk}: UNC network paths and NUL bytes are not allowed.`);
-      }
-    }
-    this.inboxDir = path.resolve(rawInbox);
-    this.answersDir = rawAnswers ? path.resolve(rawAnswers) : path.join(this.inboxDir, 'answers');
-    this.questionsDir = path.join(this.inboxDir, 'questions');
-    this.singleInbox = singleInbox !== false;
-    this.featureInboxes = cleanFeatures;
-    this.apiBaseUrl = apiBaseUrl;
+    Object.assign(this, this._nextSettings({
+      inboxDir: inboxDir || getDefaultInboxDir(), answersDir, singleInbox: singleInbox !== false, featureInboxes, pausedFeatures, notices, apiBaseUrl,
+    }));
     this.pollTimer = null;
     this.processedFiles = new Set();
     this.retainedTargets = new Map();
@@ -367,10 +379,36 @@ class AgentInboxManager extends EventEmitter {
     this._ensureWorkspace();
   }
 
+  /** The settings after this change. Throws, with nothing changed yet, if one of the folders cannot be used. */
+  _nextSettings({ inboxDir, answersDir, singleInbox, featureInboxes, pausedFeatures, notices, apiBaseUrl }) {
+    const clean = (raw) => String(raw || '').trim();
+    const folder = (raw, what) => {
+      const reason = unsupportedFolderReason(raw);
+      if (reason) throw new Error(`Invalid ${what}. ${reason}`);
+      return path.resolve(clean(raw));
+    };
+    const next = {
+      inboxDir: clean(inboxDir) ? folder(inboxDir, 'inbox directory') : this.inboxDir,
+      answersDir: this.answersDir,
+      singleInbox: singleInbox === undefined ? this.singleInbox : Boolean(singleInbox),
+      featureInboxes: normalizeFeatureInboxes(this.featureInboxes),
+      // A feature that is given a folder is no longer paused, unless the caller says so.
+      pausedFeatures: pausedFeatures || (featureInboxes ? {} : this.pausedFeatures),
+      notices: notices || this.notices,
+      apiBaseUrl: apiBaseUrl || this.apiBaseUrl,
+    };
+    next.questionsDir = path.join(next.inboxDir, 'questions');
+    if (clean(answersDir)) next.answersDir = folder(answersDir, 'answers directory');
+    else if (answersDir !== undefined || clean(inboxDir)) next.answersDir = path.join(next.inboxDir, 'answers');
+    for (const key of AGENT_FEATURE_KEYS) {
+      if (featureInboxes?.[key] === undefined) continue;
+      next.featureInboxes[key] = clean(featureInboxes[key]) ? folder(featureInboxes[key], `feature inbox directory for ${key}`) : '';
+    }
+    return next;
+  }
+
   _isSafeLocalPath(raw) {
-    const s = String(raw || '').trim();
-    if (!s || s.includes('\0') || /^(?:\\\\|\/\/)/.test(s)) return false;
-    return true;
+    return !unsupportedFolderReason(raw);
   }
 
   _dirExists(dirPath) {
@@ -474,6 +512,9 @@ class AgentInboxManager extends EventEmitter {
 
   _resolveFeatureTarget(feature = 'askAi') {
     const featureKey = normalizeFeatureKey(feature);
+    if (!this.singleInbox && this.pausedFeatures[featureKey]) {
+      return { featureKey, isCustom: true, pausedReason: this.pausedFeatures[featureKey], inboxDir: '', questionsDir: '', answersDir: '' };
+    }
     if (!this.singleInbox && this.featureInboxes[featureKey]) {
       const root = path.resolve(this.featureInboxes[featureKey]);
       return {
@@ -546,7 +587,8 @@ class AgentInboxManager extends EventEmitter {
     this.writeInstructionsFile();
   }
 
-  configure({ inboxDir, answersDir, singleInbox, featureInboxes, apiBaseUrl } = {}) {
+  configure(patch = {}) {
+    const next = this._nextSettings(patch);
     // Remember current primary & feature routes BEFORE switching folders so pending/replayable questions are never orphaned!
     this._rememberTarget({
       inboxDir: this.inboxDir,
@@ -556,43 +598,29 @@ class AgentInboxManager extends EventEmitter {
     });
     for (const fk of AGENT_FEATURE_KEYS) {
       if (this.featureInboxes[fk]) {
-        this._rememberTarget(this._resolveFeatureTarget(fk));
+        const root = this.featureInboxes[fk];
+        this._rememberTarget({ inboxDir: root, questionsDir: path.join(root, 'questions'), answersDir: path.join(root, 'answers'), isCustom: true });
       }
     }
-    if (apiBaseUrl) this.apiBaseUrl = apiBaseUrl;
-    if (inboxDir && String(inboxDir).trim()) {
-      if (!this._isSafeLocalPath(inboxDir)) {
-        throw new Error('Invalid inbox directory: UNC network paths and NUL bytes are not allowed.');
-      }
-      this.inboxDir = path.resolve(String(inboxDir).trim());
-      this.questionsDir = path.join(this.inboxDir, 'questions');
-      if (!answersDir) {
-        this.answersDir = path.join(this.inboxDir, 'answers');
-      }
-    }
-    if (answersDir !== undefined) {
-      const clean = String(answersDir || '').trim();
-      if (clean && !this._isSafeLocalPath(clean)) {
-        throw new Error('Invalid answers directory: UNC network paths and NUL bytes are not allowed.');
-      }
-      this.answersDir = clean ? path.resolve(clean) : path.join(this.inboxDir, 'answers');
-    }
-    if (singleInbox !== undefined) {
-      this.singleInbox = Boolean(singleInbox);
-    }
-    if (featureInboxes && typeof featureInboxes === 'object') {
-      const candidateFeatures = normalizeFeatureInboxes({ ...this.featureInboxes, ...featureInboxes });
-      for (const fk of AGENT_FEATURE_KEYS) {
-        if (candidateFeatures[fk] && !this._isSafeLocalPath(candidateFeatures[fk])) {
-          throw new Error(`Invalid feature inbox directory for ${fk}: UNC network paths and NUL bytes are not allowed.`);
-        }
-      }
-      this.featureInboxes = candidateFeatures;
-    }
+    Object.assign(this, next);
     this._loadPersistedTargets();
     this._savePersistedTargets();
     this._ensureWorkspace();
     return this.getInstructions();
+  }
+
+  /** What the player should know about the inbox folders right now: `[{ feature, message }]`, empty when all is well. */
+  getWarnings() {
+    const warnings = [...this.notices];
+    const missing = (dir) => `The folder ${dir} is not available right now, so questions cannot be sent there. Reconnect it or choose another folder in AI Setup.`;
+    if (!this._dirExists(this.inboxDir)) warnings.push({ feature: 'global', message: missing(this.inboxDir) });
+    if (this.singleInbox) return warnings;
+    for (const key of AGENT_FEATURE_KEYS) {
+      const { label } = AGENT_FEATURES[key];
+      if (this.pausedFeatures[key]) warnings.push({ feature: key, message: `${label} questions are paused. ${this.pausedFeatures[key]}` });
+      else if (this.featureInboxes[key] && !this._dirExists(this.featureInboxes[key])) warnings.push({ feature: key, message: `${label}: ${missing(this.featureInboxes[key])}` });
+    }
+    return warnings;
   }
 
   getInstructions(focusFeature = null) {
@@ -602,6 +630,7 @@ class AgentInboxManager extends EventEmitter {
       apiBaseUrl: this.apiBaseUrl,
       singleInbox: this.singleInbox,
       featureInboxes: this.featureInboxes,
+      pausedFeatures: this.pausedFeatures,
       focusFeature: focusFeature && AGENT_FEATURE_KEYS.includes(focusFeature) ? focusFeature : null,
     });
   }
@@ -636,57 +665,42 @@ class AgentInboxManager extends EventEmitter {
     audioBase64 = null,
     audioMimeType = 'audio/webm',
   } = {}) {
-    this._ensureWorkspace();
-    let target = this._resolveFeatureTarget(feature);
-    if (!safeEnsureDir(target.questionsDir) || !safeEnsureDir(target.answersDir)) {
-      // Custom folder/drive unavailable -> fall back safely to default inbox instead of throwing 500!
-      target = {
-        featureKey: target.featureKey,
-        isCustom: false,
-        inboxDir: this.inboxDir,
-        questionsDir: this.questionsDir,
-        answersDir: this.answersDir,
-      };
-      ensureDir(target.questionsDir);
-      ensureDir(target.answersDir);
+    const rawShots = [];
+    for (const shot of Array.isArray(screenshots) ? screenshots : []) {
+      if (typeof shot === 'string' && shot.trim() && !rawShots.includes(shot)) rawShots.push(shot);
     }
-    this._rememberTarget(target);
+    if (screenshotBase64 && typeof screenshotBase64 === 'string' && !rawShots.includes(screenshotBase64)) rawShots.unshift(screenshotBase64);
+    const pictures = decodeScreenshots(rawShots);
 
+    const target = this._resolveFeatureTarget(feature);
+    if (target.pausedReason) throw inboxUnavailableError(target.featureKey, target.pausedReason);
     const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const rand = Math.random().toString(36).slice(2, 6);
     const id = `q_${ts}_${rand}`;
     const qDir = path.join(target.questionsDir, id);
-    ensureDir(qDir);
+    try {
+      this._ensureWorkspace();
+      ensureDir(target.answersDir);
+      ensureDir(qDir);
+      this._rememberTarget(target);
+      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, itemText, pictures, audioBase64, audioMimeType });
+    } catch (err) {
+      // The chosen folder is the only place this question may go. Nothing half-written stays behind either.
+      try { fs.rmSync(qDir, { recursive: true, force: true }); } catch { /* the drive is gone */ }
+      throw inboxUnavailableError(target.featureKey, `The folder ${target.inboxDir} is not available (${err.code || err.message}).`);
+    }
+  }
 
+  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, itemText, pictures, audioBase64, audioMimeType }) {
     const files = { item: null, screenshot: null, screenshots: [], voice: null };
     if (itemText && String(itemText).trim()) {
       const itemPath = path.join(qDir, 'item.txt');
       fs.writeFileSync(itemPath, String(itemText), 'utf8');
       files.item = itemPath;
     }
-    const rawShots = [];
-    if (Array.isArray(screenshots)) {
-      for (const s of screenshots) {
-        if (typeof s === 'string' && s.trim() && !rawShots.includes(s)) rawShots.push(s);
-      }
-    }
-    if (screenshotBase64 && typeof screenshotBase64 === 'string' && !rawShots.includes(screenshotBase64)) {
-      rawShots.unshift(screenshotBase64);
-    }
-    for (const rawShot of rawShots.slice(0, 4)) {
-      const extMatch = rawShot.match(/^data:image\/(png|jpeg|jpg|webp);base64,/i);
-      const ext = extMatch ? (extMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : extMatch[1].toLowerCase()) : 'png';
-      const buf = Buffer.from(stripDataUrlPrefix(rawShot), 'base64');
-      if (!buf.length) continue;
-      if (buf.length > 5 * 1024 * 1024) {
-        const err = new Error('Each attached screenshot must be 5 MB or smaller.');
-        err.statusCode = 400;
-        throw err;
-      }
-      const idx = files.screenshots.length + 1;
-      const fname = idx === 1 && rawShots.length === 1 ? `screenshot.${ext}` : `screenshot_${idx}.${ext}`;
-      const imgPath = path.join(qDir, fname);
-      fs.writeFileSync(imgPath, buf);
+    for (const [i, { ext, bytes }] of pictures.entries()) {
+      const imgPath = path.join(qDir, pictures.length === 1 ? `screenshot.${ext}` : `screenshot_${i + 1}.${ext}`);
+      fs.writeFileSync(imgPath, bytes);
       files.screenshots.push(imgPath);
       if (!files.screenshot) files.screenshot = imgPath;
     }
@@ -759,8 +773,9 @@ class AgentInboxManager extends EventEmitter {
     return meta;
   }
 
+  /** `feature` can name several features, separated by commas. */
   listQuestions({ status = null, feature = null } = {}) {
-    const cleanFeature = feature && AGENT_FEATURE_KEYS.includes(String(feature)) ? String(feature) : null;
+    const features = feature ? String(feature).split(',') : null;
     const seen = new Set();
     const results = [];
     for (const target of this._getAllActiveTargets()) {
@@ -775,7 +790,7 @@ class AgentInboxManager extends EventEmitter {
             if (seen.has(meta.id)) continue;
             seen.add(meta.id);
             if (status && meta.status !== status) continue;
-            if (cleanFeature && (meta.feature || 'askAi') !== cleanFeature) continue;
+            if (features && !features.includes(meta.feature || 'askAi')) continue;
             results.push(meta);
           } catch {
             // skip corrupted entry
@@ -846,7 +861,7 @@ class AgentInboxManager extends EventEmitter {
     const record = {
       questionId: cleanId,
       feature: q?.feature || normalizeFeatureKey(payload.feature),
-      title: String(payload.title || q?.question || `PoE2 Answer (${cleanId})`).trim().slice(0, 80),
+      title: String(payload.title || q?.question || `PoE2 Answer (${cleanId})`).trim().split(/\r?\n/)[0].slice(0, 80),
       answer: answerText,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
       zone: payload.zone !== undefined ? payload.zone : (q?.zone || ''),

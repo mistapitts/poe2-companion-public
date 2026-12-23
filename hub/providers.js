@@ -318,6 +318,11 @@ function normalizeProviderScreenshots(screenshotBase64 = null, screenshots = [])
 /**
  * Executes a PoE2 question against whichever AI provider + model the user chose.
  */
+/** Reasoning models on Ollama and OpenRouter think aloud before they answer. A reply that ends there has no answer. */
+function withoutThinking(text) {
+  return text.replace(/^(?:[\s\S]*?<\/think(?:ing)?>|<think(?:ing)?>[\s\S]*$)\s*/i, '');
+}
+
 async function callAiProvider({
   provider,
   apiKey = '',
@@ -570,9 +575,9 @@ async function callAiProvider({
   const data = await res.json();
   const choice = data?.choices?.[0];
   const msg = choice?.message?.content;
-  const text = Array.isArray(msg)
+  const text = withoutThinking(Array.isArray(msg)
     ? msg.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('\n').trim()
-    : String(msg || '').trim();
+    : String(msg || '').trim());
   const finishReason = String(choice?.finish_reason || '');
   const truncated = finishReason === 'length';
   const refused = Boolean(choice?.message?.refusal) || finishReason === 'content_filter';

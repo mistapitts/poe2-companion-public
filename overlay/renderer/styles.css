@@ -1262,6 +1262,40 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   border: 1px solid rgba(212, 162, 76, 0.45);
   border-radius: 8px;
 }
+.build-identity-question {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  color: #fef3c7;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.build-identity-question .form-actions { margin-top: 6px; }
+.build-agent-answers { margin-bottom: 8px; }
+.build-agent-answer {
+  margin-top: 5px;
+  padding: 6px 10px;
+  background: rgba(24, 21, 18, 0.92);
+  border: 1px solid rgba(104, 211, 136, 0.4);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.build-agent-answer > summary { cursor: pointer; }
+.build-agent-answer-body { margin-top: 6px; overflow-wrap: anywhere; }
+.agent-inbox-warnings {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.13);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+/* One line per folder */
+.agent-inbox-warnings, #agent-status-line { white-space: pre-line; }
 .build-goal-item {
   display: flex;
   justify-content: space-between;
@@ -3066,6 +3100,8 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   list-style: none;
 }
 .coach-sim-receipt > summary::-webkit-details-marker { display: none; }
+.coach-sim-receipt.failed { background: rgba(239, 68, 68, 0.1); border-color: rgba(248, 113, 113, 0.42); }
+.coach-sim-receipt.failed > summary { color: #fca5a5; }
 .coach-sim-receipt-body {
   margin-top: 5px;
   padding-top: 5px;

@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const ROOT = path.join(__dirname, '..');
 const { parsePobXml, summarizeBuildForAi, analyzeBuild } = require(path.join(ROOT, 'hub', 'pob-parser'));

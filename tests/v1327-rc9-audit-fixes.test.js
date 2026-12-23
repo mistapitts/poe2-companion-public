@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const EventEmitter = require('node:events');
 const childProcess = require('node:child_process');
+require('./helpers/isolated-env');
 
 const { AgentInboxManager } = require('../hub/agent-inbox');
 const { KnowledgeBase, extractActNumbers } = require('../hub/kb');

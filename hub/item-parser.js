@@ -3,6 +3,46 @@
  * Parses standard GGG clipboard format separated by "--------".
  */
 
+// Trade category of every equipment class, whether it is named as in game ("Quarterstaves", "Foci"), in the singular
+// or by its internal name ("Warstaff"). Order matters: the first match wins.
+const EQUIPMENT_CATEGORIES = [
+  ['weapon.crossbow', /\bcrossbows?\b/i],
+  ['weapon.bow', /\bbows?\b/i],
+  ['weapon.warstaff', /\b(?:quarterstaff|quarterstaves|warstaff|warstaves)\b/i],
+  ['weapon.staff', /\b(?:staff|staves)\b/i],
+  ['weapon.wand', /\bwands?\b/i],
+  ['weapon.sceptre', /\bsceptres?\b/i],
+  ['weapon.spear', /\bspears?\b/i],
+  ['weapon.flail', /\bflails?\b/i],
+  ['weapon.talisman', /\btalismans?\b/i],
+  ['weapon.trap', /\btraps?\b/i],
+  ['weapon.claw', /\bclaws?\b/i],
+  ['weapon.dagger', /\bdaggers?\b/i],
+  ['weapon.twomace', /\btwo[- ]?hand(?:ed)?[- ]?(?:maces?|hammers?)\b/i],
+  ['weapon.onemace', /\bone[- ]?hand(?:ed)?[- ]?(?:maces?|hammers?)\b/i],
+  ['weapon.twosword', /\btwo[- ]?hand(?:ed)?[- ]?swords?\b/i],
+  ['weapon.onesword', /\bone[- ]?hand(?:ed)?[- ]?swords?\b/i],
+  ['weapon.twoaxe', /\btwo[- ]?hand(?:ed)?[- ]?axes?\b/i],
+  ['weapon.oneaxe', /\bone[- ]?hand(?:ed)?[- ]?axes?\b/i],
+  ['weapon', /\b(?:maces?|hammers?|swords?|axes?)\b/i],
+  ['armour.chest', /\bbody armou?rs?\b/i],
+  ['armour.helmet', /\bhelmets?\b/i],
+  ['armour.gloves', /\bgloves?\b/i],
+  ['armour.boots', /\bboots?\b/i],
+  ['armour.buckler', /\bbucklers?\b/i],
+  ['armour.shield', /\bshields?\b/i],
+  ['armour.focus', /\b(?:focus|foci)\b/i],
+  ['armour.quiver', /\bquivers?\b/i],
+  ['accessory.ring', /\brings?\b/i],
+  ['accessory.amulet', /\bamulets?\b/i],
+  ['accessory.belt', /\bbelts?\b/i],
+];
+
+function equipmentCategory(itemClass) {
+  const hit = EQUIPMENT_CATEGORIES.find(([, pattern]) => pattern.test(String(itemClass || '')));
+  return hit ? hit[0] : null;
+}
+
 function parseNumberList(str) {
   const matches = String(str || '').match(/-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g);
   return matches ? matches.map(value => Number(value.replace(/,/g, ''))) : [];
@@ -714,6 +754,8 @@ function evaluateItemCraftAndValue(parsedItem) {
 }
 
 module.exports = {
+  EQUIPMENT_CATEGORIES,
+  equipmentCategory,
   parsePoe2Item,
   isLikelyPoeItem,
   isSafeWaystoneRegex,

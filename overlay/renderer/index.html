@@ -301,6 +301,7 @@
           <div class="form-actions">
             <button id="build-paste-import-btn" class="btn btn-primary btn-sm">Import Build Code</button>
           </div>
+          <div id="build-paste-identity" class="build-identity-question hidden" role="alert"></div>
         </div>
 
         <div id="build-quick-swap-box" class="card-form hidden">
@@ -341,6 +342,9 @@
         <div id="build-empty-state" class="empty-state">
           <p><strong>No character imported yet.</strong></p>
           <p class="muted small">Click <strong>Import / Update (PoB2)</strong> above to open Path of Building 2 with our step-by-step guided overlay — or click <strong>Paste Code</strong> to load a PoB2 code / pobb.in link. Tip: open and click on your PoB window if the overlay guide does not appear.</p>
+          <div class="form-actions">
+            <button id="build-open-saved-btn" type="button" class="btn btn-secondary btn-sm" title="Opens the build you saved most recently on this PC, whichever character it belongs to">📂 Open Last Saved Build</button>
+          </div>
         </div>
 
         <div id="build-main-content" class="build-workspace hidden">
@@ -348,9 +352,9 @@
             <div class="build-rail-card">
               <div class="build-rail-title" style="display:flex;justify-content:space-between;align-items:center;">
                 <span>Quick Help</span>
-                <select id="build-goal-mode-select" title="Choose Instant PoB2 Math ($0) or your API key for Quick Goal Help" style="font-size:10px;padding:1px 4px;width:auto;">
+                <select id="build-goal-mode-select" title="Instant uses local PoB2 math only ($0). My AI also asks your own AI: your API key, or your local agent. The local agent is then asked for Upgrade Shopper plans too." style="font-size:10px;padding:1px 4px;width:auto;">
                   <option value="math">Instant ($0)</option>
-                  <option value="api">My API Key</option>
+                  <option value="api">My AI</option>
                 </select>
               </div>
               <div class="build-quick-help-stack">
@@ -464,6 +468,7 @@
               </div>
 
               <button id="build-generate-btn" class="btn btn-primary" style="width:100%;margin-top:2px;">✨ Shop &amp; Generate Plan</button>
+              <button id="build-cancel-plan-btn" type="button" class="btn btn-secondary btn-sm hidden" style="width:100%;margin-top:4px;">⏹ Cancel Search</button>
             </div>
 
             <div class="build-rail-card">
@@ -494,6 +499,7 @@
             <div id="build-advisor-status" class="status-line hidden"></div>
             <div id="build-export-drawer" class="build-export-drawer hidden"></div>
             <div id="build-goal-result" class="build-goal-card hidden"></div>
+            <div id="build-goal-agent-answers" class="build-agent-answers hidden"></div>
 
             <div id="build-sub-lab" class="build-sub-pane">
               <div class="build-lab-toolbar">
@@ -504,7 +510,7 @@
                 <div class="form-actions">
                   <button class="btn btn-secondary btn-sm build-coach-selected-btn">💬 Ask Build Coach</button>
                   <button class="btn btn-secondary btn-sm build-export-open-btn">📌 Export to Build</button>
-                  <button type="button" class="help-circle" data-help="Check the boxes next to any support gems, passives, respecs, anoints, or upgrades below. Then click 'Ask Build Coach' to send all checked items to the AI at once, or click 'Export to Build' to save them into PoE 2's In-Game Build Planner (you'll pick which skill each support gem applies to inside the Export menu).">?</button>
+                  <button type="button" class="help-circle" data-help="Check the boxes next to any support gems, passives, respecs, anoints, or upgrades below. Then click 'Ask Build Coach' to send all checked items to the AI at once, or click 'Export to Build' to save them to a PoE 2 .build file in Documents\PoE2 Companion Exports (you'll pick which skill each support gem applies to inside the Export menu). To use the file in game, copy it into PoE 2's BuildPlanner folder or import it there.">?</button>
                   <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Refresh Lab</button>
                   <button id="build-lab-cancel-btn" class="btn btn-secondary btn-sm hidden">⏹ Cancel</button>
                   <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Anoints</button>
@@ -521,6 +527,7 @@
                 <div class="shopper-legend-item"><strong>⏳ Option C</strong><span>Save-Up Breakpoint</span></div>
                 <div class="shopper-legend-item"><strong>💡 Option D</strong><span>Smart Value / Off-Guide</span></div>
               </div>
+              <div id="build-shopper-agent-answers" class="build-agent-answers hidden"></div>
               <div id="build-recs-main" class="build-recs-main"></div>
             </div>
 
@@ -909,6 +916,7 @@
           <div class="settings-card">
             <h3>1. Local Agent Inbox &amp; Watched Answers Folder</h3>
             <p class="muted small">Each question saves a folder (<code>question.json</code>, <code>question.md</code>, <code>screenshot.png</code>, <code>item.txt</code>, <code>voice.webm</code>) for your local AI agent to answer — PoE2 Companion watches the answers folder and pops replies onto your HUD automatically!</p>
+            <div id="agent-inbox-warnings" class="agent-inbox-warnings hidden" role="status"></div>
 
             <label>Inbox Folder Path (questions &amp; AGENT_INSTRUCTIONS.md)
               <input id="agent-inbox-dir" type="text" placeholder="Documents\PoE2-Companion-Inbox" />
@@ -1273,7 +1281,7 @@
         <h2 id="feedback-review-title" style="margin:0;">Review GitHub Issue Draft</h2>
         <button type="button" id="feedback-review-close-btn" class="icon-btn" title="Close">✕</button>
       </div>
-      <p class="muted small" style="margin-top:0;">Public GitHub issues are visible to everyone. Review and edit the sanitized title and body below to remove any personal or character details before opening GitHub.</p>
+      <p class="muted small" style="margin-top:0;">Public GitHub issues are visible to everyone. Review and edit the sanitized title and body below to remove any personal or character details before opening GitHub. Your character names, emails, keys and folder names are removed once more when you confirm.</p>
       <label class="small" style="display:block;margin-bottom:6px;">Issue Title
         <input type="text" id="feedback-review-title-input" style="width:100%;margin-top:3px;" />
       </label>
@@ -1398,6 +1406,8 @@
   <script src="regex-catalog.js"></script>
   <script src="guide.js"></script>
   <script src="tutorial.js"></script>
+  <script src="../../hub/privacy-sanitizer.js"></script>
+  <script src="../../hub/coach-sim-schema.js"></script>
   <script src="build-advisor.js"></script>
   <script src="grounding-links.js"></script>
   <script src="app.js"></script>

@@ -27,6 +27,13 @@ function resolveNativeHelperPath() {
   return null;
 }
 
+// After its input closes, the helper may still need about 1.2 s to finish a chat line, 0.5 s before it
+// restores the clipboard, 2 s of restore attempts and 4 s of further recovery. Ending it sooner could
+// destroy the only copy of what the player had on the clipboard.
+const CLIPBOARD_RECOVERY_WAIT_MS = 9000;
+// The local hub accepts screenshots up to this size.
+const MAX_FRAME_BYTES = 5 * 1024 * 1024;
+
 /**
  * Lightweight persistent Windows helper bridge for native window inspection,
  * offline WinRT OCR pause-screen detection, trade popup management, and
@@ -50,6 +57,16 @@ class WindowsInputBridge {
     this._foregroundWatchLostListeners = new Set();
     this._activeForegroundKey = '';
     this._shuttingDown = false;
+    // The helper may still be holding the player's clipboard content (its last restore did not finish).
+    this._clipboardAtRisk = false;
+    this._clipboardLost = false;
+    this._clipboardLostListeners = new Set();
+  }
+
+  // The helper stopped on its own while it still had the player's clipboard content to put back.
+  onClipboardLost(cb) {
+    if (typeof cb === 'function') this._clipboardLostListeners.add(cb);
+    return () => this._clipboardLostListeners.delete(cb);
   }
 
   onForegroundWatchLost(cb) {
@@ -124,9 +141,9 @@ class WindowsInputBridge {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
         const [status, idStr, ...rest] = line.split('|');
-        if (status === 'EVENT' && idStr === 'POE2_KEY') {
+        if (status === 'EVENT') {
           const [keyName = '', identity = ''] = rest;
-          if (keyName && /^\d+:\d+$/.test(identity)) {
+          if (idStr === 'POE2_KEY' && !this._shuttingDown && keyName && /^\d+:\d+$/.test(identity)) {
             for (const fn of this._poe2KeyListeners) {
               try { fn({ key: keyName, identity }); } catch { /* ignore */ }
             }
@@ -142,8 +159,9 @@ class WindowsInputBridge {
       }
     });
 
-    spawnedProc.on('exit', () => {
+    spawnedProc.on('exit', (code) => {
       const isCurrent = isCurrentProc();
+      if (wasNative && code !== 0) this._noteClipboardLost();
       settleOwnedPending('bridge exited');
       if (!isCurrent) return;
       this.proc = null;
@@ -167,8 +185,21 @@ class WindowsInputBridge {
     }
   }
 
-  _startPowerShellFallback() {
+  _noteClipboardLost() {
+    if (this._chatInFlight || this._clipboardAtRisk) {
+      if (this._shuttingDown) {
+        this._clipboardLost = true;
+      } else if (!this._chatInFlight) {
+        // A chat command that is still waiting reports this in its own result.
+        for (const fn of this._clipboardLostListeners) {
+          try { fn(); } catch { /* ignore */ }
+        }
+      }
+    }
+    this._clipboardAtRisk = false;
+  }
 
+  _startPowerShellFallback() {
     const psScript = `
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName Microsoft.VisualBasic
@@ -303,7 +334,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($cmd -eq 'CLIP_SEQ') {
       & $reply 'OK' ([WinUser32]::GetClipboardSequenceNumber().ToString())
     } elseif ($cmd -eq 'IS_SNIP_ACTIVE') {
-      $snip = Get-Process -Name 'ScreenClippingHost' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+      $snip = Get-Process -Name 'ScreenClippingHost', 'SnippingTool', 'ScreenSketch' -ErrorAction SilentlyContinue | Where-Object {
+        $_.MainWindowHandle -ne 0 -and ($_.ProcessName -eq 'ScreenClippingHost' -or $_.MainWindowTitle -match '^(Snipping Tool Overlay|Screen Snipping|Screen Clipping)$')
+      } | Select-Object -First 1
       & $reply 'OK' $(if ($snip) { '1' } else { '0' })
     } elseif ($cmd -in @('POE_FOREGROUND_ID', 'COPY_ITEM', 'COPY', 'PAUSE', 'CHAT')) {
       # Native-only: the fallback cannot verify and bind the exact PoE2 HWND.
@@ -318,7 +351,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }
 `;
 
-    this.proc = spawn(
+    this.proc = this._spawnImpl(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psScript],
       { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
@@ -329,7 +362,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if (this.usingNativeHelper) return false;
     if (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) return false;
     // Never kill a working PowerShell fallback unless the native helper binary actually exists on disk!
-    return Boolean(resolveNativeHelperPath());
+    return Boolean(this._resolveNativeHelperPath());
   }
 
   _send(cmd, arg = '', timeoutMs = 1500) {
@@ -387,6 +420,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 
   async setForegroundScopedKey(key = '') {
+    if (this._shuttingDown) return { ok: false, value: 'shutting-down' };
     const clean = String(key || '').trim().toUpperCase();
     this._activeForegroundKey = clean;
     if (process.platform !== 'win32') {
@@ -417,8 +451,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async captureForegroundPoe2Frame(expectedIdentity = null) {
     const identity = expectedIdentity || await this.getForegroundPoe2Identity();
     if (!identity || !/^\d+:\d+$/.test(identity)) return { ok: false, code: 'NOT_POE2_FOREGROUND' };
-    const helper = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : resolveNativeHelperPath();
-    if (!helper) return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
+    const helper = (this.nativeFailed && Date.now() < (this.nativeRetryAfter || 0)) ? null : this._resolveNativeHelperPath();
+    if (!helper || this._shuttingDown) return { ok: false, code: 'CAPTURE_UNAVAILABLE' };
     // One native, HWND-bound frame. PrintWindow may stall, so time out only
     // this child without blocking the persistent input/OCR helper.
     return new Promise((resolve) => {
@@ -436,7 +470,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         const buffer = !error && /^[A-Za-z0-9+/]+={0,2}$/.test(result) && result.length % 4 === 0
           ? Buffer.from(result, 'base64') : null;
         const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-        if (!buffer || buffer.length < 24 || buffer.length > 8 * 1024 * 1024 ||
+        if (!buffer || buffer.length < 24 || buffer.length > MAX_FRAME_BYTES ||
             !buffer.subarray(0, 8).equals(pngSignature)) {
           return resolve({ ok: false, code: 'CAPTURE_UNAVAILABLE' });
         }
@@ -609,48 +643,66 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       if (!identity) return { ok: false, value: 'not-focused' };
       // Wait past native 1200ms expiry + 450ms post-paste settle + clipboard restore retries so response is always authoritative!
       const res = await this._send('CHAT', identity + '|' + command, 2600);
+      const value = res?.value || 'failed';
       const sentOk = Boolean(res?.ok && (res?.value === 'sent' || res?.value === 'sent-clipboard-restore-failed'));
+      this._clipboardAtRisk = ['sent-clipboard-restore-failed', 'clipboard-restore-failed', 'clipboard-recovery-pending', 'timeout'].includes(value);
       return {
         ok: sentOk,
-        value: res?.value || 'failed',
-        clipboardRestoreFailed: res?.value === 'sent-clipboard-restore-failed' || res?.value === 'clipboard-restore-failed',
+        value,
+        clipboardRestoreFailed: ['sent-clipboard-restore-failed', 'clipboard-restore-failed', 'bridge exited'].includes(value),
       };
     } finally {
       this._chatInFlight = false;
     }
   }
 
-  async stopGracefully(timeoutMs = 2000) {
+  /**
+   * First step of quitting, before anything is awaited: no more key presses, window changes or F2
+   * events. The helper itself keeps running so it can finish putting the clipboard back.
+   */
+  beginShutdown() {
+    if (this._shuttingDown) return;
+    if (this.proc && this.usingNativeHelper && this._activeForegroundKey) this._send('WATCH_POE2_KEY', 'OFF', 500);
     this._shuttingDown = true;
+  }
+
+  // Quitting was called off, or the app starts its services again after a failed start.
+  cancelShutdown() {
+    this._shuttingDown = false;
+  }
+
+  /**
+   * Closes the helper's input and waits for it to exit on its own. Any exit other than a clean 0 means
+   * the player's clipboard may not have been put back.
+   */
+  async stopGracefully(timeoutMs = CLIPBOARD_RECOVERY_WAIT_MS) {
+    this.beginShutdown();
     const p = this.proc;
-    if (!p) return { ok: true, clipboardRecoveryFailed: false };
-    let clipboardRecoveryFailed = false;
-    const exitResult = await new Promise((resolve) => {
-      let done = false;
-      const finish = (res) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve(res);
-      };
-      const timer = setTimeout(() => {
+    if (!p) return { ok: !this._clipboardLost, forcedKill: false, clipboardRecoveryFailed: this._clipboardLost };
+    // The PowerShell fallback never touches the clipboard, so there is nothing to wait for with it.
+    const holdsClipboard = this.usingNativeHelper;
+    const waitMs = Math.max(300, Number(timeoutMs) || CLIPBOARD_RECOVERY_WAIT_MS);
+    const { code = null, forcedKill = false } = await new Promise((resolve) => {
+      const forceKill = () => {
         try { p.kill(); } catch { /* ignore */ }
-        finish({ ok: false, forcedKill: true, clipboardRecoveryFailed: true });
-      }, Math.max(300, Number(timeoutMs || 2000)));
-      p.once('exit', (code) => {
-        if (code === 3) clipboardRecoveryFailed = true;
-        finish({ ok: !clipboardRecoveryFailed, forcedKill: false, clipboardRecoveryFailed });
+        resolve({ forcedKill: true });
+      };
+      const timer = setTimeout(forceKill, holdsClipboard ? waitMs : Math.min(waitMs, 1500));
+      p.once('exit', (exitCode) => {
+        clearTimeout(timer);
+        resolve({ code: exitCode });
       });
       try {
-        p.stdin?.end();
+        p.stdin.end();
       } catch {
-        try { p.kill(); } catch { /* ignore */ }
-        finish({ ok: false, forcedKill: true, clipboardRecoveryFailed: true });
+        clearTimeout(timer);
+        forceKill();
       }
     });
     if (this.proc === p) this.proc = null;
     this.usingNativeHelper = false;
-    return exitResult;
+    const ok = code === 0 && !this._clipboardLost;
+    return { ok, forcedKill, clipboardRecoveryFailed: this._clipboardLost || (holdsClipboard && !ok) };
   }
 
   stop() {
@@ -667,4 +719,4 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   }
 }
 
-module.exports = { WindowsInputBridge };
+module.exports = { WindowsInputBridge, CLIPBOARD_RECOVERY_WAIT_MS };

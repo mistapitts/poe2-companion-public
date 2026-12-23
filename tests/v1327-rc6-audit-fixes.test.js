@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const EventEmitter = require('node:events');
+require('./helpers/isolated-env');
 
 const { detectPoe2PausedFromOcrText } = require('../overlay/pause-guard');
 const { getDefaultPoe2ConfigPath, detectPoe2WasdMode } = require('../overlay/wasd-guard');

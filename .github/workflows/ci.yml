@@ -19,6 +19,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Electron downloads its runtime on first use; do it once, before the parallel tests need it.
+      - run: npm run provision:electron
       - run: npm run build:helper
         env:
           ALLOW_UNSIGNED_DEV: '1'

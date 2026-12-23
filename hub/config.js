@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { PROVIDERS } = require('./providers');
-const { getDefaultInboxDir } = require('./agent-inbox');
+const { getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -218,6 +218,13 @@ function getDefaultConfig() {
   };
 }
 
+// Single-inbox mode does not use the feature folders. A saved one that can never be used (older versions accepted
+// network paths) is dropped there, because it would make every later save fail.
+function usableFeatureInboxes(featureInboxes, singleInbox) {
+  if (!singleInbox) return featureInboxes;
+  return Object.fromEntries(Object.entries(featureInboxes || {}).map(([key, dir]) => [key, dir && unsupportedFolderReason(dir) ? '' : dir]));
+}
+
 function loadConfig(settingsPath) {
   const defaults = getDefaultConfig();
   if (settingsPath && fs.existsSync(settingsPath)) {
@@ -277,10 +284,10 @@ function loadConfig(settingsPath) {
         aiModels: mergedAiModels,
         apiKeys: { ...defaults.apiKeys, ...(saved.apiKeys || {}) },
         agentSingleInbox: saved.agentSingleInbox !== false,
-        agentFeatureInboxes: {
+        agentFeatureInboxes: usableFeatureInboxes({
           ...defaults.agentFeatureInboxes,
           ...(saved.agentFeatureInboxes || {}),
-        },
+        }, saved.agentSingleInbox !== false),
         aiFeatureOverrides: {
           askAi: migrateOverride(defaults.aiFeatureOverrides.askAi, saved.aiFeatureOverrides?.askAi),
           goalTriage: migrateOverride(defaults.aiFeatureOverrides.goalTriage, saved.aiFeatureOverrides?.goalTriage),
@@ -316,9 +323,10 @@ function applyConfigPatch(current, patch) {
   }
   if (patch.agentSingleInbox !== undefined) {
     next.agentSingleInbox = Boolean(patch.agentSingleInbox);
+    next.agentFeatureInboxes = usableFeatureInboxes(current.agentFeatureInboxes, next.agentSingleInbox);
   }
   if (patch.agentFeatureInboxes && typeof patch.agentFeatureInboxes === 'object') {
-    next.agentFeatureInboxes = { ...(current.agentFeatureInboxes || { askAi: '', goalTriage: '', upgradeShopper: '', buildCoach: '' }) };
+    next.agentFeatureInboxes = { ...(next.agentFeatureInboxes || { askAi: '', goalTriage: '', upgradeShopper: '', buildCoach: '' }) };
     for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach']) {
       if (patch.agentFeatureInboxes[fk] !== undefined) {
         next.agentFeatureInboxes[fk] = String(patch.agentFeatureInboxes[fk] || '').trim();
@@ -502,7 +510,8 @@ function createConfigStore(settingsPath, safeStorage) {
 function maskKey(k) {
   const s = String(k || '').trim();
   if (!s) return '';
-  if (s.length <= 8) return '••••';
+  // Shown so a player can tell two keys apart. Never more than about a third of the key.
+  if (s.length < 30) return '••••';
   return `${s.slice(0, 6)}...${s.slice(-4)}`;
 }
 

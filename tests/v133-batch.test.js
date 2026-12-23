@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+require('./helpers/isolated-env');
 
 const { parsePoe2Item, isLikelyPoeItem, normalizeRawPoeItemText } = require('../hub/item-parser');
 const { looksLikePobCode, resolvePobInputToXml, parsePobXml, analyzeBuild } = require('../hub/pob-parser');

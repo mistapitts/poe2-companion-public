@@ -157,6 +157,34 @@ namespace Poe2WinHelper
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
 
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+        public const int GWL_STYLE = -16;
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_CAPTION = 0x00C00000;
+        public const int WS_EX_TOPMOST = 0x00000008;
+        public const int DWMWA_CLOAKED = 14;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
+
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
@@ -757,6 +785,7 @@ namespace Poe2WinHelper
                 {
                     return "not-pob";
                 }
+                if (IsCurrentCommandStale(ClosePobQueueBudgetMs)) return "stale";
                 p.CloseMainWindow();
                 // Wait up to 2.5s for graceful exit (never force-Kill so Settings.xml and any save prompt stay 100% safe!)
                 if (p.WaitForExit(2500)) return "closed";
@@ -798,6 +827,7 @@ namespace Poe2WinHelper
                 {
                     return "title-mismatch";
                 }
+                if (IsCurrentCommandStale(CloseBrowserBudgetMs)) return "stale";
                 return Native.PostMessage(hWnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero) ? "closed" : "post-failed";
             }
             catch
@@ -904,6 +934,24 @@ namespace Poe2WinHelper
             return !string.IsNullOrEmpty(identity) && identity == GetVerifiedPoe2ForegroundIdentity();
         }
 
+        // The local hub accepts screenshots up to 5 MiB. A very detailed frame is made smaller instead of being rejected later.
+        private const int MaxFramePngBytes = 5 * 1024 * 1024;
+
+        private static byte[] EncodePngWithinLimit(System.Drawing.Bitmap bitmap, double scale)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                using (var resized = new System.Drawing.Bitmap(bitmap, Math.Max(1, (int)(bitmap.Width * scale)), Math.Max(1, (int)(bitmap.Height * scale))))
+                using (var output = new MemoryStream())
+                {
+                    resized.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+                    if (output.Length <= MaxFramePngBytes) return output.ToArray();
+                }
+                scale *= 0.8;
+            }
+            return null;
+        }
+
         private static string CapturePoe2ForegroundFrame(string identity)
         {
             var hwnd = GetVerifiedPoe2ForegroundWindow();
@@ -934,15 +982,9 @@ namespace Poe2WinHelper
                         hasContent = bitmap.GetPixel(x * (width - 1) / 8, y * (height - 1) / 8).ToArgb() != first;
                 if (!hasContent) return "CAPTURE_UNAVAILABLE";
 
-                double scale = Math.Min(1.0, Math.Min(1920.0 / width, 1080.0 / height));
-                using (var resized = new System.Drawing.Bitmap(bitmap, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale))))
-                using (var output = new MemoryStream())
-                {
-                    resized.Save(output, System.Drawing.Imaging.ImageFormat.Png);
-                    if (GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
-                    if (output.Length > 8 * 1024 * 1024) return "CAPTURE_UNAVAILABLE";
-                    return Convert.ToBase64String(output.ToArray());
-                }
+                var png = EncodePngWithinLimit(bitmap, Math.Min(1.0, Math.Min(1920.0 / width, 1080.0 / height)));
+                if (GetVerifiedPoe2ForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
+                return png == null ? "CAPTURE_UNAVAILABLE" : Convert.ToBase64String(png);
             }
         }
 
@@ -1046,6 +1088,14 @@ namespace Poe2WinHelper
         private static uint _pendingRecoveryExpectedSeq = 0;
         private static bool _pendingRecoveryVerifyByOwner = false;
         private static long _currentCommandEnqueuedTimestamp = 0;
+        // Set as soon as the app closes our input, which means it is quitting.
+        private static volatile bool _inputClosed = false;
+
+        // Commands that press keys or change windows. They are never started once the app is quitting.
+        private static readonly HashSet<string> ActionCommands = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "WATCH_POE2_KEY", "FOCUS_POE", "FOCUS_POB", "CLOSE_BROWSER_HWND", "CLOSE_POB_PID", "COPY_ITEM", "COPY", "PAUSE", "CHAT"
+        };
 
         private sealed class QueuedCommand
         {
@@ -1059,6 +1109,34 @@ namespace Poe2WinHelper
             long delta = Stopwatch.GetTimestamp() - startTimestamp;
             if (delta <= 0) return 0;
             return (long)(delta * 1000.0 / Stopwatch.Frequency);
+        }
+
+        // The app stops waiting for an answer after a fixed time. Each budget below ends before that, so
+        // a command that waited too long in the queue is dropped instead of acting on its own later.
+        private const int FocusBudgetMs = 600;
+        private const int CloseBrowserBudgetMs = 800;
+        private const int ClosePobQueueBudgetMs = 700;
+        private const int CopyBudgetMs = 900;
+
+        private static bool IsCurrentCommandStale(int budgetMs)
+        {
+            return _currentCommandEnqueuedTimestamp > 0 && ElapsedMsSince(_currentCommandEnqueuedTimestamp) >= budgetMs;
+        }
+
+        // When this process started, on the Stopwatch clock.
+        private static long GetProcessStartTimestamp()
+        {
+            var now = Stopwatch.GetTimestamp();
+            try
+            {
+                using (var self = Process.GetCurrentProcess())
+                {
+                    var ageMs = (DateTime.Now - self.StartTime).TotalMilliseconds;
+                    if (ageMs > 0 && ageMs < 60000) return Math.Max(1, now - (long)(ageMs * Stopwatch.Frequency / 1000.0));
+                }
+            }
+            catch { }
+            return now;
         }
 
         internal enum ClipboardRestoreOutcome
@@ -1435,7 +1513,11 @@ namespace Poe2WinHelper
         {
             if (snapshot == null || !snapshot.Complete) return ClipboardRestoreOutcome.RetryableFailure;
             var owner = GetClipboardOwnerHwnd();
-            if (owner == IntPtr.Zero) return ClipboardRestoreOutcome.RetryableFailure;
+            if (owner == IntPtr.Zero)
+            {
+                KeepForClipboardRecovery(snapshot, expectedSeq, verifyByOwner);
+                return ClipboardRestoreOutcome.RetryableFailure;
+            }
             var formats = (snapshot.WasEmpty || snapshot.Formats == null)
                 ? new List<KeyValuePair<uint, byte[]>>()
                 : snapshot.Formats;
@@ -1551,32 +1633,74 @@ namespace Poe2WinHelper
                 }
                 SleepWithMessagePump(12);
             }
-            _pendingRecoverySnapshot = snapshot;
-            _pendingRecoveryExpectedSeq = expectedSeq;
-            _pendingRecoveryVerifyByOwner = verifyByOwner;
+            KeepForClipboardRecovery(snapshot, expectedSeq, verifyByOwner);
             return ClipboardRestoreOutcome.RetryableFailure;
         }
 
+        // The main loop keeps retrying this snapshot until it is back on the clipboard or something newer replaced it.
+        private static void KeepForClipboardRecovery(ClipboardSnapshotResult snapshot, uint expectedSeq, bool verifyByOwner)
+        {
+            _pendingRecoverySnapshot = snapshot;
+            _pendingRecoveryExpectedSeq = expectedSeq;
+            _pendingRecoveryVerifyByOwner = verifyByOwner;
+        }
+
+        // Windows 10 draws the region picker in ScreenClippingHost, which has no other window. Windows 11
+        // draws it in SnippingTool (older builds: ScreenSketch), which can also have an editor window open.
+        private static readonly string[] SnipProcessNames = { "ScreenClippingHost", "SnippingTool", "ScreenSketch" };
+
+        // True only while the region picker is open, not for the Snipping Tool editor window.
         private static bool IsSnipToolProcessActive()
         {
-            // Check ONLY ScreenClippingHost (the active overlay region-snip host), NOT SnippingTool editor windows!
-            try
+            var snipPids = new Dictionary<uint, bool>();
+            foreach (var name in SnipProcessNames)
             {
-                var procs = Process.GetProcessesByName("ScreenClippingHost");
-                foreach (var p in procs)
+                try
                 {
-                    try
+                    foreach (var p in Process.GetProcessesByName(name))
                     {
-                        if (p.MainWindowHandle != IntPtr.Zero && Native.IsWindowVisible(p.MainWindowHandle))
-                        {
-                            return true;
-                        }
+                        using (p) { snipPids[(uint)p.Id] = name == "ScreenClippingHost"; }
                     }
-                    catch { }
                 }
+                catch { }
             }
-            catch { }
-            return false;
+            if (snipPids.Count == 0) return false;
+            bool found = false;
+            Native.EnumWindows((hWnd, lParam) =>
+            {
+                uint pid;
+                bool pickerOnly;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if (snipPids.TryGetValue(pid, out pickerOnly) && IsWindowOnScreen(hWnd) && (pickerOnly || IsSnipOverlayWindow(hWnd))) found = true;
+                return !found;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static bool IsWindowOnScreen(IntPtr hWnd)
+        {
+            if (!Native.IsWindowVisible(hWnd) || Native.IsIconic(hWnd)) return false;
+            // A suspended Store app keeps "visible" windows that Windows does not draw.
+            int cloaked;
+            return Native.DwmGetWindowAttribute(hWnd, Native.DWMWA_CLOAKED, out cloaked, sizeof(int)) != 0 || cloaked == 0;
+        }
+
+        private static bool IsSnipOverlayWindow(IntPtr hWnd)
+        {
+            if (Regex.IsMatch(GetWindowTitle(hWnd), @"^(?:Snipping Tool Overlay|Screen Snipping|Screen Clipping)$", RegexOptions.IgnoreCase)) return true;
+
+            // Window titles are translated, so other languages are recognized by shape: a topmost or
+            // borderless window that covers a whole monitor (give or take a pixel of display scaling).
+            const int Slack = 2;
+            Native.RECT rect;
+            var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+            if (!Native.GetWindowRect(hWnd, out rect) ||
+                !Native.GetMonitorInfo(Native.MonitorFromWindow(hWnd, Native.MONITOR_DEFAULTTONEAREST), ref info)) return false;
+            bool coversMonitor = rect.Left <= info.rcMonitor.Left + Slack && rect.Top <= info.rcMonitor.Top + Slack &&
+                rect.Right >= info.rcMonitor.Right - Slack && rect.Bottom >= info.rcMonitor.Bottom - Slack;
+            bool topmost = (Native.GetWindowLong(hWnd, Native.GWL_EXSTYLE) & Native.WS_EX_TOPMOST) != 0;
+            bool hasCaption = (Native.GetWindowLong(hWnd, Native.GWL_STYLE) & Native.WS_CAPTION) == Native.WS_CAPTION;
+            return coversMonitor && (topmost || !hasCaption);
         }
 
         private static string SendInstantChatCommand(string payload)
@@ -1841,23 +1965,26 @@ namespace Poe2WinHelper
             };
             var keyWatcher = new Poe2ForegroundKeyWatcher(
                 () => GetVerifiedPoe2ForegroundIdentity(),
-                (keyName, id) => writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id)
+                (keyName, id) => { if (!_inputClosed) writeStdout("EVENT|POE2_KEY|" + keyName + "|" + id); }
             );
 
             var stdinQueue = new ConcurrentQueue<QueuedCommand>();
             var stdinSignal = new AutoResetEvent(false);
-            bool stdinClosed = false;
             var readerThread = new Thread(() =>
             {
                 try
                 {
+                    // Commands already waiting when we start reading were sent while this process was still
+                    // starting, so they count as being as old as the process.
+                    long processStart = GetProcessStartTimestamp();
+                    long readerStart = Stopwatch.GetTimestamp();
                     string ln;
                     while ((ln = Console.In.ReadLine()) != null)
                     {
                         stdinQueue.Enqueue(new QueuedCommand
                         {
                             Line = ln,
-                            EnqueuedTimestamp = Stopwatch.GetTimestamp()
+                            EnqueuedTimestamp = ElapsedMsSince(readerStart) < 30 ? processStart : Stopwatch.GetTimestamp()
                         });
                         stdinSignal.Set();
                     }
@@ -1865,7 +1992,8 @@ namespace Poe2WinHelper
                 catch { }
                 finally
                 {
-                    Volatile.Write(ref stdinClosed, true);
+                    _inputClosed = true;
+                    keyWatcher.SetKey("OFF");
                     stdinSignal.Set();
                 }
             });
@@ -1877,12 +2005,13 @@ namespace Poe2WinHelper
                 QueuedCommand queuedCmd;
                 if (!stdinQueue.TryDequeue(out queuedCmd))
                 {
-                    if (Volatile.Read(ref stdinClosed) && stdinQueue.IsEmpty)
+                    if (_inputClosed && stdinQueue.IsEmpty)
                     {
                         if (_pendingRecoverySnapshot != null)
                         {
+                            // The app waits up to 9 seconds for this process to exit (CLIPBOARD_RECOVERY_WAIT_MS in win-input.js).
                             var eofSw = Stopwatch.StartNew();
-                            while (_pendingRecoverySnapshot != null && eofSw.ElapsedMilliseconds < 1500)
+                            while (_pendingRecoverySnapshot != null && eofSw.ElapsedMilliseconds < 4000)
                             {
                                 if (TryFlushPendingClipboardRecovery()) break;
                                 SleepWithMessagePump(25);
@@ -1918,6 +2047,12 @@ namespace Poe2WinHelper
                 var reqId = parts.Length > 0 ? parts[0] : "0";
                 var cmd = parts.Length > 1 ? parts[1] : "";
                 var arg = parts.Length > 2 ? parts[2] : "";
+
+                if (_inputClosed && ActionCommands.Contains(cmd))
+                {
+                    writeStdout("ERR|" + reqId + "|shutting-down");
+                    continue;
+                }
 
                 try
                 {
@@ -1965,8 +2100,12 @@ namespace Poe2WinHelper
 
                         case "FOCUS_POE":
                         {
-                            var p = FindPoe2Process();
-                            if (p != null)
+                            var p = IsCurrentCommandStale(FocusBudgetMs) ? null : FindPoe2Process();
+                            if (IsCurrentCommandStale(FocusBudgetMs))
+                            {
+                                val = "stale";
+                            }
+                            else if (p != null)
                             {
                                 try { Native.SetForegroundWindow(p.MainWindowHandle); } catch { }
                                 try { Interaction.AppActivate(p.Id); } catch { }
@@ -2008,8 +2147,12 @@ namespace Poe2WinHelper
 
                         case "FOCUS_POB":
                         {
-                            var p = FindPobProcess();
-                            if (p != null)
+                            var p = IsCurrentCommandStale(FocusBudgetMs) ? null : FindPobProcess();
+                            if (IsCurrentCommandStale(FocusBudgetMs))
+                            {
+                                val = "stale";
+                            }
+                            else if (p != null)
                             {
                                 try { Native.SetForegroundWindow(p.MainWindowHandle); } catch { }
                                 try { Interaction.AppActivate(p.Id); } catch { }
@@ -2056,6 +2199,11 @@ namespace Poe2WinHelper
 
                         case "COPY":
                             Thread.Sleep(40);
+                            if (IsCurrentCommandStale(CopyBudgetMs))
+                            {
+                                val = "stale";
+                                break;
+                            }
                             val = DispatchCopyChord(false, arg) ? "copied" : "not-focused";
                             Thread.Sleep(60);
                             break;

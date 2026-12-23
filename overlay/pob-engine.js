@@ -4,6 +4,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { isPob2BuildXml } = require('../hub/pob-parser');
+const { QUERY_TYPES, GEM_ACTIONS, normalizeGemChange, normalizeQueryType } = require('../hub/coach-sim-schema');
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -24,6 +25,7 @@ const NEGATIVE_DISCOVERY_TTL_MS = 5000;
 const WORKER_EXIT_GRACE_MS = 2000;
 const MAX_JOB_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_GEM_CHANGES = 8;
 
 function encodeXmlToPobCode(xmlText = '') {
   if (!isPob2BuildXml(xmlText)) return '';
@@ -684,6 +686,19 @@ if ($rc -ne 0) {
           itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
         })).filter((it) => it.itemText)
       : undefined;
+    // Leaving out a change that cannot be used would return numbers for something nobody asked about.
+    const requestedGemChanges = Array.isArray(req.gemChanges) ? req.gemChanges : [];
+    if (requestedGemChanges.length > MAX_GEM_CHANGES) {
+      return { ok: false, error: `One calculation takes at most ${MAX_GEM_CHANGES} gem changes.` };
+    }
+    const gemChanges = requestedGemChanges.map(normalizeGemChange);
+    const invalidAt = gemChanges.indexOf(null);
+    if (invalidAt >= 0) {
+      return {
+        ok: false,
+        error: `Gem change ${invalidAt + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), and a toggle without gemName needs skillGroupIndex.`,
+      };
+    }
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
       xml,
@@ -696,7 +711,7 @@ if ($rc -ne 0) {
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
-      gemChanges: Array.isArray(req.gemChanges) ? req.gemChanges.slice(0, 8) : undefined,
+      gemChanges: gemChanges.length ? gemChanges : undefined,
       skillGroupIndex: req.skillGroupIndex ? Number(req.skillGroupIndex) : undefined,
       skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 80) : undefined,
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
@@ -718,10 +733,12 @@ if ($rc -ne 0) {
   }
 
   async queryPobData(xml, req = {}) {
+    const queryType = normalizeQueryType(req.queryType || 'stats');
+    if (!queryType) return { ok: false, error: `Unknown queryType. Use ${QUERY_TYPES.join(', ')}.` };
     return this.sendCommand({
       cmd: 'QUERY_POB',
       xml,
-      queryType: String(req.queryType || 'stats').toLowerCase(),
+      queryType,
       query: typeof req.query === 'string' ? req.query.slice(0, 120) : '',
       limit: Number(req.limit || 15),
       supportOnly: Boolean(req.supportOnly),
@@ -756,6 +773,11 @@ if ($rc -ne 0) {
   close() {
     this.closing = true;
     return this.cancelActiveAndWait();
+  }
+
+  // Quitting was called off.
+  reopen() {
+    this.closing = false;
   }
 }
 

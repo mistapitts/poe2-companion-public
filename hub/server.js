@@ -1,23 +1,26 @@
 const crypto = require('crypto');
+const { setTimeout: sleep } = require('timers/promises');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
+const { ROOT_DIR, applyConfigPatch, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
+const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, looksLikeMalformedStructuredJson, runPublicModelCouncil } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, looksLikeMalformedStructuredJson, runPublicModelCouncil, withoutCodeFence } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
+const { isValidCoachSimRequest } = require('./coach-sim-schema');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
   evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
 } = require('./item-parser');
-const { Poe2TradeClient } = require('./trade');
+const { Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
 const {
   resolvePobInputToXml,
@@ -29,6 +32,7 @@ const {
   normalizeCoachAppFeedback,
   normalizeRecommendedMainSkills,
   buildTradeSearchUrl,
+  exaltedRateFromMap,
   parseBudgetToTradeCap,
   normalizeShoppingItemPrice,
   parseTargetBuildInput,
@@ -38,6 +42,31 @@ const {
   isChaosInoculationBuild,
   FOCUS_LABELS,
 } = require('./pob-parser');
+
+const INBOX_FIELDS = ['agentInboxDir', 'agentAnswersDir', 'agentSingleInbox', 'agentFeatureInboxes'];
+const MAX_SCREENSHOTS = 4;
+const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+const MAX_SCREENSHOTS_TOTAL_CHARS = 10_500_000;
+
+/** Every attached picture as one list, whichever field it came in, or `{ error }` for the player. */
+function readScreenshots({ screenshots, screenshotBase64 } = {}, what = 'question') {
+  const shots = [...new Set([screenshotBase64, ...(Array.isArray(screenshots) ? screenshots : [])]
+    .filter((shot) => typeof shot === 'string' && shot.trim()))];
+  if (shots.length > MAX_SCREENSHOTS) return { error: `You can attach up to ${MAX_SCREENSHOTS} screenshots per ${what}.` };
+  if (shots.reduce((total, shot) => total + shot.length, 0) > MAX_SCREENSHOTS_TOTAL_CHARS) {
+    return { error: 'Attached screenshots are too large combined (max ~8 MB total).' };
+  }
+  if (shots.some((shot) => Buffer.byteLength(shot.replace(/^data:[^;]+;base64,/i, ''), 'base64') > MAX_SCREENSHOT_BYTES)) {
+    return { error: 'Each attached screenshot must be 5 MB or smaller.' };
+  }
+  return { shots };
+}
+
+/** Prices and listings differ between leagues, so a shopping plan only counts in the league it was made for. */
+function isPlanFromAnotherLeague(plan, league) {
+  const planLeague = String(plan?._league || plan?.league || '').trim().toLowerCase();
+  return Boolean(planLeague) && planLeague !== String(league || '').trim().toLowerCase();
+}
 
 const LIVE_GUIDE_URL =
   'https://raw.githubusercontent.com/mistapitts/poe2-companion-public/main/kb/campaign_zones.json';
@@ -67,12 +96,11 @@ function createLocalHubServer({
   const currency = currencyClient || new CurrencyRatesClient(cacheDir, { fetchImpl });
   const bundledCampaignZonesPath = path.join(kbDir, 'campaign_zones.json');
 
+  // The app starts whatever was saved: a folder that cannot be used is replaced or paused, and the player is told.
+  const inboxSettings = (cfg) => resolveInboxSettings(cfg, fallbackInboxDirs(dataDir));
   const initialCfg = configStore.load();
   const agentInbox = new AgentInboxManager({
-    inboxDir: initialCfg.agentInboxDir,
-    answersDir: initialCfg.agentAnswersDir,
-    singleInbox: initialCfg.agentSingleInbox,
-    featureInboxes: initialCfg.agentFeatureInboxes,
+    ...inboxSettings(initialCfg),
     apiBaseUrl: `http://127.0.0.1:${initialCfg.port || 4829}`,
   });
 
@@ -205,74 +233,69 @@ function createLocalHubServer({
     });
   }
 
-  function collectInboxDirsToValidate(source = {}, fallbackCfg = {}) {
-    const dirs = [];
-    const seen = new Set();
-    const pushDir = (raw) => {
-      const s = String(raw || '').trim();
-      if (!s || seen.has(s)) return;
-      seen.add(s);
-      dirs.push(s);
-    };
-    const rawInbox = source.agentInboxDir !== undefined ? source.agentInboxDir : fallbackCfg.agentInboxDir;
-    const rawAnswers = source.agentAnswersDir !== undefined ? source.agentAnswersDir : fallbackCfg.agentAnswersDir;
-    const singleInbox = source.agentSingleInbox !== undefined ? Boolean(source.agentSingleInbox) : (fallbackCfg.agentSingleInbox !== false);
-    const featInboxes = source.agentFeatureInboxes !== undefined
-      ? { ...(fallbackCfg.agentFeatureInboxes || {}), ...(source.agentFeatureInboxes || {}) }
-      : (fallbackCfg.agentFeatureInboxes || {});
-    const touchedInboxConfig = (
-      source.agentInboxDir !== undefined ||
-      source.agentAnswersDir !== undefined ||
-      source.agentSingleInbox !== undefined ||
-      source.agentFeatureInboxes !== undefined
-    );
-
-    if (touchedInboxConfig && String(rawInbox || '').trim()) {
-      const base = String(rawInbox).trim();
-      pushDir(base);
-      pushDir(path.join(base, 'questions'));
-      if (!String(rawAnswers || '').trim()) pushDir(path.join(base, 'answers'));
+  /**
+   * Saves a settings change. The complete result is checked first, so a folder that cannot be used changes nothing.
+   * Returns the new settings, or null after answering the request with the reason.
+   */
+  function saveSettings(patch, res) {
+    const prevCfg = configStore.load();
+    const touchesInbox = INBOX_FIELDS.some((field) => patch[field] !== undefined);
+    const invalidInboxes = touchesInbox ? findInvalidInboxes(applyConfigPatch(prevCfg, patch)) : [];
+    if (invalidInboxes.length) {
+      const error = invalidInboxes.map(({ field, feature, path: folder, reason }) => {
+        const name = field === 'agentAnswersDir' ? 'Answers folder' : feature === 'global' ? 'Agent inbox folder' : `${AGENT_FEATURES[feature].label} folder`;
+        return `${name} ${folder}: ${reason}`;
+      }).join('\n');
+      res.status(400).json({ ok: false, error, invalidInboxes });
+      return null;
     }
-    if (touchedInboxConfig && String(rawAnswers || '').trim()) {
-      pushDir(String(rawAnswers).trim());
-    }
-    // Custom per-feature inboxes ALWAYS use <featureRoot>/questions and <featureRoot>/answers
-    // regardless of the global agentAnswersDir, so validate BOTH whenever multi-inbox mode is active!
-    if (touchedInboxConfig && !singleInbox && featInboxes && typeof featInboxes === 'object') {
-      for (const v of Object.values(featInboxes)) {
-        const s = String(v || '').trim();
-        if (!s) continue;
-        pushDir(s);
-        pushDir(path.join(s, 'questions'));
-        pushDir(path.join(s, 'answers'));
-      }
-    }
-    return dirs;
+    const next = configStore.save(patch);
+    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) settingsRevision += 1;
+    if (touchesInbox) agentInbox.configure(inboxSettings(next));
+    return next;
   }
 
-  function validateInboxDirs(dirs) {
-    for (const rawCandidate of dirs) {
-      const candidate = String(rawCandidate || '').trim();
-      if (!candidate) continue;
-      if (candidate.includes('\0')) {
-        return `Invalid folder path containing null character: ${candidate}`;
-      }
-      if (/^(?:\\\\|\/\/)/.test(candidate)) {
-        return `Network (UNC) paths are not supported for local inbox polling: ${candidate}`;
-      }
-      const resolved = path.resolve(candidate);
-      if (fs.existsSync(resolved)) {
-        if (!fs.statSync(resolved).isDirectory()) {
-          return `Folder path is a file, not a folder: ${resolved}`;
-        }
-      } else {
-        fs.mkdirSync(resolved, { recursive: true });
-      }
-      const probe = path.join(resolved, `.poe2_write_probe_${process.pid}.tmp`);
-      fs.writeFileSync(probe, 'ok', 'utf8');
-      fs.unlinkSync(probe);
+  /**
+   * What one unit of each currency is worth in Exalted Orbs, by lower-case name. Only verified quotes are in it: a
+   * currency that is missing has an unknown rate. Waits a limited time for poe.ninja, then goes on without it.
+   */
+  async function loadVerifiedRates(league, waitMs = 8000) {
+    let timer;
+    const quotes = await Promise.race([
+      Promise.resolve().then(() => currency.getCategory(league, 'Currency', { requireConversionEvidence: true })).catch(() => null),
+      new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null); }),
+    ]);
+    clearTimeout(timer);
+    const rates = { exalted: 1 };
+    if (quotes?.exaltedConversionVerified !== true) return rates;
+    for (const row of [{ name: 'divine', exaltedValue: quotes.divineExaltedRate }, ...(quotes.rates || [])]) {
+      const value = Number(row?.exaltedValue);
+      if (row?.exaltedConversionVerified !== false && Number.isFinite(value) && value > 0) rates[String(row.name).trim().toLowerCase()] = value;
     }
-    return null;
+    return rates;
+  }
+
+  /** Aborts when the app drops the request, so that nothing paid or rate limited starts for an answer nobody gets. */
+  function abortOnDisconnect(res) {
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    return controller.signal;
+  }
+
+  /** Also asks the local agent, next to an instant result that is valid without it. */
+  function queueAgentCopy(question) {
+    try {
+      const queued = agentInbox.createQuestion(question);
+      emitEvent('agent:question', queued);
+      return { agentQuestionId: queued.id };
+    } catch (err) {
+      return { agentQuestionId: null, agentQueueWarning: err.message };
+    }
+  }
+
+  /** An error with its own status (a paused inbox, a picture that is too large) keeps it; anything else is a 500. */
+  function sendError(res, err, fallback) {
+    res.status(err?.statusCode || 500).json({ ok: false, ...(err?.statusCode && err.code ? { code: err.code } : {}), error: err?.message || fallback });
   }
 
   function hasValidLocalToken(req) {
@@ -288,17 +311,6 @@ function createLocalHubServer({
       return res.status(403).json({ error: 'Local app session token required.' });
     }
     return next();
-  }
-
-  function validateScreenshotAttachments(shots, maxEachBytes = 5 * 1024 * 1024) {
-    for (const rawShot of shots) {
-      const b64 = String(rawShot || '').replace(/^data:[^;]+;base64,/i, '');
-      const decodedBytes = Buffer.byteLength(b64, 'base64');
-      if (decodedBytes > maxEachBytes) {
-        return `Each attached screenshot must be ${Math.round(maxEachBytes / (1024 * 1024))} MB or smaller.`;
-      }
-    }
-    return null;
   }
 
   // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes,
@@ -375,6 +387,8 @@ function createLocalHubServer({
   // ==========================================================
   app.get('/api/agent/instructions', (req, res) => {
     const feature = req.query.feature ? String(req.query.feature) : null;
+    const pausedReason = agentInbox.pausedFeatures[feature];
+    if (pausedReason) return res.status(409).json({ ok: false, code: 'FEATURE_PAUSED', error: pausedReason });
     res.json({ ok: true, ...agentInbox.getInstructions(feature) });
   });
 
@@ -388,6 +402,7 @@ function createLocalHubServer({
       agentAnswersDir: agentInbox.answersDir,
       agentSingleInbox: agentInbox.singleInbox,
       agentFeatureInboxes: agentInbox.featureInboxes,
+      agentInboxWarnings: agentInbox.getWarnings(),
       apiBaseUrl: agentInbox.apiBaseUrl,
     });
   });
@@ -402,27 +417,14 @@ function createLocalHubServer({
     }
     if (req.body?.aiMode === 'agent-inbox' || req.body?.aiMode === 'api') patch.aiMode = req.body.aiMode;
 
-    // Validate candidate paths BEFORE persisting so an unavailable/invalid folder can never break startup!
-    const prevCfg = configStore.load();
-    const dirsToCheck = collectInboxDirsToValidate(patch, prevCfg);
-    try {
-      const errMsg = validateInboxDirs(dirsToCheck);
-      if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
-    } catch (err) {
-      return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
-    }
-
-    const next = configStore.save(patch);
-    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) {
-      settingsRevision += 1;
-    }
-    const instructions = agentInbox.configure({
-      inboxDir: next.agentInboxDir,
-      answersDir: next.agentAnswersDir,
-      singleInbox: next.agentSingleInbox,
-      featureInboxes: next.agentFeatureInboxes,
+    const next = saveSettings(patch, res);
+    if (!next) return;
+    res.json({
+      ok: true,
+      settings: { ...toPublicConfig(next), settingsRevision },
+      agentInboxWarnings: agentInbox.getWarnings(),
+      instructions: agentInbox.getInstructions(),
     });
-    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision }, instructions });
   });
 
   app.get('/api/agent/questions', (req, res) => {
@@ -531,7 +533,10 @@ function createLocalHubServer({
       }
       const selectedMods = Array.isArray(req.body?.selectedMods) ? req.body.selectedMods : undefined;
       const options = req.body?.options && typeof req.body.options === 'object' ? req.body.options : {};
-      const result = await trade.search({ league, parsedItem, selectedMods, options });
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      const result = await trade.search({
+        league, parsedItem, selectedMods, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(502).json({ ok: false, error: err?.message || 'PoE2 Trade search failed.' });
@@ -592,37 +597,13 @@ function createLocalHubServer({
   });
 
   app.get('/api/settings', (_req, res) => {
-    res.json({ ok: true, settings: { ...toPublicConfig(configStore.load()), settingsRevision } });
+    res.json({ ok: true, settings: { ...toPublicConfig(configStore.load()), settingsRevision }, agentInboxWarnings: agentInbox.getWarnings() });
   });
 
   app.post('/api/settings', requireLocalTokenIfSet, (req, res) => {
-    const body = req.body || {};
-    const prevCfg = configStore.load();
-    const dirsToCheck = collectInboxDirsToValidate(body, prevCfg);
-    try {
-      const errMsg = validateInboxDirs(dirsToCheck);
-      if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
-    } catch (err) {
-      return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
-    }
-    const next = configStore.save(body);
-    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) {
-      settingsRevision += 1;
-    }
-    if (
-      body.agentInboxDir !== undefined ||
-      body.agentAnswersDir !== undefined ||
-      body.agentSingleInbox !== undefined ||
-      body.agentFeatureInboxes !== undefined
-    ) {
-      agentInbox.configure({
-        inboxDir: next.agentInboxDir,
-        answersDir: next.agentAnswersDir,
-        singleInbox: next.agentSingleInbox,
-        featureInboxes: next.agentFeatureInboxes,
-      });
-    }
-    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision } });
+    const next = saveSettings(req.body || {}, res);
+    if (!next) return;
+    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision }, agentInboxWarnings: agentInbox.getWarnings() });
   });
 
   // ==========================================================
@@ -689,30 +670,15 @@ function createLocalHubServer({
       zone = null,
       buildCard = '',
       itemText = '',
-      screenshotBase64 = null,
-      screenshots = [],
       audioBase64 = null,
       audioMimeType = 'audio/webm',
     } = req.body || {};
 
     try {
       const effectiveQuery = String(question || '').trim();
-      const rawShotList = Array.isArray(screenshots) ? screenshots : [];
-      if (rawShotList.length > 4) {
-        return res.status(400).json({ error: 'You can attach up to 4 screenshots per question.' });
-      }
-      const shotList = rawShotList.filter((s) => typeof s === 'string' && s.trim());
-      if (shotList.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
-        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
-      }
-      const singleShotList = screenshotBase64 && typeof screenshotBase64 === 'string' && !shotList.includes(screenshotBase64)
-        ? [screenshotBase64, ...shotList]
-        : shotList;
-      const shotSizeErr = validateScreenshotAttachments(singleShotList);
-      if (shotSizeErr) {
-        return res.status(400).json({ error: shotSizeErr });
-      }
-      const primaryShot = screenshotBase64 || shotList[0] || null;
+      const { shots: shotList, error: shotError } = readScreenshots(req.body);
+      if (shotError) return res.status(400).json({ error: shotError });
+      const primaryShot = shotList[0] || null;
       // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
       if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
         const hits = typeof kb?.selectAutoAnswerHits === 'function'
@@ -767,7 +733,7 @@ function createLocalHubServer({
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'AI request failed' });
+      sendError(res, err, 'AI request failed');
     }
   });
 
@@ -797,7 +763,7 @@ function createLocalHubServer({
         if (hit) {
           const roundKeepSmall = (v, decimals = 2) => {
             if (!Number.isFinite(v) || v <= 0) return 0;
-            return v >= 0.05 ? Number(v.toFixed(decimals)) : Number(v.toPrecision(3));
+            return v >= 1 ? Number(v.toFixed(decimals)) : Number(v.toPrecision(3));
           };
           const stackCount = craftEval.stackCount || 1;
           const hasVerifiedEx = hit.exaltedConversionVerified === true && hit.exaltedValue != null && Number.isFinite(Number(hit.exaltedValue)) && Number(hit.exaltedValue) > 0;
@@ -900,7 +866,10 @@ function createLocalHubServer({
       if (!parsedItem) {
         return res.status(400).json({ error: 'Parsed item payload is required.' });
       }
-      const result = await trade.search({ league, parsedItem, selectedMods, options });
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      const result = await trade.search({
+        league, parsedItem, selectedMods, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(502).json({ error: err.message || 'PoE2 Trade API search failed' });
@@ -989,6 +958,7 @@ function createLocalHubServer({
 
   // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
   app.post('/api/build/advise', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
@@ -1039,36 +1009,15 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
-      let divineExaltedRate = 120;
-      let hasVerifiedDivineRate = false;
-      const shopperCurrencyExMap = {};
-      try {
-        const rates = typeof currency.getCategory === 'function'
-          ? await currency.getCategory(league, 'Currency', { requireConversionEvidence: true }).catch(() => null)
-          : await currency.getRates(league).catch(() => null);
-        const verified = rates && rates.exaltedConversionVerified === true;
-        if (verified && Number.isFinite(Number(rates?.divineExaltedRate)) && Number(rates.divineExaltedRate) > 0) {
-          divineExaltedRate = Number(rates.divineExaltedRate);
-          hasVerifiedDivineRate = true;
-          shopperCurrencyExMap.divine = divineExaltedRate;
-        }
-        if (verified && Array.isArray(rates?.rates)) {
-          for (const row of rates.rates) {
-            if (row?.exaltedConversionVerified === false) continue;
-            const nm = String(row?.name || '').trim().toLowerCase();
-            const exVal = Number(row?.exaltedValue);
-            if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
-            if (nm === 'mirror of kalandra') shopperCurrencyExMap.mirror = exVal;
-            else if (nm === 'divine orb') { shopperCurrencyExMap.divine = exVal; divineExaltedRate = exVal; hasVerifiedDivineRate = true; }
-            else if (nm === 'chaos orb') shopperCurrencyExMap.chaos = exVal;
-            else if (nm === 'orb of annulment') shopperCurrencyExMap.annul = exVal;
-            else if (nm === 'vaal orb') shopperCurrencyExMap.vaal = exVal;
-            else if (nm === 'orb of alchemy') shopperCurrencyExMap.alchemy = exVal;
-            else if (nm === 'regal orb') shopperCurrencyExMap.regal = exVal;
-          }
-        }
-      } catch { /* fallback */ }
-      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, shopperCurrencyExMap, { verifiedRates: hasVerifiedDivineRate });
+      const currencyRatesMap = await loadVerifiedRates(league);
+      signal.throwIfAborted();
+      const divineExaltedRate = exaltedRateFromMap(currencyRatesMap, 'divine');
+      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, currencyRatesMap);
+      const priceText = (amount, unit) => `${amount} ${{ exalted: 'ex', divine: 'div' }[unit] || unit}`;
+      const saveUpText = `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`;
+      const budgetProblem = budgetCap.invalidBudget
+        ? `The budget "${budgetCap.label}" could not be read as an amount above zero`
+        : `Your budget (${budgetCap.label}) is worth less than 1 Exalted Orb`;
       const snapshot = summarizeBuildForAi(build, analysis, playstyle, req.body?.pobLab || null);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
@@ -1078,19 +1027,20 @@ function createLocalHubServer({
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
-        let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && (cfg.agentSingleInbox !== false || cfg.agentFeatureInboxes?.upgradeShopper)) {
-          const queued = agentInbox.createQuestion({
-            feature: 'upgradeShopper',
-            question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName} in ${league} (Budget: ${budgetCap.label}, Focus: ${safeFocus}/7 ${FOCUS_LABELS[safeFocus]}).\n\n${snapshot}`,
-            zone: 'Upgrade Shopper',
-            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
-            characterName: build.characterName || '',
-          });
-          agentQuestionId = queued.id;
-          emitEvent('agent:question', queued);
-        }
-        const isInsufficientOfflineBudget = Boolean(budgetCap.insufficientBudget || !Number.isFinite(Number(budgetCap.maxAmount)) || Number(budgetCap.maxAmount) <= 0);
+        // The local agent is asked too when the player picked their own AI for quick answers, or gave the Shopper its
+        // own agent folder. Otherwise this stays an instant plan that costs nothing.
+        const asksLocalAgent = cfg.aiMode !== 'api'
+          && (cfg.goalTriageMode === 'api' || (cfg.agentSingleInbox === false && Boolean(cfg.agentFeatureInboxes?.upgradeShopper)));
+        const agentCopy = asksLocalAgent
+          ? queueAgentCopy({
+              feature: 'upgradeShopper',
+              question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName} in ${league} (Budget: ${budgetCap.label}, Focus: ${safeFocus}/7 ${FOCUS_LABELS[safeFocus]}).\n\n${snapshot}`,
+              zone: 'Upgrade Shopper',
+              buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+              characterName: build.characterName || '',
+            })
+          : { agentQuestionId: null };
+        const isInsufficientOfflineBudget = budgetCap.insufficientBudget;
         const makeOfflineTradeItem = (spec) => {
           if (isInsufficientOfflineBudget && !spec.isSaveUp) {
             return {
@@ -1098,7 +1048,7 @@ function createLocalHubServer({
               tradeUrl: null,
               liveListings: [],
               tradeSearchStatus: 'insufficient_budget',
-              tradeSearchNote: `Budget (${budgetCap.label}) converts to under 1 Exalted Orb, so no Trade search link was generated.`,
+              tradeSearchNote: `${budgetProblem}, so no Trade search link was made.`,
             };
           }
           const maxP = spec.isSaveUp ? budgetCap.saveUpMax : spec.maxPrice;
@@ -1122,8 +1072,8 @@ function createLocalHubServer({
           summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
           recommendedOption: isInsufficientOfflineBudget ? 'C' : (analysis.bottlenecks.length >= 2 ? 'B' : 'A'),
           recommendedReason: isInsufficientOfflineBudget
-            ? `Your entered budget (${budgetCap.label}) is below 1 Exalted Orb — use Option C to save up or raise your budget.`
-            : 'Offline blueprint preview using PoB2 math. Connect your AI key in Settings for live PoE 2 Trade listings & target-guide diffing.',
+            ? `${budgetProblem} — use Option C to save up or enter a higher budget.`
+            : 'Offline blueprint preview using PoB2 math. Add your AI key on the AI Setup tab for live PoE 2 Trade listings & target-guide diffing.',
           shoppingOptions: {
             A: {
               title: `High-DPS ${build.mainSkillName} Weapon`,
@@ -1144,19 +1094,19 @@ function createLocalHubServer({
                 maxPrice: halfBudget,
                 targetMods: [{ template: '#% increased Movement Speed', min: 25 }],
                 targetStats: isCiBuild ? ['30% Movement Speed', '+80 Maximum Energy Shield'] : ['30% Movement Speed', '+60 Maximum Life'],
-                card: { slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: `${halfBudget} ${budgetCap.currency === 'divine' ? 'div' : 'ex'}`, why: 'Movement speed + defense.' },
+                card: { slot: 'Boots', kind: 'Rare Blueprint', title: isCiBuild ? '30% Movement Speed + Energy Shield + Res Boots' : '30% Movement Speed + Life + Res Boots', targetStats: isCiBuild ? ['30% Movement Speed', '+Energy Shield', '+Res'] : ['30% Movement Speed', '+Life', '+Res'], estimatedCost: priceText(halfBudget, budgetCap.currency), why: 'Movement speed + defense.' },
               })],
             },
             C: {
               title: 'Save Up for an Endgame Core Breakpoint',
               extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
               why: 'Skipping an intermediate piece saves currency long-term.',
-              totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
+              totalEstimatedCost: saveUpText,
               items: [makeOfflineTradeItem({
                 isSaveUp: true,
                 category: 'armour.chest',
                 targetStats: isCiBuild ? ['+250 Maximum Energy Shield', '+Spirit'] : ['+100 Life', '+Spirit'],
-                card: { slot: 'Body Armour', kind: 'Rare Blueprint', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['High Energy Shield', '+Spirit'] : ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.' },
+                card: { slot: 'Body Armour', kind: 'Rare Blueprint', title: isCiBuild ? 'Endgame High-ES + Spirit Body Armour' : 'Endgame High-Defense + Spirit Body Armour', targetStats: isCiBuild ? ['High Energy Shield', '+Spirit'] : ['High Defence', '+Life', '+Spirit'], estimatedCost: saveUpText, why: 'Endgame durability spike.' },
               })],
             },
             D: {
@@ -1173,17 +1123,19 @@ function createLocalHubServer({
           },
           easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
           skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
-          passiveAndAnoint: { nextNodes: [isCiBuild ? 'Path toward nearest Energy Shield + Main Damage Cluster' : 'Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
+          passiveAndAnoint: { nextNodes: [isCiBuild ? 'Path toward nearest Energy Shield + Main Damage Cluster' : 'Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Add an AI key on the AI Setup tab for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
           buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
         };
         if (isCiBuild) filterCiShoppingPlan(offlinePlan);
         return res.json({
           ok: true,
           mode: 'local-math',
-          agentQuestionId,
-          modelLabel: agentQuestionId
-            ? `Instant Math + Sent to Upgrade Shopper Inbox (${agentQuestionId})`
-            : 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
+          ...agentCopy,
+          modelLabel: agentCopy.agentQuestionId
+            ? `Instant Math + Sent to Upgrade Shopper Inbox (${agentCopy.agentQuestionId})`
+            : cfg.aiMode === 'api'
+              ? 'Path of Building Math (Add an API key on the AI Setup tab for full 4-Option AI shopping)'
+              : 'Path of Building Math ($0)',
           analysis,
           targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
           plan: offlinePlan,
@@ -1219,8 +1171,9 @@ function createLocalHubServer({
         ? ' CRITICAL CHAOS INOCULATION RULE: This character uses Chaos Inoculation (Maximum Life is locked to 1). NEVER recommend Maximum Life, Life Regen, Life Leech, or Life Flasks on any gear, craft, passive, or trade filter; prioritize Energy Shield, Spirit, resistances, and damage.'
         : '';
       const systemPrompt =
-        `You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!${ciRule}`;
-      const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
+        `You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). tradeCategory is one of: ${TRADE_CATEGORY_IDS.join(', ')}. Path of Exile 2 1.0 ONLY — never mix in PoE 1!${ciRule}`;
+      const rateText = divineExaltedRate ? `Divine ≈ ${divineExaltedRate} ex` : "exchange rates unknown, so give every price in the budget's own currency";
+      const userPrompt = `League: ${league} (${rateText})\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${saveUpText})\n\n${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
       const raw = await callAiProvider({
         provider: activeProvider,
         apiKey: activeApiKey,
@@ -1231,8 +1184,9 @@ function createLocalHubServer({
         userPrompt,
         enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+      const cleaned = withoutCodeFence(raw.text);
       let plan = null;
       try { plan = JSON.parse(cleaned); } catch {
         const m = cleaned.match(/\{[\s\S]*\}/);
@@ -1290,6 +1244,7 @@ function createLocalHubServer({
           plan.parseWarning = 'The AI returned a partial summary without A/B/C/D gear cards. Click Retry Plan to try again.';
         }
       }
+      plan.league = league;
 
       // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
       const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
@@ -1299,10 +1254,9 @@ function createLocalHubServer({
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
         opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
-        // Enforce aggregate budget across ALL multi-item finite options (A, B, D), not just B!
-        let remainingBundleEx = key !== 'C' && opt.items.length > 1
-          ? Math.max(0, Number(budgetCap.maxExalted || (budgetCap.currency === 'divine' ? budgetCap.maxAmount * divineExaltedRate : budgetCap.maxAmount)))
-          : null;
+        // All items of an option together stay inside the budget. Without a verified rate it is counted in its own currency.
+        const countsInExalted = budgetCap.maxExalted !== null;
+        let remainingBudget = key !== 'C' && opt.items.length > 1 ? (countsInExalted ? budgetCap.maxExalted : budgetCap.maxAmount) : null;
         for (let idx = 0; idx < opt.items.length; idx += 1) {
           const item = opt.items[idx];
           const remainingSlots = Math.max(1, opt.items.length - idx);
@@ -1310,19 +1264,19 @@ function createLocalHubServer({
             item,
             key,
             itemCount: opt.items.length,
-            remainingBudgetEx: remainingBundleEx,
+            [countsInExalted ? 'remainingBudgetEx' : 'remainingBudgetNative']: remainingBudget,
             remainingItems: remainingSlots,
             budgetCap,
             divineExaltedRate,
           });
-          if (remainingBundleEx !== null && !insufficientBudget) {
-            const usedEx = priceCurrency === 'divine' ? Number((Number(maxPrice || 0) * divineExaltedRate).toFixed(2)) : Number(maxPrice || 0);
-            remainingBundleEx = Math.max(0, Number((remainingBundleEx - usedEx).toFixed(2)));
+          if (remainingBudget !== null && !insufficientBudget) {
+            remainingBudget -= countsInExalted && priceCurrency === 'divine' ? maxPrice * divineExaltedRate : maxPrice;
           }
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
           const cleanUnique = normalizeUniqueName(item.uniqueName);
           const itemIsUnique = isUniqueItemCard(item);
+          const category = itemIsUnique ? '' : toTradeCategory(item.tradeCategory, item.slot, item.baseType);
           const hasCiIncompatibleFilter = [targetMods, targetStats, item.targetMods]
             .some((arr) => Array.isArray(arr) && arr.some((e) => e && typeof e === 'object' && e.ciIncompatible === true));
 
@@ -1333,7 +1287,7 @@ function createLocalHubServer({
             item.liveQueryId = '';
             item.tradeMode = tradeMode;
             item.tradeSearchStatus = 'insufficient_budget';
-            item.tradeSearchNote = `Budget (${budgetCap.label}) converts to under 1 Exalted Orb, so no live Trade search was run.`;
+            item.tradeSearchNote = `${budgetProblem}, so no live Trade search was run.`;
             continue;
           }
           if (isCiBuild && hasCiIncompatibleFilter) {
@@ -1343,7 +1297,7 @@ function createLocalHubServer({
             item.liveQueryId = '';
             item.tradeMode = tradeMode;
             item.tradeSearchStatus = 'ci_blocked';
-            item.tradeSearchNote = 'Contains a required Life modifier incompatible with Chaos Inoculation, so no Trade search was run.';
+            item.tradeSearchNote = 'Requires a Life or Chaos Resistance modifier that does nothing with Chaos Inoculation, so no Trade search was run.';
             continue;
           }
           if (itemIsUnique && !cleanUnique) {
@@ -1359,7 +1313,7 @@ function createLocalHubServer({
 
           const prebuiltQuery = buildUpgradeTradeQuery({
             uniqueName: itemIsUnique && cleanUnique ? cleanUnique : '',
-            category: !itemIsUnique ? (item.tradeCategory || '') : '',
+            category,
             title: item.title || '',
             targetMods,
             targetStats,
@@ -1385,7 +1339,7 @@ function createLocalHubServer({
             league,
             prebuiltQuery,
             itemName: itemIsUnique && cleanUnique ? cleanUnique : null,
-            category: !itemIsUnique ? (item.tradeCategory || null) : null,
+            category,
             title: item.title || '',
             targetMods,
             targetStats,
@@ -1408,15 +1362,14 @@ function createLocalHubServer({
             item.tradeSearchNote = `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
             continue;
           }
-          if (tradeCalls > 0) {
-            await new Promise((r) => setTimeout(r, 450));
-          }
+          if (tradeCalls > 0) await sleep(450, undefined, { signal });
+          signal.throwIfAborted();
           tradeCalls += 1;
           try {
             const res = await trade.searchUpgradeListing({
               league,
               uniqueName: itemIsUnique ? cleanUnique : '',
-              category: !itemIsUnique ? (item.tradeCategory || '') : '',
+              category,
               title: item.title || '',
               targetMods,
               targetStats,
@@ -1425,7 +1378,9 @@ function createLocalHubServer({
               priceCurrency,
               tradeMode,
               divineExaltedRate,
+              currencyRatesMap,
               limit: 10,
+              signal,
             });
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
@@ -1448,6 +1403,7 @@ function createLocalHubServer({
               item.tradeSearchNote = `Some requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`;
             }
           } catch (err) {
+            if (signal.aborted) throw err;
             const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
             if (is429) rateLimited = true;
             item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
@@ -1472,11 +1428,12 @@ function createLocalHubServer({
         searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build Advisor failed' });
+      if (!signal.aborted) sendError(res, err, 'Build Advisor failed');
     }
   });
 
   app.post('/api/trade/fetch-more', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
@@ -1494,32 +1451,23 @@ function createLocalHubServer({
       if (!cleanQid || !/^[a-z0-9_-]{1,4096}$/i.test(cleanQid) || !cleanIds.length) {
         return res.status(400).json({ error: 'Invalid Trade pagination request.' });
       }
-      let divineExaltedRate = 120;
-      const currencyRatesMap = {};
-      try {
-        const rates = await currency.getRates(league);
-        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
-        for (const r of rates?.rates || []) {
-          const nm = String(r?.name || '').toLowerCase().trim();
-          const exVal = Number(r?.exaltedValue || 0);
-          if (nm && exVal > 0) currencyRatesMap[nm] = exVal;
-        }
-      } catch { /* fallback 120 */ }
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
       const out = await trade.fetchMoreUpgradeListings({
         queryId: cleanQid,
         ids: cleanIds,
         continuationToken: String(continuationToken || '').trim().slice(0, 128),
         league,
-        divineExaltedRate,
+        divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
         currencyRatesMap,
         tradeMode,
+        signal,
       });
       if (out?.ok === false) {
         return res.status(out.expired ? 410 : 400).json({ error: out.error || 'Could not load more listings' });
       }
       res.json({ ok: true, listings: out.listings || [] });
     } catch (err) {
-      res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
+      if (!signal.aborted) res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
     }
   });
 
@@ -1580,7 +1528,7 @@ function createLocalHubServer({
       });
       res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build question failed' });
+      sendError(res, err, 'Build question failed');
     }
   });
 
@@ -1610,14 +1558,16 @@ function createLocalHubServer({
           }
         }
       }
-      res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, exaltedConversionVerified: conversionVerified, emotions });
+      const divineExaltedRate = conversionVerified && Number(del.divineExaltedRate) > 0 ? Number(del.divineExaltedRate) : null;
+      res.json({ ok: true, league, divineExaltedRate, exaltedConversionVerified: conversionVerified, emotions });
     } catch (err) {
-      res.json({ ok: true, league, divineExaltedRate: 100, exaltedConversionVerified: false, emotions: {}, error: err.message });
+      res.json({ ok: true, league, divineExaltedRate: null, exaltedConversionVerified: false, emotions: {}, error: err.message });
     }
   });
 
   // Goal-First Quick Actions (Public Edition: Instant PoB2 Math ($0) OR user's API key with goalTriage model/effort!)
   app.post('/api/build/goal-triage', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -1652,9 +1602,8 @@ function createLocalHubServer({
         ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
         : null;
       const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
-      const liveCurrencyExMap = { exalted: 1 };
       const unavailableLiveCurrencies = new Set();
-      const nonExRe = /\b(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?|vaal|alch(?:emy)?|regals?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
+      const nonExRe = /(?<![a-z])(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?|vaal|alch(?:emy)?|regals?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
       const needsLiveTriageRate = (() => {
         if (g !== 'budget' || !budgetText) return false;
         if (nonExRe.test(String(budgetText))) return true;
@@ -1665,40 +1614,10 @@ function createLocalHubServer({
         if (Array.isArray(pobLab?.anointments) && pobLab.anointments.some((a) => nonExRe.test(String(a?.costLabel || a?.costText || '')))) return true;
         return false;
       })();
-      if (needsLiveTriageRate) {
-        let rateTimer = null;
-        try {
-          const lgStr = String(league || 'Conquerors of Wraeclast').slice(0, 60);
-          const fetchRatesPromise = typeof currency.getCategory === 'function'
-            ? currency.getCategory(lgStr, 'Currency', { requireConversionEvidence: true })
-            : currency.getRates(lgStr);
-          const rates = await Promise.race([
-            fetchRatesPromise,
-            new Promise((resolve) => { rateTimer = setTimeout(() => resolve(null), 2500); rateTimer.unref?.(); }),
-          ]);
-          const conversionVerified = Boolean(rates && rates.exaltedConversionVerified !== false);
-          if (conversionVerified && rates?.divineExaltedRate && Number(rates.divineExaltedRate) > 0) {
-            liveCurrencyExMap.divine = Number(rates.divineExaltedRate);
-          }
-          if (conversionVerified) {
-            for (const row of (Array.isArray(rates?.rates) ? rates.rates : [])) {
-              if (row?.exaltedConversionVerified === false) continue;
-              const nm = String(row?.name || '').trim().toLowerCase();
-              const exVal = Number(row?.exaltedValue);
-              if (!nm || !Number.isFinite(exVal) || exVal <= 0) continue;
-              if (nm === 'mirror of kalandra') liveCurrencyExMap.mirror = exVal;
-              else if (nm === 'divine orb') liveCurrencyExMap.divine = exVal;
-              else if (nm === 'chaos orb') liveCurrencyExMap.chaos = exVal;
-              else if (nm === 'orb of annulment') liveCurrencyExMap.annul = exVal;
-              else if (nm === 'vaal orb') liveCurrencyExMap.vaal = exVal;
-              else if (nm === 'orb of alchemy') liveCurrencyExMap.alchemy = exVal;
-              else if (nm === 'regal orb') liveCurrencyExMap.regal = exVal;
-            }
-          }
-        } catch { /* live rates unavailable — handled fail-closed below */ } finally {
-          if (rateTimer) clearTimeout(rateTimer);
-        }
-      }
+      const liveRates = needsLiveTriageRate
+        ? await loadVerifiedRates(String(league || 'Conquerors of Wraeclast').slice(0, 60), 2500)
+        : { exalted: 1 };
+      signal.throwIfAborted();
       const normalizeCurrencyUnit = (rawUnit) => {
         const u = String(rawUnit || '').toLowerCase();
         if (u.startsWith('mir')) return 'mirror';
@@ -1721,7 +1640,7 @@ function createLocalHubServer({
         const pricePat = `(?:~|≈)?\\s*${numPat}(?:\\s*(?:-|to)\\s*${numPat})?\\s*${unitPat}`;
         let s = String(rawCost || '')
           .replace(/,/g, '')
-          .replace(/[–—]/g, '-')
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
           // Strip leading approximation prefixes ("≈90 ex", "= 90 ex", "~90 ex") BEFORE stripping secondary alternatives!
           .replace(/^\s*(?:~|≈|=|approx\.?|about)\s*/i, '')
           // Unwrap ADDITIVE parentheticals like "100 ex + (50 ex crafting)" or "100 ex (+50 ex crafting)" BEFORE stripping equivalents!
@@ -1734,31 +1653,39 @@ function createLocalHubServer({
           .toLowerCase()
           .trim();
         if (!s) return null;
-        // Reject negative prices/budgets ("-10 ex", "-.5 div", "5 ex + -2 ex") while still allowing valid ranges like "10-20 ex"
+        // A range ("10 - 20 ex", "5 ex to 8 ex", "50 ex - 1 div") costs its upper end.
+        s = s.replace(
+          new RegExp(`(${numPat})\\s*(${unitPat})?\\s*(?:-|\\bto\\b)\\s*(${numPat})(?=\\s*(${unitPat}))`, 'gi'),
+          (_range, from, fromUnit, to, unit) => (
+            fromUnit && normalizeCurrencyUnit(fromUnit) !== normalizeCurrencyUnit(unit) ? to : String(Math.max(Number(from), Number(to)))
+          )
+        );
+        // A dash that is still in front of a number is a minus sign ("-10 ex", "5 ex + -2 ex").
         if (/(?:^|[\s(+&])-\s*(?:\d|\.\d)/.test(s)) return null;
+        // "20 ex+" has no upper end, but in "20 ex + 5 ex" the plus only adds the next price.
+        const openEnd = '(?:\\+(?!\\s*[~≈]?\\s*\\.?\\d)|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)';
         const openEndedCostRe = new RegExp(
-          `(?:${numPat}\\s*\\+\\s*${unitPat}|${numPat}\\s*${unitPat}\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+${numPat}\\s*${unitPat})`,
+          `(?:${numPat}\\s*\\+\\s*${unitPat}|${numPat}\\s*${unitPat}\\s*${openEnd}|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+${numPat}\\s*${unitPat})`,
           'i'
         );
         if (openEndedCostRe.test(s)) {
           if (!allowOpenEnded) return null;
           s = s
             .replace(new RegExp(`(${numPat})\\+(?=\\s*${unitPat})`, 'gi'), '$1')
-            .replace(new RegExp(`(${numPat}\\s*${unitPat})\\s*(?:\\+|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)`, 'gi'), '$1');
+            .replace(new RegExp(`(${numPat}\\s*${unitPat})\\s*${openEnd}`, 'gi'), '$1');
         }
         // Reject unpriced additive crafting/currency suffixes (e.g., "25 ex + craft", "80 ex + crafting cost") under finite budgets!
         if (!allowOpenEnded && /(?:[+&]|\band\b|\bplus\b)\s*(?:craft(?:ing)?|rolling|annul(?:ling)?|fractur(?:e|ing)|omen|currency|extra|more|fees?|costs?|unknown|unpriced|tbd)\b/i.test(s)) {
           return null;
         }
-        const termRe = new RegExp(`(?:(${numPat})\\s*[x×]\\s*)?(${numPat})(?:\\s*(?:-|to)\\s*(${numPat}))?\\s*(${unitPat})`, 'gi');
+        // "2 x 40 ex" and "40 ex x 2" both cost 80 ex.
+        const termRe = new RegExp(`(?:(${numPat})\\s*[x×]\\s*)?(${numPat})\\s*(${unitPat})(?:\\s*[x×]\\s*(\\d+)(?![\\d.]|\\s*${unitPat}))?`, 'gi');
         const terms = [];
         let m;
         while ((m = termRe.exec(s)) !== null) {
-          const mult = m[1] ? Number(m[1]) : 1;
-          const baseAmt = Number(m[3] || m[2]);
-          const amt = baseAmt * mult;
+          const amt = Number(m[2]) * Number(m[1] || 1) * Number(m[4] || 1);
           if (!Number.isFinite(amt) || amt <= 0) return null;
-          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[4]) });
+          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[3]) });
         }
         if (!terms.length) return null;
         const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*(?:\d|\.\d)/gi;
@@ -1776,8 +1703,8 @@ function createLocalHubServer({
         if (!terms) return null;
         let total = 0;
         for (const t of terms) {
-          const rate = liveCurrencyExMap[t.unit];
-          if (!Number.isFinite(rate) || rate <= 0) {
+          const rate = exaltedRateFromMap(liveRates, t.unit);
+          if (!rate) {
             unavailableLiveCurrencies.add(t.unit);
             return null;
           }
@@ -1852,12 +1779,8 @@ function createLocalHubServer({
         }
         return false;
       };
-      const shopperLeague = String(shopperPlan?._league || shopperPlan?.league || '').trim().toLowerCase();
       const currentLeagueNorm = String(league || '').trim().toLowerCase();
-      const isStaleShopperPlan = Boolean(
-        shopperPlan?.staleAfterBuildUpdate ||
-        (shopperLeague && currentLeagueNorm && shopperLeague !== currentLeagueNorm)
-      );
+      const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate) || isPlanFromAnotherLeague(shopperPlan, league);
       const normEquipSlot = (raw) => {
         const s = String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
         if (!s) return '';
@@ -1870,85 +1793,39 @@ function createLocalHubServer({
         if (s === 'helm' || s === 'helmet') return 'helmet';
         return s;
       };
-      const itemRequestsRollOrVariantUpgrade = (it, eq) => {
-        if (!it || typeof it !== 'object' || !eq || typeof eq !== 'object') return false;
-        const safeStrEntry = (x) => {
-          if (x === null || x === undefined) return '';
-          if (typeof x === 'object') return String(x.template || x.text || x.label || '');
-          return String(x);
-        };
-        const variantTokens = ['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica', 'anointed', 'socket', 'sockets'];
-        const reqEntries = [
-          ...(Array.isArray(it.targetStats) ? it.targetStats : []),
-          ...(Array.isArray(it.targetMods) ? it.targetMods : []),
-          ...(Array.isArray(it.tradeStatFilters) ? it.tradeStatFilters : []),
-        ].filter((x) => x !== null && x !== undefined);
-        const reqText = [
-          it.title,
-          it.why,
-          it.variant,
-          ...reqEntries.map(safeStrEntry),
-        ].filter(Boolean).join(' ');
-        const eqModLines = [
-          ...(Array.isArray(eq.implicits) ? eq.implicits : []),
-          ...(Array.isArray(eq.explicits) ? eq.explicits : []),
-          ...(Array.isArray(eq.mods) ? eq.mods : []),
-        ].filter((l) => typeof l === 'string' && l.trim());
-        const eqText = [
-          eq.name,
-          eq.baseType,
-          eq.variant,
-          eq.corrupted ? 'corrupted' : '',
-          ...eqModLines,
-        ].filter(Boolean).join(' ').toLowerCase();
-        const reqLower = reqText.toLowerCase();
-        // If equipped item is corrupted, ONLY treat as an upgrade when recommendation explicitly asks for an uncorrupted/clean copy!
-        const wantsUncorrupted = /\b(?:uncorrupted|non[- ]corrupted|not\s+corrupted|clean\s+copy|clean\s+base)\b/i.test(reqLower);
-        if (eq.corrupted && wantsUncorrupted) {
-          return true;
-        }
-        for (const tok of variantTokens) {
-          if (tok === 'corrupted' && wantsUncorrupted) continue;
-          if (new RegExp(`\\b${tok.replace(/\s+/g, '\\s+')}\\b`, 'i').test(reqLower) && !eqText.includes(tok)) {
-            return true;
-          }
-        }
-        // Check explicit roll-upgrade wording
-        if (/\b(?:better\s+roll|higher\s+roll|well[- ]rolled|max[- ]roll|near[- ]max|roll\s+upgrade|upgrade\s+roll)\b/i.test(reqLower)) {
-          return true;
-        }
-        const hasFinite = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-        const normModShape = (line) => String(line || '').toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '#').replace(/\s+/g, ' ').trim();
-        const extractFirstNum = (line) => {
-          const mm = String(line || '').match(/([+-]?\d+(?:\.\d+)?)/);
-          return mm ? Number(mm[1]) : null;
-        };
-        for (const arr of [it.tradeStatFilters, it.targetMods]) {
-          if (!Array.isArray(arr)) continue;
-          for (const m of arr) {
-            if (!m || typeof m !== 'object' || (!hasFinite(m.min) && !hasFinite(m.max))) continue;
-            const shape = normModShape(m.template || m.text || m.label || '');
-            const matchedEq = shape ? eqModLines.find((el) => normModShape(el) === shape || (shape.length >= 8 && normModShape(el).includes(shape.replace(/^#\s*/, '')))) : null;
-            if (!matchedEq) return true;
-            const eqVal = extractFirstNum(matchedEq);
-            if (eqVal === null) return true;
-            if (hasFinite(m.min) && eqVal < Number(m.min)) return true;
-            if (hasFinite(m.max) && eqVal > Number(m.max)) return true;
-          }
-        }
-        // Compare numeric roll thresholds in string targetStats (e.g. "+60% Fire Resistance" vs equipped "+40% Fire Resistance")
-        for (const rawEntry of reqEntries) {
-          if (rawEntry && typeof rawEntry === 'object') continue;
-          const txt = safeStrEntry(rawEntry).trim();
-          const reqVal = extractFirstNum(txt);
-          if (reqVal === null || !Number.isFinite(reqVal)) continue;
-          const shape = normModShape(txt);
-          const matchedEq = eqModLines.find((el) => normModShape(el) === shape || (shape.length >= 8 && normModShape(el).includes(shape.replace(/^#\s*/, ''))));
-          if (!matchedEq) return true;
-          const eqVal = extractFirstNum(matchedEq);
-          if (eqVal === null || Math.abs(eqVal) < Math.abs(reqVal)) return true;
-        }
-        return false;
+      // A unique the player already wears is only worth buying again as another version or with a better roll. Every copy
+      // has the same modifiers, so a wanted modifier that is not found on the worn one is no reason to buy it.
+      const asksForBetterCopy = (it, worn) => {
+        const statText = (stat) => (stat && typeof stat === 'object' ? String(stat.template || stat.text || stat.label || '') : String(stat ?? ''));
+        const wanted = [it.targetStats, it.targetMods, it.tradeStatFilters].flatMap((list) => (Array.isArray(list) ? list : []));
+        const request = [it.uniqueName, it.title, it.variant, ...wanted.map(statText)].filter(Boolean).join(' ').toLowerCase();
+        const prose = `${request} ${String(it.why || '').toLowerCase()}`;
+        const cleanCopyRe = /\b(?:uncorrupted|(?:non|not)[-\s]+corrupted|clean\s+(?:copy|base))\b/g;
+        if (worn.corrupted && prose.search(cleanCopyRe) >= 0) return true;
+        if (/\b(?:(?:better|higher)\s+rolls?|(?:well|better|higher)[-\s]rolled|max[-\s]roll(?:ed)?|near[-\s]max|roll\s+upgrade|upgrade\s+roll)\b/.test(prose)) return true;
+
+        const wornMods = [worn.implicits, worn.explicits, worn.mods].flatMap((list) => (Array.isArray(list) ? list : [])).filter((line) => typeof line === 'string');
+        const wornText = [worn.name, worn.baseType, worn.variant, worn.corrupted ? 'corrupted' : '', ...wornMods].join(' ').toLowerCase();
+        const version = request.replace(cleanCopyRe, ' ');
+        if (['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica']
+          .some((word) => new RegExp(`\\b${word}\\b`).test(version) && !wornText.includes(word))) return true;
+        const sockets = version.match(/(extra|additional|another|more|\+)?\s*(\d+)?[-\s]*(?:rune[-\s]+)?sockets?\b/);
+        if (sockets && (sockets[1] || Number(sockets[2] || 1) > Number(worn.socketCount || 0))) return true;
+
+        const words = (line) => line.toLowerCase().replace(/\([^)]*\)|[^a-z]+/g, ' ').split(' ').filter((word) => word && !['to', 'of', 'the'].includes(word));
+        const isPercent = (line) => /[\d)#]\s*%/.test(line);
+        return wanted.some((stat) => {
+          const text = statText(stat);
+          const limits = stat && typeof stat === 'object' ? stat : { min: text.match(/\d+(?:\.\d+)?/)?.[0] };
+          const [min, max] = [limits.min, limits.max].map((limit) => (limit === undefined || limit === null || limit === '' ? NaN : Number(limit)));
+          const asked = words(text);
+          const line = asked.length && wornMods
+            .filter((mod) => isPercent(mod) === isPercent(text) && asked.every((word) => words(mod).includes(word)))
+            .sort((a, b) => words(a).length - words(b).length)[0];
+          // "(20-40)" is a modifier whose roll is not known.
+          const roll = line && !/\(\s*[-+]?[\d.]+\s*-/.test(line) ? Math.abs(Number(line.match(/\d+(?:\.\d+)?/)?.[0])) : NaN;
+          return roll < Math.abs(min) || roll > Math.abs(max);
+        });
       };
       const isOptionAlreadyEquippedOnCurrentBuild = (opt) => {
         if (!opt || !Array.isArray(opt.items) || !opt.items.length || !build?.equipped) return false;
@@ -1956,24 +1833,19 @@ function createLocalHubServer({
           .filter(([, eq]) => eq && typeof eq === 'object')
           .map(([slot, eq]) => ({ slotKey: normEquipSlot(slot), eq }));
         const isSingleItemAlreadyEquipped = (it) => {
-          const uName = String(it?.uniqueName || '').trim().toLowerCase();
-          if (!uName) return false;
+          const wantedName = String(it?.uniqueName || '').trim().toLowerCase();
+          if (!wantedName) return false;
+          // Models also write "Headhunter, Heavy Belt" or "Headhunter (Corrupted)".
+          const isNamed = ({ eq }) => {
+            const wornName = String(eq.name || '').trim().toLowerCase();
+            return Boolean(wornName) && wantedName.startsWith(wornName) && /^(?:$|[\s,(])/.test(wantedName.slice(wornName.length));
+          };
+          const wearsIn = (...slots) => slots.every((slot) => eqEntries.some((e) => e.slotKey === slot && isNamed(e) && !asksForBetterCopy(it, e.eq)));
           const targetSlot = normEquipSlot(it?.slot);
-          if (targetSlot === 'ring') {
-            const r1 = eqEntries.find((e) => e.slotKey === 'ring 1')?.eq;
-            const r2 = eqEntries.find((e) => e.slotKey === 'ring 2')?.eq;
-            const r1Same = Boolean(r1 && String(r1.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, r1));
-            const r2Same = Boolean(r2 && String(r2.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, r2));
-            return r1Same && r2Same;
-          }
-          if (targetSlot) {
-            const matched = eqEntries.find((e) => e.slotKey === targetSlot)?.eq;
-            if (!matched) return false;
-            return String(matched.name || '').trim().toLowerCase() === uName && !itemRequestsRollOrVariantUpgrade(it, matched);
-          }
-          const sameNameMatches = eqEntries.filter((e) => String(e.eq.name || '').trim().toLowerCase() === uName);
-          if (!sameNameMatches.length) return false;
-          return sameNameMatches.every((e) => !itemRequestsRollOrVariantUpgrade(it, e.eq));
+          if (targetSlot === 'ring') return wearsIn('ring 1', 'ring 2');
+          if (targetSlot) return wearsIn(targetSlot);
+          const copies = eqEntries.filter(isNamed);
+          return copies.length > 0 && copies.every((e) => !asksForBetterCopy(it, e.eq));
         };
         return opt.items.some(isSingleItemAlreadyEquipped);
       };
@@ -2168,25 +2040,22 @@ function createLocalHubServer({
       const chosenMode = mode === 'math' ? 'math' : savedMode;
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       if (chosenMode !== 'api' || !hasKey) {
-        let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && (cfg.agentSingleInbox !== false || cfg.agentFeatureInboxes?.goalTriage)) {
-          const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLab);
-          const queued = agentInbox.createQuestion({
-            feature: 'goalTriage',
-            question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
-            zone: 'Quick Goal Help',
-            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
-            characterName: build.characterName || '',
-          });
-          agentQuestionId = queued.id;
-          emitEvent('agent:question', queued);
-        }
+        // Instant mode asks nobody.
+        const agentCopy = chosenMode === 'api' && cfg.aiMode !== 'api'
+          ? queueAgentCopy({
+              feature: 'goalTriage',
+              question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${summarizeBuildForAi(build, analysis, playstyle, pobLab)}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+              zone: 'Quick Goal Help',
+              buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+              characterName: build.characterName || '',
+            })
+          : { agentQuestionId: null };
         return res.json({
           ok: true,
           mode: 'local-math',
-          agentQuestionId,
-          modelLabel: agentQuestionId
-            ? `Instant PoB2 Math ($0) + Sent to Quick Goal Inbox (${agentQuestionId})`
+          ...agentCopy,
+          modelLabel: agentCopy.agentQuestionId
+            ? `Instant PoB2 Math ($0) + Sent to Quick Goal Inbox (${agentCopy.agentQuestionId})`
             : 'Instant PoB2 Math ($0)',
           ...fallback,
         });
@@ -2204,8 +2073,9 @@ function createLocalHubServer({
         userPrompt: `Goal: ${g}${budgetText ? ` (${budgetText})` : ''}\n\n${snapshot}\n\nExisting Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
         enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+      const cleaned = withoutCodeFence(raw.text);
       let parsed = null;
       try { parsed = JSON.parse(cleaned); } catch {
         const m = cleaned.match(/\{[\s\S]*\}/);
@@ -2256,7 +2126,7 @@ function createLocalHubServer({
           actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
         })).filter((r) => {
           if (!r.title.trim()) return false;
-          const hay = `${r.source} ${r.title} ${r.detail}`;
+          const hay = [r.source, r.title, r.detail].join('. ');
           if (referencesDisallowedOptionOrTitle(hay)) return false;
           // Allow general Shopper refresh advice (e.g. "Run Upgrade Shopper again with a 20 ex budget") even when all saved options were over budget,
           // while still blocking any recommendation that names a blocked option/title!
@@ -2286,7 +2156,7 @@ function createLocalHubServer({
       }
       return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback, sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Goal triage failed' });
+      if (!signal.aborted) sendError(res, err, 'Goal triage failed');
     }
   });
 
@@ -2346,6 +2216,7 @@ function createLocalHubServer({
   }
 
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
@@ -2384,7 +2255,9 @@ function createLocalHubServer({
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab });
       const snapshot = summarizeBuildForAi(build, analysis, playstyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
-      const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
+      const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
+        ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
+        : formatShopperPlanForCoach(shopperPlan, bundleSimB);
       const simText = formatSimulationResultsForCoach(simulationResults);
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
@@ -2530,18 +2403,8 @@ function createLocalHubServer({
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
-      const rawCoachShots = Array.isArray(screenshots) ? screenshots : [];
-      if (rawCoachShots.length > 4) {
-        return res.status(400).json({ error: 'You can attach up to 4 screenshots per Build Coach turn.' });
-      }
-      const safeCoachShots = rawCoachShots.filter((s) => typeof s === 'string' && s.trim());
-      if (safeCoachShots.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
-        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
-      }
-      const coachShotErr = validateScreenshotAttachments(safeCoachShots);
-      if (coachShotErr) {
-        return res.status(400).json({ error: coachShotErr });
-      }
+      const { shots: safeCoachShots, error: coachShotErr } = readScreenshots({ screenshots }, 'Build Coach turn');
+      if (coachShotErr) return res.status(400).json({ error: coachShotErr });
       if (!hasKey) {
         if (cfg.aiMode === 'api') {
           return res.status(400).json({
@@ -2581,6 +2444,7 @@ function createLocalHubServer({
 1. PATH OF EXILE 2 (1.0) ONLY — never mix in PoE 1 mechanics.
 2. CALCULATE IN LOCAL PoB2 FIRST — NEVER GUESS DPS/EHP NUMBERS! When Local PoB2 Engine is AVAILABLE and exact verified numbers aren't already provided, include up to 6 entries in "simRequests" (up to 2 rounds):
    - { "kind": "whatif", "label": "...", "selectedSkillGroups": ["Main Skill"], "addNodeNames": [], "removeNodeNames": [], "anointNotable": "", "addSupportName": "", "removeSupportName": "", "gemChanges": [{ "action": "add|remove|swap|toggle|setLevel", "skillGroupName": "", "gemName": "", "replaceGemName": "", "level": 20, "quality": 20, "enabled": true }], "slot": "", "itemText": "", "items": [], "configOverrides": {}, "exportCode": false }
+     (swap: "gemName" is the NEW gem and "replaceGemName" the gem it replaces; toggle without a "gemName" switches the whole skill group)
    - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 }
@@ -2616,6 +2480,7 @@ Return STRICT JSON ONLY (no markdown fences):
           arbiterSlotIndex: councilArbiterSlotIndex,
           slots: Array.isArray(councilSlots) ? councilSlots : null,
           fetchImpl,
+          signal,
           expectJson: true,
           allowSimOnly: safeRound < 2,
         });
@@ -2638,6 +2503,7 @@ Return STRICT JSON ONLY (no markdown fences):
           screenshots: safeCoachShots,
           enableGeminiSearch: cfg.geminiSearchGrounding !== false,
           fetchImpl,
+          signal,
         });
         if (raw?.refused) {
           throw new Error(`${activeProvider} (${activeModel || 'default'}) refused the Build Coach request.`);
@@ -2659,9 +2525,9 @@ Return STRICT JSON ONLY (no markdown fences):
         : rawFallbackText;
       const canRequestMoreSims = safeRound < 2;
       const rawSims = canRequestMoreSims && Array.isArray(parsed?.simRequests)
-        ? parsed.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6)
+        ? parsed.simRequests.filter(isValidCoachSimRequest).slice(0, 6)
         : [];
-      const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build);
+      const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedMainSkills);
       const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
         ? parsed.clarifyingQuestions
@@ -2696,7 +2562,7 @@ Return STRICT JSON ONLY (no markdown fences):
         coachSimTurnBindings.delete(String(simFollowupToken).trim());
       }
       if (!answer && !safeClarifying.length && !rawSims.length) {
-        throw new Error('Build Coach returned an empty answer after completing all calculation rounds.');
+        throw new Error('Build Coach sent neither an answer nor a calculation the app can run. Please ask again.');
       }
       let safePlaystylePatch = null;
       if (parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
@@ -2737,7 +2603,7 @@ Return STRICT JSON ONLY (no markdown fences):
         searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build Coach failed' });
+      if (!signal.aborted) sendError(res, err, 'Build Coach failed');
     }
   });
 
@@ -2834,7 +2700,7 @@ Return STRICT JSON ONLY (no markdown fences):
       const { characterName = '', existingNotes = [], existingMemory = null, chatMessages = [], playstyle, allowProvider = false } = req.body || {};
       const safeMessages = (Array.isArray(chatMessages) ? chatMessages : []).slice(-30)
         .filter((m) => m && typeof m.text === 'string' && ['user', 'assistant'].includes(m.role))
-        .map((m) => ({ role: m.role, text: m.text.slice(0, 2400) }));
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 2400), at: typeof m.at === 'string' ? m.at : undefined }));
       const result = await consolidateBuildMemory({
         characterName, existingNotes, existingMemory, chatMessages: safeMessages, playstyle,
         cfg: configStore.load(), allowProvider: allowProvider === true, fetchImpl,

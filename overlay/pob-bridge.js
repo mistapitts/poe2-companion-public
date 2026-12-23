@@ -5,9 +5,15 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { app, BrowserWindow, clipboard, shell, ipcMain } = require('electron');
-const { looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild } = require('../hub/pob-parser');
-const { normalizeCharacterMemory, applyCoreProfilePatch } = require('../hub/coach-memory');
+const {
+  looksLikePobCode, resolvePobInputToXml, parsePobXml, extractPobQuestRewards, analyzeBuild,
+  hashCharacterName, isUnnamedCharacterLabel, unnamedCharacterLabel,
+} = require('../hub/pob-parser');
+const { normalizeCharacterMemory, applyCoreProfilePatch, upsertFeatureAnswer } = require('../hub/coach-memory');
 const { findPobInstallDir, isValidPob2Dir, invalidatePobDiscoveryCache } = require('./pob-engine');
+const { createClipboardIo } = require('./clipboard-io');
+
+const clipboardIo = createClipboardIo({ clipboard });
 
 const POB_LATEST_INSTALLER_URL =
   'https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest/download/PathOfBuildingCommunity-PoE2-Setup.exe';
@@ -172,6 +178,110 @@ function safeFileSlug(name = '') {
     .slice(0, 48) || 'exile';
 }
 
+const WINDOWS_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
+
+function sameCharacter(a, b) {
+  return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+}
+
+/**
+ * File name (without extension) that belongs to exactly one character. A name that survives slugging
+ * unchanged is used as is; any other name adds a hash of the full name, because "Hero" and "Hero_",
+ * or two names in the same non-Latin script, slug to the same text. "~" never occurs in a slug, so
+ * the two forms cannot meet either.
+ */
+function characterFileStem(name = '') {
+  const clean = String(name || '').trim();
+  const slug = safeFileSlug(clean);
+  if (slug === clean && !WINDOWS_DEVICE_NAME_RE.test(slug)) return slug;
+  const hash = crypto.createHash('sha256').update(clean.normalize('NFC').toLowerCase()).digest('hex').slice(0, 12);
+  return `${slug}~${hash}`;
+}
+
+function savedBuildOwner(build) {
+  return String(build?.characterName || '').trim() || `${build?.className || 'exile'}_${build?.level || 1}`;
+}
+
+// What PoB2 would keep as the hash of this build's character, or '' while nobody knows which one it is.
+function characterHashOf({ characterName, pobCharacterHash = '' }) {
+  return isUnnamedCharacterLabel(characterName) ? pobCharacterHash : hashCharacterName(characterName);
+}
+
+// A character never changes class and never loses levels.
+function isClearlyAnotherCharacter(build, saved) {
+  const otherClass = build.className !== saved.className && ![build.className, saved.className].some((name) => !name || name === 'Exile');
+  return otherClass || Number(build.level) < Number(saved.level);
+}
+
+function readJsonFile(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
+  }
+}
+
+function quickSkillKey(skill) {
+  return String(skill?.activeSkill?.name || skill?.label || '').trim().toLowerCase();
+}
+
+/**
+ * Re-reading the PoB2 XML knows nothing about the player's note-only quick edits, so put them back on
+ * top of the parsed build. A note for a skill group the XML does contain keeps that group's real
+ * index; only a skill the XML lacks stays a note that calculations must skip.
+ */
+function applyPendingQuickEdits(parsed, { gear = {}, skills = [] } = {}) {
+  const notes = new Map();
+  for (const skill of skills) {
+    const name = quickSkillKey(skill);
+    if (!name) continue;
+    notes.set(`${name}|${String(skill?.slot || '').trim().toLowerCase()}`, { ...skill, pendingNoteOnly: true, index: null });
+  }
+  const pendingSkills = [...notes.values()];
+  const merged = Array.isArray(parsed.skills) ? [...parsed.skills] : [];
+  const claimed = new Set();
+  const unmatched = [];
+  for (const note of pendingSkills) {
+    const name = quickSkillKey(note);
+    const slot = String(note.slot || '').trim().toLowerCase();
+    const findGroup = (needSlot) => merged.findIndex((group, i) => (
+      !claimed.has(i) &&
+      String(group?.activeSkill?.name || '').trim().toLowerCase() === name &&
+      (!needSlot || String(group?.slot || '').trim().toLowerCase() === slot)
+    ));
+    let at = findGroup(Boolean(slot));
+    if (at < 0 && slot) at = findGroup(false);
+    if (at < 0) {
+      unmatched.push(note);
+      continue;
+    }
+    claimed.add(at);
+    const { pendingNoteOnly, pendingId, ...edited } = note;
+    merged[at] = { ...merged[at], ...edited, index: merged[at].index, slot: merged[at].slot };
+  }
+  const hasPending = Object.keys(gear).length > 0 || pendingSkills.length > 0;
+  return {
+    equipped: { ...(parsed.equipped || {}), ...gear },
+    skills: [...unmatched, ...merged],
+    pendingQuickEdits: hasPending ? { gear, skills: pendingSkills } : null,
+  };
+}
+
+/**
+ * Quick gear edits recorded on a saved build. Versions before the edit log existed wrote the pasted
+ * item straight into its slot with the item name doubling as the base type, so an item like that which
+ * the XML does not have in the same slot is one of those edits.
+ */
+function pendingQuickGear(saved, parsed) {
+  if (saved.pendingQuickEdits) return { ...(saved.pendingQuickEdits.gear || {}) };
+  const gear = {};
+  for (const [slot, item] of Object.entries(saved.equipped || {})) {
+    const xmlItem = parsed.equipped?.[slot];
+    if (item?.name && item.name === item.baseType && xmlItem && xmlItem.name !== item.name) gear[slot] = item;
+  }
+  return gear;
+}
+
 function buildGuideSteps({ needsAuth }) {
   const steps = [
     {
@@ -241,6 +351,7 @@ class Pob2Bridge {
   constructor({ userDataDir, winInput, onBuildImported, onInstallProgress, shouldAutoClosePob }) {
     this.buildsDir = path.join(userDataDir, 'builds');
     fs.mkdirSync(this.buildsDir, { recursive: true });
+    this._returnSharedFilesToOwners();
     this.winInput = winInput;
     this.onBuildImported = onBuildImported;
     this.onInstallProgress = onInstallProgress;
@@ -273,6 +384,40 @@ class Pob2Bridge {
 
   setCustomDir(dir = '') {
     this.customDir = String(dir || '').trim();
+  }
+
+  _characterFile(name, ext) {
+    return path.join(this.buildsDir, characterFileStem(name) + ext);
+  }
+
+  /**
+   * Older versions gave similar character names one shared file. Move every such file to the name that
+   * belongs to the character recorded inside it, so nobody else's save can land on top of it.
+   */
+  _returnSharedFilesToOwners() {
+    const mtime = (file) => fs.statSync(file).mtimeMs;
+    for (const file of fs.readdirSync(this.buildsDir)) {
+      const ext = ['.memory.json', '.json'].find((suffix) => file.endsWith(suffix));
+      if (!ext) continue;
+      const from = path.join(this.buildsDir, file);
+      const saved = readJsonFile(from);
+      if (!saved?.characterName) continue;
+      const own = this._characterFile(saved.characterName, ext);
+      if (own.toLowerCase() === from.toLowerCase()) continue;
+      try {
+        const occupant = readJsonFile(own);
+        if (occupant && !sameCharacter(occupant.characterName, saved.characterName)) continue;
+        // Two files for one character: the newer one is current, the older one stays as a backup.
+        if (occupant && mtime(own) >= mtime(from)) {
+          fs.renameSync(from, `${from}.bak`);
+        } else {
+          if (occupant) fs.renameSync(own, `${own}.bak`);
+          fs.renameSync(from, own);
+        }
+      } catch {
+        // A locked file is left in place and retried on the next launch.
+      }
+    }
   }
 
   _registerGuideIpc() {
@@ -325,7 +470,8 @@ class Pob2Bridge {
     const charHintAtStart = this.currentCharacterHint;
     this.importInFlight = true;
     try {
-      const clip = String(clipOverride !== null ? clipOverride : (clipboard.readText() || '')).trim();
+      const clip = String(clipOverride !== null ? clipOverride : await clipboardIo.readText()).trim();
+      if (gen !== this.sessionGen || !this.sessionActive || this.completed) return false;
       if (clip) {
         if (looksLikePobCode(clip)) {
           if (manualTrigger) {
@@ -371,7 +517,8 @@ class Pob2Bridge {
       }
       return false;
     } finally {
-      this.importInFlight = false;
+      // A newer guide session owns the flag once it has started.
+      if (gen === this.sessionGen) this.importInFlight = false;
     }
   }
 
@@ -410,6 +557,7 @@ class Pob2Bridge {
               level: parsed.level || 1,
               className: parsed.ascendClassName || parsed.className || 'Exile',
               mainSkillName: parsed.mainSkillName || '',
+              pobCharacterHash: parsed.pobCharacterHash || '',
               importedAt: parsed.importedAt || null,
             };
           } catch {
@@ -436,16 +584,27 @@ class Pob2Bridge {
           overrideCharacterName: preservedCharName,
         });
         if (reparsed) {
+          const edits = applyPendingQuickEdits(reparsed, {
+            gear: pendingQuickGear(saved, reparsed),
+            skills: saved.pendingQuickEdits?.skills || [],
+          });
+          // Only what the XML describes is replaced; everything else on the saved build is the player's.
           const upgraded = {
+            ...saved,
             ...reparsed,
+            equipped: edits.equipped,
+            skills: edits.skills,
             characterName: preservedCharName || reparsed.characterName,
             importedAt: saved.importedAt || reparsed.importedAt,
             source: saved.source || reparsed.source,
             importSource: saved.importSource || '',
+            league: saved.league || reparsed.league || '',
             targetBuildInput: saved.targetBuildInput || '',
             targetBuildLabel: saved.targetBuildLabel || '',
             saveRev: Number(saved.saveRev || 0),
             rawXml: saved.rawXml,
+            ...(edits.pendingQuickEdits ? { pendingQuickEdits: edits.pendingQuickEdits } : {}),
+            quickSwapPendingReimport: Boolean(edits.pendingQuickEdits || saved.quickSwapPendingReimport),
           };
           this.saveBuild(upgraded);
           return upgraded;
@@ -510,17 +669,60 @@ class Pob2Bridge {
     return saved;
   }
 
+  /**
+   * Whose build an import is, compared with the character it is meant for: { name, isNamed, isOther }.
+   * PoB2 names no character, so the hash it keeps is compared with the characters this PC knows. Without
+   * a name or a hash, only another class or a lower level shows that the build is somebody else's.
+   */
+  identifyImport(build, expectedName = '') {
+    const expected = String(expectedName || '').trim();
+    const { explicitXmlCharacterName, pobCharacterHash: hash } = build;
+    const saved = expected ? readJsonFile(this._characterFile(expected, '.json')) : null;
+    const expectedHash = expected ? characterHashOf({ ...saved, characterName: expected }) : '';
+    let name = explicitXmlCharacterName;
+    if (!name && hash) {
+      name = hash === expectedHash ? expected : this.listSavedBuilds().find((item) => characterHashOf(item) === hash)?.characterName;
+    }
+    const isOther = Boolean(expected) && (name || (hash && expectedHash)
+      ? !sameCharacter(name, expected)
+      : Boolean(saved) && isClearlyAnotherCharacter(build, saved));
+    if (expected && !isOther) return { name: expected, isNamed: true, isOther };
+    return { name: name || unnamedCharacterLabel(build), isNamed: Boolean(name) && !isUnnamedCharacterLabel(name), isOther };
+  }
+
+  hasSavedBuildOf(characterName) {
+    const hash = hashCharacterName(characterName);
+    return this.listSavedBuilds().some((item) => sameCharacter(item.characterName, characterName) || characterHashOf(item) === hash);
+  }
+
+  /** A build that was saved before anybody knew its character gets the real name once that is used. */
+  _claimUnnamedBuild(characterName) {
+    const hash = hashCharacterName(characterName);
+    const label = this.listSavedBuilds().find((item) => isUnnamedCharacterLabel(item.characterName) && item.pobCharacterHash === hash)?.characterName;
+    if (!label) return null;
+    const build = { ...readJsonFile(this._characterFile(label, '.json')), characterName };
+    if (typeof this.saveBuild(build) !== 'string') return null;
+    const [oldMemory, newMemory] = [label, characterName].map((name) => this._characterFile(name, '.memory.json'));
+    if (fs.existsSync(oldMemory) && !fs.existsSync(newMemory)) {
+      this._writeCharacterMemory({ ...this.loadCharacterMemory(label), characterName });
+      fs.rmSync(oldMemory);
+    }
+    fs.rmSync(this._characterFile(label, '.json'));
+    return build;
+  }
+
+  /** The player's agent may answer under the label a build had before its character got a name. */
+  _currentName(characterName) {
+    const hashStart = isUnnamedCharacterLabel(characterName) ? String(characterName).split('#')[1] : '';
+    if (!hashStart || fs.existsSync(this._characterFile(characterName, '.json'))) return characterName;
+    return this.listSavedBuilds().find((item) => characterHashOf(item).startsWith(hashStart))?.characterName || characterName;
+  }
+
   loadSavedBuild(characterName = '') {
     const requested = String(characterName || '').trim();
     if (requested) {
-      try {
-        const target = path.join(this.buildsDir, `${safeFileSlug(requested)}.json`);
-        const saved = JSON.parse(fs.readFileSync(target, 'utf8'));
-        if (String(saved?.characterName || '').trim().toLowerCase() !== requested.toLowerCase()) return null;
-        return this._upgradeSavedBuildIfStale(saved);
-      } catch {
-        return null;
-      }
+      const saved = readJsonFile(this._characterFile(requested, '.json')) || this._claimUnnamedBuild(requested);
+      return saved && sameCharacter(saved.characterName, requested) ? this._upgradeSavedBuildIfStale(saved) : null;
     }
     const list = this.listSavedBuilds();
     if (!list.length) return null;
@@ -533,15 +735,14 @@ class Pob2Bridge {
 
   saveBuild(build, { expectedSaveRev = null } = {}) {
     if (!build) return null;
-    const slug = safeFileSlug(build.characterName || `${build.className || 'exile'}_${build.level || 1}`);
-    const outPath = path.join(this.buildsDir, `${slug}.json`);
-    let existing = null;
-    try {
-      if (fs.existsSync(outPath)) {
-        existing = JSON.parse(fs.readFileSync(outPath, 'utf8'));
-      }
-    } catch {
-      existing = null;
+    const owner = savedBuildOwner(build);
+    const outPath = this._characterFile(owner, '.json');
+    const existing = readJsonFile(outPath);
+    if (existing && !sameCharacter(savedBuildOwner(existing), owner)) {
+      return {
+        ok: false,
+        error: `${path.basename(outPath)} already holds the saved build of ${savedBuildOwner(existing)}, so ${owner} was not saved over it.`,
+      };
     }
     const curRev = Number(existing?.saveRev || 0);
     if (expectedSaveRev !== null && expectedSaveRev !== undefined && Number(expectedSaveRev) !== curRev) {
@@ -570,7 +771,7 @@ class Pob2Bridge {
     }
     const updated = { ...existing };
     for (const [k, v] of Object.entries(fieldPatch)) {
-      if (k === 'saveRev' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (k === 'saveRev' || k === 'characterName' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (k === 'equippedSlot' && v && typeof v === 'object' && v.slot) {
         updated.equipped = { ...(updated.equipped || {}), [v.slot]: v.item };
         continue;
@@ -578,7 +779,7 @@ class Pob2Bridge {
       updated[k] = v;
     }
     const res = this.saveBuild(updated, { expectedSaveRev: curRev });
-    if (res && typeof res === 'object' && res.stale) return res;
+    if (res && typeof res === 'object') return res;
     return { ok: true, build: updated, saveRev: updated.saveRev };
   }
 
@@ -588,23 +789,35 @@ class Pob2Bridge {
     }, characterName);
   }
 
-  loadCharacterMemory(characterName = '') {
-    const defaults = this.getDefaultMemory(characterName);
-    if (!characterName) return defaults;
-    const slug = safeFileSlug(characterName);
-    const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
-    if (!fs.existsSync(memPath)) return defaults;
-    try {
-      const saved = JSON.parse(fs.readFileSync(memPath, 'utf8').replace(/^\uFEFF/, ''));
-      if (saved.characterName && String(saved.characterName).trim().toLowerCase() !== String(characterName).trim().toLowerCase()) return defaults;
-      return normalizeCharacterMemory(saved, characterName);
-    } catch {
-      return defaults;
+  loadCharacterMemory(requestedName = '') {
+    const characterName = this._currentName(requestedName);
+    const saved = characterName ? readJsonFile(this._characterFile(characterName, '.memory.json')) : null;
+    if (!saved || (saved.characterName && !sameCharacter(saved.characterName, characterName))) {
+      return this.getDefaultMemory(characterName);
     }
+    return normalizeCharacterMemory(saved, characterName);
   }
 
-  saveCharacterMemory(characterName = '', patch = {}) {
+  _writeCharacterMemory(memory) {
+    const memPath = this._characterFile(memory.characterName, '.memory.json');
+    const occupant = readJsonFile(memPath)?.characterName;
+    if (occupant && !sameCharacter(occupant, memory.characterName)) {
+      throw new Error('Cannot save this character’s memory because its file name conflicts with a different character.');
+    }
+    const tmp = `${memPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(memory, null, 2), 'utf8');
+    fs.renameSync(tmp, memPath);
+  }
+
+  saveCharacterMemory(requestedName = '', patch = {}) {
+    const characterName = this._currentName(requestedName);
     const cur = this.loadCharacterMemory(characterName);
+    if (Object.hasOwn(patch, 'upsertFeatureAnswer')) {
+      if (!String(characterName).trim()) throw new Error('An agent answer needs the character it belongs to.');
+      const next = upsertFeatureAnswer(cur, patch.upsertFeatureAnswer);
+      if (next !== cur) this._writeCharacterMemory(next);
+      return next;
+    }
     const hasGoalUpdate = Object.hasOwn(patch, 'goalUpdate');
     const hasGoalUndo = Object.hasOwn(patch, 'undoGoalUpdate');
     const { goalUpdate, undoGoalUpdate, goalChange: _priorGoalChange, ...ordinaryPatch } = patch;
@@ -704,7 +917,19 @@ class Pob2Bridge {
         ? Number(incomingMsg.answerRevision)
         : 0;
       const incomingAnsweredMs = incomingMsg.answeredAt ? (Date.parse(incomingMsg.answeredAt) || 0) : 0;
-      const prevRevMeta = qid ? deliveredRevs[qid] : null;
+      // A whole-chat save stores answers without touching the revision log, so the stored answer itself
+      // counts too; otherwise a late replay of an older revision could still replace it.
+      const storedFinal = qid
+        ? [...nextMsgs, ...nextArchive].find((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid)
+        : null;
+      const prevRevMeta = [
+        qid ? deliveredRevs[qid] : null,
+        storedFinal && {
+          rev: Number(storedFinal.answerRevision) || 0,
+          answeredAtMs: Date.parse(storedFinal.answeredAt || '') || 0,
+          versionKey: answerVersionKey(storedFinal),
+        },
+      ].filter(Boolean).sort((a, b) => (b.rev - a.rev) || (b.answeredAtMs - a.answeredAtMs))[0] || null;
       const hasFinalStoredNow = Boolean(
         qid && (
           nextMsgs.some((m) => m && m.role === 'assistant' && !m.pendingLocalAgent && String(m.questionId || '').trim() === qid && String(m.text || '').trim()) ||
@@ -744,7 +969,7 @@ class Pob2Bridge {
         };
       };
       const idx = qid
-        ? nextMsgs.findIndex((m) => m && m.role === 'assistant' && (String(m.questionId || '').trim() === qid || String(m.text || '').includes(qid)))
+        ? nextMsgs.findIndex((m) => m && m.role === 'assistant' && String(m.questionId || '').trim() === qid)
         : -1;
       // Only non-pending archived assistant entries count as already delivered!
       const archivedFinal = qid
@@ -1321,6 +1546,8 @@ class Pob2Bridge {
       localFeedbackLog: !isAtomicLocalAgentUpsert && Array.isArray(patch.localFeedbackLog)
         ? patch.localFeedbackLog.slice(-40)
         : cur.localFeedbackLog,
+      // Written only through upsertFeatureAnswer, so an older snapshot can never roll answers back.
+      featureAnswers: cur.featureAnswers,
     }, characterName || cur.characterName);
     // Transport-only commands and undo snapshots must not become part of durable character memory.
     delete next.goalUpdate;
@@ -1331,18 +1558,7 @@ class Pob2Bridge {
     delete next.clearChatExplicit;
     delete next.isDreamConsolidation;
     delete next.expectedMemoryUpdatedAt;
-    const slug = safeFileSlug(next.characterName);
-    const memPath = path.join(this.buildsDir, `${slug}.memory.json`);
-    if (fs.existsSync(memPath)) {
-      let existing;
-      try { existing = JSON.parse(fs.readFileSync(memPath, 'utf8').replace(/^\uFEFF/, '')); } catch { /* preserve prior recovery behavior */ }
-      if (existing?.characterName && String(existing.characterName).trim().toLowerCase() !== String(next.characterName).trim().toLowerCase()) {
-        throw new Error('Cannot save this character’s memory because its file name conflicts with a different character.');
-      }
-    }
-    const tmp = `${memPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
-    fs.renameSync(tmp, memPath);
+    this._writeCharacterMemory(next);
     if (!goalChange) return next;
     if (!goalChange.undone) {
       goalChange.expectedCoreProfile = structuredClone(next.coreProfile);
@@ -1715,18 +1931,25 @@ class Pob2Bridge {
   async _handleCapturedXml(xmlText, sourceLabel = 'clipboard', charHint = this.currentCharacterHint, expectedGen = this.sessionGen) {
     if (!xmlText || this.completed || !this.sessionActive || expectedGen !== this.sessionGen) return false;
     const expectedCharNorm = String(charHint || '').trim().toLowerCase();
-    const build = parsePobXml(xmlText, { characterNameHint: charHint });
+    const build = parsePobXml(xmlText);
     if (!build) return false;
     // Re-check session generation & expected character identity before durable persistence!
     if (this.completed || !this.sessionActive || expectedGen !== this.sessionGen) return false;
     const currentHintNorm = String(this.currentCharacterHint || '').trim().toLowerCase();
     if (expectedCharNorm && currentHintNorm && expectedCharNorm !== currentHintNorm) return false;
-    if (expectedCharNorm && build.explicitXmlCharacterName && build.explicitXmlCharacterName.toLowerCase() !== expectedCharNorm) {
-      // Preserve explicit XML character identity without overwriting another character's slot
-      build.characterName = build.explicitXmlCharacterName;
+    charHint ||= this.currentCharacterHint;
+    // The build may belong to a character that is not the active one. It must not replace the active one's saved
+    // build, and its linked target guide lives on its own, so carry that over here instead of in the renderer.
+    const owner = this.identifyImport(build, charHint);
+    build.characterName = owner.name;
+    const previous = this.loadSavedBuild(build.characterName);
+    if (previous) {
+      build.targetBuildInput = previous.targetBuildInput || '';
+      build.targetBuildLabel = previous.targetBuildLabel || '';
     }
 
-    this.saveBuild(build);
+    const saved = this.saveBuild(build);
+    if (typeof saved !== 'string') throw new Error(saved?.error || 'Could not save the imported build.');
     this.completed = true;
     this.importedName = build.characterName;
     let autoClosedPob = false;
@@ -1747,10 +1970,11 @@ class Pob2Bridge {
     const gearSummary = gearCount > 0
       ? `${gearCount} gear slot${gearCount === 1 ? '' : 's'}`
       : '0 gear slots — make sure you clicked "Items and Skills" in PoB2!';
-    this.completedMessage = autoClosedPob
+    const otherNote = owner.isOther ? ` This is not ${charHint}, so the saved build of ${charHint} stays as it is.` : '';
+    this.completedMessage = (autoClosedPob
       ? `${leadBadge} ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${gearSummary}, ${build.skills.length} skill groups) and closed Path of Building 2!`
       : `${leadBadge} ${build.characterName} (Lvl ${build.level} ${build.ascendClassName || build.className}, ${gearSummary}, ${build.skills.length} skill groups)! ` +
-        'You can save this profile in PoB if you want, or just close PoB without saving. Future updates take 4 quick clicks (~10s)!';
+        'You can save this profile in PoB if you want, or just close PoB without saving. Future updates take 4 quick clicks (~10s)!') + otherNote;
     this._pushGuideState();
 
     const analysis = analyzeBuild(build);
@@ -1785,6 +2009,12 @@ class Pob2Bridge {
     if (activeGen !== this.sessionGen) return { ok: false, error: 'Superseded by a newer guide session.' };
     if (!launched.ok) return launched;
 
+    // Take the clipboard baseline before the session goes live, sequence number first: a Copy that
+    // lands between the two reads then still counts as new on the next check.
+    const baselineSeq = await this._readClipboardSequence();
+    const baselineText = await clipboardIo.readText();
+    if (activeGen !== this.sessionGen) return { ok: false, error: 'Superseded by a newer guide session.' };
+
     const alreadyAuthed = isPobAuthenticated(this.customDir);
     this.steps = buildGuideSteps({ needsAuth: !alreadyAuthed });
     this.stepIndex = 0;
@@ -1793,12 +2023,11 @@ class Pob2Bridge {
     this.statusMessage = '';
     this.statusTone = '';
     this.importedName = '';
+    this.importInFlight = false;
     this.sessionActive = true;
     this.lastBoundsKey = '';
-    this.lastClipboardSnapshot = clipboard.readText() || '';
-    this.lastClipSeq = typeof this.winInput?.getClipboardSequenceNumber === 'function'
-      ? await this.winInput.getClipboardSequenceNumber().catch(() => null)
-      : null;
+    this.lastClipSeq = baselineSeq;
+    this.lastClipboardSnapshot = baselineText;
     this._snapshotBuildFiles();
     this._createGuideWindow();
 
@@ -1844,46 +2073,63 @@ class Pob2Bridge {
 
     // 2. Watch Settings.xml (auth completion), Clipboard (Generate -> Copy), and Builds/ folder (.xml save)
     if (this.watchTimer) clearInterval(this.watchTimer);
+    let watchTickRunning = false;
     this.watchTimer = setInterval(async () => {
-      if (!this.sessionActive || this.completed) return;
-
-      // Auto-advance Step 2 once PoB2 writes OAuth login to Settings.xml
-      const authIdx = this.steps.findIndex((s) => s.id === 'authorize');
-      if (authIdx >= 0 && this.stepIndex <= authIdx && isPobAuthenticated(this.customDir)) {
-        this.stepIndex = Math.min(this.steps.length - 1, authIdx + 1);
-        this._pushGuideState();
+      // One check at a time: the clipboard is read asynchronously, so a slow read must not let a
+      // second tick import the same copy twice.
+      if (watchTickRunning) return;
+      watchTickRunning = true;
+      try {
+        await this._watchTick(activeGen);
+      } finally {
+        watchTickRunning = false;
       }
-
-      // Skip clipboard poll while an import/fetch is already running (so we never drop a 2nd copy or show a false error!)
-      if (this.importInFlight || activeGen !== this.sessionGen) return;
-
-      // Check clipboard via Win32 GetClipboardSequenceNumber (catches Copy EVEN IF identical code was already on clipboard!)
-      // with text-diff fallback if helper sequence counter is unavailable.
-      const curSeq = typeof this.winInput?.getClipboardSequenceNumber === 'function'
-        ? await this.winInput.getClipboardSequenceNumber().catch(() => null)
-        : null;
-      if (this.importInFlight || activeGen !== this.sessionGen) return;
-      const clip = clipboard.readText() || '';
-      const seqChanged = curSeq !== null && this.lastClipSeq !== null && curSeq !== this.lastClipSeq;
-      const textChanged = Boolean(clip && clip !== this.lastClipboardSnapshot);
-      if (seqChanged || textChanged) {
-        if (curSeq !== null) this.lastClipSeq = curSeq;
-        this.lastClipboardSnapshot = clip;
-        if (clip && looksLikePobCode(clip)) {
-          const ok = await this.importFromClipboardNow({ manualTrigger: false, clipOverride: clip });
-          if (ok || activeGen !== this.sessionGen || this.completed) return;
-          // Show visible feedback instead of silently swallowing errors!
-          this.statusMessage = 'Detected a copied link/code but could not decode it — click Generate → Copy (raw code) or click "Import Copied Build" below to retry.';
-          this.statusTone = 'error';
-          this._pushGuideState();
-        }
-      }
-
-      // Also watch PoB2's active Builds/ folder in case user prefers saving with Ctrl+S
-      if (await this._checkBuildsFolderForChanges(activeGen, this.currentCharacterHint)) return;
     }, 750);
 
     return { ok: true, alreadyRunning: launched.alreadyRunning };
+  }
+
+  // Win32 clipboard sequence number; null when the native helper cannot supply it.
+  async _readClipboardSequence() {
+    if (typeof this.winInput?.getClipboardSequenceNumber !== 'function') return null;
+    return this.winInput.getClipboardSequenceNumber().catch(() => null);
+  }
+
+  async _watchTick(activeGen) {
+    const isLive = () => this.sessionActive && !this.completed && activeGen === this.sessionGen;
+    if (!isLive()) return;
+
+    // Auto-advance Step 2 once PoB2 writes OAuth login to Settings.xml
+    const authIdx = this.steps.findIndex((s) => s.id === 'authorize');
+    if (authIdx >= 0 && this.stepIndex <= authIdx && isPobAuthenticated(this.customDir)) {
+      this.stepIndex = Math.min(this.steps.length - 1, authIdx + 1);
+      this._pushGuideState();
+    }
+
+    // The sequence number catches a Copy even when the same code was already on the clipboard; the
+    // text comparison covers a missing helper.
+    const curSeq = await this._readClipboardSequence();
+    const clip = await clipboardIo.readText();
+    // Leave the baseline alone while a manual import is running, so a copy made meanwhile is still
+    // seen as new afterwards.
+    if (!isLive() || this.importInFlight) return;
+    const seqChanged = curSeq !== null && this.lastClipSeq !== null && curSeq !== this.lastClipSeq;
+    const textChanged = Boolean(clip && clip !== this.lastClipboardSnapshot);
+    if (seqChanged || textChanged) {
+      if (curSeq !== null) this.lastClipSeq = curSeq;
+      this.lastClipboardSnapshot = clip;
+      if (clip && looksLikePobCode(clip)) {
+        const ok = await this.importFromClipboardNow({ manualTrigger: false, clipOverride: clip });
+        if (ok || !isLive()) return;
+        // Show visible feedback instead of silently swallowing errors!
+        this.statusMessage = 'Detected a copied link/code but could not decode it — click Generate → Copy (raw code) or click "Import Copied Build" below to retry.';
+        this.statusTone = 'error';
+        this._pushGuideState();
+      }
+    }
+
+    // Also watch PoB2's active Builds/ folder in case user prefers saving with Ctrl+S
+    await this._checkBuildsFolderForChanges(activeGen, this.currentCharacterHint);
   }
 
   stopGuideSession() {
@@ -1918,6 +2164,7 @@ class Pob2Bridge {
 
 module.exports = {
   Pob2Bridge,
+  applyPendingQuickEdits,
   buildGuideSteps,
   findPobExecutable,
   isPobAuthenticated,

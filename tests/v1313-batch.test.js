@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const ROOT = path.resolve(__dirname, '..');
 const { readPoe2DialogueLogStatus, vkCodeToKeyLabel } = require('../overlay/verisium-tracker');
@@ -92,7 +93,9 @@ test('v1.3.13 Cross-Model Audit Fixes: HWND_MESSAGE clipboard owner, multi-forma
   assert.ok(cs.includes('HWND_MESSAGE') && cs.includes('GetClipboardOwnerHwnd'), 'Clipboard write must use a real HWND_MESSAGE owner window');
   assert.ok(cs.includes('SnapshotClipboardFormatsWithRetry') && cs.includes('RestoreClipboardFormatsIfUnchanged'), 'Chat macro must preserve & restore all HGLOBAL clipboard formats');
   assert.ok(cs.includes('ExcludeClipboardContentFromMonitorProcessing') && cs.includes('SleepWithMessagePump(450)'), 'Chat macro must exclude from clipboard history and wait 450ms before restore');
-  assert.ok(!cs.includes('"SnippingTool"'), 'IsSnipToolProcessActive must check only ScreenClippingHost');
+  // Windows 11 draws the region picker inside SnippingTool.exe, which also owns the editor window.
+  assert.match(cs, /SnipProcessNames = \{ "ScreenClippingHost", "SnippingTool", "ScreenSketch" \}/);
+  assert.match(cs, /pickerOnly \|\| IsSnipOverlayWindow\(hWnd\)/, 'An open Snipping Tool editor must not count as an active snip');
 
   const winInputSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'win-input.js'), 'utf8');
   assert.ok(winInputSrc.includes("res?.value === 'sent'"), 'sendChatCommand must only return ok:true when helper replies sent');

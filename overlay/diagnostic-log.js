@@ -1,14 +1,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { redactText, isSecretKey, isIdentityKey, isNestedIdentityKey } = require('../hub/privacy-sanitizer');
 
 const MAX_DIAGNOSTIC_EVENTS = 250;
 const MAX_DETAIL_LEN = 320;
 const MAX_BUNDLE_JSON_BYTES = 110_000;
-
-const SECRET_KEY_RE =
-  /(api[_-]?key|passphrase|password|secret|token|cookie|authorization|bearer|credential|poesessid|rawxml|raw_xml|clientsecret|client_secret|whisper|email|account|charactername|playername|charname|activechar|buildcard|notes|customurl|huburl|webhook|savedbuildpath|savedbuildfile|buildfile|buildsdir|pobfilepath|clientlogpath|installdir|customdir|filePath)/i;
-const SAFE_METADATA_KEYS = new Set(['hasrawxml', 'rawxmllength']);
 
 const ALLOWLISTED_CONFIG_KEYS = new Set([
   'onlyShowInPoe2',
@@ -29,62 +26,40 @@ const ALLOWLISTED_CONFIG_KEYS = new Set([
   'pobLastRunMs',
 ]);
 
-function redactSecretStrings(raw) {
-  let s = String(raw == null ? '' : raw);
-  if (!s) return s;
-  // Redact common provider API keys (OpenAI, Anthropic, xAI, Gemini, GitHub, ephemeral realtime keys)
-  s = s.replace(/\b(sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g, '[REDACTED_KEY]');
-  // Redact bare JWT tokens
-  s = s.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]');
-  // Redact Bearer / Authorization headers & PoE session cookies
-  s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]');
-  s = s.replace(/(POESESSID\s*=\s*)[^\s;,"']+/gi, '$1[REDACTED]');
-  // Redact emails & GGG account handles (Name#1234)
-  s = s.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
-  s = s.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[REDACTED_ACCOUNT]');
-  // Strip credentials/query strings from URLs
-  s = s.replace(/(https?:\/\/)[^@\s/]+@/gi, '$1[REDACTED]@');
-  s = s.replace(/(https?:\/\/[^\s?#]+)\?[^\s"'\])}>]+/gi, '$1?[REDACTED_QUERY]');
-  // Redact inline key/value pairs (handles quoted multi-word passphrases and unquoted values cleanly)
-  s = s.replace(
-    /((?:ownerToken|squadPassphrase|passphrase|password|passwd|pwd|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,}\]\s]+)/gi,
-    '$1[REDACTED]'
-  );
-  // Anonymize ANY Windows / macOS / Linux username (including usernames with spaces!) inside file paths for privacy
-  s = s.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/:\r\n"',}\]]+/gi, '$1<USER>');
-  s = s.replace(/(\/Users\/|\/home\/)[^/:\r\n"',}\]]+/g, '$1<USER>');
-  // Redact character-identifying saved build filenames (e.g. builds/MyHero.json or Builds\MyHero.xml)
-  s = s.replace(/((?:^|[\\/])builds[\\/])[^\\/:\r\n"',}\]]+\.(?:json|xml)/gi, '$1<BUILD_FILE>');
+const OS_USERNAMES = (() => {
   try {
-    const user = os.userInfo()?.username;
-    if (user && user.length >= 2) {
-      const escUser = user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      s = s.replace(new RegExp(`([A-Za-z]:[\\\\/]+Users[\\\\/]+)${escUser}(?=[\\\\/]|$)`, 'gi'), '$1<USER>');
-    }
+    return [os.userInfo().username];
   } catch {
-    // ignore
+    return [];
   }
-  return s;
+})();
+
+/** `names` are the character names this PC knows about; they are removed wherever they appear. */
+function redactSecretStrings(raw, names = []) {
+  return redactText(raw, { names, usernames: OS_USERNAMES, style: 'log' });
 }
 
-function sanitizeValue(val, depth = 0, keyName = '') {
+function sanitizeValue(val, depth = 0, keyName = '', { names = [], identity = false } = {}) {
   if (val == null) return val;
   const kLow = keyName ? String(keyName).toLowerCase() : '';
   const isSafeTypedMeta =
     (kLow === 'hasrawxml' && typeof val === 'boolean') ||
     (kLow === 'rawxmllength' && typeof val === 'number' && Number.isFinite(val) && val >= 0);
-  if (keyName && !isSafeTypedMeta && SECRET_KEY_RE.test(keyName)) {
+  const hidesText = typeof val === 'string' && (isIdentityKey(keyName) || (identity && (!keyName || isNestedIdentityKey(keyName))));
+  if (hidesText || (keyName && !isSafeTypedMeta && isSecretKey(keyName))) {
     const hasContent = typeof val === 'string' ? val.trim().length > 0 : Boolean(val);
     return hasContent ? '[REDACTED:SET]' : '[REDACTED:EMPTY]';
   }
   if (typeof val === 'string') {
-    const cleaned = redactSecretStrings(val);
+    const cleaned = redactSecretStrings(val, names);
     return cleaned.length > 800 ? `${cleaned.slice(0, 800)}...[truncated ${cleaned.length} chars]` : cleaned;
   }
   if (typeof val === 'number' || typeof val === 'boolean') return val;
   if (depth >= 5) return '[MAX_DEPTH]';
+  // `character: { name, level }` and `characters: ['A', 'B']` keep their shape but lose the names.
+  const inner = { names, identity: isIdentityKey(keyName) || (identity && Array.isArray(val)) };
   if (Array.isArray(val)) {
-    const capped = val.slice(0, 60).map((item) => sanitizeValue(item, depth + 1, ''));
+    const capped = val.slice(0, 60).map((item) => sanitizeValue(item, depth + 1, '', inner));
     if (val.length > 60) capped.push(`...(+${val.length - 60} more items)`);
     return capped;
   }
@@ -92,11 +67,11 @@ function sanitizeValue(val, depth = 0, keyName = '') {
     const out = {};
     const keys = Object.keys(val).slice(0, 80);
     for (const k of keys) {
-      out[k] = sanitizeValue(val[k], depth + 1, k);
+      out[redactSecretStrings(k, names)] = sanitizeValue(val[k], depth + 1, k, inner);
     }
     return out;
   }
-  return redactSecretStrings(String(val));
+  return redactSecretStrings(String(val), names);
 }
 
 function summarizeCharacterProgress(progressMap = {}) {
@@ -120,18 +95,19 @@ function summarizeCharacterProgress(progressMap = {}) {
   return out;
 }
 
-function summarizeSavedBuild(build) {
+function summarizeSavedBuild(build, names = []) {
   if (!build || typeof build !== 'object') return null;
+  const clean = (value, max) => redactSecretStrings(String(value || ''), names).slice(0, max);
   const skills = Array.isArray(build.skills) ? build.skills : [];
   const equippedList = Array.isArray(build.items)
     ? build.items
     : (build.equipped && typeof build.equipped === 'object' ? Object.entries(build.equipped).map(([slot, it]) => ({ slot, ...(it || {}) })) : []);
   return {
     hasCharacterName: Boolean(build.characterName || build.name),
-    className: build.className ? redactSecretStrings(String(build.className)).slice(0, 48) : null,
-    ascendancy: (build.ascendClassName || build.ascendancy) ? redactSecretStrings(String(build.ascendClassName || build.ascendancy)).slice(0, 48) : null,
+    className: build.className ? clean(build.className, 48) : null,
+    ascendancy: (build.ascendClassName || build.ascendancy) ? clean(build.ascendClassName || build.ascendancy, 48) : null,
     level: typeof build.level === 'number' ? build.level : null,
-    source: build.source ? redactSecretStrings(String(build.source)).slice(0, 40) : null,
+    source: build.source ? clean(build.source, 40) : null,
     updatedAt: (() => {
       const rawTs = build.importedAt || build.updatedAt;
       if (!rawTs || typeof rawTs !== 'string') return null;
@@ -140,42 +116,42 @@ function summarizeSavedBuild(build) {
     })(),
     hasRawXml: Boolean(build.rawXml && String(build.rawXml).length > 50),
     rawXmlLength: build.rawXml ? String(build.rawXml).length : 0,
-    mainSkill: (build.mainSkillName || build.mainSkill) ? redactSecretStrings(String(build.mainSkillName || build.mainSkill)).slice(0, 64) : null,
+    mainSkill: (build.mainSkillName || build.mainSkill) ? clean(build.mainSkillName || build.mainSkill, 64) : null,
     selectedMainSkills: Array.isArray(build.selectedMainSkills)
-      ? build.selectedMainSkills.slice(0, 8).map((s) => redactSecretStrings(String(s || '')).slice(0, 64))
+      ? build.selectedMainSkills.slice(0, 8).map((s) => clean(s, 64))
       : [],
     passiveCount: Number(build.passiveNodeCount) || (Array.isArray(build.passiveNodes) ? build.passiveNodes.length : (Number(build.passiveCount) || 0)),
-    stats: sanitizeValue(build.stats || {}, 1),
+    stats: sanitizeValue(build.stats || {}, 1, '', { names }),
     skillGroupCount: skills.length,
     skills: skills.slice(0, 18).map((s) => ({
       index: Number(s?.index) || null,
-      name: redactSecretStrings(String(s?.displayLabel || s?.activeSkill?.name || s?.mainSkill || s?.name || s?.label || '')).slice(0, 64),
+      name: clean(s?.displayLabel || s?.activeSkill?.name || s?.mainSkill || s?.name || s?.label, 64),
       enabled: s?.enabled !== false,
       gemCount: Array.isArray(s?.gems) ? s.gems.length : ((s?.activeSkill ? 1 : 0) + (Array.isArray(s?.supports) ? s.supports.length : 0)),
       supports: Array.isArray(s?.supports)
-        ? s.supports.slice(0, 8).map((sp) => redactSecretStrings(String(typeof sp === 'object' && sp ? (sp.name || sp.skillId || '') : (sp || ''))).slice(0, 48)).filter(Boolean)
+        ? s.supports.slice(0, 8).map((sp) => clean(typeof sp === 'object' && sp ? (sp.name || sp.skillId) : sp, 48)).filter(Boolean)
         : [],
     })),
     equippedSlotCount: equippedList.length,
     equippedSlots: equippedList.slice(0, 20).map((it) => ({
-      slot: redactSecretStrings(String(it?.slot || '')).slice(0, 32),
-      rarity: redactSecretStrings(String(it?.rarity || '')).slice(0, 24),
+      slot: clean(it?.slot, 32),
+      rarity: clean(it?.rarity, 24),
       modCount: Array.isArray(it?.mods) ? it.mods.filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).length : 0,
     })),
   };
 }
 
-function sanitizeClientConfigForLog(cfg = {}) {
+function sanitizeClientConfigForLog(cfg = {}, names = []) {
   const out = {};
   if (!cfg || typeof cfg !== 'object') return out;
   // Strict allowlist: never export free-text notes, buildCard, custom whisper templates, custom URLs, or personal file paths.
   for (const key of ALLOWLISTED_CONFIG_KEYS) {
     if (Object.prototype.hasOwnProperty.call(cfg, key)) {
-      out[key] = sanitizeValue(cfg[key], 1, key);
+      out[key] = sanitizeValue(cfg[key], 1, key, { names });
     }
   }
   if (cfg.hotkeys && typeof cfg.hotkeys === 'object') {
-    out.hotkeys = sanitizeValue(cfg.hotkeys, 1, 'hotkeys');
+    out.hotkeys = sanitizeValue(cfg.hotkeys, 1, 'hotkeys', { names });
   }
   if (cfg.zoneGuideOptions && typeof cfg.zoneGuideOptions === 'object') {
     out.zoneGuideOptions = {
@@ -205,18 +181,18 @@ function sanitizeClientConfigForLog(cfg = {}) {
   return out;
 }
 
-function sanitizeEventEntry(raw) {
+function sanitizeEventEntry(raw, names = []) {
   if (!raw || typeof raw !== 'object') return null;
   const entry = {
     ts: typeof raw.ts === 'string' ? raw.ts.slice(0, 32) : new Date().toISOString(),
-    source: redactSecretStrings(String(raw.source || 'app')).slice(0, 24),
-    action: redactSecretStrings(String(raw.action || 'event')).slice(0, 64),
+    source: redactSecretStrings(String(raw.source || 'app'), names).slice(0, 24),
+    action: redactSecretStrings(String(raw.action || 'event'), names).slice(0, 64),
   };
   if (raw.detail !== null && raw.detail !== undefined) {
     if (typeof raw.detail === 'string') {
-      entry.detail = redactSecretStrings(raw.detail).slice(0, MAX_DETAIL_LEN);
+      entry.detail = redactSecretStrings(raw.detail, names).slice(0, MAX_DETAIL_LEN);
     } else {
-      entry.detail = sanitizeValue(raw.detail, 1);
+      entry.detail = sanitizeValue(raw.detail, 1, '', { names });
     }
   }
   return entry;
@@ -266,12 +242,12 @@ function fitBundleToByteCap(bundle, maxBytes = MAX_BUNDLE_JSON_BYTES) {
   });
 }
 
-function sanitizeRuntimeForLog(runtime = {}) {
+function sanitizeRuntimeForLog(runtime = {}, names = []) {
   if (!runtime || typeof runtime !== 'object') return {};
   const pobSt = runtime.pobStatus && typeof runtime.pobStatus === 'object' ? runtime.pobStatus : null;
   const engSt = runtime.pobEngineStatus && typeof runtime.pobEngineStatus === 'object' ? runtime.pobEngineStatus : null;
   return {
-    currentZone: runtime.currentZone ? redactSecretStrings(String(runtime.currentZone)).slice(0, 120) : null,
+    currentZone: runtime.currentZone ? redactSecretStrings(String(runtime.currentZone), names).slice(0, 120) : null,
     clientLogFound: Boolean(runtime.clientLogFound),
     poe2Running: Boolean(runtime.poe2Running),
     poe2Focused: Boolean(runtime.poe2Focused),
@@ -279,25 +255,26 @@ function sanitizeRuntimeForLog(runtime = {}) {
     pobStatus: pobSt ? {
       installed: Boolean(pobSt.installed),
       authenticated: Boolean(pobSt.authenticated),
-      hasSavedBuild: Boolean(pobSt.hasSavedBuild || pobSt.savedBuild),
+      hasSavedBuild: Array.isArray(pobSt.savedBuilds) && pobSt.savedBuilds.length > 0,
+      savedBuildCount: Array.isArray(pobSt.savedBuilds) ? pobSt.savedBuilds.length : 0,
+      hasBuildForCurrentCharacter: Boolean(pobSt.hasCurrentChar),
       stateCode: pobSt.stateCode ? String(pobSt.stateCode) : null,
-      version: pobSt.version ? String(pobSt.version) : null,
     } : null,
     pobEngineStatus: engSt ? {
       available: Boolean(engSt.available),
-      version: engSt.version ? String(engSt.version) : null,
-      reason: engSt.reason ? redactSecretStrings(String(engSt.reason)).slice(0, 200) : null,
+      version: engSt.pobVersion ? String(engSt.pobVersion) : null,
+      reason: engSt.reason ? redactSecretStrings(String(engSt.reason), names).slice(0, 200) : null,
     } : null,
   };
 }
 
-function sanitizeRendererStateForLog(rendererState = {}) {
+function sanitizeRendererStateForLog(rendererState = {}, names = []) {
   if (!rendererState || typeof rendererState !== 'object') return {};
   const allowed = {};
   const safeKeys = ['activeTab', 'guideSubTab', 'modalOpen', 'hudEditMode', 'currentZone', 'league', 'aiMode', 'aiProvider', 'pobLabLoaded', 'shopperLoaded', 'hasBuild'];
   for (const k of safeKeys) {
     if (rendererState[k] !== undefined) {
-      allowed[k] = sanitizeValue(rendererState[k], 1, k);
+      allowed[k] = sanitizeValue(rendererState[k], 1, k, { names });
     }
   }
   return allowed;
@@ -320,8 +297,10 @@ class DiagnosticLogRecorder {
       if (Array.isArray(parsed?.events)) {
         this.events = parsed.events
           .slice(-this.maxEvents)
-          .map(sanitizeEventEntry)
+          .map((event) => sanitizeEventEntry(event))
           .filter(Boolean);
+        // An older app version may have written character names here; write the cleaned list back.
+        if (JSON.stringify(this.events) !== JSON.stringify(parsed.events)) this._schedulePersist();
       }
     } catch {
       this.events = [];
@@ -378,7 +357,9 @@ class DiagnosticLogRecorder {
     runtime = {},
     savedBuild = null,
     rendererState = {},
+    knownNames = [],
   } = {}) {
+    const names = [...(Array.isArray(knownNames) ? knownNames : []), savedBuild?.characterName, rendererState?.characterName].filter(Boolean);
     const bundle = {
       schemaVersion: 2,
       requiresUserReview: true,
@@ -396,11 +377,11 @@ class DiagnosticLogRecorder {
         node: process.versions?.node || null,
         uptimeSec: Math.round(process.uptime()),
       },
-      runtime: sanitizeRuntimeForLog(runtime || {}),
-      savedConfig: sanitizeClientConfigForLog(clientConfig || {}),
-      savedBuild: summarizeSavedBuild(savedBuild),
-      rendererState: sanitizeRendererStateForLog(rendererState || {}),
-      recentActions: this.getEvents(200),
+      runtime: sanitizeRuntimeForLog(runtime || {}, names),
+      savedConfig: sanitizeClientConfigForLog(clientConfig || {}, names),
+      savedBuild: summarizeSavedBuild(savedBuild, names),
+      rendererState: sanitizeRendererStateForLog(rendererState || {}, names),
+      recentActions: this.getEvents(200).map((event) => sanitizeEventEntry(event, names)),
     };
 
     const text = fitBundleToByteCap(bundle, MAX_BUNDLE_JSON_BYTES);

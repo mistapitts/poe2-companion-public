@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const { parsePobXml, resolvePobInputToXml, buildUpgradeTradeQuery } = require('../hub/pob-parser');
 const { Pob2Bridge, isPobAuthenticated } = require('../overlay/pob-bridge');

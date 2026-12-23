@@ -8,6 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const EventEmitter = require('node:events');
 const childProcess = require('node:child_process');
+require('./helpers/isolated-env');
 
 const { Poe2TradeClient } = require('../hub/trade');
 const { buildUpgradeTradeQuery, analyzeBuild, summarizeBuildForAi } = require('../hub/pob-parser');
@@ -290,16 +291,16 @@ test('RC8 Memory, Dream, Clear Chat, Revised Inbox Answer, ClientLog character-r
     // 5. ClientLogWatcher emits explicit character-reset when switching Client.txt paths
     const logA = path.join(tmpDir, 'logA.txt');
     const logB = path.join(tmpDir, 'logB.txt');
-    fs.writeFileSync(logA, '', 'utf8');
+    fs.writeFileSync(logA, '2026/12/22 10:00:00 100 [INFO Client 1] : Alpha (Huntress) is now level 5\n', 'utf8');
     fs.writeFileSync(logB, '', 'utf8');
     const w = new ClientLogWatcher(logA);
     const resets = [];
     w.on('character-reset', (ev) => resets.push(ev));
     try {
       await w.start();
-      w.character = 'Alpha';
+      assert.equal(w.character?.name, 'Alpha');
       await w.setPath(logB);
-      assert.ok(resets.length >= 1, 'Switching Client.txt must emit explicit character-reset');
+      assert.equal(resets[0]?.reason, 'path-changed', 'Switching Client.txt must emit explicit character-reset');
       assert.equal(w.character, null);
     } finally {
       w.stop();

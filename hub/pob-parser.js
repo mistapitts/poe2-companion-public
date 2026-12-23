@@ -1,129 +1,132 @@
+const crypto = require('crypto');
 const zlib = require('zlib');
+const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 
-function isStructurallyValidPobXml(xmlText) {
-  if (typeof xmlText !== 'string') return false;
-  const s = xmlText.trim();
-  if (!s) return false;
-  const stack = [];
-  let rootSeen = false;
-  let hasBuild = false;
+const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+function decodeXmlEntities(str = '') {
+  // One pass, so "&amp;lt;" stays the literal text "&lt;" instead of being decoded twice.
+  return String(str).replace(/&(?:(amp|lt|gt|quot|apos)|#(\d{1,7})|#x([\da-fA-F]{1,6}));/g, (whole, name, dec, hex) => {
+    if (name) return XML_ENTITIES[name];
+    const code = dec ? Number(dec) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : whole;
+  });
+}
+
+const XML_OPEN_TAG_RE = /<([A-Za-z_][\w:.-]*)/y;
+const XML_ATTR_RE = /\s+([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+const XML_TAG_END_RE = /\s*(\/?)>/y;
+const XML_CLOSE_TAG_RE = /<\/([A-Za-z_][\w:.-]*)\s*>/y;
+// PoB2's settings file has the same root tag as a build but holds account sign-in data, so it is never accepted.
+const POB_ACCOUNT_DATA_RE = /^(?:Accounts|accessToken|refreshToken|lastToken|lastRefreshToken|sessionId|poesessid|clientSecret|password)$/i;
+
+// Reads a well-formed document into { name, attrs, children, text } nodes, or returns null. Everything that reads PoB2
+// data walks this tree instead of searching the raw text, so a tag that is only quoted inside CDATA, a comment, an
+// attribute or the player's notes is never taken for real build data. One forward pass, so hostile input stays linear.
+function parseXmlTree(s) {
+  const open = [];
+  let root = null;
   let i = 0;
-  const len = s.length;
-  while (i < len) {
+  const matchAt = (re, at) => {
+    re.lastIndex = at;
+    return re.exec(s);
+  };
+  while (i < s.length) {
+    const parent = open[open.length - 1];
     const lt = s.indexOf('<', i);
-    if (lt === -1) {
-      if (s.slice(i).trim().length > 0) return false;
-      break;
-    }
-    if (stack.length === 0 && s.slice(i, lt).trim().length > 0) {
-      return false;
-    }
+    const text = s.slice(i, lt === -1 ? s.length : lt);
+    if (parent) parent.text += decodeXmlEntities(text);
+    else if (text.trim()) return null;
+    if (lt === -1) break;
+
     if (s.startsWith('<!--', lt)) {
       const end = s.indexOf('-->', lt + 4);
-      if (end === -1) return false;
+      if (end === -1) return null;
       i = end + 3;
-      continue;
-    }
-    if (s.startsWith('<![CDATA[', lt)) {
-      if (stack.length === 0) return false;
+    } else if (s.startsWith('<![CDATA[', lt)) {
       const end = s.indexOf(']]>', lt + 9);
-      if (end === -1) return false;
+      if (end === -1 || !parent) return null;
+      parent.text += s.slice(lt + 9, end);
       i = end + 3;
-      continue;
-    }
-    if (s.startsWith('<?', lt)) {
+    } else if (s.startsWith('<?', lt)) {
       const end = s.indexOf('?>', lt + 2);
-      if (end === -1) return false;
+      if (end === -1) return null;
       i = end + 2;
-      continue;
-    }
-    if (s.startsWith('<!', lt)) {
-      return false;
-    }
-    if (s.startsWith('</', lt)) {
-      const end = s.indexOf('>', lt + 2);
-      if (end === -1) return false;
-      const rawClose = s.slice(lt + 2, end);
-      if (rawClose.includes('<')) return false;
-      const closeName = rawClose.trim();
-      if (!/^[A-Za-z_][\w:.-]*$/.test(closeName)) return false;
-      if (stack.length === 0 || stack[stack.length - 1] !== closeName) return false;
-      stack.pop();
-      i = end + 1;
-      continue;
-    }
-    // Opening or self-closing tag
-    let j = lt + 1;
-    let nameEnd = j;
-    while (nameEnd < len && /[A-Za-z0-9_:.-]/.test(s[nameEnd])) nameEnd += 1;
-    const tagName = s.slice(j, nameEnd);
-    if (!/^[A-Za-z_][\w:.-]*$/.test(tagName)) return false;
-    j = nameEnd;
-    let quote = null;
-    let tagClose = -1;
-    while (j < len) {
-      const ch = s[j];
-      if (quote) {
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-      } else if (ch === '<') {
-        return false;
-      } else if (ch === '>') {
-        tagClose = j;
-        break;
+    } else if (s.startsWith('</', lt)) {
+      const close = matchAt(XML_CLOSE_TAG_RE, lt);
+      if (!close || !parent || parent.name !== close[1]) return null;
+      open.pop();
+      i = XML_CLOSE_TAG_RE.lastIndex;
+    } else {
+      const tag = matchAt(XML_OPEN_TAG_RE, lt);
+      if (!tag || POB_ACCOUNT_DATA_RE.test(tag[1]) || (root && !parent)) return null;
+      const node = { name: tag[1], attrs: {}, children: [], text: '' };
+      i = XML_OPEN_TAG_RE.lastIndex;
+      for (let attr = matchAt(XML_ATTR_RE, i); attr; attr = matchAt(XML_ATTR_RE, i)) {
+        if (POB_ACCOUNT_DATA_RE.test(attr[1]) || Object.hasOwn(node.attrs, attr[1])) return null;
+        node.attrs[attr[1]] = decodeXmlEntities(attr[2] ?? attr[3]);
+        i = XML_ATTR_RE.lastIndex;
       }
-      j += 1;
-    }
-    if (tagClose === -1 || quote !== null) return false;
-    const rawAttrPart = s.slice(nameEnd, tagClose);
-    const trimmedAttr = rawAttrPart.trim();
-    const selfClosing = trimmedAttr.endsWith('/');
-    const attrsOnly = selfClosing ? trimmedAttr.slice(0, -1).trim() : trimmedAttr;
-    // Require strict well-formed XML attributes (quoted with "..." or '...' — reject unquoted attributes like level=50!)
-    if (attrsOnly.length > 0) {
-      if (rawAttrPart.length > 0 && !/\s/.test(rawAttrPart[0]) && !(trimmedAttr === '/')) return false;
-      let aPos = 0;
-      const aLen = attrsOnly.length;
-      while (aPos < aLen) {
-        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
-        if (aPos >= aLen) break;
-        const aNameStart = aPos;
-        while (aPos < aLen && /[A-Za-z0-9_:.-]/.test(attrsOnly[aPos])) aPos += 1;
-        const aName = attrsOnly.slice(aNameStart, aPos);
-        if (!/^[A-Za-z_][\w:.-]*$/.test(aName)) return false;
-        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
-        if (aPos >= aLen || attrsOnly[aPos] !== '=') return false;
-        aPos += 1;
-        while (aPos < aLen && /\s/.test(attrsOnly[aPos])) aPos += 1;
-        if (aPos >= aLen || (attrsOnly[aPos] !== '"' && attrsOnly[aPos] !== "'")) return false;
-        const qChar = attrsOnly[aPos];
-        aPos += 1;
-        const qEnd = attrsOnly.indexOf(qChar, aPos);
-        if (qEnd === -1) return false;
-        if (attrsOnly.slice(aPos, qEnd).includes('<')) return false;
-        aPos = qEnd + 1;
-        if (aPos < aLen && !/\s/.test(attrsOnly[aPos])) return false;
+      const tagEnd = matchAt(XML_TAG_END_RE, i);
+      if (!tagEnd) return null;
+      i = XML_TAG_END_RE.lastIndex;
+      if (parent) {
+        parent.children.push(node);
+        // Keeps the text on either side of a nested tag (PoB2 puts <ModRange/> inside <Item>) on separate lines.
+        parent.text += '\n';
+      } else {
+        root = node;
       }
+      if (!tagEnd[1]) open.push(node);
     }
-    if (stack.length === 0) {
-      if (rootSeen) return false;
-      if (tagName !== 'PathOfBuilding2') return false;
-      rootSeen = true;
-    }
-    if (tagName === 'Build') hasBuild = true;
-    if (!selfClosing) stack.push(tagName);
-    i = tagClose + 1;
   }
-  return rootSeen && hasBuild && stack.length === 0;
+  return open.length ? null : root;
+}
+
+function xmlChildren(node, name) {
+  return node ? node.children.filter((child) => child.name === name) : [];
+}
+
+function xmlChild(node, name) {
+  return node?.children.find((child) => child.name === name) || null;
+}
+
+// PoB2 keeps several numbered sets (skills, items, config) and marks one active. When the marked one is missing it
+// falls back to the first, but an active set that is present and empty really is empty.
+function activeXmlSet(parent, setName, activeId) {
+  const sets = xmlChildren(parent, setName);
+  return sets.find((set) => set.attrs.id === (activeId || '1')) || sets[0] || null;
+}
+
+function readPob2BuildRoot(xmlText) {
+  if (typeof xmlText !== 'string' || Buffer.byteLength(xmlText, 'utf8') > MAX_POB_XML_BYTES) return null;
+  const root = parseXmlTree(xmlText);
+  return root?.name === 'PathOfBuilding2' && xmlChild(root, 'Build') ? root : null;
 }
 
 function isPob2BuildXml(xmlText) {
-  return typeof xmlText === 'string' && Buffer.byteLength(xmlText, 'utf8') <= MAX_POB_XML_BYTES &&
-    !/<!DOCTYPE\b|<!ENTITY\b|<Accounts\b|\b(?:accessToken|refreshToken|lastToken|lastRefreshToken|sessionId|poesessid|clientSecret|password)\s*=/i.test(xmlText) &&
-    isStructurallyValidPobXml(xmlText);
+  return readPob2BuildRoot(xmlText) !== null;
 }
+
+function explicitCharacterName(root) {
+  return String(xmlChild(root, 'Build')?.attrs.characterName || '').trim();
+}
+
+const hashCharacterName = (name) => crypto.createHash('sha1').update(String(name || '').trim(), 'utf8').digest('hex');
+
+// PoB2 itself writes no character name. After an import from the game it only keeps the SHA-1 of the name.
+function importedCharacterHash(root) {
+  const hash = String(xmlChild(root, 'Import')?.attrs.lastCharacterHash || '').trim().toLowerCase();
+  return /^[0-9a-f]{40}$/.test(hash) ? hash : '';
+}
+
+/** What a build is called while nobody knows the name of its character. Real names contain no spaces. */
+function unnamedCharacterLabel({ ascendClassName, className, level, pobCharacterHash }) {
+  const kind = ascendClassName || className || 'Exile';
+  return pobCharacterHash ? `${kind} #${pobCharacterHash.slice(0, 4)}` : `${kind} (Lvl ${level || '?'})`;
+}
+const isUnnamedCharacterLabel = (name) => /^\S.* (?:#[0-9a-f]{4}|\(Lvl [\d?]+\))$/.test(String(name || '').trim());
 
 const CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS = [17, 32, 45, 55, 61, 66];
 
@@ -426,56 +429,27 @@ const POB2_GROUPED_CHOICE_QUEST_BUFFS = {
   ],
 };
 
-function stripXmlComments(xmlText = '') {
-  return String(xmlText || '').replace(/<!--[\s\S]*?-->/g, '');
+// Files saved before PoB2 had config sets keep their <Input> rows directly inside <Config>.
+function readActiveConfig(root) {
+  const config = xmlChild(root, 'Config');
+  if (!config) return null;
+  const activeSet = activeXmlSet(config, 'ConfigSet', config.attrs.activeConfigSet);
+  return { hasConfigSet: Boolean(activeSet), inputs: xmlChildren(activeSet || config, 'Input').map((input) => input.attrs) };
 }
 
-function extractActiveConfigSetInner(xmlText = '') {
-  const cleanXml = stripXmlComments(xmlText);
-  if (!cleanXml || !cleanXml.includes('<Config')) return null;
-  const cfgMatch = cleanXml.match(/<Config\b([^>]*)>([\s\S]*?)<\/Config>/i);
-  if (!cfgMatch) return null;
-  const cfgAttrs = parseAttrs(cfgMatch[1]);
-  const activeId = cfgAttrs.activeConfigSet || '1';
-  let hasActiveSet = false;
-  let activeSetInner = '';
-  let hasAnySet = false;
-  let firstSetInner = '';
-  // Match BOTH self-closing (<ConfigSet id="1"/>) AND paired (<ConfigSet id="1">...</ConfigSet>) sets
-  // so an explicitly empty active ConfigSet never inherits rewards from an inactive set!
-  const setRe = /<ConfigSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/ConfigSet>)/gi;
-  let sm;
-  while ((sm = setRe.exec(cfgMatch[2]))) {
-    const sa = parseAttrs(sm[1]);
-    const inner = sm[2] || '';
-    if (!hasAnySet) {
-      hasAnySet = true;
-      firstSetInner = inner;
-    }
-    if (sa.id === activeId) {
-      hasActiveSet = true;
-      activeSetInner = inner;
-      break;
-    }
-  }
-  const hasConfigSet = hasActiveSet || hasAnySet;
-  const setInner = hasActiveSet ? activeSetInner : (hasAnySet ? firstSetInner : null);
-  return { cfgInner: cfgMatch[2], setInner, hasConfigSet };
+function extractPobQuestRewards(xmlText = '', level = 1, options = {}) {
+  return readPobQuestRewards(readPob2BuildRoot(xmlText), level, options);
 }
 
-function extractPobQuestRewards(xmlText = '', level = 1, { hasCharacterName = false } = {}) {
-  const cfg = extractActiveConfigSetInner(xmlText);
+function readPobQuestRewards(root, level = 1, { hasCharacterName = false } = {}) {
+  const cfg = readActiveConfig(root);
   if (!cfg || !cfg.hasConfigSet) {
     return { detected: false, collectedIds: [], missingIds: [], choices: {}, partialGroups: {} };
   }
-  const setInner = cfg.setInner || '';
   const inputsByName = new Map();
   let booleanFalseCount = 0;
   let booleanTrueCount = 0;
-  const inputRe = /<Input\b([^>]*)\/>/gi;
-  let im;
-  while ((im = inputRe.exec(setInner))) {
-    const ia = parseAttrs(im[1]);
+  for (const ia of cfg.inputs) {
     if (!ia.name) continue;
     inputsByName.set(ia.name, ia);
     if (Object.prototype.hasOwnProperty.call(POB2_BOOLEAN_QUEST_BUFF_MAP, ia.name)) {
@@ -526,12 +500,10 @@ function extractPobQuestRewards(xmlText = '', level = 1, { hasCharacterName = fa
   // Only trust omitted boolean quests when either:
   // (a) at least 1 boolean quest* <Input boolean="false"/> exists (proving ImportQuestRewardConfig ran), OR
   // (b) XML has a real imported characterName AND level >= 65 (endgame character who genuinely collected all 9!).
-  const buildMatch = xmlText.match(/<Build\b([^>]*)>/i);
-  const bAttrs = buildMatch ? parseAttrs(buildMatch[1]) : {};
   const xmlHasCharName = Boolean(
     hasCharacterName ||
-    (bAttrs.characterName && String(bAttrs.characterName).trim()) ||
-    /<Import\b[^>]*lastAccountHash="[^"]+"/i.test(xmlText)
+    explicitCharacterName(root) ||
+    xmlChild(root, 'Import')?.attrs.lastAccountHash
   );
   const trustOmittedAsCollected = booleanFalseCount >= 1 || (xmlHasCharName && Number(level || 1) >= 65);
   for (const [pobKey, rewardId] of Object.entries(POB2_BOOLEAN_QUEST_BUFF_MAP)) {
@@ -728,25 +700,6 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
 }
 
 const REMOVED_EA_BUFF_NOTE = 'Looking for the Seven Pillars of Qimah (the swappable columns from Early Access)? Those were part of the temporary Interludes and were removed in PoE 2 1.0 when Acts 5 & 6 replaced the Interludes — their Spirit & passive power moved into Acts 5–6 above.';
-
-function decodeXmlEntities(str = '') {
-  return String(str)
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
-}
-
-function parseAttrs(attrText = '') {
-  const out = {};
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(attrText))) {
-    out[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] || ''));
-  }
-  return out;
-}
 
 const POB_SHARE_ALLOWED_HOSTS = new Set([
   'pobb.in',
@@ -971,6 +924,30 @@ async function resolvePobInputToXml(rawInput = '') {
   return tryInflatePobCodeToXml(trimmed);
 }
 
+/**
+ * PoB2 writes the lines of every version and variant of an item, and names the chosen ones in "Selected ...:" lines.
+ * Returns whether a line belongs to the chosen ones, by the same rules as PoB2.
+ */
+function pobVariantFilter(lines) {
+  const chosen = { version: [], base: [], variant: [], group: new Map() };
+  for (const line of lines) {
+    const m = /^Selected (Version|Base Variant|Variant Group|(?:Alt )?Variant(?: (?:Two|Three|Four|Five))?):\s*(\d+)(?:\s*=\s*(\d+))?/i.exec(line);
+    if (!m) continue;
+    const kind = m[1].toLowerCase();
+    if (kind === 'variant group') chosen.group.set(m[2], m[3]);
+    else chosen[kind === 'version' ? 'version' : kind === 'base variant' ? 'base' : 'variant'].push(m[2]);
+  }
+  const idsOf = (line, tag) => line.match(new RegExp(`\\{${tag}:([^{}]*)\\}`, 'i'))?.[1].match(/\d+/g) || null;
+  const includesOne = (ids, picked) => !ids || !picked.length || ids.some((id) => picked.includes(id));
+  return (line) => {
+    const variant = idsOf(line, 'variant');
+    if (!includesOne(idsOf(line, 'version'), chosen.version) || !includesOne(idsOf(line, 'base'), chosen.base)) return false;
+    if (!chosen.group.size) return includesOne(variant, chosen.variant);
+    const groups = idsOf(line, 'group');
+    return groups ? groups.some((id) => Boolean(variant?.includes(chosen.group.get(id)))) : !variant;
+  };
+}
+
 function parsePobItemBlock(rawBody = '') {
   const lines = String(rawBody || '')
     .split(/\r?\n/)
@@ -985,18 +962,18 @@ function parsePobItemBlock(rawBody = '') {
   let runes = [];
   let runeSocketNames = [];
   let implicits = [];
-  let expectedImplicits = 0;
-  let implicitsConsumed = 0;
-  let inImplicits = false;
+  let implicitsLeft = 0;
   let corrupted = false;
   let mirrored = false;
   let prefixes = 0;
   let suffixes = 0;
   let hasAdvancedTags = false;
   const mods = [];
+  const isChosenVariant = pobVariantFilter(lines);
+  let beforeImplicits = lines.some((line) => /^Implicits:\s*\d/i.test(line));
 
   for (const line of lines) {
-    // Skip embedded PoB2 XML child elements such as <ModRange id="1" range="0.5"/>
+    // Some exporters quote PoB2's own <ModRange id="1" range="0.5"/> tags inside the item text; they are not modifiers.
     if (/^<[^>]+>$/.test(line)) {
       continue;
     }
@@ -1017,9 +994,8 @@ function parsePobItemBlock(rawBody = '') {
       continue;
     }
     if (/^Implicits:\s*(\d+)/i.test(line)) {
-      expectedImplicits = Number(RegExp.$1) || 0;
-      implicitsConsumed = 0;
-      inImplicits = expectedImplicits > 0;
+      implicitsLeft = Number(RegExp.$1) || 0;
+      beforeImplicits = false;
       continue;
     }
     if (/^Rune:\s*/i.test(line) || /^Soul Core:\s*/i.test(line)) {
@@ -1040,7 +1016,11 @@ function parsePobItemBlock(rawBody = '') {
     if (/^(?:Split|Unidentified|Sanctified|Unreleased|Allow Duplicate Variants|Elder Item|Shaper Item|Synthesised Item|Fractured Item|Desecrated)$/i.test(line)) {
       continue;
     }
-    if (/^(?:Unique ID|Item Class|Item Version|Version|Selected Version|Base Type Id|Base Variant|Selected Base Variant|Selected Variant Group|LevelReq|Requires Level|Requires Class|Requirements|Variant|Selected Variant|Has Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Selected Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Cluster Jewel [^:]*|Crafted|Prefix|Suffix|Armour|Evasion|Energy Shield|Runic Ward|Ward|Block Chance|Spirit|Physical Damage|Elemental Damage|Chaos Damage|Attacks per Second|Critical Hit Chance|Weapon Range|Reload Time|Charm Slots|Radius|Limited to|League|Catalyst|CatalystQuality|Talisman Tier|Influence|Memory Strands|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|QualityBasePercentile):/i.test(line)) {
+    // Written among the implicits, but not counted as one.
+    if (/^(?:\{[^{}]+\})*Requires Class\s/i.test(line)) {
+      continue;
+    }
+    if (/^(?:Unreleased|Allow Duplicate Variants|Unique ID|Item Class|Item Version|Version|Selected Version|Base Type Id|Base Variant|Selected Base Variant|Selected Variant Group|LevelReq|Requires Level|Requires Class|Requirements|Variant|Selected Variant|Has Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Selected Alt Variant(?:\s+(?:Two|Three|Four|Five))?|Cluster Jewel [^:]*|Crafted|Prefix|Suffix|Armour|Evasion|Energy Shield|Runic Ward|Ward|Block Chance|Spirit|Physical Damage|Elemental Damage|Chaos Damage|Attacks per Second|Critical Hit Chance|Weapon Range|Reload Time|Charm Slots|Radius|Limited to|League|Catalyst|CatalystQuality|Talisman Tier|Influence|Memory Strands|ArmourBasePercentile|EvasionBasePercentile|EnergyShieldBasePercentile|QualityBasePercentile):/i.test(line)) {
       continue;
     }
     if (!name) {
@@ -1058,33 +1038,22 @@ function parsePobItemBlock(rawBody = '') {
       baseType = line;
       continue;
     }
-    // Skip inactive/disabled PoB2 modifier rows completely
-    if (/\{disabled\}/i.test(line)) {
-      if (inImplicits && implicitsConsumed < expectedImplicits) {
-        implicitsConsumed += 1;
-        if (implicitsConsumed >= expectedImplicits) inImplicits = false;
-      }
+    // PoB2 lists the base types of all variants, tagged, before the modifiers.
+    if (beforeImplicits && line.startsWith('{')) {
       continue;
     }
-    // Check PoB mod tags like {crafted}, {rune}, {fractured}, {desecrated}, {tags:...}, {range:...}
-    const isRuneMod = /\{rune\}/i.test(line);
-    const cleaned = line.replace(/\{[^}]+\}/g, '').trim();
-    if (!cleaned) continue;
-    if (isRuneMod) {
+    // "Implicits: N" counts runes, switched-off lines and the lines of other variants too.
+    const isImplicit = implicitsLeft > 0;
+    if (isImplicit) implicitsLeft -= 1;
+    // Drop PoB mod tags like {crafted}, {rune}, {fractured}, {desecrated}, {tags:...}, {range:...}
+    const cleaned = line.replace(/\{[^{}]+\}/g, '').trim();
+    if (!cleaned || /\{disabled\}/i.test(line) || !isChosenVariant(line)) continue;
+    if (/\{rune\}/i.test(line)) {
       runes.push(cleaned);
-      // PoB2 counts {rune} rows inside Implicits: N — consume the counter so explicit mods aren't miscounted!
-      if (inImplicits && implicitsConsumed < expectedImplicits) {
-        implicitsConsumed += 1;
-        if (implicitsConsumed >= expectedImplicits) inImplicits = false;
-      }
-    } else if (inImplicits && implicitsConsumed < expectedImplicits) {
-      implicits.push(cleaned);
-      mods.push(cleaned);
-      implicitsConsumed += 1;
-      if (implicitsConsumed >= expectedImplicits) inImplicits = false;
-    } else {
-      mods.push(cleaned);
+      continue;
     }
+    if (isImplicit) implicits.push(cleaned);
+    mods.push(cleaned);
   }
 
   if (!baseType) baseType = name;
@@ -1118,20 +1087,15 @@ function parsePobItemBlock(rawBody = '') {
 }
 
 function extractPobConfigResistancePenalty(xmlText = '') {
-  const cfg = extractActiveConfigSetInner(xmlText);
+  return readPobResistancePenalty(readPob2BuildRoot(xmlText));
+}
+
+function readPobResistancePenalty(root) {
+  const cfg = readActiveConfig(root);
   if (!cfg) return null;
-  const setInner = cfg.hasConfigSet ? (cfg.setInner || '') : cfg.cfgInner;
-  const inputRe = /<Input\b([^>]*)\/>/gi;
-  let im;
-  while ((im = inputRe.exec(setInner))) {
-    const ia = parseAttrs(im[1]);
-    if (ia.name === 'resistancePenalty' && ia.number !== undefined) {
-      const n = Number(ia.number);
-      if (Number.isFinite(n)) return n;
-    }
-  }
+  const input = cfg.inputs.find((ia) => ia.name === 'resistancePenalty' && ia.number !== undefined && Number.isFinite(Number(ia.number)));
   // PoB2 omits resistancePenalty when left on defaultIndex=7 (Endgame -60%)
-  return -60;
+  return input ? Number(input.number) : -60;
 }
 
 function getEffectiveActResistances(build, overrideStats = null) {
@@ -1180,43 +1144,17 @@ function getEffectiveActResistances(build, overrideStats = null) {
   };
 }
 
-function stripXmlCommentsAndNotes(xmlText = '') {
-  let s = String(xmlText || '');
-  // Strip XML comments linearly (never backtracking)
-  let out = '';
-  let i = 0;
-  while (i < s.length) {
-    const start = s.indexOf('<!--', i);
-    if (start === -1) {
-      out += s.slice(i);
-      break;
-    }
-    out += s.slice(i, start);
-    const end = s.indexOf('-->', start + 4);
-    if (end === -1) break;
-    i = end + 3;
-  }
-  // Strip <Notes>...</Notes> and CDATA sections so player notes / XML examples inside Notes can NEVER overwrite real <Build>/<PlayerStat> values!
-  out = out.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
-  out = out.replace(/<Notes\b[^>]*>[\s\S]*?<\/Notes>/gi, '');
-  return out;
-}
-
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
-  if (!isPob2BuildXml(xmlText)) return null;
-  // Strip XML comments, CDATA, and <Notes> before extraction so notes or commented tags can NEVER overwrite actual build stats!
-  const cleanXml = stripXmlCommentsAndNotes(xmlText);
+  const root = readPob2BuildRoot(xmlText);
+  if (!root) return null;
 
   // 1. <Build ...> attributes
-  const buildMatch = cleanXml.match(/<Build\b([^>]*)>/i);
-  const buildAttrs = buildMatch ? parseAttrs(buildMatch[1]) : {};
+  const buildNode = xmlChild(root, 'Build');
+  const buildAttrs = buildNode.attrs;
 
   // 2. <PlayerStat stat="..." value="..."/>
   const stats = {};
-  const statRe = /<PlayerStat\b([^>]*)\/>/gi;
-  let sm;
-  while ((sm = statRe.exec(cleanXml))) {
-    const a = parseAttrs(sm[1]);
+  for (const { attrs: a } of xmlChildren(buildNode, 'PlayerStat')) {
     if (a.stat) {
       const num = Number(a.value);
       stats[a.stat] = Number.isFinite(num) ? num : a.value;
@@ -1225,10 +1163,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
 
   // Also capture FullDPSSkill entries
   const skillDpsBreakdown = [];
-  const fullDpsRe = /<FullDPSSkill\b([^>]*)\/>/gi;
-  let fm;
-  while ((fm = fullDpsRe.exec(cleanXml))) {
-    const a = parseAttrs(fm[1]);
+  for (const { attrs: a } of xmlChildren(buildNode, 'FullDPSSkill')) {
     if (a.stat) {
       skillDpsBreakdown.push({
         name: a.stat,
@@ -1242,34 +1177,17 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   let passiveNodes = [];
   let treeVersion = '';
   const jewelSocketMap = [];
-  const treeBlockMatch = cleanXml.match(/<Tree\b([^>]*)>([\s\S]*?)<\/Tree>/i);
-  const activeSpecIdx = treeBlockMatch ? Math.max(1, Number(parseAttrs(treeBlockMatch[1]).activeSpec || 1)) : 1;
-  const specSource = treeBlockMatch ? treeBlockMatch[2] : cleanXml;
-  const specRe = /<Spec\b([^>]*?)\/>|<Spec\b([^>]*)>([\s\S]*?)<\/Spec>/gi;
-  let spm;
-  let specCount = 0;
-  let chosenSpecAttrs = null;
-  let chosenSpecInner = '';
-  while ((spm = specRe.exec(specSource))) {
-    specCount += 1;
-    const attrs = parseAttrs(spm[1] !== undefined ? spm[1] : (spm[2] || ''));
-    const inner = spm[3] || '';
-    if (!chosenSpecAttrs || specCount === activeSpecIdx) {
-      chosenSpecAttrs = attrs;
-      chosenSpecInner = inner;
-      if (specCount === activeSpecIdx) break;
+  const treeNode = xmlChild(root, 'Tree');
+  // Unlike the other sets, activeSpec counts positions. Very old files hold a single <Spec> without a <Tree>.
+  const specs = xmlChildren(treeNode || root, 'Spec');
+  const activeSpec = specs[Number(treeNode?.attrs.activeSpec || 1) - 1] || specs[0];
+  if (activeSpec) {
+    treeVersion = activeSpec.attrs.treeVersion || '';
+    if (activeSpec.attrs.nodes) {
+      passiveNodes = activeSpec.attrs.nodes.split(',').map((n) => n.trim()).filter(Boolean);
     }
-  }
-  if (chosenSpecAttrs) {
-    treeVersion = chosenSpecAttrs.treeVersion || '';
-    if (chosenSpecAttrs.nodes) {
-      passiveNodes = chosenSpecAttrs.nodes.split(',').map((n) => n.trim()).filter(Boolean);
-    }
-    if (chosenSpecInner) {
-      const sockRe = /<Socket\b([^>]*)\/>/gi;
-      let socm;
-      while ((socm = sockRe.exec(chosenSpecInner))) {
-        const soa = parseAttrs(socm[1]);
+    for (const holder of [activeSpec, ...xmlChildren(activeSpec, 'Sockets')]) {
+      for (const { attrs: soa } of xmlChildren(holder, 'Socket')) {
         if (soa.nodeId) {
           jewelSocketMap.push({ nodeId: String(soa.nodeId), itemId: String(soa.itemId || '0') });
         }
@@ -1279,25 +1197,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
 
   // 4. <Skills> -> ALL active skills, support gems, spirit gems (strictly scoped to activeSkillSet!)
   const skills = [];
-  const skillsBlockMatch = cleanXml.match(/<Skills\b([^>]*)>([\s\S]*?)<\/Skills>/i);
-  let skillSearchArea = skillsBlockMatch ? skillsBlockMatch[2] : cleanXml;
-  if (skillsBlockMatch && /<SkillSet\b/i.test(skillSearchArea)) {
-    const activeSkillSetId = parseAttrs(skillsBlockMatch[1]).activeSkillSet || '1';
-    const ssRe = /<SkillSet\b([^>]*?)\/>|<SkillSet\b([^>]*)>([\s\S]*?)<\/SkillSet>/gi;
-    let ssm;
-    let picked = null;
-    while ((ssm = ssRe.exec(skillSearchArea))) {
-      const ssa = parseAttrs(ssm[1] !== undefined ? ssm[1] : (ssm[2] || ''));
-      const inner = ssm[3] || '';
-      if (picked === null || ssa.id === activeSkillSetId) {
-        picked = inner;
-        if (ssa.id === activeSkillSetId) break;
-      }
-    }
-    if (picked !== null) skillSearchArea = picked;
-  }
-  const skillRe = /<Skill\b([^>]*?)\/>|<Skill\b([^>]*)>([\s\S]*?)<\/Skill>/gi;
-  let skm;
+  const skillsNode = xmlChild(root, 'Skills');
+  const skillSource = activeXmlSet(skillsNode, 'SkillSet', skillsNode?.attrs.activeSkillSet) || skillsNode;
   let groupIdx = 0;
   const isMetaTriggerGem = (g) => {
     const nm = String(g?.name || '').toLowerCase();
@@ -1324,17 +1225,15 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     return null; // unknown -> infer from position
   };
 
-  while ((skm = skillRe.exec(skillSearchArea))) {
+  for (const skillNode of xmlChildren(skillSource, 'Skill')) {
+    const sa = skillNode.attrs;
+    // PoB2 keeps item-granted groups the player deleted at the end of the set, only marked as removed.
+    if (sa.removed === 'true') continue;
     groupIdx += 1;
-    const sa = parseAttrs(skm[1] !== undefined ? skm[1] : (skm[2] || ''));
-    const inner = skm[3] || '';
     const enabled = sa.enabled !== 'false';
     const mainActiveSkill = Math.max(1, Number(sa.mainActiveSkill || 1));
     const gems = [];
-    const gemRe = /<Gem\b([^>]*?)\/>|<Gem\b([^>]*)>[\s\S]*?<\/Gem>/gi;
-    let gm;
-    while ((gm = gemRe.exec(inner))) {
-      const ga = parseAttrs(gm[1] !== undefined ? gm[1] : (gm[2] || ''));
+    for (const { attrs: ga } of xmlChildren(skillNode, 'Gem')) {
       const gName = ga.nameSpec || ga.skillId || '';
       if (!gName) continue;
       const explicitSup = isSupportGemAttr(ga, gName);
@@ -1379,52 +1278,24 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   }
 
   // 5. <Items> -> <Item id="..."> + <ItemSet> slots
+  const itemsNode = xmlChild(root, 'Items');
   const itemsById = new Map();
-  const itemRe = /<Item\b([^>]*)>([\s\S]*?)<\/Item>/gi;
-  let im;
-  while ((im = itemRe.exec(cleanXml))) {
-    const ia = parseAttrs(im[1]);
-    if (ia.id) {
-      itemsById.set(ia.id, parsePobItemBlock(decodeXmlEntities(im[2])));
-    }
-  }
-
-  const activeSetMatch = cleanXml.match(/<Items\b([^>]*)>/i);
-  const activeSetId = activeSetMatch ? (parseAttrs(activeSetMatch[1]).activeItemSet || '1') : '1';
-  let hasActiveSet = false;
-  let activeItemSetInner = '';
-  let hasAnyItemSet = false;
-  let firstItemSetInner = '';
-  const itemSetRe = /<ItemSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/ItemSet>)/gi;
-  let ism;
-  while ((ism = itemSetRe.exec(cleanXml))) {
-    const isa = parseAttrs(ism[1]);
-    const inner = ism[2] || '';
-    if (!hasAnyItemSet) {
-      hasAnyItemSet = true;
-      firstItemSetInner = inner;
-    }
-    if (isa.id === activeSetId) {
-      hasActiveSet = true;
-      activeItemSetInner = inner;
-      break;
-    }
+  for (const itemNode of xmlChildren(itemsNode, 'Item')) {
+    if (itemNode.attrs.id) itemsById.set(itemNode.attrs.id, parsePobItemBlock(itemNode.text));
   }
 
   const equipped = {};
   const jewels = [];
   const flasks = [];
   const charms = [];
-  // Distinguish an explicitly present empty active ItemSet from missing ItemSet tags so empty sets never inherit inactive gear!
-  const slotSource = hasActiveSet ? activeItemSetInner : (hasAnyItemSet ? firstItemSetInner : cleanXml);
-  const slotRe = /<Slot\b([^>]*)\/>/gi;
-  let slm;
-  while ((slm = slotRe.exec(slotSource))) {
-    const sla = parseAttrs(slm[1]);
+  const seenJewelItemIds = new Set();
+  const slotSource = activeXmlSet(itemsNode, 'ItemSet', itemsNode?.attrs.activeItemSet) || itemsNode;
+  for (const { attrs: sla } of xmlChildren(slotSource, 'Slot')) {
     if (!sla.name || !sla.itemId || sla.itemId === '0') continue;
     const item = itemsById.get(sla.itemId);
     if (!item) continue;
     if (/jewel/i.test(sla.name)) {
+      seenJewelItemIds.add(sla.itemId);
       jewels.push({ slot: sla.name, ...item });
     } else if (/flask/i.test(sla.name)) {
       flasks.push({ slot: sla.name, ...item });
@@ -1436,14 +1307,13 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   }
   const passiveSet = new Set(passiveNodes);
   // Populate jewels socketed directly in the passive tree (<Tree><Spec><Sockets><Socket nodeId=... itemId=.../>)
-  const seenJewelItemIds = new Set(jewels.map((j) => String(j.id || '')).filter(Boolean));
   for (const sock of jewelSocketMap) {
     if (!sock.itemId || sock.itemId === '0') continue;
     if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId)) continue;
-    if (seenJewelItemIds.has(String(sock.itemId))) continue;
-    const jItem = itemsById.get(String(sock.itemId));
+    if (seenJewelItemIds.has(sock.itemId)) continue;
+    const jItem = itemsById.get(sock.itemId);
     if (jItem) {
-      seenJewelItemIds.add(String(sock.itemId));
+      seenJewelItemIds.add(sock.itemId);
       jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...jItem });
     }
   }
@@ -1488,16 +1358,13 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const moveSpeedMod = Number(stats.EffectiveMovementSpeedMod || 1);
   const moveSpeedPct = Math.round((moveSpeedMod - 1) * 100);
 
-  // Reject completely empty <PathOfBuilding2/> roots that carry no Build/Skills/Tree/Items data
-  if (!buildMatch && !skills.length && !passiveNodes.length && !Object.keys(equipped).length) {
-    return null;
-  }
-
-  const explicitXmlCharName = String(buildAttrs.characterName || '').trim();
+  const explicitXmlCharName = explicitCharacterName(root);
+  const pobCharacterHash = importedCharacterHash(root);
+  const ascendClassName = buildAttrs.ascendClassName && buildAttrs.ascendClassName !== 'None' ? buildAttrs.ascendClassName : '';
   const resolvedCharName = String(overrideCharacterName || '').trim()
     || explicitXmlCharName
     || String(characterNameHint || '').trim()
-    || `${buildAttrs.ascendClassName || buildAttrs.className || 'Exile'} (Lvl ${buildAttrs.level || '?'})`;
+    || unnamedCharacterLabel({ ...buildAttrs, ascendClassName, pobCharacterHash });
 
   return {
     parserVersion: 2,
@@ -1505,14 +1372,15 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     source: 'pob2',
     characterName: resolvedCharName,
     explicitXmlCharacterName: explicitXmlCharName,
+    pobCharacterHash,
     level: Number(buildAttrs.level || 1),
     className: buildAttrs.className || 'Exile',
-    ascendClassName: buildAttrs.ascendClassName && buildAttrs.ascendClassName !== 'None' ? buildAttrs.ascendClassName : '',
+    ascendClassName,
     mainSkillName,
     mainSocketGroup: mainGroupIdx,
     treeVersion,
-    configResistancePenalty: extractPobConfigResistancePenalty(cleanXml),
-    pobQuestBuffs: extractPobQuestRewards(cleanXml, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
+    configResistancePenalty: readPobResistancePenalty(root),
+    pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
     passiveNodeCount: passiveNodes.length,
     passiveNodes: passiveNodes.slice(0, 260),
     stats: {
@@ -1570,12 +1438,17 @@ function normalizeTradeStatKey(text) {
 const POE2_FALLBACK_STAT_IDS = {
   '# to maximum life': 'explicit.stat_3299347043',
   '# to maximum mana': 'explicit.stat_1050105434',
+  '# to armour': 'explicit.stat_809229260',
+  '# to evasion rating': 'explicit.stat_2144192055',
+  '# to accuracy rating': 'explicit.stat_803737631',
   '# to maximum energy shield': 'explicit.stat_3489782002',
   '#% increased energy shield': 'explicit.stat_4015621042',
   '#% increased maximum energy shield': 'explicit.stat_2482852589',
   '#% increased armour': 'explicit.stat_2866361420',
   '#% increased evasion rating': 'explicit.stat_2106365538',
+  '#% increased block chance': 'explicit.stat_4147897060',
   '# to spirit': 'explicit.stat_3981240776',
+  '#% increased spirit': 'explicit.stat_1416406066',
   '#% to fire resistance': 'explicit.stat_3372524247',
   '#% to cold resistance': 'explicit.stat_4220027924',
   '#% to lightning resistance': 'explicit.stat_1671376347',
@@ -1586,8 +1459,17 @@ const POE2_FALLBACK_STAT_IDS = {
   '#% total to lightning resistance': 'pseudo.pseudo_total_lightning_resistance',
   '#% total to chaos resistance': 'pseudo.pseudo_total_chaos_resistance',
   '#% total to all elemental resistances': 'pseudo.pseudo_total_all_elemental_resistances',
+  '#% total elemental resistance': 'pseudo.pseudo_total_elemental_resistance',
+  '#% total resistance': 'pseudo.pseudo_total_resistance',
   '# total maximum life': 'pseudo.pseudo_total_life',
+  '# total maximum mana': 'pseudo.pseudo_total_mana',
   '# total maximum energy shield': 'pseudo.pseudo_total_energy_shield',
+  '#% total increased maximum energy shield': 'pseudo.pseudo_increased_energy_shield',
+  '# total to strength': 'pseudo.pseudo_total_strength',
+  '# total to dexterity': 'pseudo.pseudo_total_dexterity',
+  '# total to intelligence': 'pseudo.pseudo_total_intelligence',
+  '# total to all attributes': 'pseudo.pseudo_total_all_attributes',
+  '# total to attributes': 'pseudo.pseudo_total_attributes',
   '#% increased movement speed': 'explicit.stat_2250533757',
   '#% increased attack speed': 'explicit.stat_681332047',
   '#% increased cast speed': 'explicit.stat_2891184298',
@@ -1660,14 +1542,17 @@ function isChaosInoculationBuild(build, pobLab = null) {
   return false;
 }
 
-const KNOWN_LIFE_STAT_IDS = new Set([
-  'explicit.stat_3299347043',
-  'pseudo.pseudo_total_life',
+// One modifier has an id per group (explicit, implicit, rune...); the part after the dot is shared.
+const statIdCore = (id) => String(id || '').trim().toLowerCase().replace(/^[a-z]+\./, '');
+
+const KNOWN_LIFE_STAT_CORES = new Set([
+  'stat_3299347043', // # to maximum Life
+  'stat_983749596', // #% increased maximum Life
+  'pseudo_total_life',
 ]);
 
 function isLifeCentricTradeStat(entry) {
-  const rawId = typeof entry === 'object' ? String(entry?.id || '').trim().toLowerCase() : '';
-  if (rawId && KNOWN_LIFE_STAT_IDS.has(rawId)) return true;
+  if (typeof entry === 'object' && KNOWN_LIFE_STAT_CORES.has(statIdCore(entry?.id))) return true;
   const value = typeof entry === 'object' ? entry?.template || entry?.text || entry?.matchedText || '' : entry;
   const text = String(value || '').toLowerCase();
   if (/\b(?:energy shield|es)\b/.test(text) || /\bminions?\s+(?:have|gain|recover|regenerate)\b/.test(text)) return false;
@@ -1680,16 +1565,21 @@ function isLifeCentricTradeStat(entry) {
     /^\s*[+\-#%\d.\s]*(?:to\s+)?life\s*(?:\([^)]*\))?\s*$/.test(text);
 }
 
+// Every id shape on the official list, e.g. "enchant.stat_2954116742|18086". The number is a 32-bit hash.
+const TRADE_STAT_ID_RE = /^(?:(?:explicit|implicit|fractured|crafted|enchant|rune|desecrated|sanctum)\.(?:stat_(\d+)|sanctum_effect_\d+|forgemarked)(?:\|\d+)?|pseudo\.pseudo_[a-z_]+|skill\.[a-z0-9_]+)$/;
+
+function looksLikeTradeStatId(id) {
+  const match = TRADE_STAT_ID_RE.exec(id);
+  return Boolean(match) && Number(match[1] || 0) <= 0xffffffff;
+}
+
 function parseTargetModEntry(entry) {
   if (!entry) return null;
   if (typeof entry === 'object') {
     const template = String(entry.template || entry.text || '').trim();
-    const hasExplicitIdField = entry.id !== undefined && entry.id !== null && String(entry.id).trim() !== '';
-    const rawId = typeof entry.id === 'string' && /^[a-z]+\.[a-z0-9_]+$/i.test(entry.id.trim()) ? entry.id.trim() : null;
-    if (hasExplicitIdField && !rawId) {
-      // Explicit malformed stat ID must fail closed instead of silently substituting another stat from template!
-      return null;
-    }
+    const rawId = String(entry.id ?? '').trim().toLowerCase();
+    // Explicit malformed stat ID must fail closed instead of silently substituting another stat from template!
+    if (rawId && !/^[a-z]+\.[a-z0-9_]+(?:\|\d+)?$/.test(rawId)) return null;
     if (!template && !rawId) return null;
     const min = entry.min !== undefined && entry.min !== null && entry.min !== '' && Number.isFinite(Number(entry.min))
       ? Number(entry.min)
@@ -1697,7 +1587,7 @@ function parseTargetModEntry(entry) {
     const max = entry.max !== undefined && entry.max !== null && entry.max !== '' && Number.isFinite(Number(entry.max))
       ? Number(entry.max)
       : null;
-    return { template, id: rawId, min, max };
+    return { template, id: rawId || null, min, max };
   }
   const raw = String(entry || '').trim();
   if (!raw) return null;
@@ -1726,13 +1616,21 @@ const POE2_FALLBACK_LOCAL_ID_FOR_KEY = {
   '# to accuracy rating': 'explicit.stat_691932474',
   '#% increased block chance': 'explicit.stat_2481353198',
   '#% increased physical damage': 'explicit.stat_1509134228',
+  '#% increased critical hit chance': 'explicit.stat_2375316951',
+  '#% increased spirit': 'explicit.stat_3984865854',
+};
+
+// "#% more Spell Damage" is a stat of its own on each of these.
+const MORE_SPELL_DAMAGE_IDS = {
+  'weapon.wand': 'explicit.stat_586295982',
+  'weapon.staff': 'explicit.stat_2886964002',
+  'armour.focus': 'explicit.stat_3217704906',
 };
 
 const POE2_FALLBACK_STAT_SCOPE = {
   stat_4052037485: 'local',
   stat_3489782002: 'global',
   stat_4015621042: 'local',
-  stat_2482852589: 'global',
   stat_210067635: 'local',
   stat_681332047: 'global',
   stat_3484657501: 'local',
@@ -1748,7 +1646,46 @@ const POE2_FALLBACK_STAT_SCOPE = {
   stat_2481353198: 'local',
   stat_4147897060: 'global',
   stat_1509134228: 'local',
+  // The official list does not mark these four; PoB2's modifier data tells which items carry them.
+  stat_2375316951: 'local',
+  stat_587431675: 'global',
+  stat_3984865854: 'local',
+  stat_1416406066: 'global',
 };
+
+// Every built-in wording with each official id that carries it.
+const BUILT_IN_STATS = [
+  ...Object.entries(POE2_FALLBACK_STAT_IDS),
+  ...Object.entries(POE2_FALLBACK_LOCAL_ID_FOR_KEY),
+  ['# to spirit', 'explicit.stat_2704225257'],
+  ['# to all attributes', 'explicit.stat_2897413282'],
+  ...Object.values(MORE_SPELL_DAMAGE_IDS).map((id) => ['#% more spell damage', id]),
+  ['#% increased movement speed', 'pseudo.pseudo_increased_movement_speed'],
+  ['#% increased movement speed', 'sanctum.stat_1416455556'],
+  ['#% increased maximum energy shield', 'sanctum.stat_1707887759'],
+  ['#% increased armour', 'sanctum.stat_1737465970'],
+  ['#% increased evasion rating', 'sanctum.stat_3882471944'],
+  ['# total elemental resistances', 'pseudo.pseudo_count_elemental_resistances'],
+];
+
+// Strictly anchored single-stat shorthand and the official wording it stands for.
+const TRADE_STAT_SHORTHAND = [
+  [/^#%?\s*(?:increased\s+)?(?:movement speed|ms)$/, '#% increased movement speed'],
+  [/^#\s*(?:to\s+)?(?:maximum\s+)?life$/, '# to maximum life'],
+  [/^(?:#\s*(?:to\s+)?)?spirit$/, '# to spirit'],
+  [/^#%?\s*(?:to\s+)?fire\s+(?:res|resistance)$/, '#% to fire resistance'],
+  [/^#%?\s*(?:to\s+)?cold\s+(?:res|resistance)$/, '#% to cold resistance'],
+  [/^#%?\s*(?:to\s+)?lightning\s+(?:res|resistance)$/, '#% to lightning resistance'],
+  [/^#%?\s*(?:to\s+)?chaos\s+(?:res|resistance)$/, '#% to chaos resistance'],
+  [/^#%?\s*(?:to\s+)?(?:all\s+)?elemental\s+(?:res|resistances?)$/, '#% to all elemental resistances'],
+  [/^#%?\s*(?:increased\s+)?cast speed$/, '#% increased cast speed'],
+  [/^#\s*(?:to\s+(?:level\s+of\s+(?:all\s+)?)?)?projectile(?:\s+skill)?(?:\s+gem)?\s+levels?$/, '# to level of all projectile skills'],
+  [/^#%?\s*(?:increased\s+)?attack speed$/, '#% increased attack speed'],
+];
+
+const shorthandStatText = (key) => TRADE_STAT_SHORTHAND.find(([pattern]) => pattern.test(key))?.[1] || null;
+// "# total maximum Life" and "# to maximum Life" ask for the same stat.
+const plainStatText = (key) => key.replace(/\b(?:to|total)\b/g, ' ').replace(/\s+/g, ' ').trim();
 
 function inferDesiredStatScope(statKey, { category = '', baseType = '', title = '' } = {}) {
   const key = String(statKey || '').toLowerCase();
@@ -1757,21 +1694,24 @@ function inferDesiredStatScope(statKey, { category = '', baseType = '', title = 
   // Authoritative equipment category ALWAYS takes precedence over descriptive words in title/baseType
   // (e.g. category: 'armour.gloves', title: 'Spear Attack Speed Gloves' MUST stay global, not weapon-local!).
   const catIsWeapon = cat.startsWith('weapon');
-  const catIsArmour = cat.startsWith('armour');
-  const catIsAccessory = cat.startsWith('accessory') || cat.startsWith('jewel');
+  const catIsArmour = cat.startsWith('armour') && cat !== 'armour.quiver';
+  const catIsAccessory = cat.startsWith('accessory') || cat.startsWith('jewel') || cat === 'armour.quiver';
   const hasExplicitCat = catIsWeapon || catIsArmour || catIsAccessory;
   const isWeapon = hasExplicitCat
     ? catIsWeapon
-    : /\b(?:bow|spear|staff|staves|wand|crossbow|mace|quarterstaff|sword|axe|sceptre|dagger|claw|flail)\b/.test(hint);
+    : /\b(?:(?:cross)?bows?|spears?|(?:quarter|war)?sta(?:ff|ves)|wands?|maces?|swords?|axes?|sceptres?|daggers?|claws?|flails?|talismans?)\b/.test(hint);
   const isArmour = hasExplicitCat
     ? catIsArmour
-    : (!isWeapon && /\b(?:helmet|helm|circlet|hood|mask|crown|body armour|robe|vestment|jacket|plate|cuirass|gloves|gauntlets|mitts|bracers|boots|greaves|shoes|slippers|shield|focus|buckler)\b/.test(hint));
+    : (!isWeapon && /\b(?:helmets?|helm|circlet|hood|mask|crown|body armours?|robe|vestment|jacket|plate|cuirass|gloves|gauntlets|mitts|bracers|boots|greaves|shoes|slippers|shields?|focus|foci|bucklers?)\b/.test(hint));
   const isAccessory = hasExplicitCat
     ? catIsAccessory
-    : (!isWeapon && !isArmour && /\b(?:ring|amulet|belt|sash|jewel|quiver)\b/.test(hint));
-  if (/\b(?:attack speed|accuracy rating|physical damage)\b/.test(key)) {
+    : (!isWeapon && !isArmour && /\b(?:rings?|amulets?|belts?|sash|jewels?|quivers?)\b/.test(hint));
+  if (/\b(?:attack speed|accuracy rating|physical damage)\b/.test(key) || key === '#% increased critical hit chance') {
     if (isWeapon) return 'local';
     if (isArmour || isAccessory) return 'global';
+  }
+  if (key === '#% increased spirit' && (isWeapon || isArmour || isAccessory)) {
+    return cat === 'weapon.sceptre' || (!hasExplicitCat && /\bsceptres?\b/.test(hint)) ? 'local' : 'global';
   }
   if (/\b(?:(?:maximum\s+)?energy shield|armour|evasion rating|block chance)\b/.test(key)) {
     if (isArmour) return 'local';
@@ -1784,8 +1724,7 @@ function getCandidateScope(cand) {
   const text = String(cand?.text || '').toLowerCase();
   if (/\(local\)/.test(text)) return 'local';
   if (/\(global\)/.test(text)) return 'global';
-  const idCore = String(cand?.id || '').replace(/^[a-z]+\./i, '').toLowerCase();
-  return POE2_FALLBACK_STAT_SCOPE[idCore] || null;
+  return POE2_FALLBACK_STAT_SCOPE[statIdCore(cand?.id)] || null;
 }
 
 function isCompoundModPhrase(rawText) {
@@ -1797,6 +1736,67 @@ function isCompoundModPhrase(rawText) {
   return false;
 }
 
+function fallbackStatId(key, desiredScope, category) {
+  if (key === '#% more spell damage') return MORE_SPELL_DAMAGE_IDS[category] || null;
+  if (desiredScope === 'local' && Object.hasOwn(POE2_FALLBACK_LOCAL_ID_FOR_KEY, key)) return POE2_FALLBACK_LOCAL_ID_FOR_KEY[key];
+  const id = Object.hasOwn(POE2_FALLBACK_STAT_IDS, key) ? POE2_FALLBACK_STAT_IDS[key] : null;
+  return desiredScope === 'global' && getCandidateScope({ id }) === 'local' ? null : id;
+}
+
+/**
+ * The official list can hold several stats with one wording: take the one an item of this kind carries. A stat that is
+ * also `listed` as fractured can roll on a normal item; one that is not belongs to unique items or implicits.
+ */
+function pickStatCandidate(candidates, key, { scope = null, category = '', listed = candidates } = {}) {
+  const inScope = scope
+    ? candidates.filter((c) => getCandidateScope(c) === scope || (scope === 'global' && getCandidateScope(c) !== 'local'))
+    : candidates;
+  const pool = inScope.length || scope === 'global' ? inScope : candidates;
+  const usual = statIdCore(fallbackStatId(key, scope, category));
+  const canRoll = new Set(listed.filter((c) => c.type === 'fractured').map((c) => statIdCore(c.id)));
+  const usualFirst = [...pool.filter((c) => statIdCore(c.id) === usual), ...pool.filter((c) => canRoll.has(statIdCore(c.id))), ...pool];
+  return usualFirst.find((c) => c.type === 'explicit') || usualFirst.find((c) => c.type === 'pseudo') || usualFirst[0] || null;
+}
+
+function findTradeStatId(key, rawText, statsIndex, scope, category) {
+  const listed = statsIndex?.get(key);
+  const chosen = pickStatCandidate(Array.isArray(listed) ? listed : [], key, { scope, category });
+  if (chosen?.id) return chosen.id;
+  // Shorthand is for single stats only (never compound phrases like "+80 Life + 30% Fire Res"!)
+  return fallbackStatId(key, scope, category) || (isCompoundModPhrase(rawText) ? null : fallbackStatId(shorthandStatText(key), scope, category));
+}
+
+const scopesAgree = (...scopes) => new Set(scopes.filter(Boolean)).size <= 1;
+
+/**
+ * An id is used exactly as given or not at all. It has to be an official id, mean the stat its
+ * wording names, and fit the item: attack speed on a bow is the local modifier, on gloves the global one.
+ */
+function isUsableTradeStatId(id, template, key, { statsIndex, explicitScope, context }) {
+  const texts = BUILT_IN_STATS.filter(([, known]) => statIdCore(known) === statIdCore(id)).map(([text]) => text);
+  let official = null;
+  if (statsIndex) {
+    for (const [text, list] of statsIndex) {
+      const listed = Array.isArray(list) ? list.find((c) => c?.id === id) : null;
+      if (!listed) continue;
+      official = listed;
+      texts.push(text);
+    }
+    if (!official) return false;
+  } else if (!looksLikeTradeStatId(id)) {
+    return false;
+  }
+
+  const isOfficialText = Boolean(statsIndex?.get(key)?.length) || BUILT_IN_STATS.some(([text]) => text === key);
+  const meaning = (text) => (isOfficialText ? plainStatText(text) : shorthandStatText(plainStatText(text)));
+  // Wording that names no known stat ("fast boots") cannot contradict the id. Some official lines contain fixed numbers.
+  const sameStat = !meaning(key) || texts.includes(normalizeTradeStatKey(template)) || texts.some((text) => meaning(text) === meaning(key));
+  if (!sameStat) return false;
+  if (Object.hasOwn(MORE_SPELL_DAMAGE_IDS, context.category || '') && Object.values(MORE_SPELL_DAMAGE_IDS).includes(id) && id !== MORE_SPELL_DAMAGE_IDS[context.category]) return false;
+
+  return scopesAgree(getCandidateScope(official || { id }), explicitScope, inferDesiredStatScope(texts[0] || key, context));
+}
+
 function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const rawInputText = typeof entry === 'object' ? String(entry?.template || entry?.text || '').trim() : String(entry || '').trim();
   const parsed = parseTargetModEntry(entry);
@@ -1804,82 +1804,14 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const key = normalizeTradeStatKey((parsed.template || '').replace(/\d+(?:\.\d+)?/g, '#'));
   if (!key && !parsed.id) return null;
 
-  const explicitScopeMatch = rawInputText.match(/\((local|global)\)/i);
-  const desiredScope = explicitScopeMatch ? explicitScopeMatch[1].toLowerCase() : inferDesiredStatScope(key, context);
-
+  const loadedIndex = typeof statsIndex?.get === 'function' && statsIndex.size > 0 ? statsIndex : null;
+  const explicitScope = rawInputText.match(/\((local|global)\)/i)?.[1].toLowerCase() || null;
   let statId = null;
   if (parsed.id) {
-    // Explicit stat ID provided by caller: NEVER silently substitute a DIFFERENT stat ID or accept an unknown ID!
-    if (statsIndex && typeof statsIndex.get === 'function' && statsIndex.size > 0) {
-      const candidates = key ? (statsIndex.get(key) || []) : [];
-      if (candidates.length > 0) {
-        if (candidates.some((c) => c.id === parsed.id)) {
-          statId = parsed.id;
-        } else {
-          return null;
-        }
-      } else {
-        // Verify parsed.id actually exists somewhere in the live statsIndex before accepting it!
-        let foundInIndex = false;
-        for (const list of statsIndex.values()) {
-          if (Array.isArray(list) && list.some((c) => c && c.id === parsed.id)) {
-            foundInIndex = true;
-            break;
-          }
-        }
-        if (!foundInIndex) return null;
-        statId = parsed.id;
-      }
-    } else {
-      const knownIds = new Set([...Object.values(POE2_FALLBACK_STAT_IDS), ...Object.values(POE2_FALLBACK_LOCAL_ID_FOR_KEY)]);
-      if (!knownIds.has(parsed.id)) return null;
-      statId = parsed.id;
-    }
-  } else if (statsIndex && typeof statsIndex.get === 'function') {
-    const candidates = key ? (statsIndex.get(key) || []) : [];
-    if (candidates.length) {
-      const scopedCandidates = desiredScope
-        ? candidates.filter((c) => {
-            const sc = getCandidateScope(c);
-            return sc === desiredScope || (desiredScope === 'global' && sc !== 'local');
-          })
-        : candidates;
-      const pool = scopedCandidates.length ? scopedCandidates : (desiredScope === 'global' ? candidates.filter((c) => getCandidateScope(c) !== 'local') : candidates);
-      const chosen = pool.find((c) => c.type === 'explicit') || pool.find((c) => c.type === 'pseudo') || pool[0];
-      if (chosen?.id) statId = chosen.id;
-    }
-  }
-  if (!statId && key) {
-    if (desiredScope === 'local' && POE2_FALLBACK_LOCAL_ID_FOR_KEY[key]) {
-      statId = POE2_FALLBACK_LOCAL_ID_FOR_KEY[key];
-    } else {
-      const fb = POE2_FALLBACK_STAT_IDS[key] || null;
-      if (fb) {
-        const fbCore = fb.replace(/^[a-z]+\./i, '').toLowerCase();
-        if (!(desiredScope === 'global' && POE2_FALLBACK_STAT_SCOPE[fbCore] === 'local')) {
-          statId = fb;
-        }
-      }
-    }
-  }
-  if (!statId && key && !isCompoundModPhrase(rawInputText)) {
-    // Strictly anchored single-stat shorthand phrases only (never compound phrases like "+80 Life + 30% Fire Res"!)
-    if (/^#%?\s*(?:increased\s+)?(?:movement speed|ms)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased movement speed'];
-    else if (/^#\s*(?:to\s+)?(?:maximum\s+)?life$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to maximum life'];
-    else if (/^(?:#\s*(?:to\s+)?)?spirit$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['# to spirit'];
-    else if (/^#%?\s*(?:to\s+)?fire\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to fire resistance'];
-    else if (/^#%?\s*(?:to\s+)?cold\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to cold resistance'];
-    else if (/^#%?\s*(?:to\s+)?lightning\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to lightning resistance'];
-    else if (/^#%?\s*(?:to\s+)?chaos\s+(?:res|resistance)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to chaos resistance'];
-    else if (/^#%?\s*(?:to\s+)?(?:all\s+)?elemental\s+(?:res|resistances?)$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% to all elemental resistances'];
-    else if (/^#%?\s*(?:increased\s+)?cast speed$/i.test(key)) statId = POE2_FALLBACK_STAT_IDS['#% increased cast speed'];
-    else if (/^#\s*(?:to\s+(?:level\s+of\s+(?:all\s+)?)?)?projectile(?:\s+skill)?(?:\s+gem)?\s+levels?$/i.test(key)) {
-      statId = POE2_FALLBACK_STAT_IDS['# to level of all projectile skills'] || POE2_FALLBACK_STAT_IDS['# to level of all projectile skill gems'] || null;
-    } else if (/^#%?\s*(?:increased\s+)?attack speed$/i.test(key)) {
-      statId = desiredScope === 'local'
-        ? POE2_FALLBACK_LOCAL_ID_FOR_KEY['#% increased attack speed']
-        : POE2_FALLBACK_STAT_IDS['#% increased attack speed'];
-    }
+    if (isUsableTradeStatId(parsed.id, parsed.template, key, { statsIndex: loadedIndex, explicitScope, context })) statId = parsed.id;
+  } else {
+    const itemScope = inferDesiredStatScope(key, context);
+    if (scopesAgree(explicitScope, itemScope)) statId = findTradeStatId(key, rawInputText, loadedIndex, explicitScope || itemScope, context.category);
   }
   if (!statId) return null;
   // Preserve explicit zero and negative numeric bounds (never drop max: 0 or signed bounds!)
@@ -1904,10 +1836,10 @@ function inferEquipmentFilters({ title = '', category = '', minDps = null, equip
   const hasAuthoritativeCategory = Boolean(cat);
   const isArmour = hasAuthoritativeCategory
     ? cat.startsWith('armour.')
-    : /robe|armour|chest|helm|boot|glove|shield|focus|buckler/i.test(t);
+    : /robe|armour|chest|helm|boot|glove|shield|foc(?:us|i)|buckler/i.test(t);
   const isWeapon = hasAuthoritativeCategory
     ? cat.startsWith('weapon')
-    : /bow|spear|staff|wand|crossbow|mace|quarterstaff|sword|axe|sceptre/i.test(t);
+    : /bow|spear|sta(?:ff|ves)|wand|mace|sword|axe|sceptre|dagger|claw|flail|talisman/i.test(t);
   if (minDps && Number(minDps) > 0 && !eq.dps && (!hasAuthoritativeCategory || isWeapon)) eq.dps = { min: Number(minDps) };
   const UPPER_BOUND_PREFIX_RE = /(?:at\s+most|no\s+more\s+than|maximum|max|under|below|less\s+than|<=|<)\s*$/i;
   const extractBound = (re, minFloor) => {
@@ -2017,7 +1949,9 @@ function buildUpgradeTradeQuery({
     }
   }
   if (Object.keys(priceFilter).length) {
-    priceFilter.option = priceCurrency === 'divine' ? 'divine' : 'exalted';
+    priceFilter.option = priceFilterCurrencyId(priceCurrency || 'exalted');
+    // A cap in a currency the trade site cannot filter by must not become the same number in another currency.
+    if (!priceFilter.option) insufficientBudget = true;
     query.filters.trade_filters = { filters: { price: priceFilter } };
   }
 
@@ -2635,37 +2569,100 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   return lines.join('\n');
 }
 
-function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, currencyRatesExMap = null, options = {}) {
-  // Preserve ANY positive finite verified exchange rate (never inflate e.g. 12.6 ex/div up to 20!)
-  const requireVerifiedRates = options && typeof options === 'object' && options.verifiedRates !== undefined
-    ? !Boolean(options.verifiedRates)
-    : false;
-  const parsedRate = Number(divineExaltedRate);
-  const hasExplicitDivineMap = Number.isFinite(Number(currencyRatesExMap?.divine)) && Number(currencyRatesExMap.divine) > 0;
-  const rate = hasExplicitDivineMap ? Number(currencyRatesExMap.divine) : (Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120);
-  const s = String(budgetStr || '1-5 div').trim().toLowerCase();
+// The currencies players price items in, by trade site id, with every other spelling the app meets: poe.ninja names,
+// what players type and what AI plans return.
+const TRADE_CURRENCY_NAMES = {
+  exalted: ['exalted orb', 'exalts', 'exalt', 'exa', 'ex', 'e'],
+  divine: ['divine orb', 'divines', 'divs', 'div', 'd'],
+  mirror: ['mirror of kalandra', 'mirrors of kalandra', 'mirrors', 'mir'],
+  chaos: ['chaos orb', 'c'],
+  annul: ['orb of annulment', 'annulment'],
+  vaal: ['vaal orb'],
+  regal: ['regal orb'],
+  alch: ['orb of alchemy', 'alchemy'],
+  chance: ['orb of chance'],
+  aug: ['orb of augmentation', 'augment'],
+  transmute: ['orb of transmutation'],
+};
+const TRADE_CURRENCY_ID_BY_NAME = new Map(
+  Object.entries(TRADE_CURRENCY_NAMES).flatMap(([id, names]) => [id, ...names].map((name) => [name, id]))
+);
 
-  // Preset tiers
-  if (s === '<20 ex') {
-    return { label: '< 20 ex', currency: 'exalted', maxAmount: 20, maxExalted: 20, saveUpCurrency: 'exalted', saveUpMin: 21, saveUpMax: 60 };
-  }
-  if (s === '20-100 ex') {
-    return { label: '20–100 ex', currency: 'exalted', maxAmount: 100, maxExalted: 100, saveUpCurrency: 'divine', saveUpMin: 1, saveUpMax: 2 };
-  }
-  if (s === '1-5 div') {
-    return { label: '1–5 div', currency: 'divine', maxAmount: 5, maxExalted: 5 * rate, saveUpCurrency: 'divine', saveUpMin: 6, saveUpMax: 12 };
-  }
-  if (s === '5-20 div') {
-    return { label: '5–20 div', currency: 'divine', maxAmount: 20, maxExalted: 20 * rate, saveUpCurrency: 'divine', saveUpMin: 21, saveUpMax: 45 };
-  }
-  if (s === '20+ div') {
-    return { label: '20+ div', currency: 'divine', maxAmount: 50, maxExalted: 50 * rate, saveUpCurrency: 'divine', saveUpMin: 51, saveUpMax: 120 };
-  }
+function tradeCurrencyId(raw) {
+  return TRADE_CURRENCY_ID_BY_NAME.get(String(raw || '').trim().toLowerCase().replace(/-/g, ' ').replace(/\borbs\b/, 'orb')) || null;
+}
 
-  // Reject negative budgets immediately
-  if (/^\s*-\s*(?:\d|\.\d)/.test(s)) {
+// The trade site can cap prices in any of these except Orbs of Chance.
+function priceFilterCurrencyId(raw) {
+  const id = tradeCurrencyId(raw);
+  return id === 'chance' ? null : id;
+}
+
+function positiveNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+// Rate maps come keyed by trade id, by short name or by poe.ninja name.
+function exaltedRateFromMap(rates, currency) {
+  if (!rates || typeof rates !== 'object') return null;
+  const name = String(currency || '').trim().toLowerCase();
+  const id = tradeCurrencyId(name);
+  const keys = id ? [id, ...TRADE_CURRENCY_NAMES[id]] : [name, name.replace(/-/g, ' ')];
+  for (const key of keys) {
+    const rate = Object.hasOwn(rates, key) ? positiveNumber(rates[key]) : null;
+    if (rate) return rate;
+  }
+  return null;
+}
+
+// Rounds a price cap down to a short number: never above the budget it came from and never down to zero.
+function floorPrice(value) {
+  const scale = 10 ** (value >= 1 ? 1 : 1 - Math.floor(Math.log10(value)));
+  // toPrecision first removes binary noise, which would otherwise turn a clean 0.57 into 0.56.
+  return Number((Math.floor(Number((value * scale).toPrecision(12))) / scale).toPrecision(12));
+}
+
+const BUDGET_PRESETS = {
+  '<20 ex': { label: '< 20 ex', currency: 'exalted', amount: 20, saveUp: [21, 60] },
+  '1-5 div': { label: '1–5 div', currency: 'divine', amount: 5, saveUp: [6, 12] },
+  '5-20 div': { label: '5–20 div', currency: 'divine', amount: 20, saveUp: [21, 45] },
+  // Open-ended, so the cap is a sensible ceiling instead of a number the player gave.
+  '20+ div': { label: '20+ div', currency: 'divine', amount: 50, saveUp: [51, 120] },
+};
+// "5 div", ".5 mirror", "10-20 ex", "10 ex-1 div". Amounts carry no sign, so "-5 ex" does not match.
+const BUDGET_TEXT_RE = /^[~≈<>= ]*(?:(\d+(?:\.\d+)?|\.\d+) ?([a-z ]*)-)?(\d+(?:\.\d+)?|\.\d+) ?([a-z ]*)$/;
+
+function readBudgetText(raw) {
+  if (String(raw).length > 80) return null;
+  const text = String(raw).toLowerCase()
+    .replace(/\s*(?:[-\u2010-\u2015\u2212]|\bto\b)\s*/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(?: (?:orbs?|budget|max))+$/, '');
+  if (Object.hasOwn(BUDGET_PRESETS, text)) return BUDGET_PRESETS[text];
+  const m = text.match(BUDGET_TEXT_RE);
+  if (!m) return null;
+  const currency = priceFilterCurrencyId(m[4] || m[2] || 'ex');
+  const lowCurrency = priceFilterCurrencyId(m[2] || m[4] || 'ex');
+  if (!currency || !lowCurrency) return null;
+  // The upper end of a range is what the player is ready to spend.
+  const low = m[1] && lowCurrency === currency ? Number(m[1]) : 0;
+  const amount = Math.max(low, Number(m[3]));
+  if (amount <= 0) return null;
+  const unit = { exalted: 'ex', divine: 'div', mirror: amount === 1 ? 'mirror' : 'mirrors' }[currency] || currency;
+  return { label: `${low > 0 && low < amount ? `${low}–` : ''}${amount} ${unit}`, currency, amount };
+}
+
+/**
+ * A rate of null means "unknown". The cap then stays in the currency the player named (maxExalted: null) instead of
+ * being converted with a made-up rate.
+ */
+function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = null, currencyRatesExMap = null, options = {}) {
+  const budget = readBudgetText(budgetStr || '1-5 div');
+  if (!budget) {
     return {
-      label: budgetStr || 'Invalid budget',
+      label: String(budgetStr).slice(0, 80),
       currency: 'exalted',
       maxAmount: 0,
       maxExalted: 0,
@@ -2677,145 +2674,50 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = 120, c
       saveUpMax: 10,
     };
   }
+  const { label, currency, amount, saveUp } = budget;
+  const divineRate = exaltedRateFromMap(currencyRatesExMap, 'divine')
+    || (options?.verifiedRates === false ? null : positiveNumber(divineExaltedRate));
+  const rate = { exalted: 1, divine: divineRate }[currency] || exaltedRateFromMap(currencyRatesExMap, currency);
 
-  // Custom user budgets supporting Mirror, Divine, Exalted, Chaos, Annul, Vaal, Regal, Alchemy!
-  // Strictly anchor the entire custom budget token (handling leading decimals like ".5 div", zero budgets like "0 mirror", and rejecting unknown units like "100 potatoes").
-  const cleanCustom = s.replace(/^[~≈<>=\s]+/, '').replace(/\s+(?:orbs?|budget|max)\s*$/i, '').trim();
-  const numMatch = cleanCustom.match(/^((?:\d+(?:\.\d+)?|\.\d+))\s*(mirror|mirrors|mir|div|divine|divines|d|chaos|c|annul|annulment|vaal|regal|alchemy|alch|ex|exalt|exalted|exalts|e)?$/i);
-  if (numMatch) {
-    const val = Number(numMatch[1]);
-    if (!Number.isFinite(val) || val <= 0) {
-      return {
-        label: budgetStr || '0 ex',
-        currency: 'exalted',
-        maxAmount: 0,
-        maxExalted: 0,
-        insufficientForTradeCap: true,
-        insufficientBudget: true,
-        saveUpCurrency: 'exalted',
-        saveUpMin: 1,
-        saveUpMax: 5,
-      };
-    }
-    const unit = String(numMatch[2] || 'ex').toLowerCase();
-    const fmtFrac = (n) => String(Number(Number(n).toFixed(2)));
-    if (/^mir/.test(unit)) {
-      const liveMirrorEx = Number(currencyRatesExMap?.mirror);
-      if (!(Number.isFinite(liveMirrorEx) && liveMirrorEx > 0) && (requireVerifiedRates || (options && options.verifiedRates === false))) {
-        return {
-          label: `${val} mirror${val === 1 ? '' : 's'} (unverified rate)`,
-          currency: 'mirror',
-          maxAmount: 0,
-          maxExalted: 0,
-          insufficientForTradeCap: true,
-          insufficientBudget: true,
-          unverifiedRate: true,
-          saveUpCurrency: 'divine',
-          saveUpMin: 1,
-          saveUpMax: 2,
-        };
-      }
-      const mirrorEx = Number.isFinite(liveMirrorEx) && liveMirrorEx > 0 ? liveMirrorEx : (450 * rate);
-      const maxEx = Number((val * mirrorEx).toFixed(4));
-      // Floor to 1 decimal place so converted Divine cap NEVER exceeds maxEx!
-      const divEq = Math.floor((maxEx / rate) * 10) / 10;
-      if (divEq < 0.1) {
-        const capEx = Math.floor(maxEx);
-        return {
-          label: `${val} mirror${val === 1 ? '' : 's'} (~${fmtFrac(maxEx)} ex)`,
-          currency: 'exalted',
-          maxAmount: capEx,
-          maxExalted: maxEx,
-          insufficientForTradeCap: capEx < 1,
-          insufficientBudget: capEx < 1,
-          saveUpCurrency: 'exalted',
-          saveUpMin: Math.max(1, Math.ceil(maxEx * 1.25)),
-          saveUpMax: Math.max(2, Math.ceil(maxEx * 2.4)),
-        };
-      }
-      return {
-        label: `${val} mirror${val === 1 ? '' : 's'}`,
-        currency: 'divine',
-        maxAmount: divEq,
-        maxExalted: maxEx,
-        insufficientForTradeCap: false,
-        saveUpCurrency: 'divine',
-        saveUpMin: Number((divEq * 1.1).toFixed(1)),
-        saveUpMax: Number((divEq * 1.5).toFixed(1)),
-      };
-    }
-    if (/^d/.test(unit)) {
-      const maxEx = Number((val * rate).toFixed(4));
-      return {
-        label: `${val} div`,
-        currency: 'divine',
-        maxAmount: val,
-        maxExalted: maxEx,
-        insufficientForTradeCap: false,
-        saveUpCurrency: 'divine',
-        saveUpMin: Number((val * 1.15).toFixed(1)),
-        saveUpMax: Number((val * 2.25).toFixed(1)),
-      };
-    }
-    // Convert secondary PoE 2 currencies into honest Exalted-Orb equivalents (prefer live verified rates when provided!)
-    const liveRateOf = (k, fallback) => {
-      const n = Number(currencyRatesExMap?.[k]);
-      if (Number.isFinite(n) && n > 0) return n;
-      if (requireVerifiedRates || (options && options.verifiedRates === false)) return null;
-      return fallback;
-    };
-    const isSecondary = /^c|^annul|^vaal|^regal|^alch/.test(unit);
-    const exMultiplier =
-      /^c/.test(unit) ? liveRateOf('chaos', 2.5) : // PoE 2 Chaos Orbs typically trade above Exalted (~2–4 ex each)
-      /^annul/.test(unit) ? liveRateOf('annul', 8) :
-      /^vaal/.test(unit) ? liveRateOf('vaal', 0.5) :
-      /^regal/.test(unit) ? liveRateOf('regal', 0.15) :
-      /^alch/.test(unit) ? liveRateOf('alchemy', 0.25) : 1;
-    if (isSecondary && (!Number.isFinite(exMultiplier) || exMultiplier <= 0)) {
-      return {
-        label: `${val} ${unit} (unverified rate)`,
-        currency: unit,
-        maxAmount: 0,
-        maxExalted: 0,
-        insufficientForTradeCap: true,
-        insufficientBudget: true,
-        unverifiedRate: true,
-        saveUpCurrency: 'exalted',
-        saveUpMin: 1,
-        saveUpMax: 5,
-      };
-    }
-    // Preserve exact fractional Exalted value and floor the Trade search cap so purchasing power is NEVER exceeded!
-    const rawEx = Number((val * exMultiplier).toFixed(4));
-    const capEx = Math.floor(rawEx);
-    const insufficientForTradeCap = capEx < 1;
-    const displayUnit = /^c/.test(unit) ? 'chaos' : /^annul/.test(unit) ? 'annul' : /^vaal/.test(unit) ? 'vaal' : /^regal/.test(unit) ? 'regal' : /^alch/.test(unit) ? 'alch' : 'ex';
-    const labelStr = displayUnit === 'ex' ? `${val} ex` : `${val} ${displayUnit} (~${fmtFrac(rawEx)} ex)`;
+  const short = (n) => Number(n.toPrecision(2));
+  const saveUpFrom = (saveUpCurrency, base, from, to) => ({ saveUpCurrency, saveUpMin: short(base * from), saveUpMax: short(base * to) });
+  const ownSaveUp = saveUp
+    ? { saveUpCurrency: currency, saveUpMin: saveUp[0], saveUpMax: saveUp[1] }
+    : saveUpFrom(currency, amount, 1.15, 2.25);
+  if (!rate) {
     return {
-      label: labelStr,
-      currency: 'exalted',
-      maxAmount: capEx,
-      maxExalted: rawEx,
-      insufficientForTradeCap,
-      insufficientBudget: insufficientForTradeCap,
-      saveUpCurrency: rawEx * 2 >= rate ? 'divine' : 'exalted',
-      saveUpMin: rawEx * 2 >= rate ? 1 : Math.max(1, Math.ceil(rawEx * 1.25)),
-      saveUpMax: rawEx * 2 >= rate ? Math.max(2, Math.ceil((rawEx * 2.5) / rate)) : Math.max(2, Math.ceil(rawEx * 2.4)),
+      label,
+      currency,
+      maxAmount: amount,
+      maxExalted: null,
+      insufficientForTradeCap: false,
+      insufficientBudget: false,
+      unverifiedRate: true,
+      ...ownSaveUp,
     };
   }
 
-  // Unrecognized custom budget string: fail closed instead of inventing a 3-divine cap!
-  return {
-    label: budgetStr || 'Invalid budget',
-    currency: 'exalted',
-    maxAmount: 0,
-    maxExalted: 0,
-    insufficientForTradeCap: true,
-    insufficientBudget: true,
-    invalidBudget: true,
+  const maxExalted = Number((amount * rate).toPrecision(12));
+  const insufficientBudget = maxExalted < 1;
+  const cap = { label, currency, maxAmount: amount, maxExalted, insufficientForTradeCap: insufficientBudget, insufficientBudget };
+  if (currency === 'divine') return { ...cap, ...ownSaveUp };
+  const mirrorInDivines = currency === 'mirror' && divineRate ? floorPrice(maxExalted / divineRate) : 0;
+  if (mirrorInDivines >= 0.1) {
+    return { ...cap, currency: 'divine', maxAmount: mirrorInDivines, ...saveUpFrom('divine', mirrorInDivines, 1.1, 1.5) };
+  }
+  let exaltedSaveUp = {
     saveUpCurrency: 'exalted',
-    saveUpMin: 1,
-    saveUpMax: 10,
+    saveUpMin: Math.max(1, Math.ceil(maxExalted * 1.25)),
+    saveUpMax: Math.max(2, Math.ceil(maxExalted * 2.4)),
+  };
+  if (currency === 'exalted' && saveUp) exaltedSaveUp = ownSaveUp;
+  else if (divineRate && maxExalted * 1.25 >= divineRate) exaltedSaveUp = saveUpFrom('divine', maxExalted / divineRate, 1.25, 2.5);
+  return {
+    ...cap,
+    label: currency === 'exalted' ? label : `${label} (~${Number(maxExalted >= 1 ? maxExalted.toFixed(2) : maxExalted.toPrecision(2))} ex)`,
+    currency: 'exalted',
+    maxAmount: Math.floor(maxExalted),
+    ...exaltedSaveUp,
   };
 }
 
@@ -2946,79 +2848,50 @@ function diffCurrentVsTargetBuild(currentBuild, targetBuild) {
   return lines.join('\n');
 }
 
-function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingItems = null, budgetCap, divineExaltedRate = 120 }) {
-  const parsedRate = Number(divineExaltedRate);
-  const rate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 120;
-  const isSaveUp = key === 'C';
-  const defaultCur = isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency;
-  const itemCur = item.priceCurrency === 'divine' || item.priceCurrency === 'exalted' ? item.priceCurrency : null;
-  const rawMax = Number(item.maxPrice);
+function normalizeShoppingItemPrice({ item = {}, key = 'A', itemCount = 1, remainingBudgetEx = null, remainingBudgetNative = null, remainingItems = null, budgetCap, divineExaltedRate = null }) {
+  const rate = positiveNumber(divineExaltedRate);
+  const askedPrice = positiveNumber(item.maxPrice);
+  const askedCurrency = tradeCurrencyId(item.priceCurrency);
+  // The plan's own price only counts when it can be expressed in the wanted currency without guessing a rate.
+  const askedPriceIn = (currency, from) => {
+    if (!askedPrice || from === currency) return askedPrice;
+    if (rate && from === 'divine' && currency === 'exalted') return askedPrice * rate;
+    if (rate && from === 'exalted' && currency === 'divine') return askedPrice / rate;
+    return null;
+  };
+  const result = { minPrice: null, insufficientBudget: false, unverifiedRate: budgetCap.unverifiedRate === true };
 
-  let currency = defaultCur;
-  let maxPrice;
-  let minPrice = null;
-
-  if (isSaveUp) {
-    currency = budgetCap.saveUpCurrency;
-    minPrice = Number(budgetCap.saveUpMin || 0) || null;
-    if (Number.isFinite(rawMax) && rawMax > 0) {
-      const converted = itemCur && itemCur !== currency
-        ? (currency === 'divine' ? Math.ceil(rawMax / rate) : Math.round(rawMax * rate))
-        : rawMax;
-      maxPrice = Math.max(converted, (minPrice || 0) + 1);
-      maxPrice = Math.min(maxPrice, Math.max(budgetCap.saveUpMax * 1.5, (minPrice || 0) + 2));
-    } else {
-      maxPrice = budgetCap.saveUpMax;
-    }
-    if (minPrice !== null && maxPrice <= minPrice) {
-      minPrice = null;
-    }
-  } else {
-    const budgetEx = Number.isFinite(Number(budgetCap.maxExalted)) && Number(budgetCap.maxExalted) > 0
-      ? Number(budgetCap.maxExalted)
-      : Math.max(0, Number((budgetCap.currency === 'divine' ? budgetCap.maxAmount * rate : budgetCap.maxAmount) || 0));
-    if (budgetCap.insufficientForTradeCap || budgetCap.insufficientBudget || budgetEx < 1) {
-      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
-    }
-    // For ALL multi-item finite options (A, B, D), cap each individual slot so the combined option NEVER exceeds total budgetEx!
-    const nItems = Math.max(1, Number(itemCount || 1));
-    const remCount = Math.max(1, Number(remainingItems || nItems));
-    const hasRem = remainingBudgetEx !== null && remainingBudgetEx !== undefined && Number.isFinite(Number(remainingBudgetEx));
-    const availEx = hasRem
-      ? Math.max(0, Math.min(budgetEx, Number(remainingBudgetEx)))
-      : budgetEx;
-    if (availEx <= 0) {
-      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
-    }
-    const perSlotEvenEx = Math.floor((availEx * 100) / remCount) / 100;
-    const maxAllowedEx = !isSaveUp && nItems > 1
-      ? (hasRem
-          ? (remCount > 1
-              ? Math.max(0, Math.floor((availEx - (remCount - 1) * Math.min(availEx / remCount, Math.max(0, budgetEx * 0.2))) * 100) / 100)
-              : availEx)
-          : perSlotEvenEx)
-      : availEx;
-    const defaultShareEx = nItems > 1
-      ? perSlotEvenEx
-      : availEx;
-    const targetEx = (Number.isFinite(rawMax) && rawMax > 0 && itemCur)
-      ? Math.min(itemCur === 'divine' ? rawMax * rate : rawMax, maxAllowedEx)
-      : Math.min(defaultShareEx, maxAllowedEx);
-
-    if ((itemCur === 'divine' || targetEx >= rate * 1.2) && targetEx >= rate) {
-      currency = 'divine';
-      // Floor to 1 decimal place so converted cap NEVER exceeds the player's stated budget!
-      maxPrice = Math.floor((targetEx / rate) * 10) / 10;
-    } else {
-      currency = 'exalted';
-      maxPrice = targetEx >= 1 ? Math.floor(targetEx) : Number((Math.floor(targetEx * 100) / 100).toFixed(2));
-    }
-    if (!Number.isFinite(maxPrice) || maxPrice <= 0) {
-      return { currency: 'exalted', maxPrice: 0, minPrice: null, insufficientBudget: true };
-    }
+  if (key === 'C') {
+    const { saveUpCurrency: currency, saveUpMin: minPrice, saveUpMax } = budgetCap;
+    const asked = askedPriceIn(currency, item.priceCurrency ? askedCurrency : currency);
+    const maxPrice = asked ? floorPrice(Math.min(asked, saveUpMax * 1.5)) : 0;
+    return { ...result, currency, minPrice, maxPrice: maxPrice > minPrice ? maxPrice : saveUpMax };
   }
 
-  return { currency, maxPrice, minPrice, insufficientBudget: false };
+  // Without a verified rate the whole option is split in the budget's own currency.
+  const inExalted = budgetCap.maxExalted !== null && budgetCap.maxExalted !== undefined;
+  const unit = inExalted ? 'exalted' : budgetCap.currency;
+  const total = Number(inExalted ? budgetCap.maxExalted : budgetCap.maxAmount);
+  const remaining = inExalted ? remainingBudgetEx : remainingBudgetNative;
+  const isTracked = remaining !== null && remaining !== undefined;
+  const left = isTracked ? Math.min(total, Number(remaining)) : total;
+  if (budgetCap.insufficientBudget || !(left > 0)) {
+    return { ...result, currency: unit, maxPrice: 0, insufficientBudget: true };
+  }
+  // The items still to buy from what is left, or the whole option when the caller does not track the spending.
+  const slots = Math.max(1, Number((isTracked && remainingItems) || itemCount || 1));
+  const evenShare = left / slots;
+  // While the caller tracks the spending, a dear item may take more than its even share as long as every later slot
+  // keeps its own share or a fifth of the whole budget, whichever is smaller.
+  const most = isTracked ? left - (slots - 1) * Math.min(evenShare, total * 0.2) : evenShare;
+  const asked = askedPriceIn(unit, askedCurrency);
+  const target = asked ? Math.min(asked, most) : evenShare;
+
+  if (unit !== 'exalted') return { ...result, currency: unit, maxPrice: floorPrice(target) };
+  if (rate && target >= rate && (askedCurrency === 'divine' || target >= rate * 1.2)) {
+    return { ...result, currency: 'divine', maxPrice: floorPrice(target / rate) };
+  }
+  return { ...result, currency: 'exalted', maxPrice: target >= 1 ? Math.floor(target) : floorPrice(target) };
 }
 
 function formatShopperPlanForCoach(shopperPlan, bundleSimB = null) {
@@ -3135,36 +3008,16 @@ function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, ex
   const validAreas = new Set(['shopper', 'pob-lab', 'build-coach', 'trade', 'guide', 'overlay', 'other']);
   const validKinds = new Set(['bug', 'suggestion']);
   const validSevs = new Set(['low', 'medium', 'high']);
-  const piiNames = [
-    String(build?.characterName || '').trim(),
-    ...(Array.isArray(extraPiiNames) ? extraPiiNames.map((n) => String(n || '').trim()) : []),
-  ].filter((n) => n.length >= 3 && !/^(exile|player)$/i.test(n));
-  const scrubPii = (str) => {
-    let out = String(str || '').trim();
-    for (const nm of piiNames) {
-      const escRe = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(`\\b${escRe}\\b`, 'gi'), '[redacted]');
-    }
-    // Also strip GGG account tags like Name#1234, emails, API keys, JWTs, auth headers, URL queries, and user paths
-    out = out.replace(/\b(sk-[a-zA-Z0-9_-]{12,}|xai-[a-zA-Z0-9_-]{12,}|ek_[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g, '[redacted-key]');
-    out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]');
-    out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]');
-    out = out.replace(/(POESESSID\s*=\s*)[^\s;,"']+/gi, '$1[redacted]');
-    out = out.replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"',}\]]+/gi, '$1<USER>');
-    out = out.replace(/(\/Users\/|\/home\/)[^/\s"',}\]]+/g, '$1<USER>');
-    out = out.replace(/(https?:\/\/)[^@\s/]+@/gi, '$1[redacted]@');
-    out = out.replace(/(https?:\/\/[^\s?#]+)\?[^\s"'\])}>]+/gi, '$1?[redacted]');
-    out = out.replace(/\b[A-Za-z0-9_]{2,32}#\d{4}\b/g, '[redacted-account]');
-    out = out.replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]');
-    return out;
-  };
-  const title = scrubPii(src.title).slice(0, 140);
+  const names = [build?.characterName, build?.explicitXmlCharacterName, ...(Array.isArray(extraPiiNames) ? extraPiiNames : [])];
+  // Redact before cutting to length: a name or key cut in half by the limit would no longer be recognised.
+  const cleanText = (value, maxLength) => redactText(String(value || '').trim(), { names, style: 'feedback' }).slice(0, maxLength);
+  const title = cleanText(src.title, 140);
   if (!title) return null;
   const kind = validKinds.has(String(src.kind || '').toLowerCase()) ? String(src.kind).toLowerCase() : 'suggestion';
   const area = validAreas.has(String(src.area || '').toLowerCase()) ? String(src.area).toLowerCase() : 'shopper';
   const severity = validSevs.has(String(src.severity || '').toLowerCase()) ? String(src.severity).toLowerCase() : (kind === 'bug' ? 'medium' : 'low');
-  const detail = scrubPii(src.detail || src.description || '').slice(0, 700);
-  const evidence = scrubPii(src.evidence || '').slice(0, 500);
+  const detail = cleanText(src.detail || src.description, 700);
+  const evidence = cleanText(src.evidence, 500);
   return { kind, area, severity, title, detail, evidence };
 }
 
@@ -3202,6 +3055,9 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 
 module.exports = {
   isPob2BuildXml,
+  hashCharacterName,
+  isUnnamedCharacterLabel,
+  unnamedCharacterLabel,
   CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS,
   FOCUS_LABELS,
   BUDGET_TIERS,
@@ -3229,9 +3085,13 @@ module.exports = {
   isLifeCentricTradeStat,
   resolveTradeStatusOption,
   resolveTradeStatFilter,
+  inferDesiredStatScope,
+  pickStatCandidate,
   buildUpgradeTradeQuery,
   encodeTradeStateToken,
   buildTradeSearchUrl,
+  tradeCurrencyId,
+  exaltedRateFromMap,
   parseBudgetToTradeCap,
   normalizeShoppingItemPrice,
   parseTargetBuildInput,

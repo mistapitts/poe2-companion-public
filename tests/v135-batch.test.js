@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const { DiagnosticLogRecorder } = require('../overlay/diagnostic-log');
 const { parseVerisiumLine, scanClientLogForVerisium, matchRuneshapeTomeOcr, mergeVerisiumMaps } = require('../overlay/verisium-tracker');

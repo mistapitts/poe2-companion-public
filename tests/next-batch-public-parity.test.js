@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const { normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock, buildCompactCouncilMemorySummary } = require('../hub/coach-memory');
 const { consolidateBuildMemory } = require('../hub/ai');
 const { Pob2Bridge } = require('../overlay/pob-bridge');

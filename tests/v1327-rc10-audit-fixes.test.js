@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');
+require('./helpers/isolated-env');
 
 const { KnowledgeBase } = require('../hub/kb');
 const { AgentInboxManager } = require('../hub/agent-inbox');

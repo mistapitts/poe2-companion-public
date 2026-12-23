@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const {
   sanitizeCoreProfilePatch, applyCoreProfilePatch, normalizeCharacterMemory,
   applyMemoryOps, projectDreamNotes, formatMandatoryMemoryBlock,
@@ -256,7 +257,7 @@ test('actual renderer intake controller cancels drafts, syncs Guidance both ways
     $: elements,
     document: { createElement() { return { dataset: {} }; } },
     api: { pobSaveMemory(character, patch) { saves++; return bridge.saveCharacterMemory(character, JSON.parse(JSON.stringify(patch))); } },
-    renderHistoryPanel() {}, showToast() {}, bumpCalcRev() {},
+    renderHistoryPanel() {}, renderFeatureAnswers() {}, showToast() {}, bumpCalcRev() {},
     syncPlaystyleControlsFromState() {
       elements('build-goal-select').value = context.bState.playstyle.farmingGoal;
       elements('build-buttons-select').value = context.bState.playstyle.buttonComfort;

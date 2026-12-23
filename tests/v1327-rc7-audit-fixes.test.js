@@ -8,6 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const EventEmitter = require('node:events');
 const childProcess = require('node:child_process');
+require('./helpers/isolated-env');
 
 const { detectPoe2PausedFromOcrText } = require('../overlay/pause-guard');
 const { mergeAdditionsIntoBuildJson } = require('../overlay/build-planner-export');
@@ -152,12 +153,17 @@ test('RC7 ClientLogWatcher, Pause Guard & Planner Export: setPath clears char/zo
   try {
     const logA = path.join(tmpDir, 'a.txt');
     const logB = path.join(tmpDir, 'b.txt');
-    fs.writeFileSync(logA, '', 'utf8');
+    fs.writeFileSync(logA, [
+      '2026/12/22 10:00:00 100 [INFO Client 1] : OldChar (Huntress) is now level 5',
+      '2026/12/22 10:00:01 101 [INFO Client 1] : You have entered Clearfell.',
+      '',
+    ].join('\n'), 'utf8');
     fs.writeFileSync(logB, '', 'utf8');
     const w = new ClientLogWatcher(logA);
     try {
-      w.character = 'OldChar';
-      w.currentZone = 'Clearfell';
+      await w.start();
+      assert.equal(w.character?.name, 'OldChar');
+      assert.equal(w.currentZone, 'Clearfell');
       await w.setPath(logB);
       assert.equal(w.character, null);
       assert.equal(w.currentZone, '');

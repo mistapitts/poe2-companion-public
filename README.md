@@ -2,7 +2,7 @@
 
 > *This product isn't affiliated with or endorsed by Grinding Gear Games in any way.*
 
-A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**. It reads plain-text game logs, uses manual focused-window actions, and offers optional user-requested Build Planner exports.
+A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraeclast)**. It reads plain-text game logs, uses manual focused-window actions, and can save Build Planner files for you to copy into the game.
 
 **Works 100% free with zero AI** (local Headless Path of Building 2, offline PoB2 math Upgrade Shopper blueprints & Trade search links, Price Check + Rare Auto-Pricer, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI & live Upgrade Shopper Trade listing enrichment via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
@@ -12,8 +12,11 @@ A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraecl
 Already use **Google Antigravity**, **Claude Code**, **Gemini CLI**, **OpenAI Codex CLI**, **Cursor**, or another local AI agent?
 1. Pick any local folder (defaults to `Documents\PoE2-Companion-Inbox\`) in **🔑 AI Setup**.
 2. Click **📋 Copy Setup Prompt for My Agent** and paste it into your agent — your agent reads our local self-setup API (`http://127.0.0.1:4829/api/agent/instructions` + `AGENT_INSTRUCTIONS.md`) and sets up its own watcher!
-3. Every question saves a neat subfolder (`questions/<id>/` with `question.json`, `question.md`, `screenshot.png`, `item.txt`, and `voice.webm`).
+3. Every question sent to your agent saves a neat subfolder (`questions/<id>/` with `question.json`, `question.md`, `screenshot.png`, `item.txt`, and `voice.webm`).
 4. When your agent writes `answers/<id>.json` (or `.md`) or `POST`s to `/api/agent/questions/<id>/answer`, PoE2 Companion automatically pops the answer onto your in-game HUD and saves it to your Knowledge Base!
+
+> **Use a private local folder.** Any program or person that can write to your inbox or answer folders can put text on your HUD as an "AI answer", and that text can be saved to your Knowledge Base. Programs already running on your PC can do the same through the local API, which has no password for local agents. Don't use a shared or cloud-synced folder, and check answers before acting on them.
+
 *(Note: Cloud-only web chats like ChatGPT Web or Grok Web cannot run local background watchers; use Codex CLI or Option B below instead.)*
 
 ### Option B: Direct API Key (Bring Your Own Key + Live Model Dropdown)
@@ -65,6 +68,7 @@ These are suggested tiers for running the overlay alongside PoE 2 1.0. Enable Sl
 3. Launch **PoE2 Companion**, review and accept the Terms of Use and Privacy Notice, then start the Setup Guide. Open **🔑 AI Setup** if you want to connect a local agent, API key or local Ollama model.
 
 ### Option 2: Run From Source
+You need [Node.js](https://nodejs.org/) **22.12.0 or newer** (required by Electron 45). The first `npm start` or `npm test` downloads the Electron runtime once, so be online for it.
 ```powershell
 git clone https://github.com/mistapitts/poe2-companion-public.git
 cd poe2-companion-public
@@ -77,6 +81,7 @@ Build your own Windows installers locally (release builds require signing creden
 ```powershell
 $env:ALLOW_UNSIGNED_DEV='1'; npm run dist:win
 ```
+The installer, portable app and `.zip` land in `dist\` with the version in their names. The build never uploads anything, and it stops with an error if the finished files don't match your source.
 
 ---
 
@@ -96,7 +101,7 @@ $env:ALLOW_UNSIGNED_DEV='1'; npm run dist:win
 ---
 
 ## Game interaction and third-party terms
-- **Game data:** The overlay reads PoE2's plain-text `Client.txt` log file, relevant keybind settings and clipboard item text. It does not inject code into the game or read game process memory. Build exports are written to `Documents\PoE2 Companion Exports` (you can manually copy or move `.build` files from there into the game's BuildPlanner folder if desired).
+- **Game data:** The overlay reads PoE2's plain-text `Client.txt` log file, relevant keybind settings and clipboard item text. It does not inject code into the game or read game process memory. Build exports are written to `Documents\PoE2 Companion Exports`, never into the game's own folders. To use one in game, copy the `.build` file into the game's BuildPlanner folder yourself.
 - **1-action-per-keypress rule:** Auto-pause, `F5`–`F8` chat commands, and Trade Whisper buttons each send at most one single game action per user keypress/click and only fire while Path of Exile 2 is the active window.
 
 Review the [GGG Terms of Use](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy) and [Developer Docs](https://www.pathofexile.com/developer/docs). GGG has not endorsed or certified this application, and users are responsible for their own use.

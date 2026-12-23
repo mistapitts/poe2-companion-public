@@ -15,63 +15,106 @@ const STOP_WORDS = new Set([
   'poe', 'poe2', 'path', 'exile', 'game', 'any', 'all', 'not', 'but', 'out', 'much',
 ]);
 
-const ROMAN_ACT_MAP = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
+const ACT_COUNT = 6;
+const ACT_NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const ROMAN_NUMERAL_RE = /^(?=[ivx])(x{0,3})(ix|iv|v?i{0,3})$/;
+const ACT_NUMBER_RE = new RegExp(`^(?:\\d+|[ivx]+|${ACT_NUMBER_WORDS.join('|')})(?![\\w%'\u2019]|\\.\\d)`);
+const ACT_RANGE_SEPARATOR_RE = /^\s*(?:[-\u2013\u2014]|(?:to|through|thru|until|till|up\s+to)\b)\s*(?:acts?\b\s*|acts?(?=\d))?/;
+const ACT_LIST_SEPARATOR_RE = /^\s*(?:,\s*(?:(?:and|or|plus)\b|&)?|&|\+|\/|(?:and|or|plus)\b)\s*(?:acts?\b\s*|acts?(?=\d))?/;
+// "Which act I can ..." / "the act I'm in": here "I" is the player, not Act 1.
+const PRONOUN_I_FOLLOWER_RE = /^\s+(?:can|cannot|could|should|would|will|shall|may|might|must|am|was|have|had|do|did|don|didn|haven|need|want|wanted|get|got|go|went|find|found|finished|completed|beat|killed|missed|started|reached|left|skipped|think|know|like|play|played|keep|kept|just|already|still|always|never|really|also|currently|only|ever|recently|and\s+my)\b/;
 
-function normalizeRomanActRefs(text) {
-  return String(text || '').replace(/\b(acts?)\s+(viii|vii|vi|iv|iii|ii|ix|x|v|i)\b/gi, (_m, word, rom) => {
-    const n = ROMAN_ACT_MAP[String(rom || '').toLowerCase()];
-    return n ? `${word} ${n}` : _m;
-  });
+function readActNumber(raw) {
+  if (/^\d/.test(raw)) return Number(raw);
+  const word = ACT_NUMBER_WORDS.indexOf(raw);
+  if (word >= 0) return word;
+  const roman = raw.match(ROMAN_NUMERAL_RE);
+  if (!roman) return 0;
+  const units = { '': 0, i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9 };
+  return roman[1].length * 10 + units[roman[2]];
+}
+
+/**
+ * Reads every Act reference in a text: "Act 3", "Act3", "Act IV", "Acts IV, V and VI", "Acts 1-3", "Act 1 to Act 3".
+ * `acts` holds the campaign Acts (1-6) it names, `unsupported` is true when it names any other Act (Act 0, Act XI,
+ * Acts 5-8), and `remainder` is the text with the numbers taken out, so "III" is not mistaken for a topic word.
+ */
+function parseActRefs(text) {
+  const str = String(text || '').toLowerCase();
+  const acts = new Set();
+  let unsupported = false;
+  let remainder = '';
+  let copied = 0;
+  for (const m of str.matchAll(/\bacts?(?:\s*#\s*|\s+|-(?=\w)|(?=\d))/g)) {
+    let pos = m.index + m[0].length;
+    if (pos <= copied) continue;
+    const start = pos;
+    const readNumber = (at) => {
+      const token = str.slice(at, at + 24).match(ACT_NUMBER_RE)?.[0];
+      if (!token || (token === 'i' && PRONOUN_I_FOLLOWER_RE.test(str.slice(at + 1, at + 24)))) return null;
+      return { value: readActNumber(token), end: at + token.length };
+    };
+    let current = readNumber(pos);
+    if (!current) continue;
+    const between = /\bbetween\s+$/.test(str.slice(Math.max(0, m.index - 12), m.index));
+    const add = (n) => {
+      if (n >= 1 && n <= ACT_COUNT) acts.add(String(n));
+      else unsupported = true;
+    };
+    add(current.value);
+    pos = current.end;
+    for (;;) {
+      const tail = str.slice(pos, pos + 40);
+      const range = tail.match(ACT_RANGE_SEPARATOR_RE);
+      const separator = range || tail.match(ACT_LIST_SEPARATOR_RE);
+      const next = separator ? readNumber(pos + separator[0].length) : null;
+      if (!next) break;
+      if (range || (between && /^\s*and\b/.test(separator[0]))) {
+        const low = Math.min(current.value, next.value);
+        const high = Math.max(current.value, next.value);
+        for (let n = Math.max(1, low); n <= Math.min(ACT_COUNT, high); n += 1) acts.add(String(n));
+      }
+      add(next.value);
+      current = next;
+      pos = next.end;
+    }
+    remainder += `${str.slice(copied, start)} `;
+    copied = pos;
+  }
+  return { acts, unsupported, remainder: remainder + str.slice(copied) };
 }
 
 function hasUnsupportedActReference(text) {
-  const str = normalizeRomanActRefs(text).toLowerCase();
-  if (!/\bacts?\s*\d/.test(str)) return false;
-  if (/\bacts?\s*(?:0\b|[7-9]\d*\b|[1-9]\d+\b)/.test(str)) return true;
-  // Validate EVERY number inside any "Acts ..." list or range (e.g. "Acts 1, 2, and 10", "Acts 1 plus 10", or "Acts 1-7")!
-  const anyActClauseRe = /\bacts?\s*(\d+(?:\s*(?:,\s*(?:and\b|or\b|plus\b|&)|,|&|\+|(?:\band\b|\bor\b|\bplus\b|\bto\b|\bthrough\b|\bthru\b)|[-–—])\s*(?:acts?\s*)?\d+)*)/g;
-  for (const m of str.matchAll(anyActClauseRe)) {
-    for (const numMatch of m[1].matchAll(/\d+/g)) {
-      const n = Number(numMatch[0]);
-      if (!Number.isInteger(n) || n < 1 || n > 6) return true;
-    }
-  }
-  return false;
+  return parseActRefs(text).unsupported;
 }
 
 function extractActNumbers(text) {
-  const acts = new Set();
-  const str = normalizeRomanActRefs(text).toLowerCase();
-  // Match compact & spaced Acts ("Act3", "Act 3", "Acts1-3"), lists ("Acts 1, 2, and 3", "Act 1 or 2"),
-  // and ranges ("Acts 1-3", "Acts 1 to 3", "Acts 1 through 3") while rejecting multi-digit numbers like "Act 10".
-  const clauseRe = /\bacts?\s*([1-6](?!\d)(?:\s*(?:,\s*(?:and\b|or\b|plus\b|&)|,|&|\+|\band\b|\bor\b|\bplus\b|\bto\b|\bthrough\b|\bthru\b|[-–—])\s*(?:acts?\s*)?[1-6](?!\d))*)/g;
-  for (const m of str.matchAll(clauseRe)) {
-    const chunk = m[1];
-    // First expand every range ("1-3", "1 to 3", "1 through 3", "4–6") inside the clause
-    const rangeRe = /([1-6])(?!\d)\s*(?:[-–—]|\bto\b|\bthrough\b|\bthru\b)\s*(?:acts?\s*)?([1-6])(?!\d)/g;
-    let remaining = chunk;
-    for (const r of chunk.matchAll(rangeRe)) {
-      const a = Number(r[1]);
-      const b = Number(r[2]);
-      for (let n = Math.min(a, b); n <= Math.max(a, b); n += 1) acts.add(String(n));
-    }
-    remaining = remaining.replace(rangeRe, ' ');
-    for (const n of remaining.matchAll(/(?<!\d)([1-6])(?!\d)/g)) {
-      acts.add(n[1]);
-    }
-  }
-  return acts;
+  return parseActRefs(text).acts;
 }
 
 function tokenize(text) {
-  const str = String(text || '').toLowerCase();
-  const raw = str.match(/[a-z0-9]{3,}/g) || [];
+  const { acts, remainder } = parseActRefs(text);
+  const raw = remainder.match(/[a-z0-9]{3,}/g) || [];
   const tokens = new Set(raw.filter((tok) => !STOP_WORDS.has(tok)));
-  for (const act of extractActNumbers(str)) {
+  for (const act of acts) {
     tokens.add(`act${act}`);
   }
   return tokens;
 }
+
+// "Have I finished Act 3?", "which rewards am I missing" ask about this player's progress, which a static note cannot know.
+const PERSONAL_PROGRESS_RE = new RegExp([
+  "\\b(?:have|has|had|did|am|was|were|haven['\u2019]?t|hasn['\u2019]?t|didn['\u2019]?t)\\s+(?:i|we|my)\\b",
+  "\\b(?:i|we)\\s+(?:(?:have|had)\\s+)?(?:(?:already|still|just|not|never|haven['\u2019]?t|have\\s+not|didn['\u2019]?t|did\\s+not)\\s+)+(?:have|need|got|get|done|do|did|finish\\w*|complet\\w*|miss\\w*|collect\\w*|claim\\w*|kill\\w*|beat\\w*|taken|took)\\b",
+  "\\b(?:i|we)(?:\\s+have|['\u2019]ve)\\s+(?:got|done|finished|completed|missed|collected|claimed|killed|beaten|taken|left|skipped)\\b",
+  "\\b(?:i|we)\\s+(?:missed|finished|completed|skipped|forgot|collected|claimed|killed|beat|did)\\b",
+  "\\bi(?:['\u2019]m|\\s+am)\\s+(?:missing|done|finished)\\b",
+  "\\b(?:do|can|should|could|must)\\s+(?:i|we)\\s+(?:still|already|have\\b(?!\\s+to\\b))",
+  "\\b(?:left|remaining|missing)\\s+(?:for|on)\\s+(?:me|my)\\b",
+  "\\bmy\\s+(?:campaign\\s+|quest\\s+|act\\s+)?(?:progress|completion|checklist)\\b",
+  "\\b(?:have|has)\\s+been\\s+(?:done|finished|completed|collected|claimed|taken|missed)\\b",
+  "^\\s*(?:is|are)\\b.*\\b(?:done|finished|complete|completed|collected|claimed|missing)\\s*\\??\\s*$",
+].join('|'), 'i');
 
 function atomicWriteText(filePath, content) {
   const dir = path.dirname(filePath);
@@ -253,10 +296,15 @@ class KnowledgeBase {
       return [];
     }
     const isPersonalBuildOrReadinessQuestion =
-      /\b(?:(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle|run|enter|start|fight|face)|am\s+i\s+(?:ready|tanky|strong|safe|underleveled|overleveled|good\s+enough|strong\s+enough|prepared)|(?:is|are)\s+(?:my\s+)?(?:character|build|level|fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|defen[cs]es?|gear|stats?)\s+(?:good|high|high\s+enough|enough|ready|capped|safe|fine|ok|okay|sufficient|adequate|too\s+low|low)|whether\s+(?:my\s+)?(?:fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|level)\s+(?:is|are)\s+(?:sufficient|adequate|enough|good|high\s+enough|ready|capped|safe)|(?:sufficient|adequate|enough|ready|safe|prepared)\s+(?:for|against|to\s+(?:beat|fight|face|kill|clear|survive|tank|handle|start|enter))\s+(?:[a-z0-9'’-]+\s*){1,4}|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|adequate|ready)|what\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:should\s+i\s+(?:be|have|get|aim|target|bring)|is\s+(?:recommended|suggested|needed|safe|enough|required|ideal|good)|do\s+i\s+need)|(?:recommended|suggested|target|minimum|safe)\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:for|to\s+(?:beat|fight|kill|clear|survive|tank|handle)|before)|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for|fight|face|try|farm|level)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage|levels?)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe|prepared)\s+for\s+(?:act\s*(?:\d|i|ii|iii|iv|v|vi)\b|the\s+(?:act|boss|maps?|endgame|trial))|better\s+for\s+my\s+build|on\s+my\s+(?:build|character)|my\s+(?:current\s+)?(?:character|build|level\s+\d+))\b/i.test(effectiveQuery) ||
+      PERSONAL_PROGRESS_RE.test(effectiveQuery) ||
+      /\b(?:(?<!\bwhere\s+)(?:can|will|would|could)\s+i\s+(?:survive|beat|kill|tank|do|clear|handle|run|enter|start|fight|face)|am\s+i\s+(?:ready|tanky|strong|safe|underleveled|overleveled|good\s+enough|strong\s+enough|prepared)|(?:is|are)\s+(?:my\s+)?(?:character|build|level|fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|defen[cs]es?|gear|stats?)\s+(?:good|high|high\s+enough|enough|ready|capped|safe|fine|ok|okay|sufficient|adequate|too\s+low|low)|whether\s+(?:my\s+)?(?:fire|cold|lightning|chaos|ele(?:mental)?|all)?\s*(?:res(?:ist(?:ance)?s?)?|life|es|energy\s+shield|armour|armor|evasion|dps|damage|level)\s+(?:is|are)\s+(?:sufficient|adequate|enough|good|high\s+enough|ready|capped|safe)|(?:sufficient|adequate|enough|ready|safe|prepared)\s+(?:for|against|to\s+(?:beat|fight|face|kill|clear|survive|tank|handle|start|enter))\s+[a-z0-9'’-]+|is\s+\d+%?\s+(?:(?:fire|cold|lightning|chaos|ele(?:mental)?|all)\s+)?(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|dps)\s+(?:safe|enough|good|fine|ok|okay|high\s+enough|sufficient|adequate|ready)|what\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:should\s+i\s+(?:be|have|get|aim|target|bring)|is\s+(?:recommended|suggested|needed|safe|enough|required|ideal|good)|do\s+i\s+need)|(?:recommended|suggested|target|minimum|safe)\s+(?:level|(?:\w+\s+){0,2}(?:res(?:ist(?:ance)?)?|life|es|energy\s+shield|armour|armor|evasion|stats?|defen[cs]es?))\s+(?:for|to\s+(?:beat|fight|kill|clear|survive|tank|handle)|before)|should\s+i\s+(?:choose|pick|take|equip|use|wear|buy|craft|run|have|get|aim|stack|bring|go\s+for|fight|face|try|farm|level)|which\s+(?:one\s+)?should\s+i\s+(?:choose|pick|take)|with\s+\d+%?\s+(?:fire|cold|lightning|chaos|ele(?:mental)?)\s+res\w*|do\s+i\s+(?:have\s+enough|need\s+more)\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage|levels?)|enough\s+(?:life|es|energy\s+shield|fire|cold|lightning|chaos|ele(?:mental)?|res|resist\w*|dps|damage)|(?:ready|safe|prepared)\s+for\s+(?:acts?\s*(?:\d|[ivx]+\b)|the\s+(?:act|boss|maps?|endgame|trial))|better\s+for\s+my\s+build|on\s+my\s+(?:build|character)|my\s+(?:current\s+)?(?:character|build|level\s+\d+))\b/i.test(effectiveQuery) ||
       /\bwhich\s+[^?]{0,45}\s+should\s+i\s+(?:choose|pick|take|use)\b/i.test(effectiveQuery) ||
       (/\b\d+\s*%/.test(effectiveQuery) && /\b(?:safe|enough|sufficient|adequate|survive|ready|ok|okay|fine|tank)\b/i.test(effectiveQuery) && /\b(?:res|resist(?:ance)?|fire|cold|lightning|chaos|life|es|energy\s+shield|armour|armor|evasion)\b/i.test(effectiveQuery));
     if (isPersonalBuildOrReadinessQuestion) {
+      return [];
+    }
+    // The notes only say which quest choices can be changed later, not how to take back passive points.
+    if (/\b(?:respec|refund|reset|unallocate|reallocate)\w*\b/i.test(effectiveQuery) && /\b(?:passives?|points?|tree|nodes?|ascendanc(?:y|ies)|skills?|character)\b/i.test(effectiveQuery)) {
       return [];
     }
     const isExplicitStaticRewardQuantity =
@@ -336,7 +384,28 @@ class KnowledgeBase {
       });
       if (siblingHits.length > 1) return siblingHits.slice(0, 3);
     }
+    if (!queryActs.size && this.fitsSeveralActs(qualified, nonActTokens, effectiveQuery)) {
+      // "Permanent buffs list" names no Act: answering with the first one alone would hide the others.
+      const perAct = Array.from({ length: ACT_COUNT }, (_, i) => this.selectAutoAnswerHits(`${effectiveQuery} act ${i + 1}`)).flat();
+      return perAct.filter((hit, i) => perAct.findIndex((other) => other.id === hit.id) === i);
+    }
     return [qualified[0]];
+  }
+
+  fitsSeveralActs(hits, topicTokens, query) {
+    const [top] = hits;
+    const nearPlayer = top.score > top.topicalScore; // the zone the player stands in decided the order
+    if (nearPlayer && !/\b(?:all|every|each|list|complete|full|(?:which|what)\s+acts?)\b/i.test(query)) return false;
+    // "Campaign" stands in some of the notes only by chance.
+    const topics = topicTokens.filter((token) => token !== 'campaign');
+    const matches = (hit) => {
+      const words = tokenize(`${hit.heading} ${hit.body} ${(hit.tags || []).join(' ')}`);
+      return topics.filter((token) => words.has(token) || hit.heading.toLowerCase().includes(token)).length;
+    };
+    const actsOf = (hit) => [...extractActNumbers(`${hit.heading} ${(hit.tags || []).join(' ')}`)].join();
+    if (!actsOf(top)) return false;
+    const best = matches(top);
+    return hits.some((hit) => actsOf(hit) && actsOf(hit) !== actsOf(top) && matches(hit) >= best);
   }
 
   formatAutoAnswerResponse(hits, effectiveQuery) {

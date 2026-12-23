@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
-const { parseVerisiumLine, isCharacterSelectOrLoginBoundary } = require('./verisium-tracker');
+const { CharacterTracker, PLAYER_CHAT_RE, readLevelUp, readLogMessage, readZone } = require('./client-log-lines');
+const { parseVerisiumLine } = require('./verisium-tracker');
 
 const DEFAULT_CLIENT_LOG_PATHS = [
   'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt',
@@ -14,75 +15,12 @@ const DEFAULT_CLIENT_LOG_PATHS = [
   'D:\\Games\\Path of Exile 2\\logs\\Client.txt',
 ];
 
-// Real Path of Exile 2 Client.txt patterns (verified against live PoE2 Client.txt!)
-const LOADING_SCREEN_ZONE_RE = /^\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
-const SCENE_SOURCE_ZONE_RE = /^\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
-const ENTERED_ZONE_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
-const LEVEL_UP_CHAR_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
-
-const IGNORED_SCENE_NAMES = new Set([
-  '(null)',
-  'null',
-  '(unknown)',
-  'unknown',
-  'login',
-  'character select',
-  'characterselect',
-  'character selection',
-  'characterselection',
-  'selectcharacter',
-  'title',
-  'world map',
-  'act 1',
-  'act 2',
-  'act 3',
-  'act 4',
-  'act 5',
-  'act 6',
-  'cruel',
-  'interlude',
-  'endgame',
-  'atlas',
-]);
-
-const CHARACTER_BOUNDARY_SCENES = new Set([
-  'login',
-  'character select',
-  'characterselect',
-  'character selection',
-  'characterselection',
-  'selectcharacter',
-  'title',
-]);
-
-// Area code fallback for any zones that only emit Generating level X area "..."
-const AREA_CODE_MAP = {
-  G1_1: 'The Riverbank',
-  G1_town: 'Clearfell Encampment',
-  G1_2: 'Clearfell',
-  G1_3: 'Mud Burrow',
-  G1_4: 'The Grelwood',
-  G1_5: 'The Red Vale',
-  G1_6: 'The Grim Tangle',
-  G1_7: 'Cemetery of the Eternals',
-  G1_8: 'The Hunting Grounds',
-  G1_9: 'Freythorn',
-  G1_11: 'Ogham Farmlands',
-  G1_12: 'Ogham Village',
-  G1_13_1: 'The Manor Ramparts',
-  G1_13_2: 'Ogham Manor',
-  G2_town: 'The Ardura Caravan',
-  G3_town: 'Ziggurat Encampment',
-};
-const GEN_AREA_RE = /Generating level\s+(\d+)\s+area\s+"([^"]+)"/i;
-
 const WHISPER_FROM_RE = /^@From\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
 const WHISPER_TO_RE = /^@To\s+(?:<[^>]+>\s+)?([^:\s/\\@]+?):\s*(.+)$/i;
 const TRADE_TELEPORT_RE = /^:\s*You have entered [^\r\n]*Hideout\b/i;
 const TRADE_WHISPER_RE = /I would like to buy your (.+?)(?: listed for ([^(\r\n]+?))?(?: in ([^(\r\n]+?))?(?:\s*\(stash tab "([^"]+)"; position: left (\d+), top (\d+)\))?\.?$/i;
 
 // System & authentic NPC/Boss dialogue quest & permanent-buff detectors (strictly ignores player chat #, $, %, &, @)
-const CLIENT_LOG_HEADER_RE = /^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+(?:\s+[0-9a-f]+)?\s+\[INFO Client \d+\]\s*(.+)$/i;
 const PASSIVE_BOOK_GRANT_RE = /^:\s*You have received\s+2\s+(?:Weapon Set\s+)?Passive Skill Points\.?$/i;
 
 // Only combat quest zones where the +2 book drops directly (town turn-in books prompt the user to confirm so using a saved book in town never mischecks the wrong quest!)
@@ -305,24 +243,9 @@ const QUEST_DIALOGUE_RULES = [
     ACT6_BEAST_PREREQUISITES, 'complete', 'https://poe2db.tw/Doryani — Doryani_Prologue_OverBlack'),
 ];
 
-function extractClientLogPayload(line) {
-  const s = String(line || '').trim();
-  if (!s) return '';
-  const m = s.match(CLIENT_LOG_HEADER_RE);
-  if (m) return m[1].trim();
-  // If line has a bracketed engine prefix without standard timestamp, split on FIRST '] ' (never lastIndexOf!)
-  if (s.startsWith('[')) {
-    const idx = s.indexOf('] ');
-    if (idx >= 0) return s.slice(idx + 2).trim();
-  }
-  return '';
-}
-
 function parseQuestAndBuffEventLine(line, currentZone = '') {
-  const payload = extractClientLogPayload(line);
-  if (!payload) return null;
-  // Strictly reject player chat channels (# global, $ trade, % party, & guild, @ whisper)
-  if (/^[#$%&@]/.test(payload)) return null;
+  const payload = readLogMessage(line);
+  if (!payload || PLAYER_CHAT_RE.test(payload)) return null;
 
   const zKey = String(currentZone || '').trim().toLowerCase();
 
@@ -382,50 +305,11 @@ function findClientLogPath(customPath = '', runningExePath = '') {
   return null;
 }
 
-function parseZoneFromLine(line) {
-  const payload = extractClientLogPayload(line);
-  if (!payload) return null;
-  // Strictly ignore player chat channels so nobody in global/trade/whisper chat can spoof a town or zone!
-  if (/^[#$%&@]/.test(payload)) return null;
-
-  const ls = payload.match(LOADING_SCREEN_ZONE_RE);
-  if (ls) {
-    const z = ls[1].trim();
-    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
-  }
-
-  const sc = payload.match(SCENE_SOURCE_ZONE_RE);
-  if (sc) {
-    const z = sc[1].trim();
-    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
-  }
-
-  const ent = payload.match(ENTERED_ZONE_RE);
-  if (ent) {
-    const z = ent[1].trim();
-    if (z && !IGNORED_SCENE_NAMES.has(z.toLowerCase())) return z;
-  }
-
-  // Note: Do NOT emit zones from raw "Generating level X area 'G1_12'" internal IDs!
-  // GGG renumbers internal area IDs (e.g. G1_12 is Freythorn, not Ogham Village), and PoE 2
-  // always logs the exact English zone name via [SCENE] Set Source [...] and [LOADING SCREEN] (...) immediately after.
-  return null;
-}
-
-function parseCharacterLevelLine(line) {
-  const payload = extractClientLogPayload(line);
-  if (!payload || /^[#$%&@]/.test(payload)) return null;
-  const m = payload.match(LEVEL_UP_CHAR_RE);
-  if (!m) return null;
-  return {
-    name: m[1].trim(),
-    className: m[2].trim(),
-    level: Number(m[3]),
-  };
-}
+const parseZoneFromLine = (line) => readZone(readLogMessage(line)) || null;
+const parseCharacterLevelLine = (line) => readLevelUp(readLogMessage(line));
 
 function parseWhisperLine(line) {
-  const payload = extractClientLogPayload(line);
+  const payload = readLogMessage(line);
   if (!payload) return null;
   const m = payload.match(WHISPER_FROM_RE);
   if (!m) return null;
@@ -447,7 +331,7 @@ function parseWhisperLine(line) {
 }
 
 function parseOutgoingTradeActionLine(line) {
-  const payload = extractClientLogPayload(line);
+  const payload = readLogMessage(line);
   if (!payload) return null;
   const toMatch = payload.match(WHISPER_TO_RE);
   if (toMatch) {
@@ -463,16 +347,50 @@ function parseOutgoingTradeActionLine(line) {
 }
 
 class ClientLogWatcher extends EventEmitter {
-  constructor(customPath = '', getRunningExeFn = null) {
+  /** `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker. */
+  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false } = {}) {
     super();
     this.customPath = customPath;
     this.getRunningExeFn = getRunningExeFn;
+    this._lastCharacter = lastCharacter;
+    this._isOwnCharacter = isOwnCharacter;
     this.filePath = null;
+    this._lastFilePath = null;
     this.offset = 0;
     this.timer = null;
     this._generation = 0;
-    this.currentZone = null;
-    this.character = null; // { name, className, level }
+    this._forgetSession();
+  }
+
+  // { name, className, level }, or null while the log does not say who is playing.
+  get character() {
+    return this._player.character;
+  }
+
+  _forgetSession() {
+    this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
+    this.currentZone = '';
+    this._forgetRewards();
+  }
+
+  // Rewards logged since the last login all belong to one character: the one the log names in the end.
+  _forgetRewards() {
+    this._rewards = [];
+    this._rewardedName = '';
+  }
+
+  _useFile(filePath) {
+    if (filePath !== this.filePath) {
+      this._forgetSession();
+      this.offset = 0;
+      this._fileIdentity = null;
+      this._resetStreamBuffer();
+    }
+    this.filePath = filePath;
+    if (!filePath) return;
+    // Another log belongs to another installation, so even the last known character does not apply to it.
+    if (this._lastFilePath && this._lastFilePath !== filePath) this.emit('character-reset', { path: filePath, reason: 'path-changed' });
+    this._lastFilePath = filePath;
   }
 
   async _resolveFilePath() {
@@ -542,21 +460,20 @@ class ClientLogWatcher extends EventEmitter {
     this._utf8Decoder = new StringDecoder('utf8');
   }
 
-  _feedBuffer(buf, initial = false) {
-    if (!buf || !buf.length) return;
+  _feedBuffer(buf, initial = false, unnamedReason = '') {
     if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
     const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
     const lines = combined.split(/\r?\n/);
     // Always preserve any unfinished trailing line across ALL read paths (initial tail, replacement tail, and live poll)!
     this._lineRemainder = lines.pop() || '';
-    if (lines.length) {
-      this._parseChunk(lines.join('\n'), initial);
+    if (lines.length || unnamedReason) {
+      this._parseChunk(lines.join('\n'), initial, unnamedReason);
     }
   }
 
-  _readTailAndParse(filePath) {
+  _readTailAndParse(filePath, unnamedReason = 'startup-unverified') {
     this._resetStreamBuffer();
-    this._sawStartupBoundary = false;
+    let tail = Buffer.alloc(0);
     try {
       const fd = fs.openSync(filePath, 'r');
       try {
@@ -569,66 +486,37 @@ class ClientLogWatcher extends EventEmitter {
         };
         // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
         const startPos = Math.max(0, stat.size - 524288);
-        const buf = Buffer.alloc(stat.size - startPos);
-        fs.readSync(fd, buf, 0, buf.length, startPos);
+        tail = Buffer.alloc(stat.size - startPos);
+        fs.readSync(fd, tail, 0, tail.length, startPos);
         this.offset = stat.size;
-        if (startPos > 0) {
-          // Discard leading mid-line fragment when starting mid-file
-          const firstNl = buf.indexOf(0x0a);
-          if (firstNl >= 0 && firstNl + 1 < buf.length) {
-            this._feedBuffer(buf.subarray(firstNl + 1), true);
-          }
-        } else {
-          this._feedBuffer(buf, true);
-        }
+        // Discard leading mid-line fragment when starting mid-file
+        if (startPos > 0) tail = tail.subarray(tail.indexOf(0x0a) + 1);
       } finally {
         fs.closeSync(fd);
       }
     } catch {
+      tail = Buffer.alloc(0);
       this.offset = 0;
       this._fileIdentity = null;
-      this._resetStreamBuffer();
     }
+    this._feedBuffer(tail, true, unnamedReason);
   }
 
   async start() {
     this.stop();
     const myGen = ++this._generation;
-    const prevPath = this.filePath;
-    this._resetStreamBuffer();
     const resolved = await this._resolveFilePath();
     if (myGen !== this._generation) return;
-    if (resolved !== prevPath) {
-      // Invalidate source-bound character identity & zone when switching Client.txt files
-      // so reward events in the new log can NEVER be credited to the previous log's character!
-      this.character = null;
-      this.currentZone = '';
-      this.offset = 0;
-      if (prevPath) this.emit('character-reset', { path: resolved || null });
-    }
-    this.filePath = resolved;
-    if (this.filePath) {
-      this._readTailAndParse(this.filePath);
-      if (!this.character) {
-        // Distinguish explicit character-select/login boundary at startup from generic unverified log!
-        const reason = this._sawStartupBoundary ? 'character-select' : 'startup-unverified';
-        this.emit('character-reset', { path: this.filePath, reason });
-      }
+    this._useFile(resolved);
+    if (resolved) {
+      this._readTailAndParse(resolved);
     } else {
-      this.character = null;
-      this.currentZone = '';
       this.emit('character-reset', { path: null, reason: 'no-log' });
     }
     this.timer = setInterval(() => this._poll(), 1200);
   }
 
   setPath(newPath) {
-    if (newPath !== this.customPath) {
-      this.character = null;
-      this.currentZone = '';
-      this.offset = 0;
-      this.emit('character-reset', { path: newPath || null });
-    }
     this.customPath = newPath;
     return this.start();
   }
@@ -645,7 +533,7 @@ class ClientLogWatcher extends EventEmitter {
         if (discovered) {
           const prevIdentity = this._fileIdentity;
           let continuityProven = false;
-          if (discovered === this.filePath && prevIdentity) {
+          if (discovered === polledPath && prevIdentity) {
             try {
               const dStat = fs.statSync(discovered);
               const dHead = dStat.size > 0 ? this._readFileHeaderFingerprint(discovered, dStat.size) : '';
@@ -658,28 +546,11 @@ class ClientLogWatcher extends EventEmitter {
               continuityProven = false;
             }
           }
-          if (discovered !== this.filePath || !continuityProven) {
-            const hadPrev = Boolean(this.filePath || this.character || this.currentZone);
-            this.character = null;
-            this.currentZone = '';
-            this.offset = 0;
-            this._fileIdentity = null;
-            this._resetStreamBuffer();
-            if (hadPrev) this.emit('character-reset', { path: discovered, reason: discovered === this.filePath ? 'replaced' : 'path-changed' });
-          }
-          this.filePath = discovered;
-          this._readTailAndParse(discovered);
-          if (!this.character) {
-            const reason = this._sawStartupBoundary ? 'character-select' : 'discovered-unverified';
-            this.emit('character-reset', { path: discovered, reason });
-          }
-        } else if (polledPath || this.character) {
-          this.filePath = null;
-          this.character = null;
-          this.currentZone = '';
-          this.offset = 0;
-          this._fileIdentity = null;
-          this._resetStreamBuffer();
+          if (discovered === polledPath && !continuityProven) this._forgetSession();
+          this._useFile(discovered);
+          this._readTailAndParse(discovered, 'discovered-unverified');
+        } else if (polledPath) {
+          this._useFile(null);
           this.emit('character-reset', { path: null, reason: 'source-lost' });
         }
         return;
@@ -710,8 +581,7 @@ class ClientLogWatcher extends EventEmitter {
         }
         if (stat.size < this.offset || fileReplaced) {
           const hadPrev = Boolean(this.character || this.currentZone);
-          this.character = null;
-          this.currentZone = '';
+          this._forgetSession();
           this._fileIdentity = {
             ino: stat.ino || 0,
             dev: stat.dev || 0,
@@ -762,116 +632,70 @@ class ClientLogWatcher extends EventEmitter {
     }
   }
 
-  _parseChunk(text, initial) {
-    let lastZone = null;
-    let lastChar = null;
-    let runningZone = this.currentZone || '';
-    let runningChar = this.character || null;
-    let sawAnyBoundary = false;
-    let sawUnconfirmedBoundary = false;
-    const deferredVerisium = [];
-    const deferredQuest = [];
+  /**
+   * `initial` marks lines that were written before the app looked at the file. `unnamedReason` is given
+   * when the file was just opened: listeners then have to know if it does not say who is playing.
+   */
+  _parseChunk(text, initial, unnamedReason = '') {
+    const before = this.character;
+    let resetReason = unnamedReason;
+    let loggedOut = false;
+    let zone = '';
+    const earned = [];
 
     for (const line of text.split(/\r?\n/)) {
-      if (isCharacterSelectOrLoginBoundary(line)) {
-        runningChar = null;
-        lastChar = null;
-        runningZone = '';
-        lastZone = null;
-        sawAnyBoundary = true;
-        sawUnconfirmedBoundary = true;
+      const message = readLogMessage(line);
+      if (!message) continue;
+
+      const change = this._player.read(message);
+      if (change === 'logged-out') {
+        loggedOut = true;
+        resetReason = 'character-select';
+        zone = '';
+        this.currentZone = '';
+        this._forgetRewards();
         continue;
       }
-
-      const zone = parseZoneFromLine(line);
-      if (zone) {
-        lastZone = zone;
-        runningZone = zone;
-      }
-
-      const ch = parseCharacterLevelLine(line);
-      if (ch) {
-        lastChar = ch;
-        runningChar = ch;
-        sawUnconfirmedBoundary = false;
-      }
-
-      if (!initial) {
-        const whisper = parseWhisperLine(line);
-        if (whisper) {
-          this.emit('whisper', whisper);
-        }
-        const outAction = parseOutgoingTradeActionLine(line);
-        if (outAction) {
-          this.emit('trade-action', outAction);
-        }
-        if (line.includes('Farrow:')) {
-          const verisiumEv = parseVerisiumLine(line, runningZone);
-          if (verisiumEv) {
-            deferredVerisium.push({
-              ...verisiumEv,
-              characterName: runningChar?.name || '',
-              unverifiedCharacter: !runningChar?.name,
-            });
-          }
-        }
-        const questEv = parseQuestAndBuffEventLine(line, runningZone);
-        if (questEv) {
-          deferredQuest.push({
-            ...questEv,
-            characterName: runningChar?.name || '',
-            unverifiedCharacter: !runningChar?.name,
-          });
+      if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
+      if (change === 'named' && this.character.name !== this._rewardedName) {
+        this._rewardedName = this.character.name;
+        for (const { type, event } of this._rewards) {
+          earned.push({ type, event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }
       }
-    }
+      zone = readZone(message) || zone;
+      if (initial) continue;
 
-    if (initial && sawUnconfirmedBoundary) {
-      this._sawStartupBoundary = true;
-    }
+      const whisper = parseWhisperLine(line);
+      if (whisper) this.emit('whisper', whisper);
+      const tradeAction = parseOutgoingTradeActionLine(line);
+      if (tradeAction) this.emit('trade-action', tradeAction);
 
-    // Track boundary occurrence independently of subsequent character confirmation!
-    // Always clear previous character & zone BEFORE applying any post-boundary character/zone so:
-    //  1) A newly confirmed character NEVER inherits the previous character's zone, and
-    //  2) A post-boundary zone change ALWAYS emits 'zone' (never suppressed by pre-assigning this.currentZone!).
-    if (sawAnyBoundary) {
-      const hadPrev = Boolean(this.character || this.currentZone);
-      this.character = null;
-      this.currentZone = '';
-      if (sawUnconfirmedBoundary && hadPrev) {
-        this.emit('character-reset', { path: this.filePath, reason: 'character-select' });
+      const here = zone || this.currentZone;
+      const characterName = this.character?.name || '';
+      for (const [type, event] of [['verisium', parseVerisiumLine(line, here)], ['quest-progress', parseQuestAndBuffEventLine(line, here)]]) {
+        if (!event) continue;
+        earned.push({ type, event: { ...event, characterName, unverifiedCharacter: !characterName } });
+        this._rewards.push({ type, event });
       }
     }
 
-    // Emit character & zone identity updates BEFORE flushing quest/verisium events from the same chunk!
-    let characterBecameVerified = false;
-    if (lastChar) {
-      const changed =
-        !this.character ||
-        this.character.name !== lastChar.name ||
-        this.character.className !== lastChar.className ||
-        this.character.level !== lastChar.level;
-      if (changed) {
-        characterBecameVerified = !this.character || this.character.name !== lastChar.name;
-        this.character = lastChar;
-        this.emit('character', { ...lastChar, initial });
-      }
+    // Listeners hear who is playing first, then where, then what was earned. Otherwise a reset would wipe
+    // a zone that was entered after it, or a reward could reach the previous character.
+    const now = this.character;
+    if (!now && (before || unnamedReason)) {
+      this.emit('character-reset', { path: this.filePath, reason: resetReason, otherPlayers: [...this._player.otherPlayers] });
     }
-
-    if (lastZone && (lastZone !== this.currentZone || characterBecameVerified || sawAnyBoundary)) {
-      this.currentZone = lastZone;
-      this.emit('zone', { zone: lastZone, initial });
-    } else if (characterBecameVerified && this.currentZone && !sawAnyBoundary) {
-      // Re-emit active zone after character identity verification (ONLY when no boundary invalidated that zone!)
-      this.emit('zone', { zone: this.currentZone, initial });
+    const newlyNamed = Boolean(now && (!before || loggedOut || now.name !== before.name));
+    if (now && (newlyNamed || now.className !== before.className || now.level !== before.level)) {
+      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial });
     }
-
-    for (const vEv of deferredVerisium) {
-      this.emit('verisium', vEv);
+    const here = zone || this.currentZone;
+    if (here && (here !== this.currentZone || newlyNamed)) {
+      this.currentZone = here;
+      this.emit('zone', { zone: here, initial });
     }
-    for (const qEv of deferredQuest) {
-      this.emit('quest-progress', qEv);
-    }
+    for (const { type, event } of earned) this.emit(type, event);
   }
 
   stop() {
@@ -886,8 +710,6 @@ class ClientLogWatcher extends EventEmitter {
 
 module.exports = {
   ClientLogWatcher,
-  CLIENT_LOG_HEADER_RE,
-  isCharacterSelectOrLoginBoundary,
   findClientLogPath,
   parseZoneFromLine,
   parseCharacterLevelLine,
