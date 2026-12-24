@@ -3,7 +3,10 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
+const { finalPassives } = require('./build-planner-export');
+const { USABLE_TEMP_PS } = require('./powershell-temp');
 const { isPob2BuildXml } = require('../hub/pob-parser');
+const { QUERY_TYPES, findSimProblem, normalizeGemChange, normalizeQueryType, withLists } = require('../hub/coach-sim-schema');
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -21,9 +24,18 @@ const { isPob2BuildXml } = require('../hub/pob-parser');
 
 const IDLE_SHUTDOWN_MS = 5 * 60 * 1000;
 const NEGATIVE_DISCOVERY_TTL_MS = 5000;
-const WORKER_EXIT_GRACE_MS = 2000;
+const WORKER_EXIT_GRACE_MS = 8000;
 const MAX_JOB_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const CANCELLED = { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+
+/** Puts what PoB2 could not apply first among the warnings, so nobody takes the numbers for the whole request. */
+function withLeftOutWarning(res) {
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const leftOut = [...list(res?.unapplied), ...list(res?.skippedItems).map((it) => `${it.slot || `Item ${it.index}`} (${it.reason})`)];
+  if (!leftOut.length) return res;
+  return { ...res, warnings: [`Not included in these numbers: ${leftOut.join('; ')}`, ...list(res.warnings)] };
+}
 
 function encodeXmlToPobCode(xmlText = '') {
   if (!isPob2BuildXml(xmlText)) return '';
@@ -90,7 +102,7 @@ let registryScanInFlight = false;
 
 function invalidatePobDiscoveryCache() {
   cachedPob2DirResult = { initialized: false, dir: null, customDir: '', expiresAt: 0 };
-  cachedRegistryPob2Dirs = [];
+  // Keep discovered candidates across installer polls. Each path is validated again.
 }
 
 function warmPobDiscoveryCache() {
@@ -217,7 +229,7 @@ class Pob2HeadlessEngine {
     this.lastError = null;
     this.customDir = '';
     this._serialChain = Promise.resolve();
-    this._cancelGen = 0;
+    this._queue = { ended: null }; // every waiting request holds its queue and gets `ended` once that is set
     this.workerRecord = null;
     this.closing = false;
   }
@@ -232,14 +244,25 @@ class Pob2HeadlessEngine {
     return Promise.resolve({ ok: true });
   }
 
+  /** Answers every request that still waits for its turn with `result`. */
+  _dropQueue(result) {
+    this._queue.ended = result;
+    this._queue = { ended: null };
+  }
+
   cancelActive() {
-    this._cancelGen += 1;
+    this._dropQueue(CANCELLED);
+    return { ok: true, cancelled: this._endWorker(CANCELLED) };
+  }
+
+  /** Ends the worker. The request it was busy with gets `result`; waiting requests start a new worker. */
+  _endWorker(result) {
     let hadPending = false;
     for (const [id, entry] of this.pending) {
       hadPending = true;
       this.pending.delete(id);
       clearTimeout(entry.timer);
-      entry.resolve({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
+      entry.resolve({ ...result });
     }
     if (typeof this._cancelBoot === 'function') {
       hadPending = true;
@@ -253,6 +276,8 @@ class Pob2HeadlessEngine {
     if (record && !record.closed && !record.stopping) {
       record.stopping = true;
       hadPending = true;
+      // On a busy PC a process with low priority needs seconds even to end.
+      try { os.setPriority(record.child.pid, os.constants.priority.PRIORITY_NORMAL); } catch { /* it ends more slowly */ }
       try { record.child.stdin.end('{"id":0,"cmd":"QUIT"}\n'); } catch { /* already closed */ }
       const killTimer = setTimeout(() => {
         if (!record.closed) {
@@ -264,7 +289,7 @@ class Pob2HeadlessEngine {
     this.proc = null;
     this.ready = false;
     this.readyPromise = null;
-    return { ok: true, cancelled: hadPending };
+    return hadPending;
   }
 
   async _waitForWorkerClose(record = this.workerRecord) {
@@ -322,11 +347,11 @@ class Pob2HeadlessEngine {
       return { ok: true, pobVersion: this.pobVersion };
     }
     if (this.readyPromise) return this.readyPromise;
-    const generation = this._cancelGen;
+    const queue = this._queue;
     if (this.workerRecord && !this.workerRecord.closed) {
       const drained = await this._waitForWorkerClose();
       if (!drained.ok) return drained;
-      if (generation !== this._cancelGen || this.closing) return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+      if (queue.ended || this.closing) return { ...(queue.ended || CANCELLED) };
     }
 
     const avail = this.getAvailability();
@@ -349,14 +374,14 @@ class Pob2HeadlessEngine {
         fs.mkdirSync(path.join(profile, 'Path of Building (PoE2)', 'Builds'), { recursive: true });
       } catch {
         if (profile) {
-          try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* private scratch only */ }
+          try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* private scratch only */ }
         }
         resolve({ ok: false, error: 'Could not create the disposable PoB2 profile.' });
         return;
       }
       const removeProfile = () => {
         try {
-          fs.rmSync(profile, { recursive: true, force: true });
+          fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
           return !fs.existsSync(profile);
         } catch { return false; }
       };
@@ -364,35 +389,46 @@ class Pob2HeadlessEngine {
       const psHost = `
 $ErrorActionPreference = 'Stop'
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}
+# Without a Local AppData folder PowerShell keeps its module cache in the current folder, which is PoB2's from here on.
+if (-not [Environment]::GetFolderPath('LocalApplicationData')) { $env:PSModuleAnalysisCachePath = "$env:POE2_WORKER_PROFILE\\ModuleAnalysisCache" }
+${USABLE_TEMP_PS}
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class PobLua51 {
-  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetDllDirectory(string lpPathName);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool SetDllDirectory(string lpPathName);
   [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr luaL_newstate();
   [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern void luaL_openlibs(IntPtr L);
-  [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern int luaL_loadfile(IntPtr L, string filename);
+  [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern int luaL_loadfile(IntPtr L, byte[] filename);
+  [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern void lua_pushstring(IntPtr L, byte[] s);
   [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern int lua_pcall(IntPtr L, int nargs, int nresults, int errfunc);
   [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr lua_tolstring(IntPtr L, int index, out UIntPtr len);
   [DllImport("lua51.dll", CallingConvention = CallingConvention.Cdecl)] public static extern void lua_close(IntPtr L);
   public static string GetStr(IntPtr L, int idx) {
     UIntPtr len;
     IntPtr p = lua_tolstring(L, idx, out len);
-    return p == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(p);
+    if (p == IntPtr.Zero) return "";
+    byte[] bytes = new byte[len.ToUInt32()];
+    Marshal.Copy(p, bytes, 0, bytes.Length);
+    return Encoding.UTF8.GetString(bytes);
   }
+  // PoB2's lua51.dll reads every path as UTF-8, so Windows ANSI text would miss folders with a letter such as u-umlaut.
+  public static byte[] Utf8(string s) { return Encoding.UTF8.GetBytes(s + "\\0"); }
 }
 "@
 [Environment]::CurrentDirectory = $env:POE2_POB_DIR
 [void][PobLua51]::SetDllDirectory($env:POE2_POB_DIR)
 $L = [PobLua51]::luaL_newstate()
 [PobLua51]::luaL_openlibs($L)
-$rc = [PobLua51]::luaL_loadfile($L, $env:POE2_WORKER_LUA)
+$rc = [PobLua51]::luaL_loadfile($L, [PobLua51]::Utf8($env:POE2_WORKER_LUA))
 if ($rc -ne 0) {
   $errObj = @{ ok = $false; event = 'boot_error'; error = 'luaL_loadfile failed' } | ConvertTo-Json -Compress
   [Console]::Out.WriteLine('POB_JSON:' + $errObj)
   [Console]::Out.Flush()
 } else {
-  $rc2 = [PobLua51]::lua_pcall($L, 0, 0, 0)
+  foreach ($dir in $env:POE2_POB_DIR, $env:POE2_HEADLESS_DIR, $env:POE2_WORKER_PROFILE) { [PobLua51]::lua_pushstring($L, [PobLua51]::Utf8($dir)) }
+  $rc2 = [PobLua51]::lua_pcall($L, 3, 0, 0)
   if ($rc2 -ne 0) {
     $errObj = @{ ok = $false; event = 'boot_error'; error = ([PobLua51]::GetStr($L, -1)) } | ConvertTo-Json -Compress
     [Console]::Out.WriteLine('POB_JSON:' + $errObj)
@@ -416,16 +452,19 @@ if ($rc -ne 0) {
         resolve(res);
       };
       const cancelThisBoot = () => {
-        finishBoot({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
+        finishBoot({ ...CANCELLED });
+      };
+      const failBoot = (error) => {
+        this.lastError = error;
+        finishBoot({ ok: false, error });
+        if (this.proc === child) this._endWorker({ ok: false, error });
       };
       this._cancelBoot = cancelThisBoot;
 
       const bootTimer = setTimeout(() => {
         if (this.proc && child && this.proc !== child) return;
-        this.lastError = 'Path of Building 2 headless engine timed out starting';
-        finishBoot({ ok: false, error: this.lastError });
-        if (this.proc === child) this.stop();
-      }, 25000);
+        failBoot('Path of Building 2 took too long to start. Try again when the PC is less busy.');
+      }, 60000);
 
       try {
         child = spawn(
@@ -436,6 +475,7 @@ if ($rc -ne 0) {
           windowsHide: true,
           env: {
             ...env,
+            TEMP: profile, TMP: profile,
             POE2_POB_DIR: pobDir,
             POE2_HEADLESS_DIR: headlessDir,
             POE2_WORKER_LUA: workerLua,
@@ -478,8 +518,8 @@ if ($rc -ne 0) {
         if (this.proc !== child) return;
         childBuffer += decoder.write(chunk);
         if (Buffer.byteLength(childBuffer, 'utf8') > MAX_RESPONSE_BYTES) {
-          this.lastError = 'PoB2 worker result exceeded the response limit.';
-          this.stop();
+          this.lastError = 'The Path of Building 2 result was too large.';
+          this._endWorker({ ok: false, error: this.lastError });
           return;
         }
         let nl;
@@ -501,9 +541,7 @@ if ($rc -ne 0) {
             continue;
           }
           if (msg.event === 'boot_error') {
-            this.lastError = msg.error || 'PoB2 boot failed';
-            finishBoot({ ok: false, error: this.lastError });
-            this.stop();
+            failBoot(msg.error || 'Path of Building 2 could not be started.');
             continue;
           }
           if (msg.id != null && this.pending.has(msg.id)) {
@@ -555,28 +593,23 @@ if ($rc -ne 0) {
       return Promise.resolve({ ok: false, error: 'The PoB2 calculation exceeds the 2 MiB request limit.' });
     }
     // Queue commands serially so a 20s SIMULATE_ITEM timeout NEVER starts ticking while queued behind a 45s LAB_REPORT,
-    // AND stamp _cancelGen so cancelActive() cancels queued commands cleanly without spawning a fresh PoB2 worker!
-    const queuedGen = this._cancelGen;
-    const runTask = () => {
-      if (queuedGen !== this._cancelGen) {
-        return Promise.resolve({ ok: false, cancelled: true, error: 'Calculation cancelled.' });
-      }
-      return this._execCommandNow(payload, timeoutMs, queuedGen);
-    };
+    // AND remember the queue so cancelActive() cancels queued commands cleanly without spawning a fresh PoB2 worker!
+    const queue = this._queue;
+    const runTask = () => this._execCommandNow(payload, timeoutMs, queue);
     const next = this._serialChain.then(runTask, runTask);
     this._serialChain = next.catch(() => {});
     return next;
   }
 
-  async _execCommandNow(payload, timeoutMs = 25000, queuedGen = this._cancelGen) {
-    if (queuedGen !== this._cancelGen) {
-      return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
-    }
+  async _execCommandNow(payload, timeoutMs, queue) {
+    if (queue.ended) return { ...queue.ended };
     const started = await this.ensureStarted();
-    if (queuedGen !== this._cancelGen) {
-      return { ok: false, cancelled: true, error: 'Calculation cancelled.' };
+    if (queue.ended) return { ...queue.ended };
+    if (!started.ok) {
+      // The requests behind this one would only wait for the same failure.
+      this._dropQueue(started);
+      return started;
     }
-    if (!started.ok) return started;
     if (!this.proc || !this.proc.stdin.writable) {
       return { ok: false, error: 'PoB2 engine stdin not writable' };
     }
@@ -587,8 +620,10 @@ if ($rc -ne 0) {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        const stopping = this.proc === childRef ? this.stop() : Promise.resolve({ ok: true });
-        stopping.then(drained => resolve({ ...drained, ok: false, error: `PoB2 calculation timed out (${payload.cmd})` }));
+        const record = this.workerRecord;
+        const error = 'The Path of Building 2 calculation took too long and was stopped.';
+        if (this.proc === childRef) this._endWorker({ ok: false, error });
+        this._waitForWorkerClose(record).then(drained => resolve({ ...drained, ok: false, error }));
       }, timeoutMs);
       this.pending.set(id, { resolve, timer, child: childRef });
       try {
@@ -601,22 +636,17 @@ if ($rc -ne 0) {
     });
   }
 
-  normalizeSkillGroupTargets(list) {
-    if (!Array.isArray(list) || !list.length) return undefined;
-    const out = [];
-    for (const v of list.slice(0, 6)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 1) {
-        out.push(Math.floor(v));
-      } else if (typeof v === 'string' && v.trim()) {
-        const asNum = Number(v.trim());
-        out.push(Number.isFinite(asNum) && asNum >= 1 && /^\d+$/.test(v.trim()) ? Math.floor(asNum) : v.trim().slice(0, 80));
-      }
-    }
+  /** The numbers and names of the skills to calculate. The worker says which of them it cannot use. */
+  normalizeSkillGroupTargets(selected) {
+    const out = [selected].flat()
+      .map((entry) => String(entry ?? '').trim().slice(0, 512))
+      .filter(Boolean)
+      .map((entry) => (/^\d+$/.test(entry) ? Number(entry) : entry));
     return out.length ? out : undefined;
   }
 
   async loadBuildXml(xml, characterName = '', opts = {}) {
-    return this.sendCommand({
+    return withLeftOutWarning(await this.sendCommand({
       cmd: 'LOAD_XML',
       xml,
       characterName,
@@ -625,11 +655,11 @@ if ($rc -ne 0) {
       liveCharLevel: opts.liveCharLevel ? Number(opts.liveCharLevel) : undefined,
       farmingGoal: opts.farmingGoal || 'balanced',
       selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
-    }, 25000);
+    }, 25000));
   }
 
   async runLabReport(xml, opts = {}) {
-    return this.sendCommand({
+    return withLeftOutWarning(await this.sendCommand({
       cmd: 'LAB_REPORT',
       xml,
       characterName: opts.characterName || '',
@@ -641,93 +671,104 @@ if ($rc -ne 0) {
       includeAnoints: opts.includeAnoints !== false,
       socketGroupIndex: opts.socketGroupIndex ? Number(opts.socketGroupIndex) : undefined,
       selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
-    }, 55000);
+    }, 55000));
   }
 
-  async simulateItem(xml, { slot = '', itemText = '', characterName = '', waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
-    return this.sendCommand({
+  async simulateItem(xml, { slot = '', itemText = '', characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+    return withLeftOutWarning(await this.sendCommand({
       cmd: 'SIMULATE_ITEM',
       xml,
       slot,
       itemText: sanitizePoe2ItemTextForPob(itemText),
       characterName,
+      focusTick,
       waystoneTier,
       campaignAct: campaignAct ? Number(campaignAct) : undefined,
       liveCharLevel: liveCharLevel ? Number(liveCharLevel) : undefined,
       farmingGoal,
       selectedSkillGroups: this.normalizeSkillGroupTargets(selectedSkillGroups),
-    }, 25000);
+    }, 25000));
   }
 
-  async simulateBundle(xml, { items = [], characterName = '', waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
-    const cleanItems = (Array.isArray(items) ? items : []).map((it) => ({
+  async simulateBundle(xml, { items = [], characterName = '', focusTick = undefined, waystoneTier = 'auto', campaignAct = undefined, liveCharLevel = undefined, farmingGoal = 'balanced', selectedSkillGroups = null } = {}) {
+    const cleanItems = [items || []].flat().map((it) => ({
       ...it,
       itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
     }));
-    return this.sendCommand({
+    const emptyAt = cleanItems.findIndex((it) => !it.itemText);
+    if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
+    const res = await this.sendCommand({
       cmd: 'SIMULATE_BUNDLE',
       xml,
       items: cleanItems,
       characterName,
+      focusTick,
       waystoneTier,
       campaignAct: campaignAct ? Number(campaignAct) : undefined,
       liveCharLevel: liveCharLevel ? Number(liveCharLevel) : undefined,
       farmingGoal,
       selectedSkillGroups: this.normalizeSkillGroupTargets(selectedSkillGroups),
     }, 30000);
+    return withLeftOutWarning(res);
   }
 
-  async simulateWhatIf(xml, req = {}) {
-    const cleanItems = Array.isArray(req.items)
-      ? req.items.slice(0, 6).map((it) => ({
-          slot: String(it?.slot || ''),
-          itemText: sanitizePoe2ItemTextForPob(it?.itemText || ''),
-        })).filter((it) => it.itemText)
-      : undefined;
+  async simulateWhatIf(xml, request = {}) {
+    // Leaving out a change that cannot be used would return numbers for something nobody asked about.
+    const problem = findSimProblem(request);
+    if (problem) return { ok: false, error: problem };
+    const req = withLists(request);
+    const cleanItem = (it) => ({ slot: String(it?.slot || ''), itemText: sanitizePoe2ItemTextForPob(it?.itemText || '') });
+    const items = (req.items || []).map(cleanItem);
+    const emptyAt = items.findIndex((it) => !it.itemText);
+    if (emptyAt >= 0) return { ok: false, error: `Item ${emptyAt + 1} has no item text.` };
+    // The worker looks at the single item only when there is no list.
+    if (items.length && req.itemText) items.push(cleanItem(req));
+    const gemChanges = (req.gemChanges || []).map(normalizeGemChange);
     const res = await this.sendCommand({
       cmd: 'SIMULATE_WHATIF',
       xml,
-      addNodeNames: Array.isArray(req.addNodeNames) ? req.addNodeNames.slice(0, 12) : [],
-      removeNodeNames: Array.isArray(req.removeNodeNames) ? req.removeNodeNames.slice(0, 12) : [],
+      addNodeNames: (req.addNodeNames || []).filter((name) => name.trim()),
+      removeNodeNames: (req.removeNodeNames || []).filter((name) => name.trim()),
       anointNotable: typeof req.anointNotable === 'string' ? req.anointNotable.trim().slice(0, 100) : '',
       slot: req.slot || '',
       itemText: sanitizePoe2ItemTextForPob(req.itemText || ''),
-      items: cleanItems && cleanItems.length ? cleanItems : undefined,
+      items: items.length ? items : undefined,
       configOverrides: req.configOverrides && typeof req.configOverrides === 'object' ? req.configOverrides : undefined,
       addSupportName: req.addSupportName || '',
       removeSupportName: req.removeSupportName || '',
-      gemChanges: Array.isArray(req.gemChanges) ? req.gemChanges.slice(0, 8) : undefined,
-      skillGroupIndex: req.skillGroupIndex ? Number(req.skillGroupIndex) : undefined,
-      skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 80) : undefined,
+      gemChanges: gemChanges.length ? gemChanges : undefined,
+      skillGroupIndex: Number(req.skillGroupIndex) || undefined,
+      skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 512) : undefined,
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
-      exportXml: Boolean(req.exportCode),
+      exportXml: Boolean(req.exportCode || req.exportXml),
       characterName: req.characterName || '',
+      focusTick: req.focusTick,
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,
       liveCharLevel: req.liveCharLevel ? Number(req.liveCharLevel) : undefined,
       farmingGoal: req.farmingGoal || 'balanced',
     }, 45000);
-    if (res?.needsRestart) {
-      await this.stop();
-    }
     if (res?.ok && res.exportedXml) {
       res.pobShareCode = encodeXmlToPobCode(res.exportedXml);
-      delete res.exportedXml;
+      if (!req.exportXml) delete res.exportedXml;
     }
-    return res;
+    return withLeftOutWarning(res);
   }
 
   async queryPobData(xml, req = {}) {
+    const queryType = normalizeQueryType(req.queryType || 'stats');
+    if (!queryType) return { ok: false, error: `Unknown queryType. Use ${QUERY_TYPES.join(', ')}.` };
     return this.sendCommand({
       cmd: 'QUERY_POB',
       xml,
-      queryType: String(req.queryType || 'stats').toLowerCase(),
+      queryType,
       query: typeof req.query === 'string' ? req.query.slice(0, 120) : '',
       limit: Number(req.limit || 15),
       supportOnly: Boolean(req.supportOnly),
       activeOnly: Boolean(req.activeOnly),
       allocatedOnly: Boolean(req.allocatedOnly),
       unallocatedOnly: Boolean(req.unallocatedOnly),
+      selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,
@@ -739,6 +780,7 @@ if ($rc -ne 0) {
   async exportPoe2Build(xml, req = {}) {
     return this.sendCommand({
       cmd: 'EXPORT_POE2_BUILD',
+      destinationTree: req.destinationTree && { ...req.destinationTree, passives: finalPassives(req.destinationTree.passives) },
       xml,
       characterName: req.characterName || '',
       buildName: req.buildName || req.characterName || 'PoE2 Companion Build',
@@ -746,6 +788,8 @@ if ($rc -ne 0) {
       selectedAscendancy: Array.isArray(req.selectedAscendancy) ? req.selectedAscendancy : [],
       selectedSupports: Array.isArray(req.selectedSupports) ? req.selectedSupports : [],
       selectedItems: Array.isArray(req.selectedItems) ? req.selectedItems : [],
+      selectedRespecs: Array.isArray(req.selectedRespecs) ? req.selectedRespecs : [],
+      selectedAnoints: Array.isArray(req.selectedAnoints) ? req.selectedAnoints : [],
     }, 25000);
   }
 
@@ -756,6 +800,11 @@ if ($rc -ne 0) {
   close() {
     this.closing = true;
     return this.cancelActiveAndWait();
+  }
+
+  // Quitting was called off.
+  reopen() {
+    this.closing = false;
   }
 }
 

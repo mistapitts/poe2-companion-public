@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+require('./helpers/isolated-env');
 const { parsePobXml, parseBudgetToTradeCap, formatShopperPlanForCoach } = require('../hub/pob-parser');
 const { Poe2TradeClient } = require('../hub/trade');
 const os = require('os');
@@ -97,7 +98,7 @@ test('Wave 3 P0-4, P1-4, P1-6, P1-8, P1-9: Verified 1.0 KB facts (Citadels, Act 
   for (const castle of ['Morukoa Castle', 'Lazarin Castle', 'Rathmire Castle', 'The Sanguar Sanctuary']) {
     assert.ok(byName(castle)?.bossTips?.attacks?.length >= 2, `${castle} must have structured boss attacks`);
   }
-  for (const m of ['Academy', 'Amphitheatre', 'Archives', 'Chasm', 'Docks', 'Mesa']) {
+  for (const m of ['Epitaph', 'Amphitheatre', 'Archives', 'Chasm', 'Docks', 'Mesa']) {
     assert.ok(byName(m), `Missing 1.0 Atlas map: ${m}`);
   }
 });
@@ -117,11 +118,17 @@ test('Wave 2 POBB-03, SHOP-03, COACH-02, SHOP-01: Tree jewels parsed, Chaos/Mirr
   assert.equal(parsed.jewels.length, 1, 'Allocated tree socket jewel must populate build.jewels');
   assert.equal(parsed.jewels[0].name, 'Doom Shard');
 
-  const chaosCap = parseBudgetToTradeCap('100 chaos', 120);
-  assert.ok(chaosCap.maxExalted > 100, `100 chaos should convert above 100 ex, got ${chaosCap.maxExalted}`);
-  const mirCap = parseBudgetToTradeCap('1 mirror', 120);
+  const chaosCap = parseBudgetToTradeCap('100 chaos', 120, { chaos: 2.5 });
+  assert.equal(chaosCap.currency, 'exalted');
+  assert.equal(chaosCap.maxExalted, 250);
+  const mirCap = parseBudgetToTradeCap('1 mirror', 120, { mirror: 54000 });
   assert.equal(mirCap.currency, 'divine');
-  assert.ok(mirCap.maxAmount >= 400);
+  assert.equal(mirCap.maxAmount, 450);
+  // Without a verified rate for the currency itself, the budget stays in that currency.
+  const unratedChaos = parseBudgetToTradeCap('100 chaos', 120);
+  assert.deepEqual([unratedChaos.currency, unratedChaos.maxAmount, unratedChaos.maxExalted], ['chaos', 100, null]);
+  const unratedMirror = parseBudgetToTradeCap('1 mirror', 120);
+  assert.deepEqual([unratedMirror.currency, unratedMirror.maxAmount, unratedMirror.maxExalted], ['mirror', 1, null]);
 
   const coachTxt = formatShopperPlanForCoach({
     recommendedOption: 'B',

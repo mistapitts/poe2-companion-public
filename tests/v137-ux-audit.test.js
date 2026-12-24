@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -22,7 +23,7 @@ test('v1.3.7 UX: Ask AI attachment tray sits directly above composer with Paste 
   assert.match(html, /id="ask-paste-img-btn"/);
 
   const preload = read('overlay/preload.js');
-  assert.match(preload, /readClipboardImage:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('overlay:read-clipboard-image'\)/);
+  assert.match(preload, /readClipboardImage:\s*\(\)\s*=>\s*invoke\('overlay:read-clipboard-image'\)/);
 
   const mainJs = read('overlay/main.js');
   assert.match(mainJs, /ipcMain\.handle\('overlay:read-clipboard-image'/);
@@ -40,8 +41,7 @@ test('v1.3.7 UX: Alt+Tab focus fix uses exact Path of Exile 2 title & disarms fo
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /Native\.GetForegroundWindow\(\)/);
   assert.match(cs, /Native\.GetWindowThreadProcessId\(hwnd, out pid\)/);
-  assert.match(cs, /PathOfExile2\|PathOfExileSteam\|PathOfExile_x64Steam/);
-  assert.match(cs, /!IsPoe2SteamInstall\(exePath\)/);
+  assert.match(cs, /\^PathOfExile\\w\*\$/);
   assert.match(cs, /proc\.MainWindowHandle != hwnd \|\| !string\.Equals\(GetWindowTitle\(hwnd\), "Path of Exile 2", StringComparison\.OrdinalIgnoreCase\)/);
 
   const mainJs = read('overlay/main.js');

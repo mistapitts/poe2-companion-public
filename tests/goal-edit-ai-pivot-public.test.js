@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const {
   sanitizeCoreProfilePatch, applyCoreProfilePatch, normalizeCharacterMemory,
   applyMemoryOps, projectDreamNotes, formatMandatoryMemoryBlock,
@@ -252,11 +253,11 @@ test('actual renderer intake controller cancels drafts, syncs Guidance both ways
     bState: { build: { characterName: 'Pivot' }, memory: original, playstyle: { ...original.playstyle } },
     savedBuildLoadSeq: 1, memorySaveSeq: 0, memorySaveAppliedSeq: 0,
     intakeFormCharacter: null, intakeEditing: false, intakeEditExpected: null, intakeSavingCharacter: null,
-    goalUndo: null, goalUndoBusy: false,
+    goalUndo: null, goalUndoBusy: false, dreamSaveInFlight: false,
     $: elements,
     document: { createElement() { return { dataset: {} }; } },
     api: { pobSaveMemory(character, patch) { saves++; return bridge.saveCharacterMemory(character, JSON.parse(JSON.stringify(patch))); } },
-    renderHistoryPanel() {}, showToast() {}, bumpCalcRev() {},
+    renderHistoryPanel() {}, renderFeatureAnswers() {}, showToast() {}, bumpCalcRev() {}, runLabAfterChange() {},
     syncPlaystyleControlsFromState() {
       elements('build-goal-select').value = context.bState.playstyle.farmingGoal;
       elements('build-buttons-select').value = context.bState.playstyle.buttonComfort;
@@ -335,5 +336,5 @@ test('editable Public goals, Undo banner and dominant Coach chat are wired witho
   assert.ok(js.includes('syncSavedGoalControls'));
   assert.ok(js.includes('build-coach-starters'));
   assert.ok(js.includes('savedBuildLoadSeq'));
-  assert.doesNotMatch(html, /Model Council|\.onrender\.com|\bSquad\b/i);
+  assert.doesNotMatch(html, /\.onrender\.com|\bSquad\b/i);
 });

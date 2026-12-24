@@ -87,11 +87,13 @@ exports.default = async function signWindowsBinary(configuration) {
   const missing = required.filter((k) => !process.env[k]);
 
   if (missing.length > 0) {
-    if (process.env.REQUIRE_CODE_SIGN === '1') {
-      throw new Error(`[sign-win] REQUIRE_CODE_SIGN=1 but missing env vars: ${missing.join(', ')}`);
+    if (process.env.ALLOW_UNSIGNED_DEV === '1' && process.env.REQUIRE_CODE_SIGN !== '1') {
+      console.log(`[sign-win] ALLOW_UNSIGNED_DEV=1 set and Azure Artifact Signing not configured (${missing.join(', ')}) — skipping signing for ${path.basename(filePath)}`);
+      return;
     }
-    console.log(`[sign-win] Azure Artifact Signing not configured (${missing.join(', ')}) — skipping signing for ${path.basename(filePath)}`);
-    return;
+    throw new Error(
+      `[sign-win] Refusing to produce unsigned binary ${path.basename(filePath)} — missing Azure Artifact Signing env vars: ${missing.join(', ')} (set ALLOW_UNSIGNED_DEV=1 only for local unsigned dev builds).`
+    );
   }
 
   const { signtool, dlib } = resolveSigningBinaries();

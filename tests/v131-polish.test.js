@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const { loadConfig, saveConfig, resolveFeatureAi } = require('../hub/config');
 const { createLocalHubServer } = require('../hub/server');
@@ -65,7 +66,15 @@ test('Public per-feature model & effort overrides resolve independently and fall
 
 test('Public Hub /api/build/goal-triage runs instant $0 math mode cleanly', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-v131-hub-'));
-  const { server } = createLocalHubServer({ dataDir: tmpDir, watchAnswers: false });
+  fs.writeFileSync(path.join(tmpDir, 'settings.json'), JSON.stringify({
+    agentInboxDir: path.join(tmpDir, 'inbox'),
+    agentAnswersDir: path.join(tmpDir, 'answers'),
+  }));
+  const { server } = createLocalHubServer({
+    dataDir: tmpDir,
+    watchAnswers: false,
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   const build = parsePobXml(SAMPLE_POB_XML, { characterNameHint: 'PubExile' });
@@ -102,12 +111,17 @@ test('Public native helper, Trade popup auto-close, URL allowlist, and Client.tx
   assert.equal(parseOutgoingTradeActionLine('[INFO Client 1] : You have entered Seller\'s Hideout.')?.type, 'hideout-teleport');
   const closed = [];
   const mgr = new TradeBrowserManager({
-    winInput: { async closeBrowserWindowHandle(h) { closed.push(h); return true; }, async focusPoe2() { return true; } },
+    winInput: { async getActiveWindowTitle() { return 'PoE2 Trade'; }, async closeBrowserWindowHandle(h) { closed.push(h); return true; }, async focusPoe2() { return true; } },
   });
   assert.equal((await mgr.openTradeUrl('https://evil.example.com/x', { preference: 'in-overlay' })).ok, false);
-  mgr.activePopup = { mode: 'external', hwnd: '12345', openedAt: Date.now() };
+  // Unverified external popup ownership must NOT close arbitrary browser windows
+  mgr.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, ownershipVerified: false, openedAt: Date.now() };
+  assert.equal(await mgr.handleTradeActionDetected({ autoClose: true }), false);
+  assert.deepEqual(closed, []);
+  // Verified external popup ownership closes cleanly with expected handle;pid
+  mgr.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, ownershipVerified: true, openedAt: Date.now() };
   assert.equal(await mgr.handleTradeActionDetected({ autoClose: true }), true);
-  assert.deepEqual(closed, ['12345']);
+  assert.deepEqual(closed, ['12345;4242']);
 
   if (process.platform === 'win32') {
     const bridge = new WindowsInputBridge();

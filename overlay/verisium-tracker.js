@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
+const { CharacterTracker, isLoggedOut, readLogMessage, readZone } = require('./client-log-lines');
 
 /**
  * Read-only Verisium Runestones, Runic Vaults & Ancient Runes catalog +
@@ -167,10 +168,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (2/4) — Whakapanu Island',
+    name: 'Act 4 Frayed Map Piece (2/4) — Whakapanu Island',
     zone: 'Whakapanu Island',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from the Petrified Pirate on Whakapanu Island.',
+    detail: 'Loot the Frayed Map Piece from the Petrified Pirate on Whakapanu Island.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -178,10 +179,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (3/4) — Kedge Bay',
+    name: 'Act 4 Ripped Map Piece (3/4) — Kedge Bay',
     zone: 'Kedge Bay',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from Dead Man\'s Chest in Kedge Bay.',
+    detail: 'Loot the Ripped Map Piece from Dead Man\'s Chest in Kedge Bay.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -189,10 +190,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (4/4) — Shrike Island',
+    name: 'Act 4 Ragged Map Piece (4/4) — Shrike Island',
     zone: 'Shrike Island',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from the Corpse Nest on Shrike Island.',
+    detail: 'Loot the Ragged Map Piece from the Corpse Nest on Shrike Island.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -203,7 +204,7 @@ const VERISIUM_CATALOG = [
     name: 'Act 4 Vault — Plunder\'s Point / Deserted Post',
     zone: "Plunder's Point",
     aliases: ['Deserted Post', 'Plunders Point'],
-    detail: 'Turn in all 4 Map Pieces in Kingsmarch and sail to Plunder\'s Point (Deserted Post). Unlocks Weapon Runeforging & Ancient Runes.',
+    detail: 'Give all 4 Map Pieces to Dannig in Kingsmarch, then sail with Makoru to Plunder\'s Point (Deserted Post). Unlocks Weapon Runeforging & Ancient Runes.',
     prerequisiteIds: ['v_a4_isle_of_kin', 'v_a4_whakapanu', 'v_a4_kedge_bay', 'v_a4_shrike_island'],
   },
 
@@ -211,6 +212,9 @@ const VERISIUM_CATALOG = [
   { id: 'v_ar_splinters', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Splinters', zone: 'Runeshape Tome (B)', aliases: ['Rune of Splinters', 'Splinters'], detail: 'Weapon Runeforging recipe — unlock via Act 4 Plunder\'s Point & Endgame Expedition underground caves.' },
   { id: 'v_ar_horde', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of the Horde', zone: 'Runeshape Tome (B)', aliases: ['Rune of the Horde', 'the Horde'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_animosity', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Animosity', zone: 'Runeshape Tome (B)', aliases: ['Rune of Animosity', 'Animosity'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_blades', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Blades', zone: 'Runeshape Tome (B)', aliases: ['Rune of Blades', 'Blades'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_extraction', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Extraction', zone: 'Runeshape Tome (B)', aliases: ['Rune of Extraction', 'Extraction'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
+  { id: 'v_ar_mechanism', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Mechanism', zone: 'Runeshape Tome (B)', aliases: ['Rune of Mechanism', 'Mechanism'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_detonation', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Detonation', zone: 'Runeshape Tome (B)', aliases: ['Rune of Detonation', 'Detonation'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_retaliation', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Retaliation', zone: 'Runeshape Tome (B)', aliases: ['Rune of Retaliation', 'Retaliation'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
   { id: 'v_ar_dueling', kind: 'ancient_rune', act: 'Endgame', region: 'Ancient Runes (Tome B)', name: 'Ancient Rune of Dueling', zone: 'Runeshape Tome (B)', aliases: ['Rune of Dueling', 'Dueling'], detail: 'Weapon Runeforging recipe in your Runeshape Tome (B).' },
@@ -227,21 +231,36 @@ const STATUS_RANK = {
   missing: 0,
   visited: 1,
   nearby: 2,
+  expedition: 2,
   auto: 3,
   verified: 4,
   manual: 5,
   manual_off: 6,
 };
 
+/** Letters of every language stay in the key, so "Zoë" and "Zoé" have finds of their own. */
 function getVerisiumScopeKey(league = '', characterName = '') {
-  const lg = String(league || 'default').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'default';
-  const ch = String(characterName || 'all').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'all';
-  return `${lg}|${ch}`;
+  const toKey = (value) => String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_');
+  return `${toKey(league) || 'default'}|${toKey(characterName) || 'all'}`;
 }
 
-// Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt!
-// Note: Match ONLY lines like "] Farrow: ..." (NEVER player chat starting with #, $, %, &, @)
-const FARROW_NPC_LINE_RE = /\]\s*Farrow:\s*(.+)$/i;
+/**
+ * What the config holds for one character. Older versions replaced letters outside a-z, so such characters
+ * shared a key: what was stored there is what each of them starts with.
+ */
+function readVerisiumScope(config, scopeKey) {
+  const byScope = config.verisiumProgressByScope || {};
+  const scoped = byScope[scopeKey] || byScope[scopeKey.replace(/[^a-z0-9_|-]+/g, '_')];
+  if (scoped && typeof scoped === 'object') return { ...scoped };
+  const legacy = config.verisiumProgress;
+  const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  if (config.legacyVaultOwner === scopeKey.split('|').pop() && legacy?.v_a4_vault) records.v_a4_vault = legacy.v_a4_vault;
+  else if (!scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  return records;
+}
+
+// Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt (matched strictly against extracted envelope payload!)
+const FARROW_NPC_LINE_RE = /^Farrow:\s*(.+)$/i;
 
 const FARROW_NEARBY_RE =
   /(?:stay sharp\.\s*a runestone is close|picking up another runestone nearby|picking up a signature\.\s*you know what to do|there's a signature here\.\s*seek the source|keep an eye out 'round here|i can feel it\.\s*powerful energy here|good work!|well done!|there we go!|keep up the search)/i;
@@ -251,20 +270,13 @@ const FARROW_ACTIVATED_RE =
 
 const FARROW_REGION_COMPLETE_RE = /that's it!\s*the last one!/i;
 
-const FARROW_VAULT_COMPLETE_RE =
+const LEGACY_VAULT_RE =
   /(?:and this\.\.\.\s*liquid verisium|good\.\s*now i'll be able to get that out of here|best we get a move on soon|well well\.\.\.\s*none of this is maraketh|i'd say we shouldn't linger too long here|the jungle holds many secrets|so\.\.\.\s*are we done here\?|buried knowledge\.\.\.\s*heh!|so all this just\.\.\.\s*explodes\?|i suppose\.\.\.\s*we could get moving now)/i;
 
-const SCENE_ZONE_RE = /\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
-const LOADING_ZONE_RE = /\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
-const ENTERED_ZONE_RE = /You have entered ([^.\r\n]+)\./i;
-// Strict anchor to system log lines ("] : Name (Class) is now level N") — ignores chat lines starting with # $ % & @
-const LEVEL_UP_CHAR_RE = /\]\s*:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
+// Field dialogue confirms the expedition, not the Kingsmarch hand-in.
+const FARROW_VAULT_COMPLETE_RE = /^Best we get a move on soon,?\s*eh\??$/i;
 
-const IGNORED_ZONES = new Set([
-  '(null)', 'null', '(unknown)', 'unknown', 'login', 'character select',
-  'character selection', 'title', 'world map', 'act 1', 'act 2', 'act 3',
-  'act 4', 'act 5', 'act 6', 'cruel', 'interlude', 'endgame', 'atlas',
-]);
+const isCharacterSelectOrLoginBoundary = (line) => isLoggedOut(readLogMessage(line));
 
 function normZone(z) {
   return String(z || '').trim().toLowerCase().replace(/^the\s+/, '');
@@ -286,21 +298,20 @@ function findCatalogEntryByZone(zoneName) {
  * Returns null or { id, status, act, zone, line, regionComplete? }
  */
 function parseVerisiumLine(line, currentZone = '') {
-  const s = String(line || '');
-  const m = s.match(FARROW_NPC_LINE_RE);
+  const m = readLogMessage(line).match(FARROW_NPC_LINE_RE);
   if (!m) return null;
   const speech = m[1].trim();
   const entry = findCatalogEntryByZone(currentZone);
   if (!entry) return null;
 
   if (entry.kind === 'vault') {
-    if (FARROW_VAULT_COMPLETE_RE.test(speech)) {
+    if ((entry.act === 4 ? FARROW_VAULT_COMPLETE_RE : LEGACY_VAULT_RE).test(speech)) {
       return {
         id: entry.id,
         kind: 'vault',
         act: entry.act,
         zone: entry.zone,
-        status: 'auto',
+        status: entry.act === 4 ? 'expedition' : 'auto',
         source: 'clientlog',
         evidence: `Farrow: ${speech.slice(0, 140)}`,
         regionComplete: false,
@@ -351,12 +362,26 @@ function parseVerisiumLine(line, currentZone = '') {
   return null;
 }
 
+// Older saves marked the field line as a visit or as the final unlock.
+function fieldEvidence(id, record) {
+  if (id !== 'v_a4_vault' || !['auto', 'visited'].includes(record?.status)) return record;
+  const speech = record.evidence?.match?.(/^Farrow:\s*(.+)$/i)?.[1];
+  return speech && FARROW_VAULT_COMPLETE_RE.test(speech.trim()) ? { ...record, status: 'expedition' } : record;
+}
+
 function mergeEntryStatus(map, id, nextRec) {
-  const prev = map[id];
+  nextRec = fieldEvidence(id, nextRec);
+  const prev = fieldEvidence(id, map[id]);
+  if (id === 'v_a4_vault' && nextRec?.status === 'expedition') {
+    if (prev?.status === 'manual_off') return (map[id] = nextRec);
+    if (prev?.status === 'manual') return (map[id] = { ...prev, expedition: nextRec });
+  }
+  if (prev !== map[id]) map[id] = prev;
   const prevRank = STATUS_RANK[prev?.status || 'missing'] ?? 0;
   const nextRank = STATUS_RANK[nextRec?.status || 'missing'] ?? 0;
-  // Never downgrade manual or verified states!
-  if (prev && prevRank > nextRank) return map[id];
+  // A new click can reverse either manual choice. Scans cannot.
+  const manualPair = prevRank >= STATUS_RANK.manual && nextRank >= STATUS_RANK.manual;
+  if (manualPair ? Date.parse(nextRec.updatedAt) < Date.parse(prev.updatedAt) : prevRank > nextRank) return prev;
   map[id] = {
     ...(prev || {}),
     ...nextRec,
@@ -371,19 +396,55 @@ function mergeEntryStatus(map, id, nextRec) {
  *
  * Returns { ok, detected: { [id]: { status, source, evidence, ts, character } }, visitedZones: [...], scannedLines, matchedCharacter }
  */
-async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null } = {}) {
+async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatchingCharacter = null, currentLoginOnly = false, historyFor = null } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, error: 'PoE 2 Client.txt not found. Launch PoE 2 or set your Client.txt path in Settings.' };
   }
 
   const targetChar = String(characterName || '').trim().toLowerCase();
-  const filterByChar = onlyMatchingCharacter !== null ? Boolean(onlyMatchingCharacter) : Boolean(targetChar);
+  const filterByChar = Boolean(targetChar) && (onlyMatchingCharacter === null || Boolean(onlyMatchingCharacter));
   const detected = {};
+  let history, historyOwner, historyLevel;
   const visitedSet = new Set();
-  let curZone = '';
-  let curChar = '';
+  const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
+  let zone = '';
+  const logins = [];
+  let finds = []; // since the last login; they all belong to the character the log names in the end
+  let playedName = '';
+  let levels = []; // of that character in this login, in the order of the log
+  let reachedLevel = 0; // by the wanted character
   let targetCharSeen = false;
   let scannedLines = 0;
+
+  const credit = ({ ids, visited, ...found }, name) => {
+    if (filterByChar && name.toLowerCase() !== targetChar) return;
+    if (visited) visitedSet.add(visited);
+    for (const id of ids) mergeEntryStatus(detected, id, { ...found, source: 'clientlog', character: name || null });
+  };
+  const levelsThisLogin = new Set();
+  const endSession = (otherNames) => {
+    logins.push({ finds, playedName, levels, otherNames: otherNames.filter((name) => levelsThisLogin.has(name.toLowerCase())) });
+    levelsThisLogin.clear();
+    finds = [];
+    playedName = '';
+    levels = [];
+  };
+  // Any login can show who is a friend, so this waits for the end of the log.
+  const creditLogin = ({ finds: found, playedName: named, levels: loggedLevels, otherNames }) => {
+    const isAround = (other) => player.everAround.has(other.toLowerCase());
+    const name = isAround(named) && otherNames.some((other) => !isAround(other)) ? '' : named;
+    if (targetChar && name.toLowerCase() === targetChar) {
+      targetCharSeen = true;
+      // A level never goes down. This is a new character with the name of an earlier one, whose finds are not its own.
+      if (filterByChar && loggedLevels[0] < reachedLevel) {
+        for (const id of Object.keys(detected)) delete detected[id];
+        visitedSet.clear();
+      }
+      reachedLevel = loggedLevels.at(-1);
+    }
+    // Without a name, nobody can tell these finds apart from another character's.
+    for (const find of found) credit(find, name);
+  };
 
   await new Promise((resolve, reject) => {
     const rl = readline.createInterface({
@@ -391,96 +452,104 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
       crlfDelay: Infinity,
     });
 
-    const isCharEligible = () => {
-      if (!filterByChar || !targetChar) return true;
-      return targetCharSeen && curChar.toLowerCase() === targetChar;
-    };
-
     rl.on('line', (line) => {
       scannedLines += 1;
+      const message = readLogMessage(line);
+      if (!message) return;
 
-      const ch = line.match(LEVEL_UP_CHAR_RE);
-      if (ch) {
-        curChar = ch[1].trim();
-        if (targetChar && curChar.toLowerCase() === targetChar) targetCharSeen = true;
-      }
-
-      const zMatch = line.match(LOADING_ZONE_RE) || line.match(SCENE_ZONE_RE) || line.match(ENTERED_ZONE_RE);
-      if (zMatch) {
-        const z = zMatch[1].trim();
-        if (z && !IGNORED_ZONES.has(z.toLowerCase())) {
-          curZone = z;
-          const catEntry = findCatalogEntryByZone(curZone);
-          if (catEntry && isCharEligible()) {
-            visitedSet.add(catEntry.zone);
-            const tsMatch = line.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})/);
-            mergeEntryStatus(detected, catEntry.id, {
-              status: 'visited',
-              source: 'clientlog',
-              evidence: `Entered ${curZone}${tsMatch ? ` on ${tsMatch[1]}` : ''}`,
-              ts: tsMatch ? tsMatch[1] : null,
-              character: curChar || null,
-            });
-          }
-        }
+      const levelName = message.match(/^:\s*([^\s:(]+)\s*\([^)]+\)\s+is now level\s+\d+/i)?.[1];
+      if (levelName) levelsThisLogin.add(levelName.toLowerCase());
+      const change = player.read(message);
+      if (change === 'logged-out') {
+        endSession(player.notPlayingBefore);
+        zone = '';
         return;
       }
+      if (change) {
+        const { name = '', level } = player.character || {};
+        levels = name === playedName ? [...levels, level] : [level];
+        playedName = name;
+      }
 
-      if (!line.includes('Farrow:')) return;
-      const ev = parseVerisiumLine(line, curZone);
-      if (!ev) return;
-      if (!isCharEligible()) return;
+      const entered = readZone(message);
+      if (entered) zone = entered;
+      const entry = entered && findCatalogEntryByZone(entered);
+      const ev = /^Farrow:/i.test(message) ? parseVerisiumLine(line, zone) : null;
+      if (!entry && !ev) return;
 
-      const tsMatch = line.match(/^(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})/);
-      const ts = tsMatch ? tsMatch[1] : null;
-      mergeEntryStatus(detected, ev.id, {
-        status: ev.status,
-        source: 'clientlog',
-        evidence: ev.evidence,
-        ts,
-        character: curChar || null,
-      });
-
-      // If Farrow explicitly said "That's it! The last one!" in Act 1/2/3, all 3 Runestones in that Act are complete!
-      if (ev.regionComplete && typeof ev.act === 'number') {
-        for (const item of VERISIUM_CATALOG) {
-          if (item.kind === 'runestone' && item.act === ev.act) {
-            mergeEntryStatus(detected, item.id, {
-              status: 'auto',
-              source: 'clientlog',
-              evidence: `Act ${ev.act} complete (${ev.evidence})`,
-              ts,
-              character: curChar || null,
-            });
-          }
-        }
+      const ts = line.match(/^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}/)?.[0] || null;
+      if (entry) {
+        finds.push({ ids: [entry.id], visited: entry.zone, status: 'visited', evidence: `Entered ${entered}${ts ? ` on ${ts}` : ''}`, ts });
+      } else if (ev.regionComplete && typeof ev.act === 'number') {
+        // If Farrow explicitly said "That's it! The last one!" in Act 1/2/3, all 3 Runestones in that Act are complete!
+        const ids = VERISIUM_CATALOG.filter((item) => item.kind === 'runestone' && item.act === ev.act).map((item) => item.id);
+        finds.push({ ids, status: 'auto', evidence: `Act ${ev.act} complete (${ev.evidence})`, ts });
+      } else {
+        finds.push({ ids: [ev.id], status: ev.status, evidence: ev.evidence, ts });
       }
     });
 
-    rl.on('close', resolve);
+    rl.on('close', () => {
+      endSession(player.notPlaying);
+      if (currentLoginOnly) {
+        // Keep old finds separate. Only one named character can supply a preview,
+        // and those records must never follow the pending login to another name.
+        const named = logins.slice(0, -1).filter((login) => login.playedName);
+        const owner = (historyFor || named[0]?.playedName || '').trim().toLowerCase();
+        if (historyFor !== null && owner && named.length && !player.everAround.has(owner)
+            && named.every((login) => login.playedName.toLowerCase() === owner)) {
+          historyOwner = named[0].playedName;
+          history = {};
+          historyLevel = 0;
+          for (const login of named) {
+            if (login.levels[0] < historyLevel) history = {};
+            historyLevel = login.levels.at(-1);
+            for (const { ids, ...find } of login.finds) {
+              for (const id of ids) mergeEntryStatus(history, id, { ...find, source: 'clientlog', character: historyOwner });
+            }
+          }
+        }
+        creditLogin(logins.at(-1));
+      } else logins.forEach(creditLogin);
+      resolve();
+    });
     rl.on('error', reject);
   });
 
-  const autoCount = Object.values(detected).filter((d) => d.status === 'auto').length;
+  const autoCount = Object.values(mergeVerisiumMaps(history, detected)).filter((d) => d.status === 'auto').length;
   const nearbyCount = Object.values(detected).filter((d) => d.status === 'nearby').length;
   const visitedCount = Object.values(detected).filter((d) => d.status === 'visited').length;
 
   return {
     ok: true,
     detected,
+    ...(history && { history, historyOwner, historyLevel }),
     visitedZones: Array.from(visitedSet),
     scannedLines,
-    filteredByCharacter: Boolean(filterByChar && targetChar),
+    filteredByCharacter: filterByChar,
     targetCharFound: targetCharSeen,
     summary: { autoCount, nearbyCount, visitedCount },
   };
 }
 
+/** Requires multi-word exact item names/zones or explicit "Rune of ..." aliases — no generic single-word false positives! */
+function namesItem(line, item) {
+  const lower = line.toLowerCase();
+  const candidates = [item.name, item.kind !== 'ancient_rune' ? item.zone : '', ...(item.aliases || [])]
+    .map((c) => String(c || '').toLowerCase().trim())
+    .filter((c) => c.length >= 6);
+  return candidates.some((cand) => {
+    if (cand.includes(' ')) return lower.includes(cand);
+    const wordRe = new RegExp(`\\b${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    return wordRe.test(lower) && /\b(?:ancient\s+rune|rune\s+of|runeshape|runeforg)/i.test(lower);
+  });
+}
+
 /**
  * Matches local OCR text captured from the in-game Runeshape Tome (B) or Verisium Anvil
  * against our fixed Verisium / Ancient Rune catalog.
- * Strict trap guard: preserves line boundaries, skips any line marked "Undiscovered" or "Locked",
- * avoids generic keyword shortcuts, and requires explicit item names.
+ * Strict trap guard: preserves line boundaries, skips any line marked "Undiscovered" or "Locked", also when the
+ * mark stands on a line of its own above or below it, avoids generic keyword shortcuts, and requires explicit item names.
  */
 function matchRuneshapeTomeOcr(rawText = '') {
   const lines = String(rawText || '')
@@ -491,37 +560,17 @@ function matchRuneshapeTomeOcr(rawText = '') {
 
   const matched = [];
   const seenIds = new Set();
-  let undiscoveredLines = 0;
+  const isMarked = (line) => /\bundiscovered\b|\blocked\b|\bnot yet discovered\b|\?\?\?/i.test(line);
+  const isMarkOnly = (line) => isMarked(line) && !VERISIUM_CATALOG.some((item) => namesItem(line, item));
+  const undiscoveredLines = lines.filter(isMarked).length;
 
-  for (const line of lines) {
-    const lower = line.toLowerCase();
-    if (/\bundiscovered\b|\blocked\b|\bnot yet discovered\b|\?\?\?/i.test(lower)) {
-      undiscoveredLines += 1;
-      continue;
-    }
+  for (const [i, line] of lines.entries()) {
+    // The mark may belong to the name above it or to the one below it.
+    if (isMarked(line) || isMarkOnly(lines[i - 1] || '') || isMarkOnly(lines[i + 1] || '')) continue;
 
     for (const item of VERISIUM_CATALOG) {
       if (seenIds.has(item.id)) continue;
-      // Require multi-word exact item names/zones or explicit "Rune of ..." aliases — no generic single-word false positives!
-      const candidates = [item.name, item.kind !== 'ancient_rune' ? item.zone : '', ...(item.aliases || [])]
-        .map((c) => String(c || '').toLowerCase().trim())
-        .filter((c) => c.length >= 6);
-
-      let hit = false;
-      for (const cand of candidates) {
-        if (!cand.includes(' ')) {
-          const wordRe = new RegExp(`\\b${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-          if (wordRe.test(lower) && /\b(?:ancient\s+rune|rune\s+of|runeshape|runeforg)/i.test(lower)) {
-            hit = true;
-            break;
-          }
-        } else if (lower.includes(cand)) {
-          hit = true;
-          break;
-        }
-      }
-
-      if (hit) {
+      if (namesItem(line, item)) {
         seenIds.add(item.id);
         matched.push({
           id: item.id,
@@ -544,6 +593,7 @@ function matchRuneshapeTomeOcr(rawText = '') {
 
 function mergeVerisiumMaps(existing = {}, incoming = {}) {
   const out = { ...(existing && typeof existing === 'object' ? existing : {}) };
+  if (out.v_a4_vault) out.v_a4_vault = fieldEvidence('v_a4_vault', out.v_a4_vault);
   for (const [id, rec] of Object.entries(incoming || {})) {
     if (!rec || typeof rec !== 'object') continue;
     mergeEntryStatus(out, id, rec);
@@ -725,7 +775,9 @@ module.exports = {
   VERISIUM_CATALOG,
   STATUS_RANK,
   getVerisiumScopeKey,
+  readVerisiumScope,
   findCatalogEntryByZone,
+  isCharacterSelectOrLoginBoundary,
   parseVerisiumLine,
   mergeEntryStatus,
   mergeVerisiumMaps,

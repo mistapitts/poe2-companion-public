@@ -6,7 +6,7 @@ const state = {
   clientConfig: null,
   hubSettings: null,
   providers: [],
-  fetchedModels: [],
+  providerModelsCache: {},
   agentInstructions: null,
   allCampaignZones: [],
   extraBosses: [],
@@ -16,10 +16,12 @@ const state = {
   currentZone: null,
   currentZoneGuide: null,
   currentZoneKbEntries: [],
+  currentZoneUnconfirmed: false, // entered while the log had not confirmed who is playing
   previewZone: null,
   previewZoneReqSeq: 0,
   showConnectedZones: false,
   autoCharacter: null,
+  characterSeen: false,
   modalOpen: false,
   legalStatus: null,
   tutorialOpen: false,
@@ -44,6 +46,7 @@ const state = {
     readyFlashTimer: null,
     connectionReady: false,
     pendingFallback: false,
+    recording: null, // the dictation whose words are not in its question yet
     finishPromise: null,
     pc: null,
     dc: null,
@@ -53,36 +56,36 @@ const state = {
     abortCtrl: null,
     connectTimer: null,
     maxDurationTimer: null,
-    finalizeResolve: null,
-    discardOnStop: false,
     baseText: '',
     lastRenderedText: '',
+    lastDictatedText: '',
     items: new Map(),
     itemOrder: [],
   },
   askInFlight: false,
-  askDraftId: 1,
+  askDraftId: 1, // the question in the composer, see startNewAskDraft
   zoneReqSeq: 0,
-  ninjaReqSeq: 0,
+  ninjaReqSeq: 0, // shared by the overview and the search: only the newest request may fill the tab
   priceParseSeq: 0,
+  ritualEditVersion: 0,
   priceSearchSeq: 0,
   priceAutoSeq: 0,
+  priceRequests: null, // the AbortController of everything running for the item and league on screen
   priceAutoEligible: false,
   priceManualTouched: false,
   priceAutoTradeUrl: null,
   ninjaSearchResults: null,
   ninjaSearchTimer: null,
-  ninjaSearchSeq: 0,
   lastAskQA: null,
   parsedItem: null,
-  waystoneDanger: null,
+  waystoneVerdictBy: '', // the danger filter that the verdict on screen comes from
+  tradeDataMissing: false, // the item on screen came before Trade's list of modifiers
+  ninjaPriceMissing: false, // and before its poe.ninja price
+  priceLookupAgain: null,
   lastTradeUrl: null,
-  mediaRecorder: null,
-  audioChunks: [],
-  recordStartedAt: 0,
-  answerHideTimer: null,
   whisperHideTimer: null,
   activeWhisper: null,
+  waitingWhispers: [], // came in while another whisper was on screen
   regexInc: [],
   regexExc: [],
   zoneHudManualMinimized: false,
@@ -96,22 +99,86 @@ const state = {
   ninjaCategories: [],
   ninjaActiveCategory: 'Currency',
   ninjaData: null,
-  appVersion: '1.3.13',
+  appVersion: '',
   latestRelease: null,
 };
 
 const $ = (id) => document.getElementById(id);
 
+// The log takes private data out of an error text first and shortens it afterwards, so it needs the text uncut.
+// The limit only keeps a runaway message out.
+const MAX_LOGGED_TEXT = 4000;
+
 function logAction(source, action, detail = null) {
-  try { api?.logAction?.(source, action, detail); } catch { /* ignore */ }
+  const sent = typeof detail === 'string' ? detail.slice(0, MAX_LOGGED_TEXT) : detail;
+  try { api?.logAction?.(source, action, sent); } catch { /* ignore */ }
+}
+
+// An answer can arrive late: for another character, item, tab or filter. Of each kind only the newest request may
+// change what is on screen.
+const newestTickets = {};
+function takeTicket(kind) {
+  const ticket = (newestTickets[kind] || 0) + 1;
+  newestTickets[kind] = ticket;
+  return () => newestTickets[kind] === ticket;
+}
+
+// Some answers of the main process are the saved settings alone, without what it works out from them.
+const WORKED_OUT_CONFIG_FIELDS = [
+  'autoStartSupported', 'guideOffline', 'guideVisits', 'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
+  'effectiveHotkeys', 'effectiveHotkeyDisplays', 'hotkeyErrors',
+];
+function adoptClientConfig(next) {
+  if (!next) return state.clientConfig;
+  const known = state.clientConfig || {};
+  state.clientConfig = { ...next };
+  for (const field of WORKED_OUT_CONFIG_FIELDS) {
+    if (next[field] === undefined && known[field] !== undefined) state.clientConfig[field] = known[field];
+  }
+  return state.clientConfig;
+}
+
+async function saveClientConfig(patch) {
+  return adoptClientConfig(await api.saveClientConfig(patch));
+}
+
+const DEFAULT_HOTKEYS = {
+  itemAsk: 'Alt+Q',
+  screenAsk: 'Alt+S',
+  bothAsk: 'Alt+A',
+  priceCheck: 'CommandOrControl+D',
+  drawer: 'Alt+H',
+  connectedZones: 'Alt+C',
+  toggleZoneMinimize: 'Alt+Z',
+  editHud: 'Alt+L',
+};
+
+// The key that really works for an action. It can differ from the saved one, because the main process picks others for
+// players who move with WASD.
+function getEffectiveHotkey(action, cfg = state.clientConfig) {
+  return cfg?.effectiveHotkeys?.[action] || (action === 'priceCheck' && cfg?.effectivePriceCheckHotkey)
+    || cfg?.hotkeys?.[action] || DEFAULT_HOTKEYS[action];
+}
+
+function formatHotkey(accelerator) {
+  return String(accelerator || '').replace(/CommandOrControl/gi, 'Ctrl');
+}
+
+function getHotkeyDisplay(action, cfg = state.clientConfig) {
+  return cfg?.effectiveHotkeyDisplays?.[action] || (action === 'priceCheck' && cfg?.effectivePriceCheckHotkeyDisplay)
+    || formatHotkey(getEffectiveHotkey(action, cfg));
+}
+
+// "{itemAsk}" stands for the key of that action.
+function nameHotkeys(text, format = (display) => display) {
+  return String(text || '').replace(/\{(\w+)\}/g, (all, action) => (DEFAULT_HOTKEYS[action] ? format(getHotkeyDisplay(action)) : all));
 }
 
 window.addEventListener('error', (e) => {
   logAction('error', 'window:error', `${e.message || 'Unknown error'} @ ${e.filename || ''}:${e.lineno || 0}`);
 });
 window.addEventListener('unhandledrejection', (e) => {
-  const msg = e?.reason?.message || String(e?.reason || 'Unhandled rejection');
-  logAction('error', 'window:unhandledrejection', msg.slice(0, 240));
+  logAction('error', 'window:unhandledrejection', String(e?.reason?.message || e?.reason || 'Unhandled rejection'));
 });
 
 function getRendererDiagState() {
@@ -131,41 +198,77 @@ function getRendererDiagState() {
   };
 }
 
+// The same rules as getVerisiumScopeKey and readVerisiumScope in verisium-tracker.js.
 function getActiveVerisiumScopeKey(characterName = '') {
-  const lg = String(state.hubSettings?.poe2League || 'Conquerors of Wraeclast').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'default';
-  const chName = characterName || state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || 'all';
-  const ch = String(chName).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'all';
-  return `${lg}|${ch}`;
+  const toKey = (value) => String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_');
+  const lg = toKey(state.hubSettings?.poe2League || 'Conquerors of Wraeclast') || 'default';
+  const chName = characterName || (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) || getShownCharacterName() || 'all';
+  return `${lg}|${toKey(chName) || 'all'}`;
+}
+
+function savedVerisiumProgress(scopeKey) {
+  if (scopeKey.endsWith('|all') && state.characterSeen && pendingLogin()) return {};
+  const byScope = state.clientConfig?.verisiumProgressByScope || {};
+  const scoped = byScope[scopeKey] || byScope[scopeKey.replace(/[^a-z0-9_|-]+/g, '_')];
+  if (scoped && typeof scoped === 'object') return { ...scoped };
+  const legacy = state.clientConfig?.verisiumProgress;
+  const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  if (state.clientConfig?.legacyVaultOwner === scopeKey.split('|').pop() && legacy?.v_a4_vault) records.v_a4_vault = legacy.v_a4_vault;
+  else if (!scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  return records;
 }
 
 function getVerisiumProgress(scopeKey = getActiveVerisiumScopeKey()) {
-  const scoped = state.clientConfig?.verisiumProgressByScope?.[scopeKey];
-  if (scoped && typeof scoped === 'object') return { ...scoped };
-  const legacy = state.clientConfig?.verisiumProgress;
-  return Object.keys(state.clientConfig?.verisiumProgressByScope || {}).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  let progress = savedVerisiumProgress(scopeKey);
+  for (const action of unnamedActions.values()) {
+    if (action.scopeKey?.split('|')[0] !== scopeKey.split('|')[0]) continue;
+    if (action.onlyOwner && getShownCharacterName() && action.onlyOwner !== getManualCharKey()) continue;
+    if (action.incoming) progress = mergeVerisiumRecords(progress, action.incoming);
+    else if (action.reset) delete progress[action.entryId];
+    else progress[action.entryId] = { status: action.checked ? 'manual' : 'manual_off', source: 'user' };
+  }
+  return progress;
 }
 
-async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '') {
+async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '', confirmed = false, onlyOwner = '', historyLevel = 0) {
   const scopeKey = explicitScopeKey || getActiveVerisiumScopeKey();
+  if (onlyOwner && !pendingLogin() && onlyOwner !== getManualCharKey()) return getVerisiumProgress(scopeKey);
+  if (!confirmed && pendingLogin()) {
+    unnamedActions.set(Symbol(), { scopeKey, incoming, onlyOwner, historyLevel, waiting: state.clientConfig.guideLogPending });
+    await persistUnnamedActions();
+    return getVerisiumProgress(scopeKey);
+  }
   if (api.mergeVerisiumProgress) {
-    const res = await api.mergeVerisiumProgress({ scopeKey, incoming });
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    const res = await api.mergeVerisiumProgress({ scopeKey, incoming, session: state.clientConfig?.guideSession });
+    adoptClientConfig(res?.clientConfig);
     return res?.progress || getVerisiumProgress(scopeKey);
   }
   const merged = mergeVerisiumRecords(getVerisiumProgress(scopeKey), incoming);
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: merged };
-  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  await saveClientConfig({ verisiumProgressByScope: byScope });
   return merged;
 }
 
-async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {}) {
-  const scopeKey = getActiveVerisiumScopeKey();
+async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false, scopeKey = getActiveVerisiumScopeKey(), confirmed = false } = {}) {
+  if (!confirmed && pendingLogin() && scopeKey === getActiveVerisiumScopeKey()) {
+    const undo = reset || checked === null;
+    if (undo) {
+      for (const [key, action] of unnamedActions) {
+        if (action.scopeKey?.split('|')[0] === scopeKey.split('|')[0] && action.entryId === entryId) unnamedActions.delete(key);
+      }
+    }
+    if (!undo || savedVerisiumProgress(scopeKey)[entryId]?.status === 'manual_off') {
+      unnamedActions.set(Symbol(), { scopeKey, entryId, checked, reset: undo, waiting: state.clientConfig.guideLogPending });
+    }
+    await persistUnnamedActions();
+    return getVerisiumProgress(scopeKey);
+  }
   if (api.toggleVerisiumEntry) {
     const res = await api.toggleVerisiumEntry({ scopeKey, entryId, checked: reset ? null : checked, reset });
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
-    return res?.progress || getVerisiumProgress();
+    adoptClientConfig(res?.clientConfig);
+    return res?.progress || getVerisiumProgress(scopeKey);
   }
-  const cur = getVerisiumProgress();
+  const cur = getVerisiumProgress(scopeKey);
   if (reset || checked === null) {
     delete cur[entryId];
   } else {
@@ -174,7 +277,7 @@ async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false } = {
       : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
   }
   const byScope = { ...(state.clientConfig?.verisiumProgressByScope || {}), [scopeKey]: cur };
-  state.clientConfig = await api.saveClientConfig({ verisiumProgressByScope: byScope });
+  await saveClientConfig({ verisiumProgressByScope: byScope });
   return cur;
 }
 
@@ -240,7 +343,7 @@ const VERISIUM_ZONE_TO_ID = {
   "plunder's point": 'v_a4_vault',
   'deserted post': 'v_a4_vault',
 };
-const VERISIUM_STATUS_RANK = { missing: 0, visited: 1, nearby: 2, auto: 3, verified: 4, manual: 5, manual_off: 6 };
+const VERISIUM_STATUS_RANK = { missing: 0, visited: 1, nearby: 2, expedition: 2, auto: 3, verified: 4, manual: 5, manual_off: 6 };
 
 function mergeVerisiumRecords(baseMap, incomingMap) {
   const next = { ...(baseMap || {}) };
@@ -249,7 +352,10 @@ function mergeVerisiumRecords(baseMap, incomingMap) {
     const prev = next[id];
     const prevRank = VERISIUM_STATUS_RANK[prev?.status || 'missing'] ?? 0;
     const nextRank = VERISIUM_STATUS_RANK[rec.status] ?? 0;
-    if (!prev || nextRank >= prevRank) {
+    const manualPair = prevRank >= VERISIUM_STATUS_RANK.manual && nextRank >= VERISIUM_STATUS_RANK.manual;
+    const elapsed = Date.parse(rec.updatedAt) - Date.parse(prev?.updatedAt);
+    const useTime = manualPair && Number.isFinite(elapsed) && elapsed !== 0;
+    if (useTime ? elapsed > 0 : nextRank >= prevRank) {
       next[id] = { ...(prev || {}), ...rec, updatedAt: rec.updatedAt || new Date().toISOString() };
     }
   }
@@ -285,50 +391,105 @@ function escapeHtml(str) {
 }
 
 function renderCleanMarkdown(md) {
-  const formatInline = (text) => escapeHtml(text)
-    .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+  // A star between numbers is a multiplication sign: emphasis has to stand like a quoted word.
+  const withEmphasis = (text) => escapeHtml(text)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    .replace(/(^|[\s([{;>"'“‘«—–/-])\*(?=[^\s*])([^*\n]*[^\s*])\*(?=$|[\s)\]}.,:;!?"'”’»…—–/&<-])/g, '$1<em>$2</em>');
+  const formatInline = (text) => {
+    // Code, links, line breaks and escaped signs are set aside, so that nothing in them is read as emphasis.
+    const kept = [];
+    const keep = (html) => `\uE000${kept.push(html) - 1}\uE001`;
+    const restore = (html) => html.replace(/\uE000(\d+)\uE001/g, (_, i) => restore(kept[i]));
+    const rest = text.replace(
+      /\\([\\`*_{}[\]()#+.!|<>~-])|(`{1,3})([^`\n]+)\2|!?\[([^\]\n]{0,300})\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\)|<br\s*\/?>/gi,
+      (_, sign, _ticks, code, label, url) => {
+        if (sign) return keep(escapeHtml(sign));
+        if (code) return keep(`<code class="md-code">${escapeHtml(code.trim())}</code>`);
+        if (url) return keep(`<a href="#" class="md-link" data-open-external="${escapeHtml(url)}" title="${escapeHtml(url)}">${withEmphasis(label.replace(/[\\`]/g, '').trim() || url)}</a>`);
+        return keep('<br/>');
+      },
+    );
+    return restore(withEmphasis(rest));
+  };
+  const splitTableRow = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim());
+  const isTableRule = (line = '') => line.includes('|') && splitTableRow(line).every((cell) => /^:?-+:?$/.test(cell));
 
   const normalized = String(md || '')
+    .replace(/[\uE000\uE001]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/([.!?—])\s+(\d+\.\s+\*\*[^*\n]+\*\*)/g, '$1\n\n$2')
     .replace(/([.!?:—])\s+(-\s+\*\*[^*\n]+\*\*)/g, '$1\n$2');
   const lines = normalized.split('\n');
   const blocks = [];
   let para = [];
+  let quote = [];
   let listType = null;
   let listItems = [];
+  let listStart = 1;
+  // The numbered steps so far, which go on after sub-points. Some answers number every step "1.".
+  let steps = { shown: 0, written: 0 };
 
   const flushPara = () => {
-    if (!para.length) return;
-    blocks.push(`<p class="md-p">${para.map(formatInline).join('<br/>')}</p>`);
+    if (para.length) blocks.push(`<p class="md-p">${para.map(formatInline).join('<br/>')}</p>`);
     para = [];
+    if (quote.length) blocks.push(`<blockquote class="md-quote">${quote.map(formatInline).join('<br/>')}</blockquote>`);
+    quote = [];
   };
   const flushList = () => {
     if (!listItems.length) return;
     const tag = listType === 'ol' ? 'ol' : 'ul';
     const cls = listType === 'ol' ? 'md-list md-ol' : 'md-list';
-    blocks.push(`<${tag} class="${cls}">${listItems.map((it) => `<li>${formatInline(it)}</li>`).join('')}</${tag}>`);
+    const start = listType === 'ol' && listStart !== 1 ? ` start="${listStart}"` : '';
+    blocks.push(`<${tag} class="${cls}"${start}>${listItems.map((it) => `<li>${formatInline(it)}</li>`).join('')}</${tag}>`);
     listType = null;
     listItems = [];
   };
+  const pushBlock = (html) => {
+    flushPara();
+    flushList();
+    blocks.push(html);
+  };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) {
       flushPara();
       flushList();
       continue;
     }
-    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
-    if (headingMatch) {
-      flushPara();
-      flushList();
-      blocks.push(`<div class="md-heading">${formatInline(headingMatch[1])}</div>`);
+    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    const olMatch = line.match(/^(\d{1,9})[.)]\s+(.+)$/);
+    const isRuler = /^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line);
+    if (isRuler || (!ulMatch && !olMatch && !/^\s{2,}/.test(lines[i]))) steps = { shown: 0, written: 0 };
+
+    const fence = line.match(/^(`{3,}|~{3,})[^`]*$/);
+    if (fence) {
+      const code = [];
+      while (++i < lines.length && !lines[i].trim().startsWith(fence[1])) code.push(lines[i]);
+      pushBlock(`<pre class="md-pre">${escapeHtml(code.join('\n'))}</pre>`);
       continue;
     }
-    const ulMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+    if (line.includes('|') && isTableRule(lines[i + 1])) {
+      const head = splitTableRow(line);
+      if (head.length === splitTableRow(lines[i + 1]).length) {
+        const rows = [];
+        for (i += 2; i < lines.length && lines[i].includes('|'); i += 1) rows.push(splitTableRow(lines[i]));
+        i -= 1;
+        // What a row has too much stays readable in its last cell.
+        const cells = (tag, row) => `<tr>${head.map((_, c) => `<${tag}>${formatInline(c === head.length - 1 ? row.slice(c).join(' | ') : row[c] || '')}</${tag}>`).join('')}</tr>`;
+        pushBlock(`<div class="md-table-wrap"><table class="md-table"><thead>${cells('th', head)}</thead><tbody>${rows.map((row) => cells('td', row)).join('')}</tbody></table></div>`);
+        continue;
+      }
+    }
+    if (isRuler) {
+      pushBlock('<hr class="md-hr"/>');
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      pushBlock(`<div class="md-heading">${formatInline(headingMatch[1].replace(/\s#+$/, ''))}</div>`);
+      continue;
+    }
     if (ulMatch) {
       flushPara();
       if (listType && listType !== 'ul') flushList();
@@ -336,15 +497,24 @@ function renderCleanMarkdown(md) {
       listItems.push(ulMatch[1]);
       continue;
     }
-    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
     if (olMatch) {
       flushPara();
       if (listType && listType !== 'ol') flushList();
+      const written = Number(olMatch[1]);
+      if (listType !== 'ol') listStart = written === 1 && steps.written === 1 ? steps.shown + 1 : written;
       listType = 'ol';
-      listItems.push(olMatch[1]);
+      listItems.push(olMatch[2]);
+      steps = { shown: listStart + listItems.length - 1, written };
       continue;
     }
     flushList();
+    const quoteMatch = line.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      if (para.length) flushPara();
+      quote.push(quoteMatch[1]);
+      continue;
+    }
+    if (quote.length) flushPara();
     para.push(line);
   }
   flushPara();
@@ -369,6 +539,7 @@ async function localFetch(endpoint, opts = {}) {
   if (!res.ok) {
     const error = new Error(data.error || `HTTP ${res.status}`);
     error.status = res.status;
+    error.code = data.code || '';
     error.rateLimit = data.rateLimit;
     throw error;
   }
@@ -387,6 +558,42 @@ function showToast(title, detail = '') {
   }
   setTimeout(() => el.remove(), 5500);
   return el;
+}
+
+// The main process reports a failed copy by returning false.
+async function copyText(text) {
+  let copied = false;
+  try { copied = (await api.copyClipboard(text)) !== false; } catch { /* reported below */ }
+  if (!copied) showToast('Could Not Copy', 'Windows did not accept the copy. Another program may be using the clipboard. Try again.');
+  return copied;
+}
+
+// Copy the message itself, without timestamps, controls or simulation receipts.
+function addMessageCopyButtons(thread, messages) {
+  thread.querySelectorAll('.coach-msg-meta').forEach((header, i) => {
+    const text = messages[i]?.text;
+    if (!text) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chat-copy';
+    button.setAttribute('aria-label', 'Copy message');
+    button.dataset.label = 'Copy';
+    button.title = 'Copy message';
+    button.addEventListener('click', async () => {
+      if (!await copyText(text)) return;
+      button.dataset.label = 'Copied';
+      setTimeout(() => { button.dataset.label = 'Copy'; }, 1400);
+    });
+    header.appendChild(button);
+  });
+}
+
+// Returns whether the browser took the link.
+async function openExternalLink(url) {
+  let isOpened = false;
+  try { isOpened = (await api.openExternal(url)) !== false; } catch { /* reported below */ }
+  if (!isOpened) showToast('Web Page Not Opened', 'Windows did not open the page in your browser. Try again, or check your default browser in the Windows settings.');
+  return isOpened;
 }
 
 function flashButtonFeedback(btn, label, { isError = false, durationMs = 1800, restoreLabel = '' } = {}) {
@@ -431,6 +638,54 @@ function updateActiveProviderPill() {
   }
 }
 
+// Every settings answer from the hub also lists the Agent Inbox folders that cannot be used right now.
+function applyHubSettings({ settings, agentInboxWarnings = [] }) {
+  const previousLeague = state.hubSettings?.poe2League;
+  state.hubSettings = settings;
+  followSettingsLeague();
+  if (previousLeague && previousLeague !== settings.poe2League) {
+    buildAdvisor?.onSettingsChanged?.({ leagueChanged: true, league: settings.poe2League });
+  }
+  updateActiveProviderPill();
+  if ($('build-goal-mode-select')) $('build-goal-mode-select').value = settings.goalTriageMode || 'math';
+  const box = $('agent-inbox-warnings');
+  if (!box) return;
+  box.textContent = agentInboxWarnings.map((w) => w.message).join('\n');
+  box.classList.toggle('hidden', !agentInboxWarnings.length);
+}
+
+// Requests that read and save the settings can overlap. Saves go out one after the other, and what was read while a
+// save was under way may be older than what the save returned.
+let hubSettingsSaves = Promise.resolve();
+let hubSettingsSaved = 0;
+
+function saveHubSettings(patch, endpoint = '/api/settings') {
+  // A direct save may still be discovering local models before joining this queue.
+  if (patch.aiMode !== undefined || patch.apiKeys) takeTicket('ai-direct-save');
+  const saving = hubSettingsSaves
+    .then(() => localFetch(endpoint, { method: 'POST', body: JSON.stringify(patch) }))
+    .then((res) => {
+      hubSettingsSaved += 1;
+      applyHubSettings(res);
+      return res;
+    });
+  hubSettingsSaves = saving.catch(() => {});
+  return saving;
+}
+
+async function refreshHubSettings() {
+  const isNewest = takeTicket('hub-settings');
+  const savedBefore = hubSettingsSaved;
+  const res = await localFetch('/api/settings');
+  let running;
+  do {
+    running = hubSettingsSaves;
+    await running;
+  } while (running !== hubSettingsSaves);
+  if (isNewest() && savedBefore === hubSettingsSaved) applyHubSettings(res);
+  return res;
+}
+
 // ==========================================
 // AUTO CHARACTER & BUILD CONTEXT
 // ==========================================
@@ -443,16 +698,29 @@ function getEffectiveBuildContext() {
     if (ch.level && ch.className) segs.push(`Lv ${ch.level} ${ch.className}`);
     else if (ch.level) segs.push(`Lv ${ch.level}`);
     if (ch.furthestAct) segs.push(ch.furthestAct);
-    if (segs.length) parts.push(segs.join(' · '));
+    if (segs.length) parts.push(`${segs.join(' · ')}${state.autoCharacterUnverified ? ' (last seen, not confirmed since the last login)' : ''}`);
   }
   if (state.clientConfig?.buildCard) parts.push(state.clientConfig.buildCard);
   return parts.join(' | ');
 }
 
 function renderAutoCharacterStrip() {
-  const text = getEffectiveBuildContext();
   const askEl = $('ask-char-banner');
   const setEl = $('settings-auto-char');
+  const text = getEffectiveBuildContext();
+  if (state.autoCharacterUnverified) {
+    const known = Boolean(state.autoCharacter?.name);
+    if (askEl) {
+      askEl.textContent = known ? `Character: ${text}` : 'No character confirmed yet. The PoE2 log names yours at its next level-up.';
+      askEl.classList.remove('hidden');
+    }
+    if (setEl) {
+      setEl.textContent = known
+        ? `${text}. The PoE2 log names a character only when it levels up. Until then, new zones, rewards and Verisium finds are not saved to it.`
+        : 'No character confirmed yet. The PoE2 log names a character only when it levels up.';
+    }
+    return;
+  }
   if (text) {
     askEl.textContent = `Auto-Tracked Character: ${text}`;
     askEl.classList.remove('hidden');
@@ -472,22 +740,24 @@ function applyHudLayout() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
 
-  for (const key of ['zoneGuide', 'answerCard', 'whisperBar', 'toastStack']) {
+  for (const key of ['zoneGuide', 'whisperBar', 'toastStack']) {
     const el = $(`widget-${key}`);
     const box = layout[key];
     if (!el || !box) continue;
-    const left = box.x < 0 ? Math.max(8, vw + box.x) : Math.min(vw - 120, box.x);
-    const top = box.y < 0 ? Math.max(8, vh + box.y) : Math.min(vh - 80, box.y);
+    const width = Math.min(box.width, Math.max(1, vw - 16));
+    const height = Math.min(key === 'toastStack' && box.height <= 90 ? 150 : box.height, Math.max(1, vh - 16));
+    const left = Math.max(8, Math.min(vw - width - 8, box.x < 0 ? vw + box.x : box.x));
+    const top = Math.max(8, Math.min(vh - height - 8, box.y < 0 ? vh + box.y : box.y));
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     if (key === 'zoneGuide') {
-      const minimized = !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
+      const minimized = !state.previewZone && !state.hudEditMode && (state.zoneHudManualMinimized || state.zoneHudAutoMinimized);
       el.classList.toggle('zone-minimized', minimized);
       el.classList.toggle('hud-interactive', minimized);
       const minBtn = $('zone-minimize-btn');
       if (minBtn) {
         minBtn.textContent = minimized ? '+' : '—';
-        minBtn.title = minimized ? 'Expand Zone Guide (Alt+Z)' : 'Minimize to Left Wall (Alt+Z)';
+        minBtn.title = nameHotkeys(minimized ? 'Expand Zone Guide ({toggleZoneMinimize})' : 'Minimize to Left Wall ({toggleZoneMinimize})');
       }
       const vTab = $('zone-vertical-tab');
       const vLabel = $('zone-vtab-label');
@@ -503,34 +773,29 @@ function applyHudLayout() {
         el.style.minWidth = '24px';
         el.style.maxWidth = '24px';
         el.style.height = 'auto';
+        el.style.maxBlockSize = '';
         el.style.maxHeight = '210px';
       } else {
-        el.style.width = `${box.width}px`;
-        el.style.minWidth = '';
+        el.style.width = `${width}px`;
+        el.style.minWidth = '0';
         el.style.maxWidth = '';
-        el.style.maxHeight = 'none';
+        el.style.maxHeight = box.heightSet ? `${height}px` : 'none';
+        el.style.maxBlockSize = box.heightSet ? '' : `${Math.max(1, vh - top - 8)}px`;
       }
     } else {
-      el.style.width = `${box.width}px`;
-      el.style.maxHeight = `${box.height}px`;
+      el.style.width = `${width}px`;
+      // 90 is what moving the empty notification area used to store. It would cut messages off.
+      el.style.maxHeight = `${height}px`;
     }
   }
 }
 
-async function persistWidgetRect(widgetKey, el) {
+// Moving keeps the size: a widget is as high as its present content, which says nothing about the next.
+async function persistWidgetRect(widgetKey, el, size = null) {
   const rect = el.getBoundingClientRect();
-  const patch = {
-    hudLayout: {
-      [widgetKey]: {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(Math.max(90, rect.height)),
-        visible: true,
-      },
-    },
-  };
-  state.clientConfig = await api.saveClientConfig(patch);
+  await saveClientConfig({
+    hudLayout: { [widgetKey]: { x: Math.round(rect.left), y: Math.round(rect.top), visible: true, ...size } },
+  });
 }
 
 let lastHudOverInteractive = false;
@@ -587,18 +852,24 @@ function initDragAndResize() {
         const startX = e.clientX;
         const startY = e.clientY;
         const rect = widget.getBoundingClientRect();
+        let size = null;
         const onMove = (mv) => {
-          const nw = Math.max(220, Math.min(760, rect.width + (mv.clientX - startX)));
-          const nh = Math.max(95, Math.min(620, rect.height + (mv.clientY - startY)));
-          widget.style.width = `${nw}px`;
-          widget.style.maxHeight = `${nh}px`;
-          widget.style.height = `${nh}px`;
+          const width = Math.max(220, Math.min(760, rect.width + (mv.clientX - startX)));
+          const height = Math.max(95, Math.min(620, rect.height + (mv.clientY - startY)));
+          widget.style.width = `${width}px`;
+          widget.style.maxHeight = `${height}px`;
+          widget.style.height = `${height}px`;
+          size = { width: Math.round(width) };
+          // A drag to the side is only about the width.
+          if (Math.abs(mv.clientY - startY) >= 8) size = { ...size, height: Math.round(height), heightSet: true };
         };
         const onUp = () => {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           widget.style.height = '';
-          persistWidgetRect(key, widget);
+          // A height that cuts nothing off is no limit: the next zone can have more to say.
+          if (size?.heightSet) size.heightSet = widget.scrollHeight > widget.clientHeight;
+          if (size) persistWidgetRect(key, widget, size).catch(() => {}).then(applyHudLayout);
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
@@ -645,48 +916,64 @@ function setHudEditMode(enabled) {
   $('hud-edit-bar').classList.toggle('hidden', !state.hudEditMode);
 
   if (state.hudEditMode) {
+    closeStarterGuide();
     closeModal(true);
     api.setInteractive(true);
     $('widget-zoneGuide').classList.remove('hidden');
     if (!state.currentZoneGuide) loadZoneGuide('Clearfell', { recordVisit: false });
-    $('widget-answerCard').classList.remove('hidden');
-    if (!$('answer-body').textContent.trim()) {
-      $('answer-badge').textContent = 'AI Answer Preview';
-      $('answer-body').textContent = 'AI answers appear here in a click-through corner card while you play.';
-    }
-    $('widget-whisperBar').classList.remove('hidden');
-    if (!state.activeWhisper) {
-      renderWhisperBar({ sender: 'ExileBuyer', isTrade: true, item: 'Expert Dualstring Bow', price: '15 exalted', stashTab: 'Sell 1' });
-    }
+    if (!state.activeWhisper) showWhisperExample();
   } else {
     state.previewZone = null;
     ++state.previewZoneReqSeq;
     if (!state.activeWhisper) $('widget-whisperBar').classList.add('hidden');
     renderZoneGuideWidget();
-    if ($('answer-badge').textContent === 'AI Answer Preview') $('widget-answerCard').classList.add('hidden');
     api.setInteractive(false);
   }
+  // A minimized Zone Guide is shown in full while it is moved and sized.
+  applyHudLayout();
 }
 
 // ==========================================
 // PER-CHARACTER QUEST PROGRESS & SMART ZONE GUIDE
 // ==========================================
 function getActiveCharKey() {
+  if (state.autoCharacterUnverified) return '';
   const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
-  return (ch?.name || 'default').trim().toLowerCase() || 'default';
+  return (ch?.name || getLoadedBuildCharacterName() || 'default').trim().toLowerCase() || 'default';
+}
+
+function getLoadedBuildCharacterName() {
+  const name = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName;
+  return isRealCharacterName(name) ? String(name).trim() : '';
+}
+
+// The character on screen, or '' if none is known. Without a game log that is the one of the loaded build.
+function getShownCharacterName() {
+  const ch = state.autoCharacter || state.clientConfig?.autoCharacter;
+  return String(ch?.name || getLoadedBuildCharacterName()).trim();
+}
+
+function getManualCharKey() {
+  if (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) return getLoadedBuildCharacterName().toLowerCase();
+  return getShownCharacterName().toLowerCase() || 'default';
+}
+
+function withoutZoneNote(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function normalizeZoneKey(value) {
-  return String(value || '').trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/g, '').replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
+  return withoutZoneNote(value).replace(/^the\s+/, '');
 }
 
+// The article counts before it is ignored: "Molten Vault" is a map, "The Molten Vault" a zone of Act 3.
 function findCampaignZoneByName(value, zones = state.allCampaignZones || []) {
   const exact = String(value || '').trim().toLowerCase();
   if (!exact) return null;
-  const key = normalizeZoneKey(value);
-  const names = (zone) => [zone.name, ...(zone.aliases || [])];
-  return zones.find((zone) => names(zone).some((name) => String(name || '').trim().toLowerCase() === exact))
-    || zones.find((zone) => names(zone).some((name) => normalizeZoneKey(name) === key)) || null;
+  const find = (toKey, key) => zones.find((zone) => [zone.name, ...(zone.aliases || [])].some((name) => toKey(name) === key));
+  return find((name) => String(name || '').trim().toLowerCase(), exact)
+    || find(withoutZoneNote, withoutZoneNote(value))
+    || find(normalizeZoneKey, normalizeZoneKey(value)) || null;
 }
 
 function actRank(value) {
@@ -696,44 +983,473 @@ function actRank(value) {
   return numeric ? Number(numeric[1]) : 0;
 }
 
-function applyCharacterUpdate(ch) {
-  const previous = state.autoCharacter;
-  const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch?.name || '').trim().toLowerCase();
-  if (!sameCharacter) {
-    cancelPendingQuestDwell();
-    ++state.zoneReqSeq;
-    ++state.previewZoneReqSeq;
-    state.lastRecordedZoneKey = null;
-    state.previewZone = null;
-    state.currentZone = null;
-    state.currentZoneGuide = null;
-    state.currentZoneKbEntries = [];
-    state.autoCharacter = ch ? { ...ch, furthestAct: null } : null;
-    renderZoneGuideWidget();
-  } else {
-    state.autoCharacter = ch ? { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct } : null;
+const CHARACTER_SEEN_STORAGE_KEY = 'poe2_public_character_seen_v1';
+
+// Remembered across restarts: once the log has named a character on this PC, "no character" means that the
+// log now belongs to somebody else, not that this is an offline player.
+function noteCharacterSeen() {
+  if (state.characterSeen) return;
+  state.characterSeen = true;
+  try { localStorage.setItem(CHARACTER_SEEN_STORAGE_KEY, '1'); } catch { /* ignore */ }
+}
+
+// Returns '' when the app cannot read its own version. It never guesses one: a wrong version would offer updates
+// that are already installed and mislead bug reports.
+async function readAppVersion() {
+  try {
+    const version = String((await api.getAppVersion?.()) || '').trim();
+    if (/^\d+\.\d+/.test(version)) state.appVersion = version;
+  } catch { /* stays unknown */ }
+  return state.appVersion;
+}
+
+function clearZoneState() {
+  cancelPendingQuestDwell();
+  ++state.zoneReqSeq;
+  ++state.previewZoneReqSeq;
+  state.lastRecordedZoneKey = null;
+  state.previewZone = null;
+  state.currentZone = null;
+  state.pendingVisits = [];
+  state.confirmedClickZone = null;
+  state.currentZoneGuide = null;
+  state.currentZoneKbEntries = [];
+  state.currentZoneUnconfirmed = false;
+}
+
+let charactersStartedOver = 0;
+
+// The same name with a lower level is a new character. Nothing the page remembers of the old one may be shown or saved
+// again. The main process has put its progress aside, so the saved settings tell what the new one has.
+function forgetCharacterProgress(name) {
+  charactersStartedOver += 1;
+  cancelPendingQuestDwell();
+  state.lastRecordedZoneKey = null;
+  const cfg = state.clientConfig || {};
+  delete cfg.characterProgress?.[String(name).trim().toLowerCase()];
+  const owner = getActiveVerisiumScopeKey(name).split('|')[1];
+  const owners = [owner, owner.replace(/[^a-z0-9_-]+/g, '_')];
+  for (const scope of Object.keys(cfg.verisiumProgressByScope || {})) {
+    if (owners.includes(scope.split('|')[1])) delete cfg.verisiumProgressByScope[scope];
   }
+  api.getClientConfig?.().then((fresh) => {
+    adoptClientConfig(fresh);
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }).catch(() => {});
+}
+
+function saveAutoCharacter(patch) {
+  state.autoCharacter = { ...state.autoCharacter, ...patch };
+  api.saveClientConfig({ autoCharacter: state.autoCharacter });
+  renderAutoCharacterStrip();
+}
+
+// Near the campaign boundary, use actual progress. A high-level character
+// can already be mapping when the companion first starts recording visits.
+function resistanceAct(character, progress, zoneAct) {
+  if (progress?.visitedZones?.includes('The Ziggurat Refuge') || Number(character?.level) >= 80) return 7;
+  return Math.min(7, Math.max(actRank(zoneAct), actRank(character?.furthestAct)));
+}
+
+function noteReachedAct(act) {
+  const cur = state.autoCharacter;
+  const rank = actRank(act);
+  if (!state.autoCharacterUnverified && cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
+    saveAutoCharacter({ furthestAct: rank === 99 ? 'Endgame' : `Act ${rank}` });
+  }
+}
+
+// "Endgame" can come from an earlier version that took a campaign zone for a map. The zones the character has visited
+// tell better. One that is not in the guide counts as a map, so nobody loses the mark without a reason.
+function correctFurthestAct() {
+  const ch = state.autoCharacter;
+  if (state.autoCharacterUnverified || !ch?.name || !state.allCampaignZones.length) return;
+  const previous = actRank(ch.furthestAct);
+  const ranks = (getActiveCharProgress().visitedZones || []).filter((name) => !/\bhideout\b/i.test(name)).map((name) => {
+    const zone = findCampaignZoneByName(name);
+    return zone ? actRank(zone.act) : previous === 99 ? 99 : 0;
+  });
+  const reached = Math.max(0, ...ranks);
+  if (reached > previous) noteReachedAct(reached === 99 ? 'Endgame' : reached);
+  else if (previous === 99 && reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
+}
+
+// Only replay explicit choices made since this login. Older anonymous data might belong to another character.
+const unnamedActions = new Map();
+const guideActionPrefix = Date.now() + '-' + Math.random().toString(36).slice(2);
+let guideActionSequence = 0;
+const guideActionId = () => guideActionPrefix + '-' + (++guideActionSequence);
+const pendingGuideSaves = new Map();
+const queuedMoves = () => [...unnamedActions.values()].flatMap(action => action.moves || []);
+let loginGeneration = 0;
+// The last known character is a read-only starting point until this login is identified.
+// Offline builds without a game session still own their manual edits immediately.
+function pendingLogin() {
+  if (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) return false;
+  return state.autoCharacterUnverified && Boolean(state.clientConfig?.guideSession);
+}
+
+async function persistUnnamedActions(click, toggle) {
+  const session = state.clientConfig.guideSession;
+  try {
+    // Snapshot the newest queue before any round trip. Each offset belongs
+    // to its original object. Publish only once every earlier click is ready.
+    const batch = pendingGuideSaves.get(session) || { pending: 0 };
+    pendingGuideSaves.set(session, batch);
+    batch.actions = [...unnamedActions.values()];
+    const manual = toggle?.patch.manualToggle;
+    if ((click && !click.waiting) || (manual && !manual.checked)) {
+      const at = Date.now();
+      batch.pending++;
+      try {
+        const offset = await api.guideClickOffset();
+        if (click) click.visitOffset = offset ?? click.visitOffset;
+        else manual.boundary = toggle.waiting || offset == null ? { session, at } : { session, offset };
+      } finally {
+        batch.pending--;
+      }
+    }
+    if (batch.pending) return;
+    pendingGuideSaves.delete(session);
+    // Only outage clicks can cross a log recovery. Main verifies the
+    // original session against the recovery before accepting the batch.
+    const actions = session === state.clientConfig.guideSession ? batch.actions
+      : batch.actions.filter(action => action.waiting || action.moves?.some(move => move.waiting));
+    if (!actions.length && batch.actions.length) return;
+    const cfg = await saveClientConfig({ guideEdits: { session, actions } });
+    if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
+      restoreUnnamedActions();
+      await assignUnnamedActions(cfg.autoCharacter.name);
+    }
+  } catch {
+    showToast('Guide Save Failed', 'Windows blocked saving these changes. Try again before closing Companion.');
+  }
+}
+
+function restoreUnnamedActions() {
+  unnamedActions.clear();
+  const edits = state.clientConfig?.guideEdits;
+  if (!edits || edits.session !== state.clientConfig.guideSession) return;
+  for (const action of edits.actions) {
+    unnamedActions.set(Symbol(), action);
+  }
+}
+
+// Replay visits in log order, including towns and optional branches. They
+// affect routing even when they cannot advance the main campaign step.
+const settledVisits = new Set();
+function savedQuestOrder(progress) {
+  if (progress?.questProgressOrder) return progress.questProgressOrder;
+  return (progress?.visitedZones || []).reduce((order, name) => {
+    const zone = findCampaignZoneByName(name);
+    return zone?.stepOrder && !zone.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(zone.name.toLowerCase())
+      ? Math.max(order, zone.stepOrder) : order;
+  }, 0);
+}
+// The same Client.txt visit may be replayed at startup, on logout, or
+// after a read interruption. A manual move cancelled its whole dwell.
+function cancelledVisit(offset, owner = getActiveCharKey()) {
+  const assignment = state.clientConfig.guideAssignment;
+  return offset != null && assignment?.owner === owner && assignment.session === state.clientConfig.guideSession
+    && assignment.actions.some(action => action.moves?.some(move => move.visitOffset === offset));
+}
+
+function replayVisits(base, visits, start = 0, end = visits.length, owner = getActiveCharKey()) {
+  const progress = { ...base, visitedZones: [...(base?.visitedZones || [])] };
+  progress.questProgressOrder = savedQuestOrder(progress);
+  for (let i = start; i < end; i++) {
+    const visit = visits[i];
+    const guide = findCampaignZoneByName(visit.zone);
+    const name = guide?.name || visit.zone;
+    progress.visitedZones = [...progress.visitedZones.filter((z) => z !== name), name];
+    if (cancelledVisit(visit.offset, owner) || !guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(name.toLowerCase())) continue;
+    const saved = progress.manualStepOrder || progress.questProgressOrder || 0;
+    const elapsed = (i + 1 < end ? visits[i + 1].at : visit.endedAt || 0) - visit.at;
+    if (saved && !settledVisits.has(visit.offset) && !(visit.at && elapsed >= QUEST_DWELL_MS)) continue;
+    if (guide.stepOrder > saved) {
+      progress.manualStepOrder = null;
+      progress.questProgressOrder = Math.max(progress.questProgressOrder, guide.stepOrder);
+    }
+  }
+  return progress;
+}
+
+function visitBoundary(visits, click) {
+  if (click.visitOffset != null) {
+    const later = visits.findIndex(({ offset }) => offset > click.visitOffset);
+    return later < 0 ? visits.length : later;
+  }
+  // A legacy click may follow several visits to the same zone.
+  if (click.zone === '') return 0;
+  const index = visits.findLastIndex(({ zone }) => normalizeZoneKey(zone) === normalizeZoneKey(click.zone));
+  return index < 0 ? visits.length : index + 1;
+}
+
+async function assignUnnamedActions(name, zonesSinceLogin = []) {
+  if (!isRealCharacterName(name) || !unnamedActions.size) return;
+  const key = name.trim().toLowerCase();
+  // A delayed click can arrive after confirmation recorded later travel.
+  // Replay the first unclaimed move against the pre-confirmation step.
+  const baseline = state.guideBaseline;
+  const saved = baseline?.session === state.clientConfig.guideSession && baseline.key === key
+    && !state.clientConfig.guideAssignment?.actions?.some((action) => action.moves)
+    ? baseline.progress : state.clientConfig?.characterProgress?.[key];
+  const questPatches = [];
+  const visits = state.clientConfig?.guideVisits || zonesSinceLogin.map((zone) => ({ zone }));
+  let progress = progressWithPendingRewards(saved, []);
+  let cursor = 0;
+  const advance = end => {
+    progress = replayVisits(progress, visits, cursor, end);
+    cursor = Math.max(cursor, end);
+    return { visitedZones: progress.visitedZones, manualStepOrder: progress.manualStepOrder, questProgressOrder: progress.questProgressOrder };
+  };
+  // Keep each move at its original position among checkbox corrections.
+  // Recompute against the identified character, including intervening visits.
+  for (const action of unnamedActions.values()) {
+    if (!action.moves) {
+      progress = progressWithPendingRewards(progress, [action]);
+      continue;
+    }
+    for (const click of action.moves) {
+      const { delta, zone, owner, checkedRewards } = click;
+      const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
+      const end = visitBoundary(visits, click);
+      for (const offset of click.settledOffsets || []) settledVisits.add(offset);
+      const patch = click.afterKnownVisit ? {} : advance(end);
+      cursor = Math.max(cursor, end);
+      if (owner === key && checkedRewards) progress.checkedRewards = checkedRewards;
+      mergeQuestMove(patch, progress, questMove(delta, progress, guide)?.patch);
+      questPatches.push(patch);
+      progress = { ...progress, ...patch };
+    }
+  }
+  if (questPatches.length) Object.assign(questPatches.at(-1), advance(visits.length));
+  const actionIds = [...unnamedActions.values()].map(action => action.moves ? action.moves.map(move => move.id) : action.id || null);
+  unnamedActions.clear();
+  try {
+    const session = state.clientConfig.guideSession;
+    const cfg = await api.claimGuideEdits({ session, name, questPatches, actionIds });
+    if (session !== state.clientConfig.guideSession) return;
+    if (cfg.retryGuideClaim) {
+      adoptClientConfig(cfg.clientConfig);
+      restoreUnnamedActions();
+      return assignUnnamedActions(name, zonesSinceLogin);
+    }
+    adoptClientConfig(cfg);
+    renderGuideTabIfOpen();
+    renderZoneGuideWidget();
+  } catch {
+    restoreUnnamedActions();
+    showToast('Check Your Guide', 'Some earlier check marks could not be saved for ' + name + '.');
+  }
+}
+
+async function adoptFirstBuildVerisium(name) {
+  if (!name || state.characterSeen || state.autoCharacter?.name || pendingLogin()) return;
+  const scope = getActiveVerisiumScopeKey(name);
+  const anonymous = scope.split('|')[0] + '|all';
+  const map = state.clientConfig?.verisiumProgressByScope || {};
+  if (!map[anonymous] || anonymous === scope) return;
+  const next = { ...map, [scope]: mergeVerisiumRecords(map[scope], map[anonymous]) };
+  delete next[anonymous];
+  await saveClientConfig({ verisiumProgressByScope: next });
+  renderGuideTabIfOpen();
+}
+
+function applyCharacterUpdate(update) {
+  const { startedOver = false, zonesSinceLogin = [], resumedFrom, newLogin = false, clearZone = false, ...ch } = update || {};
+  if (ch.reason === 'read-interrupted' && !ch.name) return;
+  if (newLogin || !ch.name || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
+    loginGeneration++;
+    if (newLogin || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
+      settledVisits.clear();
+      cancelPendingQuestDwell();
+      state.lastRecordedZoneKey = null;
+      state.confirmedClickZone = null;
+      state.guideVisitOffset = null;
+      state.visitDwell = null;
+    }
+    state.currentZoneUnconfirmed = false;
+  }
+  restoreUnnamedActions();
+  const wasUnverified = state.autoCharacterUnverified;
+  const previous = state.autoCharacter;
+  if (!String(ch?.name || '').trim()) {
+    // Another log file, or nobody known yet. Nothing in this log may be credited to the previous character.
+    clearZoneState();
+    state.autoCharacter = null;
+    state.autoCharacterUnverified = true;
+    if (state.clientConfig) state.clientConfig.autoCharacter = null;
+    renderZoneGuideWidget();
+    renderAutoCharacterStrip();
+    // When nobody was known before either, the loaded build was opened offline or by hand and stays.
+    if (previous?.name) buildAdvisor?.onCharacterChanged?.(null);
+    syncAskCoachWithBuild();
+    renderGuideTabIfOpen();
+    return;
+  }
+  noteCharacterSeen();
+  state.autoCharacterUnverified = ch.identityConfirmed === false;
+  if (state.autoCharacterUnverified) {
+    // The character stays on screen, but whoever is playing now may be somebody else. The main process sends
+    // the current zone again as soon as the log names a character, so nothing is lost by waiting.
+    cancelPendingQuestDwell();
+    state.lastRecordedZoneKey = null;
+  }
+  const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch.name).trim().toLowerCase();
+  if (!sameCharacter || clearZone) clearZoneState();
+  if (!sameCharacter || startedOver) {
+    state.autoCharacter = { ...ch, furthestAct: null };
+  } else {
+    state.autoCharacter = { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct };
+  }
+  if (startedOver) {
+    forgetCharacterProgress(ch.name);
+    // The build that is open belongs to the old one.
+    buildAdvisor?.onCharacterChanged?.(null);
+  }
+  if (!state.autoCharacterUnverified) {
+    const moves = queuedMoves();
+    if (wasUnverified) {
+      const key = ch.name.trim().toLowerCase();
+      state.guideBaseline = { key, session: state.clientConfig.guideSession, progress: state.clientConfig.characterProgress?.[key] };
+    }
+    if (moves?.length) {
+      // Confirmation repeats the current zone. A manual Back there has
+      // already cancelled its automatic advance for this visit.
+      cancelPendingQuestDwell();
+      const visits = state.clientConfig.guideVisits || [];
+      const last = moves.at(-1);
+      state.confirmedClickZone = visitBoundary(visits, last) === visits.length ? withoutZoneNote(last.zone || visits.at(-1)?.zone) : null;
+    }
+    void assignUnnamedActions(ch.name, zonesSinceLogin);
+    const recovery = resumedFrom == null ? null : state.clientConfig.guideVisits?.filter(v =>
+      v.offset > resumedFrom || (v.offset === resumedFrom && !state.visitDwell?.cancelled));
+    if (recovery?.some(visit => visit.offset > resumedFrom)) {
+      state.visitDwell = null;
+      state.lastRecordedZoneKey = null;
+    }
+    recordZonesSinceLogin(recovery ? recovery.map(v => v.zone) : zonesSinceLogin, (wasUnverified || newLogin) && !moves?.length, recovery);
+  }
+  correctFurthestAct();
   renderAutoCharacterStrip();
   buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
+  if (state.askCoachChips.length) renderAskCoachChips();
+  if (clearZone || !sameCharacter || startedOver || state.autoCharacterUnverified || wasUnverified !== state.autoCharacterUnverified) {
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }
+}
+
+// The log names a character late, often after the player has gone through several zones.
+function recordZonesSinceLogin(names, includeProgress, recovery, owner = getActiveCharKey()) {
+  const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
+  if (!zones.length) return;
+  if (owner === getActiveCharKey()) for (const zone of zones) noteReachedAct(zone.act);
+  const patch = { visitedZones: zones.map((zone) => zone.name) };
+  if (includeProgress) {
+    const saved = owner === getActiveCharKey() ? getActiveCharProgress() : state.clientConfig.characterProgress?.[owner] || {};
+    const reached = replayVisits(saved, recovery || state.clientConfig.guideVisits || state.pendingVisits || [], 0, undefined, owner);
+    if (reached.questProgressOrder && (reached.questProgressOrder !== saved.questProgressOrder || reached.manualStepOrder !== saved.manualStepOrder)) {
+      Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: reached.manualStepOrder });
+    }
+  }
+  patchCharProgressAtomic(owner, patch).then(() => {
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  }, () => {});
+}
+
+// What was ticked while no character was known is shown for a named build until that build has progress of its own. The
+// rewards that an import from PoB2 has ticked are not that yet: earlier versions kept them apart from the player's marks.
+function getUnnamedProgressFor(key) {
+  const cfg = state.clientConfig || {};
+  const { [key]: own, default: unnamed } = cfg.characterProgress || {};
+  if (!unnamed || key === 'default' || state.autoCharacter?.name || cfg.autoCharacter?.name) return null;
+  if (!own) return unnamed;
+  const fromPob = own.checkedRewards || [];
+  const isOnlyFromPob = !own.visitedZones?.length && !own.uncheckedRewards?.length && !own.manualStepOrder && !own.questProgressOrder
+    && fromPob.every((id) => own.rewardSources?.[id] === 'pob2');
+  if (!isOnlyFromPob) return null;
+  const isWanted = (id) => !unnamed.uncheckedRewards?.includes(id);
+  return {
+    ...unnamed,
+    checkedRewards: [...new Set([...(unnamed.checkedRewards || []), ...fromPob.filter(isWanted)])],
+    rewardSources: { ...own.rewardSources, ...unnamed.rewardSources },
+  };
 }
 
 function getActiveCharProgress() {
-  const key = getActiveCharKey();
+  const key = getActiveCharKey() || getManualCharKey() || 'default';
   const map = state.clientConfig?.characterProgress || {};
-  return map[key] || { visitedZones: [], manualStepOrder: null, checkedRewards: [] };
+  const base = pendingLogin() ? (key === 'default' ? null : map[key]) : getUnnamedProgressFor(key) || map[key];
+  let progress = progressWithPendingRewards(base, pendingLogin() ? unnamedActions.values() : []);
+  if (pendingLogin() && state.currentZoneUnconfirmed) {
+    const visits = state.pendingVisits || [];
+    const click = queuedMoves().at(-1);
+    progress = replayVisits(progress, visits, click ? visitBoundary(visits, click) : 0);
+  }
+  return progress;
 }
 
-async function patchCharProgressAtomic(charKey, patch) {
+function progressWithPendingRewards(base, actions = unnamedActions.values()) {
+  const progress = { ...base, checkedRewards: [...(base?.checkedRewards || [])], visitedZones: base?.visitedZones || [],
+    manualStepOrder: window.POE2_GUIDE?.campaignPin(base?.manualStepOrder, state.allCampaignZones || []) ?? base?.manualStepOrder ?? null };
+  if (base?.questProgressOrder === 45) progress.questProgressOrder = window.POE2_GUIDE.campaignPin(45, state.allCampaignZones || []);
+  for (const { patch, moves } of actions) {
+    if (moves && patch) Object.assign(progress, patch);
+    if (patch?.manualToggle) {
+      const { rewardId, checked } = patch.manualToggle;
+      progress.checkedRewards = progress.checkedRewards.filter((id) => id !== rewardId);
+      progress.uncheckedRewards = (progress.uncheckedRewards || []).filter(id => id !== rewardId);
+      if (checked) progress.checkedRewards.push(rewardId);
+      else progress.uncheckedRewards.push(rewardId);
+      if (rewardId.startsWith('pickup_weapon_piece_')) {
+        progress.pieceOrder = (progress.pieceOrder || []).filter(id => id !== rewardId);
+        if (checked) progress.pieceOrder.push(rewardId);
+      }
+      if (rewardId.startsWith('pickup_')) {
+        progress.confirmedPickups = (progress.confirmedPickups || []).filter(id => id !== rewardId);
+        progress.restorePickups = (progress.restorePickups || []).filter(id => id !== rewardId);
+        progress.pickupCorrections = { ...progress.pickupCorrections };
+        if (checked) delete progress.pickupCorrections[rewardId];
+        else progress.pickupCorrections[rewardId] = patch.manualToggle.boundary || null;
+      }
+    }
+  }
+  return progress;
+}
+
+async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
+  if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
+    // Reserve the click's position before waiting for its byte offset.
+    const toggle = { id: guideActionId(), patch, waiting: state.clientConfig.guideLogPending };
+    unnamedActions.set(Symbol(), toggle);
+    await persistUnnamedActions(null, toggle);
+    return getActiveCharProgress();
+  }
+  if (patch.manualToggle) {
+    // Identification can overtake an uncheck's offset request. A newer
+    // explicit correction supersedes only that reward in the pending list.
+    for (const [session, batch] of pendingGuideSaves) {
+      if (session === state.clientConfig.guideSession || batch.actions.some(action => action.waiting)) {
+        batch.actions = batch.actions.filter(action => action.patch?.manualToggle?.rewardId !== patch.manualToggle.rewardId);
+      }
+    }
+  }
+  const unnamed = getUnnamedProgressFor(safeKey);
+  if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
   if (api.patchCharProgress) {
     const res = await api.patchCharProgress(safeKey, patch);
-    if (res?.clientConfig) state.clientConfig = res.clientConfig;
+    adoptClientConfig(res?.clientConfig);
     return res?.entry || getActiveCharProgress();
   }
   const map = state.clientConfig?.characterProgress || {};
   const cur = map[safeKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
   const nextEntry = { ...cur, ...patch };
-  state.clientConfig = await api.saveClientConfig({
+  await saveClientConfig({
     characterProgress: { [safeKey]: nextEntry },
   });
   return nextEntry;
@@ -744,24 +1460,7 @@ async function saveActiveCharProgress(patch, { charKey = null } = {}) {
 }
 
 const QUEST_DWELL_MS = 30_000;
-const OPTIONAL_BRANCH_ZONE_KEYS = new Set([
-  'mud burrow',
-  'freythorn',
-  'trial of the sekhemas',
-  'lightless passage',
-  'the well of souls',
-  'the temple of chaos',
-  'the venom crypts',
-  'the azak bog',
-  'the molten vault',
-  'the grand arena',
-  'blighted crypt',
-  'den of pleasure',
-  "plunder's point",
-  'lost catacombs',
-  'skull of the titan',
-  'mystic refuge',
-]);
+const OPTIONAL_BRANCH_ZONE_KEYS = window.POE2_GUIDE?.OPTIONAL_BRANCH_ZONES || new Set();
 
 function cancelPendingQuestDwell() {
   state.questDwellGen = (state.questDwellGen || 0) + 1;
@@ -778,24 +1477,16 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
   const ownerCharKey = getActiveCharKey();
   const dwellGen = state.questDwellGen;
   const cur = getActiveCharProgress();
-  const canonicalVisited = (cur.visitedZones || []).map((z) => findCampaignZoneByName(z)?.name || z);
-  const nextVisited = [...new Set([...canonicalVisited, zoneName])];
-  const changed = JSON.stringify(nextVisited) !== JSON.stringify(cur.visitedZones || []);
+  const latestVisit = (cur.visitedZones || []).at(-1);
   const isOptionalBranch = Boolean(zoneObj && OPTIONAL_BRANCH_ZONE_KEYS.has(zoneObj.name.toLowerCase()));
 
-  let currentQuestOrder = typeof cur.questProgressOrder === 'number' ? cur.questProgressOrder : 0;
-  if (currentQuestOrder === 0 && (cur.visitedZones || []).length > 0) {
-    for (const vName of cur.visitedZones) {
-      const z = findCampaignZoneByName(vName);
-      if (z && typeof z.stepOrder === 'number' && !z.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(z.name.toLowerCase()) && z.stepOrder > currentQuestOrder) {
-        currentQuestOrder = z.stepOrder;
-      }
-    }
-  }
+  const currentQuestOrder = savedQuestOrder(cur);
 
-  const patch = { visitedZones: nextVisited };
-  const isNewForwardZone =
-    zoneObj && !isOptionalBranch && typeof zoneObj.stepOrder === 'number' && !zoneObj.isTown && zoneObj.stepOrder > currentQuestOrder;
+  // The main process adds the zone to the saved ones. The list itself is not sent back: it may be outdated here.
+  const patch = { visitedZones: [zoneName] };
+  const reachedPin = cur.manualStepOrder && zoneObj?.stepOrder > cur.manualStepOrder;
+  const isNewForwardZone = zoneObj && !isOptionalBranch && typeof zoneObj.stepOrder === 'number'
+    && !zoneObj.isTown && (zoneObj.stepOrder > currentQuestOrder || reachedPin);
 
   if (isNewForwardZone && currentQuestOrder === 0) {
     patch.questProgressOrder = zoneObj.stepOrder;
@@ -803,50 +1494,208 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
     patch.questProgressOrder = currentQuestOrder;
   }
 
-  if (changed || patch.questProgressOrder !== undefined) {
+  // The saved zones are in the order of the latest visit, which tells the guide the branch of an act the player is in.
+  if ((findCampaignZoneByName(latestVisit)?.name || latestVisit) !== zoneName || patch.questProgressOrder !== undefined) {
     await saveActiveCharProgress(patch, { charKey: ownerCharKey });
   }
 
-  if (isNewForwardZone && currentQuestOrder > 0 && state.questDwellGen === dwellGen && getActiveCharKey() === ownerCharKey) {
+  if (isNewForwardZone && (currentQuestOrder > 0 || reachedPin) && state.questDwellGen === dwellGen && getActiveCharKey() === ownerCharKey) {
     const targetZoneName = zoneObj.name;
     const targetOrder = zoneObj.stepOrder;
-    state.questAdvanceTimer = setTimeout(async () => {
-      state.questAdvanceTimer = null;
+    const advance = async () => {
       if (state.questDwellGen !== dwellGen) return;
       if (getActiveCharKey() !== ownerCharKey) return;
       if (String(state.currentZone || '').toLowerCase() !== targetZoneName.toLowerCase()) return;
       const latest = getActiveCharProgress();
       const nextPatch = { questProgressOrder: Math.max(Number(latest.questProgressOrder || 0), targetOrder) };
-      if (latest.manualStepOrder && targetOrder >= latest.manualStepOrder) {
+      if (state.clientConfig.characterProgress?.[ownerCharKey]?.questProgressOrder === 45) nextPatch.allowQuestRewind = true;
+      if (latest.manualStepOrder && targetOrder > latest.manualStepOrder) {
         nextPatch.manualStepOrder = null;
       }
       await saveActiveCharProgress(nextPatch, { charKey: ownerCharKey });
       renderZoneGuideWidget();
-    }, QUEST_DWELL_MS);
+    };
+    const dwell = state.visitDwell;
+    if (!dwell) state.questAdvanceTimer = setTimeout(advance, QUEST_DWELL_MS);
+    else if (dwell.cancelled || cancelledVisit(dwell.offset, ownerCharKey)) return;
+    else if (dwell.settled) await advance();
+    else dwell.advance = advance;
   }
 }
 
+// Keep the pin at the time of each detour. A later move can change it
+// before the character is identified and the combined patch is saved.
+function mergeQuestMove(patch, progress, move) {
+  if (!move) return patch;
+  Object.assign(patch, move);
+  if (move.stepsMarkedDone) {
+    const detours = { ...progress.detours };
+    if (progress.optionalDetour) detours[progress.optionalDetour] = progress.detourOrder;
+    if (move.optionalDetour) detours[move.optionalDetour] = progress.manualStepOrder;
+    patch.detours = Object.fromEntries(Object.entries(detours).filter(([name]) => move.stepsMarkedDone.includes(name)));
+    delete patch.optionalDetour;
+  }
+  if (move.confirmedPickups || move.restorePickups) {
+    const confirmed = new Set(move.confirmedPickups || []);
+    const restored = [...new Set([...(progress.restorePickups || []), ...(move.restorePickups || [])])];
+    const pieces = new Set(progress.pieceOrder || []);
+    for (const id of restored) pieces.delete(id);
+    for (const id of confirmed) {
+      if (id.startsWith('pickup_weapon_piece_')) {
+        pieces.delete(id);
+        pieces.add(id);
+      }
+    }
+    patch.pieceOrder = [...pieces];
+    patch.restorePickups = restored.filter(id => !confirmed.has(id));
+    patch.uncheckedRewards = [...new Set([...(progress.uncheckedRewards || []), ...patch.restorePickups])].filter(id => !confirmed.has(id));
+  }
+  return patch;
+}
+
 async function nudgeQuestStep(delta) {
+  if (state.previewZone) {
+    state.previewZone = null;
+    ++state.previewZoneReqSeq;
+    applyHudLayout();
+    renderZoneGuideWidget();
+    showToast('Preview Closed', 'Your current quest is unchanged.');
+    return;
+  }
   cancelPendingQuestDwell();
-  const steps = (state.allCampaignZones || [])
-    .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
+  if (state.visitDwell) state.visitDwell.cancelled = true;
+  const guide = state.currentZoneGuide;
+  const progress = getActiveCharProgress();
+  const move = questMove(delta, progress, guide);
+  if (!move) return;
+  const click = {
+    id: guideActionId(), delta,
+    zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
+    visitOffset: state.guideVisitOffset ?? state.clientConfig.guideVisits?.at(-1)?.offset,
+    afterKnownVisit: state.clientConfig.guideLogPending && !state.currentZoneUnconfirmed && Boolean(state.clientConfig.guideVisits?.length),
+    settledOffsets: [...settledVisits],
+    // Replay on the actual character with only the reward choices in effect at this click.
+    owner: getManualCharKey(),
+    checkedRewards: progress.checkedRewards,
+    waiting: state.clientConfig.guideLogPending,
+  };
+  if (pendingLogin()) {
+    const patch = { visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder };
+    unnamedActions.set(Symbol(), { moves: [click], patch: mergeQuestMove(patch, progress, move.patch) });
+    await persistUnnamedActions(click);
+  } else {
+    await saveActiveCharProgress({ ...move.patch, guideMove: click }, { charKey: getActiveCharKey() || getManualCharKey() });
+  }
+  renderZoneGuideWidget();
+  if (move.step) showToast('Quest Step Updated', 'Active Quest: Act ' + move.step.act + ' · ' + move.step.name);
+  else showToast('Campaign Complete', 'The guide now follows the zones you enter.');
+}
+
+function questMove(delta, progress, guide) {
+  const orderedZones = (state.allCampaignZones || []).filter((z) => typeof z.stepOrder === 'number');
+  const steps = orderedZones
+    .filter((z) => !z.isTown)
     .map((z) => z.stepOrder)
     .filter((v, i, a) => a.indexOf(v) === i)
     .sort((a, b) => a - b);
   if (!steps.length) return;
-  const view = window.POE2_GUIDE.resolveSmartZoneView({
-    guide: state.currentZoneGuide,
+  const viewWith = (changes) => window.POE2_GUIDE.resolveSmartZoneView({
+    guide,
     allZones: state.allCampaignZones,
-    charProgress: getActiveCharProgress(),
+    charProgress: { ...progress, ...changes },
   });
-  const curOrder = view.effectiveOrder || (state.currentZoneGuide?.stepOrder || steps[0]);
+  const view = viewWith({});
+  // Where branches can be played in any order, the next number may lead past one of them. There the check mark is saved
+  // with the name of the step on screen, and the guide finds the next open one. The back button takes the last mark back.
+  const marked = progress.stepsMarkedDone || [];
+  // On a detour the HUD shows the local objective, even when a different
+  // island is still the active main quest. Never award that island's piece.
+  const optional = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name));
+  const backAtDetour = progress.detours?.[guide?.name] === progress.manualStepOrder
+    || (progress.optionalDetour === guide?.name && (!progress.detourOrder || progress.detourOrder === progress.manualStepOrder));
+  if (delta < 0 && optional && marked.at(-1) === guide.name && (!progress.manualStepOrder || backAtDetour)) {
+    const patch = { stepsMarkedDone: marked.slice(0, -1) };
+    return { patch, step: guide };
+  }
+  const local = optional && !marked.includes(guide.name) && !view.stageOverride && !view.isRevisitingEarlier
+    && guide.name !== view.activeCampaignStep?.name;
+  const shownStep = local ? guide.name : view.activeCampaignStep?.name;
+  if (delta > 0 && local) {
+    const patch = { stepsMarkedDone: [...marked, shownStep] };
+    if (progress.manualStepOrder) patch.optionalDetour = shownStep;
+    if (!view.activeCampaignStep) {
+      const next = steps.find(order => order > guide.stepOrder);
+      if (next) patch.questProgressOrder = next;
+    }
+    return { patch, step: viewWith(patch).activeCampaignStep };
+  }
+  const markChange = delta > 0
+    ? { stepsMarkedDone: [...marked.filter((name) => name !== shownStep), shownStep], manualStepOrder: null }
+    : { stepsMarkedDone: marked.slice(0, -1) };
+  const shownZone = orderedZones.find(zone => zone.name === shownStep);
+  const pickup = shownZone?.questDrops?.find(drop => drop.completedByZone === shownStep)?.checkId;
+  if (delta > 0 && pickup) {
+    markChange.confirmedPickups = [...(progress.confirmedPickups || []), pickup];
+  } else if (delta < 0 && marked.length) {
+    const prior = orderedZones.find(zone => zone.name === marked.at(-1));
+    const id = prior?.questDrops?.find(drop => drop.completedByZone === prior.name)?.checkId;
+    if (id && Object.hasOwn(progress.pickupCorrections || {}, id)) {
+      markChange.restorePickups = [id];
+      markChange.uncheckedRewards = [...(progress.uncheckedRewards || []), id];
+      markChange.confirmedPickups = (progress.confirmedPickups || []).filter(value => value !== id);
+    }
+  }
+  const automatic = viewWith({ manualStepOrder: null });
+  const isAmongBranches = delta > 0
+    ? automatic.openBranchStep && automatic.openBranchStep === shownStep
+    : marked.length > 0 && !progress.manualStepOrder && viewWith(markChange).openBranchStep === marked.at(-1);
+  // The last branch leads directly to Arastas. A reverse click must
+  // retrace it even after a detour through later, manually pinned steps.
+  if (delta < 0 && shownStep === 'Arastas') {
+    const pieces = orderedZones.filter(zone => zone.act === 4 && zone.questDrops?.some(d => d.completedByZone === zone.name));
+    const markedPiece = pieces.find(zone => zone.name === marked.at(-1));
+    const lastPiece = [...(progress.checkedRewards || []), ...(progress.pieceOrder || [])].findLast(id => pieces.some(zone => zone.questDrops.some(d => d.checkId === id)));
+    const lastBoss = progress.completedDialogueZones?.findLast(name => pieces.some(zone => zone.name === name));
+    const checkedPiece = pieces.find(zone => lastPiece && zone.questDrops.some(d => d.checkId === lastPiece));
+    const prior = (progress.pieceOrder?.length && checkedPiece) || markedPiece || checkedPiece || pieces.find(zone => zone.name === lastBoss);
+    if (prior) {
+      return { patch: { ...(prior === markedPiece && markChange), manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
+    }
+  }
+  if (delta > 0 && pickup?.startsWith('pickup_weapon_piece_') && automatic.activeCampaignStep?.name === 'Arastas') {
+    return { patch: markChange, step: automatic.activeCampaignStep };
+  }
+  if (isAmongBranches) return { patch: markChange, step: viewWith(markChange).activeCampaignStep };
+
+  const shownOrder = view.openBranchStep ? view.activeCampaignStep.stepOrder : view.effectiveOrder;
+  const curOrder = shownOrder || (guide?.stepOrder || steps[0]);
   let idx = steps.findIndex((s) => s >= curOrder);
-  if (idx === -1) idx = steps.length - 1;
-  const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + delta));
-  await saveActiveCharProgress({ manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true });
-  renderZoneGuideWidget();
-  const targetZ = state.allCampaignZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown);
-  if (targetZ) showToast('Quest Step Updated', `Active Quest: Act ${targetZ.act} · ${targetZ.name}`);
+  if (idx === -1) idx = steps.length;
+  let nextIdx = Math.max(0, idx + (delta > 0 && steps[idx] > curOrder ? 0 : delta));
+  if (delta > 0) {
+    const finished = new Set([...(progress.completedDialogueZones || []), ...marked].map(normalizeZoneKey));
+    const visited = new Set((progress.visitedZones || []).map(normalizeZoneKey));
+    const isDone = (z) => {
+      const key = normalizeZoneKey(z.name);
+      const rewards = (z.rewards || []).filter((r) => r.permanent && r.id);
+      return OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(z.name)) && (finished.has(key) ||
+        (visited.has(key) && rewards.length && rewards.every((r) => progress.checkedRewards?.includes(r.id))));
+    };
+    while (nextIdx < steps.length && orderedZones.filter((z) => !z.isTown && z.stepOrder === steps[nextIdx]).every(isDone)) nextIdx++;
+  }
+  if (nextIdx >= steps.length) {
+    // Nothing is left to pin. The guide follows the player into the endgame.
+    const campaignDone = Math.max(...orderedZones.map((z) => z.stepOrder));
+    return { patch: { manualStepOrder: null, questProgressOrder: campaignDone, allowQuestRewind: true } };
+  }
+  const step = orderedZones.find(z => z.stepOrder === steps[nextIdx] && !z.isTown);
+  const gate = delta > 0 ? ['Apex of Filth', "Jiquani's Sanctum", 'The Excavation'].includes(shownStep)
+    : marked.length && marked.at(-1) === step?.name;
+  return {
+    patch: { ...((gate || (delta > 0 && pickup)) && markChange),
+      manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
+    step,
+  };
 }
 
 function isRealCharacterName(name = '') {
@@ -860,7 +1709,11 @@ function isRealCharacterName(name = '') {
 async function syncPobQuestBuffsIntoCharProgress(build) {
   const qb = build?.pobQuestBuffs;
   if (!qb || !qb.detected) return false;
-  if (build?.source === 'pob2-paste') return false;
+  const src = String(build?.source || '').trim().toLowerCase();
+  const impSrc = String(build?.importSource || '').trim().toLowerCase();
+  // Block manual/pasted build imports (both canonical 'pob2-paste' and legacy 'manual-paste'); only sync verified 'pob2' character imports!
+  if (src === 'pob2-paste' || src === 'manual-paste' || impSrc === 'pob2-paste' || impSrc === 'manual-paste') return false;
+  if (src !== 'pob2') return false;
   const buildChar = String(build?.characterName || '').trim();
   if (!isRealCharacterName(buildChar)) return false;
   const targetKey = buildChar.toLowerCase();
@@ -873,9 +1726,7 @@ async function syncPobQuestBuffsIntoCharProgress(build) {
     autoAddSource: 'pob2',
     reconcilePobMissing: missingIds,
   });
-  if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
-    renderPoE2GuideView();
-  }
+  if (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones') renderGuideTabIfOpen();
   return true;
 }
 
@@ -893,8 +1744,38 @@ window.POE2_OPEN_GUIDE_SUBTAB = (subTab = 'buffs') => {
   renderPoE2GuideView();
 };
 
+function renderGuideTabIfOpen() {
+  if (state.activeTab === 'guide') renderPoE2GuideView();
+}
+
+let drawnGuideList = '';
+
 function renderPoE2GuideView() {
   if (!window.POE2_GUIDE) return;
+  // The list stays on screen while the log may name another character. Its controls work for the one it was drawn for.
+  const ownerKey = getActiveCharKey() || getManualCharKey();
+  const scopeKeyAtStart = getActiveVerisiumScopeKey();
+  const scanLogin = loginGeneration;
+  const scanSession = state.clientConfig?.guideSession;
+  const changedLogin = () => scanSession ? state.clientConfig?.guideSession !== scanSession : scanLogin !== loginGeneration;
+  const wasPending = pendingLogin();
+  const scanScope = () => wasPending ? scopeKeyAtStart.split('|')[0] + '|' + getActiveVerisiumScopeKey().split('|')[1] : scopeKeyAtStart;
+  const charName = getShownCharacterName();
+
+  // Drawing the same list again must not close what the player has opened. Counts in the titles change, so they do not
+  // identify a section.
+  const list = `${state.guideSubTab}|${$('guide-search-input')?.value || ''}`;
+  const sections = () => {
+    const seen = {};
+    return [...$('guide-accordion').querySelectorAll('details')].map((el) => {
+      const title = (el.querySelector('summary')?.textContent || '').replace(/\([\d/]+\)/g, '');
+      seen[title] = (seen[title] || 0) + 1;
+      return { el, key: `${title}#${seen[title]}` };
+    });
+  };
+  const wasOpen = new Map(drawnGuideList === list ? sections().map(({ el, key }) => [key, el.open]) : []);
+  drawnGuideList = list;
+
   window.POE2_GUIDE.renderPoE2GuideTab({
     containerEl: $('guide-accordion'),
     allZones: state.allCampaignZones,
@@ -906,19 +1787,20 @@ function renderPoE2GuideView() {
     verisiumProgress: getVerisiumProgress(),
     dialogueStatus: state.verisiumDialogueStatus,
     onToggleReward: async (rewardId, checked) => {
-      await patchCharProgressAtomic(getActiveCharKey(), {
+      await patchCharProgressAtomic(ownerKey, {
         manualToggle: { rewardId, checked: Boolean(checked) },
-      });
+      }, { confirmed: !wasPending });
       renderPoE2GuideView();
+      renderZoneGuideWidget();
     },
     onToggleVerisium: async (entryId, checked) => {
-      await toggleVerisiumEntryAtomic(entryId, checked);
+      await toggleVerisiumEntryAtomic(entryId, checked, { scopeKey: scopeKeyAtStart, confirmed: !wasPending });
       logAction('renderer', 'verisium:toggle', { entryId, checked });
       renderPoE2GuideView();
       renderZoneGuideWidget();
     },
     onResetVerisiumEntry: async (entryId) => {
-      await toggleVerisiumEntryAtomic(entryId, null, { reset: true });
+      await toggleVerisiumEntryAtomic(entryId, null, { reset: true, scopeKey: scopeKeyAtStart, confirmed: !wasPending });
       logAction('renderer', 'verisium:reset', { entryId });
       renderPoE2GuideView();
       renderZoneGuideWidget();
@@ -929,7 +1811,7 @@ function renderPoE2GuideView() {
       try {
         const st = await refreshVerisiumDialogueStatus({ rerender: true });
         if (st?.enabled === true) {
-          showToast('✅ PoE 2 Dialogue Logging is ON!', 'Future Runestones & Vaults will auto-check live! Any runes found before turning this on must be checked manually.');
+          showToast('✅ PoE 2 Dialogue Logging is ON!', 'Farrow’s dialogue can reveal progress. Check the Map Pieces and the final Kingsmarch hand-in manually.');
         } else if (st?.enabled === false) {
           showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → UI → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
         } else {
@@ -953,27 +1835,44 @@ function renderPoE2GuideView() {
       const origTxt = btnEl?.textContent || '';
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = '🔍 Scanning PoE2 Log...'; }
       try {
-        const scopeKeyAtStart = getActiveVerisiumScopeKey();
-        const charName = state.autoCharacter?.name || window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.()?.characterName || '';
-        const res = await api.scanVerisiumLog({ characterName: charName, onlyMatchingCharacter: Boolean(charName) });
+        const startedOverBefore = charactersStartedOver;
+        const res = await api.scanVerisiumLog(wasPending
+          ? { currentLoginOnly: true, historyFor: charName }
+          : { characterName: charName, onlyMatchingCharacter: Boolean(charName) });
         if (res?.dialogueLog) applyVerisiumDialogueStatus(res.dialogueLog);
         if (!res?.ok) {
           renderPoE2GuideView();
           showToast('Verisium Log Scan', res?.error || 'Could not read Client.txt');
           return;
         }
-        await mergeVerisiumProgressAtomic(res.detected || {}, scopeKeyAtStart);
+        if (charactersStartedOver !== startedOverBefore || changedLogin()) {
+          showToast('Verisium Log Scan', 'The log has shown a new character meanwhile, so nothing was ticked. Scan it again for that one.');
+          return;
+        }
+        const includeHistory = res.historyOwner && (pendingLogin() || (res.historyOwner.toLowerCase() === getManualCharKey()
+          && !(res.historyLevel > state.autoCharacter?.level)));
+        if (includeHistory) await mergeVerisiumProgressAtomic(res.history, scanScope(), false, res.historyOwner.toLowerCase(), res.historyLevel);
+        if (changedLogin()) return;
+        const saved = await mergeVerisiumProgressAtomic(res.detected || {}, scanScope(), !wasPending);
         renderPoE2GuideView();
         renderZoneGuideWidget();
-        const scopeLabel = res.filteredByCharacter && charName ? ` for ${charName}` : '';
-        const autoCount = res.summary?.autoCount || 0;
-        const visitedCount = res.summary?.visitedCount || 0;
+        const scopeLabel = includeHistory ? ' including earlier finds for ' + res.historyOwner
+          : res.filteredByCharacter && charName ? ' for ' + charName : '';
+        const finds = mergeVerisiumRecords(includeHistory ? res.history : {}, res.detected || {});
+        const count = (status) => Object.keys(finds).filter((id) => finds[id].status === status
+          && saved[id]?.status !== 'manual_off' && VERISIUM_STATUS_RANK[saved[id]?.status] >= VERISIUM_STATUS_RANK[status]).length;
+        const autoCount = count('auto');
+        const visitedCount = count('visited');
         const visitedNote = visitedCount > 0 ? ` (+${visitedCount} visited zone${visitedCount === 1 ? '' : 's'})` : '';
-        if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
+        if (saved.v_a4_vault?.status === 'expedition' && count('expedition')) {
+          showToast('Verisium Log Scan', window.POE2_GUIDE.returnToFarrow);
+        } else if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
           showToast(
             '⚠ PoE 2 Dialogue Logging is OFF',
             `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → UI → Chat), hit Save, and click Re-check — past runes won't populate retroactively.`
           );
+        } else if (wasPending && !autoCount) {
+          showToast('Verisium Log Scan', 'No confirmed finds for this login. Earlier logins could not be matched safely. Scan your Tome or tick recipes by hand.');
         } else {
           showToast(
             '🔮 Verisium Auto-Detect Complete!',
@@ -988,13 +1887,17 @@ function renderPoE2GuideView() {
     },
     onScanVerisiumTome: async (btnEl) => {
       if (!api.scanVerisiumTomeOcr) return;
-      const pinnedScope = getActiveVerisiumScopeKey();
+      const startedOverBefore = charactersStartedOver;
       const kbInfo = state.verisiumDialogueStatus?.runeshapeKeybind || null;
       const keyHint = kbInfo?.bound && kbInfo?.keyLabel ? ` (${kbInfo.keyLabel})` : '';
       const origTxt = btnEl?.textContent || '';
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = `📷 Snip your Tome${keyHint}...`; }
       try {
         const res = await api.scanVerisiumTomeOcr();
+        if (res?.needsManualPaste) {
+          showToast('Tome Not Scanned', 'The app could not confirm that the new picture on your clipboard is this snip, so it was not read. Snip again, or tick your recipes below by hand.');
+          return;
+        }
         if (!res?.ok) {
           if (res?.error) showToast('Tome Scan', res.error);
           return;
@@ -1004,7 +1907,12 @@ function renderPoE2GuideView() {
           incoming[m.id] = { status: 'verified', source: 'tome-ocr', evidence: m.evidence, updatedAt: new Date().toISOString() };
         }
         if (Object.keys(incoming).length) {
-          await mergeVerisiumProgressAtomic(incoming, pinnedScope);
+          if (charactersStartedOver !== startedOverBefore || changedLogin()) {
+            showToast('Tome Scan', 'The login changed during the scan. Scan the Tome again.');
+            return;
+          }
+          const tomeScope = scanSession ? scopeKeyAtStart.split('|')[0] + '|' + getActiveVerisiumScopeKey().split('|')[1] : scopeKeyAtStart;
+          await mergeVerisiumProgressAtomic(incoming, tomeScope);
           renderPoE2GuideView();
           renderZoneGuideWidget();
           const namesPreview = (res.matched || []).slice(0, 4).map((m) => m.name).join(', ');
@@ -1029,6 +1937,11 @@ function renderPoE2GuideView() {
       showToast('Zone HUD Preview', zoneName);
     },
   });
+  if (wasOpen.size) {
+    for (const { el, key } of sections()) {
+      if (wasOpen.has(key)) el.open = wasOpen.get(key);
+    }
+  }
 }
 
 function renderZoneGuideWidget() {
@@ -1037,7 +1950,8 @@ function renderZoneGuideWidget() {
   const preview = state.previewZone;
   const g = preview ? preview.guide : state.currentZoneGuide;
   const zoneName = preview ? preview.name : state.currentZone;
-  const zoneKbEntries = preview ? preview.entries : state.currentZoneKbEntries;
+  const zoneKbEntries = (preview ? preview.entries : state.currentZoneKbEntries)
+    .filter((e) => !e.characterName || e.characterName.toLowerCase() === getShownCharacterName().toLowerCase());
 
   if (opts.enabled === false || (!g && !zoneKbEntries.length && !zoneName)) {
     if (!state.hudEditMode) widget.classList.add('hidden');
@@ -1049,7 +1963,10 @@ function renderZoneGuideWidget() {
   const isHideoutZone = !g && /\bhideout\b/i.test(zoneName || '');
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
-  const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
+  const progress = preview ? null : getActiveCharProgress();
+  const penaltyAct = preview || state.currentZoneUnconfirmed ? Number(g?.act) || 1
+    : resistanceAct(state.autoCharacter, progress, g?.act) || 1;
+  const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${penaltyAct === 1 ? 0 : "−" + (penaltyAct - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
 
@@ -1057,18 +1974,20 @@ function renderZoneGuideWidget() {
     ? window.POE2_GUIDE.resolveSmartZoneView({
         guide: g,
         allZones: state.allCampaignZones,
-        charProgress: preview ? null : getActiveCharProgress(),
+        charProgress: progress,
+        verisiumProgress: preview ? null : getVerisiumProgress(),
       })
     : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
 
   const parts = [];
   if (!g && zoneName) {
+    const pkLabel = escapeHtml(getHotkeyDisplay('priceCheck'));
     if (isHideoutZone) {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>Ctrl+D</strong> to check danger mods against your saved Regex before running it.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Hideout · Prep &amp; Waystones</div><div class="muted">Hover any Waystone and press <strong>${pkLabel}</strong> to check danger mods against your saved Regex before running it.</div></div>`);
     } else if (isLikelyEndgameFallback) {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Atlas Waystone Map</div><div>Complete the Map objective (defeat the Map Boss or marked encounters) to finish this Atlas node.</div><div class="muted" style="margin-top:3px;">Special Chase Boss / Citadel maps highlight automatically in gold · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Atlas Waystone Map</div><div>Complete the Map objective (defeat the Map Boss or marked encounters) to finish this Atlas node.</div><div class="muted" style="margin-top:3px;">Special Chase Boss / Citadel maps highlight automatically in gold · Press <strong>${pkLabel}</strong> for Price Check or AI help anytime.</div></div>`);
     } else {
-      parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Info</div><div class="muted">No specific campaign checklist for this zone · Press <strong>Ctrl+D</strong> for Price Check or AI help anytime.</div></div>`);
+      parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Info</div><div class="muted">No specific campaign checklist for this zone · Press <strong>${pkLabel}</strong> for Price Check or AI help anytime.</div></div>`);
     }
   }
   if (smart.infoPendingBanner) {
@@ -1078,19 +1997,28 @@ function renderZoneGuideWidget() {
     const drops = g.chaseDrops.map((d) => `<div>★ ${escapeHtml(d)}</div>`).join('');
     parts.push(`<div class="chase-drop-banner"><strong>🔥 SPECIAL BOSS DROP MAP — ${escapeHtml(g.bossName || g.name)}</strong>${drops}</div>`);
   }
-  if (g?.verisiumNote) {
+  if (g && opts.showRewardsAdvisor !== false) {
+    parts.push(window.POE2_GUIDE.renderQuestDrops(g, getActiveCharProgress(), getVerisiumProgress()));
+  }
+  if (g?.verisiumNote && (!g.questDrops?.some((drop) => drop.verisiumId) || opts.showRewardsAdvisor === false)) {
     const vId = VERISIUM_ZONE_TO_ID[String(g.name || '').toLowerCase()];
-    const vRec = vId ? getVerisiumProgress()[vId] : null;
-    const vDone = vRec && (vRec.status === 'auto' || vRec.status === 'verified' || vRec.status === 'manual');
+    const { [vId]: vRec, v_a4_vault: vault } = getVerisiumProgress();
+    const isDone = (rec) => ['auto', 'verified', 'manual'].includes(rec?.status);
+    // Plunder's Point opens only with all 4 map pieces, so nothing is left to find on the islands and in Kingsmarch.
+    const progress = getActiveCharProgress();
+    const mapPiece = vId && vId !== 'v_a4_vault' && Number(g.act) === 4 && window.POE2_GUIDE.handedInMap(
+      new Set(progress.visitedZones.map(normalizeZoneKey)), new Set(progress.checkedRewards), { v_a4_vault: vault });
+    const vDone = isDone(vRec) || (Number(g.act) === 4 && vRec?.status !== 'manual_off' && (isDone(vault) || mapPiece));
     const vPrefix = vDone
-      ? '✅ Verisium Unlocked Here: '
+      ? Number(g.act) === 4 && !isDone(vault) ? '✅ Map Piece Collected · ' : '✅ Verisium Unlocked Here: '
       : vRec?.status === 'nearby'
         ? '📡 Farrow Sensed Runestone Nearby — Click It! · '
         : '🔮 NOT FOUND YET — ';
-    parts.push(`<div class="verisium-banner">${escapeHtml(vPrefix)}${escapeHtml(g.verisiumNote)}</div>`);
+    parts.push(`<div class="verisium-banner">${escapeHtml(Number(g.act) === 4 && vault?.status === 'expedition' && !mapPiece ? window.POE2_GUIDE.returnToFarrow : vPrefix + g.verisiumNote)}</div>`);
   }
 
   if (g && opts.showCampaignGuide !== false) {
+    if (smart.weaponProgress) parts.push('<div class="zone-section"><strong>' + escapeHtml(smart.weaponProgress) + '</strong></div>');
     if (smart.stageOverride) {
       parts.push(`<div class="guide-active-quest-banner">
         <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label || smart.stageOverride.questName || '')}</div>
@@ -1149,13 +2077,14 @@ function renderZoneGuideWidget() {
   }
 
   const visibleRewards = (g?.rewards || []).filter((r) => {
+    if (r.id && g.questDrops?.some((drop) => drop.rewardId === r.id || drop.pickupId === r.id)) return false;
     if (smart.isRevisitingEarlier && !r.permanent) return false;
     return true;
   });
   if (g && opts.showRewardsAdvisor !== false && visibleRewards.length) {
     const items = visibleRewards
       .map((r) => {
-        const cls = r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
+        const cls = getActiveCharProgress().checkedRewards.includes(r.id) ? 'quest-drop done' : r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
         const icon = r.permanent ? '★ ' : r.priority === 'skip' ? '↷ ' : '• ';
         return `<div class="reward-item ${cls}"><strong>${icon}${escapeHtml(r.target)}:</strong> ${escapeHtml(r.reward)}</div>`;
       })
@@ -1176,19 +2105,23 @@ function renderZoneGuideWidget() {
   if (g && state.showConnectedZones && Array.isArray(g.connectedDetails) && g.connectedDetails.length) {
     const connHtml = g.connectedDetails
       .map((c) => {
-        const perm = (c.rewards || []).filter((r) => r.permanent);
+        const perm = (c.rewards || []).filter((r) => r.permanent || r.pickup);
         const summary = perm.length
-          ? perm.map((p) => `★ ${p.target}: ${p.reward}`).join(' | ')
+          ? perm.map((p) => `${p.pickup ? "Pick up" : "★"} ${p.target}: ${p.reward}`).join(' | ')
           : c.nextZone ? `Leads → ${c.nextZone}` : 'No permanent buffs';
         return `<div class="reward-item ${perm.length ? 'permanent' : ''}"><strong>${escapeHtml(c.name)}:</strong> ${escapeHtml(summary)}</div>`;
       })
       .join('');
-    parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (Alt+C to hide)</div>${connHtml}</div>`);
+    parts.push(`<div class="connected-box"><div class="zone-section-label">Connected Zones (${escapeHtml(getHotkeyDisplay('connectedZones'))} to hide)</div>${connHtml}</div>`);
   }
 
   if (zoneKbEntries.length) {
-    const notes = zoneKbEntries.slice(0, 2).map((e) => `<div class="reward-item"><strong>KB · ${escapeHtml(e.heading)}</strong></div>`).join('');
-    parts.push(`<div class="zone-section"><div class="zone-section-label">Personal Notes</div>${notes}</div>`);
+    const notes = zoneKbEntries.slice(0, 2).map((e) => {
+      const personal = e.sourceFile === 'personal_notes.md';
+      const body = personal ? String(e.body || '').replace(/^(?:- \*\*(?:Zone|Tags|QuestionId|Revision|Character|Saved):\*\*[^\n]*\n)+/, '').trim() : '';
+      return `<div class="reward-item"><strong>${personal ? 'Your note' : 'Guide'} · ${escapeHtml(e.heading)}</strong>${body ? '<br>' + escapeHtml(body) : ''}</div>`;
+    }).join('');
+    parts.push(`<div class="zone-section"><div class="zone-section-label">Zone Notes</div>${notes}</div>`);
   }
 
   $('zone-widget-body').innerHTML = parts.join('');
@@ -1273,15 +2206,46 @@ function renderBossHudDrawerHtml(bt, zoneName = '') {
   </div>`;
 }
 
+const ZONE_GUIDE_RETRY_MS = 5000;
+
+// Reads the zones on screen again: the guide data was updated, or the first answer did not arrive.
+async function refreshShownZoneGuides() {
+  const isNewest = takeTicket('shown-zones');
+  const { currentZone, zoneReqSeq, previewZone } = state;
+  const readZone = (name) => localFetch(`/api/kb/zone?name=${encodeURIComponent(name)}`);
+  try {
+    const [current, preview] = await Promise.all([currentZone && readZone(currentZone), previewZone && readZone(previewZone.name)]);
+    if (!isNewest()) return;
+    if (current && zoneReqSeq === state.zoneReqSeq) {
+      state.currentZoneGuide = current.campaignGuide || null;
+      state.currentZoneKbEntries = current.entries || [];
+    }
+    if (preview && previewZone === state.previewZone) {
+      state.previewZone = { ...previewZone, guide: preview.campaignGuide || null, entries: preview.entries || [] };
+    }
+    renderZoneGuideWidget();
+  } catch {
+    setTimeout(() => { if (isNewest() && zoneReqSeq === state.zoneReqSeq) refreshShownZoneGuides(); }, ZONE_GUIDE_RETRY_MS);
+  }
+}
+
+function inTownOrHideout(zone) {
+  const safety = state.lastZoneSafety;
+  if (safety?.zone === zone && typeof safety?.inSafeZone === 'boolean') return safety.inSafeZone;
+  return Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zone || '');
+}
+
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
-  zoneName = findCampaignZoneByName(zoneName)?.name || zoneName;
+  const known = findCampaignZoneByName(zoneName);
+  zoneName = known?.name || zoneName;
   if (!recordVisit) {
     const previewSeq = ++state.previewZoneReqSeq;
     try {
       const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
       if (previewSeq !== state.previewZoneReqSeq) return;
       state.previewZone = { name: data.campaignGuide?.name || zoneName, guide: data.campaignGuide || null, entries: data.entries || [] };
+      applyHudLayout();
       renderZoneGuideWidget();
     } catch { /* leave the live guide intact */ }
     return;
@@ -1290,42 +2254,51 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   state.previewZone = null;
   const reqSeq = ++state.zoneReqSeq;
   const ownerCharKey = getActiveCharKey();
-  if (normalizeZoneKey(state.currentZone) !== normalizeZoneKey(zoneName)) {
+  const isNewZone = withoutZoneNote(state.currentZone) !== withoutZoneNote(zoneName);
+  if (isNewZone) {
     cancelPendingQuestDwell();
     state.lastRecordedZoneKey = null;
+    // What the app knows about the zone is shown at once. The last zone must not stay on screen until an answer comes.
+    state.currentZoneGuide = known;
+    state.currentZoneKbEntries = [];
+    state.isAutoMinimizeDue = true;
   }
   state.currentZone = zoneName;
+  state.currentZoneUnconfirmed = Boolean(state.autoCharacterUnverified);
+  if (isNewZone) renderZoneGuideWidget();
+  // The guide is shown to whoever is playing. Only the confirmed character that entered the zone is credited.
+  const isOwnerPlaying = () => Boolean(ownerCharKey) && getActiveCharKey() === ownerCharKey;
+  const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`).catch(() => null);
+  if (reqSeq !== state.zoneReqSeq) return;
+  if (!data) setTimeout(() => { if (reqSeq === state.zoneReqSeq) refreshShownZoneGuides(); }, ZONE_GUIDE_RETRY_MS);
   try {
-    const data = await localFetch(`/api/kb/zone?name=${encodeURIComponent(zoneName)}`);
-    if (reqSeq !== state.zoneReqSeq || getActiveCharKey() !== ownerCharKey) return;
-    zoneName = data.campaignGuide?.name || zoneName;
-    state.currentZone = zoneName;
-    state.currentZoneGuide = data.campaignGuide || null;
-    state.currentZoneKbEntries = data.entries || [];
-    const visitKey = `${ownerCharKey}|${normalizeZoneKey(zoneName)}`;
-    if (state.lastRecordedZoneKey !== visitKey) {
+    if (data) {
+      zoneName = data.campaignGuide?.name || zoneName;
+      state.currentZone = zoneName;
+      state.currentZoneGuide = data.campaignGuide || null;
+      state.currentZoneKbEntries = data.entries || [];
+    }
+    const visitKey = `${ownerCharKey}|${withoutZoneNote(zoneName)}|${state.guideVisitOffset ?? ""}`;
+    if (isOwnerPlaying() && state.lastRecordedZoneKey !== visitKey) {
       state.lastRecordedZoneKey = visitKey;
-      await recordVisitedZone(zoneName, state.currentZoneGuide);
-      if (reqSeq !== state.zoneReqSeq || getActiveCharKey() !== ownerCharKey) return;
+      const repeatedClick = state.confirmedClickZone === withoutZoneNote(zoneName);
+      state.confirmedClickZone = null;
+      if (!repeatedClick) await recordVisitedZone(zoneName, state.currentZoneGuide);
+      if (reqSeq !== state.zoneReqSeq) return;
     }
-    const inTownOrHideout = Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zoneName);
-    if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
-      state.zoneHudAutoMinimized = inTownOrHideout;
-      state.zoneHudPanelOverride = false;
-    } else if (state.zoneHudAutoMinimized) {
-      state.zoneHudAutoMinimized = false;
-    }
-    applyHudLayout();
-    if (data.campaignGuide?.act !== undefined) {
-      const rank = actRank(data.campaignGuide.act);
-      const actStr = rank === 99 ? 'Endgame' : `Act ${rank}`;
-      const cur = state.autoCharacter;
-      if (cur?.name && rank > 0 && rank > actRank(cur.furthestAct)) {
-        state.autoCharacter = { ...cur, furthestAct: actStr };
-        api.saveClientConfig({ autoCharacter: state.autoCharacter });
-        renderAutoCharacterStrip();
+    // Once per visit, whichever of its answers is the first to get here: the log reports the same zone again now and then,
+    // and a guide that the player opened in town stays open then.
+    if (state.isAutoMinimizeDue) {
+      state.isAutoMinimizeDue = false;
+      if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
+        state.zoneHudAutoMinimized = inTownOrHideout(zoneName);
+        state.zoneHudPanelOverride = false;
+      } else if (state.zoneHudAutoMinimized) {
+        state.zoneHudAutoMinimized = false;
       }
     }
+    applyHudLayout();
+    if (isOwnerPlaying()) noteReachedAct(state.currentZoneGuide?.act);
     renderZoneGuideWidget();
     buildAdvisor?.onZoneChanged?.(zoneName);
   } catch { /* ignore */ }
@@ -1348,14 +2321,16 @@ async function populatePreviewZonesDropdown() {
       opt.textContent = `${typeof z.act === 'number' ? `Act ${z.act}` : z.act} · ${z.name}`;
       sel.appendChild(opt);
     }
-    if (state.currentZone) renderZoneGuideWidget();
+    correctFurthestAct();
+    renderGuideTabIfOpen();
+    if (state.currentZone || state.previewZone) await refreshShownZoneGuides();
   } catch { /* ignore */ }
 }
 
 // ==========================================
 // TRADE WHISPER BAR
 // ==========================================
-function renderWhisperBar(w) {
+function renderWhisperBar(w, replies = state.clientConfig?.whisperOptions?.replies) {
   $('whisper-badge').textContent = w.isTrade ? 'Trade Whisper' : 'Whisper';
   $('whisper-sender').textContent = w.sender || 'Exile';
   $('whisper-price').textContent = w.price ? `· ${w.price}` : '';
@@ -1364,16 +2339,17 @@ function renderWhisperBar(w) {
   if (w.stashTab) details.push(`Tab: "${w.stashTab}"`);
   if (!details.length && w.message) details.push(w.message);
   $('whisper-item-line').textContent = details.join('  ·  ');
+  renderWaitingWhispers();
 
   const actionsEl = $('whisper-actions');
   actionsEl.innerHTML = '';
-  const replies = state.clientConfig?.whisperOptions?.replies || [
+  const shownReplies = replies || [
     { label: 'Invite', template: '/invite {sender}' },
     { label: '1 min', template: '@{sender} 1 min, in a boss/map!' },
     { label: 'Sold', template: '@{sender} Sorry, already sold!' },
     { label: 'Ty', template: '@{sender} ty gl!' },
   ];
-  replies.forEach((rep, idx) => {
+  shownReplies.forEach((rep, idx) => {
     if (!rep.label || !rep.template) return;
     const btn = document.createElement('button');
     btn.className = `btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'} btn-sm`;
@@ -1384,33 +2360,106 @@ function renderWhisperBar(w) {
         showToast('Whisper Bar Preview', `Would send in PoE 2: ${cmd}`);
         return;
       }
-      const res = await api.sendChatCommand(cmd);
-      showToast(res.ok ? `Sent: ${rep.label}` : 'Copied to Clipboard', res.ok ? cmd : 'Paste in PoE2 chat (Ctrl+V)');
+      const res = await api.sendChatCommand(cmd).catch(() => null);
+      // The player is dealing with this buyer, so the bar stays on this whisper a while longer.
+      if (state.activeWhisper === w) armWhisperHideTimer();
+      if (res?.ok) {
+        showToast(`Sent: ${rep.label}`, res.clipboardRestoreFailed
+          ? `${cmd} was sent, but what you had copied before could not be put back. Copy it again before you paste.`
+          : cmd);
+        return;
+      }
+      // Meanwhile the bar may have closed or moved on to another whisper, which must not get this one's Copy button.
+      const stillShown = state.activeWhisper === w;
+      const copyHint = res?.clipboardProtected
+        ? ' Or click Copy below, which replaces what is on your clipboard now.'
+        : ' Or click Copy below and paste it yourself.';
+      showToast(
+        `${['timeout', 'bridge exited'].includes(res?.value) ? 'Not Confirmed' : 'Not Sent'}: ${rep.label}${w.sender ? ` (${w.sender})` : ''}`,
+        `${res?.reason || 'Could not send the chat command to Path of Exile 2 right now.'}${stillShown ? copyHint : ''}`,
+      );
+      if (!stillShown) return;
+      // Offer an explicit, user-activated manual Copy button instead of overwriting protected clipboard automatically!
+      let manualCopyBtn = actionsEl.querySelector('.whisper-manual-copy-btn');
+      if (!manualCopyBtn) {
+        manualCopyBtn = document.createElement('button');
+        manualCopyBtn.type = 'button';
+        manualCopyBtn.className = 'btn btn-secondary btn-sm whisper-manual-copy-btn';
+        actionsEl.appendChild(manualCopyBtn);
+      }
+      manualCopyBtn.textContent = `📋 Copy "${rep.label}"`;
+      manualCopyBtn.title = `Explicitly copy "${cmd}" to your clipboard`;
+      manualCopyBtn.onclick = async () => {
+        if (await copyText(cmd)) showToast('Copied to Clipboard', 'Paste in PoE2 chat (Ctrl+V)');
+      };
     };
     actionsEl.appendChild(btn);
   });
 }
 
-function showWhisperBar(whisper, isPreview = false) {
-  const opts = state.clientConfig?.whisperOptions || {};
-  if (!isPreview) {
-    if (opts.enabled === false) return;
-    if (opts.tradeOnly && !whisper.isTrade) return;
-  }
-  state.whisperPreviewMode = Boolean(isPreview);
-  state.activeWhisper = isPreview ? null : whisper;
-  renderWhisperBar(whisper);
-  $('widget-whisperBar').classList.remove('hidden');
+const WAITING_WHISPER_MAX_AGE_MS = 5 * 60 * 1000;
+let whisperBarHovering = false;
 
-  if (state.whisperHideTimer) clearTimeout(state.whisperHideTimer);
-  const autoHideMs = Math.max(10, Number(opts.autoHideSec || 45)) * 1000;
-  state.whisperHideTimer = setTimeout(() => {
-    if (!state.hudEditMode) {
-      state.activeWhisper = null;
-      $('widget-whisperBar').classList.add('hidden');
-      api.setHoverPassthrough(false);
-    }
-  }, autoHideMs);
+function renderWaitingWhispers() {
+  const count = state.whisperPreviewMode ? 0 : state.waitingWhispers.length;
+  $('whisper-waiting').textContent = count ? `· ${count} more waiting` : '';
+}
+
+function armWhisperHideTimer() {
+  clearTimeout(state.whisperHideTimer);
+  const seconds = Math.max(10, Number(state.clientConfig?.whisperOptions?.autoHideSec || 45));
+  const onTimeUp = () => {
+    // The buttons must not change hands under the mouse of a player who is about to click one.
+    if (whisperBarHovering) state.whisperHideTimer = setTimeout(onTimeUp, 2000);
+    else showNextWhisper();
+  };
+  state.whisperHideTimer = setTimeout(onTimeUp, seconds * 1000);
+}
+
+function isWhisperWanted(whisper) {
+  const opts = state.clientConfig?.whisperOptions || {};
+  return opts.enabled !== false && (whisper.isTrade || !opts.tradeOnly);
+}
+
+// Ends the whisper on screen. One that is waiting takes its place, buyers first.
+function showNextWhisper() {
+  clearTimeout(state.whisperHideTimer);
+  const waiting = state.waitingWhispers.filter((w) => isWhisperWanted(w) && Date.now() - w.receivedAt < WAITING_WHISPER_MAX_AGE_MS);
+  const next = waiting.find((w) => w.isTrade) || waiting[0] || null;
+  state.waitingWhispers = waiting.filter((w) => w !== next);
+  state.activeWhisper = next;
+  state.whisperPreviewMode = false;
+  if (next) {
+    renderWhisperBar(next);
+    $('widget-whisperBar').classList.remove('hidden');
+    armWhisperHideTimer();
+  } else if (state.hudEditMode) {
+    showWhisperExample();
+  } else {
+    $('widget-whisperBar').classList.add('hidden');
+    whisperBarHovering = false;
+    reconcileHudHoverPassthrough();
+  }
+}
+
+function showWhisperExample(example = { sender: 'ExileBuyer', isTrade: true, item: 'Expert Dualstring Bow', price: '15 exalted', stashTab: 'Sell 1' }, replies = undefined) {
+  state.whisperPreviewMode = true;
+  renderWhisperBar(example, replies);
+  $('widget-whisperBar').classList.remove('hidden');
+}
+
+function showWhisperBar(whisper) {
+  if (!isWhisperWanted(whisper)) return;
+  const active = state.activeWhisper;
+  const isRepeated = (w) => w?.sender === whisper.sender && w.message === whisper.message;
+  if (isRepeated(active)) {
+    armWhisperHideTimer();
+    return;
+  }
+  state.waitingWhispers = [...state.waitingWhispers.filter((w) => !isRepeated(w)), { ...whisper, receivedAt: Date.now() }];
+  // The buttons belong to the buyer on screen, so other whispers wait. Only small talk gives way at once.
+  if (active && (active.isTrade || whisperBarHovering)) renderWaitingWhispers();
+  else showNextWhisper();
 }
 
 // ==========================================
@@ -1421,15 +2470,13 @@ let aiReadyPopupHovering = false;
 let aiReadyPopupTarget = { tab: 'ask', subTab: null };
 
 function stripMarkdownPreview(raw = '', maxLen = 190) {
-  const plain = String(raw || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/^#+\s*/gm, '')
-    .replace(/^\s*[-•*]\s+/gm, '• ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const el = document.createElement('div');
+  el.innerHTML = renderCleanMarkdown(raw)
+    .replace(/<pre class="md-pre">[^<]*<\/pre>/g, ' ')
+    .replace(/<li>/g, '<li>• ')
+    .replace(/<\/(?:p|li|div|blockquote|th|td)>|<br\/>/g, '$& ');
+  // A summary is cut off after so many characters, also between two marks.
+  const plain = el.textContent.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
   if (plain.length <= maxLen) return plain;
   return `${plain.slice(0, maxLen - 1).trim()}…`;
 }
@@ -1514,68 +2561,85 @@ function wireAiReadyPopup() {
   });
 }
 
-// ==========================================
-// ANSWER CARD
-// ==========================================
-function showAnswerCard({ badge, meta, body, searchEntryPoint, sources = [], tldr = '' }) {
-  const card = $('widget-answerCard');
-  $('answer-badge').textContent = badge || 'AI Answer';
-  $('answer-meta').textContent = meta || '';
-  $('answer-body').innerHTML = renderCleanMarkdown(body);
-
-  const srcWrap = $('answer-sources');
-  const groundingHtml = renderGroundingHtml({ searchEntryPoint, sources });
-  srcWrap.innerHTML = groundingHtml;
-  srcWrap.classList.toggle('hidden', !groundingHtml);
-
-  card.classList.remove('hidden');
-  if (state.answerHideTimer) clearTimeout(state.answerHideTimer);
-  state.answerHideTimer = setTimeout(() => {
-    if (!state.hudEditMode) card.classList.add('hidden');
-  }, 26000);
-
-  if (state.clientConfig?.voiceTldrEnabled && tldr && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(tldr);
-      u.rate = 1.08;
-      window.speechSynthesis.speak(u);
-    } catch { /* ignore */ }
-  }
+// Reads the short version of an answer aloud when the player has asked for that in Settings. An answer without a summary
+// comes with its first line as one, and that can be a heading.
+function speakAnswer(summary, answer) {
+  if (!state.clientConfig?.voiceTldrEnabled || !('speechSynthesis' in window)) return;
+  const isSentence = (line) => /[\p{L}\p{N}]/u.test(line || '') && !/^\s*#{1,6}\s/.test(line);
+  const words = stripMarkdownPreview([summary, ...String(answer || '').split('\n')].find(isSentence) || summary, 300);
+  if (!words) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(words);
+    u.rate = 1.08;
+    u.volume = 0.65;
+    window.speechSynthesis.speak(u);
+  } catch { /* ignore */ }
 }
 
 // ==========================================
 // MODAL & TABS
 // ==========================================
+let buildAdvisor = null;
+// Set in init(). The Starter Guide covers the other windows, so it closes when one of them opens.
+let closeStarterGuide = () => {};
+
+// What the main process said about the pause when it opened this window.
+let pauseAnswer = null;
+
+const NOT_PAUSED_ADVICE = {
+  'needs-screenshot-consent': 'Auto-Pause has to look at the game window first, to see whether the game is already paused. Allow that here, and press Esc in PoE 2 if you are in a combat zone!',
+  'allowed-just-now': 'Auto-Pause works from the next time you open this window. For now, press Esc in PoE 2 if you are in a combat zone!',
+  'panel-open': 'A game panel such as your inventory or stash is open, and the pause key would only close it. Press Esc in PoE 2 until its pause menu opens!',
+  'non-english-client': 'Auto-Pause can only read the English game. Press Esc in PoE 2 yourself if you are in a combat zone!',
+};
+
+function showPauseAnswer(answer) {
+  pauseAnswer = answer;
+  const { gamePaused, inSafeZone, pauseReason } = answer || {};
+  const isUncertain = pauseReason === 'ocr-uncertain' || pauseReason === 'pause-dispatched-unconfirmed';
+  $('not-paused-warning-banner').classList.toggle('hidden', Boolean(inSafeZone) || !(gamePaused === false || isUncertain));
+  $('not-paused-warning-text').innerHTML = isUncertain
+    ? '⚠️ <strong>PAUSE NOT CONFIRMED</strong> — Auto-pause could not confirm pause state. Check that PoE 2 is paused before continuing.'
+    : `⚠️ <strong>WARNING: GAME NOT PAUSED!</strong> — ${escapeHtml(NOT_PAUSED_ADVICE[pauseReason] || 'Press Esc in PoE 2 if you are in a combat zone!')}`;
+  $('allow-screen-capture-btn').classList.toggle('hidden', pauseReason !== 'needs-screenshot-consent');
+}
+
 function openModal(tab = 'ask') {
   if (state.hudEditMode) setHudEditMode(false);
   state.modalOpen = true;
+  closeStarterGuide();
   $('modal-shell').classList.remove('hidden');
   api.setInteractive(true);
+  syncHotkeyUi();
   switchTab(tab);
 }
 
-function closeModal(keepInteractive = false) {
+function closeFeedbackReviewModal() {
+  $('feedback-review-modal')?.classList.add('hidden');
+}
+
+function closeModal(keepInteractive = false, dismissToGame = true) {
+  closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
   $('voice-dictation-notice').classList.add('hidden');
   buildAdvisor?.onHidden?.();
   state.modalOpen = false;
+  showPauseAnswer(null);
   $('modal-shell').classList.add('hidden');
-  cancelLiveDictation();
+  stopDictationOnLeave();
   lastHudOverInteractive = false;
   if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) {
-    api.setInteractive(false);
+    api.setInteractive(false, dismissToGame);
     reconcileHudHoverPassthrough();
   }
 }
-
-let buildAdvisor = null;
 
 function switchTab(tab) {
   if (tab !== 'build') buildAdvisor?.onHidden?.();
   if (tab !== 'ask') {
     $('voice-dictation-notice').classList.add('hidden');
-    cancelLiveDictation();
+    stopDictationOnLeave();
   }
   state.activeTab = tab;
   logAction('renderer', 'tab:switch', { tab });
@@ -1584,7 +2648,10 @@ function switchTab(tab) {
   }
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
   document.querySelectorAll('.tab-view').forEach((sec) => sec.classList.toggle('hidden', sec.id !== `tab-${tab}`));
-  if (tab === 'ask') setTimeout(() => $('ask-input')?.focus(), 30);
+  if (tab === 'ask') {
+    syncAskCoachWithBuild();
+    setTimeout(() => $('ask-input')?.focus(), 30);
+  }
   if (tab === 'build') buildAdvisor?.onTabOpened();
   if (tab === 'kb') loadKbList();
   if (tab === 'regex') renderRegexCreator();
@@ -1600,18 +2667,42 @@ function switchTab(tab) {
 // ==========================================
 // CURRENCY RATES
 // ==========================================
+function formatQuoteNumber(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 10) return String(Number(n.toFixed(1)));
+  if (n >= 0.05) return String(Number(n.toFixed(2)));
+  return String(Number(n.toPrecision(3)));
+}
+
 function formatCurrencyRateDisplay(r, divineRate) {
-  const ex = Number(r?.exaltedValue || 0);
-  if (!ex || ex <= 0) return `${r?.exaltedValue ?? '?'} ex`;
-  const exStr = `${ex >= 10 ? Number(ex.toFixed(1)) : Number(ex.toFixed(2))} ex`;
+  const hasVerifiedEx =
+    r?.exaltedConversionVerified === true &&
+    r?.exaltedValue !== null &&
+    r?.exaltedValue !== undefined &&
+    Number.isFinite(Number(r.exaltedValue)) &&
+    Number(r.exaltedValue) > 0;
+  if (!hasVerifiedEx) {
+    const rawVal = Number(r?.originalValue ?? r?.primaryValue ?? r?.divineValue ?? 0);
+    const rawCur = String(r?.originalCurrency || r?.primaryCurrency || (Number(r?.divineValue) > 0 ? 'divine' : '')).trim().toLowerCase();
+    const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : (rawCur || 'unverified');
+    if (Number.isFinite(rawVal) && rawVal > 0 && rawCur) {
+      const valStr = formatQuoteNumber(rawVal);
+      return rawCur === 'divine'
+        ? `<span style="color:#f5d08a;font-weight:700;">${valStr} div</span>`
+        : `${valStr} ${escapeHtml(curShort)}`;
+    }
+    return 'Price unavailable';
+  }
+  const ex = Number(r.exaltedValue);
+  const exStr = `${formatQuoteNumber(ex)} ex`;
   const effectiveDivRate = Number(divineRate || 0);
   let divVal = Number(r?.divineValue || 0);
   if (!divVal && effectiveDivRate > 0 && ex >= effectiveDivRate) {
-    const rawDiv = ex / effectiveDivRate;
-    divVal = rawDiv >= 10 ? Number(rawDiv.toFixed(1)) : Number(rawDiv.toFixed(2));
+    divVal = ex / effectiveDivRate;
   }
   if (divVal >= 1) {
-    return `<span style="color:#f5d08a;font-weight:700;">${divVal} div</span> <span class="muted">(${exStr})</span>`;
+    return `<span style="color:#f5d08a;font-weight:700;">${formatQuoteNumber(divVal)} div</span> <span class="muted">(${exStr})</span>`;
   }
   return exStr;
 }
@@ -1624,38 +2715,56 @@ function formatTrendBadge(changePct) {
   return `<span class="muted small">0%</span>`;
 }
 
-async function loadNinjaHub(forceRefresh = false) {
-  const pillsEl = $('ninja-category-pills');
-  if (!state.ninjaCategories.length) {
-    try {
-      const meta = await localFetch('/api/ninja/categories');
-      state.ninjaCategories = meta.categories || [];
-      const lgSel = $('ninja-league-select');
-      const defaultLg = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-      if (lgSel && Array.isArray(meta.leagues) && meta.leagues.length) {
-        lgSel.innerHTML = '';
-        for (const l of meta.leagues) {
-          const opt = document.createElement('option');
-          opt.value = l.name;
-          opt.textContent = l.name;
-          if (l.name.toLowerCase() === defaultLg.toLowerCase()) opt.selected = true;
-          lgSel.appendChild(opt);
-        }
-      }
-    } catch {
-      state.ninjaCategories = [
-        { id: 'Currency', label: 'Currency', icon: '🪙' },
-        { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
-        { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
-      ];
-    }
+function getSelectedNinjaLeague() {
+  return $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+}
+
+function onNinjaLeagueChanged() {
+  state.ninjaSearchResults = null;
+  state.ninjaData = null;
+  state.ninjaReqSeq += 1; // whatever is still loading belongs to the league before
+  if (state.modalOpen && state.activeTab === 'ninja') loadNinjaHub(false);
+}
+
+function getNinjaSearchText() {
+  return ($('ninja-search-input')?.value || '').trim();
+}
+
+function renderNinjaOverviewMeta() {
+  const d = state.ninjaData;
+  const title = `${d.league} · ${d.categoryLabel || d.category}`;
+  if (d.unavailable || d.error) {
+    $('ninja-meta').textContent = `${title} · poe.ninja could not be reached`;
+    return;
   }
+  const divNote = d.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(d.divineExaltedRate)} ex` : '';
+  $('ninja-meta').textContent = `${title} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+}
+
+async function loadNinjaCategories() {
+  if (!state.ninjaCategories.length) {
+    const meta = await localFetch('/api/ninja/categories');
+    state.ninjaCategories = meta.categories || [];
+    for (const l of meta.leagues || []) leagueOption($('ninja-league-select'), l.name);
+  }
+  return state.ninjaCategories;
+}
+
+async function loadNinjaHub(forceRefresh = false) {
+  clearTimeout(state.ninjaSearchTimer);
+  const pillsEl = $('ninja-category-pills');
+  // Without the list the most important categories are offered. The next click asks for all of them again.
+  const categories = await loadNinjaCategories().catch(() => [
+    { id: 'Currency', label: 'Currency', icon: '🪙' },
+    { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
+    { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
+  ]);
 
   if (pillsEl) {
     pillsEl.innerHTML = '';
     const groups = ['General', 'Equipment', 'Atlas'];
     const byGroup = new Map(groups.map((g) => [g, []]));
-    for (const cat of state.ninjaCategories) {
+    for (const cat of categories) {
       const g = cat.group && byGroup.has(cat.group) ? cat.group : 'General';
       byGroup.get(g).push(cat);
     }
@@ -1685,12 +2794,14 @@ async function loadNinjaHub(forceRefresh = false) {
     }
   }
 
-  const activeSearchQ = ($('ninja-search-input')?.value || '').trim();
-  if (activeSearchQ.length >= 2 && !forceRefresh) {
+  const activeSearchQ = getNinjaSearchText();
+  if (activeSearchQ.length >= 2) {
     runNinjaGlobalSearch(activeSearchQ);
     return;
   }
+  // Until the answer is here nothing on hand belongs to the selected league and category.
   state.ninjaSearchResults = null;
+  state.ninjaData = null;
 
   const listEl = $('ninja-list');
   const metaEl = $('ninja-meta');
@@ -1699,14 +2810,12 @@ async function loadNinjaHub(forceRefresh = false) {
   listEl.innerHTML = '<div class="muted small">⏳ Loading live poe.ninja PoE 2 prices...</div>';
 
   try {
-    const league = $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
     const data = await localFetch(
-      `/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(state.ninjaActiveCategory)}${forceRefresh ? '&refresh=1' : ''}`
+      `/api/ninja/overview?league=${encodeURIComponent(getSelectedNinjaLeague())}&type=${encodeURIComponent(state.ninjaActiveCategory)}${forceRefresh ? '&refresh=1' : ''}`
     );
     if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaData = data;
-    const divNote = data.divineExaltedRate ? ` · 1 Divine = ${data.divineExaltedRate} ex` : '';
-    metaEl.textContent = `${data.league} · ${data.categoryLabel || data.category} (${data.totalItems || (data.rates || []).length} items)${divNote}${data.cached ? ' · updated recently' : ' · live'}`;
+    renderNinjaOverviewMeta();
     renderNinjaList();
   } catch (err) {
     if (reqSeq !== state.ninjaReqSeq) return;
@@ -1715,38 +2824,29 @@ async function loadNinjaHub(forceRefresh = false) {
   }
 }
 
-async function runNinjaGlobalSearch(rawQ) {
-  const q = String(rawQ || '').trim();
+async function runNinjaGlobalSearch(q) {
   const listEl = $('ninja-list');
   const metaEl = $('ninja-meta');
   if (!listEl || !metaEl) return;
-  if (q.length < 2) {
-    state.ninjaSearchResults = null;
-    if (state.ninjaData) {
-      const d = state.ninjaData;
-      const divNote = d.divineExaltedRate ? ` · 1 Divine = ${d.divineExaltedRate} ex` : '';
-      metaEl.textContent = `${d.league} · ${d.categoryLabel || d.category} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
-    }
-    renderNinjaList();
-    return;
-  }
 
-  const seq = ++state.ninjaSearchSeq;
+  const reqSeq = ++state.ninjaReqSeq;
   metaEl.textContent = `Searching all 24 poe.ninja categories for "${q}"...`;
   listEl.innerHTML = '<div class="muted small">Searching across all poe.ninja PoE 2 categories...</div>';
   try {
-    const league = $('ninja-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-    const data = await localFetch(`/api/ninja/search?league=${encodeURIComponent(league)}&q=${encodeURIComponent(q)}`);
-    if (seq !== state.ninjaSearchSeq) return;
+    const data = await localFetch(`/api/ninja/search?league=${encodeURIComponent(getSelectedNinjaLeague())}&q=${encodeURIComponent(q)}`);
+    if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaSearchResults = data;
-    const divNote = data.divineExaltedRate ? ` · 1 Divine = ${data.divineExaltedRate} ex` : '';
-    metaEl.textContent = `Global Search "${data.query}" · ${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
+    const divNote = data.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(data.divineExaltedRate)} ex` : '';
+    const count = `${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'}`;
+    metaEl.textContent = data.unavailable
+      ? `Search "${data.query}" (${data.league}) · ${count} so far. poe.ninja did not answer everywhere, so items can be missing.${divNote}`
+      : `Global Search "${data.query}" · ${count} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
     renderNinjaList();
   } catch (err) {
-    if (seq !== state.ninjaSearchSeq) return;
+    if (reqSeq !== state.ninjaReqSeq) return;
     state.ninjaSearchResults = null;
-    metaEl.textContent = `Search failed (${err?.message || 'offline'}). Showing current tab instead.`;
-    renderNinjaList();
+    metaEl.textContent = 'The search did not work.';
+    listEl.innerHTML = `<div class="muted small">Could not search poe.ninja: ${escapeHtml(err?.message || 'no answer')}. Click Refresh to try again.</div>`;
   }
 }
 
@@ -1759,8 +2859,8 @@ function renderNinjaList() {
   if (!data || !Array.isArray(data.rates) || !data.rates.length) {
     listEl.innerHTML = `<div class="muted small">${escapeHtml(
       isGlobal
-        ? `No items across any poe.ninja category matched "${q}".`
-        : (data?.error || 'No items returned for this category yet.')
+        ? (data.unavailable ? `Nothing found for "${q}" yet, because poe.ninja could not be reached. Click Refresh to try again.` : `No items across any poe.ninja category matched "${q}".`)
+        : !data ? 'No prices loaded yet. Click Refresh to try again.' : (data.error || 'No items returned for this category yet.')
     )}</div>`;
     return;
   }
@@ -1771,7 +2871,10 @@ function renderNinjaList() {
     listEl.innerHTML = `<div class="muted small">No items matched "${escapeHtml(q)}". Type 2+ characters to search across ALL 24 poe.ninja categories!</div>`;
     return;
   }
-  const divRate = data.divineExaltedRate || state.ninjaData?.divineExaltedRate || 0;
+  const sameLeagueNinjaRate = (state.ninjaData && data && String(state.ninjaData.league || '').toLowerCase() === String(data.league || '').toLowerCase())
+    ? state.ninjaData.divineExaltedRate
+    : 0;
+  const divRate = data.divineExaltedRate || sameLeagueNinjaRate || 0;
   listEl.innerHTML = '';
   for (const r of filtered.slice(0, 150)) {
     const row = document.createElement('div');
@@ -1794,15 +2897,78 @@ function renderNinjaList() {
       </div>
     `;
     row.querySelector('.ninja-link-btn').onclick = () => {
-      if (r.ninjaUrl) api.openExternal(r.ninjaUrl);
+      if (r.ninjaUrl) openExternalLink(r.ninjaUrl);
     };
     listEl.appendChild(row);
+  }
+  const total = isGlobal ? Number(data.totalMatches) || filtered.length : filtered.length;
+  const shown = Math.min(filtered.length, 150);
+  if (total > shown) {
+    const hint = document.createElement('div');
+    hint.className = 'muted small';
+    hint.textContent = `Showing ${shown} of ${total} items. Narrow your search to see more.`;
+    listEl.prepend(hint);
   }
 }
 
 // ==========================================
 // ASK AI + MULTI-SCREENSHOT PASTE + GPT LIVE DICTATION + SAVE TO KB
 // ==========================================
+function createAskAttachments() {
+  return { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
+}
+
+function setAskStatus(text) {
+  const el = $('ask-status');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('hidden');
+}
+
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Called whenever the composer goes on to another question: a new capture, a starter prompt, a sent question.
+function startNewAskDraft() {
+  const rec = state.liveDictation.recording;
+  if (rec && !rec.finishing) return; // the player is in the middle of speaking this question, so it goes on
+  state.askDraftId += 1;
+  // Words that are still being written down belong to the question before and must not hold up this one.
+  if (rec) endDictation(rec, 'superseded');
+}
+
+// Hands the question to a request and leaves an empty composer for the next one, so the answer has nothing to clear.
+function takeAskComposer() {
+  const taken = { text: $('ask-input').value, attachments: state.askAttachments, coachChips: state.askCoachChips };
+  $('ask-input').value = '';
+  state.askAttachments = createAskAttachments();
+  state.askCoachChips = [];
+  startNewAskDraft();
+  taken.nextDraftId = state.askDraftId;
+  renderAskChips();
+  renderAskCoachChips();
+  return taken;
+}
+
+// Puts an unanswered question back, unless the next one has already been started.
+function giveBackAskComposer(taken) {
+  const { itemText, audioBase64 } = state.askAttachments;
+  const nextStarted = state.askDraftId !== taken.nextDraftId || state.liveDictation.active || state.liveDictation.recording
+    || $('ask-input').value.trim() || itemText || audioBase64 || getAskScreenshotsList().length || state.askCoachChips.length;
+  if (nextStarted) return false;
+  $('ask-input').value = taken.text;
+  state.askAttachments = taken.attachments;
+  state.askCoachChips = taken.coachChips;
+  renderAskChips();
+  renderAskCoachChips();
+  return true;
+}
+
 function getAskScreenshotsList() {
   const list = Array.isArray(state.askAttachments.screenshots) ? [...state.askAttachments.screenshots] : [];
   if (state.askAttachments.screenshotBase64 && !list.includes(state.askAttachments.screenshotBase64)) {
@@ -1811,8 +2977,12 @@ function getAskScreenshotsList() {
   return list.slice(0, 4);
 }
 
-function addAskScreenshotDataUrl(dataUrl) {
+function addAskScreenshotDataUrl(dataUrl, draftId = state.askDraftId) {
   if (!dataUrl || !String(dataUrl).startsWith('data:image/')) return false;
+  if (draftId !== state.askDraftId) {
+    showToast('Screenshot Not Attached', 'Another question was started while the screenshot was loading. Add it again if you still need it.');
+    return false;
+  }
   const list = getAskScreenshotsList();
   if (list.length >= 4) {
     showToast('Max 4 Screenshots', 'Remove an attached screenshot before adding another.');
@@ -1821,7 +2991,6 @@ function addAskScreenshotDataUrl(dataUrl) {
   list.push(dataUrl);
   state.askAttachments.screenshots = list;
   state.askAttachments.screenshotBase64 = list[0] || null;
-  state.askDraftId += 1;
   renderAskChips({ flash: true });
   return true;
 }
@@ -1831,8 +3000,9 @@ function renderAskChips({ flash = false } = {}) {
   if (!chips) return;
   chips.innerHTML = '';
   const summaryParts = [];
-  if (state.askAttachments.itemText) {
-    const firstLine = state.askAttachments.itemText.split(/\r?\n/).find((l) => l && !l.startsWith('Item Class:') && !l.startsWith('Rarity:')) || 'Hovered Item';
+  const rawItemText = typeof state.askAttachments.itemText === 'string' ? state.askAttachments.itemText : '';
+  if (rawItemText) {
+    const firstLine = rawItemText.split(/\r?\n/).find((l) => l && !l.startsWith('Item Class:') && !l.startsWith('Rarity:')) || 'Hovered Item';
     const c = document.createElement('span');
     c.className = 'chip';
     c.innerHTML = `⚔ Item: ${escapeHtml(firstLine.slice(0, 32))} <button type="button" title="Remove item">×</button>`;
@@ -1908,18 +3078,20 @@ function renderAskChips({ flash = false } = {}) {
 
 async function attachImageFromNativeClipboard({ silentIfEmpty = false } = {}) {
   if (!api.readClipboardImage) return false;
+  const draftId = state.askDraftId;
   let res = null;
   try {
     res = await api.readClipboardImage();
   } catch (err) {
-    if (!silentIfEmpty) {
-      showToast('Clipboard Read Failed', err?.message || 'Could not read image from clipboard.');
-      flashButtonFeedback($('ask-paste-img-btn'), 'Read Failed', { isError: true, restoreLabel: '📋 Paste Image' });
-    }
+    res = { ok: false, error: err?.message || 'Could not read image from clipboard.' };
+  }
+  if (res?.error) {
+    showToast('Clipboard Read Failed', res.error);
+    flashButtonFeedback($('ask-paste-img-btn'), 'Read Failed', { isError: true, restoreLabel: '📋 Paste Image' });
     return false;
   }
   if (res?.ok && res.dataUrl) {
-    if (addAskScreenshotDataUrl(res.dataUrl)) {
+    if (addAskScreenshotDataUrl(res.dataUrl, draftId)) {
       showToast('Screenshot Attached!', `${getAskScreenshotsList().length}/4 screenshots ready to send.`);
       flashButtonFeedback($('ask-paste-img-btn'), `✓ Attached (${getAskScreenshotsList().length}/4)`, { restoreLabel: '📋 Paste Image' });
       return true;
@@ -1933,27 +3105,84 @@ async function attachImageFromNativeClipboard({ silentIfEmpty = false } = {}) {
   return false;
 }
 
+// What an utterance adds to the text that the player has corrected: its words after the `kept` ones. The final text can
+// have other words than the one shown until then ("twenty five" becomes "25"), so then it goes on after the words that the
+// corrected text ends with, or else the words are counted.
+function readWordsAfterKept({ text, kept }, corrected) {
+  // Chinese, Japanese and Thai have no spaces between words.
+  if (/^[^\s]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Thai}][^\s]*$/u.test(text.trim())) return text.slice(kept.length);
+  if (!text.startsWith(kept)) {
+    const toWords = (value) => value.trim().split(/\s+/);
+    const toKey = (words) => words.map((word) => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')).join(' ');
+    const [final, own, shown] = [toWords(text), toWords(corrected), toWords(kept)];
+    // Only capitals and punctuation have changed, so a word that the player deleted at the end is known as well.
+    if (toKey(final.slice(0, shown.length)).startsWith(toKey(shown))) return ` ${final.slice(shown.length).join(' ')}`;
+    let count = Math.min(final.length, own.length);
+    while (count && toKey(final.slice(0, count)) !== toKey(own.slice(-count))) count -= 1;
+    return ` ${final.slice(count || shown.length).join(' ')}`;
+  }
+  const rest = text.slice(kept.length);
+  // The end of a half-shown word belongs to that word, and the player may have replaced it.
+  return corrected.endsWith(/\S*$/.exec(kept)[0]) ? rest : rest.replace(/^\S*/, '');
+}
+
+// Live words are added behind what the player has typed. Once the player changes the dictated part, everything on
+// screen is theirs: `kept` is what of each utterance that covers, and only what follows it is still added.
 function updateLiveDictationInputText() {
   const input = $('ask-input');
   if (!input) return;
   const ld = state.liveDictation;
-  const currentVal = input.value;
-  if (ld.lastRenderedText && currentVal !== ld.lastRenderedText) {
-    const trimmedDict = ld.itemOrder.map((id) => (ld.items.get(id) || '').trim()).filter(Boolean).join(' ');
-    if (trimmedDict && currentVal.endsWith(trimmedDict)) {
-      ld.baseText = currentVal.slice(0, currentVal.length - trimmedDict.length).trim();
+  const items = ld.itemOrder.map((id) => ld.items.get(id));
+  if (input.value !== ld.lastRenderedText) {
+    if (ld.lastDictatedText && input.value.endsWith(ld.lastDictatedText)) {
+      ld.baseText = input.value.slice(0, -ld.lastDictatedText.length).trim();
     } else {
-      ld.baseText = currentVal.trim();
-      ld.items.clear();
-      ld.itemOrder = [];
+      ld.baseText = input.value.trim();
+      items.forEach((item) => { item.kept = item.shown; });
     }
   }
-  const dictatedSegs = ld.itemOrder.map((id) => (ld.items.get(id) || '').trim()).filter(Boolean);
-  const parts = [ld.baseText, ...dictatedSegs].map((s) => String(s || '').trim()).filter(Boolean);
-  const nextVal = parts.join(' ').replace(/\s+/g, ' ');
-  input.value = nextVal;
-  ld.lastRenderedText = nextVal;
+  let dictated = '';
+  for (const item of items) {
+    const words = (item.kept ? readWordsAfterKept(item, ld.baseText) : ` ${item.text.trim()}`).replace(/\s+/g, ' ').trimEnd();
+    if (words.trim()) dictated += words;
+    item.shown = item.text;
+  }
+  ld.lastDictatedText = dictated.trim();
+  ld.lastRenderedText = `${ld.baseText}${dictated}`.trim();
+  input.value = ld.lastRenderedText;
   input.scrollLeft = input.scrollWidth;
+}
+
+function getLiveDictationItem(itemId) {
+  const ld = state.liveDictation;
+  if (!ld.items.has(itemId)) {
+    ld.itemOrder.push(itemId);
+    ld.items.set(itemId, { text: '', shown: '', kept: '' });
+  }
+  return ld.items.get(itemId);
+}
+
+function handleLiveTranscriptEvent(rec, msg) {
+  const itemId = String(msg.item_id || 'default');
+  if (msg.type === 'input_audio_buffer.committed') {
+    // Sent in spoken order; the texts can arrive in any order.
+    getLiveDictationItem(itemId);
+    rec.pendingItems.add(itemId);
+    rec.awaitingCommit = false;
+  } else if (msg.type === 'error') {
+    rec.awaitingCommit = false; // for example because no speech was left to send
+  } else if (msg.type === 'conversation.item.input_audio_transcription.delta' && typeof msg.delta === 'string') {
+    getLiveDictationItem(itemId).text += msg.delta;
+    updateLiveDictationInputText();
+  } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && typeof msg.transcript === 'string') {
+    rec.pendingItems.delete(itemId);
+    getLiveDictationItem(itemId).text = msg.transcript;
+    updateLiveDictationInputText();
+  } else if (msg.type === 'conversation.item.input_audio_transcription.failed') {
+    rec.pendingItems.delete(itemId);
+    rec.wordsMissing = true;
+  }
+  if (rec.finishing && !rec.awaitingCommit && !rec.pendingItems.size) rec.endStep?.();
 }
 
 function startMicLevelVisualizer(stream) {
@@ -1970,7 +3199,7 @@ function startMicLevelVisualizer(stream) {
     const bars = Array.from(document.querySelectorAll('#ask-mic-level-meter .mic-level-bar'));
     state.liveDictation.audioCtx = ctx;
     const tick = () => {
-      if (!state.liveDictation.active && (!state.mediaRecorder || state.mediaRecorder.state !== 'recording')) return;
+      if (!state.liveDictation.active) return;
       analyser.getByteTimeDomainData(data);
       let peak = 0;
       for (let i = 0; i < data.length; i += 1) {
@@ -2001,6 +3230,17 @@ function stopMicLevelVisualizer() {
 }
 
 const DICTATION_COUNTDOWN_SECONDS = 3;
+const DICTATION_STOP_WAIT_MS = 4000;
+const DICTATION_LIVE_WAIT_MS = 8000;
+const DICTATION_TRANSCRIBE_WAIT_MS = 45000;
+const DICTATION_STATUS = {
+  text: 'Dictation ready. Check it, then press Enter or click Send.',
+  clip: 'Voice clip attached. Press Enter or click Send.',
+  'clip-replaced': 'Voice clip attached in place of the earlier one. Press Enter or click Send.',
+  incomplete: 'Some of your words may be missing. Check the text before you send it.',
+  empty: 'No speech was picked up. Check your microphone and try again.',
+  cancelled: 'Voice dictation cancelled.',
+};
 
 function renderDictationCountdownUi(sec) {
   const btn = $('mic-btn');
@@ -2039,6 +3279,8 @@ function enterDictationListeningPhase(sid) {
     try { ld.stream.getAudioTracks().forEach((t) => { t.enabled = true; }); } catch { /* ignore */ }
   }
 
+  // From here on everything spoken belongs to this recording and to the question it is spoken for.
+  ld.recording = { draftId: state.askDraftId, finishing: false, cancelled: false, request: new AbortController(), endStep: null, awaitingCommit: false, pendingItems: new Set(), wordsMissing: false };
   const startingFallback = Boolean(ld.pendingFallback);
   if (startingFallback) {
     ld.pendingFallback = false;
@@ -2072,7 +3314,7 @@ function enterDictationListeningPhase(sid) {
   if (ld.maxDurationTimer) { clearTimeout(ld.maxDurationTimer); ld.maxDurationTimer = null; }
   ld.maxDurationTimer = setTimeout(() => {
     if (sid === ld.seq && ld.active) {
-      finishLiveDictation({ waitForFinalMs: 800 });
+      finishLiveDictation();
       showToast('Voice Dictation Stopped', 'Auto-stopped after 3 minutes.');
     }
   }, 180 * 1000);
@@ -2097,26 +3339,31 @@ function tryBeginLiveListening(sid) {
   }
 }
 
-function cleanupLiveDictation({ preserveInput = true, invalidateSeq = true } = {}) {
+function renderDictationFinishingUi() {
+  const btn = $('mic-btn');
+  btn.classList.remove('recording', 'ready-flash');
+  btn.textContent = '⏳ Finishing…';
+  btn.title = 'Turning your recording into text';
+  $('ask-live-dictation-bar').classList.remove('hidden', 'countdown');
+  $('ask-live-stop-btn').classList.add('hidden');
+  $('ask-live-label').textContent = 'Turning your recording into text…';
+  $('ask-live-hint').textContent = 'The microphone is off. Your words appear in the chat box in a moment.';
+}
+
+function cleanupLiveDictation() {
   const ld = state.liveDictation;
-  if (invalidateSeq) ld.seq += 1;
+  ld.seq += 1;
   ld.active = false;
   ld.mode = null;
   ld.phase = 'idle';
   ld.countdownRemaining = 0;
   ld.connectionReady = false;
   ld.pendingFallback = false;
-  ld.finishPromise = null;
   if (ld.countdownTimer) { clearInterval(ld.countdownTimer); ld.countdownTimer = null; }
   if (ld.readyFlashTimer) { clearTimeout(ld.readyFlashTimer); ld.readyFlashTimer = null; }
   if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
   if (ld.maxDurationTimer) { clearTimeout(ld.maxDurationTimer); ld.maxDurationTimer = null; }
   if (ld.abortCtrl) { try { ld.abortCtrl.abort(); } catch { /* ignore */ } ld.abortCtrl = null; }
-  if (ld.finalizeResolve) {
-    const fn = ld.finalizeResolve;
-    ld.finalizeResolve = null;
-    try { fn(); } catch { /* ignore */ }
-  }
   stopMicLevelVisualizer();
   if (ld.dc) { try { ld.dc.close(); } catch { /* ignore */ } ld.dc = null; }
   if (ld.pc) { try { ld.pc.close(); } catch { /* ignore */ } ld.pc = null; }
@@ -2135,88 +3382,129 @@ function cleanupLiveDictation({ preserveInput = true, invalidateSeq = true } = {
     bar.classList.add('hidden');
     bar.classList.remove('countdown');
   }
-  if (!preserveInput) {
-    ld.baseText = '';
-    ld.lastRenderedText = '';
-    ld.items.clear();
-    ld.itemOrder = [];
-  }
+  $('ask-live-stop-btn')?.classList.remove('hidden');
 }
 
+// The only place where a dictation ends: with its result, by Cancel, or because its question is gone.
+function endDictation(rec, outcome) {
+  const ld = state.liveDictation;
+  if (ld.recording !== rec) return;
+  ld.recording = null;
+  ld.finishPromise = null;
+  cleanupLiveDictation();
+  if (DICTATION_STATUS[outcome]) setAskStatus(DICTATION_STATUS[outcome]);
+  rec.settle?.(outcome);
+}
+
+// Drops whatever has not reached the question yet.
 function cancelLiveDictation() {
-  const ld = state.liveDictation;
-  ld.discardOnStop = true;
-  if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-    try {
-      state.mediaRecorder.onstop = null;
-      state.mediaRecorder.stop();
-    } catch { /* ignore */ }
-  }
-  state.mediaRecorder = null;
-  state.audioChunks = [];
-  cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-}
-
-async function finishLiveDictation({ waitForFinalMs = 1200 } = {}) {
-  const ld = state.liveDictation;
-  if (ld.finishPromise) return ld.finishPromise;
-  if (!ld.active && (!state.mediaRecorder || state.mediaRecorder.state !== 'recording')) return;
-  if (ld.phase === 'countdown' || ld.phase === 'connecting') {
-    cancelLiveDictation();
+  const rec = state.liveDictation.recording;
+  if (!rec) {
+    cleanupLiveDictation();
     return;
   }
+  rec.cancelled = true;
+  rec.request.abort();
+  rec.endStep?.();
+  endDictation(rec, 'cancelled');
+}
 
-  const stopSid = ld.seq;
-  const runStop = (async () => {
-    if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-      ld.discardOnStop = false;
-      await new Promise((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(t);
-          if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-          resolve();
-        };
-        const t = setTimeout(done, Math.max(4000, waitForFinalMs));
-        ld.finalizeResolve = done;
-        try { state.mediaRecorder.stop(); } catch { done(); }
-      });
-      return;
-    }
+// Leaving the Ask tab turns the microphone off. Words that are already being written down still reach their question.
+function stopDictationOnLeave() {
+  const rec = state.liveDictation.recording;
+  if (rec?.finishing) return;
+  if (rec?.recorder) showToast('Voice Dictation Stopped', 'You left Ask AI before clicking Done Speaking, so the recording was dropped.');
+  cancelLiveDictation();
+}
 
-    if (ld.mode === 'webrtc' && ld.active && stopSid === ld.seq) {
-      try {
-        if (ld.stream) ld.stream.getAudioTracks().forEach((t) => { t.enabled = false; });
-        if (ld.dc && ld.dc.readyState === 'open') {
-          ld.dc.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-          await new Promise((resolve) => {
-            let settled = false;
-            const done = () => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              if (ld.finalizeResolve === done) ld.finalizeResolve = null;
-              resolve();
-            };
-            const timer = setTimeout(done, waitForFinalMs);
-            ld.finalizeResolve = done;
-          });
-        }
-      } catch { /* ignore */ }
-      if (stopSid === ld.seq) {
-        cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-      }
-    }
-  })();
-
-  ld.finishPromise = runStop;
-  try {
-    await runStop;
-  } finally {
-    if (ld.finishPromise === runStop) ld.finishPromise = null;
+// Turns the microphone off and waits until the spoken words have reached the question they were spoken for.
+// Resolves to a key of DICTATION_STATUS, to 'superseded' when another question took its place, or to 'idle'.
+async function finishLiveDictation() {
+  const ld = state.liveDictation;
+  if (ld.finishPromise) return ld.finishPromise;
+  if (!ld.active) return 'idle';
+  if (ld.phase === 'countdown' || ld.phase === 'connecting') {
+    cancelLiveDictation();
+    return 'idle';
   }
+  const rec = ld.recording;
+  rec.finishing = true;
+  clearTimeout(ld.readyFlashTimer);
+  clearTimeout(ld.maxDurationTimer);
+  const finished = new Promise((resolve) => { rec.settle = resolve; });
+  ld.finishPromise = finished;
+  renderDictationFinishingUi();
+  (rec.recorder ? finishRecordedDictation(rec) : finishStreamedDictation(rec))
+    .catch(() => 'empty')
+    .then((outcome) => endDictation(rec, outcome));
+  return finished;
+}
+
+// One step of finishing. It ends with its result, by Cancel, or when its time is up.
+function waitForDictationStep(rec, step, maxMs) {
+  let timer = null;
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, maxMs);
+    rec.endStep = resolve;
+  });
+  return Promise.race([step.catch(() => undefined), limit]).finally(() => clearTimeout(timer));
+}
+
+async function finishStreamedDictation(rec) {
+  const ld = state.liveDictation;
+  try { ld.stream?.getAudioTracks().forEach((t) => { t.enabled = false; }); } catch { /* ignore */ }
+  if (ld.dc?.readyState === 'open') {
+    // handleLiveTranscriptEvent ends this wait: first the rest of the audio is confirmed, then its text arrives.
+    rec.awaitingCommit = true;
+    const lastWords = waitForDictationStep(rec, new Promise(() => {}), DICTATION_LIVE_WAIT_MS);
+    try { ld.dc.send(JSON.stringify({ type: 'input_audio_buffer.commit' })); } catch { rec.endStep(); }
+    await lastWords;
+  }
+  if (rec.awaitingCommit || rec.pendingItems.size || rec.wordsMissing) return 'incomplete';
+  return ld.recording === rec && ld.itemOrder.some((id) => ld.items.get(id).text.trim()) ? 'text' : 'empty';
+}
+
+async function finishRecordedDictation(rec) {
+  const ld = state.liveDictation;
+  if (rec.recorder.state !== 'inactive') {
+    try { rec.recorder.stop(); } catch { /* the wait below has its own limit */ }
+  }
+  await waitForDictationStep(rec, rec.stopped, DICTATION_STOP_WAIT_MS);
+  const durationSec = Math.max(1, Math.round((Date.now() - rec.startedAt) / 1000));
+  if (ld.recording === rec) {
+    cleanupLiveDictation(); // releases the microphone
+    renderDictationFinishingUi();
+  }
+  if (rec.cancelled || !rec.chunks.length) return 'empty';
+  const audioDataUrl = await waitForDictationStep(rec, readBlobAsDataUrl(new Blob(rec.chunks, { type: rec.mimeType })), DICTATION_STOP_WAIT_MS);
+  if (rec.cancelled || !audioDataUrl) return 'empty';
+  const audioMimeType = rec.mimeType.split(';')[0];
+  const res = await waitForDictationStep(rec, localFetch('/api/transcribe', {
+    method: 'POST',
+    signal: rec.request.signal,
+    body: JSON.stringify({ audioBase64: audioDataUrl, audioMimeType }),
+  }), DICTATION_TRANSCRIBE_WAIT_MS);
+  rec.request.abort(); // in case it was still running when its time was up
+  if (rec.cancelled) return 'cancelled';
+  const text = String(res?.text || '').trim();
+  if (state.askDraftId !== rec.draftId) {
+    showToast('Dictation Not Added', text ? `It belonged to your previous question: "${text}"` : 'The voice clip belonged to your previous question.');
+    return 'superseded';
+  }
+  if (text) {
+    $('ask-input').value = `${$('ask-input').value.trim()} ${text}`.trim();
+    return 'text';
+  }
+  // Without a transcription the clip itself goes along, for an AI or an agent that can listen to it.
+  const hadClip = Boolean(state.askAttachments.audioBase64);
+  Object.assign(state.askAttachments, { audioBase64: audioDataUrl, audioMimeType, audioDurationSec: durationSec });
+  renderAskChips();
+  return hadClip ? 'clip-replaced' : 'clip';
+}
+
+function handleMicrophoneLost() {
+  showToast('Microphone Disconnected', 'Voice dictation stopped.');
+  finishLiveDictation();
 }
 
 function startFallbackDictationRecorder(stream, sid) {
@@ -2226,80 +3514,38 @@ function startFallbackDictationRecorder(stream, sid) {
     return false;
   }
   const btn = $('mic-btn');
-  state.audioChunks = [];
-  state.recordStartedAt = Date.now();
+  const rec = ld.recording;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
   try { stream.getAudioTracks().forEach((t) => { t.enabled = true; }); } catch { /* ignore */ }
   let recorder = null;
   try {
     recorder = new MediaRecorder(stream, { mimeType });
   } catch (err) {
-    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-    $('ask-status').textContent = `Voice recorder unavailable: ${err?.message || 'unsupported audio format'}`;
-    $('ask-status').classList.remove('hidden');
+    cancelLiveDictation();
+    setAskStatus(`Voice recorder unavailable: ${err?.message || 'unsupported audio format'}`);
     return false;
   }
-  state.mediaRecorder = recorder;
+  Object.assign(rec, { recorder, mimeType, chunks: [], startedAt: Date.now() });
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) rec.chunks.push(ev.data); };
+  rec.stopped = new Promise((resolve) => {
+    recorder.onstop = () => {
+      resolve();
+      if (ld.recording === rec && !rec.finishing) handleMicrophoneLost();
+    };
+  });
   ld.mode = 'http-fallback';
   ld.stream = stream;
-  ld.discardOnStop = false;
   $('ask-live-label').textContent = '🎙️ Speak now — Listening (Voice Dictation)!';
-  $('ask-live-hint').textContent = 'Speak now, then click Done Speaking — words will fill the chat box (or attach for Gemini)!';
+  $('ask-live-hint').textContent = ld.phase === 'listening'
+    ? 'The live connection dropped. If your last words are missing below, say them again, then click Done Speaking.'
+    : 'Speak now, then click Done Speaking — words will fill the chat box (or attach for Gemini)!';
   $('ask-live-dictation-bar')?.classList.remove('hidden', 'countdown');
   startMicLevelVisualizer(stream);
-
-  const recDraftId = state.askDraftId;
-  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data); };
-  recorder.onstop = () => {
-    const shouldDiscard = ld.discardOnStop || sid !== ld.seq;
-    const chunks = state.audioChunks.slice();
-    const resolveFin = ld.finalizeResolve;
-    ld.finalizeResolve = null;
-    state.mediaRecorder = null;
-    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-    if (shouldDiscard || !chunks.length) {
-      if (resolveFin) resolveFin();
-      return;
-    }
-    const blob = new Blob(chunks, { type: mimeType });
-    const reader = new FileReader();
-    reader.onloadend = async () => {
-      const audioDataUrl = reader.result;
-      try {
-        const res = await localFetch('/api/transcribe', {
-          method: 'POST',
-          body: JSON.stringify({ audioBase64: audioDataUrl, audioMimeType: mimeType.split(';')[0] }),
-        });
-        if (res?.ok && res.text && state.askDraftId === recDraftId) {
-          const inp = $('ask-input');
-          const prefix = inp.value.trim();
-          inp.value = prefix ? `${prefix} ${res.text}` : res.text;
-          inp.focus();
-          $('ask-status').textContent = 'Dictation ready — review or press Enter to send!';
-          $('ask-status').classList.remove('hidden');
-          if (resolveFin) resolveFin();
-          return;
-        }
-      } catch { /* fallback to attached audio clip */ }
-      if (state.askDraftId === recDraftId) {
-        state.askAttachments.audioBase64 = audioDataUrl;
-        state.askAttachments.audioMimeType = mimeType.split(';')[0];
-        state.askAttachments.audioDurationSec = Math.max(1, Math.round((Date.now() - state.recordStartedAt) / 1000));
-        renderAskChips();
-        $('ask-status').textContent = 'Voice clip ready — press Enter or click Send.';
-        $('ask-status').classList.remove('hidden');
-      }
-      if (resolveFin) resolveFin();
-    };
-    reader.readAsDataURL(blob);
-  };
   try {
     recorder.start();
   } catch (err) {
-    state.mediaRecorder = null;
-    cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-    $('ask-status').textContent = `Could not start voice recorder: ${err?.message || 'start failed'}`;
-    $('ask-status').classList.remove('hidden');
+    cancelLiveDictation();
+    setAskStatus(`Could not start voice recorder: ${err?.message || 'start failed'}`);
     return false;
   }
   if (btn) {
@@ -2312,17 +3558,18 @@ function startFallbackDictationRecorder(stream, sid) {
 
 async function toggleRecording() {
   const ld = state.liveDictation;
-  if (ld.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
+  if (ld.recording?.finishing) {
+    setAskStatus('Your last recording is still being turned into text. Wait a moment or click Cancel.');
+    return;
+  }
+  if (ld.active) {
     if (ld.phase === 'countdown' || ld.phase === 'connecting') {
       cancelLiveDictation();
-      $('ask-status').textContent = 'Voice dictation cancelled.';
-      $('ask-status').classList.remove('hidden');
+      setAskStatus(DICTATION_STATUS.cancelled);
       return;
     }
-    await finishLiveDictation({ waitForFinalMs: 1200 });
-    $('ask-input')?.focus();
-    $('ask-status').textContent = 'Dictation finished — press Enter or click Send!';
-    $('ask-status').classList.remove('hidden');
+    await finishLiveDictation();
+    if (state.modalOpen && state.activeTab === 'ask') $('ask-input')?.focus();
     return;
   }
 
@@ -2340,10 +3587,10 @@ async function toggleRecording() {
   ld.countdownRemaining = DICTATION_COUNTDOWN_SECONDS;
   ld.connectionReady = false;
   ld.pendingFallback = false;
-  ld.discardOnStop = false;
   ld.abortCtrl = new AbortController();
   ld.baseText = $('ask-input')?.value?.trim() || '';
   ld.lastRenderedText = ld.baseText;
+  ld.lastDictatedText = '';
   ld.items.clear();
   ld.itemOrder = [];
 
@@ -2369,9 +3616,8 @@ async function toggleRecording() {
     });
   } catch (err) {
     if (sid === ld.seq) {
-      cleanupLiveDictation({ preserveInput: true, invalidateSeq: false });
-      $('ask-status').textContent = `Mic error: ${err.message}`;
-      $('ask-status').classList.remove('hidden');
+      cleanupLiveDictation();
+      setAskStatus(`Mic error: ${err.message}`);
     }
     return;
   }
@@ -2394,9 +3640,13 @@ async function toggleRecording() {
     if (ld.connectTimer) { clearTimeout(ld.connectTimer); ld.connectTimer = null; }
     if (ld.dc) { try { ld.dc.close(); } catch { /* ignore */ } ld.dc = null; }
     if (ld.pc) { try { ld.pc.close(); } catch { /* ignore */ } ld.pc = null; }
+    if (ld.recording?.finishing) {
+      ld.recording.endStep?.(); // the microphone is off already and no more words can arrive
+      return;
+    }
     ld.mode = 'http-fallback';
     if (ld.phase === 'listening') {
-      await startFallbackDictationRecorder(stream, sid);
+      startFallbackDictationRecorder(stream, sid);
     } else {
       ld.pendingFallback = true;
       ld.connectionReady = true;
@@ -2426,9 +3676,7 @@ async function toggleRecording() {
     stream.getTracks().forEach((track) => {
       pc.addTrack(track, stream);
       track.onended = () => {
-        if (sid === ld.seq && ld.active && ld.mode === 'webrtc') {
-          cleanupLiveDictation({ preserveInput: true, invalidateSeq: true });
-        }
+        if (sid === ld.seq && ld.active && ld.mode === 'webrtc') handleMicrophoneLost();
       };
     });
 
@@ -2453,25 +3701,7 @@ async function toggleRecording() {
     dc.onmessage = (event) => {
       if (sid !== ld.seq || !ld.active || ld.phase !== 'listening') return;
       try {
-        const msg = JSON.parse(event.data);
-        const itemId = String(msg.item_id || 'default');
-        if (msg.type === 'conversation.item.input_audio_transcription.delta' && typeof msg.delta === 'string') {
-          if (!ld.items.has(itemId)) {
-            ld.itemOrder.push(itemId);
-            ld.items.set(itemId, '');
-          }
-          ld.items.set(itemId, (ld.items.get(itemId) || '') + msg.delta);
-          updateLiveDictationInputText();
-        } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && typeof msg.transcript === 'string') {
-          if (!ld.items.has(itemId)) ld.itemOrder.push(itemId);
-          ld.items.set(itemId, msg.transcript.trim());
-          updateLiveDictationInputText();
-          if (ld.finalizeResolve) {
-            const fn = ld.finalizeResolve;
-            ld.finalizeResolve = null;
-            fn();
-          }
-        }
+        handleLiveTranscriptEvent(ld.recording, JSON.parse(event.data));
       } catch { /* ignore */ }
     };
 
@@ -2500,12 +3730,9 @@ async function toggleRecording() {
   }
 }
 
-function stopRecordingIfActive() {
-  cancelLiveDictation();
-}
-
 const ASK_CHAT_STORAGE_KEY = 'poe2_public_ask_chat_v1';
 const ASK_ARCHIVE_MAX_ACTIVE = 20;
+const ASK_ARCHIVE_MAX_ARCHIVED = 120;
 const ASK_ARCHIVE_AGE_MS = 24 * 60 * 60 * 1000;
 const ASK_COACH_IDLE_MS = 5 * 60 * 1000;
 
@@ -2513,40 +3740,92 @@ state.askCoachMode = false;
 state.askCoachIdleTimer = null;
 state.askCoachChips = [];
 
+// Old and surplus messages move from the chat to the archive. The archive is kept newest first, so an answer that
+// arrives days late is filed by its own time and cannot push out newer messages.
+function trimAskChatStore({ active, archived }) {
+  const now = Date.now();
+  const timeOf = (m) => new Date(m.ts || now).getTime() || now;
+  const keep = active.filter((m) => now - timeOf(m) <= ASK_ARCHIVE_AGE_MS).slice(-ASK_ARCHIVE_MAX_ACTIVE);
+  const moved = active.filter((m) => !keep.includes(m));
+  return {
+    active: keep,
+    archived: [...moved.reverse(), ...archived].sort((a, b) => timeOf(b) - timeOf(a)).slice(0, ASK_ARCHIVE_MAX_ARCHIVED),
+  };
+}
+
+// The chat while it cannot be saved. Without this copy an answer would be gone with the next message.
+let unsavedAskChat = null;
+
 function loadAskChatStore() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(ASK_CHAT_STORAGE_KEY) || '{}');
-    const active = Array.isArray(parsed.active) ? parsed.active : [];
-    const archived = Array.isArray(parsed.archived) ? parsed.archived : [];
-    const now = Date.now();
-    const keep = [];
-    for (const m of active) {
-      const ts = m.ts ? new Date(m.ts).getTime() : now;
-      if (now - ts > ASK_ARCHIVE_AGE_MS) archived.unshift(m);
-      else keep.push(m);
-    }
-    while (keep.length > ASK_ARCHIVE_MAX_ACTIVE) {
-      const old = keep.shift();
-      if (old) archived.unshift(old);
-    }
-    const store = { active: keep, archived: archived.slice(0, 120) };
-    localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store));
+    const saved = unsavedAskChat || JSON.parse(localStorage.getItem(ASK_CHAT_STORAGE_KEY) || '{}');
+    const active = Array.isArray(saved.active) ? saved.active : [];
+    const store = trimAskChatStore({ active, archived: Array.isArray(saved.archived) ? saved.archived : [] });
+    if (store.active.length !== active.length) saveAskChatStore(store);
     return store;
   } catch {
     return { active: [], archived: [] };
   }
 }
 
-function appendAskChatMessage(msg) {
-  const store = loadAskChatStore();
-  store.active.push({ ...msg, ts: msg.ts || new Date().toISOString() });
-  while (store.active.length > ASK_ARCHIVE_MAX_ACTIVE) {
-    const old = store.active.shift();
-    if (old) store.archived.unshift(old);
+// Returns whether the chat is saved. When the storage is full, the oldest archived messages make room for it.
+function saveAskChatStore(store) {
+  for (let archived = store.archived; ; archived = archived.slice(0, -10)) {
+    try {
+      localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify({ active: store.active, archived }));
+      store.archived = archived;
+      unsavedAskChat = null;
+      return true;
+    } catch {
+      if (!archived.length) break;
+    }
   }
-  store.archived = store.archived.slice(0, 120);
-  try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+  unsavedAskChat = store;
+  return false;
+}
+
+// Returns whether the message is now in the saved chat or its archive.
+function appendAskChatMessage(msg) {
+  const { active, archived } = loadAskChatStore();
+  const message = { ...msg, ts: msg.ts || new Date().toISOString() };
+  const store = trimAskChatStore({ active: [...active, message], archived });
+  const isSaved = saveAskChatStore(store) && (store.active.includes(message) || store.archived.includes(message));
   renderAskChatThread();
+  return isSaved;
+}
+
+function removeAskChatMessageByOptimisticId(optimisticId) {
+  if (!optimisticId) return;
+  const store = loadAskChatStore();
+  const prevLen = store.active.length + store.archived.length;
+  store.active = store.active.filter((m) => m?.optimisticId !== optimisticId);
+  store.archived = store.archived.filter((m) => m?.optimisticId !== optimisticId);
+  if (store.active.length + store.archived.length !== prevLen) {
+    saveAskChatStore(store);
+    renderAskChatThread();
+  }
+}
+
+function updateAskChatMessage(isWanted, changes) {
+  const store = loadAskChatStore();
+  const message = [...store.active, ...store.archived].find((m) => m && isWanted(m));
+  if (!message) return;
+  Object.assign(message, changes);
+  saveAskChatStore(store);
+  renderAskChatThread();
+}
+
+// The archived answers, each with the question it belongs to as far as that is known. An answer of the player's own
+// agent can come long after its question, so there only the question's ID tells. Newest first, like the archive.
+function listArchivedAnswers() {
+  const { active, archived } = loadAskChatStore();
+  return archived.flatMap((m, i) => {
+    if (m?.role !== 'assistant') return [];
+    const asked = m.sourceQuestionId
+      ? [...archived, ...active].find((q) => q?.role === 'user' && q.questionId === m.sourceQuestionId)
+      : archived.slice(i + 1).find((q) => q && !q.sourceQuestionId);
+    return [{ ...m, question: asked?.role === 'user' ? String(asked.text || '') : '' }];
+  });
 }
 
 function renderAskChatThread() {
@@ -2568,27 +3847,58 @@ function renderAskChatThread() {
     } else if (m.role === 'user') {
       blocks.push(`<div class="coach-msg user"><div class="coach-msg-meta"><strong>You</strong></div><div>${escapeHtml(m.text)}</div></div>`);
     } else {
-      const vSims = Array.isArray(m.verifiedSims) && m.verifiedSims.length
-        ? `<details class="coach-sim-receipt"><summary>✓ Verified in local PoB2 (${m.verifiedSims.filter((v) => v.ok).length}/${m.verifiedSims.length} calculation${m.verifiedSims.length === 1 ? '' : 's'}) ▾</summary><div class="coach-sim-receipt-body">${m.verifiedSims.map((v) => `<div class="coach-sim-receipt-row ${v.ok ? 'ok' : 'err'}"><strong>${v.ok ? '✓' : '⚠'} ${escapeHtml(v.label || v.kind || 'Check')}</strong><span class="muted">${escapeHtml(v.summary || '')}</span></div>`).join('')}</div></details>`
-        : '';
+      const vSims = window.POE2_BUILD_COACH_BRIDGE?.renderSimReceiptHtml?.(m.verifiedSims) || '';
       const recSkills = Array.isArray(m.recommendedMainSkills?.skillNames) && m.recommendedMainSkills.skillNames.length
-        ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
+        ? `<div class="coach-skill-fix-box"><span class="small">💎 <strong>Shopper/Lab Main Skill Fix:</strong> Build Coach detected <strong>${escapeHtml(m.recommendedMainSkills.skillNames.join(', '))}</strong>.</span><button type="button" class="btn btn-primary btn-sm ask-coach-fix-skills-btn" data-skills="${escapeHtml(JSON.stringify(m.recommendedMainSkills.skillNames))}" data-groups="${escapeHtml(JSON.stringify(m.recommendedMainSkills.socketGroupIndices || []))}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">✓ Update Selected Main Skills</button></div>`
         : '';
-      const codeBtn = m.pobShareCode
-        ? `<div class="form-actions" style="margin-top:6px;"><button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(m.pobShareCode)}">📋 Copy Simulated PoB2 Tree Code</button></div>`
+      const codes = m.pobShareCodes?.length ? m.pobShareCodes : m.pobShareCode ? [{ code: m.pobShareCode }] : [];
+      const codeBtn = codes.length
+        ? `<div class="form-actions" style="margin-top:6px;">${codes.map(({ code, label }) => `<button type="button" class="btn btn-primary btn-sm ask-coach-copy-pob-btn" data-code="${escapeHtml(code)}">📋 Copy PoB2 Code${codes.length > 1 && label ? `: ${escapeHtml(label)}` : ''}</button>`).join('')}</div>`
         : '';
-      const fbHtml = m.appFeedback?.title && window.POE2_BUILD_COACH_BRIDGE?.buildPublicFeedbackIssueUrl
-        ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-url="${escapeHtml(window.POE2_BUILD_COACH_BRIDGE.buildPublicFeedbackIssueUrl(m.appFeedback))}">🐛 Report to GitHub</button></div>`
+      const fbHtml = m.appFeedback?.title
+        ? `<div class="coach-feedback-pill"><span>🛠 Coach spotted a potential ${escapeHtml(m.appFeedback.kind === 'bug' ? 'App Bug' : 'App Idea')}: <strong>${escapeHtml(m.appFeedback.title)}</strong></span><button type="button" class="btn btn-secondary btn-sm ask-coach-gh-issue-btn" data-feedback="${escapeHtml(JSON.stringify(m.appFeedback))}">🐛 Review &amp; Report</button></div>`
         : '';
-      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}</div>`);
+      const clarifyHtml = Array.isArray(m.clarifyingQuestions) && m.clarifyingQuestions.length
+        ? m.clarifyingQuestions.map((cq) => {
+            const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
+              ? cq.quickReplies
+              : (Array.isArray(cq.options) ? cq.options : []);
+            return `
+              <div class="coach-clarify-box">
+                <div class="small gold-text"><strong>Quick Question:</strong> ${escapeHtml(cq.question || '')}</div>
+                ${choices.length ? `<div class="coach-quick-replies">${choices.map((qr) => `<button type="button" class="btn btn-secondary btn-sm ask-coach-qr-btn" data-reply="${escapeHtml(qr)}" data-char="${escapeHtml(m.forChar || '')}" data-imported-at="${escapeHtml(m.forImportedAt || '')}">${escapeHtml(qr)}</button>`).join('')}</div>` : ''}
+              </div>
+            `;
+          }).join('')
+        : '';
+      blocks.push(`<div class="coach-msg assistant"><div class="coach-msg-meta"><strong>${escapeHtml(m.badge || 'PoE 2 AI')}</strong><span class="muted">${escapeHtml(m.meta || '')}</span></div><div>${renderCleanMarkdown(m.text || '')}</div>${renderGroundingHtml(m)}${vSims}${recSkills}${codeBtn}${fbHtml}${clarifyHtml}</div>`);
     }
   }
+  if (unsavedAskChat) {
+    blocks.push('<div class="ask-chat-unsaved">⚠ The app could not save this chat. It stays here until you close PoE2 Companion.</div>');
+  }
   el.innerHTML = blocks.join('');
+  addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
+  el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const reply = btn.dataset.reply || '';
+      if (reply) {
+        // Keep Build Coach clarifications routed to Coach mode even after idle timeout,
+        // and send directly without overwriting any half-typed draft in the composer!
+        submitAsk({
+          overrideQuestion: reply,
+          forceCoachMode: true,
+          answeringFor: { forChar: btn.dataset.char || '', forImportedAt: btn.dataset.importedAt || '' },
+        });
+      }
+    });
+  });
   el.querySelectorAll('.ask-coach-fix-skills-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
         await window.POE2_BUILD_COACH_BRIDGE?.applyRecommendedMainSkills?.(JSON.parse(btn.dataset.skills || '[]'), {
+          socketGroupIndices: JSON.parse(btn.dataset.groups || '[]'),
           expectedChar: btn.dataset.char || '',
           expectedImportedAt: btn.dataset.importedAt || '',
         });
@@ -2597,17 +3907,97 @@ function renderAskChatThread() {
   });
   el.querySelectorAll('.ask-coach-copy-pob-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api.copyClipboard?.(btn.dataset.code || '');
-      showToast('PoB2 Code Copied!', 'Paste into Path of Building 2 → Import/Export Build to preview.');
+      if (await copyText(btn.dataset.code || '')) showToast('PoB2 Code Copied!', 'Paste into Path of Building 2 → Import/Export Build to preview.');
     });
   });
   el.querySelectorAll('.ask-coach-gh-issue-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (btn.dataset.url) api.openExternal?.(btn.dataset.url);
-    });
+    btn.addEventListener('click', () => openPublicFeedbackReviewModal(JSON.parse(btn.dataset.feedback)));
   });
   el.scrollTop = el.scrollHeight;
 }
+
+let savedCharacterNames = [];
+// The report in the window as it was before the player changed it, and what it is about.
+let feedbackDraft = null;
+// Windows opens no longer links.
+const MAX_LINK_LENGTH = 2000;
+
+// GitHub issues are public, so every character name this PC knows is removed as well.
+function scrubFeedbackTextLocally(raw) {
+  const cfg = state.clientConfig || {};
+  const names = [
+    state.autoCharacter?.name,
+    cfg.autoCharacter?.name,
+    cfg.characterBefore?.name,
+    ...Object.keys(cfg.characterProgress || {}),
+    ...Object.keys(cfg.characterLevels || {}),
+    ...(cfg.archivedProgress || []).map(entry => entry?.name),
+    ...Object.keys(cfg.verisiumProgressByScope || {}).map((scope) => scope.split('|').pop()).filter((name) => name !== 'all'),
+    ...savedCharacterNames,
+  ];
+  return window.POE2_PRIVACY.redactText(String(raw || '').trim(), { names, style: 'feedback' }).toWellFormed();
+}
+
+async function openPublicFeedbackReviewModal(fb) {
+  if (!fb || !fb.title) return;
+  const wasOverlayOpen = state.modalOpen;
+  const status = await Promise.resolve(api.pobGetStatus?.()).catch(() => null);
+  if (status?.savedBuilds) savedCharacterNames = status.savedBuilds.map((b) => b.characterName);
+  if (wasOverlayOpen && !state.modalOpen) return;
+  const modal = $('feedback-review-modal');
+  const titleInp = $('feedback-review-title-input');
+  const bodyInp = $('feedback-review-body-input');
+  const prefix = fb.kind === 'bug' ? '[Bug]' : '[Suggestion]';
+  const defaultTitle = Array.from(scrubFeedbackTextLocally(`${prefix} (${fb.area || 'shopper'}) ${fb.title}`)).slice(0, 180).join('');
+  const defaultBody = scrubFeedbackTextLocally([
+    `### Build Coach Self-Audit (${fb.kind === 'bug' ? 'Bug Report' : 'Improvement Suggestion'})`,
+    `- **Area:** ${fb.area || 'shopper'}`,
+    `- **Severity:** ${fb.severity || 'medium'}`,
+    '',
+    fb.detail || '',
+    fb.evidence ? `\n### PoB2 / App Evidence\n${fb.evidence}` : '',
+    '\n*Reviewed and submitted manually by user via PoE2 Companion.*',
+  ].filter(Boolean).join('\n'));
+  if (!modal || !titleInp || !bodyInp) return;
+  // A report the player was writing is still there after the window had to close, for example for a look at the game.
+  const topic = [fb.kind, fb.area, fb.title].join('|');
+  const isBeingWritten = feedbackDraft?.topic === topic && (titleInp.value !== feedbackDraft.title || bodyInp.value !== feedbackDraft.body);
+  if (!isBeingWritten) {
+    titleInp.value = defaultTitle;
+    bodyInp.value = defaultBody;
+    feedbackDraft = { topic, title: titleInp.value, body: bodyInp.value };
+  }
+  modal.classList.remove('hidden');
+  titleInp.focus();
+}
+
+async function submitFeedbackReview() {
+  const title = Array.from(scrubFeedbackTextLocally($('feedback-review-title-input').value)).slice(0, 180).join('');
+  const body = scrubFeedbackTextLocally($('feedback-review-body-input').value);
+  if (!title) {
+    showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
+    return;
+  }
+  const draftUrl = (heading, text) => 'https://github.com/mistapitts/poe2-companion-public/issues/new?title='
+    + encodeURIComponent(heading) + '&body=' + encodeURIComponent(text);
+  let url = draftUrl(title, body);
+  if (url.length > MAX_LINK_LENGTH) {
+    if (!await copyText(body)) return;
+    const hint = 'Your report was too long for a link, so PoE2 Companion copied it. Delete this line and press Ctrl+V to paste it here.';
+    let room = MAX_LINK_LENGTH - draftUrl('', hint).length;
+    let heading = '';
+    for (const character of title) {
+      room -= encodeURIComponent(character).length;
+      if (room < 0) break;
+      heading += character;
+    }
+    url = draftUrl(heading, hint);
+  }
+  if (!await openExternalLink(url)) return;
+  feedbackDraft = null;
+  closeFeedbackReviewModal();
+}
+window.POE2_OPEN_FEEDBACK_REVIEW = openPublicFeedbackReviewModal;
 
 function isCharacterBuildQuestion(q = '') {
   const s = String(q || '').trim().toLowerCase();
@@ -2631,13 +4021,10 @@ function touchAskCoachIdleTimer() {
 function renderAskCoachFreshness() {
   const wrap = $('ask-coach-freshness-wrap');
   if (!wrap) return;
-  const info = window.POE2_BUILD_COACH_BRIDGE?.getBuildInfo?.();
-  if (!info) {
-    wrap.classList.remove('hidden');
-    wrap.innerHTML = '<div class="small"><strong>No character sheet imported yet.</strong> Click <strong>↻ Update Character (PoB2)</strong> above so Build Coach can analyze your exact gear, skills, and passive tree!</div>';
-    return;
-  }
+  const info = window.POE2_BUILD_COACH_BRIDGE.getBuildInfo();
+  if (info.confirmed) { wrap.classList.add('hidden'); return; }
   const when = info.updatedAt ? new Date(info.updatedAt).toLocaleString() : 'Unknown';
+  wrap.dataset.character = info.characterName;
   wrap.classList.remove('hidden');
   wrap.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
     <div class="small"><strong>Build Check:</strong> <strong>${escapeHtml(info.characterName)}</strong> (Lvl ${escapeHtml(info.level)} ${escapeHtml(info.className)}) · Last updated <strong>${escapeHtml(when)}</strong>. Still up to date?</div>
@@ -2660,7 +4047,10 @@ function renderAskCoachFreshness() {
 function renderAskCoachChips() {
   const el = $('ask-coach-chips');
   if (!el) return;
-  const list = state.askCoachChips || [];
+  // The items were attached for the character whose build was open, so they go when another one is opened.
+  const openCharacter = getLoadedBuildCharacterName();
+  state.askCoachChips = state.askCoachChips.filter((c) => c.forChar === openCharacter);
+  const list = state.askCoachChips;
   if (!list.length) {
     el.classList.add('hidden');
     el.innerHTML = '';
@@ -2676,10 +4066,20 @@ function renderAskCoachChips() {
   });
 }
 
+// Ask AI shows the items and the check of the build that was open. By now it can be another one, or none.
+function syncAskCoachWithBuild() {
+  if (state.askCoachChips.length) renderAskCoachChips();
+  if (!state.askCoachMode) return;
+  const info = window.POE2_BUILD_COACH_BRIDGE.getBuildInfo();
+  if (!info) exitAskCoachMode();
+  else if (info.characterName !== $('ask-coach-freshness-wrap').dataset.character) renderAskCoachFreshness();
+}
+
 function enterAskCoachMode() {
   state.askCoachMode = true;
   $('ask-coach-mode-bar')?.classList.remove('hidden');
   $('ask-coach-controls')?.classList.remove('hidden');
+  $('ask-no-memory-note').classList.add('hidden');
   renderAskCoachFreshness();
   renderAskChatThread();
   touchAskCoachIdleTimer();
@@ -2690,40 +4090,57 @@ function exitAskCoachMode({ silent = true } = {}) {
   if (state.askCoachIdleTimer) { clearTimeout(state.askCoachIdleTimer); state.askCoachIdleTimer = null; }
   $('ask-coach-mode-bar')?.classList.add('hidden');
   $('ask-coach-controls')?.classList.add('hidden');
+  $('ask-no-memory-note').classList.remove('hidden');
   if (!silent) showToast('Ask AI Restored', 'Reverted to General Ask AI after 5 min idle (chat history preserved!).');
 }
 
-async function lookupRitualItemByName(rawInput = '') {
+async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {}) {
   const box = $('price-ritual-result');
   if (!box) return;
-  const cleaned = String(rawInput || '')
+  const rawStr = String(rawInput || '').trim();
+  if (isFreshScan) {
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  }
+  // Preserve multi-line OCR variant context (e.g. "Trampletoe\nRunemastered Trimmed Greaves")
+  // ONLY when the player explicitly refreshes "Check Price" on the same visible item name without editing it!
+  let effectiveInput = rawStr;
+  if (!isFreshScan && rawStr && !rawStr.includes('\n') && state.ritualLastBaseQuery && state.ritualLastFullInput &&
+      rawStr.toLowerCase() === state.ritualLastBaseQuery.toLowerCase()) {
+    effectiveInput = state.ritualLastFullInput;
+  }
+  const cleaned = effectiveInput
     .replace(/\r/g, '\n')
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l.length >= 3 && !/^(tribute|favour|favor|defer|deferred|ritual|cost|click|right click|\d[\d,]*\s*tribute)/i.test(l));
-  const bestQuery = cleaned[0] || String(rawInput || '').trim();
+    .filter((l) => l.length >= 3 && !/^(rarity\s*:|item\s+class\s*:|item\s+level\s*:|tribute|favour|favor|defer|deferred|ritual|cost|click|right click|unique$|rare$|magic$|normal$|\d[\d,]*\s*tribute)/i.test(l));
+  const bestQuery = cleaned[0] || effectiveInput;
+  if (cleaned.length >= 2) {
+    state.ritualLastFullInput = cleaned.join('\n');
+    state.ritualLastBaseQuery = bestQuery;
+  } else if (rawStr.toLowerCase() !== String(state.ritualLastBaseQuery || '').toLowerCase()) {
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  }
   if (!bestQuery) {
     box.innerHTML = '<span>No item name detected. Type a Ritual item name above or click <strong>🔮 Snip Ritual Item (OCR)</strong>!</span>';
     box.classList.remove('hidden');
     return;
   }
-  const priceSeq = ++state.priceParseSeq;
-  state.priceAutoSeq += 1;
-  state.priceSearchSeq += 1;
+  const priceSeq = startPriceLookup(() => lookupRitualItemByName(rawInput));
   state.priceAutoEligible = false;
   state.parsedItem = null;
   state.lastTradeUrl = null;
   clearAutoPriceCard();
-  if ($('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
+  showPriceReadStatus(''); // an item that was still being read is not read any more
+  if (isFreshScan && $('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
   $('price-content')?.classList.add('hidden');
   box.innerHTML = `<span>🔮 Looking up live prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
   box.classList.remove('hidden');
 
-  const league = $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-  const cats = ['Ritual', 'Currency', 'Fragments', 'Runes', 'SoulCores', 'Delirium', 'Essences', 'LineageSupportGems', 'Idols', 'UniqueWeapons', 'UniqueArmours', 'UniqueAccessories', 'UniqueFlasks', 'UniqueJewels'];
+  const league = getPriceLeague();
   const matches = [];
   let divRate = 0;
-  let succeededCount = 0;
   const scoreMatch = (itemName, q, lineIdx) => {
     const nm = String(itemName || '').toLowerCase();
     const ql = String(q || '').toLowerCase();
@@ -2735,290 +4152,530 @@ async function lookupRitualItemByName(rawInput = '') {
     if (nm.includes(ql) && ql.length >= 4) return lineIdx * 10 + 3;
     return null;
   };
-  try {
-    const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
-    const results = await Promise.all(
-      cats.map((cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat)}`).catch(() => null))
-    );
-    if (priceSeq !== state.priceParseSeq) return;
-    for (const r of results) {
-      if (!r) continue;
-      succeededCount += 1;
-      if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
-      const list = Array.isArray(r.rates) ? r.rates : Array.isArray(r.items) ? r.items : [];
-      for (const it of list) {
-        let bestScore = null;
-        for (let idx = 0; idx < candidateLines.length; idx += 1) {
-          const sc = scoreMatch(it.name, candidateLines[idx], idx);
-          if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
-        }
-        if (bestScore !== null) {
-          matches.push({ ...it, categoryLabel: r.categoryLabel || r.category || '', _score: bestScore });
-        }
+  const versionWordRe = /\b(?:runemastered|runeforged|foulborn|reliquary|foil|replica)\b/gi;
+  const findVersionWords = (text) => String(text || '').toLowerCase().match(versionWordRe) || [];
+  // A version word in an item's own name says nothing about its version: "Wandering Reliquary" is an ordinary unique.
+  const findVersionWordsBesidesName = (text, m) => {
+    const words = findVersionWords(text);
+    for (const word of findVersionWords(m.name)) {
+      if (words.includes(word)) words.splice(words.indexOf(word), 1);
+    }
+    return words;
+  };
+  const scoreItemMatch = (it, q, lineIdx) => {
+    const baseScore = scoreMatch(it.name, q, lineIdx);
+    if (baseScore !== null) return baseScore;
+    const ql = String(q || '').toLowerCase();
+    const strippedVariantQ = ql.replace(versionWordRe, ' ').replace(/\s+/g, ' ').trim();
+    if (strippedVariantQ && strippedVariantQ !== ql && strippedVariantQ.length >= 3) {
+      const strippedScore = scoreMatch(it.name, strippedVariantQ, lineIdx);
+      if (strippedScore !== null) {
+        const hay = `${it.name || ''} ${it.baseType || ''} ${it.variant || ''} ${it.subLabel || ''} ${it.detailsId || ''}`.toLowerCase();
+        return findVersionWords(ql).some((word) => hay.includes(word)) ? strippedScore : strippedScore + 5;
       }
     }
-  } catch { /* non-fatal */ }
-
+    const nmLower = String(it.name || '').trim().toLowerCase();
+    // Only test combined variant/base labels when the query actually contains the Unique's name,
+    // so a Rare item's base type (e.g. "Heavy Belt") never matches a Unique ("Headhunter").
+    if (nmLower.length >= 3 && ql.includes(nmLower)) {
+      const combinedLabels = [
+        [it.variant, it.name].filter(Boolean).join(' '),
+        [it.baseType, it.name].filter(Boolean).join(' '),
+        [it.name, it.baseType, it.variant].filter(Boolean).join(' '),
+      ];
+      for (const lbl of combinedLabels) {
+        const sc = scoreMatch(lbl, q, lineIdx);
+        if (sc !== null) return sc + 1;
+      }
+    }
+    return null;
+  };
+  const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
+  const loadPriceList = (cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`).catch(() => null);
+  const priceLists = await loadNinjaCategories().then((cats) => Promise.all(cats.map(loadPriceList))).catch(() => []);
   if (priceSeq !== state.priceParseSeq) return;
+  let answeredCount = 0;
+  for (const r of priceLists) {
+    const list = Array.isArray(r?.rates) ? r.rates : Array.isArray(r?.items) ? r.items : [];
+    if (!r || (!list.length && (r.unavailable || r.error))) continue;
+    answeredCount += 1;
+    if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
+    for (const it of list) {
+      let bestScore = null;
+      for (let idx = 0; idx < candidateLines.length; idx += 1) {
+        const sc = scoreItemMatch(it, candidateLines[idx], idx);
+        if (sc !== null && (bestScore === null || sc < bestScore)) bestScore = sc;
+      }
+      if (bestScore !== null) {
+        matches.push({ ...it, categoryLabel: r.categoryLabel || r.category || '', _score: bestScore });
+      }
+    }
+  }
+  const isIncomplete = answeredCount < priceLists.length;
 
+  const queryJoined = candidateLines.join(' ');
+  const isFoilWord = (word) => word === 'foil' || word === 'reliquary';
+  const getVersionWords = (m) => [
+    ...findVersionWords(`${m.baseType || ''} ${m.variant || ''} ${m.subLabel || ''}`),
+    ...findVersionWordsBesidesName(m.detailsId, m),
+  ];
+  const getWantedVersionWords = (m) => findVersionWordsBesidesName(queryJoined, m);
+  const normBaseForRitual = (s) => String(s || '').trim().replace(/^superior\s+/i, '').replace(/\b(?:reliquary|foil)\b/gi, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const findExplicitBaseForRow = (m) => {
+    if (cleaned.length < 2) return '';
+    // For 3-line OCR inputs (e.g. extra header/prefix line before name + base line), locate the line
+    // that matched the item's name and use the subsequent non-stat line as the explicit base type!
+    const nm = String(m?.name || '').trim().toLowerCase();
+    let nameIdx = -1;
+    if (nm) {
+      nameIdx = cleaned.findIndex((ln) => {
+        const ll = ln.toLowerCase();
+        return ll === nm || ll.includes(nm);
+      });
+    }
+    const candidateBase = nameIdx >= 0 && cleaned[nameIdx + 1]
+      ? cleaned[nameIdx + 1]
+      : (cleaned.length === 2 ? cleaned[1] : (cleaned.find((ln, idx) => idx > 0 && findVersionWords(ln).length) || cleaned[1]));
+    return normBaseForRitual(candidateBase);
+  };
+  const isWantedVersion = (m) => {
+    const wanted = getWantedVersionWords(m);
+    const words = getVersionWords(m);
+    if (wanted.some(isFoilWord) !== words.some(isFoilWord)) return false;
+    // An extra special word counts, too: a Runemastered Foil must NEVER satisfy an ordinary Foil query!
+    const others = (list) => [...new Set(list.filter((word) => !isFoilWord(word)))].sort().join(' ');
+    if (others(wanted) !== others(words)) return false;
+    // When OCR includes an explicit base type line (e.g. "Foil Runemastered Trimmed Greaves"),
+    // require m.baseType to exist and match so missing or different bases cannot suppress mismatch warnings!
+    const explicitBase = wanted.length ? findExplicitBaseForRow(m) : '';
+    return !explicitBase || normBaseForRitual(m.baseType) === explicitBase;
+  };
   const seen = new Set();
   const uniqueMatches = matches
-    .filter((m) => { const k = String(m.name || '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
-    .sort((a, b) => a._score - b._score || Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length))
+    .sort((a, b) =>
+      a._score - b._score ||
+      Number(!isWantedVersion(a)) - Number(!isWantedVersion(b)) ||
+      Number(Boolean(a.variant)) - Number(Boolean(b.variant)) ||
+      Math.abs(String(a.name).length - bestQuery.length) - Math.abs(String(b.name).length - bestQuery.length) ||
+      Number(b.volume || 0) - Number(a.volume || 0)
+    )
+    .filter((m) => {
+      const k = `${String(m.name || '').toLowerCase()}|${String(m.baseType || '').toLowerCase()}|${String(m.variant || '').toLowerCase()}|${String(m.detailsId || '').toLowerCase()}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
     .slice(0, 5);
 
   if (uniqueMatches.length) {
+    const wantedWords = [...new Set(getWantedVersionWords(uniqueMatches[0]))];
+    const specialMismatchHtml = uniqueMatches.some(isWantedVersion)
+      ? ''
+      : wantedWords.length
+        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(wantedWords.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
+        : '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant listing(s) were returned on poe.ninja — verify the exact base type before pricing an ordinary item.</div>';
     const rows = uniqueMatches.map((m) => {
-      const ex = Number(m.exaltedValue || 0);
-      const divVal = Number(m.divineValue) > 0
-        ? Number(m.divineValue)
-        : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
-      const divStr = divVal >= 1 ? ` (${divVal.toFixed(2)} div)` : '';
-      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong> <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${ex >= 1 ? `${Math.round(ex * 10) / 10} ex` : `${ex.toFixed(2)} ex`}${escapeHtml(divStr)}</strong></div>`;
+      const hasVerifiedEx = m.exaltedConversionVerified === true && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue)) && Number(m.exaltedValue) > 0;
+      let priceLabel = '';
+      if (hasVerifiedEx) {
+        const ex = Number(m.exaltedValue);
+        const divVal = Number(m.divineValue) > 0
+          ? Number(m.divineValue)
+          : (divRate > 0 && ex >= divRate ? ex / divRate : 0);
+        priceLabel = `${formatQuoteNumber(ex)} ex${divVal >= 1 ? ` (${formatQuoteNumber(divVal)} div)` : ''}`;
+      } else {
+        const rawPrimary = Number(m.originalValue ?? m.primaryValue ?? m.divineValue ?? 0);
+        const rawCur = String(m.originalCurrency || m.primaryCurrency || (Number(m.divineValue) > 0 ? 'divine' : 'primary')).trim().toLowerCase();
+        const curShort = rawCur === 'divine' ? 'div' : rawCur === 'chaos' ? 'chaos' : rawCur === 'exalted' ? 'ex' : rawCur;
+        priceLabel = Number.isFinite(rawPrimary) && rawPrimary > 0
+          ? `${formatQuoteNumber(rawPrimary)} ${curShort}`
+          : 'Price unavailable';
+      }
+      const metaParts = [m.baseType, m.variant].filter((v) => v && String(v).toLowerCase() !== String(m.name || '').toLowerCase());
+      const specialFromDetails = [...new Set(getVersionWords(m))]
+        .filter((word) => !metaParts.some((p) => String(p).toLowerCase().includes(word)))
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
+      const variantMeta = [...metaParts, ...specialFromDetails].join(' · ');
+      const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
     }).join('');
-    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${rows}</div>`;
-  } else if (succeededCount === 0) {
-    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⚠ Could not reach poe.ninja right now to check <strong>${escapeHtml(bestQuery)}</strong>. Check your connection or open Trade directly:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
-    box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
-      const url = `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`;
-      api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url);
-    });
+    const incompleteHtml = isIncomplete
+      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ poe.ninja did not send all of its price lists, so a better match can be missing.</div>'
+      : '';
+    box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${incompleteHtml}${specialMismatchHtml}${rows}</div>`;
   } else {
-    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>No exact poe.ninja match for <strong>${escapeHtml(bestQuery)}</strong>:</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
+    const name = `<strong>${escapeHtml(bestQuery)}</strong>`;
+    const result = !answeredCount
+      ? `⚠ Could not reach poe.ninja right now to check ${name}. Check your connection or open Trade directly:`
+      : isIncomplete
+        ? `⚠ ${name} was not found, but poe.ninja did not send all of its price lists. Try again in a moment or open Trade directly:`
+        : `No exact poe.ninja match for ${name}:`;
+    box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>${result}</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
-      const url = `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`;
-      api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url);
+      openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
     });
   }
 }
 
-async function submitAsk() {
+async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answeringFor = null } = {}) {
   if (state.askInFlight) return;
-  if (state.liveDictation.active || (state.mediaRecorder && state.mediaRecorder.state === 'recording')) {
-    await finishLiveDictation({ waitForFinalMs: 1200 });
-  }
-  const question = $('ask-input').value.trim();
-  const shots = getAskScreenshotsList();
-  if (!question && !state.askAttachments.audioBase64 && !state.askAttachments.itemText && !shots.length) {
-    $('ask-status').textContent = 'Type a question, dictate voice, or paste/attach a screenshot or item first.';
-    $('ask-status').classList.remove('hidden');
-    return;
-  }
+  // Acquire submission lock BEFORE awaiting voice dictation finalization so double-Enter / double-click can NEVER duplicate requests!
   state.askInFlight = true;
-  const submittedDraftId = state.askDraftId;
-  logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode) });
-
-  const addThinkingBubble = (label) => {
-    const thread = $('ask-chat-thread');
-    if (!thread) return null;
-    thread.classList.remove('hidden');
-    const el = document.createElement('div');
-    el.className = 'ask-thinking-bubble';
-    el.innerHTML = `<span>⏳</span><span>${escapeHtml(label)}</span>`;
-    thread.appendChild(el);
-    thread.scrollTop = thread.scrollHeight;
-    return el;
-  };
-
-  const shouldUseCoach = !state.askAttachments.audioBase64 && (state.askCoachMode || isCharacterBuildQuestion(question));
-  if (shouldUseCoach && window.POE2_BUILD_COACH_BRIDGE) {
-    const enteringNow = !state.askCoachMode;
-    enterAskCoachMode();
-    if (enteringNow) {
-      appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
-    }
-    appendAskChatMessage({ role: 'user', text: `${question || 'Analyze my build'}${shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : ''}` });
-    const thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
-    $('ask-input').value = '';
-    $('ask-send-btn').disabled = true;
-    $('ask-send-btn').textContent = '⏳ Thinking...';
-    $('ask-status').textContent = '⚔️ Build Coach is checking your PoB2 stats & build...';
-    $('ask-status').classList.remove('hidden');
-    touchAskCoachIdleTimer();
-    try {
-      const extraChips = [...(state.askCoachChips || [])];
-      if (state.askAttachments.itemText) {
-        extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: state.askAttachments.itemText });
-      }
-      const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
-        message: question,
-        extraChips,
-        screenshots: shots,
-        onStatus: (txt) => {
-          $('ask-status').textContent = txt;
-          if (thinkingEl) thinkingEl.textContent = txt;
-        },
-      });
-      thinkingEl?.remove();
-      if (res && res.ok === false) {
-        const errMsg = res.error || res.reply || 'Build Coach could not answer right now.';
-        $('ask-status').textContent = `Build Coach error: ${errMsg}`;
-        $('ask-status').classList.remove('hidden');
-        if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
-        showToast('Build Coach Error', errMsg);
+  if ($('ask-send-btn')) $('ask-send-btn').disabled = true;
+  try {
+    // A quick reply goes out by itself. The composer, and a dictation that is filling it, belong to another question.
+    const usingOverride = typeof overrideQuestion === 'string' && overrideQuestion.trim().length > 0;
+    if (!usingOverride) {
+      const draftId = state.askDraftId;
+      const dictation = await finishLiveDictation();
+      const notSent = {
+        cancelled: 'Voice dictation cancelled. Your question was not sent.',
+        empty: 'Not sent, because no speech was picked up. Check your microphone, or click Send again to send your question without it.',
+        incomplete: 'Not sent yet, because some of your words may be missing. Check the text, then click Send again.',
+      }[dictation];
+      if (notSent) {
+        setAskStatus(notSent);
         return;
       }
-      appendAskChatMessage({
-        role: 'assistant',
-        badge: '⚔️ Build Coach',
-        meta: res.modelLabel || 'Build Coach',
-        text: res.reply || '',
-        verifiedSims: res.verifiedSims || [],
-        recommendedMainSkills: res.recommendedMainSkills || null,
-        forChar: res.forChar || '',
-        forImportedAt: res.forImportedAt || '',
-        pobShareCode: res.pobShareCode || '',
-        appFeedback: res.appFeedback || null,
-        searchEntryPoint: res.searchEntryPoint,
-        sources: res.sources,
-      });
-      notifyAiResponseReady({
-        badge: '⚔️ Build Coach Replied',
-        meta: res.modelLabel || 'Build Coach',
-        preview: res.reply || '',
-        targetTab: 'ask',
-      });
-      if (state.askDraftId === submittedDraftId) {
-        state.askCoachChips = [];
-        renderAskCoachChips();
-        state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
-        renderAskChips();
+      if (state.askDraftId !== draftId) {
+        setAskStatus('Not sent, because a new question was started before your dictation was ready.');
+        return;
       }
-      $('ask-status').classList.add('hidden');
-      touchAskCoachIdleTimer();
-    } catch (err) {
-      thinkingEl?.remove();
-      logAction('error', 'ask:coach-error', err.message);
-      $('ask-status').textContent = `Build Coach error: ${err.message}`;
-      if (!$('ask-input').value.trim() && question) $('ask-input').value = question;
-      showToast('Build Coach Error', err.message);
-    } finally {
-      state.askInFlight = false;
-      $('ask-send-btn').disabled = false;
-      renderAskChips();
     }
-    return;
-  }
+    syncAskCoachWithBuild();
+    const question = usingOverride ? overrideQuestion.trim() : $('ask-input').value.trim();
+    const attachments = usingOverride ? createAskAttachments() : state.askAttachments;
+    const shots = usingOverride ? [] : getAskScreenshotsList();
+    const chips = usingOverride ? [] : state.askCoachChips;
+    if (!question && !attachments.audioBase64 && !attachments.itemText && !shots.length && !chips.length) {
+      setAskStatus('Type a question, dictate voice, or paste/attach a screenshot or item first.');
+      return;
+    }
+    const reqZone = state.currentZone || '';
+    const characterName = pendingLogin() ? '' : getShownCharacterName();
+    logAction('renderer', 'ask:submit', { hasQuestion: Boolean(question), shots: shots.length, coachMode: Boolean(state.askCoachMode || forceCoachMode) });
+    // Build Coach answers about an imported character only. Without one every question goes to the normal AI.
+    const hasBuild = Boolean(window.POE2_BUILD_COACH_BRIDGE?.hasBuild?.());
+    if (!hasBuild && forceCoachMode) {
+      setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
+      return;
+    }
+    const shouldUseCoach = hasBuild && !attachments.audioBase64
+      && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
+    const taken = usingOverride ? null : takeAskComposer();
+    const optimisticAskId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
+    let thinkingEl = null;
 
-  $('ask-send-btn').disabled = true;
-  $('ask-send-btn').textContent = '⏳ Asking...';
-  $('ask-status').textContent = '⏳ Asking your configured AI model...';
-  $('ask-status').classList.remove('hidden');
-  const thinkingEl = addThinkingBubble(shots.length ? `⏳ Analyzing your question + ${shots.length} screenshot${shots.length === 1 ? '' : 's'}...` : '⏳ Asking your configured AI model...');
+    const addThinkingBubble = (label) => {
+      const thread = $('ask-chat-thread');
+      if (!thread) return null;
+      thread.classList.remove('hidden');
+      const el = document.createElement('div');
+      el.className = 'ask-thinking-bubble';
+      el.innerHTML = `<span>⏳</span><span>${escapeHtml(label)}</span>`;
+      thread.appendChild(el);
+      thread.scrollTop = thread.scrollHeight;
+      return el;
+    };
 
-  try {
-    const res = await localFetch('/api/ask', {
-      method: 'POST',
-      body: JSON.stringify({
-        question,
-        zone: state.currentZone,
-        buildCard: getEffectiveBuildContext(),
-        itemText: state.askAttachments.itemText,
-        screenshots: shots,
-        audioBase64: state.askAttachments.audioBase64,
-        audioMimeType: state.askAttachments.audioMimeType,
-      }),
-    });
-    thinkingEl?.remove();
+    // An unanswered question goes back into the composer, or stays readable in the chat when the next one is
+    // already being written there.
+    const reportUnanswered = (title, message) => {
+      thinkingEl?.remove();
+      if (!taken || giveBackAskComposer(taken)) {
+        removeAskChatMessageByOptimisticId(optimisticAskId);
+      } else {
+        appendAskChatMessage({ role: 'assistant', badge: 'Not Answered', text: `${question ? `"${question}"` : 'Your last question'} was not answered: ${message}` });
+      }
+      setAskStatus(message);
+      showToast(title, message);
+    };
 
-    if (res.needsSetup) {
-      $('ask-status').textContent = 'No API key set up yet — opening AI Setup tab!';
-      switchTab('aiSetup');
+    if (shouldUseCoach) {
+      const enteringNow = !state.askCoachMode;
+      enterAskCoachMode();
+      if (enteringNow) {
+        appendAskChatMessage({ role: 'transfer', text: 'This looks like a character-specific build question — tapping in your Build Coach! Confirm your character sheet freshness above for the sharpest answer.' });
+      }
+      appendAskChatMessage({ optimisticId: optimisticAskId, role: 'user', text: `${question || 'Analyze my build'}${userShotNote}` });
+      thinkingEl = addThinkingBubble('⚔️ Build Coach is checking your PoB2 stats & build...');
+      $('ask-send-btn').textContent = '⏳ Thinking...';
+      setAskStatus('⚔️ Build Coach is checking your PoB2 stats & build...');
+      touchAskCoachIdleTimer();
+      try {
+        const extraChips = [...chips];
+        if (attachments.itemText) {
+          extraChips.push({ type: 'Item', label: 'Attached Item', detail: '', itemText: attachments.itemText });
+        }
+        const res = await window.POE2_BUILD_COACH_BRIDGE.askDirect({
+          message: question,
+          answeringFor,
+          extraChips,
+          screenshots: shots,
+          onStatus: (txt) => {
+            $('ask-status').textContent = txt;
+            if (thinkingEl) thinkingEl.textContent = txt;
+          },
+        });
+        thinkingEl?.remove();
+        if (res && res.ok === false) {
+          reportUnanswered(res.stale ? 'Build Coach Answer Not Used' : 'Build Coach Error', res.error || res.reply || 'Build Coach could not answer right now.');
+          return;
+        }
+        const clarifyText = Array.isArray(res.clarifyingQuestions) && res.clarifyingQuestions.length
+          ? res.clarifyingQuestions.map((cq) => {
+              const choices = Array.isArray(cq.quickReplies) && cq.quickReplies.length ? cq.quickReplies : (Array.isArray(cq.options) ? cq.options : []);
+              return `**Quick question:** ${cq.question}${choices.length ? `\n- ${choices.join('\n- ')}` : ''}`;
+            }).join('\n\n')
+          : '';
+        const displayCoachReply = (res.reply && res.reply !== 'No response from Build Coach.' ? res.reply : '') || clarifyText || res.reply || '';
+        // A question for the player's own agent is only filed so far. Its answer replaces this message.
+        const filedId = res.pendingQuestionId || /Local Agent Inbox \((q_\w+)\)/.exec(displayCoachReply)?.[1];
+        if (filedId) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: filedId });
+        appendAskChatMessage({
+          role: 'assistant',
+          badge: '⚔️ Build Coach',
+          meta: res.modelLabel || 'Build Coach',
+          text: displayCoachReply,
+          clarifyingQuestions: res.clarifyingQuestions || [],
+          verifiedSims: res.verifiedSims || [],
+          recommendedMainSkills: res.recommendedMainSkills || null,
+          forChar: res.forChar || '',
+          forImportedAt: res.forImportedAt || '',
+          pobShareCode: res.pobShareCode || '',
+          pobShareCodes: res.pobShareCodes,
+          appFeedback: res.appFeedback || null,
+          searchEntryPoint: res.searchEntryPoint,
+          sources: res.sources,
+          sourceQuestionId: filedId,
+          ...coachAgentAnswers.get(filedId),
+        });
+        if (!filedId) {
+          notifyAiResponseReady({
+            badge: '⚔️ Build Coach Replied',
+            meta: res.modelLabel || 'Build Coach',
+            preview: res.reply || '',
+            targetTab: 'ask',
+          });
+        }
+        $('ask-status').classList.add('hidden');
+        touchAskCoachIdleTimer();
+      } catch (err) {
+        logAction('error', 'ask:coach-error', err.message);
+        reportUnanswered('Build Coach Error', err.message);
+      }
       return;
     }
 
-    const badge = res.answeredFromKb
-      ? 'Personal KB (Instant · $0)'
-      : res.queuedToInbox
-        ? `🤖 Local Agent Inbox (${res.questionId})`
-        : `${res.provider.toUpperCase()} · ${res.model}`;
-    state.lastAskQA = {
-      title: (res.transcript || question || `${state.currentZone || 'PoE2'} Note`).slice(0, 72),
-      body: res.answer,
-      zone: state.currentZone || '',
-    };
+    $('ask-send-btn').textContent = '⏳ Asking...';
+    setAskStatus('⏳ Asking your configured AI model...');
+    appendAskChatMessage({ optimisticId: optimisticAskId, role: 'user', text: `${question || (attachments.audioBase64 ? '🎤 Voice question' : 'PoE 2 Question')}${userShotNote}` });
+    thinkingEl = addThinkingBubble(shots.length ? `⏳ Analyzing your question + ${shots.length} screenshot${shots.length === 1 ? '' : 's'}...` : '⏳ Asking your configured AI model...');
 
-    $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
-    $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
-    $('ask-last-answer-box').classList.remove('hidden');
-    const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
-    appendAskChatMessage({ role: 'user', text: `${res.transcript || question || 'PoE 2 Question'}${userShotNote}` });
-    appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
-    notifyAiResponseReady({
-      badge: `✨ ${badge}`,
-      meta: res.model || '',
-      preview: res.tldr || res.answer || '',
-      targetTab: 'ask',
-    });
-    $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
-    $('ask-save-kb-btn').textContent = res.answeredFromKb
-      ? '✓ Already in Knowledge Base'
-      : res.queuedToInbox
-        ? '⏳ Waiting for Agent Reply...'
-        : '★ Save to Knowledge Base';
+    try {
+      const res = await localFetch('/api/ask', {
+        method: 'POST',
+        body: JSON.stringify({
+          question,
+          zone: reqZone,
+          characterName,
+          lookupCharacterName: getShownCharacterName(),
+          buildCard: getEffectiveBuildContext(),
+          itemText: [attachments.itemText, ...chips.map((c) => c.itemText)].filter(Boolean).join('\n\n'),
+          screenshots: shots,
+          audioBase64: attachments.audioBase64,
+          audioMimeType: attachments.audioMimeType,
+        }),
+      });
+      thinkingEl?.remove();
 
-    if (state.clientConfig?.voiceTldrEnabled && res.tldr && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(res.tldr);
-        u.rate = 1.08;
-        u.volume = 0.65;
-        window.speechSynthesis.speak(u);
-      } catch { /* ignore */ }
+      if (res.needsSetup) {
+        reportUnanswered('AI Not Set Up Yet', 'No API key is saved yet, so your question was not sent. Add one in AI Setup.');
+        switchTab('aiSetup');
+        return;
+      }
+      if (res.queuedToInbox) {
+        updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { questionId: res.questionId });
+        // A quick agent can answer before the app hears that its question was filed.
+        if (loadAskChatStore().active.some((m) => m.sourceQuestionId === res.questionId)) {
+          $('ask-status').classList.add('hidden');
+          return;
+        }
+      }
+
+      const badge = res.answeredFromKb
+        ? 'Personal KB (Instant · $0)'
+        : res.queuedToInbox
+          ? `🤖 Local Agent Inbox (${res.questionId})`
+          : `${res.provider.toUpperCase()} · ${res.model}`;
+      // What was typed next to a recording belongs to the question too.
+      const asked = res.transcript && res.transcript !== question ? `${question} ${res.transcript}`.trim() : question;
+      state.lastAskQA = {
+        title: (asked || `${reqZone || 'PoE2'} Note`).slice(0, 72),
+        body: res.answer,
+        zone: reqZone,
+        characterName,
+        tsMs: Date.now(),
+      };
+
+      $('ask-last-title').textContent = `${badge} — ${state.lastAskQA.title}`;
+      $('ask-last-body').innerHTML = renderCleanMarkdown(res.answer) + renderGroundingHtml(res);
+      $('ask-last-answer-box').classList.remove('hidden');
+      if (asked !== question) updateAskChatMessage((m) => m.optimisticId === optimisticAskId, { text: `${asked}${userShotNote}` });
+      appendAskChatMessage({ role: 'assistant', badge, meta: res.model || '', text: res.answer || '', searchEntryPoint: res.searchEntryPoint, sources: res.sources });
+      notifyAiResponseReady({
+        badge: `✨ ${badge}`,
+        meta: res.model || '',
+        preview: res.tldr || res.answer || '',
+        targetTab: 'ask',
+      });
+      $('ask-save-kb-btn').disabled = Boolean(res.answeredFromKb || res.queuedToInbox);
+      $('ask-save-kb-btn').textContent = res.answeredFromKb
+        ? '✓ Already in Knowledge Base'
+        : res.queuedToInbox
+          ? '⏳ Waiting for Agent Reply...'
+          : '★ Save to Knowledge Base';
+
+      if (!res.queuedToInbox) speakAnswer(res.tldr, res.answer);
+
+      $('ask-status').classList.add('hidden');
+    } catch (err) {
+      reportUnanswered(err.code === 'INBOX_UNAVAILABLE' ? 'Question Not Sent' : 'Ask AI Error', err.message);
     }
-
-    if (state.askDraftId === submittedDraftId) {
-      if ($('ask-input').value.trim() === question) $('ask-input').value = '';
-      state.askAttachments = { itemText: '', screenshotBase64: null, screenshots: [], audioBase64: null, audioMimeType: 'audio/webm', audioDurationSec: 0 };
-      renderAskChips();
-    }
-    $('ask-status').classList.add('hidden');
-  } catch (err) {
-    thinkingEl?.remove();
-    $('ask-status').textContent = `Error: ${err.message}`;
-    showToast('Ask AI Error', err.message);
   } finally {
     state.askInFlight = false;
-    $('ask-send-btn').disabled = false;
+    if ($('ask-send-btn')) $('ask-send-btn').disabled = false;
     renderAskChips();
   }
 }
 
 // ==========================================
+// FORMS WITH A SAVE BUTTON
+// ==========================================
+// Such a form is filled again whenever its tab opens or the saved settings change. What the player changed in it stays
+// until it is saved or discarded: those fields are marked with data-edited. Fields that are drawn anew share the mark of
+// the data-edit-group around them.
+function isEdited(id) {
+  return Boolean($(id)?.dataset.edited);
+}
+
+function showUnsavedNote(form) {
+  $(`${form.id}-unsaved`).classList.toggle('hidden', !form.querySelector('[data-edited]'));
+}
+
+function markEdited(field) {
+  const form = field.closest?.('[data-edit-form]');
+  if (!form || field.hasAttribute('data-not-saved')) return;
+  (field.closest('[data-edit-group]') || field).dataset.edited = '1';
+  showUnsavedNote(form);
+}
+
+function clearEdits(form, fields = [...form.querySelectorAll('[data-edited]')]) {
+  for (const el of fields) delete el.dataset.edited;
+  showUnsavedNote(form);
+}
+
+function readField(el) {
+  if (el.hasAttribute('data-edit-group')) return JSON.stringify([...el.querySelectorAll('input, select')].map(readField));
+  return el.type === 'checkbox' ? el.checked : el.value;
+}
+
+function fillField(id, value) {
+  const el = $(id);
+  if (!el || isEdited(id)) return;
+  if (el.type === 'checkbox') el.checked = value;
+  else el.value = value;
+}
+
+// For the moment before a save. Call the returned function when the save worked: it ends the edits that were saved. What
+// the player changed in the meantime stays marked.
+function noteSentEdits(formId) {
+  const form = $(formId);
+  const sent = [...form.querySelectorAll('[data-edited]')].map((el) => [el, readField(el)]);
+  return () => clearEdits(form, sent.filter(([el, value]) => readField(el) === value).map(([el]) => el));
+}
+
+// ==========================================
 // AI SETUP TAB (MULTI-PROVIDER + LIVE MODELS!)
 // ==========================================
+// The features that can have an agent folder and a model of their own.
+const editedLocalSeats = new Set();
+const AI_FEATURES = ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach'];
+// What the player enters here belongs to the AI platform that was chosen at that moment.
+const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURES.map((fk) => `ai-ov-${fk}-model`)];
+
+const ollamaUrl = (value = $('ai-ollama-url').value) => String(value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434/v1';
+let savedKeyRevision = 0;
+const noLocalChat = 'No local chat models available. Install a chat model and fetch models again.';
+let localDiscovery;
+let savedLocalModels;
+function savedLocalCatalog() {
+  return savedLocalModels?.server === localServerKey(state.hubSettings?.ollamaBaseUrl) ? savedLocalModels.models : null;
+}
+function localModelAvailable(model) {
+  const models = savedLocalCatalog();
+  const key = ollamaModelKey(model);
+  // A partial refresh cannot invalidate a saved Council choice. Keep
+  // unconfirmed drafts and a genuinely empty server out of the picker.
+  return !models || models.some(row => ollamaModelKey(row.id) === key)
+    || Boolean(models.length && key && state.hubSettings?.modelCouncil?.slots?.some(slot =>
+      slot?.provider === 'ollama' && ollamaModelKey(slot.model) === key));
+}
+function discoverModels(provider, baseUrl, apiKey) {
+  const request = localFetch('/api/providers/models', {
+    method: 'POST', body: JSON.stringify({ provider, baseUrl, apiKey }),
+  });
+  if (provider === 'ollama') {
+    const discovery = { request, server: localServerKey(baseUrl), pending: true };
+    localDiscovery = discovery;
+    const finish = result => {
+      discovery.pending = false;
+      if (discovery === localDiscovery && discovery.server === localServerKey(state.hubSettings?.ollamaBaseUrl)) {
+        savedLocalModels = { server: discovery.server, models: result?.models };
+      }
+    };
+    request.then(finish, () => finish(null));
+  }
+  return request;
+}
+function selectedAiModel() {
+  const provider = $('ai-provider-select').value;
+  if (provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) return '';
+  return $('ai-model-select').value || state.hubSettings?.keyStatus?.[provider]?.model
+    || (state.hubSettings?.aiProvider === provider && state.hubSettings.aiModel) || state.providers.find((p) => p.id === provider)?.defaultModel || '';
+}
+
 function renderModelDropdown() {
   const select = $('ai-model-select');
   const filter = ($('ai-model-filter').value || '').trim().toLowerCase();
   const providerId = $('ai-provider-select').value;
-  const savedModel = state.hubSettings?.keyStatus?.[providerId]?.model || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
+  if (providerId === 'ollama') state.modelServer = localServerKey(ollamaUrl());
+  const newServer = providerId === 'ollama' && state.modelServer !== localServerKey(state.hubSettings?.ollamaBaseUrl);
+  const savedModel = state.hubSettings?.keyStatus?.[providerId]?.model || (state.hubSettings?.aiProvider === providerId && state.hubSettings.aiModel)
+      || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
+  const desired = (isEdited('ai-model-select') && select.value) || savedModel;
+  const available = state.providerModelsCache.ollama;
+  const currentModel = providerId === 'ollama' && (newServer || available?.length === 0) && !available?.some(m => ollamaModelKey(m.id) === ollamaModelKey(desired))
+    ? available?.[0]?.id || '' : desired;
 
-  const filtered = state.fetchedModels.filter((m) => {
+  const list = (state.providerModelsCache[providerId] || []).map(m =>
+    providerId === 'ollama' && currentModel && ollamaModelKey(m.id) === ollamaModelKey(currentModel)
+      ? { ...m, id: currentModel } : m).filter((m) => {
     if (!filter) return true;
     return `${m.id} ${m.label} ${m.description || ''}`.toLowerCase().includes(filter);
   });
+  // The filter only shortens the list. It never picks another model.
+  if (currentModel && !list.some((m) => m.id === currentModel)) list.unshift({ id: currentModel, label: `${currentModel} (Current)` });
 
   select.innerHTML = '';
-  const list = filtered.length ? filtered : (savedModel ? [{ id: savedModel, label: `${savedModel} (Saved)` }] : []);
-
-  let foundSaved = false;
   for (const m of list) {
     const opt = document.createElement('option');
     opt.value = m.id;
     opt.textContent = m.label || m.id;
-    if (m.id === savedModel) {
-      opt.selected = true;
-      foundSaved = true;
-    }
     select.appendChild(opt);
   }
-  if (savedModel && !foundSaved && filtered.length && !filter) {
-    const opt = document.createElement('option');
-    opt.value = savedModel;
-    opt.textContent = `${savedModel} (Current)`;
-    opt.selected = true;
-    select.prepend(opt);
-  }
+  select.value = currentModel;
 }
 
 function updateKeyStorageNotice() {
@@ -3032,60 +4689,70 @@ function updateKeyStorageNotice() {
 async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   const provider = $('ai-provider-select').value;
   const rawKey = $('ai-api-key-input').value.trim();
-  const baseUrl = $('ai-ollama-url').value.trim();
+  const baseUrl = ollamaUrl();
+  state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+  const reqSeq = state._modelFetchSeq;
 
   $('ai-fetch-models-btn').disabled = true;
   if (!silent) $('ai-models-status').textContent = 'Fetching live models...';
 
   try {
-    const res = await localFetch('/api/providers/models', {
-      method: 'POST',
-      body: JSON.stringify({
-        provider,
-        apiKey: rawKey || '__KEEP__',
-        baseUrl,
-      }),
-    });
-    state.fetchedModels = res.models || [];
+    const res = await discoverModels(provider, baseUrl, rawKey || '__KEEP__');
+    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
+    state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
     renderModelDropdown();
-    $('ai-models-status').textContent = `✓ Loaded ${state.fetchedModels.length} available models`;
+    renderPublicCouncilSettingsEditor();
+    syncInlineBuildCouncilControls();
+    $('ai-models-status').textContent = provider === 'ollama' && !state.providerModelsCache.ollama.length ? noLocalChat : `✓ Loaded ${state.providerModelsCache[provider].length} available models`;
   } catch (err) {
-    state.fetchedModels = [];
-    renderModelDropdown();
+    if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
+    if (provider === 'ollama') {
+      delete state.providerModelsCache.ollama;
+      renderModelDropdown();
+      renderPublicCouncilSettingsEditor();
+      syncInlineBuildCouncilControls();
+    }
     if (!silent) $('ai-models-status').textContent = err.message;
   } finally {
-    $('ai-fetch-models-btn').disabled = false;
+    if (reqSeq === state._modelFetchSeq) {
+      $('ai-fetch-models-btn').disabled = false;
+    }
   }
 }
 
-function syncProviderUiFields() {
+function syncProviderUiFields({ reloadModels = true } = {}) {
   const providerId = $('ai-provider-select').value;
   const meta = state.providers.find((p) => p.id === providerId);
   if (!meta) return;
 
   $('ai-provider-notes').textContent = meta.notes || '';
   $('ai-api-key-input').placeholder = meta.keyPlaceholder || 'Paste your API key...';
-  $('ai-api-key-input').value = '';
+  fillField('ai-api-key-input', '');
   $('ai-ollama-wrap').classList.toggle('hidden', providerId !== 'ollama');
   $('ai-key-wrap').classList.toggle('hidden', providerId === 'ollama');
   $('ai-gemini-search-wrap').classList.toggle('hidden', !meta.supportsSearchGrounding);
   $('ai-gemini-age-notice').classList.toggle('hidden', providerId !== 'gemini');
   updateKeyStorageNotice();
-  if ($('ai-default-effort')) $('ai-default-effort').value = state.hubSettings?.aiDefaultEffort || 'medium';
-  if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = state.hubSettings?.goalTriageMode || 'math';
-  if ($('build-goal-mode-select')) $('build-goal-mode-select').value = state.hubSettings?.goalTriageMode || 'math';
+  fillField('ai-default-effort', state.hubSettings?.aiDefaultEffort || 'medium');
+  fillField('ai-goal-triage-mode', state.hubSettings?.goalTriageMode || 'math');
   const ov = state.hubSettings?.aiFeatureOverrides || {};
-  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
-    if ($(`ai-ov-${fk}-model`)) $(`ai-ov-${fk}-model`).value = ov[fk]?.model || '';
-    if ($(`ai-ov-${fk}-effort`)) $(`ai-ov-${fk}-effort`).value = ov[fk]?.effort || '';
+  const savedGlobalProvider = state.hubSettings?.aiProvider || 'gemini';
+  for (const fk of AI_FEATURES) {
+    const entry = ov[fk] || {};
+    // A model that was saved for another platform is not used with this one.
+    const isForProvider = (entry.provider || savedGlobalProvider) === providerId;
+    fillField(`ai-ov-${fk}-model`, (isForProvider && entry.model) || '');
+    fillField(`ai-ov-${fk}-effort`, entry.effort || '');
   }
+  renderPublicCouncilSettingsEditor({ resetFromSettings: !isEdited('ai-council-settings-details') });
+  syncInlineBuildCouncilControls({ resetFromSettings: false });
 
   const st = state.hubSettings?.keyStatus?.[providerId];
   $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
-  $('ai-models-status').textContent = '';
-  state.fetchedModels = [];
   renderModelDropdown();
 
+  if (!reloadModels) return;
+  $('ai-models-status').textContent = '';
   if (st?.hasKey || !meta.requiresKey) {
     fetchModelsForSelectedProvider({ silent: true });
   }
@@ -3113,97 +4780,712 @@ function updateAgentTypeTip() {
   }
 }
 
+// Shows what is saved, except in fields the player is changing.
+function fillAiSetup({ reloadModels = true } = {}) {
+  const s = state.hubSettings;
+  if (!s) return;
+  syncAiModePanels(s.aiMode || 'agent-inbox');
+  $('ai-check-kb-first').checked = s.checkLocalKbFirst !== false;
+
+  fillField('agent-inbox-dir', s.agentInboxDir || state.agentInstructions?.inboxDir || '');
+  fillField('agent-answers-dir', s.agentAnswersDir || '');
+  fillField('agent-single-inbox-chk', s.agentSingleInbox !== false);
+  $('agent-feature-inboxes-wrap').classList.toggle('hidden', $('agent-single-inbox-chk').checked);
+  for (const fk of AI_FEATURES) fillField(`agent-feat-${fk}`, s.agentFeatureInboxes?.[fk] || '');
+  updateAgentTypeTip();
+
+  const sel = $('ai-provider-select');
+  if (sel.options.length === 0) {
+    for (const p of state.providers) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    }
+  }
+  if (!AI_PLATFORM_FIELDS.some(isEdited)) fillField('ai-provider-select', s.aiProvider || 'gemini');
+  fillField('ai-ollama-url', s.ollamaBaseUrl || 'http://127.0.0.1:11434/v1');
+  fillField('ai-gemini-search', s.geminiSearchGrounding !== false);
+  syncProviderUiFields({ reloadModels });
+}
+
+// Each AI mode has its own panel with a status line. The next time that everything can be read, the message goes.
+function showAiSetupLoadError(message) {
+  const intro = 'Could not load AI setup: ';
+  for (const id of ['ai-setup-status', 'agent-status-line']) {
+    if (message) $(id).textContent = `${intro}${message}`;
+    if ($(id).textContent.startsWith(intro)) $(id).classList.toggle('hidden', !message);
+  }
+}
+
 async function populateAiSetupTab() {
+  const isNewest = takeTicket('ai-setup');
   try {
     if (!state.providers.length) {
       const pRes = await localFetch('/api/providers');
       state.providers = pRes.providers || [];
     }
-    const [sRes, instRes, qRes] = await Promise.all([
-      localFetch('/api/settings'),
+    const [, instRes, qRes] = await Promise.all([
+      refreshHubSettings(),
       localFetch('/api/agent/instructions'),
       localFetch('/api/agent/questions'),
     ]);
-    state.hubSettings = sRes.settings;
+    if (!isNewest()) return;
     state.agentInstructions = instRes;
-    updateActiveProviderPill();
-
-    syncAiModePanels(state.hubSettings.aiMode || 'agent-inbox');
-    $('ai-check-kb-first').checked = state.hubSettings.checkLocalKbFirst !== false;
-
-    $('agent-inbox-dir').value = state.hubSettings.agentInboxDir || instRes.inboxDir || '';
-    $('agent-answers-dir').value = state.hubSettings.agentAnswersDir || '';
-    const singleInbox = state.hubSettings.agentSingleInbox !== false;
-    if ($('agent-single-inbox-chk')) $('agent-single-inbox-chk').checked = singleInbox;
-    if ($('agent-feature-inboxes-wrap')) $('agent-feature-inboxes-wrap').classList.toggle('hidden', singleInbox);
-    const featMap = state.hubSettings.agentFeatureInboxes || {};
-    for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach']) {
-      if ($(`agent-feat-${fk}`)) $(`agent-feat-${fk}`).value = featMap[fk] || '';
-    }
-    updateAgentTypeTip();
     const qs = qRes.questions || [];
     const openCount = qs.filter((q) => q.status === 'open').length;
     $('agent-queue-summary').textContent = `Local API: ${instRes.apiBaseUrl}/api/agent/instructions · ${openCount} open / ${qs.length} total inbox questions`;
-
-    const sel = $('ai-provider-select');
-    if (sel.options.length === 0) {
-      for (const p of state.providers) {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.textContent = p.name;
-        sel.appendChild(opt);
-      }
-    }
-    sel.value = state.hubSettings.aiProvider || 'gemini';
-    $('ai-ollama-url').value = state.hubSettings.ollamaBaseUrl || 'http://127.0.0.1:11434/v1';
-    $('ai-gemini-search').checked = state.hubSettings.geminiSearchGrounding !== false;
-    syncProviderUiFields();
+    fillAiSetup();
+    showAiSetupLoadError('');
   } catch (err) {
-    $('ai-setup-status').textContent = `Could not load AI setup: ${err.message}`;
-    $('ai-setup-status').classList.remove('hidden');
+    if (isNewest()) showAiSetupLoadError(err.message);
   }
 }
 
-async function saveAiSettings() {
-  const provider = $('ai-provider-select').value;
-  const rawKey = $('ai-api-key-input').value.trim();
-  const model = $('ai-model-select').value;
+const CURATED_COUNCIL_MODELS = {
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.8-pro'],
+  openai: ['gpt-5.4-mini', 'gpt-5.4', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+  anthropic: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'],
+  xai: ['grok-4.3', 'grok-4.7'],
+  openrouter: ['google/gemini-3.5-flash-lite', 'anthropic/claude-sonnet-5-6', 'openai/gpt-5.4-mini'],
+  ollama: ['llama3.2', 'qwen2.5:14b'],
+};
 
-  const aiFeatureOverrides = {};
-  for (const fk of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
-    aiFeatureOverrides[fk] = {
-      model: $(`ai-ov-${fk}-model`) ? $(`ai-ov-${fk}-model`).value.trim() : '',
-      effort: $(`ai-ov-${fk}-effort`) ? $(`ai-ov-${fk}-effort`).value : '',
-    };
+function getSelectableModelsForProvider(providerId, currentModel = '', inline = false) {
+  const catalog = inline ? savedLocalCatalog() : state.providerModelsCache.ollama;
+  if (providerId === 'ollama' && catalog) {
+    return catalog.map(({ id }) => ollamaModelKey(id) === ollamaModelKey(currentModel) ? currentModel : id);
   }
-  const goalTriageMode = $('ai-goal-triage-mode') ? $('ai-goal-triage-mode').value : 'math';
-  if ($('build-goal-mode-select')) $('build-goal-mode-select').value = goalTriageMode;
+  const out = [];
+  const seen = new Set();
+  const add = (id) => {
+    const clean = String(id || '').trim();
+    const key = providerId === 'ollama' ? ollamaModelKey(clean) : clean;
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  if (currentModel) add(currentModel);
+  const saved = state.hubSettings?.aiModels?.[providerId] || state.hubSettings?.keyStatus?.[providerId]?.model;
+  if (saved) add(saved);
+  const metaDef = state.providers.find((p) => p.id === providerId)?.defaultModel;
+  if (metaDef) add(metaDef);
+  const discovered = inline && providerId === 'ollama' ? catalog : state.providerModelsCache[providerId];
+  for (const m of (discovered || [])) {
+    add(typeof m === 'string' ? m : m?.id);
+  }
+  for (const m of (CURATED_COUNCIL_MODELS[providerId] || [])) add(m);
+  return out;
+}
 
-  const res = await localFetch('/api/settings', {
-    method: 'POST',
-    body: JSON.stringify({
-      aiMode: 'api',
-      aiProvider: provider,
-      aiModel: model,
-      apiKey: rawKey || '__KEEP__',
-      ollamaBaseUrl: $('ai-ollama-url').value.trim() || 'http://127.0.0.1:11434/v1',
-      geminiSearchGrounding: $('ai-gemini-search').checked,
-      checkLocalKbFirst: $('ai-check-kb-first').checked,
-      aiDefaultEffort: $('ai-default-effort') ? $('ai-default-effort').value : 'medium',
-      goalTriageMode,
-      aiFeatureOverrides,
-    }),
+function getInlineAvailableCouncilOptions(currentSlot = null) {
+  const opts = [];
+  const seen = new Set();
+  const providersList = state.providers.length
+    ? state.providers
+    : [
+        { id: 'gemini', badge: 'Gemini', defaultModel: 'gemini-3.5-flash-lite' },
+        { id: 'openai', badge: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
+        { id: 'anthropic', badge: 'Claude', defaultModel: 'claude-sonnet-5-6' },
+        { id: 'xai', badge: 'Grok', defaultModel: 'grok-4.3' },
+        { id: 'openrouter', badge: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
+        { id: 'ollama', badge: 'Local', defaultModel: 'llama3.2' },
+      ];
+  const pushOpt = (provider, model) => {
+    const cleanProv = String(provider || '').trim();
+    const cleanModel = String(model || '').trim();
+    if (!cleanProv || !cleanModel || (cleanProv === 'ollama' && !localModelAvailable(cleanModel))) return;
+    const key = `${cleanProv}::${cleanModel}`;
+    const identity = cleanProv === 'ollama' ? ollamaModelKey(key) : key;
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    const badge = providersList.find((p) => p.id === cleanProv)?.badge || cleanProv;
+    opts.push({ value: key, provider: cleanProv, model: cleanModel, label: `${badge} · ${cleanModel}` });
+  };
+  if (currentSlot?.provider && currentSlot?.model) pushOpt(currentSlot.provider, currentSlot.model);
+  const configuredSlots = state.hubSettings?.modelCouncil?.slots || [];
+  for (const s of configuredSlots) pushOpt(s?.provider, s?.model);
+  for (const p of providersList) {
+    const st = state.hubSettings?.keyStatus?.[p.id];
+    const hasAccess = p.id === 'ollama' || Boolean(st?.hasKey);
+    if (hasAccess || p.id === state.hubSettings?.aiProvider) {
+      for (const m of getSelectableModelsForProvider(p.id, st?.model || p.defaultModel, true).slice(0, 6)) {
+        pushOpt(p.id, m);
+      }
+    }
+  }
+  if (!opts.length) {
+    for (const p of providersList) pushOpt(p.id, p.defaultModel);
+  }
+  return opts;
+}
+
+function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
+  const editor = $('ai-council-slots-editor');
+  const countSel = $('ai-council-slot-count');
+  const arbSel = $('ai-council-arbiter-slot');
+  if (!editor || !countSel || !arbSel) return;
+  const mc = state.hubSettings?.modelCouncil || {
+    slotCount: 2,
+    arbiterSlotIndex: 0,
+    slots: [
+      { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' },
+      { provider: 'openai', model: 'gpt-5.4-mini', effort: 'high' },
+      { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
+      { provider: 'xai', model: 'grok-4.3', effort: 'medium' },
+      { provider: 'openrouter', model: 'google/gemini-3.5-flash-lite', effort: 'medium' },
+    ],
+  };
+  const slotCount = Math.max(1, Math.min(5, Number(!resetFromSettings && countSel.dataset.userEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  countSel.value = String(slotCount);
+  const prevArb = Math.max(0, Math.min(slotCount - 1, Number(!resetFromSettings && arbSel.dataset.userEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+
+  const providersList = state.providers.length
+    ? state.providers
+    : [
+        { id: 'gemini', name: 'Google Gemini', defaultModel: 'gemini-3.5-flash-lite' },
+        { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-5.4-mini' },
+        { id: 'anthropic', name: 'Anthropic Claude', defaultModel: 'claude-sonnet-5-6' },
+        { id: 'xai', name: 'xAI Grok', defaultModel: 'grok-4.3' },
+        { id: 'openrouter', name: 'OpenRouter', defaultModel: 'google/gemini-3.5-flash-lite' },
+        { id: 'ollama', name: 'Ollama Local', defaultModel: 'llama3.2' },
+      ];
+  const defaultModelForProvider = (pid) => {
+    const saved = state.hubSettings?.aiModels?.[pid] || state.hubSettings?.keyStatus?.[pid]?.model;
+    if (saved) return saved;
+    return providersList.find((p) => p.id === pid)?.defaultModel || '';
+  };
+
+  // Preserve unsaved edits across all 5 slots even when shrinking from 5 -> 2 -> 5,
+  // unless resetFromSettings is explicitly requested (e.g. immediately after saveAiSettings normalizes retired IDs).
+  if (resetFromSettings || !Array.isArray(state._draftCouncilSlots) || state._draftCouncilSlots.length !== 5) {
+    state._draftCouncilSlots = Array.from({ length: 5 }, (_, i) => ({
+      ...(mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' }),
+    }));
+  }
+  const currentDomSlots = [];
+  for (let i = 0; i < 5; i += 1) {
+    const pEl = resetFromSettings ? null : $(`ai-council-slot-${i}-provider`);
+    const mEl = resetFromSettings ? null : $(`ai-council-slot-${i}-model`);
+    const mCustomEl = resetFromSettings ? null : $(`ai-council-slot-${i}-model-custom`);
+    const eEl = resetFromSettings ? null : $(`ai-council-slot-${i}-effort`);
+    const draft = state._draftCouncilSlots[i] || mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const selectedModel = mEl
+      ? (mEl.value === '__custom__' ? (mCustomEl?.value.trim() || draft.model) : mEl.value.trim())
+      : draft.model;
+    const slotObj = {
+      provider: pEl ? pEl.value : draft.provider,
+      model: selectedModel,
+      effort: eEl ? eEl.value : draft.effort,
+    };
+    if (slotObj.provider === 'ollama') {
+      // A discovery response is not a selection. Preserve both saved IDs
+      // and edits while an incomplete list is on screen.
+      const empty = state.providerModelsCache.ollama?.length === 0;
+      const saved = mc.slots?.[i];
+      const sameServer = localServerKey(ollamaUrl()) === localServerKey(state.hubSettings?.ollamaBaseUrl);
+      if (editedLocalSeats.has(i)) slotObj.model = draft.model;
+      else if (empty) slotObj.model = '';
+      else if (sameServer && saved?.provider === 'ollama') slotObj.model = saved.model;
+    }
+    state._draftCouncilSlots[i] = slotObj;
+    currentDomSlots.push(slotObj);
+  }
+
+  editor.innerHTML = '';
+  arbSel.innerHTML = '';
+  for (let i = 0; i < slotCount; i += 1) {
+    const slot = currentDomSlots[i];
+    const row = document.createElement('div');
+    row.style.cssText = 'display:grid;grid-template-columns:52px 110px 1fr 82px;gap:5px;align-items:center;';
+    const provOpts = providersList.map((p) => `<option value="${escapeHtml(p.id)}"${p.id === slot.provider ? ' selected' : ''}>${escapeHtml(p.badge || p.name)}</option>`).join('');
+    const modelList = getSelectableModelsForProvider(slot.provider, slot.model);
+    const unavailable = slot.provider === 'ollama' && slot.model && !modelList.includes(slot.model);
+    const modelOpts = [
+      ...(unavailable ? ['<option selected disabled value="' + escapeHtml(slot.model) + '">' + escapeHtml(slot.model) + ' (unavailable)</option>'] : []),
+      ...modelList.map((m) => `<option value="${escapeHtml(m)}"${m === slot.model ? ' selected' : ''}>${escapeHtml(m)}</option>`),
+      `<option value="__custom__">Custom model ID…</option>`,
+    ].join('');
+    row.innerHTML = `
+      <strong>Slot ${i + 1}</strong>
+      <select id="ai-council-slot-${i}-provider">${provOpts}</select>
+      <div style="display:flex;gap:4px;min-width:0;">
+        <select id="ai-council-slot-${i}-model" style="flex:1;min-width:0;">${modelOpts}</select>
+        <input id="ai-council-slot-${i}-model-custom" type="text" class="hidden" value="${escapeHtml(slot.model || '')}" placeholder="Custom Model ID" style="flex:1;min-width:0;" />
+      </div>
+      <select id="ai-council-slot-${i}-effort">
+        <option value="">Default</option>
+        <option value="low"${slot.effort === 'low' ? ' selected' : ''}>Low</option>
+        <option value="medium"${slot.effort === 'medium' ? ' selected' : ''}>Medium</option>
+        <option value="high"${slot.effort === 'high' ? ' selected' : ''}>High</option>
+        <option value="xhigh"${slot.effort === 'xhigh' ? ' selected' : ''}>XHigh</option>
+        <option value="max"${slot.effort === 'max' ? ' selected' : ''}>Max</option>
+      </select>
+    `;
+    editor.appendChild(row);
+
+    const aOpt = document.createElement('option');
+    aOpt.value = String(i);
+    aOpt.textContent = `Slot ${i + 1} (${slot.provider} · ${slot.model || 'default'})`;
+    if (i === prevArb) aOpt.selected = true;
+    arbSel.appendChild(aOpt);
+
+    // Switching a slot's provider repopulates its model dropdown immediately with that provider's models!
+    const pSel = $(`ai-council-slot-${i}-provider`);
+    const mSel = $(`ai-council-slot-${i}-model`);
+    const mCust = $(`ai-council-slot-${i}-model-custom`);
+    const eSel = $(`ai-council-slot-${i}-effort`);
+    const syncSlotModel = (val) => {
+      state._draftCouncilSlots[i] = { provider: pSel.value, model: val, effort: eSel ? eSel.value : '' };
+      aOpt.textContent = `Slot ${i + 1} (${pSel.value} · ${val || 'default'})`;
+    };
+    if (pSel && mSel) {
+      pSel.addEventListener('change', () => {
+        const nextProv = pSel.value;
+        if (nextProv === 'ollama') editedLocalSeats.add(i);
+        else editedLocalSeats.delete(i);
+        const preferred = defaultModelForProvider(nextProv);
+        const nextModels = getSelectableModelsForProvider(nextProv, preferred);
+        const nextModel = nextModels.includes(preferred) ? preferred : nextModels[0] || '';
+        mSel.innerHTML = [
+          ...nextModels.map((m) => `<option value="${escapeHtml(m)}"${m === nextModel ? ' selected' : ''}>${escapeHtml(m)}</option>`),
+          `<option value="__custom__">Custom model ID…</option>`,
+        ].join('');
+        mSel.value = nextModel;
+        if (mCust) { mCust.value = nextModel; mCust.classList.add('hidden'); }
+        syncSlotModel(nextModel);
+      });
+      mSel.addEventListener('change', () => {
+        if (pSel.value === 'ollama') editedLocalSeats.add(i);
+        if (mSel.value === '__custom__') {
+          if (mCust) { mCust.classList.remove('hidden'); mCust.focus(); }
+          syncSlotModel(mCust?.value.trim() || '');
+        } else {
+          if (mCust) { mCust.classList.add('hidden'); mCust.value = mSel.value; }
+          syncSlotModel(mSel.value.trim());
+        }
+      });
+      mCust?.addEventListener('input', () => {
+        if (pSel.value === 'ollama') editedLocalSeats.add(i);
+        syncSlotModel(mCust.value.trim());
+      });
+      eSel?.addEventListener('change', () => {
+        const curModel = mSel.value === '__custom__' ? (mCust?.value.trim() || '') : mSel.value.trim();
+        syncSlotModel(curModel);
+      });
+    }
+  }
+  arbSel.value = String(prevArb);
+}
+
+function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
+  const countSel = $('build-council-count-select');
+  const arbSel = $('build-council-arbiter-select');
+  const pickersWrap = $('build-council-slot-pickers');
+  if (!countSel || !arbSel) return;
+  const mc = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
+  const slotCount = Math.max(1, Math.min(5, Number(!resetFromSettings && countSel.dataset.inlineEdited === '1' ? countSel.value : mc.slotCount) || 2));
+  countSel.value = String(slotCount);
+  const currentArb = Math.max(0, Math.min(slotCount - 1, Number(!resetFromSettings && arbSel.dataset.inlineEdited === '1' ? arbSel.value : mc.arbiterSlotIndex) || 0));
+
+  if (resetFromSettings || !Array.isArray(state._inlineCouncilSlots) || state._inlineCouncilSlots.length !== 5) {
+    state._inlineCouncilSlots = Array.from({ length: 5 }, (_, i) => ({
+      ...(mc.slots?.[i] || { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' }),
+    }));
+  }
+
+  arbSel.innerHTML = '';
+  if (pickersWrap) pickersWrap.innerHTML = '';
+  for (let i = 0; i < slotCount; i += 1) {
+    const s = state._inlineCouncilSlots[i] || mc.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `Slot ${i + 1}: ${s.provider} · ${(s.model || 'default').slice(0, 22)}`;
+    if (i === currentArb) opt.selected = true;
+    arbSel.appendChild(opt);
+
+    if (pickersWrap) {
+      const choices = getInlineAvailableCouncilOptions(s);
+      const curVal = `${s.provider}::${s.model}`;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;';
+      const unavailable = s.provider === 'ollama' && !localModelAvailable(s.model);
+      const modelOptionsHtml = (unavailable ? '<option value="" selected disabled>Local model unavailable</option>' : '') + choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+      row.innerHTML = `
+        <span class="small muted" style="min-width:44px;">Slot ${i + 1}:</span>
+        <select id="build-council-slot-${i}-model" style="width:auto;max-width:240px;padding:2px 6px;font-size:11px;">${modelOptionsHtml}</select>
+        <select id="build-council-slot-${i}-effort" style="width:auto;padding:2px 6px;font-size:11px;">
+          <option value="">Default</option>
+          <option value="low"${s.effort === 'low' ? ' selected' : ''}>Low</option>
+          <option value="medium"${s.effort === 'medium' ? ' selected' : ''}>Medium</option>
+          <option value="high"${s.effort === 'high' ? ' selected' : ''}>High</option>
+          <option value="xhigh"${s.effort === 'xhigh' ? ' selected' : ''}>XHigh</option>
+          <option value="max"${s.effort === 'max' ? ' selected' : ''}>Max</option>
+        </select>
+      `;
+      pickersWrap.appendChild(row);
+      const mEl = $(`build-council-slot-${i}-model`);
+      const eEl = $(`build-council-slot-${i}-effort`);
+      mEl?.addEventListener('change', () => {
+        const [prov, ...rest] = String(mEl.value || '').split('::');
+        const mod = rest.join('::');
+        state._inlineCouncilSlots[i] = { provider: prov || s.provider, model: mod || s.model, effort: eEl?.value || '' };
+        opt.textContent = `Slot ${i + 1}: ${state._inlineCouncilSlots[i].provider} · ${(state._inlineCouncilSlots[i].model || 'default').slice(0, 22)}`;
+      });
+      eEl?.addEventListener('change', () => {
+        state._inlineCouncilSlots[i] = { ...(state._inlineCouncilSlots[i] || s), effort: eEl.value };
+      });
+    }
+  }
+  arbSel.value = String(currentArb);
+}
+
+window.POE2_GET_ACTIVE_COUNCIL_SLOTS = () => {
+  const mc = state.hubSettings?.modelCouncil || { slots: [] };
+  const base = Array.isArray(state._inlineCouncilSlots) && state._inlineCouncilSlots.length === 5
+    ? state._inlineCouncilSlots
+    : (mc.slots || []);
+  return Array.from({ length: 5 }, (_, i) => {
+    const slot = base[i] || mc.slots?.[i] || { provider: 'gemini', model: 'gemini-3.5-flash-lite', effort: 'high' };
+    const mEl = $(`build-council-slot-${i}-model`);
+    const eEl = $(`build-council-slot-${i}-effort`);
+    if (mEl && mEl.value && mEl.value.includes('::')) {
+      const [prov, ...rest] = mEl.value.split('::');
+      return { provider: prov, model: rest.join('::'), effort: eEl ? eEl.value : slot.effort };
+    }
+    return { ...slot };
   });
-  state.hubSettings = res.settings;
-  updateKeyStorageNotice();
-  syncAiModePanels('api');
-  updateActiveProviderPill();
-  const st = state.hubSettings.keyStatus?.[provider];
-  $('ai-key-status').textContent = st?.hasKey ? `(Saved: ${st.masked})` : '(Not set)';
-  $('ai-api-key-input').value = '';
-  $('ai-setup-status').textContent = `✓ Saved! Active AI: ${provider} (${state.hubSettings.aiModel})`;
+};
+
+function collectModelCouncilFromEditor() {
+  const prev = state.hubSettings?.modelCouncil || { slotCount: 2, arbiterSlotIndex: 0, slots: [] };
+  const slotCount = Math.max(1, Math.min(5, Number($('ai-council-slot-count')?.value || prev.slotCount || 2)));
+  const arbiterSlotIndex = Math.max(0, Math.min(slotCount - 1, Number($('ai-council-arbiter-slot')?.value ?? prev.arbiterSlotIndex ?? 0)));
+  const slots = [];
+  for (let i = 0; i < 5; i += 1) {
+    const base = state._draftCouncilSlots?.[i] || prev.slots?.[i] || { provider: 'gemini', model: '', effort: 'high' };
+    const mEl = $(`ai-council-slot-${i}-model`);
+    const mCust = $(`ai-council-slot-${i}-model-custom`);
+    const modelVal = mEl
+      ? (mEl.value === '__custom__' ? (mCust?.value.trim() || base.model) : mEl.value.trim())
+      : base.model;
+    const saved = prev.slots?.[i];
+    let model = modelVal;
+    if (base.provider === 'ollama') {
+      model = !editedLocalSeats.has(i) && saved?.provider === 'ollama' ? saved.model : base.model || modelVal;
+    }
+    slots.push({
+      provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
+      model,
+      effort: $(`ai-council-slot-${i}-effort`) ? $(`ai-council-slot-${i}-effort`).value : base.effort,
+    });
+  }
+  return { enabled: true, slotCount, arbiterSlotIndex, slots };
+}
+
+async function saveAiSettings() {
+  const isLatestSave = takeTicket('ai-direct-save');
+  const address = ollamaUrl();
+  const chosenProvider = $('ai-provider-select').value;
+  const isCouncilEdited = isEdited('ai-council-settings-details');
+  const savedCouncil = state.hubSettings?.modelCouncil;
+  const council = isCouncilEdited ? collectModelCouncilFromEditor() : savedCouncil;
+  const activeSeats = council?.slots?.slice(0, council.slotCount) || [];
+  const selectedSeats = [...editedLocalSeats].filter(i => activeSeats[i]?.provider === 'ollama');
+  if (isCouncilEdited) {
+    for (const i of editedLocalSeats) {
+      if (i >= council.slotCount && savedCouncil?.slots?.[i]) council.slots[i] = savedCouncil.slots[i];
+    }
+  }
+  const server = localServerKey(address);
+  const savedServer = localServerKey(state.hubSettings?.ollamaBaseUrl);
+  const pending = localDiscovery?.pending && localDiscovery.server === server;
+  // An empty test server must not prevent unrelated cloud changes.
+  const isEditedAddress = isEdited('ai-ollama-url');
+  const usableAddress = isEditedAddress && !pending && state.modelServer === server && state.providerModelsCache.ollama?.length > 0;
+  const preferencesOnly = (isCouncilEdited || isEdited('ai-default-effort') || isEdited('ai-goal-triage-mode')
+      || isEdited('ai-gemini-search') || AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-effort')))
+    && selectedSeats.every(i => savedCouncil?.slots?.[i]?.provider === 'ollama' && activeSeats[i].model)
+    && !isEditedAddress
+    && !['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const localSetup = !preferencesOnly && (chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress);
+  const serverEdited = localSetup && isEditedAddress;
+  let catalog = localSetup ? state.providerModelsCache.ollama : null;
+  const pickedDefault = isEdited('ai-model-select');
+  const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
+  const localDefaultWasActive = state.hubSettings?.aiProvider === 'ollama';
+  // Editing only the spelling of the address is a no-op for model choices.
+  if (serverEdited && server === savedServer && !isEdited('ai-model-select') && !isEdited('ai-council-settings-details')
+      && !AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-model'))) catalog = null;
+  const isPlatformEdited = (serverEdited && chosenProvider === 'ollama') || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const aiFeatureOverrides = {};
+  for (const fk of AI_FEATURES) {
+    const override = {};
+    if (isEdited(`ai-ov-${fk}-model`)) {
+      override.model = $(`ai-ov-${fk}-model`).value.trim();
+      if (override.model) override.provider = chosenProvider;
+    }
+    if (isEdited(`ai-ov-${fk}-effort`)) override.effort = $(`ai-ov-${fk}-effort`).value;
+    if (Object.keys(override).length) aiFeatureOverrides[fk] = override;
+  }
+
+  const selectedFeatures = AI_FEATURES.filter(key => aiFeatureOverrides[key]?.provider === 'ollama');
+  const endSentEdits = noteSentEdits('ai-direct-panel');
+  // Only what the player changed: the rest of the form can show something older than what is saved.
+  const patch = {
+    ...(isPlatformEdited ? { aiProvider: chosenProvider } : {}),
+    ...(isPlatformEdited && (!serverEdited || $('ai-model-select').value) ? { aiModel: selectedAiModel() } : {}),
+    apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
+    aiFeatureOverrides,
+    ...(localSetup ? { ollamaSelections: { features: selectedFeatures, seats: selectedSeats } } : {}),
+    ...(serverEdited ? { ollamaBaseUrl: address } : {}),
+    ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
+    ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
+    ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
+    ...(isCouncilEdited ? { modelCouncil: council } : {}),
+  };
+  if (localSetup && (catalog || selectedSeats.length || pending || (serverEdited && server !== savedServer))) {
+    const wanted = [
+      chosenProvider === 'ollama' ? selectedAiModel() : state.hubSettings?.keyStatus?.ollama?.model,
+      ...AI_FEATURES.map(key => {
+        const override = state.hubSettings?.aiFeatureOverrides?.[key];
+        return chosenProvider === 'ollama' ? $('ai-ov-' + key + '-model').value
+          : (override?.provider || state.hubSettings.aiProvider) === 'ollama' ? override?.model : '';
+      }),
+      ...activeSeats.filter(slot => slot.provider === 'ollama').map(slot => slot.model),
+    ];
+    const known = new Set(catalog?.map(m => ollamaModelKey(m.id)));
+    const needsDiscovery = !catalog || (catalog.length && wanted.some(model => model && !known.has(ollamaModelKey(model))));
+    if (pending || needsDiscovery) {
+      // A later Fetch Models supersedes this discovery, even at the same address.
+      if (chosenProvider === 'ollama') {
+        state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+        $('ai-fetch-models-btn').disabled = false;
+      }
+      let request = pending && catalog ? localDiscovery.request : discoverModels('ollama', address, '__KEEP__');
+      while (true) {
+        const result = await request.catch(() => null);
+        if (!isLatestSave()) return;
+        if (localDiscovery.server !== server || localDiscovery.request === request) {
+          catalog = Array.isArray(result?.models) ? result.models : null;
+          break;
+        }
+        request = localDiscovery.request;
+      }
+      if (server === localServerKey(ollamaUrl())) {
+        if (catalog) state.providerModelsCache.ollama = catalog;
+        else delete state.providerModelsCache.ollama;
+        if ($('ai-provider-select').value === 'ollama') {
+          $('ai-models-status').textContent = !catalog ? 'Local server offline.' : !catalog.length ? noLocalChat
+            : '✓ Loaded ' + catalog.length + ' available models';
+        }
+      }
+    }
+    if (catalog?.length === 0) {
+      renderModelDropdown();
+      renderPublicCouncilSettingsEditor();
+      syncInlineBuildCouncilControls();
+      throw new Error(noLocalChat);
+    }
+    if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: address });
+  }
+  await saveHubSettings(patch);
+  if (!isLatestSave()) return;
+  if (catalog || (serverEdited && server !== savedServer)) savedLocalModels = { server, models: catalog || null };
+  savedKeyRevision++;
+  endSentEdits();
+  if (!isEdited('ai-council-settings-details')) editedLocalSeats.clear();
+  if (!localSetup && server !== savedServer && state.modelServer === server) delete state.providerModelsCache.ollama;
+  if (isCouncilEdited || (serverEdited && server !== savedServer)) {
+    $('build-council-count-select').dataset.inlineEdited = '0';
+    $('build-council-arbiter-select').dataset.inlineEdited = '0';
+    syncInlineBuildCouncilControls({ resetFromSettings: true });
+  } else if (catalog) {
+    // Keep temporary Coach choices, but follow corrections to unedited seats.
+    for (const [i, slot] of (state._inlineCouncilSlots || []).entries()) {
+      const before = savedCouncil?.slots?.[i];
+      const after = state.hubSettings.modelCouncil?.slots?.[i];
+      if (slot.provider === 'ollama' && before?.provider === 'ollama' && after
+          && ollamaModelKey(slot.model) === ollamaModelKey(before.model)) slot.model = after.model;
+    }
+  }
+  fillAiSetup({ reloadModels: false });
+  const { aiProvider, aiModel } = state.hubSettings;
+  const skippedAddress = !serverEdited && server !== savedServer && isEditedAddress;
+  const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
+    && !catalog.some(m => ollamaModelKey(m.id) === ollamaModelKey(previousDefault));
+  $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
+    + (skippedAddress ? '. The local server address was left unchanged because no chat models were confirmed.' : '')
+    + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
   $('ai-setup-status').classList.remove('hidden');
-  showToast('AI Settings Saved', `${provider} · ${state.hubSettings.aiModel}`);
+  showToast('AI Settings Saved', `${aiProvider} · ${aiModel}`);
+}
+
+// Receipts for agent replies that are safely stored in the app: question ID -> version of the reply.
+const ASK_DELIVERED_VERSIONS_KEY = 'poe2_public_delivered_ask_v2';
+const ASK_DELIVERED_MAX_RECEIPTS = 5000;
+
+function loadDurableDeliveredAskVersions() {
+  const receipts = new Map();
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ASK_DELIVERED_VERSIONS_KEY) || '{}');
+    for (const pair of Array.isArray(parsed?.entries) ? parsed.entries : []) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+        receipts.set(pair[0], pair[1]);
+      }
+    }
+  } catch { /* without receipts every reply is checked against what is already stored */ }
+  return receipts;
+}
+
+function saveDurableDeliveredAskVersions(receipts) {
+  try {
+    const entries = Array.from(receipts.entries()).slice(-ASK_DELIVERED_MAX_RECEIPTS);
+    localStorage.setItem(ASK_DELIVERED_VERSIONS_KEY, JSON.stringify({ entries }));
+  } catch { /* ignore */ }
+}
+
+function makeAskAnswerVersionKey(rec) {
+  return `${Number(rec?.answerRevision || 0)}|${String(rec?.answeredAt || '')}|${String(rec?.answer || '').length}|${String(rec?.answer || '').slice(0, 64)}`;
+}
+
+function isNewerAnswerVersion(versionKey, knownKey) {
+  if (!knownKey) return true;
+  const [revision, answeredAt] = versionKey.split('|');
+  const [knownRevision, knownAnsweredAt] = knownKey.split('|');
+  if (Number(revision) > 0 && Number(knownRevision) > 0) return Number(revision) > Number(knownRevision);
+  return (Date.parse(answeredAt) || 0) > (Date.parse(knownAnsweredAt) || 0);
+}
+
+// Puts an agent's reply in the Ask AI chat. Returns whether the saved chat has it.
+function showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay }) {
+  const store = loadAskChatStore();
+  const { archived } = store;
+  const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
+  const answeredMs = Date.parse(rec.answeredAt || '') || 0;
+  const messages = [...store.active, ...archived];
+  if (messages.some((m) => m?.role === 'assistant' && m.sourceQuestionId === questionId && m.answerVersionKey === versionKey)) return !unsavedAskChat;
+  // Up to v1.3.26 agent replies were saved without their question ID. One that was shown then gets its ID now,
+  // so that it stands for this question only.
+  const shownBefore = isReplay && messages.find((m) => m?.role === 'assistant' && !m.sourceQuestionId
+    && m.badge === badge && m.meta === (rec.zone || questionId) && m.text === rec.answer && Date.parse(m.ts) >= answeredMs);
+  if (shownBefore) {
+    Object.assign(shownBefore, { sourceQuestionId: questionId, answerVersionKey: versionKey });
+    return saveAskChatStore(store);
+  }
+
+  // A full archive keeps only newer messages than this one. It counts as delivered, or every start would offer it.
+  const oldestKeptMs = archived.length >= ASK_ARCHIVE_MAX_ARCHIVED ? Date.parse(archived.at(-1).ts || '') || 0 : 0;
+  if (isReplay && answeredMs && answeredMs < oldestKeptMs) return true;
+  if (!isReplay || !state.lastAskQA || answeredMs >= Number(state.lastAskQA.tsMs || 0)) {
+    state.lastAskQA = {
+      title: rec.title,
+      body: rec.answer,
+      zone: rec.zone || '',
+      characterName: rec.characterName || '',
+      tsMs: answeredMs || Date.now(),
+      sourceQuestionId: questionId || undefined,
+      ...(Number.isInteger(Number(rec.answerRevision)) && Number(rec.answerRevision) > 0
+        ? { answerRevision: Number(rec.answerRevision) }
+        : {}),
+    };
+    $('ask-last-title').textContent = `${badge} — ${rec.title}`;
+    $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
+    $('ask-last-answer-box').classList.remove('hidden');
+    $('ask-save-kb-btn').disabled = rec.kbSaved === true;
+    $('ask-save-kb-btn').textContent = rec.kbSaved === true ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
+  }
+  const isSaved = appendAskChatMessage({
+    role: 'assistant',
+    badge,
+    meta: rec.zone || questionId,
+    text: rec.answer,
+    ts: answeredMs ? rec.answeredAt : new Date().toISOString(),
+    sourceQuestionId: questionId || undefined,
+    answerVersionKey: versionKey,
+  });
+  if (!isReplay) {
+    notifyAiResponseReady({
+      badge: `${badge} Replied`,
+      meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${questionId}`,
+      preview: rec.tldr || rec.answer,
+      targetTab: 'ask',
+    });
+    speakAnswer(rec.tldr, rec.answer);
+  }
+  return isSaved;
+}
+
+// Replies to Build Coach questions, by question ID, as they are shown in the Ask AI chat.
+const coachAgentAnswers = new Map();
+
+// A Build Coach question that was asked in the Ask AI chat waits there for its answer, too.
+function showCoachAnswerInAsk(rec, { questionId, versionKey }) {
+  const answer = { meta: `🤖 ${rec.agentName || 'Local AI Agent'}`, text: rec.answer, answerVersionKey: versionKey };
+  coachAgentAnswers.set(questionId, answer);
+  updateAskChatMessage((m) => m.role === 'assistant' && m.sourceQuestionId === questionId, answer);
+}
+
+// Every reply from the player's own agents goes through here, whether it arrives live or is picked up later. Quick
+// Help and Shopper replies go to the character they were asked for, coach replies to that character's coach chat,
+// the rest to Ask AI. The receipt comes last, so a reply that could not be stored is offered again.
+async function deliverAgentAnswer(rec, { isReplay = false } = {}) {
+  if (!rec?.answer) return;
+  const receipts = state.deliveredAskQuestionVersions;
+  const questionId = String(rec.questionId || '').trim();
+  const versionKey = makeAskAnswerVersionKey(rec);
+  if (!isNewerAnswerVersion(versionKey, receipts.get(questionId))) return;
+
+  const bridge = window.POE2_BUILD_COACH_BRIDGE;
+  const hasOwner = Boolean(String(rec.characterName || '').trim());
+  const isFeatureReply = rec.feature === 'upgradeShopper' || rec.feature === 'goalTriage';
+  const isCoachReply = !isFeatureReply
+    && (rec.feature === 'buildCoach' || String(rec.zone || '').trim().toLowerCase() === 'build coach');
+  let isStored = false;
+  if (isCoachReply) isStored = await bridge?.receiveLocalAgentAnswer(rec, { isReplay });
+  else if (isFeatureReply && hasOwner) isStored = await bridge?.receiveFeatureAgentAnswer(rec, { isReplay });
+  else isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
+  // A coach reply that belongs to no coach chat is still shown.
+  if (isCoachReply && isStored === null) isStored = showAgentAnswerInAsk(rec, { questionId, versionKey, isReplay });
+  else if (isCoachReply && questionId) showCoachAnswerInAsk(rec, { questionId, versionKey });
+
+  if (!isStored) {
+    if (!isReplay) {
+      showToast('Agent Reply Not Saved', 'Your agent replied, but the app could not save the reply. It is still in your Agent Answers folder, and the app will try again the next time it starts.');
+    }
+    return;
+  }
+  // A newer version can have been stored while this one was being saved.
+  if (questionId && isNewerAnswerVersion(versionKey, receipts.get(questionId))) {
+    receipts.set(questionId, versionKey);
+    if (!isReplay) saveDurableDeliveredAskVersions(receipts);
+  }
+}
+
+// Picks up the replies that arrived while the app was closed or disconnected, oldest first.
+let agentAnswerReplay = Promise.resolve();
+
+function replayAgentAnswers() {
+  agentAnswerReplay = agentAnswerReplay.then(async () => {
+    try {
+      const { questions } = await localFetch('/api/agent/questions');
+      const answeredAtMs = (q) => Date.parse(q.answer.answeredAt || q.answeredAt || q.createdAt || '') || 0;
+      const answered = (questions || []).filter((q) => q?.status === 'answered' && q.answer)
+        .sort((a, b) => answeredAtMs(a) - answeredAtMs(b));
+      for (const q of answered) {
+        await deliverAgentAnswer({
+          ...q.answer,
+          questionId: q.answer.questionId || q.id,
+          feature: q.feature || q.answer.feature || '',
+          zone: q.zone || q.answer.zone || '',
+          title: q.answer.title || q.question || q.id,
+          answeredAt: q.answer.answeredAt || q.answeredAt || q.createdAt || '',
+          characterName: q.characterName || q.answer.characterName || '',
+        }, { isReplay: true });
+      }
+    } catch { /* the next connection tries again */ }
+    saveDurableDeliveredAskVersions(state.deliveredAskQuestionVersions);
+  });
 }
 
 function connectLocalEventStream() {
@@ -3213,42 +5495,12 @@ function connectLocalEventStream() {
   const tokenParam = state.localApiToken ? `?token=${encodeURIComponent(state.localApiToken)}` : '';
   const es = new EventSource(`${state.apiBase}/api/events${tokenParam}`);
   state.eventSource = es;
-  es.addEventListener('agent:answer', (ev) => {
-    try {
-      const rec = JSON.parse(ev.data);
-      const badge = `🤖 ${rec.agentName || 'Local AI Agent'}`;
-      const isCoachReply =
-        rec.feature === 'buildCoach' ||
-        String(rec.zone || '').trim().toLowerCase() === 'build coach';
-
-      if (isCoachReply && typeof window.POE2_BUILD_COACH_BRIDGE?.receiveLocalAgentAnswer === 'function') {
-        window.POE2_BUILD_COACH_BRIDGE.receiveLocalAgentAnswer(rec);
-        notifyAiResponseReady({
-          badge: `${badge} · Build Coach`,
-          meta: rec.title || `Answered ${rec.questionId || ''}`,
-          preview: rec.tldr || rec.answer || rec.title || '',
-          targetTab: 'build',
-        });
-        loadKbList();
-        return;
-      }
-
-      state.lastAskQA = { title: rec.title, body: rec.answer, zone: rec.zone || '' };
-      $('ask-last-title').textContent = `${badge} — ${rec.title}`;
-      $('ask-last-body').innerHTML = renderCleanMarkdown(rec.answer);
-      $('ask-last-answer-box').classList.remove('hidden');
-      $('ask-save-kb-btn').disabled = Boolean(rec.saveToKb);
-      $('ask-save-kb-btn').textContent = rec.saveToKb ? '✓ Auto-Saved to Knowledge Base' : '★ Save to Knowledge Base';
-
-      appendAskChatMessage({ role: 'assistant', badge, meta: rec.zone || rec.questionId || '', text: rec.answer || '' });
-      notifyAiResponseReady({
-        badge: `${badge} Replied`,
-        meta: rec.zone ? `Zone: ${rec.zone}` : `Answered ${rec.questionId}`,
-        preview: rec.tldr || rec.answer || rec.title || '',
-        targetTab: 'ask',
-      });
-      loadKbList();
-    } catch { /* ignore */ }
+  if (!state.deliveredAskQuestionVersions) state.deliveredAskQuestionVersions = loadDurableDeliveredAskVersions();
+  es.addEventListener('open', replayAgentAnswers);
+  replayAgentAnswers();
+  es.addEventListener('agent:answer', async (ev) => {
+    await deliverAgentAnswer(JSON.parse(ev.data));
+    loadKbList();
   });
 }
 
@@ -3271,11 +5523,14 @@ function safeOfficialPriceTradeUrl(raw) {
   } catch { return null; }
 }
 
+async function openTradePage(url) {
+  const res = await (api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url));
+  if (res?.ok === false && !res.superseded) showToast('Trade Did Not Open', res.error);
+}
+
 function openOfficialPriceTradeUrl(raw) {
   const url = safeOfficialPriceTradeUrl(raw);
-  if (!url) return;
-  if (api.openTradeUrl) return api.openTradeUrl(url);
-  return api.openExternal?.(url);
+  if (url) return openTradePage(url);
 }
 
 function setPriceManualOpen(open = true) {
@@ -3290,7 +5545,7 @@ function clearAutoPriceCard() {
   for (const id of ['price-auto-bands', 'price-auto-mode', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-open-btn', 'price-auto-comps-wrap']) {
     $(id)?.classList.add('hidden');
   }
-  for (const id of ['price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode']) {
+  for (const id of ['price-auto-disclosure', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode']) {
     const node = $(id);
     if (node) node.textContent = '';
   }
@@ -3334,7 +5589,7 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   const broadened = meta.usedRelaxedFallback === true || meta.usedCoreFallback === true || meta.usedOnlineFallback === true || Boolean(meta.rateLimitNote);
   const available = ['fastSellEx', 'fastSellDiv', 'fairMarketEx', 'fairMarketDiv', 'patientAskEx', 'patientAskDiv']
     .some(key => typeof band[key] === 'number' && Number.isFinite(band[key]) && band[key] >= 0);
-  const level = !available ? 'red' : reportedLevel === 'green' && broadened ? 'amber' : reportedLevel;
+  const level = !available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback ? 'red' : reportedLevel === 'green' && broadened ? 'amber' : reportedLevel;
   const sample = Number(confidence.sampleSize);
   const effective = Number(confidence.effectiveSampleSize);
   const parts = [league, meta.fromCache ? 'Cached estimate' : 'Live Trade estimate', confidence.reason];
@@ -3342,13 +5597,32 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   if (Number.isFinite(effective) && effective !== sample) parts.push(`${effective} effective sample after weighting`);
   if (Number.isFinite(meta.totalFound)) parts.push(`${meta.totalFound} total matches`);
   if (!meta.fromCache && Number.isFinite(meta.probesUsed) && meta.probesUsed > 0) parts.push(`${meta.probesUsed} search${meta.probesUsed === 1 ? '' : 'es'}`);
-  if (meta.usedCoreFallback === true) parts.push('Core-only comparable search');
+  if (meta.usedCoreFallback === true) parts.push('Base item comparison');
   if (meta.usedRelaxedFallback === true) parts.push('Broader comparable search');
   if (!available) parts.push('Price estimate unavailable');
   if (meta.rateLimitNote) parts.push(meta.rateLimitNote);
   const cooldown = autoPriceCooldownText(rateLimit);
   if (cooldown) parts.push(cooldown);
   showAutoPriceStatus(level, parts.filter(Boolean).join(' · '));
+  const disclosure = $('price-auto-disclosure');
+  if (!available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
+    const warning = !available ? (meta.totalFound > 0
+      ? meta.unmatchedUpgrades ? 'Listings matched, but their quality or runes could not be compared at a known cost.'
+        : meta.unconvertedListings ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
+        : 'No comparable listings matched the item’s base, rarity and modification state.'
+      : 'No matching listings found.')
+      : autoPrice.baseOnlyFallback ? 'Base price only. No item modifiers were checked.'
+      : 'No exact matches. This estimate uses a broader search.';
+    appendPriceAutoText(disclosure, 'strong', meta.statCatalogUnavailable
+      ? 'Trade could not load modifier details. ' + warning : warning, 'price-match-warning');
+  }
+  for (const [label, rows] of [['Checked in this price', autoPrice.includedCriteria],
+    ['Not included in this price', autoPrice.excludedModifiers]]) {
+    if (!rows?.length) continue;
+    appendPriceAutoText(disclosure, 'strong', label);
+    appendPriceAutoText(disclosure, 'div', rows.join(' · '));
+  }
+  if (autoPrice.excludedModifiers?.length) appendPriceAutoText(disclosure, 'small', 'Review these in Manual Mod Check below.');
   const confidenceEl = $('price-auto-confidence');
   if (confidenceEl && confidence.label && level === reportedLevel) confidenceEl.textContent = confidence.label;
 
@@ -3422,14 +5696,41 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   else if (!state.priceManualTouched) setPriceManualOpen(false);
 }
 
+/**
+ * Starts looking up another item or league. What still runs for the one before is stopped, in the hub too. `again`
+ * repeats the lookup after a change of the league. An item on screen has none, refreshShownItem() asks about it.
+ */
+function startPriceLookup(again = null) {
+  state.priceRequests?.abort();
+  state.priceRequests = new AbortController();
+  state.priceAutoSeq += 1;
+  state.priceSearchSeq += 1;
+  state.priceLookupAgain = again;
+  return ++state.priceParseSeq;
+}
+
+function getPriceLeague() {
+  return $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+}
+
+function clearTradeResults() {
+  state.lastTradeUrl = null;
+  for (const id of ['price-results-wrap', 'price-open-web-btn', 'price-trade-browser-hint']) $(id).classList.add('hidden');
+}
+
 async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   const autoSeq = ++state.priceAutoSeq;
-  const isCurrent = () => parseSeq === state.priceParseSeq && autoSeq === state.priceAutoSeq && state.parsedItem === item;
+  const activePriceLeague = () => $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  const isCurrent = () =>
+    parseSeq === state.priceParseSeq &&
+    autoSeq === state.priceAutoSeq &&
+    state.parsedItem === item &&
+    activePriceLeague() === league;
   clearAutoPriceCard();
   showAutoPriceStatus('', 'Checking comparable equipment on PoE 2 Trade…');
   try {
     const result = await localFetch('/api/trade/auto-price', {
-      method: 'POST', body: JSON.stringify({ rawText, item, league }),
+      method: 'POST', body: JSON.stringify({ rawText, item, league }), signal: state.priceRequests.signal,
     });
     if (!isCurrent()) return;
     if (!result?.ok || !result.autoPrice) throw new Error('No automatic price estimate was returned.');
@@ -3443,95 +5744,165 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
   }
 }
 
+const dangerFilterKey = (filter) => JSON.stringify([filter.name, filter.rules || []]);
+const NINJA_PRICE_MISSING = 'poe.ninja could not be reached, so its price is missing here.';
+const isNinjaUnavailable = (data) => data.ninjaUnavailable === true || data.ninjaMatch?.unavailable === true;
+
+function showPriceReadStatus(text) {
+  const bar = $('price-parse-status-bar');
+  bar.textContent = text;
+  bar.classList.toggle('hidden', !text);
+}
+
 async function loadPriceCheckItem(rawText) {
   openModal('price');
-  const seq = ++state.priceParseSeq;
-  state.priceSearchSeq += 1;
-  state.priceAutoSeq += 1;
+  await readPriceItem(rawText);
+}
+
+async function readPriceItem(rawText) {
+  const seq = startPriceLookup(() => readPriceItem(rawText));
   state.priceAutoEligible = false;
   state.priceManualTouched = false;
   state.parsedItem = null;
-  state.lastTradeUrl = null;
   clearAutoPriceCard();
+  clearTradeResults();
   setPriceManualOpen(true);
   $('price-content').classList.add('hidden');
   $('price-ritual-result')?.classList.add('hidden');
   $('price-search-btn').disabled = false;
-  $('price-results-wrap').classList.add('hidden');
-  $('price-open-web-btn').classList.add('hidden');
-  $('price-trade-browser-hint')?.classList.add('hidden');
   $('price-search-status').textContent = '';
-  const topStatus = $('price-parse-status-bar');
 
-  if (!rawText || !rawText.trim()) {
-    state.parsedItem = null;
-    state.lastTradeUrl = null;
-    if (topStatus) { topStatus.textContent = ''; topStatus.classList.add('hidden'); }
+  if (!rawText?.trim()) {
+    state.priceLookupAgain = null;
+    showPriceReadStatus('');
     $('price-empty').classList.remove('hidden');
-    $('price-content').classList.add('hidden');
     return;
   }
 
-  $('price-search-status').textContent = '⏳ Reading item stats & poe.ninja price...';
-  if (topStatus) {
-    topStatus.textContent = '⏳ Reading item stats & live poe.ninja price...';
-    topStatus.classList.remove('hidden');
-  }
+  showPriceReadStatus('⏳ Reading item stats & live poe.ninja price...');
   const activeFilter = getActiveDangerFilter();
+  const league = getPriceLeague();
   try {
-    const league = $('price-league-select')?.value || state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
     const data = await localFetch('/api/item/parse', {
       method: 'POST',
       body: JSON.stringify({ itemText: rawText, avoidMods: activeFilter.rules || [], league }),
+      signal: state.priceRequests.signal,
     });
     if (seq !== state.priceParseSeq) return;
-    $('price-search-status').textContent = '';
-    if (topStatus) { topStatus.textContent = ''; topStatus.classList.add('hidden'); }
-    renderParsedItem(data.item, data.waystoneDanger, activeFilter.name, data.craftEval, data.ninjaMatch);
+    state.priceLookupAgain = null;
+    showPriceReadStatus('');
+    renderParsedItem(data.item, data, activeFilter);
+    // The danger check does not wait for a slow Trade or poe.ninja. Their part is asked for once more.
+    if (data.tradeDataPending || isNinjaUnavailable(data)) refreshShownItem();
+    else recheckWaystone();
     state.priceAutoEligible = data.autoPriceEligible === true;
     if (state.priceAutoEligible) await runAutomaticRarePrice(rawText, data.item, league, seq);
   } catch (err) {
     if (seq !== state.priceParseSeq) return;
+    state.priceLookupAgain = null;
     state.parsedItem = null;
     $('price-empty').classList.remove('hidden');
     $('price-content').classList.add('hidden');
-    $('price-search-status').textContent = `Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`;
-    if (topStatus) {
-      topStatus.textContent = `⚠ Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`;
-      topStatus.classList.remove('hidden');
+    showPriceReadStatus(`⚠ Could not read item: ${err?.message || 'Paste a valid PoE 2 item copy (Ctrl+C in game).'}`);
+    showToast('Could Not Read Item', err?.message || `Hover a PoE 2 item and press ${getHotkeyDisplay('priceCheck')} (or paste Ctrl+C item text).`);
+  }
+}
+
+/**
+ * Asks the hub again about the item on screen: for another league or danger filter, or because Trade or poe.ninja were
+ * late. What the player has set in the Trade filters stays.
+ */
+async function refreshShownItem() {
+  const item = state.parsedItem;
+  if (!item?.raw) return;
+  const isNewest = takeTicket('shown-item');
+  const filter = getActiveDangerFilter();
+  const lacksVerdict = () => state.waystoneVerdictBy !== dangerFilterKey(filter);
+  if (lacksVerdict()) renderWaystoneVerdict({ isWaystone: item.isWaystone, checking: true }, filter);
+  const data = await localFetch('/api/item/parse', {
+    method: 'POST',
+    body: JSON.stringify({ itemText: item.raw, avoidMods: filter.rules || [], league: getPriceLeague() }),
+    signal: state.priceRequests.signal,
+  }).catch(() => null);
+  if (!isNewest() || state.parsedItem !== item) return;
+
+  if (state.tradeDataMissing) {
+    state.tradeDataMissing = !data || data.tradeDataPending === true;
+    if (!state.tradeDataMissing) {
+      // The same object, because a price request that is running belongs to it.
+      Object.assign(item, { tradeDataPending: undefined }, data.item);
+      renderItemHeader(item);
+      renderItemMods(item, data.craftEval);
     }
-    showToast('Could Not Read Item', err?.message || 'Hover a PoE 2 item and press Ctrl+D (or paste Ctrl+C item text).');
+    showItemModsNote(state.tradeDataMissing ? 'PoE 2 Trade did not send its list of modifiers, so none can be ticked. Check the item again in a moment.' : '');
+  }
+  if (data) {
+    state.ninjaPriceMissing = isNinjaUnavailable(data);
+    renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? NINJA_PRICE_MISSING : '');
+    renderWaystoneVerdict(data.waystoneDanger, filter);
+  } else {
+    if (state.ninjaPriceMissing) renderNinjaPrice(null, NINJA_PRICE_MISSING);
+    if (lacksVerdict()) renderWaystoneVerdict({ isWaystone: item.isWaystone, failed: true }, filter);
+  }
+}
+
+// The danger filter can be edited or switched while a waystone is on screen. Its verdict has to come from the filter in use.
+function recheckWaystone() {
+  if (state.parsedItem?.isWaystone && state.waystoneVerdictBy !== dangerFilterKey(getActiveDangerFilter())) refreshShownItem();
+}
+
+function onPriceLeagueChanged() {
+  if (state.priceLookupAgain) {
+    state.priceLookupAgain();
+    return;
+  }
+  startPriceLookup();
+  state.priceManualTouched = true;
+  clearAutoPriceCard();
+  clearTradeResults();
+  renderNinjaPrice(null);
+  $('price-search-status').textContent = '';
+  $('price-search-btn').disabled = false;
+  setPriceManualOpen(true);
+  if (state.priceAutoEligible) showAutoPriceStatus('amber', `League changed. Press ${getHotkeyDisplay('priceCheck')} or check the pasted item again for a new automatic estimate.`);
+  refreshShownItem();
+}
+
+// The entry of a league in a list. A league that the list does not know yet is added.
+function leagueOption(select, id, text = id) {
+  const known = [...select.options].find((opt) => opt.value.toLowerCase() === id.toLowerCase());
+  if (known) return known;
+  const opt = document.createElement('option');
+  opt.value = id;
+  opt.textContent = text;
+  select.appendChild(opt);
+  return opt;
+}
+
+// The Price and the Economy tab use the league from Settings, until the player picks another one there.
+function followSettingsLeague() {
+  const league = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
+  if (league === state.shownSettingsLeague) return;
+  state.shownSettingsLeague = league;
+  for (const [id, onChanged] of [['price-league-select', onPriceLeagueChanged], ['ninja-league-select', onNinjaLeagueChanged]]) {
+    const select = $(id);
+    const before = select.value;
+    select.value = leagueOption(select, league).value;
+    if (before && before !== select.value) onChanged();
   }
 }
 
 async function ensureLeaguesDropdown() {
-  const select = $('price-league-select');
-  if (select.options.length > 0) return;
+  if (state.priceLeaguesLoaded) return;
   try {
-    const data = await localFetch('/api/trade/leagues');
-    const defaultLeague = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-    for (const l of data.leagues || []) {
-      const opt = document.createElement('option');
-      opt.value = l.id;
-      opt.textContent = l.text;
-      if (l.id === defaultLeague) opt.selected = true;
-      select.appendChild(opt);
-    }
-  } catch {
-    const opt = document.createElement('option');
-    opt.value = 'Conquerors of Wraeclast';
-    opt.textContent = 'Conquerors of Wraeclast';
-    select.appendChild(opt);
-  }
+    const { leagues = [] } = await localFetch('/api/trade/leagues');
+    for (const l of leagues) leagueOption($('price-league-select'), l.id, l.text);
+    // Without Trade the hub only names the two permanent leagues. The next item asks again.
+    state.priceLeaguesLoaded = leagues.some((l) => !['Standard', 'Hardcore'].includes(l.id));
+  } catch { /* the league from Settings is there, and the next item asks again */ }
 }
 
-function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', craftEval = null, ninjaMatch = null) {
-  state.parsedItem = item;
-  state.waystoneDanger = waystoneDanger || null;
-  $('price-empty').classList.add('hidden');
-  $('price-content').classList.remove('hidden');
-  ensureLeaguesDropdown();
-
+function renderItemHeader(item) {
   const header = $('price-item-header');
   header.className = `item-header rarity-${(item.rarity || 'normal').toLowerCase().replace(/\s+/g, '-')}`;
   $('price-item-name').textContent = item.name || item.baseType || 'Unknown Item';
@@ -3562,43 +5933,30 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
   if (item.defences?.armour) addPill(`AR ${item.defences.armour}`);
   if (item.defences?.evasion) addPill(`EV ${item.defences.evasion}`);
   if (item.defences?.energyShield) addPill(`ES ${item.defences.energyShield}`);
-  if (item.corrupted) addPill('Corrupted', 'corrupted');
+  if (item.corrupted) addPill(item.twiceCorrupted ? 'Twice Corrupted' : 'Corrupted', 'corrupted');
+  if (item.mirrored) addPill('Mirrored');
+  if (item.sanctified) addPill('Sanctified');
+}
+
+function renderParsedItem(item, data, filter) {
+  const { craftEval } = data;
+  state.parsedItem = item;
+  state.tradeDataMissing = data.tradeDataPending === true;
+  $('price-empty').classList.add('hidden');
+  $('price-content').classList.remove('hidden');
+  ensureLeaguesDropdown();
+  renderItemHeader(item);
 
   $('price-min-tier-wrap').classList.toggle('hidden', !item.isWaystone);
   $('price-min-tier').value = item.isWaystone ? (item.waystoneTier || '') : '';
+  $('price-min-gem-level-wrap').classList.toggle('hidden', !item.gemLevel);
+  $('price-min-gem-level').value = item.gemLevel || '';
   $('price-min-dps-wrap').classList.toggle('hidden', !(item.weapon && item.weapon.totalDps));
   $('price-min-dps').value = '';
   $('price-min-ilvl').value = '';
 
-  const ninjaBanner = $('price-ninja-banner');
-  if (ninjaBanner) {
-    if (ninjaMatch) {
-      const unitHtml = formatCurrencyRateDisplay(ninjaMatch, ninjaMatch.divineExaltedRate);
-      const trendHtml = formatTrendBadge(ninjaMatch.changePct);
-      const stackHtml =
-        ninjaMatch.stackCount > 1
-          ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${ninjaMatch.stackCount}x):</strong> ${formatCurrencyRateDisplay(
-              { exaltedValue: ninjaMatch.stackTotalExalted, divineValue: ninjaMatch.stackTotalDivine },
-              ninjaMatch.divineExaltedRate
-            )}</div>`
-          : '';
-      ninjaBanner.innerHTML = `
-        <div>
-          <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml(ninjaMatch.categoryLabel || ninjaMatch.category)}):</strong> ${unitHtml} ${trendHtml}</div>
-          ${stackHtml}
-        </div>
-        <div class="form-actions">
-          <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
-        </div>
-      `;
-      ninjaBanner.classList.remove('hidden');
-      const chartBtn = $('price-ninja-chart-btn');
-      if (chartBtn && ninjaMatch.ninjaUrl) chartBtn.onclick = () => api.openExternal(ninjaMatch.ninjaUrl);
-    } else {
-      ninjaBanner.classList.add('hidden');
-      ninjaBanner.innerHTML = '';
-    }
-  }
+  state.ninjaPriceMissing = isNinjaUnavailable(data);
+  renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? '⏳ Still loading the poe.ninja price...' : '');
 
   const craftBanner = $('price-craft-banner');
   if (craftBanner) {
@@ -3611,10 +5969,56 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
     }
   }
 
-  const dangerIndexSet = new Set((waystoneDanger?.matches || []).map((m) => m.modIndex));
+  renderItemMods(item, craftEval);
+  showItemModsNote(state.tradeDataMissing ? '⏳ Still loading the list of modifiers from PoE 2 Trade. They can be ticked in a moment.' : '');
+  renderWaystoneVerdict(data.waystoneDanger, filter);
+}
+
+/** The poe.ninja price of the item on screen, or a note why there is none. */
+function renderNinjaPrice(match, note = '') {
+  const banner = $('price-ninja-banner');
+  const hasPrice = Boolean(match) && !note;
+  banner.classList.toggle('hidden', !hasPrice && !note);
+  banner.textContent = note;
+  if (!hasPrice) return;
+  const unitHtml = formatCurrencyRateDisplay(match, match.divineExaltedRate);
+  const trendHtml = formatTrendBadge(match.changePct);
+  const stackHtml =
+    match.stackCount > 1
+      ? `<div style="margin-top:3px;color:#f5d48e;"><strong>Stack Total (${match.stackCount}x):</strong> ${formatCurrencyRateDisplay(
+          {
+            exaltedValue: match.stackTotalExalted,
+            divineValue: match.stackTotalDivine,
+            originalValue: match.stackTotalOriginalValue,
+            originalCurrency: match.originalCurrency,
+            exaltedConversionVerified: match.exaltedConversionVerified,
+          },
+          match.divineExaltedRate
+        )}</div>`
+      : '';
+  banner.innerHTML = `
+    <div>
+      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
+      ${stackHtml}
+    </div>
+    <div class="form-actions">
+      <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
+    </div>
+  `;
+  if (match.ninjaUrl) $('price-ninja-chart-btn').onclick = () => openExternalLink(match.ninjaUrl);
+}
+
+function showItemModsNote(text) {
+  $('price-mods-note').textContent = text;
+  $('price-mods-note').classList.toggle('hidden', !text);
+}
+
+function renderItemMods(item, craftEval) {
   const highValueMap = new Map((craftEval?.highValueMods || []).map((h) => [h.modIndex, h.tag]));
+  const eligibleMod = (m) => Boolean(m.tradeStatId) && /^(explicit|fractured|crafted|desecrated)$/.test(m.type);
+  let eligibleIndex = 0;
   const hasAnyMatchedHighValue = (item.mods || []).some(
-    (m, i) => Boolean(m.tradeStatId) && highValueMap.has(i) && m.type === 'explicit'
+    (m, i) => eligibleMod(m) && highValueMap.has(i)
   );
   const modsEl = $('price-mods-list');
   modsEl.innerHTML = '';
@@ -3623,45 +6027,60 @@ function renderParsedItem(item, waystoneDanger, filterName = 'Active Filter', cr
   (item.mods || []).forEach((mod, idx) => {
     const row = document.createElement('div');
     const matched = Boolean(mod.tradeStatId);
-    const isDanger = dangerIndexSet.has(idx);
     const hvTag = highValueMap.get(idx) || null;
-    row.className = `mod-row ${matched ? '' : 'unmatched'} ${isDanger ? 'danger-mod' : ''} ${hvTag && !isDanger ? 'high-value-mod' : ''}`;
-    const autoCheck =
-      !isUnique &&
-      !item.isWaystone &&
-      matched &&
-      mod.type === 'explicit' &&
-      (hasAnyMatchedHighValue ? Boolean(hvTag) : idx < 3);
-    const tagShort = isDanger ? 'RISK' : mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
+    row.className = `mod-row ${matched ? '' : 'unmatched'}`;
+    row.dataset.tag = mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
+    const exactSockets = matched && mod.suggestedMax != null && mod.suggestedMin === mod.suggestedMax;
+    const autoCheck = exactSockets || (!isUnique && !item.isWaystone &&
+      (/^enchant\.stat_2954116742\|/.test(mod.tradeStatId) || (eligibleMod(mod) &&
+      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3))));
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
-      <span class="mod-tag ${mod.type}">${tagShort}</span>
-      <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag && !isDanger ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
+      <span class="mod-tag ${mod.type}">${row.dataset.tag}</span>
+      <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
       <input type="number" class="mod-min" data-mod-idx="${idx}" placeholder="min" value="${mod.suggestedMin ?? ''}" ${matched ? '' : 'disabled'} />
-      <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" ${matched ? '' : 'disabled'} />
+      <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" value="${mod.suggestedMax ?? ''}" ${matched ? '' : 'disabled'} />
     `;
     modsEl.appendChild(row);
   });
+}
 
-  const wsBanner = $('waystone-banner');
-  if (waystoneDanger && waystoneDanger.isWaystone) {
-    wsBanner.classList.remove('hidden', 'danger', 'safe');
-    const invalidCount = Array.isArray(waystoneDanger.invalidRules) ? waystoneDanger.invalidRules.length : 0;
-    if (waystoneDanger.dangerous) {
-      wsBanner.classList.add('danger');
-      $('waystone-banner-title').textContent = `⚠ DANGER WAYSTONE (${filterName}) — ${waystoneDanger.matches.length} Brick Mod(s)`;
-      $('waystone-banner-details').textContent = waystoneDanger.matches.map((m) => `• ${m.modText}`).join('   ');
-    } else if (invalidCount > 0) {
-      wsBanner.classList.add('danger');
-      $('waystone-banner-title').textContent = `⚠ DANGER FILTER INCOMPLETE (${filterName}) — ${invalidCount} invalid rule(s) skipped`;
-      $('waystone-banner-details').textContent = `Fix invalid regex rule(s) in Regex Creator: ${waystoneDanger.invalidRules.slice(0, 3).join(', ')}`;
-    } else {
-      wsBanner.classList.add('safe');
-      $('waystone-banner-title').textContent = `✓ SAFE WAYSTONE (${filterName}) — No brick mods matched`;
-      $('waystone-banner-details').textContent = 'Manage or switch saved danger filters anytime in Regex Creator.';
-    }
+/** What the danger filter says about the waystone on screen, as a banner and as marks on its modifiers. */
+function renderWaystoneVerdict(danger, filter) {
+  const riskIndexes = new Set((danger?.matches || []).map((m) => m.modIndex));
+  $('price-mods-list').querySelectorAll('.mod-row').forEach((row, idx) => {
+    const isRisk = riskIndexes.has(idx);
+    const highValueBadge = row.querySelector('.mod-hv-badge');
+    row.classList.toggle('danger-mod', isRisk);
+    row.classList.toggle('high-value-mod', Boolean(highValueBadge) && !isRisk);
+    highValueBadge?.classList.toggle('hidden', isRisk);
+    row.querySelector('.mod-tag').textContent = isRisk ? 'RISK' : row.dataset.tag;
+  });
+  state.waystoneVerdictBy = danger?.checking || danger?.failed ? '' : dangerFilterKey(filter);
+
+  const banner = $('waystone-banner');
+  const show = (tone, title, details) => {
+    banner.className = `waystone-banner ${tone}`;
+    $('waystone-banner-title').textContent = title;
+    $('waystone-banner-details').textContent = details;
+  };
+  const invalidRules = danger?.invalidRules || [];
+  if (!danger?.isWaystone) {
+    banner.classList.add('hidden');
+  } else if (danger.checking) {
+    show('', `⏳ Checking this waystone with ${filter.name}...`, '');
+  } else if (danger.failed) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'The danger filter could not be applied. Check the waystone again.');
+  } else if (danger.dangerous) {
+    show('danger', `⚠ DANGER WAYSTONE (${filter.name}) — ${danger.matches.length} Brick Mod(s)`, danger.matches.map((m) => `• ${m.modText}`).join('   '));
+  } else if (danger.unknown) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'Its modifiers could not be read, for example because it is not identified. Do not take it for safe.');
+  } else if (invalidRules.length) {
+    show('danger', `⚠ DANGER FILTER INCOMPLETE (${filter.name}) — ${invalidRules.length} invalid rule(s) skipped`, `Fix invalid regex rule(s) in Regex Creator: ${invalidRules.slice(0, 3).join(', ')}`);
+  } else if (!filter.rules?.length) {
+    show('', `WAYSTONE NOT CHECKED (${filter.name})`, 'This danger filter has no rules.');
   } else {
-    wsBanner.classList.add('hidden');
+    show('safe', `✓ SAFE WAYSTONE (${filter.name}) — No brick mods matched`, 'Manage or switch saved danger filters anytime in Regex Creator.');
   }
 }
 
@@ -3672,6 +6091,7 @@ async function runTradeSearch() {
   const searchSeq = ++state.priceSearchSeq;
   const searchedItem = state.parsedItem;
   const searchedLeague = $('price-league-select').value || 'Conquerors of Wraeclast';
+  clearTradeResults();
   $('price-search-status').textContent = '⏳ Searching PoE 2 Trade...';
   $('price-search-btn').disabled = true;
 
@@ -3681,6 +6101,7 @@ async function runTradeSearch() {
     const maxEl = document.querySelector(`.mod-max[data-mod-idx="${idx}"]`);
     return {
       tradeStatId: mod.tradeStatId,
+      tradeStatOption: mod.tradeStatOption,
       enabled: Boolean(cb && cb.checked),
       min: minEl ? minEl.value : '',
       max: maxEl ? maxEl.value : '',
@@ -3690,6 +6111,7 @@ async function runTradeSearch() {
   try {
     const res = await localFetch('/api/trade/search', {
       method: 'POST',
+      signal: state.priceRequests.signal,
       body: JSON.stringify({
         league: searchedLeague,
         item: searchedItem,
@@ -3699,6 +6121,7 @@ async function runTradeSearch() {
           matchBaseType: $('price-match-base').checked,
           minIlvl: $('price-min-ilvl').value,
           minWaystoneTier: $('price-min-tier').value,
+          minGemLevel: searchedItem.gemLevel ? $('price-min-gem-level').value : undefined,
           minDps: $('price-min-dps').value,
         },
       }),
@@ -3718,11 +6141,28 @@ async function runTradeSearch() {
       }).catch(() => {});
     }
     $('price-results-wrap').classList.remove('hidden');
-    $('price-search-status').textContent = `${res.total} total matches`;
+    $('price-search-status').textContent = `${res.total} total matches${res.baseTypeBroadened ? ' (broadened across variants)' : res.hasMixedVariants ? ' (mixed normal/foil variants)' : ''}`;
 
-    $('price-summary-bar').textContent = res.summary
-      ? `Median: ${res.summary.median} ${res.summary.currency}  ·  Min: ${res.summary.min} ${res.summary.currency}  (Top ${res.summary.sampleSize} of ${res.total})`
-      : `No priced listings found (${res.total} total). Try unchecking a mod or lowering min rolls.`;
+    const summaryEl = $('price-summary-bar');
+    if (res.baseTypeBroadened || res.hasMixedVariants || res.warning) {
+      const warnPrefix = `⚠ ${res.warning || 'Search results include multiple variants of this Unique.'}`;
+      if (res.exactVariantSummary) {
+        const exactLabel = res.exactCohortLabel || (
+          res.hasMixedVariants && !res.baseTypeBroadened
+            ? 'Standard (non-foil) listings'
+            : `Exact-base match (${searchedItem.baseType || 'variant'})`
+        );
+        summaryEl.textContent = `${warnPrefix}  |  ${exactLabel}: Median ${res.exactVariantSummary.median} ${res.exactVariantSummary.currency} · Min ${res.exactVariantSummary.min} ${res.exactVariantSummary.currency} (${res.exactVariantSummary.sampleSize} of the listings below)`;
+      } else if (res.summary) {
+        summaryEl.textContent = `${warnPrefix}  |  ${res.baseTypeBroadened || res.hasMixedVariants ? 'Mixed-variant sample: ' : ''}Median ${res.summary.median} ${res.summary.currency} · Min ${res.summary.min} ${res.summary.currency} (Top ${res.summary.sampleSize} of ${res.total})`;
+      } else {
+        summaryEl.textContent = `${warnPrefix}  |  ${res.listings?.length ? 'So there is no median price' : 'No listings found'} (${res.total} total).`;
+      }
+    } else if (res.summary) {
+      summaryEl.textContent = `Median: ${res.summary.median} ${res.summary.currency}  ·  Min: ${res.summary.min} ${res.summary.currency}  (Top ${res.summary.sampleSize} of ${res.total})`;
+    } else {
+      summaryEl.textContent = `No priced listings found (${res.total} total). Try unchecking a mod or lowering min rolls.`;
+    }
 
     const listEl = $('price-listings');
     listEl.innerHTML = '';
@@ -3740,16 +6180,35 @@ async function runTradeSearch() {
       const riskPill = pfr
         ? `<span class="pricefix-pill ${escapeHtml(pfr.level || 'low')}" title="${escapeHtml(`Estimated ${pfr.score}% chance this Whisper-Only listing is price fixing.\n${(pfr.reasons || []).map((r) => `• ${r}`).join('\n')}`)}">${pfr.score >= 45 ? '⚠' : '✓'} ${pfr.score}% ${pfr.score >= 70 ? 'Price-Fix Risk' : pfr.score >= 45 ? 'Fix Risk' : 'Risk'}</span>`
         : '';
+      const variantLabels = [];
+      if (l.isFoil) variantLabels.push('Foil');
+      if (l.twiceCorrupted) variantLabels.push('Twice Corrupted');
+      if (l.mirrored) variantLabels.push('Mirrored');
+      if (l.sanctified) variantLabels.push('Sanctified');
+      if (l.variant && !variantLabels.some((v) => v.toLowerCase() === String(l.variant).toLowerCase())) {
+        variantLabels.push(String(l.variant));
+      }
+      if (l.baseType && (res.baseTypeBroadened || /\b(?:runemastered|runeforged|foulborn|replica)\b/i.test(String(l.baseType)))) {
+        if (!variantLabels.some((v) => v.toLowerCase() === String(l.baseType).toLowerCase())) {
+          variantLabels.push(String(l.baseType));
+        }
+      }
+      const variantPill = variantLabels.length
+        ? `<span class="purchase-badge muted" title="Listing variant identity">${escapeHtml(variantLabels.join(' · '))}</span>`
+        : '';
       const actionLabel = hasWhisper ? 'Whisper' : targetListingUrl ? 'Open Trade ↗' : 'Unavailable';
       const ilvlHtml = l.ilvl ? `ilvl ${escapeHtml(String(l.ilvl))}` : '';
       const sellerHtml = targetListingUrl
         ? `<span class="listing-seller-link" style="cursor:pointer;text-decoration:underline dotted rgba(255,255,255,0.28);text-underline-offset:2px;" title="Open ${escapeHtml(l.seller)}'s listing on PoE 2 Trade">${escapeHtml(l.seller)}</span>`
         : `<span>${escapeHtml(l.seller)}</span>`;
+      const safePriceAmount = (l.amount !== null && l.amount !== undefined && l.amount !== '' && Number.isFinite(Number(l.amount)))
+        ? String(Number(l.amount))
+        : '?';
       row.innerHTML = `
-        <span class="listing-price">${l.amount ?? '?'} ${escapeHtml(l.currency)}</span>
+        <span class="listing-price">${escapeHtml(safePriceAmount)} ${escapeHtml(l.currency)}</span>
         <span class="muted">${ilvlHtml}</span>
         ${sellerHtml}
-        <span class="price-listing-badges">${purchasePill}${riskPill}</span>
+        <span class="price-listing-badges">${variantPill}${purchasePill}${riskPill}</span>
         <span class="muted">${escapeHtml(l.age)}</span>
         <button class="btn btn-secondary btn-sm" ${hasWhisper || targetListingUrl ? '' : 'disabled'}>${actionLabel}</button>
       `;
@@ -3761,8 +6220,7 @@ async function runTradeSearch() {
       }
       row.querySelector('button').onclick = async () => {
         if (hasWhisper) {
-          await api.copyClipboard(l.whisper);
-          showToast('Whisper Copied', 'Paste into PoE2 chat (Ctrl+V)');
+          if (await copyText(l.whisper)) showToast('Whisper Copied', 'Paste into PoE2 chat (Ctrl+V)');
         } else if (targetListingUrl) {
           await openOfficialPriceTradeUrl(targetListingUrl);
         }
@@ -3780,11 +6238,48 @@ async function runTradeSearch() {
 // ==========================================
 // CUSTOM REGEX FILTER CREATOR
 // ==========================================
+const MAX_SAVED_REGEXES = 10;
+
 function buildRegexString(incList = state.regexInc, excList = state.regexExc) {
   const parts = [];
   if (incList.length) parts.push(`"${incList.map((i) => i.token).join('|')}"`);
   if (excList.length) parts.push(`"!${excList.map((e) => e.token).join('|')}"`);
   return parts.join(' ');
+}
+
+// 'a|(b|c) d' -> ['a', '(b|c) d']
+function splitRegexTokens(text = '') {
+  const tokens = [''];
+  let depth = 0;
+  for (const part of text.match(/\\.|\[(?:\\.|[^\]\\])*\]|[^]/g) || []) {
+    if (part === '(') depth += 1;
+    if (part === ')') depth -= 1;
+    if (part === '|' && !depth) tokens.push('');
+    else tokens[tokens.length - 1] += part;
+  }
+  const compounds = (window.POE2_REGEX_CATALOG || []).flatMap((cat) => cat.subgroups || [])
+    .flatMap((sub) => sub.options || []).map((opt) => opt.token).filter((t) => t?.includes('|'))
+    .sort((a, b) => b.length - a.length);
+  const picks = [];
+  for (let i = 0; i < tokens.length;) {
+    const match = compounds.find((t) => tokens.slice(i, i + t.split('|').length).join('|') === t);
+    picks.push(match || tokens[i]);
+    i += match ? match.split('|').length : 1;
+  }
+  return picks.filter(Boolean);
+}
+
+// The builder takes over the picks of a saved regex, so that what it shows is also what "Save as Waystone Danger Filter"
+// saves. A regex it cannot take apart is only shown.
+function loadSavedRegex(regex) {
+  const toPicks = (part) => splitRegexTokens(part).map((token) => ({ label: token, token }));
+  const inc = toPicks(/"([^!"][^"]*)"/.exec(regex)?.[1]);
+  const exc = toPicks(/"!([^"]*)"/.exec(regex)?.[1]);
+  const isReadable = buildRegexString(inc, exc) === regex;
+  state.regexInc = isReadable ? inc : [];
+  state.regexExc = isReadable ? exc : [];
+  $('regex-limit-error').classList.add('hidden');
+  renderRegexOutputAndChips(regex);
 }
 
 function tryAddRegexToken(mode, item) {
@@ -3808,8 +6303,7 @@ function tryAddRegexToken(mode, item) {
   renderRegexOutputAndChips();
 }
 
-function renderRegexOutputAndChips() {
-  const str = buildRegexString();
+function renderRegexOutputAndChips(str = buildRegexString()) {
   $('regex-output').value = str;
   const counter = $('regex-char-count');
   counter.textContent = `${str.length} / 250`;
@@ -3851,6 +6345,31 @@ function renderDangerFilterDropdown() {
   }
 }
 
+async function saveDangerFilters(patch) {
+  let isSaved = true;
+  try {
+    await saveClientConfig(patch);
+  } catch (err) {
+    isSaved = false;
+    showToast('Danger Filter Not Saved', err.message);
+  }
+  renderDangerFilterDropdown();
+  recheckWaystone();
+  return isSaved;
+}
+
+async function saveRegexFavorites(savedRegexes) {
+  let isSaved = true;
+  try {
+    await saveClientConfig({ savedRegexes });
+  } catch (err) {
+    isSaved = false;
+    showToast('Favorites Not Saved', err.message);
+  }
+  renderRegexCreator();
+  return isSaved;
+}
+
 function renderRegexCreator() {
   renderDangerFilterDropdown();
   renderRegexOutputAndChips();
@@ -3858,16 +6377,19 @@ function renderRegexCreator() {
   const savedEl = $('regex-saved-list');
   savedEl.innerHTML = '';
   for (const fav of state.clientConfig?.savedRegexes || []) {
-    const b = document.createElement('button');
-    b.className = 'rx-chip';
-    b.textContent = `★ ${fav.name}`;
-    b.onclick = async () => {
-      $('regex-output').value = fav.regex;
-      $('regex-char-count').textContent = `${fav.regex.length} / 250`;
-      await api.copyClipboard(fav.regex);
-      showToast('Saved Regex Copied', fav.name);
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.innerHTML = `<button type="button" title="Copy this regex and load it into the builder">★ ${escapeHtml(fav.name)}</button><button type="button" class="regex-saved-remove" title="Remove this favorite">×</button>`;
+    c.querySelector('button').onclick = async () => {
+      loadSavedRegex(fav.regex);
+      if (await copyText(fav.regex)) showToast('Saved Regex Copied', fav.name);
     };
-    savedEl.appendChild(b);
+    c.querySelector('.regex-saved-remove').onclick = () => {
+      const list = state.clientConfig?.savedRegexes || [];
+      const index = list.findIndex((x) => x.name === fav.name && x.regex === fav.regex);
+      saveRegexFavorites(list.filter((_x, i) => i !== index));
+    };
+    savedEl.appendChild(c);
   }
 
   const acc = $('regex-catalog-accordion');
@@ -3932,13 +6454,16 @@ function renderRegexCreator() {
 // ==========================================
 // KNOWLEDGE BASE
 // ==========================================
-async function loadKbList(query = '') {
+async function loadKbList() {
+  const isNewest = takeTicket('kb-list');
+  const query = $('kb-search-input').value.trim();
   try {
-    const data = query ? await localFetch(`/api/kb/search?q=${encodeURIComponent(query)}`) : await localFetch('/api/kb');
+    const data = await localFetch(query ? `/api/kb/search?q=${encodeURIComponent(query)}` : '/api/kb');
+    if (!isNewest()) return;
     const entries = data.results || data.entries || [];
-    const archivedChat = (loadAskChatStore().archived || []).filter((m) => m.role === 'assistant');
+    const archivedChat = listArchivedAnswers();
     const filteredArchived = query
-      ? archivedChat.filter((m) => String(m.text || '').toLowerCase().includes(query.toLowerCase()))
+      ? archivedChat.filter((m) => `${m.question}\n${m.text || ''}`.toLowerCase().includes(query.toLowerCase()))
       : archivedChat;
     if (!query) $('kb-count-badge').textContent = entries.length + archivedChat.length;
     const list = $('kb-list');
@@ -3967,121 +6492,226 @@ async function loadKbList(query = '') {
           <span class="list-card-title">📦 Archived Chat · ${escapeHtml(m.badge || 'PoE 2 AI')}</span>
           <span class="pill">${escapeHtml(m.ts ? new Date(m.ts).toLocaleDateString() : 'Archived')}</span>
         </div>
-        <div class="list-card-body">${renderCleanMarkdown(m.text || '')}</div>
+        ${m.question ? `<div class="muted small">You asked: ${escapeHtml(m.question)}</div>` : ''}
+        <div class="list-card-body">${renderCleanMarkdown(m.text || '')}${renderGroundingHtml(m)}</div>
       `;
       list.appendChild(card);
     }
   } catch (err) {
-    $('kb-list').innerHTML = `<div class="muted">Error loading Knowledge Base: ${escapeHtml(err.message)}</div>`;
+    if (isNewest()) $('kb-list').innerHTML = `<div class="muted">Error loading Knowledge Base: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 // ==========================================
 // SETTINGS TAB
 // ==========================================
-function renderSettingsEditors(c) {
-  const hkWrap = $('quick-hotkeys-editor');
-  hkWrap.innerHTML = '';
-  (c.quickChatHotkeys || []).forEach((h, i) => {
-    const row = document.createElement('div');
-    row.className = 'mini-editor-row';
-    row.innerHTML = `
-      <input type="text" class="qhk-key" data-idx="${i}" value="${escapeHtml(h.key || '')}" placeholder="F5" />
-      <input type="text" class="qhk-cmd" data-idx="${i}" value="${escapeHtml(h.command || '')}" placeholder="/hideout, /deaths, /remaining..." />
-    `;
-    hkWrap.appendChild(row);
-  });
-
-  const wrWrap = $('whisper-replies-editor');
-  wrWrap.innerHTML = '';
-  (c.whisperOptions?.replies || []).forEach((r, i) => {
-    const row = document.createElement('div');
-    row.className = 'mini-editor-row';
-    row.innerHTML = `
-      <input type="text" class="wr-label" data-idx="${i}" value="${escapeHtml(r.label || '')}" placeholder="Button" />
-      <input type="text" class="wr-tpl" data-idx="${i}" value="${escapeHtml(r.template || '')}" placeholder="@{sender} 1 min!" />
-    `;
-    wrWrap.appendChild(row);
-  });
+function fillEditorRows(id, rows, toHtml) {
+  if (isEdited(id)) return;
+  $(id).innerHTML = (rows || []).map((entry) => `<div class="mini-editor-row">${toHtml(entry)}</div>`).join('');
 }
 
-function syncSlimModeControls(prefix, enabled) {
-  const checkbox = $(`${prefix}-slim-mode`);
-  if (checkbox) checkbox.checked = enabled;
+// The rows of an editor, each as the texts of its fields.
+function readEditorRows(id) {
+  return [...$(id).querySelectorAll('.mini-editor-row')].map((row) => [...row.querySelectorAll('input')].map((el) => el.value.trim()));
+}
+
+function readReplyEditor() {
+  return readEditorRows('whisper-replies-editor').map(([label, template]) => ({ label, template }));
+}
+
+function renderSettingsEditors(c) {
+  fillEditorRows('quick-hotkeys-editor', c.quickChatHotkeys, (h) => `
+    <input type="text" class="qhk-key" value="${escapeHtml(h.key || '')}" placeholder="F5" />
+    <input type="text" class="qhk-cmd" value="${escapeHtml(h.command || '')}" placeholder="/hideout, /deaths, /remaining..." />`);
+  fillEditorRows('whisper-replies-editor', c.whisperOptions?.replies, (r) => `
+    <input type="text" class="wr-label" value="${escapeHtml(r.label || '')}" placeholder="Button" />
+    <input type="text" class="wr-tpl" value="${escapeHtml(r.template || '')}" placeholder="@{sender} 1 min!" />`);
+}
+
+// Slim Mode stands for "Manual only" in the Build Lab. The player's own choice is kept and comes back afterwards.
+// Settings ("set") and the Starter Guide ("tut") each have both controls.
+function showLabMode(prefix) {
   const labMode = $(`${prefix}-pob-lab-mode`);
-  if (labMode) {
-    labMode.disabled = enabled;
-    if (enabled) labMode.value = 'manual';
-  }
+  const isSlim = $(`${prefix}-slim-mode`).checked;
+  labMode.disabled = isSlim;
+  labMode.value = isSlim ? 'manual' : labMode.dataset.own;
+}
+
+function fillSlimMode(prefix) {
+  const c = state.clientConfig || {};
+  const labMode = $(`${prefix}-pob-lab-mode`);
+  if (!isEdited(labMode.id)) labMode.dataset.own = (c.slimMode ? c.ownPobLabAutoMode : c.pobLabAutoMode) || 'town';
+  fillField(`${prefix}-slim-mode`, Boolean(c.slimMode));
+  showLabMode(prefix);
+}
+
+function readSlimMode(prefix) {
+  const labMode = $(`${prefix}-pob-lab-mode`);
+  return { slimMode: $(`${prefix}-slim-mode`).checked, pobLabAutoMode: labMode.value || labMode.dataset.own, ownPobLabAutoMode: labMode.dataset.own };
 }
 
 function applySlimModeConfig() {
   const enabled = Boolean(state.clientConfig?.slimMode);
   document.body.classList.toggle('slim-mode', enabled);
-  for (const prefix of ['tut', 'set']) syncSlimModeControls(prefix, enabled);
+  for (const prefix of ['tut', 'set']) fillSlimMode(prefix);
   buildAdvisor?.onSlimModeChanged?.();
 }
 
-async function populateSettingsForm() {
-  const c = state.clientConfig || (await api.getClientConfig());
+function fillTradeBrowsers(savedId = 'system') {
+  const sel = $('set-trade-browser');
+  const wanted = isEdited('set-trade-browser') ? sel.value : savedId;
+  const opts = [
+    { value: 'system', label: 'Normal Default Browser (Recommended)' },
+    { value: 'in-overlay', label: 'Inside PoE2 Companion Window (Sign in once, stays on top)' },
+    { value: 'auto-popup', label: 'Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)' },
+    ...(state.tradeBrowsers || []).map((b) => ({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Floating Popup)` : `${b.name} (Window)` })),
+  ];
+  // Until the browsers of this PC are known, the saved one has no name.
+  if (!state.tradeBrowsers && !opts.some((o) => o.value === wanted)) opts.push({ value: wanted, label: 'The browser you chose' });
+  sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
+  sel.value = opts.some((o) => o.value === wanted) ? wanted : 'system';
+}
+
+// Shows what is saved, except in fields the player is changing.
+function fillSettingsForm() {
+  const c = state.clientConfig || {};
   renderAutoCharacterStrip();
   renderSettingsEditors(c);
 
-  $('set-build-card').value = c.buildCard || '';
-  $('set-client-log').value = c.clientLogPath || '';
-  $('set-poe2-league').value = state.hubSettings?.poe2League || 'Conquerors of Wraeclast';
-  $('set-only-in-poe2').checked = c.onlyShowInPoe2 !== false;
-  if ($('set-autostart-poe2')) $('set-autostart-poe2').checked = Boolean(c.autoStartWithPoe2);
-  if ($('set-trade-autoclose')) $('set-trade-autoclose').checked = c.autoCloseTradePopup !== false;
-  if ($('set-pob-lab-mode')) $('set-pob-lab-mode').value = c.pobLabAutoMode || 'town';
-  syncSlimModeControls('set', Boolean(c.slimMode));
-  if ($('set-autoclose-pob')) $('set-autoclose-pob').checked = Boolean(c.autoClosePobAfterImport);
-  if ($('set-trade-browser')) {
-    const sel = $('set-trade-browser');
-    const savedPref = c.tradeBrowser || 'system';
-    sel.innerHTML = '';
-    const opts = [
-      { value: 'system', label: 'Normal Default Browser (Recommended)' },
-      { value: 'in-overlay', label: 'Inside PoE2 Companion Window (Sign in once, stays on top)' },
-      { value: 'auto-popup', label: 'Floating Browser Popup (Auto-Detect Chrome/Edge/Brave)' },
-    ];
-    if (api.getTradeBrowsers) {
-      try {
-        const info = await api.getTradeBrowsers();
-        for (const b of info?.browsers || []) {
-          opts.push({ value: b.id, label: b.supportsAppPopup ? `${b.name} (Floating Popup)` : `${b.name} (Window)` });
-        }
-      } catch { /* ignore */ }
-    }
-    for (const o of opts) {
-      const optEl = document.createElement('option');
-      optEl.value = o.value;
-      optEl.textContent = o.label;
-      sel.appendChild(optEl);
-    }
-    sel.value = opts.some((o) => o.value === savedPref) ? savedPref : 'system';
-  }
-  $('set-auto-check-updates-and-guides').checked = c.autoCheckUpdatesAndGuides !== false;
-  $('set-auto-pause').checked = c.autoPauseOnOpen !== false;
-  $('set-skip-pause-town').checked = c.skipPauseInTown !== false;
-  $('set-pause-key').value = c.pauseKey === 'p' ? 'p' : 'esc';
-  $('set-zone-enabled').checked = c.zoneGuideOptions?.enabled !== false;
-  $('set-zone-automin').checked = Boolean(c.zoneGuideOptions?.autoMinimizeInTown);
-  $('set-zone-campaign').checked = c.zoneGuideOptions?.showCampaignGuide !== false;
-  $('set-zone-rewards').checked = c.zoneGuideOptions?.showRewardsAdvisor !== false;
-  $('set-zone-exits').checked = c.zoneGuideOptions?.showExitTips !== false;
-  $('set-zone-boss').checked = c.zoneGuideOptions?.showBossTips !== false;
-  $('set-whisper-enabled').checked = c.whisperOptions?.enabled !== false;
-  $('set-whisper-trade-only').checked = Boolean(c.whisperOptions?.tradeOnly);
-  $('set-voice-tldr').checked = Boolean(c.voiceTldrEnabled);
+  fillField('set-build-card', c.buildCard || '');
+  fillField('set-client-log', c.clientLogPath || '');
+  fillField('set-poe2-league', state.hubSettings?.poe2League || 'Conquerors of Wraeclast');
+  fillField('set-only-in-poe2', c.onlyShowInPoe2 !== false);
+  fillField('set-autostart-poe2', Boolean(c.autoStartWithPoe2));
+  $('set-autostart-poe2').disabled = c.autoStartSupported === false;
+  fillField('set-trade-autoclose', c.autoCloseTradePopup !== false);
+  fillSlimMode('set');
+  fillField('set-autoclose-pob', Boolean(c.autoClosePobAfterImport));
+  fillTradeBrowsers(c.tradeBrowser);
+  fillField('set-auto-check-updates-and-guides', c.autoCheckUpdatesAndGuides !== false);
+  fillField('set-auto-pause', c.autoPauseOnOpen !== false);
+  fillField('set-skip-pause-town', c.skipPauseInTown !== false);
+  fillField('set-pause-key', c.pauseKey === 'p' ? 'p' : 'esc');
+  fillHotkeyFields();
+  fillField('set-zone-enabled', c.zoneGuideOptions?.enabled !== false);
+  fillField('set-zone-automin', Boolean(c.zoneGuideOptions?.autoMinimizeInTown));
+  fillField('set-zone-campaign', c.zoneGuideOptions?.showCampaignGuide !== false);
+  fillField('set-zone-rewards', c.zoneGuideOptions?.showRewardsAdvisor !== false);
+  fillField('set-zone-exits', c.zoneGuideOptions?.showExitTips !== false);
+  fillField('set-zone-boss', c.zoneGuideOptions?.showBossTips !== false);
+  fillField('set-whisper-enabled', c.whisperOptions?.enabled !== false);
+  fillField('set-whisper-trade-only', Boolean(c.whisperOptions?.tradeOnly));
+  fillField('set-voice-tldr', Boolean(c.voiceTldrEnabled));
+}
+
+async function populateSettingsForm() {
+  // The form is complete at once, because it can be saved at once. Looking for browsers can take a while.
+  fillSettingsForm();
+  try {
+    adoptClientConfig(await api.getClientConfig());
+    fillSettingsForm();
+    state.tradeBrowsers = (await api.getTradeBrowsers())?.browsers || [];
+    fillTradeBrowsers(state.clientConfig?.tradeBrowser);
+  } catch { /* what is known stays */ }
 }
 
 // ==========================================
 // INIT & EVENT WIRING
 // ==========================================
+// What fails in the background is tried again, each time after a longer wait. An app that starts together with Windows
+// can be faster than the network.
+const retryDelays = new Map();
+function retryLater(task) {
+  const delayMs = retryDelays.get(task) || 60 * 1000;
+  retryDelays.set(task, Math.min(delayMs * 2, 60 * 60 * 1000));
+  setTimeout(() => task(), delayMs);
+}
+
+// Gets newer guide data from GitHub, so that they need no new version of the app.
+function syncGuideQuietly() {
+  if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
+    localFetch('/api/campaign/sync', { method: 'POST' })
+      .then(() => populatePreviewZonesDropdown())
+      .catch(() => retryLater(syncGuideQuietly));
+  }
+}
+
+const HOTKEY_FIELDS = {
+  priceCheck: 'set-price-check-hotkey',
+  itemAsk: 'set-item-ask-hotkey',
+  screenAsk: 'set-screen-ask-hotkey',
+  bothAsk: 'set-both-ask-hotkey',
+};
+
+function isOwnHotkey(action) {
+  const c = state.clientConfig || {};
+  if (action === 'priceCheck') return Boolean(c.priceCheckHotkeyCustomized);
+  return Boolean(c.askHotkeysCustomized?.[action] || (c.hotkeys?.[action] && c.hotkeys[action] !== DEFAULT_HOTKEYS[action]));
+}
+
+// The value that stands for the saved key in Settings. Ask keys can be left to the app, which is ''.
+function getHotkeyFieldValue(action) {
+  if (action === 'priceCheck') return getEffectiveHotkey('priceCheck');
+  return isOwnHotkey(action) ? state.clientConfig.hotkeys[action] : '';
+}
+
+function explainPriceKey() {
+  const key = getEffectiveHotkey('priceCheck');
+  if (isOwnHotkey('priceCheck') || !['F2', DEFAULT_HOTKEYS.priceCheck].includes(key)) return 'You chose this key yourself, so it does not change on its own.';
+  if (key === 'F2') return 'It is F2 instead of Ctrl+D because of WASD movement in PoE 2.';
+  return state.clientConfig?.poe2WasdDetected === true
+    ? 'WASD movement is on in PoE 2, but F2 is already in use, so this key stays.'
+    : 'If you turn on WASD movement in PoE 2, it changes to F2, unless F2 is already in use.';
+}
+
+function fillHotkeyFields() {
+  for (const [action, id] of Object.entries(HOTKEY_FIELDS)) {
+    const select = $(id);
+    const options = Array.from(select.options || []);
+    const value = getHotkeyFieldValue(action);
+    const automatic = options.find((o) => o.value === '');
+    if (automatic) automatic.textContent = value ? 'Automatic' : `Automatic (${getHotkeyDisplay(action)})`;
+    if (!options.some((o) => o.value === value)) {
+      const own = document.createElement('option');
+      own.value = value;
+      own.textContent = `${formatHotkey(value)} (Custom)`;
+      select.appendChild(own);
+    }
+    fillField(id, value);
+  }
+  $('set-price-check-wasd-hint').textContent = explainPriceKey();
+  const problems = state.clientConfig?.hotkeyErrors || [];
+  $('hotkey-problems').textContent = problems.join('\n');
+  $('hotkey-problems').classList.toggle('hidden', !problems.length);
+}
+
+// Shows the keys that really work, wherever the page names one.
+function syncHotkeyUi() {
+  document.querySelectorAll('.price-hotkey-display').forEach((el) => { el.textContent = getHotkeyDisplay('priceCheck'); });
+  document.querySelectorAll('[data-hotkey]').forEach((el) => { el.textContent = getHotkeyDisplay(el.dataset.hotkey); });
+  document.querySelectorAll('[data-hotkey-title]').forEach((el) => { el.title = nameHotkeys(el.dataset.hotkeyTitle); });
+  fillHotkeyFields();
+  showWasdKeyNotice();
+}
+
+// Tells a player once that WASD movement made the app pick other keys. It waits for a window, or it would be missed.
+let isWasdNoticeShown = false;
+function showWasdKeyNotice() {
+  const c = state.clientConfig || {};
+  if (!c.wasdAutoSwitchedNoticePending || c.poe2WasdDetected !== true) isWasdNoticeShown = false;
+  else if ((state.modalOpen || state.tutorialOpen) && !isWasdNoticeShown) {
+    const names = { priceCheck: 'Price Check', itemAsk: 'Ask Item', screenAsk: 'Ask Screen', bothAsk: 'Ask Both' };
+    const changed = Object.keys(names).filter((action) => !isOwnHotkey(action) && getEffectiveHotkey(action) !== DEFAULT_HOTKEYS[action]);
+    if (!changed.length) return;
+    isWasdNoticeShown = true;
+    showToast('Other Keys Because of WASD Movement', `The usual ones would get in your way. From now on: ${changed.map((action) => `${names[action]} ${getHotkeyDisplay(action)}`).join(', ')}. You can change them in Settings.`);
+    saveClientConfig({ wasdAutoSwitchedNoticePending: false }).catch(() => {});
+  }
+}
+
 function updateLegalState(response) {
   if (response?.config) {
-    state.clientConfig = response.config;
+    adoptClientConfig(response.config);
     state.legalStatus = {
       ...state.legalStatus,
       accepted: Boolean(response.config.legalAcceptance?.accepted),
@@ -4193,64 +6823,77 @@ async function init() {
   await requireLegalAcceptance();
   state.apiBase = await api.getLocalApiUrl();
   if (api.getLocalApiToken) state.localApiToken = await api.getLocalApiToken();
-  state.clientConfig = await api.getClientConfig();
+  adoptClientConfig(await api.getClientConfig());
+  syncHotkeyUi();
   applySlimModeConfig();
-  let liveVer = '';
-  if (api.getAppVersion) {
-    try {
-      const ver = await api.getAppVersion();
-      if (ver && /^\d+\.\d+/.test(String(ver).trim())) {
-        liveVer = String(ver).trim();
-        state.appVersion = liveVer;
-      }
-    } catch { /* keep HTML fallback */ }
-  }
+  await readAppVersion();
   const footerVerEl = $('overlay-footer-version');
-  if (footerVerEl && liveVer) {
-    footerVerEl.textContent = `PoE2 Companion v${liveVer}`;
-  }
+  if (footerVerEl && state.appVersion) footerVerEl.textContent = `PoE2 Companion v${state.appVersion}`;
   state.autoCharacter = state.clientConfig.autoCharacter || null;
+  state.autoCharacterUnverified = !state.autoCharacter || state.autoCharacter.identityConfirmed === false;
+  try { state.characterSeen = localStorage.getItem(CHARACTER_SEEN_STORAGE_KEY) === '1'; } catch { /* ignore */ }
+  if (state.autoCharacter?.name) noteCharacterSeen();
   applyHudLayout();
+  // The overlay moves along when the game goes to another monitor.
+  window.addEventListener('resize', () => applyHudLayout());
   renderAutoCharacterStrip();
   initDragAndResize();
+  // First of all listeners, so that everything else already knows which field the player changed.
+  for (const type of ['input', 'change']) document.addEventListener(type, (e) => markEdited(e.target), true);
+  document.querySelectorAll('[data-discard]').forEach((btn) => btn.addEventListener('click', () => {
+    clearEdits($(btn.dataset.discard));
+    if (btn.dataset.discard === 'settings-form') fillSettingsForm();
+    else fillAiSetup();
+  }));
   if (typeof window.createBuildAdvisor === 'function') {
     buildAdvisor = window.createBuildAdvisor({
       api,
       state,
       hubFetch: localFetch,
+      resistanceAct, localModelAvailable, savedLocalCatalog,
       showToast,
+      copyText, addMessageCopyButtons,
       renderCleanMarkdown,
       renderGroundingHtml,
+      onSavedBuildLoaded: () => {
+        renderGuideTabIfOpen();
+        void adoptFirstBuildVerisium(getLoadedBuildCharacterName());
+        syncAskCoachWithBuild();
+      },
     });
     buildAdvisor.init();
   }
 
   try {
-    const [pRes, sRes] = await Promise.all([localFetch('/api/providers'), localFetch('/api/settings')]);
+    const [pRes, sRes] = await Promise.all([localFetch('/api/providers'), refreshHubSettings()]);
     state.providers = pRes.providers || [];
-    state.hubSettings = sRes.settings;
     updateActiveProviderPill();
+    syncInlineBuildCouncilControls();
+    // With a direct API key no question goes to a folder, so there is nothing to act on.
+    const folderProblems = sRes.settings.aiMode === 'api' ? [] : (sRes.agentInboxWarnings || []);
+    if (folderProblems.length) {
+      showToast('Agent Inbox Problem', `${folderProblems[0].message}${folderProblems.length > 1 ? ' Open AI Setup to see the other problems.' : ''}`);
+    }
   } catch { /* ignore */ }
 
   if (!state.clientConfig?.slimMode) loadKbList();
   await populatePreviewZonesDropdown();
   connectLocalEventStream();
-  // Quietly check GitHub once on startup for fresh Act 5 & Act 6 guide updates (no reinstall needed!)
-  if (state.clientConfig?.autoCheckUpdatesAndGuides !== false) {
-    localFetch('/api/campaign/sync', { method: 'POST' })
-      .then(() => populatePreviewZonesDropdown())
-      .catch(() => {});
-  }
+  syncGuideQuietly();
 
   $('active-provider-pill').addEventListener('click', () => switchTab('aiSetup'));
   document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $('beta-feedback-jump-btn')?.addEventListener('click', () => $('open-feedback-btn')?.click());
   $('close-btn').addEventListener('click', () => closeModal());
   $('open-feedback-btn').addEventListener('click', async () => {
-    const ver = await api.getAppVersion().catch(() => '1.1.2');
-    const body = encodeURIComponent(`**App Version:** v${ver}\n**Current Zone:** ${state.currentZone || 'Unknown'}\n\n### Idea or Bug Description\nDescribe your suggestion or issue here...`);
-    const url = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent('[Idea / Feedback] ')}&body=${body}`;
-    api.openExternal(url);
+    const ver = await readAppVersion();
+    openPublicFeedbackReviewModal({
+      kind: 'suggestion',
+      area: 'overlay',
+      severity: 'low',
+      title: 'Idea / Feedback',
+      detail: `**App Version:** ${ver ? `v${ver}` : 'Unknown'}\n**Current Zone:** ${state.currentZone || 'Unknown'}\n\n### Idea or Bug Description\nDescribe your suggestion or issue here...`,
+    });
   });
   function toggleZoneHudMinimize() {
     const currentlyMinimized = state.zoneHudManualMinimized || state.zoneHudAutoMinimized;
@@ -4296,36 +6939,29 @@ async function init() {
         return;
       }
     }
-    closeModal();
+    // The document-level transparent-window failsafe must not send a second
+    // dismissal and invalidate this click's pending focus return.
+    e.stopPropagation();
+    closeModal(false, true);
   });
   $('tutorial-shell').addEventListener('mousedown', (e) => { if (e.target === $('tutorial-shell')) closeTutorial(true); });
 
   // Tutorial wiring
   const slides = window.POE2_TUTORIAL_SLIDES || [];
+  const isLastSlide = () => state.tutorialSlideIdx === slides.length - 1;
   function renderTutorialSlide() {
     const slide = slides[state.tutorialSlideIdx];
     if (!slide) return;
-    $('tut-title').textContent = slide.title;
-    $('tut-subtitle').textContent = slide.subtitle;
-    const p1Prefs = $('tut-page1-prefs-wrap');
-    if (p1Prefs) {
-      const isP1 = state.tutorialSlideIdx === 0;
-      p1Prefs.classList.toggle('hidden', !isP1);
-      if (isP1) {
-        if ($('tut-autostart-poe2')) $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
-        if ($('tut-pob-lab-mode')) $('tut-pob-lab-mode').value = state.clientConfig?.pobLabAutoMode || 'town';
-        syncSlimModeControls('tut', Boolean(state.clientConfig?.slimMode));
-        const curAiMode = state.hubSettings?.aiMode === 'api' ? 'api' : 'agent-inbox';
-        if ($('tut-ai-mode-agent')) $('tut-ai-mode-agent').checked = curAiMode !== 'api';
-        if ($('tut-ai-mode-api')) $('tut-ai-mode-api').checked = curAiMode === 'api';
-        $('tut-ai-agent-info')?.classList.toggle('hidden', curAiMode === 'api');
-        $('tut-ai-api-info')?.classList.toggle('hidden', curAiMode !== 'api');
-      }
-    }
+    const subKey = (s) => nameHotkeys(String(s || '').replace('{{WASD_KEY_NOTE}}', ` <em>(${explainPriceKey()})</em>`), escapeHtml);
+    $('tut-title').textContent = nameHotkeys(slide.title);
+    $('tut-subtitle').textContent = nameHotkeys(slide.subtitle);
+    const isP1 = state.tutorialSlideIdx === 0;
+    $('tut-page1-prefs-wrap').classList.toggle('hidden', !isP1);
+    if (isP1) fillTutorialChoices();
     const vis = $('tut-visual');
-    vis.innerHTML = slide.svg || '';
+    vis.innerHTML = subKey(slide.svg || '');
     vis.classList.toggle('hidden', !slide.svg);
-    $('tut-bullets').innerHTML = (slide.bullets || []).map((b) => `<li>${b}</li>`).join('');
+    $('tut-bullets').innerHTML = (slide.bullets || []).map((b) => `<li>${subKey(b)}</li>`).join('');
     const actWrap = $('tut-action-wrap');
     if (slide.actionButton) {
       $('tut-action-btn').textContent = slide.actionButton.label;
@@ -4335,163 +6971,151 @@ async function init() {
       actWrap.classList.add('hidden');
     }
     $('tut-prev-btn').classList.toggle('hidden', state.tutorialSlideIdx === 0);
-    $('tut-skip-btn').classList.toggle('hidden', state.tutorialSlideIdx === slides.length - 1);
+    $('tut-skip-btn').classList.toggle('hidden', isLastSlide());
     $('tut-arrow-left').disabled = state.tutorialSlideIdx === 0;
-    $('tut-arrow-right').disabled = state.tutorialSlideIdx === slides.length - 1;
+    $('tut-arrow-right').disabled = isLastSlide();
     $('tut-page-label').textContent = `${state.tutorialSlideIdx + 1} / ${slides.length}`;
     $('tut-next-btn').textContent =
       state.tutorialSlideIdx === 0 ? 'Start Tutorial →'
-        : state.tutorialSlideIdx === slides.length - 1 ? 'Finish & Start Playing!' : 'Next →';
+        : isLastSlide() ? 'Finish & Start Playing!' : 'Next →';
 
     const dots = $('tut-dots');
     dots.innerHTML = '';
     slides.forEach((_s, idx) => {
       const d = document.createElement('span');
       d.className = `tut-dot ${idx === state.tutorialSlideIdx ? 'active' : ''}`;
-      d.onclick = () => { state.tutorialSlideIdx = idx; renderTutorialSlide(); };
+      d.onclick = () => showTutorialSlide(idx);
       dots.appendChild(d);
     });
+  }
+
+  function showTutorialSlide(idx) {
+    if (!slides[idx]) return;
+    state.tutorialSlideIdx = idx;
+    renderTutorialSlide();
   }
 
   function openTutorial(startIdx = 0) {
     closeModal(true);
     if (state.hudEditMode) setHudEditMode(false);
     state.tutorialOpen = true;
+    state.isGuideUnfinished = false;
     state.tutorialSlideIdx = startIdx;
     $('tutorial-shell').classList.remove('hidden');
     api.setInteractive(true);
     renderTutorialSlide();
   }
 
-  async function savePage1PrefsIfPresent() {
-    const p1Prefs = $('tut-page1-prefs-wrap');
-    if (!p1Prefs || p1Prefs.classList.contains('hidden')) return;
-    state.clientConfig = await api.saveClientConfig({
-      autoStartWithPoe2: Boolean($('tut-autostart-poe2')?.checked),
-      slimMode: Boolean($('tut-slim-mode')?.checked),
-      pobLabAutoMode: $('tut-slim-mode')?.checked ? 'manual' : ($('tut-pob-lab-mode')?.value || 'town'),
-    });
-    applySlimModeConfig();
-    const chosenAiMode = $('tut-ai-mode-api')?.checked ? 'api' : 'agent-inbox';
-    if (state.hubSettings && state.hubSettings.aiMode !== chosenAiMode) {
-      try {
-        const res = await localFetch('/api/settings', {
-          method: 'POST',
-          body: JSON.stringify({ aiMode: chosenAiMode }),
-        });
-        if (res?.settings) {
-          state.hubSettings = res.settings;
-          updateActiveProviderPill();
-        }
-      } catch { /* ignore */ }
+  function fillTutorialChoices() {
+    $('tut-autostart-poe2').disabled = state.clientConfig.autoStartSupported === false;
+    $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2) !== Boolean(state.clientConfig?.autoStartPending);
+    fillSlimMode('tut');
+    syncTutorialAiMode();
+  }
+
+  // Every choice on page 1 is saved at once, so turning the page cannot lose it.
+  async function saveTutorialChoice(patch) {
+    try {
+      const saved = await saveClientConfig(patch);
+      if (saved.autoStartFailed) showToast('Auto-Start Pending', 'Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.');
+    } catch (err) {
+      showToast('Setting Not Saved', err.message);
     }
+    applySlimModeConfig();
+    fillTutorialChoices();
+  }
+
+  function syncTutorialAiMode() {
+    const isApi = state.hubSettings?.aiMode === 'api';
+    if ($('tut-ai-mode-agent')) $('tut-ai-mode-agent').checked = !isApi;
+    if ($('tut-ai-mode-api')) $('tut-ai-mode-api').checked = isApi;
+    $('tut-ai-agent-info')?.classList.toggle('hidden', isApi);
+    $('tut-ai-api-info')?.classList.toggle('hidden', !isApi);
+  }
+
+  async function saveTutorialAiMode(aiMode) {
+    try {
+      await saveHubSettings({ aiMode });
+    } catch (err) {
+      showToast('AI Mode Not Changed', err.message);
+    }
+    syncTutorialAiMode();
   }
 
   async function closeTutorial(markSeen = true) {
     state.tutorialOpen = false;
     $('tutorial-shell').classList.add('hidden');
-    api.setInteractive(false);
+    // Another window that opens instead keeps the mouse.
+    if (!state.modalOpen && !state.hudEditMode) api.setInteractive(false);
+    if (!markSeen || state.clientConfig?.hasSeenTutorial) return;
     try {
-      await savePage1PrefsIfPresent();
-    } catch { /* ignore */ }
-    if (markSeen && !state.clientConfig?.hasSeenTutorial) {
-      try {
-        state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
-      } catch { /* ignore */ }
-    }
+      await saveClientConfig({ hasSeenTutorial: true });
+    } catch { /* the guide opens once more at the next start */ }
   }
+
+  // The guide gives way when the player goes elsewhere. Only its last page counts as having read it.
+  function interruptTutorial() {
+    state.isGuideUnfinished = !isLastSlide();
+    closeTutorial(isLastSlide());
+  }
+  closeStarterGuide = () => {
+    if (state.tutorialOpen) interruptTutorial();
+    if (state.isGuideUnfinished) showToast('Starter Guide Closed', 'Open it again with the ? Guide button in the main window.');
+    state.isGuideUnfinished = false;
+  };
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.tutorialOpen) closeTutorial(true);
+      if ($('feedback-review-modal') && !$('feedback-review-modal').classList.contains('hidden')) {
+        closeFeedbackReviewModal();
+      } else if (state.tutorialOpen) closeTutorial(true);
       else if (state.hudEditMode) setHudEditMode(false);
       else if (state.modalOpen) closeModal();
-    } else if (state.tutorialOpen && e.key === 'ArrowRight') {
-      if (state.tutorialSlideIdx < slides.length - 1) { state.tutorialSlideIdx++; renderTutorialSlide(); }
-    } else if (state.tutorialOpen && e.key === 'ArrowLeft') {
-      if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); }
+    } else if (state.tutorialOpen && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      // In a list or a group of options these keys change the option.
+      if (e.target?.matches?.('select, input[type="radio"]')) return;
+      showTutorialSlide(state.tutorialSlideIdx + (e.key === 'ArrowRight' ? 1 : -1));
     }
   });
 
   $('open-tutorial-btn').addEventListener('click', () => openTutorial(0));
   $('tut-close-btn').addEventListener('click', () => closeTutorial(true));
   $('tut-skip-btn').addEventListener('click', () => closeTutorial(true));
-  $('tut-prev-btn').addEventListener('click', () => { if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); } });
-  $('tut-arrow-left').addEventListener('click', () => { if (state.tutorialSlideIdx > 0) { state.tutorialSlideIdx--; renderTutorialSlide(); } });
-  $('tut-arrow-right').addEventListener('click', () => { if (state.tutorialSlideIdx < slides.length - 1) { state.tutorialSlideIdx++; renderTutorialSlide(); } });
+  $('tut-prev-btn').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx - 1));
+  $('tut-arrow-left').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx - 1));
+  $('tut-arrow-right').addEventListener('click', () => showTutorialSlide(state.tutorialSlideIdx + 1));
   $('tut-next-btn').addEventListener('click', async () => {
-    await savePage1PrefsIfPresent();
-    if (state.tutorialSlideIdx < slides.length - 1) {
-      state.tutorialSlideIdx++;
-      renderTutorialSlide();
-    } else {
-      state.clientConfig = await api.saveClientConfig({ hasSeenTutorial: true });
-      await closeTutorial(false);
-      showToast('Ready to Play!', 'Press Ctrl+D anytime to open, or set up your AI key in AI Setup.');
+    if (!isLastSlide()) {
+      showTutorialSlide(state.tutorialSlideIdx + 1);
+      return;
     }
+    await closeTutorial(true);
+    showToast('Ready to Play!', `Press ${getHotkeyDisplay('priceCheck')} anytime to open, or set up your AI key in AI Setup.`);
   });
-  $('tut-action-btn').addEventListener('click', async () => {
+  $('tut-action-btn').addEventListener('click', () => {
     const act = $('tut-action-btn').dataset.action;
-    if (act === 'try-hud-edit') {
-      await closeTutorial(false);
-      setHudEditMode(true);
-    } else if (act === 'open-ai-setup') {
-      await closeTutorial(true);
-      openModal('aiSetup');
-    }
+    if (act === 'try-hud-edit') setHudEditMode(true);
+    else if (act === 'open-ai-setup') openModal('aiSetup');
   });
-  const syncTutAiModePanels = async () => {
-    const isApi = Boolean($('tut-ai-mode-api')?.checked);
-    $('tut-ai-agent-info')?.classList.toggle('hidden', isApi);
-    $('tut-ai-api-info')?.classList.toggle('hidden', !isApi);
-    try {
-      const res = await localFetch('/api/settings', {
-        method: 'POST',
-        body: JSON.stringify({ aiMode: isApi ? 'api' : 'agent-inbox' }),
-      });
-      if (res?.settings) {
-        state.hubSettings = res.settings;
-        updateActiveProviderPill();
-      }
-    } catch { /* ignore */ }
-  };
-  $('tut-slim-mode')?.addEventListener('change', async (event) => {
-    const enabled = event.currentTarget.checked;
-    syncSlimModeControls('tut', enabled);
-    try {
-      state.clientConfig = await api.saveClientConfig({ slimMode: enabled, ...(enabled ? { pobLabAutoMode: 'manual' } : {}) });
-    } catch (error) {
-      showToast('Slim Mode setting not saved', String(error?.message || error));
-    }
-    applySlimModeConfig();
-  });
-  $('set-slim-mode')?.addEventListener('change', (event) => syncSlimModeControls('set', event.currentTarget.checked));
-  $('tut-ai-mode-agent')?.addEventListener('change', syncTutAiModePanels);
-  $('tut-ai-mode-api')?.addEventListener('change', syncTutAiModePanels);
+  for (const prefix of ['set', 'tut']) {
+    $(`${prefix}-slim-mode`).addEventListener('change', () => showLabMode(prefix));
+    $(`${prefix}-pob-lab-mode`).addEventListener('change', (e) => { e.target.dataset.own = e.target.value; });
+  }
+  for (const id of ['tut-slim-mode', 'tut-pob-lab-mode']) $(id).addEventListener('change', () => saveTutorialChoice(readSlimMode('tut')));
+  $('tut-autostart-poe2').addEventListener('change', (e) => saveTutorialChoice({ autoStartWithPoe2: e.target.checked }));
+  $('tut-ai-mode-agent')?.addEventListener('change', () => saveTutorialAiMode('agent-inbox'));
+  $('tut-ai-mode-api')?.addEventListener('change', () => saveTutorialAiMode('api'));
   $('tut-copy-agent-prompt-btn')?.addEventListener('click', async () => {
-    try {
-      const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
-      const prompt = typeof buildAgentCopyPrompt === 'function'
-        ? buildAgentCopyPrompt(inst, 'antigravity', null)
-        : `Please read ${inst?.apiBaseUrl || 'http://127.0.0.1:4829'}/api/agent/instructions and set up a local watcher for PoE2 Companion.`;
-      await api.copyClipboard(prompt);
-      flashButtonFeedback($('tut-copy-agent-prompt-btn'), '✓ Setup Prompt Copied!');
-      showToast('Agent Setup Prompt Copied!', 'Paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) to wire up automatically.');
-    } catch (err) {
-      showToast('Copy Error', err?.message || 'Could not load setup prompt.');
-    }
+    // The guide does not ask which agent the player has, so the prompt has no tip for a certain one.
+    if (!(await copyMainAgentPrompt(null))) return;
+    flashButtonFeedback($('tut-copy-agent-prompt-btn'), '✓ Setup Prompt Copied!');
+    showToast('Agent Setup Prompt Copied!', 'Paste it into your AI agent (Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor) to wire up automatically.');
   });
-  $('tut-open-aisetup-agent-btn')?.addEventListener('click', async () => {
-    await closeTutorial(true);
-    openModal('aiSetup');
-  });
-  $('tut-open-aisetup-api-btn')?.addEventListener('click', async () => {
-    await closeTutorial(true);
-    openModal('aiSetup');
-  });
+  $('tut-open-aisetup-agent-btn')?.addEventListener('click', () => openModal('aiSetup'));
+  $('tut-open-aisetup-api-btn')?.addEventListener('click', () => openModal('aiSetup'));
   document.querySelectorAll('.free-ai-key-link').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.url) api.openExternal(btn.dataset.url);
+      if (btn.dataset.url) openExternalLink(btn.dataset.url);
     });
   });
   api.onOpenTutorial(() => openTutorial(0));
@@ -4593,7 +7217,7 @@ async function init() {
     const url = String(extBtn.dataset.openExternal || '').trim();
     if (/^https?:\/\//i.test(url)) {
       e.preventDefault();
-      api.openExternal?.(url);
+      openExternalLink(url);
     }
   });
   document.querySelectorAll('.guide-subtab-btn').forEach((btn) => {
@@ -4613,7 +7237,7 @@ async function init() {
       renderPoE2GuideView();
       showToast('PoE2 Guide Updated!', 'Downloaded latest Acts 1–6 quest & boss data (no reinstall needed).');
     } catch (err) {
-      showToast('Using Built-In Guide', `Could not reach GitHub (${err.message}).`);
+      showToast('PoE2 Guide Not Updated', `The latest guide could not be downloaded from GitHub (${err.message}). The one you have stays in use.`);
     } finally {
       $('guide-sync-btn').disabled = false;
     }
@@ -4624,10 +7248,9 @@ async function init() {
   });
   $('hud-preview-zone-select').addEventListener('change', (e) => { if (e.target.value) loadZoneGuide(e.target.value, { recordVisit: false }); });
   $('hud-reset-btn').addEventListener('click', async () => {
-    state.clientConfig = await api.saveClientConfig({
+    await saveClientConfig({
       hudLayout: {
-        zoneGuide: { x: 18, y: 86, width: 375, height: 270, visible: true },
-        answerCard: { x: -410, y: 18, width: 390, height: 220, visible: true },
+        zoneGuide: { x: 18, y: 86, width: 375, height: 270, heightSet: false, visible: true },
         whisperBar: { x: 18, y: -155, width: 460, height: 125, visible: true },
         toastStack: { x: -380, y: -180, width: 360, height: 150, visible: true },
       },
@@ -4636,11 +7259,9 @@ async function init() {
     showToast('HUD Reset to Default!', 'All overlay widgets restored to default positions.');
   });
 
-  $('whisper-close-btn').addEventListener('click', () => {
-    state.activeWhisper = null;
-    $('widget-whisperBar').classList.add('hidden');
-    api.setHoverPassthrough(false);
-  });
+  $('whisper-close-btn').addEventListener('click', showNextWhisper);
+  $('widget-whisperBar').addEventListener('mouseenter', () => { whisperBarHovering = true; });
+  $('widget-whisperBar').addEventListener('mouseleave', () => { whisperBarHovering = false; });
 
   // Ask AI events
   wireAiReadyPopup();
@@ -4648,8 +7269,7 @@ async function init() {
   $('ask-live-stop-btn')?.addEventListener('click', toggleRecording);
   $('ask-live-cancel-btn')?.addEventListener('click', () => {
     cancelLiveDictation();
-    $('ask-status').textContent = 'Voice dictation cancelled.';
-    $('ask-status').classList.remove('hidden');
+    setAskStatus(DICTATION_STATUS.cancelled);
   });
   $('ask-snip-btn')?.addEventListener('click', async () => {
     if (!api.captureScreenSnip) {
@@ -4657,20 +7277,35 @@ async function init() {
       return;
     }
     const btn = $('ask-snip-btn');
+    const draftId = state.askDraftId;
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Snipping...'; }
     try {
       const res = await api.captureScreenSnip();
       if (res?.ok && res.dataUrl) {
-        if (addAskScreenshotDataUrl(res.dataUrl)) {
+        if (addAskScreenshotDataUrl(res.dataUrl, draftId)) {
           showToast('Screenshot Attached!', `${getAskScreenshotsList().length}/4 screenshots ready for Ask AI.`);
         }
       } else if (res?.error) {
         showToast('Screen Snip', res.error);
       }
+    } catch (err) {
+      showToast('Screen Snip', err.message);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '✂️ Snip'; }
     }
   });
+  // A transparent window has no application Edit menu. Snapshot the selection
+  // before focus can move and use the same asynchronous clipboard path as Copy.
+  document.addEventListener('keydown', (e) => {
+    if (!state.modalOpen || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== 'c') return;
+    if (e.target?.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName)) return;
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.anchorNode?.parentElement?.closest('.coach-msg')) return;
+    const text = selection.toString();
+    if (!text) return;
+    e.preventDefault();
+    if (!e.repeat) void copyText(text);
+  }, true);
   $('ask-paste-img-btn')?.addEventListener('click', () => attachImageFromNativeClipboard({ silentIfEmpty: false }));
   document.addEventListener('keydown', (e) => {
     if (!state.modalOpen || state.activeTab !== 'ask') return;
@@ -4697,16 +7332,12 @@ async function init() {
     }
     if (files.length) {
       e.preventDefault();
+      const draftId = state.askDraftId;
       for (const blob of files) {
-        const dataUrl = await new Promise((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-          reader.onerror = () => resolve('');
-          reader.readAsDataURL(blob);
-        });
+        const dataUrl = await readBlobAsDataUrl(blob);
         if (!dataUrl) continue;
         const compactUrl = await downscaleImageDataUrl(dataUrl, 1400);
-        if (addAskScreenshotDataUrl(compactUrl)) {
+        if (addAskScreenshotDataUrl(compactUrl, draftId)) {
           showToast('Screenshot Pasted!', `${getAskScreenshotsList().length}/4 screenshots attached to Ask AI.`);
         }
       }
@@ -4722,40 +7353,39 @@ async function init() {
   $('ask-send-btn').addEventListener('click', submitAsk);
   $('ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitAsk(); } });
   $('ask-save-kb-btn').addEventListener('click', async () => {
-    if (!state.lastAskQA) return;
+    const saved = state.lastAskQA;
+    if (!saved) return;
+    $('ask-save-kb-btn').disabled = true;
     try {
-      await localFetch('/api/kb/publish', { method: 'POST', body: JSON.stringify(state.lastAskQA) });
-      $('ask-save-kb-btn').disabled = true;
-      $('ask-save-kb-btn').textContent = '✓ Saved to Knowledge Base!';
+      await localFetch('/api/kb/publish', { method: 'POST', body: JSON.stringify(saved) });
+      // Meanwhile the button can belong to a newer answer.
+      if (state.lastAskQA === saved) $('ask-save-kb-btn').textContent = '✓ Saved to Knowledge Base!';
       loadKbList();
-      showToast('Saved to Knowledge Base', state.lastAskQA.title);
+      showToast('Saved to Knowledge Base', saved.title);
     } catch (err) {
+      if (state.lastAskQA === saved) $('ask-save-kb-btn').disabled = false;
       showToast('Save Failed', err.message);
     }
   });
 
   // AI Mode Switch & Local Agent Inbox events
   const onModeChange = async (mode) => {
-    syncAiModePanels(mode);
     try {
-      const res = await localFetch('/api/settings', {
-        method: 'POST',
-        body: JSON.stringify({ aiMode: mode, checkLocalKbFirst: $('ai-check-kb-first').checked }),
-      });
-      state.hubSettings = res.settings;
-      updateActiveProviderPill();
-    } catch { /* ignore */ }
+      await saveHubSettings({ aiMode: mode });
+    } catch (err) {
+      showToast('AI Mode Not Changed', err.message);
+    }
+    syncAiModePanels(state.hubSettings?.aiMode || 'agent-inbox');
   };
   $('ai-mode-agent').addEventListener('change', () => onModeChange('agent-inbox'));
   $('ai-mode-api').addEventListener('change', () => onModeChange('api'));
   $('ai-check-kb-first').addEventListener('change', async () => {
     try {
-      const res = await localFetch('/api/settings', {
-        method: 'POST',
-        body: JSON.stringify({ checkLocalKbFirst: $('ai-check-kb-first').checked }),
-      });
-      state.hubSettings = res.settings;
-    } catch { /* ignore */ }
+      await saveHubSettings({ checkLocalKbFirst: $('ai-check-kb-first').checked });
+    } catch (err) {
+      showToast('Setting Not Saved', err.message);
+    }
+    $('ai-check-kb-first').checked = state.hubSettings?.checkLocalKbFirst !== false;
   });
   $('agent-type-select').addEventListener('change', updateAgentTypeTip);
   $('agent-single-inbox-chk')?.addEventListener('change', () => {
@@ -4768,18 +7398,18 @@ async function init() {
       const res = await api.pickFolder?.(`Select Local Agent Inbox Folder for ${fk}`);
       if (res?.ok && res.dir && $(`agent-feat-${fk}`)) {
         $(`agent-feat-${fk}`).value = res.dir;
+        markEdited($(`agent-feat-${fk}`));
       }
     });
   });
-  const buildAgentCopyPrompt = (inst, agentKey, focusFeature = null) => {
+  // `inst` describes one agent: the one for `focusFeature`, or the main agent for everything without an agent of its own.
+  const buildAgentCopyPrompt = (inst, agentKey = null, focusFeature = null) => {
     const guide = inst.agentGuides?.[agentKey];
-    const route = focusFeature ? inst.featureRoutes?.[focusFeature] : null;
-    const targetLabel = route ? `${route.label} (${route.key})` : 'all PoE2 Companion';
-    const qDir = route ? route.questionsDir : inst.questionsDir;
-    const aDir = route ? route.answersDir : inst.answersDir;
-    const iDir = route ? route.inboxDir : inst.inboxDir;
-    const openUrl = route ? route.openQuestionsUrl : `${inst.apiBaseUrl}/api/agent/questions?status=open`;
-    const instUrl = route ? `${inst.apiBaseUrl}/api/agent/instructions?feature=${route.key}` : `${inst.apiBaseUrl}/api/agent/instructions`;
+    const isForAll = inst.features.length === Object.keys(inst.featureRoutes).length;
+    const targetLabel = isForAll ? 'all PoE2 Companion' : inst.features.map((key) => `${inst.featureRoutes[key].label} (${key})`).join(', ');
+    const { questionsDir: qDir, answersDir: aDir, inboxDir: iDir } = inst;
+    const openUrl = inst.endpoints.openQuestions;
+    const instUrl = focusFeature ? `${inst.endpoints.instructions}?feature=${focusFeature}` : inst.endpoints.instructions;
     return [
       `Please connect yourself to my local PoE2 Companion overlay and set up a watcher for ${targetLabel} Path of Exile 2 questions.`,
       `1. Read the full setup instructions & schema from: ${instUrl} (or read ${iDir}\\AGENT_INSTRUCTIONS.md).`,
@@ -4791,63 +7421,74 @@ async function init() {
       `5. For Build Coach / gear / skill / passive questions, DO NOT guess DPS or EHP — call the live local Path of Building 2 & Trade APIs documented in /api/agent/instructions (GET ${inst.apiBaseUrl}/api/agent/character, POST ${inst.apiBaseUrl}/api/agent/pob/whatif, /pob/simulate-item, /pob/simulate-bundle, /pob/query, /pob/lab, and /trade/search) to verify exact numbers before answering.`,
     ].filter(Boolean).join('\n');
   };
+  // The folders are asked for each time, because they can have changed since the page last heard of them.
+  const copyMainAgentPrompt = async (agentKey) => {
+    try {
+      const inst = await localFetch('/api/agent/instructions');
+      if (inst.features.length) return await copyText(buildAgentCopyPrompt(inst, agentKey));
+      showToast('Nothing Copied', 'Every feature has its own agent. Use the copy button next to each feature in AI Setup.');
+    } catch (err) {
+      showToast('Nothing Copied', err.message);
+    }
+    return false;
+  };
   document.querySelectorAll('.agent-feat-copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const fk = btn.dataset.feat;
       const agentKey = $('agent-type-select').value;
-      const inst = await localFetch(`/api/agent/instructions?feature=${encodeURIComponent(fk)}`);
-      const prompt = buildAgentCopyPrompt(inst, agentKey, fk);
-      await api.copyClipboard(prompt);
-      showToast('Feature Setup Prompt Copied!', `Tailored watcher prompt for ${inst.featureRoutes?.[fk]?.label || fk} copied.`);
+      try {
+        const inst = await localFetch(`/api/agent/instructions?feature=${encodeURIComponent(fk)}`);
+        const prompt = buildAgentCopyPrompt(inst, agentKey, fk);
+        if (await copyText(prompt)) showToast('Feature Setup Prompt Copied!', `Tailored watcher prompt for ${inst.featureRoutes?.[fk]?.label || fk} copied.`);
+      } catch (err) {
+        showToast('Nothing Copied', err.message);
+      }
     });
   });
   $('agent-save-paths-btn').addEventListener('click', async () => {
+    const readFolder = (field, id) => (isEdited(id) ? { [field]: $(id).value.trim() } : {});
     try {
-      const agentSingleInbox = $('agent-single-inbox-chk') ? $('agent-single-inbox-chk').checked : true;
-      const agentFeatureInboxes = {
-        askAi: $('agent-feat-askAi')?.value.trim() || '',
-        goalTriage: $('agent-feat-goalTriage')?.value.trim() || '',
-        upgradeShopper: $('agent-feat-upgradeShopper')?.value.trim() || '',
-        buildCoach: $('agent-feat-buildCoach')?.value.trim() || '',
-      };
-      const res = await localFetch('/api/agent/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          aiMode: 'agent-inbox',
-          agentInboxDir: $('agent-inbox-dir').value.trim(),
-          agentAnswersDir: $('agent-answers-dir').value.trim(),
-          agentSingleInbox,
-          agentFeatureInboxes,
-        }),
-      });
-      state.hubSettings = res.settings;
+      // Whenever it is asked for the settings, the hub tries a folder again that it could not use.
+      await refreshHubSettings();
+      fillAiSetup({ reloadModels: false });
+      const isSingle = $('agent-single-inbox-chk').checked;
+      const endSentEdits = noteSentEdits('ai-agent-panel');
+      const res = await saveHubSettings({
+        aiMode: 'agent-inbox',
+        ...readFolder('agentInboxDir', 'agent-inbox-dir'),
+        ...readFolder('agentAnswersDir', 'agent-answers-dir'),
+        ...(isEdited('agent-single-inbox-chk') ? { agentSingleInbox: isSingle } : {}),
+        // A single inbox hides the feature folders, so a mistake in one could not be seen or corrected.
+        ...(isSingle ? {} : { agentFeatureInboxes: Object.assign({}, ...AI_FEATURES.map((fk) => readFolder(fk, `agent-feat-${fk}`))) }),
+      }, '/api/agent/config');
       state.agentInstructions = res.instructions;
-      updateActiveProviderPill();
-      $('agent-status-line').textContent = agentSingleInbox
+      endSentEdits();
+      fillAiSetup({ reloadModels: false });
+      $('agent-status-line').textContent = isSingle
         ? `✓ Saved! Watching ${res.instructions.answersDir}`
         : '✓ Saved! Watching default + per-feature Agent Inbox folders.';
       $('agent-status-line').classList.remove('hidden');
-      showToast('Agent Inbox Updated', agentSingleInbox ? res.instructions.inboxDir : 'Per-feature routing active');
+      showToast('Agent Inbox Updated', isSingle ? res.instructions.inboxDir : 'Per-feature routing active');
     } catch (err) {
-      $('agent-status-line').textContent = `Error: ${err.message}`;
+      $('agent-status-line').textContent = `Not saved.\n${err.message}`;
       $('agent-status-line').classList.remove('hidden');
     }
   });
-  $('agent-open-folder-btn').addEventListener('click', () => {
+  $('agent-open-folder-btn').addEventListener('click', async () => {
     const dir = $('agent-inbox-dir').value.trim() || state.agentInstructions?.inboxDir;
-    if (dir) api.openFolder(dir);
+    try {
+      const result = dir ? await api.openFolder(dir) : false;
+      if (result === false || (typeof result === 'string' && result)) throw new Error();
+    } catch {
+      showToast('Could Not Open Agent Inbox', 'Check the folder path and make sure you can open it in File Explorer.');
+    }
   });
   $('agent-copy-api-btn').addEventListener('click', async () => {
     const url = `${state.apiBase}/api/agent/instructions`;
-    await api.copyClipboard(url);
-    showToast('Copied Agent API URL', url);
+    if (await copyText(url)) showToast('Copied Agent API URL', url);
   });
   $('agent-copy-prompt-btn').addEventListener('click', async () => {
-    const agentKey = $('agent-type-select').value;
-    const inst = state.agentInstructions || (await localFetch('/api/agent/instructions'));
-    const prompt = buildAgentCopyPrompt(inst, agentKey, null);
-    await api.copyClipboard(prompt);
-    showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
+    if (await copyMainAgentPrompt($('agent-type-select').value)) showToast('Setup Prompt Copied!', 'Paste it straight into your AI agent chat!');
   });
 
   // Contextual capture and microphone notices
@@ -4865,7 +7506,10 @@ async function init() {
     finally { button.disabled = false; }
   });
   // Direct BYOK AI Setup events
-  $('ai-provider-select').addEventListener('change', syncProviderUiFields);
+  $('ai-provider-select').addEventListener('change', () => {
+    clearEdits($('ai-direct-panel'), AI_PLATFORM_FIELDS.map($));
+    syncProviderUiFields();
+  });
   $('ai-model-filter').addEventListener('input', renderModelDropdown);
   $('ai-fetch-models-btn').addEventListener('click', () => fetchModelsForSelectedProvider({ silent: false }));
   $('ai-api-key-input').addEventListener('paste', () => {
@@ -4873,17 +7517,24 @@ async function init() {
   });
   $('ai-get-key-btn').addEventListener('click', () => {
     const meta = state.providers.find((p) => p.id === $('ai-provider-select').value);
-    if (meta?.keyUrl) api.openExternal(meta.keyUrl);
+    if (meta?.keyUrl) openExternalLink(meta.keyUrl);
   });
   $('ai-clear-key-btn').addEventListener('click', async () => {
     const provider = $('ai-provider-select').value;
-    const res = await localFetch('/api/settings', {
-      method: 'POST',
-      body: JSON.stringify({ aiProvider: provider, apiKey: '' }),
-    });
-    state.hubSettings = res.settings;
-    updateActiveProviderPill();
-    syncProviderUiFields();
+    const draft = $('ai-api-key-input').value;
+    // Clear ONLY the selected provider's credential without switching the active AI provider!
+    try {
+      await saveHubSettings({ apiKeys: { [provider]: '' } });
+      savedKeyRevision++;
+      $('ai-setup-status').textContent = '';
+    } catch (err) {
+      showToast('API Key Not Cleared', err.message);
+      return;
+    }
+    if ($('ai-provider-select').value === provider && $('ai-api-key-input').value === draft) {
+      clearEdits($('ai-direct-panel'), [$('ai-api-key-input')]);
+      syncProviderUiFields();
+    }
     showToast('API Key Cleared', `Removed saved key for ${provider}.`);
   });
   $('ai-save-btn').addEventListener('click', async () => {
@@ -4892,27 +7543,68 @@ async function init() {
       $('ai-setup-status').classList.remove('hidden');
     }
   });
+  $('ai-ollama-url').addEventListener('input', () => {
+    if ($('ai-provider-select').value !== 'ollama' || state.modelServer === localServerKey(ollamaUrl())) return;
+    state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+    $('ai-fetch-models-btn').disabled = false;
+    $('ai-models-status').textContent = '';
+    $('ai-setup-status').textContent = '';
+    delete state.providerModelsCache.ollama;
+    const restored = localServerKey(ollamaUrl()) === localServerKey(state.hubSettings?.ollamaBaseUrl);
+    editedLocalSeats.clear();
+    for (const fk of AI_FEATURES) {
+      const field = $('ai-ov-' + fk + '-model');
+      const saved = state.hubSettings?.aiFeatureOverrides?.[fk];
+      field.value = restored && (saved?.provider || state.hubSettings.aiProvider) === 'ollama' ? saved?.model || '' : '';
+      clearEdits($('ai-direct-panel'), [field]);
+    }
+    for (const [i, slot] of (state._draftCouncilSlots || []).entries()) {
+      if (slot.provider !== 'ollama') continue;
+      const saved = state.hubSettings?.modelCouncil?.slots?.[i];
+      slot.model = restored && saved?.provider === 'ollama' ? saved.model : '';
+      for (const suffix of ['model', 'model-custom']) {
+        const field = $('ai-council-slot-' + i + '-' + suffix);
+        if (field) field.value = slot.model;
+      }
+    }
+    clearEdits($('ai-direct-panel'), [$('ai-model-select')]);
+    renderModelDropdown();
+  });
+  $('ai-api-key-input').addEventListener('input', () => { $('ai-setup-status').textContent = ''; });
+  $('ai-model-select').addEventListener('change', () => { $('ai-setup-status').textContent = ''; });
   $('ai-test-btn').addEventListener('click', async () => {
     $('ai-test-btn').disabled = true;
     $('ai-setup-status').textContent = 'Testing connection...';
     $('ai-setup-status').classList.remove('hidden');
+    const provider = $('ai-provider-select').value;
+    const baseUrl = ollamaUrl();
+    const rawKey = $('ai-api-key-input').value.trim();
+    const model = selectedAiModel();
+    if (provider === 'ollama' && !model) {
+      $('ai-setup-status').textContent = noLocalChat;
+      $('ai-test-btn').disabled = false;
+      return;
+    }
+    const revision = savedKeyRevision;
+    const current = () => revision === savedKeyRevision
+      && (provider === 'ollama' ? ollamaModelKey(model) === ollamaModelKey(selectedAiModel()) : model === selectedAiModel())
+      && provider === $('ai-provider-select').value && rawKey === $('ai-api-key-input').value.trim()
+      && (provider !== 'ollama' || baseUrl === ollamaUrl());
     try {
-      const provider = $('ai-provider-select').value;
-      const rawKey = $('ai-api-key-input').value.trim();
-      const model = $('ai-model-select').value;
       const res = await localFetch('/api/providers/test', {
         method: 'POST',
         body: JSON.stringify({
           provider,
           apiKey: rawKey || '__KEEP__',
           model,
-          baseUrl: $('ai-ollama-url').value.trim(),
+          baseUrl,
         }),
       });
-      $('ai-setup-status').textContent = `✓ Connected (${res.provider} / ${res.model}): ${res.reply}`;
+      if (current()) $('ai-setup-status').textContent = `✓ Connected (${res.provider} / ${res.model}): ${res.reply}`;
     } catch (err) {
-      $('ai-setup-status').textContent = `Connection failed: ${err.message}`;
+      if (current()) $('ai-setup-status').textContent = `Connection failed: ${err.message}`;
     } finally {
+      if (!current() && $('ai-setup-status').textContent === 'Testing connection...') $('ai-setup-status').textContent = '';
       $('ai-test-btn').disabled = false;
     }
   });
@@ -4923,34 +7615,24 @@ async function init() {
   $('price-manual-summary')?.addEventListener('click', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('input', () => { state.priceManualTouched = true; });
   $('price-manual-details')?.addEventListener('change', () => { state.priceManualTouched = true; });
-  $('price-league-select')?.addEventListener('change', () => {
-    state.priceAutoSeq += 1;
-    state.priceSearchSeq += 1;
-    state.priceManualTouched = true;
-    clearAutoPriceCard();
-    state.lastTradeUrl = null;
-    $('price-results-wrap')?.classList.add('hidden');
-    $('price-open-web-btn')?.classList.add('hidden');
-    $('price-trade-browser-hint')?.classList.add('hidden');
-    $('price-search-status').textContent = '';
-    $('price-search-btn').disabled = false;
-    setPriceManualOpen(true);
-    if (state.priceAutoEligible) showAutoPriceStatus('amber', 'League changed. Press Ctrl+D or check the pasted item again for a new automatic estimate.');
-  });
+  $('price-league-select')?.addEventListener('change', onPriceLeagueChanged);
   $('price-auto-open-btn')?.addEventListener('click', () => openOfficialPriceTradeUrl(state.priceAutoTradeUrl));
   $('price-open-web-btn').addEventListener('click', () => {
     openOfficialPriceTradeUrl(state.lastTradeUrl);
   });
   $('build-goal-mode-select')?.addEventListener('change', async (e) => {
     const mode = e.target.value === 'api' ? 'api' : 'math';
-    if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = mode;
     try {
-      const res = await localFetch('/api/settings', { method: 'POST', body: JSON.stringify({ goalTriageMode: mode }) });
-      if (res?.settings) state.hubSettings = res.settings;
-    } catch { /* ignore */ }
+      await saveHubSettings({ goalTriageMode: mode });
+      if ($('ai-goal-triage-mode')) $('ai-goal-triage-mode').value = mode;
+    } catch (err) {
+      e.target.value = state.hubSettings?.goalTriageMode || 'math';
+      showToast('Quick Goal Help Mode Not Changed', err.message);
+    }
   });
   $('price-ask-ai-btn').addEventListener('click', () => {
     if (!state.parsedItem) return;
+    startNewAskDraft();
     state.askAttachments.itemText = state.parsedItem.raw;
     renderAskChips();
     switchTab('ask');
@@ -4960,20 +7642,19 @@ async function init() {
     const f = getActiveDangerFilter();
     const rx = f.rules?.length ? `"!${f.rules.join('|')}"` : '';
     if (!rx) return showToast('Filter Empty', 'Add danger mods in Regex Creator first.');
-    await api.copyClipboard(rx);
-    showToast('Safe Waystone Regex Copied!', `Using "${f.name}" — paste into PoE2 stash (Ctrl+V).`);
+    if (await copyText(rx)) showToast('Safe Waystone Regex Copied!', `Using "${f.name}" — paste into PoE2 stash (Ctrl+V).`);
   });
 
   // Regex Creator events
   $('regex-search-input').addEventListener('input', () => renderRegexCreator());
   $('active-danger-filter-select').addEventListener('change', async (e) => {
-    state.clientConfig = await api.saveClientConfig({ activeDangerFilterId: e.target.value });
-    showToast('Active Danger Filter Changed', getActiveDangerFilter().name);
+    if (await saveDangerFilters({ activeDangerFilterId: e.target.value })) showToast('Active Danger Filter Changed', getActiveDangerFilter().name);
   });
   $('load-active-danger-btn').addEventListener('click', () => {
     const f = getActiveDangerFilter();
     state.regexInc = [];
     state.regexExc = (f.rules || []).map((t) => ({ label: t, token: t }));
+    $('regex-limit-error').classList.add('hidden');
     $('regex-custom-name').value = f.name;
     renderRegexOutputAndChips();
   });
@@ -4982,20 +7663,20 @@ async function init() {
     if (filters.length <= 1) return showToast('Keep At Least One', 'You must keep at least 1 danger filter.');
     const activeId = $('active-danger-filter-select').value;
     const next = filters.filter((f) => f.id !== activeId);
-    state.clientConfig = await api.saveClientConfig({ dangerFilters: next, activeDangerFilterId: next[0].id });
-    renderDangerFilterDropdown();
-    showToast('Danger Filter Deleted');
+    if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: next[0].id })) showToast('Danger Filter Deleted');
   });
   $('regex-save-danger-btn').addEventListener('click', async () => {
     const rules = (state.regexExc.length ? state.regexExc : state.regexInc).map((x) => x.token);
     if (!rules.length) return showToast('Add Mods First', 'Click + Danger (!) on mods from the dropdowns below first.');
-    const name = $('regex-custom-name').value.trim() || `Waystone Filter ${(state.clientConfig?.dangerFilters?.length || 0) + 1}`;
-    const id = `df_${Date.now().toString(36)}`;
     const existing = state.clientConfig?.dangerFilters || [];
+    let n = existing.length + 1;
+    const used = new Set(existing.map((f) => f.name.toLowerCase()));
+    while (used.has('waystone filter ' + n)) n++;
+    const name = $('regex-custom-name').value.trim() || 'Waystone Filter ' + n;
+    let id = 'df_' + Date.now().toString(36);
+    while (existing.some((f) => f.id === id)) id += '_';
     const next = [...existing.filter((f) => f.name.toLowerCase() !== name.toLowerCase()), { id, name, rules }];
-    state.clientConfig = await api.saveClientConfig({ dangerFilters: next, activeDangerFilterId: id });
-    renderDangerFilterDropdown();
-    showToast('Saved & Activated Waystone Danger Filter!', name);
+    if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: id })) showToast('Saved & Activated Waystone Danger Filter!', name);
   });
   $('regex-copy-btn').addEventListener('click', async () => {
     const val = $('regex-output').value.trim();
@@ -5004,7 +7685,7 @@ async function init() {
       flashButtonFeedback($('regex-copy-btn'), 'Pick a mod first', { isError: true });
       return;
     }
-    await api.copyClipboard(val);
+    if (!(await copyText(val))) return;
     flashButtonFeedback($('regex-copy-btn'), '✓ Copied!');
     showToast('Regex Copied', 'Paste into any PoE2 vendor or stash search box (Ctrl+V)!');
   });
@@ -5022,46 +7703,47 @@ async function init() {
       flashButtonFeedback($('regex-save-btn'), 'Pick a mod first', { isError: true });
       return;
     }
-    const name = $('regex-custom-name').value.trim() || `Saved Filter ${(state.clientConfig?.savedRegexes?.length || 0) + 1}`;
-    const nextList = [...(state.clientConfig?.savedRegexes || []), { name, regex }].slice(-10);
-    state.clientConfig = await api.saveClientConfig({ savedRegexes: nextList });
+    const saved = state.clientConfig?.savedRegexes || [];
+    if (saved.length >= MAX_SAVED_REGEXES) {
+      showToast('Favorites Are Full', `You can keep ${MAX_SAVED_REGEXES} stash favorites. Remove one with its × first.`);
+      return;
+    }
+    const name = $('regex-custom-name').value.trim() || `Saved Filter ${saved.length + 1}`;
+    if (!await saveRegexFavorites([...saved, { name, regex }])) return;
     $('regex-custom-name').value = '';
-    renderRegexCreator();
     flashButtonFeedback($('regex-save-btn'), '✓ Saved!');
     showToast('Saved Stash Favorite', name);
   });
 
   // KB & PoE Ninja
-  $('ninja-refresh-btn').addEventListener('click', () => { state.ninjaSearchSeq += 1; loadNinjaHub(true); });
-  $('ninja-league-select').addEventListener('change', () => { state.ninjaSearchSeq += 1; loadNinjaHub(false); });
+  $('ninja-refresh-btn').addEventListener('click', () => loadNinjaHub(true));
+  $('ninja-league-select').addEventListener('change', onNinjaLeagueChanged);
   $('ninja-search-input').addEventListener('input', () => {
-    const q = ($('ninja-search-input')?.value || '').trim();
-    if (state.ninjaSearchTimer) clearTimeout(state.ninjaSearchTimer);
-    state.ninjaSearchSeq += 1;
-    if (q.length < 2) {
-      state.ninjaSearchResults = null;
-      if (state.ninjaData && $('ninja-meta')) {
-        const d = state.ninjaData;
-        const divNote = d.divineExaltedRate ? ` · 1 Divine = ${d.divineExaltedRate} ex` : '';
-        $('ninja-meta').textContent = `${d.league} · ${d.categoryLabel || d.category} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
-      }
-      renderNinjaList();
+    clearTimeout(state.ninjaSearchTimer);
+    const q = getNinjaSearchText();
+    state.ninjaReqSeq += 1; // whatever is still loading was asked for before this text
+    if (q.length >= 2) {
+      state.ninjaSearchTimer = setTimeout(() => runNinjaGlobalSearch(q), 180);
       return;
     }
-    state.ninjaSearchTimer = setTimeout(() => runNinjaGlobalSearch(q), 180);
+    state.ninjaSearchResults = null;
+    if (!state.ninjaData) {
+      loadNinjaHub(false);
+      return;
+    }
+    renderNinjaOverviewMeta();
+    renderNinjaList();
   });
   $('ninja-open-site-btn').addEventListener('click', () => {
-    const url = state.ninjaData?.browseUrl || 'https://poe.ninja/poe2/economy/conquerorsofwraeclast/currency';
-    api.openExternal(url);
+    const league = getSelectedNinjaLeague().trim().toLowerCase();
+    const slug = league.replace(/^hc\s+(.+)$/, '$1hc').replace(/[^a-z0-9]+/g, '');
+    const data = state.ninjaData;
+    openExternalLink((data?.league?.toLowerCase() === league && data.browseUrl) || `https://poe.ninja/poe2/economy/${slug}/currency`);
   });
   $('ninja-patreon-btn').addEventListener('click', () => {
-    api.openExternal('https://www.patreon.com/join/rasmuskl');
+    openExternalLink('https://www.patreon.com/join/rasmuskl');
   });
-  $('answer-close-btn')?.addEventListener('click', () => {
-    if (state.answerFadeTimer) clearTimeout(state.answerFadeTimer);
-    $('widget-answerCard').classList.add('hidden');
-  });
-  $('kb-search-input').addEventListener('input', (e) => loadKbList(e.target.value));
+  $('kb-search-input').addEventListener('input', () => loadKbList());
   $('kb-new-toggle-btn').addEventListener('click', () => $('kb-new-form').classList.toggle('hidden'));
   $('kb-cancel-btn').addEventListener('click', () => $('kb-new-form').classList.add('hidden'));
   $('kb-publish-btn').addEventListener('click', async () => {
@@ -5081,6 +7763,7 @@ async function init() {
       $('kb-new-body').value = '';
       $('kb-new-form').classList.add('hidden');
       loadKbList();
+      void refreshShownZoneGuides();
       showToast('Saved to Knowledge Base!');
     } catch (err) {
       showToast('Save Error', err.message);
@@ -5094,39 +7777,43 @@ async function init() {
       showToast('Whisper Bar Disabled', 'Enable "Show Trade Whisper Quick-Reply Bar" below and click Save Settings first.');
       return;
     }
+    const replies = readReplyEditor();
     closeModal();
-    showWhisperBar({ sender: 'ExileBuyer (Preview)', isTrade: true, item: 'Polcirkeln Sapphire Ring', price: '25 exalted', stashTab: 'Sell 1' }, true);
+    // A buyer who is on screen right now comes back after the preview.
+    if (state.activeWhisper) state.waitingWhispers.unshift(state.activeWhisper);
+    state.activeWhisper = null;
+    showWhisperExample({ sender: 'ExileBuyer (Preview)', isTrade: true, item: 'Polcirkeln Sapphire Ring', price: '25 exalted', stashTab: 'Sell 1' }, replies);
+    armWhisperHideTimer();
   });
   $('save-client-settings-btn').addEventListener('click', async () => {
-    const quickChatHotkeys = [];
-    document.querySelectorAll('.qhk-key').forEach((keyEl) => {
-      const i = keyEl.dataset.idx;
-      const cmdEl = document.querySelector(`.qhk-cmd[data-idx="${i}"]`);
-      quickChatHotkeys.push({ key: keyEl.value.trim(), command: cmdEl ? cmdEl.value.trim() : '' });
-    });
-    const replies = [];
-    document.querySelectorAll('.wr-label').forEach((lblEl) => {
-      const i = lblEl.dataset.idx;
-      const tplEl = document.querySelector(`.wr-tpl[data-idx="${i}"]`);
-      replies.push({ label: lblEl.value.trim(), template: tplEl ? tplEl.value.trim() : '' });
-    });
+    // Fields the player did not change follow the saved settings, which can be newer than the form: the tray menu changes
+    // some without telling the page.
+    try { adoptClientConfig(await api.getClientConfig()); } catch { /* what is known stays */ }
+    fillSettingsForm();
+    // Main takes a key it gets for one the player chose, so it gets only those that changed.
+    const hotkeys = Object.fromEntries(Object.entries(HOTKEY_FIELDS)
+      .map(([action, id]) => [action, $(id).value])
+      .filter(([action, key]) => key !== getHotkeyFieldValue(action)));
+    const league = isEdited('set-poe2-league') ? $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast' : '';
+    const wasAutoMinimizing = Boolean(state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown);
 
-    state.clientConfig = await api.saveClientConfig({
+    const settings = {
       buildCard: $('set-build-card').value.trim(),
       clientLogPath: $('set-client-log').value.trim(),
       voiceTldrEnabled: $('set-voice-tldr').checked,
       onlyShowInPoe2: $('set-only-in-poe2').checked,
-      autoStartWithPoe2: $('set-autostart-poe2') ? $('set-autostart-poe2').checked : Boolean(state.clientConfig?.autoStartWithPoe2),
-      tradeBrowser: $('set-trade-browser') ? $('set-trade-browser').value : (state.clientConfig?.tradeBrowser || 'auto-popup'),
-      autoCloseTradePopup: $('set-trade-autoclose') ? $('set-trade-autoclose').checked : true,
-      slimMode: Boolean($('set-slim-mode')?.checked),
-      pobLabAutoMode: $('set-slim-mode')?.checked ? 'manual' : ($('set-pob-lab-mode')?.value || state.clientConfig?.pobLabAutoMode || 'town'),
-      autoClosePobAfterImport: $('set-autoclose-pob') ? $('set-autoclose-pob').checked : Boolean(state.clientConfig?.autoClosePobAfterImport),
+      autoStartWithPoe2: $('set-autostart-poe2').checked,
+      tradeBrowser: $('set-trade-browser').value,
+      autoCloseTradePopup: $('set-trade-autoclose').checked,
+      ...readSlimMode('set'),
+      autoClosePobAfterImport: $('set-autoclose-pob').checked,
       autoCheckUpdatesAndGuides: $('set-auto-check-updates-and-guides').checked,
       autoPauseOnOpen: $('set-auto-pause').checked,
       skipPauseInTown: $('set-skip-pause-town').checked,
       pauseKey: $('set-pause-key').value === 'p' ? 'p' : 'esc',
-      quickChatHotkeys,
+      ...(Object.keys(hotkeys).length ? { hotkeys } : {}),
+      ...(hotkeys.priceCheck ? { priceCheckHotkeyCustomized: true } : {}),
+      quickChatHotkeys: readEditorRows('quick-hotkeys-editor').map(([key, command]) => ({ key, command })),
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
         autoMinimizeInTown: $('set-zone-automin').checked,
@@ -5139,28 +7826,50 @@ async function init() {
       whisperOptions: {
         enabled: $('set-whisper-enabled').checked,
         tradeOnly: $('set-whisper-trade-only').checked,
-        replies,
+        replies: readReplyEditor(),
       },
-    });
-
-    applySlimModeConfig();
-    const league = $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast';
-    let leagueErr = '';
+    };
+    const endSentEdits = noteSentEdits('settings-form');
+    let saved;
     try {
-      const sRes = await localFetch('/api/settings', { method: 'POST', body: JSON.stringify({ poe2League: league }) });
-      state.hubSettings = sRes.settings;
+      saved = await saveClientConfig(settings);
     } catch (err) {
-      leagueErr = err?.message || 'Could not sync league';
+      flashButtonFeedback($('save-client-settings-btn'), 'Not Saved', { isError: true });
+      showToast('Settings Not Saved', err.message);
+      return;
     }
 
+    let leagueErr = '';
+    if (league) {
+      try {
+        await saveHubSettings({ poe2League: league });
+      } catch (err) {
+        leagueErr = err?.message || 'Could not sync league';
+      }
+    }
+
+    endSentEdits();
+    if (leagueErr) markEdited($('set-poe2-league'));
+    fillSettingsForm();
+    syncHotkeyUi();
+    applySlimModeConfig();
+    if (wasAutoMinimizing !== settings.zoneGuideOptions.autoMinimizeInTown) {
+      state.zoneHudAutoMinimized = settings.zoneGuideOptions.autoMinimizeInTown && inTownOrHideout(state.currentZone);
+    }
+    applyHudLayout();
     renderZoneGuideWidget();
-    renderAutoCharacterStrip();
-    if (leagueErr) {
+    if (saved.autoStartFailed) {
+      flashButtonFeedback($('save-client-settings-btn'), 'Auto-Start Pending', { isError: true });
+      showToast('Auto-Start Pending', 'Settings saved. Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.'
+        + (leagueErr ? ' League update failed. ' + leagueErr : ''));
+    } else if (leagueErr) {
       flashButtonFeedback($('save-client-settings-btn'), 'Saved (League Warn)', { isError: true });
       showToast('Settings Saved (League Warning)', `Local settings saved, but league update returned: ${leagueErr}`);
     } else {
       flashButtonFeedback($('save-client-settings-btn'), '✓ Settings Saved!');
-      showToast('Settings Saved!', 'All preferences & hotkeys updated.');
+      showToast('Settings Saved!', state.clientConfig.hotkeyErrors?.length
+        ? 'There is a problem with a hotkey. Settings shows it below the hotkeys.'
+        : 'All preferences & hotkeys updated.');
     }
   });
 
@@ -5169,9 +7878,9 @@ async function init() {
     try {
       const diag = await api.getDiagnosticLog?.(getRendererDiagState());
       if (diag?.text) {
-        await api.copyClipboard(diag.text);
+        if (!(await copyText(diag.text))) return;
         flashButtonFeedback($('settings-diag-copy-btn'), '✓ Copied!');
-        showToast('Diagnostic Log Copied!', `${diag.eventCount || 0} recent actions & sanitized settings copied (safe to paste in a GitHub Issue!).`);
+        showToast('Diagnostic Summary Copied!', `${diag.eventCount || 0} recent actions & sanitized summary copied — click Preview Log to review before pasting publicly.`);
       } else {
         showToast('No Log Available', 'No diagnostic data was returned.');
       }
@@ -5179,6 +7888,16 @@ async function init() {
       flashButtonFeedback($('settings-diag-copy-btn'), 'Copy Failed', { isError: true });
       showToast('Copy Error', err.message);
     }
+  });
+  $('feedback-review-cancel-btn')?.addEventListener('click', () => {
+    feedbackDraft = null;
+    closeFeedbackReviewModal();
+  });
+  $('feedback-review-close-btn')?.addEventListener('click', closeFeedbackReviewModal);
+  $('feedback-review-confirm-btn')?.addEventListener('click', async () => {
+    $('feedback-review-confirm-btn').disabled = true;
+    await submitFeedbackReview();
+    $('feedback-review-confirm-btn').disabled = false;
   });
   $('settings-diag-preview-btn')?.addEventListener('click', async () => {
     const pre = $('settings-diag-preview');
@@ -5196,40 +7915,67 @@ async function init() {
       pre.textContent = `Could not build log: ${err.message}`;
     }
   });
-  $('settings-report-bug-btn')?.addEventListener('click', () => {
-    api.openExternal('https://github.com/mistapitts/poe2-companion-public/issues/new');
+  $('settings-report-bug-btn')?.addEventListener('click', async () => {
+    const ver = await readAppVersion();
+    openPublicFeedbackReviewModal({
+      kind: 'bug',
+      area: 'settings',
+      severity: 'medium',
+      title: 'Bug Report',
+      detail: `**App Version:** ${ver ? `v${ver}` : 'Unknown'}\n\n### What happened?\nDescribe the issue and steps to reproduce...`,
+    });
   });
 
-  function updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason } = {}) {
-    const banner = $('not-paused-warning-banner');
-    const txtEl = $('not-paused-warning-text');
-    if (!banner) return;
-    const uncertain = pauseReason === 'ocr-uncertain' || pauseReason === 'pause-dispatched-unconfirmed';
-    const shouldWarn = (gamePaused === false || uncertain) && !inSafeZone && pauseReason !== 'safe-town';
-    if (!shouldWarn) {
-      banner.classList.add('hidden');
-      return;
-    }
-    if (txtEl) {
-      const detail = uncertain
-        ? 'Auto-pause could not confirm pause state. Check that PoE 2 is paused before continuing.'
-        : 'Press Esc in PoE 2 if you are in a combat zone!';
-      txtEl.innerHTML = `⚠️ <strong>${uncertain ? 'PAUSE NOT CONFIRMED' : 'WARNING: GAME NOT PAUSED!'}</strong> — ${escapeHtml(detail)}`;
-    }
-    banner.classList.remove('hidden');
-  }
-  $('not-paused-dismiss-btn')?.addEventListener('click', () => {
-    $('not-paused-warning-banner')?.classList.add('hidden');
+  $('not-paused-dismiss-btn').addEventListener('click', () => showPauseAnswer(null));
+  $('allow-screen-capture-btn').addEventListener('click', async () => {
+    const res = await api.allowScreenCapture().catch((err) => ({ ok: false, error: err.message }));
+    if (res.error) showToast('Auto-Pause Is Not Allowed Yet', res.error);
+    if (res.ok && pauseAnswer?.pauseReason === 'needs-screenshot-consent') showPauseAnswer({ ...pauseAnswer, pauseReason: 'allowed-just-now' });
   });
+
+  function describeItemCopyFailure(copyStatus) {
+    const s = String(copyStatus || '').trim().toLowerCase();
+    if (!s || s === 'ok' || s === 'empty' || s === 'no-item' || s === 'skipped') return '';
+    if (s === 'non-english-client') {
+      return 'PoE2 Companion can only read the English game. Switch the language in the options of Path of Exile 2 to English to check items.';
+    }
+    if (s === 'not-poe2-foreground' || s === 'not_focused' || s === 'not-focused' || s === 'focus-lost-before-copy' || s === 'focus-lost-after-copy') {
+      return 'Path of Exile 2 was not focused while copying the hovered item. Keep the game focused and hover directly over the item.';
+    }
+    if (s === 'keys_held') {
+      return 'Modifier or trigger keys were still held down when copying the item. Tap and release the hotkey cleanly while hovering over the item.';
+    }
+    if (s === 'stale') {
+      return 'Item copy request expired while queued — hover over the item and press the hotkey again.';
+    }
+    if (s === 'clipboard_recovery_pending') {
+      return 'Waiting for previous Windows clipboard restoration to finish before copying. Try again in a moment.';
+    }
+    if (s === 'dispatch_failed') {
+      return 'Windows blocked sending the item copy shortcut to Path of Exile 2. Check that the game is focused and not running with higher administrator privileges.';
+    }
+    if (s === 'clipboard-locked' || s === 'clipboard-failed' || s === 'copy-failed' || s === 'helper-error') {
+      return 'Windows clipboard or helper bridge was busy while copying the hovered item. Try again in a moment.';
+    }
+    if (s === 'timeout') {
+      return 'Timed out waiting for Path of Exile 2 to copy the hovered item. Make sure your cursor is directly over an item tooltip.';
+    }
+    return `Could not read the hovered item (${copyStatus}). Try hovering directly over the item in Path of Exile 2 and pressing the hotkey again.`;
+  }
 
   // Main-process IPC listeners
-  api.onOpenAsk(({ itemText, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenAsk(({ itemText, copyStatus, screenshotBase64, captureError, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
-    state.askAttachments.itemText = itemText || '';
-    state.askAttachments.screenshots = screenshotBase64 ? [screenshotBase64] : [];
-    state.askAttachments.screenshotBase64 = screenshotBase64 || null;
+    const safeItemText = typeof itemText === 'string' ? itemText : '';
+    if (safeItemText || screenshotBase64) startNewAskDraft();
+    if (safeItemText) state.askAttachments.itemText = safeItemText;
+    if (screenshotBase64) addAskScreenshotDataUrl(screenshotBase64);
     renderAskChips();
     openModal('ask');
+    if (!safeItemText && copyStatus) {
+      const copyErrMsg = describeItemCopyFailure(copyStatus);
+      if (copyErrMsg) showToast('Item not captured', copyErrMsg);
+    }
     if (captureError) {
       const detail = captureError === 'CAPTURE_NOTICE_CANCELLED'
         ? 'You declined the screenshot notice. No screenshot was captured.'
@@ -5238,80 +7984,110 @@ async function init() {
         : 'The game window image was unavailable. Focus the game and try again, or use the manual Snip button and review the preview.';
       showToast('Screenshot not captured', detail);
     }
-    updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
-  api.onOpenPriceCheck(({ itemText, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
+  api.onOpenPriceCheck(({ itemText, copyStatus, fromHotkey, ocrRitualText, zone, gamePaused, inSafeZone, pauseReason }) => {
     if (zone) loadZoneGuide(zone);
+    const safeItemText = typeof itemText === 'string' ? itemText : '';
     const fbWrap = $('price-ritual-fallback-wrap');
-    if (itemText) {
+    if (safeItemText) {
       if (fbWrap) fbWrap.open = false;
+      $('price-paste-wrap').open = false;
       $('price-ritual-result')?.classList.add('hidden');
-      loadPriceCheckItem(itemText);
+      loadPriceCheckItem(safeItemText);
     } else if (ocrRitualText) {
       if (fbWrap) fbWrap.open = true;
       openModal('price');
-      lookupRitualItemByName(ocrRitualText);
+      lookupRitualItemByName(ocrRitualText, { isFreshScan: true });
     } else {
       // No hovered item under cursor -> reopen overlay right back to whichever tab you were last on!
       openModal(state.activeTab || 'ask');
+      if (fromHotkey !== false) {
+        const copyErrMsg = describeItemCopyFailure(copyStatus);
+        if (copyErrMsg) showToast('Item Copy Failed', copyErrMsg);
+      }
     }
-    updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   $('ask-exit-coach-btn')?.addEventListener('click', () => {
     exitAskCoachMode({ silent: true });
     showToast('General Ask AI', 'Switched back to General Ask AI mode.');
   });
   $('ask-coach-attach-clip-btn')?.addEventListener('click', async () => {
-    const bridgeChip = await window.POE2_BUILD_COACH_BRIDGE?.attachCopiedItem?.();
-    if (bridgeChip) {
-      state.askCoachChips.push(bridgeChip);
-      renderAskCoachChips();
-      flashButtonFeedback($('ask-coach-attach-clip-btn'), '✓ Item Attached!', { restoreLabel: '📎 Attach Copied Item' });
-      showToast('Item Attached to Build Coach!', bridgeChip.label || 'Copied Item');
-      touchAskCoachIdleTimer();
+    const draftId = state.askDraftId;
+    let chip = await window.POE2_BUILD_COACH_BRIDGE?.attachCopiedItem?.();
+    if (!chip) {
+      const clip = (await api.readClipboard?.()) || '';
+      if (!clip || !/Rarity:/i.test(clip)) {
+        showToast('Copy a PoE 2 Item First', 'Hover any item in PoE 2 and press Ctrl+C, then click Attach Copied Item.');
+        flashButtonFeedback($('ask-coach-attach-clip-btn'), 'No PoE2 Item', { isError: true, restoreLabel: '📎 Attach Copied Item' });
+        return;
+      }
+      const label = clip.split(/\r?\n/).find((l) => l.trim() && !/^Item Class:|^Rarity:/i.test(l.trim())) || 'Copied Item';
+      chip = { type: 'Item', label: label.trim().slice(0, 40), detail: '', itemText: clip };
+    }
+    if (state.askDraftId !== draftId) {
+      showToast('Item Not Attached', 'Another question was started while the item was being checked. Attach it again if you still need it.');
       return;
     }
-    const clip = (await api.readClipboard?.()) || '';
-    if (!clip || !/Rarity:/i.test(clip)) {
-      showToast('Copy a PoE 2 Item First', 'Hover any item in PoE 2 and press Ctrl+C, then click Attach Copied Item.');
-      flashButtonFeedback($('ask-coach-attach-clip-btn'), 'No PoE2 Item', { isError: true, restoreLabel: '📎 Attach Copied Item' });
-      return;
-    }
-    const label = clip.split(/\r?\n/).find((l) => l.trim() && !/^Item Class:|^Rarity:/i.test(l.trim())) || 'Copied Item';
-    state.askCoachChips.push({ type: 'Item', label: label.trim().slice(0, 40), detail: '', itemText: clip });
+    state.askCoachChips.push({ ...chip, forChar: getLoadedBuildCharacterName() });
     renderAskCoachChips();
     flashButtonFeedback($('ask-coach-attach-clip-btn'), '✓ Item Attached!', { restoreLabel: '📎 Attach Copied Item' });
-    showToast('Item Attached to Build Coach!', label.trim().slice(0, 48));
+    showToast('Item Attached to Build Coach!', chip.label || 'Copied Item');
     touchAskCoachIdleTimer();
   });
   $('ask-coach-update-pob-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
   $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-clear-btn')?.addEventListener('click', async () => {
+    const coachCleared = await window.POE2_BUILD_COACH_BRIDGE?.clearActiveChat?.({ silent: true });
+    if (coachCleared === false) {
+      showToast('Could Not Clear Chat', 'Build Coach is busy or saving failed — your chat history was preserved.');
+      return;
+    }
     const store = loadAskChatStore();
-    store.archived = [...store.active.reverse(), ...store.archived].slice(0, 120);
+    store.archived = [...store.active.reverse(), ...store.archived].slice(0, ASK_ARCHIVE_MAX_ARCHIVED);
     store.active = [];
-    try { localStorage.setItem(ASK_CHAT_STORAGE_KEY, JSON.stringify(store)); } catch { /* ignore */ }
+    const isSaved = saveAskChatStore(store);
     renderAskChatThread();
-    await window.POE2_BUILD_COACH_BRIDGE?.clearActiveChat?.({ silent: true });
-    showToast('Chat Cleared', 'Earlier messages were saved in your archive.');
+    showToast('Chat Cleared', isSaved
+      ? 'Earlier messages were saved in your archive.'
+      : 'The app could not save this, so the messages can be back after a restart.');
   });
   document.querySelectorAll('.ask-coach-starter-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      startNewAskDraft();
       if ($('ask-input')) { $('ask-input').value = btn.dataset.prompt || ''; $('ask-input').focus(); }
       touchAskCoachIdleTimer();
     });
   });
   $('price-ritual-lookup-btn')?.addEventListener('click', () => lookupRitualItemByName($('price-ritual-name-input')?.value || ''));
+  $('price-ritual-name-input')?.addEventListener('input', () => {
+    state.ritualEditVersion++;
+    state.ritualLastFullInput = '';
+    state.ritualLastBaseQuery = '';
+  });
   $('price-ritual-name-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookupRitualItemByName(e.target.value || ''); } });
   $('price-ritual-ocr-btn')?.addEventListener('click', async () => {
     if (!api.scanRitualOcr) { showToast('Type Item Name', 'Enter the Ritual Reward name to check live prices!'); return; }
     const btn = $('price-ritual-ocr-btn');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Snipping...'; }
     try {
+      const scan = state.priceParseSeq;
+      const editVersion = state.ritualEditVersion;
+      const input = $('price-ritual-name-input').value;
       const res = await api.scanRitualOcr();
-      if (res?.ok && res.text) lookupRitualItemByName(res.text);
-      else if (res?.error) showToast('Ritual OCR Scan', res.error);
+      if (editVersion !== state.ritualEditVersion || scan !== state.priceParseSeq || input !== $('price-ritual-name-input').value) return;
+      if (res?.ok) {
+        lookupRitualItemByName(res.text, { isFreshScan: true });
+      } else if (res?.needsManualPaste) {
+        showToast('Item Not Scanned', 'The app could not confirm that the new picture on your clipboard is this snip, so it was not read. Snip again, or type the item name.');
+        $('price-ritual-name-input')?.focus();
+      } else if (res?.error) {
+        showToast('Ritual OCR Scan', res.error);
+      }
+    } catch (err) {
+      showToast('Ritual OCR Scan', err.message);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '🔮 Snip Item (OCR)'; }
     }
@@ -5319,20 +8095,51 @@ async function init() {
   renderAskChatThread();
   api.onOpenDrawer(({ tab, gamePaused, inSafeZone, pauseReason }) => {
     openModal(tab || 'kb');
-    if (typeof gamePaused === 'boolean' || pauseReason) updateNotPausedWarningBanner({ gamePaused, inSafeZone, pauseReason });
+    if (typeof gamePaused === 'boolean' || pauseReason) showPauseAnswer({ gamePaused, inSafeZone, pauseReason });
   });
   api.onForceCloseModal?.(() => {
-    if (state.modalOpen) closeModal();
+    closeFeedbackReviewModal();
+    if (state.modalOpen) closeModal(false, false);
     if (state.hudEditMode) setHudEditMode(false);
-    if (state.tutorialOpen && typeof closeTutorial === 'function') closeTutorial();
-    $('not-paused-warning-banner')?.classList.add('hidden');
+    if (state.tutorialOpen) interruptTutorial();
+  });
+  api.onToast?.((payload) => {
+    if (payload?.title || payload?.detail) {
+      showToast(payload.title || 'PoE2 Companion', payload.detail || '');
+    }
   });
   api.onToggleConnectedZones(() => { state.showConnectedZones = !state.showConnectedZones; renderZoneGuideWidget(); });
   if (api.onToggleZoneMinimize) {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone }) => {
+  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits, batch, player, endedAt }) => {
+    const owner = player ? player.trim().toLowerCase() : getActiveCharKey();
+    if (batch?.length && owner) {
+      // Include the visit spanning two reads unless Back cancelled that exact visit.
+      const travel = batch.filter(v => !state.visitDwell?.cancelled || v.offset !== state.visitDwell.offset);
+      if (player && travel.length) travel.at(-1).endedAt = endedAt;
+      recordZonesSinceLogin(travel.map(v => v.zone), true, travel, owner);
+    }
+    if (player) return;
+    state.pendingVisits = visits || [];
+    state.guideVisitOffset = visitOffset;
+    if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;
+    state.lastZoneSafety = { zone, inSafeZone };
+    // A window that was opened in town did not pause the game. By now the player can be outside.
+    if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
+    // A visit owns its clock. Losing or learning the character changes who
+    // can receive credit, without starting another thirty seconds.
+    if (state.visitDwell?.zone !== zone || (visitOffset != null && state.visitDwell.offset !== visitOffset)) {
+      const dwell = state.visitDwell = { zone, offset: visitOffset, cancelled: cancelledVisit(visitOffset, owner) };
+      setTimeout(async () => {
+        if (state.visitDwell !== dwell) return;
+        dwell.settled = true;
+        if (visitOffset != null && !dwell.cancelled) settledVisits.add(visitOffset);
+        if (dwell.advance && !dwell.cancelled) await dwell.advance();
+        renderZoneGuideWidget();
+      }, QUEST_DWELL_MS);
+    }
     loadZoneGuide(zone);
   });
   if (api.onPanelState) {
@@ -5358,6 +8165,15 @@ async function init() {
     });
   }
   api.onCharacterUpdated(applyCharacterUpdate);
+  api.onClientConfigUpdated?.((nextCfg) => {
+    if (!nextCfg) return;
+    adoptClientConfig(nextCfg);
+    if (state.tutorialOpen) fillTutorialChoices();
+    syncHotkeyUi();
+    if (state.modalOpen && state.activeTab === 'settings') fillSettingsForm();
+    renderZoneGuideWidget();
+    renderGuideTabIfOpen();
+  });
   api.onWhisper((whisper) => showWhisperBar(whisper));
   refreshVerisiumDialogueStatus({ rerender: true });
   api.onVerisiumEvent?.(async (ev) => {
@@ -5380,8 +8196,11 @@ async function init() {
         incoming[rid] = { status: 'auto', source: 'clientlog', evidence: `Act ${ev.act} complete (${ev.evidence})`, updatedAt: new Date().toISOString() };
       }
     }
-    const evScopeKey = getActiveVerisiumScopeKey(isRealCharacterName(ev.characterName) ? ev.characterName : '');
-    await mergeVerisiumProgressAtomic(incoming, evScopeKey);
+    if (ev.unverifiedCharacter === true) return;
+    const hasEvChar = isRealCharacterName(ev.characterName);
+    if (!hasEvChar && state.autoCharacterUnverified) return;
+    const evScopeKey = getActiveVerisiumScopeKey(hasEvChar ? ev.characterName : '');
+    await mergeVerisiumProgressAtomic(incoming, evScopeKey, true);
     if (state.activeTab === 'guide' && state.guideSubTab === 'verisium') renderPoE2GuideView();
     renderZoneGuideWidget();
     if (ev.status === 'auto') {
@@ -5390,14 +8209,18 @@ async function init() {
   });
   api.onQuestProgress?.(async (ev) => {
     if (!ev || !ev.kind) return;
-    const evCharKey = isRealCharacterName(ev.characterName)
+    if (ev.unverifiedCharacter === true) return;
+    const hasEvChar = isRealCharacterName(ev.characterName);
+    if (!hasEvChar && state.autoCharacterUnverified) return;
+    const evCharKey = hasEvChar
       ? String(ev.characterName).trim().toLowerCase()
       : getActiveCharKey();
+    if (!evCharKey) return;
     const curMap = state.clientConfig?.characterProgress || {};
     const cur = curMap[evCharKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
 
     if (ev.kind === 'reward-prompt') {
-      showToast('★ +2 Passive Skill Points Used', `Check off which quest book you used in PoE2 Guide → Permanent Buffs${ev.zone ? ` (used in ${ev.zone})` : ''}.`);
+      showToast('★ +2 Weapon Set Passive Skill Points Used', `Check off which quest book you used in PoE2 Guide → Permanent Buffs${ev.zone ? ` (used in ${ev.zone})` : ''}.`);
       return;
     }
     if (ev.kind === 'reward' && ev.rewardId) {
@@ -5410,18 +8233,30 @@ async function init() {
       if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
         renderPoE2GuideView();
       }
-      showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
+      renderZoneGuideWidget();
+      if (!ev.initial) showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
       return;
     }
     if (ev.kind === 'quest-complete' && ev.completedZone) {
+      const recorded = ev.initial && cur.completedDialogueZones?.includes(ev.completedZone);
       const allZ = state.allCampaignZones || [];
       const doneZ = findCampaignZoneByName(ev.completedZone, allZ);
       if (!doneZ || typeof doneZ.stepOrder !== 'number') return;
+      const pickups = (doneZ.questDrops || []).filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
+      if (recorded && !pickups.some(id => cur.pickupCorrections?.[id] && cur.uncheckedRewards?.includes(id))) return;
       const isOptional = ev.optional === true || OPTIONAL_BRANCH_ZONE_KEYS.has(doneZ.name.toLowerCase());
       const questPatch = window.POE2_GUIDE?.applyPrerequisiteQuestCompletions?.(
         allZ, cur, doneZ.name, isOptional ? [] : (ev.completedPrerequisites || []),
       );
       if (!questPatch) return;
+      if (!ev.initial || ev.logOffset != null) {
+        questPatch.logOffset = ev.logOffset;
+        questPatch.logTime = ev.logTime;
+        questPatch.arrivedLater = ev.arrivedLater;
+        questPatch.logSession = ev.session;
+        questPatch.streamId = ev.streamId;
+        questPatch.confirmedPickups = pickups;
+      }
 
       let targetZ = isOptional ? null : findCampaignZoneByName(ev.nextZone, allZ);
       if (targetZ && (typeof targetZ.stepOrder !== 'number' || OPTIONAL_BRANCH_ZONE_KEYS.has(targetZ.name.toLowerCase()))) targetZ = null;
@@ -5435,7 +8270,8 @@ async function init() {
       const currentOrder = Math.max(Number(view?.effectiveOrder || 0), Number(cur.questProgressOrder || 0));
       if (targetZ && currentOrder <= doneZ.stepOrder) {
         questPatch.questProgressOrder = Math.max(questPatch.questProgressOrder || 0, targetZ.stepOrder);
-        if (cur.manualStepOrder && cur.manualStepOrder >= doneZ.stepOrder && cur.manualStepOrder <= targetZ.stepOrder) {
+        const pin = window.POE2_GUIDE.campaignPin(cur.manualStepOrder, allZ);
+        if (pin && pin >= doneZ.stepOrder && pin <= targetZ.stepOrder) {
           questPatch.manualStepOrder = null;
         }
       }
@@ -5444,6 +8280,7 @@ async function init() {
       if (evCharKey === getActiveCharKey()) {
         renderZoneGuideWidget();
         if (state.activeTab === 'guide' && state.guideSubTab === 'zones') renderPoE2GuideView();
+        if (ev.initial) return;
         if (targetZ && currentOrder <= doneZ.stepOrder) showToast('✓ Quest Auto-Completed', `${ev.reason || ev.completedZone} → Next: ${targetZ.name}`);
         else if (!(cur.completedDialogueZones || []).includes(doneZ.name)) showToast('✓ Quest Auto-Completed', ev.reason || ev.completedZone);
       }
@@ -5477,24 +8314,31 @@ function isTrustedPublicReleaseUrl(url = '') {
   return /^https:\/\/github\.com\/mistapitts\/poe2-companion-public\//i.test(String(url || '').trim());
 }
 
-let lastPublicUpdateCheckAt = 0;
 async function checkForPublicUpdates(manual = false) {
   if (!manual && state.clientConfig?.autoCheckUpdatesAndGuides === false) return;
-  const now = Date.now();
-  if (!manual && now - lastPublicUpdateCheckAt < 60000) return;
-  lastPublicUpdateCheckAt = now;
+  const reportFailure = (title, detail) => {
+    if (manual) showToast(title, detail);
+    else retryLater(checkForPublicUpdates);
+  };
+  if (!(await readAppVersion())) {
+    reportFailure('Update Check Unavailable', 'The app could not read its own version, so it cannot tell whether an update is newer. The latest version is listed on the GitHub Releases page.');
+    return;
+  }
   try {
-    state.appVersion = (await api.getAppVersion?.()) || state.appVersion || '1.3.13';
     const res = await fetch('https://api.github.com/repos/mistapitts/poe2-companion-public/releases/latest', {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) {
-      if (manual) showToast('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
+      reportFailure('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
       return;
     }
     const rel = await res.json();
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
-    if (!latestVersion || compareSemverPublic(latestVersion, state.appVersion) <= 0) {
+    if (!latestVersion) {
+      reportFailure('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
+      return;
+    }
+    if (compareSemverPublic(latestVersion, state.appVersion) <= 0) {
       if (manual) showToast('Up to Date', `You are running the latest version (v${state.appVersion}).`);
       return;
     }
@@ -5556,7 +8400,7 @@ async function checkForPublicUpdates(manual = false) {
       );
     }
   } catch {
-    if (manual) showToast('Update Check Offline', 'Could not reach GitHub Releases right now.');
+    reportFailure('Update Check Offline', 'Could not reach GitHub Releases right now.');
   }
 }
 
@@ -5567,8 +8411,7 @@ async function checkForPublicUpdates(manual = false) {
     $('update-banner')?.classList.add('hidden');
   });
   $('update-install-btn')?.addEventListener('click', () => {
-    const url = state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest';
-    api.openExternal?.(url);
+    openExternalLink(state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest');
   });
   $('check-updates-now-btn').addEventListener('click', () => checkForPublicUpdates(true));
   checkForPublicUpdates(false);
@@ -5576,7 +8419,7 @@ async function checkForPublicUpdates(manual = false) {
   document.addEventListener('mousedown', (e) => {
     const modalHidden = $('modal-shell')?.classList.contains('hidden');
     const tutorialHidden = $('tutorial-shell')?.classList.contains('hidden');
-    if (modalHidden && tutorialHidden && !state.hudEditMode && !legalModalVisible('legal-welcome-modal') && !legalModalVisible('legal-document-modal') && !e.target?.closest?.('.hud-widget')) {
+    if (modalHidden && tutorialHidden && !state.hudEditMode && !legalModalVisible('legal-welcome-modal') && !legalModalVisible('legal-document-modal') && !e.target?.closest?.('.hud-widget, .hud-interactive')) {
       state.modalOpen = false;
       state.tutorialOpen = false;
       api.setInteractive(false);
@@ -5585,8 +8428,10 @@ async function checkForPublicUpdates(manual = false) {
 
   api.onHotkeyErrors?.((list) => {
     if (Array.isArray(list)) {
+      adoptClientConfig({ ...state.clientConfig, hotkeyErrors: list });
+      fillHotkeyFields();
       state.hotkeyConflictToast?.remove();
-      state.hotkeyConflictToast = list.length ? showToast('⚠ Hotkey Already In Use', list.join(' ')) : null;
+      state.hotkeyConflictToast = list.length ? showToast('⚠ Hotkey Problem', list.join(' ')) : null;
     }
   });
   // Signal main process ONLY after all IPC listeners & DOM handlers are wired so first-run UI opens cleanly

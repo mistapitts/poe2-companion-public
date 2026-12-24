@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/isolated-env');
 const {
   isSafeTownOrHideout,
   detectPoe2PausedFromOcrText,
@@ -12,8 +13,8 @@ test('isSafeTownOrHideout recognizes PoE2 towns and hideouts but never combat zo
   assert.equal(isSafeTownOrHideout('Kingsmarch'), true);
   assert.equal(isSafeTownOrHideout('The Hideaway'), true);
   assert.equal(isSafeTownOrHideout('All That Remains'), true);
-  assert.equal(isSafeTownOrHideout('Felled Hideout'), true);
-  assert.equal(isSafeTownOrHideout('Dreadnought Hideout'), true);
+  assert.equal(isSafeTownOrHideout('Felled Hideout', 'HideoutFelled'), true);
+  assert.equal(isSafeTownOrHideout('Dreadnought Hideout', 'HideoutDreadnought'), true);
 
   assert.equal(isSafeTownOrHideout('The Red Vale'), false);
   assert.equal(isSafeTownOrHideout('The Cisterns'), false);
@@ -54,4 +55,10 @@ test('detectPoe2LeftPanelFromOcrText detects Stash, Vendor, World Map, Character
   );
   assert.equal(detectPoe2LeftPanelFromOcrText('Treacherous Ground Find the entrance to the Grim Tangle in the Grelwood').open, false);
   assert.equal(detectPoe2LeftPanelFromOcrText('').open, false);
+});
+
+test('WinRT recognizes the open passive tree alongside combat dialogue', () => {
+  const rows = ['PASSI SKILLS', '+ SKILL POItQTS:', 'Weapon Set:', '10 (10)', '10 (10)',
+    'ASCENDANCY POINTS: O', 'p Search here', 'Slimy bastard!'];
+  assert.deepEqual(detectPoe2PausedFromOcrText(rows.join('\n')), { paused: true, reason: 'passive-tree' });
 });

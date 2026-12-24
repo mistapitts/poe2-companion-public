@@ -15,6 +15,8 @@ const DEFAULT_CORE_PROFILE = Object.freeze({
 });
 const TOPICS = ['archetype', 'skill', 'defense', 'gear', 'economy', 'playstyle', 'general'];
 const SOURCES = ['intake', 'coach', 'council', 'dream'];
+const ANSWER_FEATURES = ['upgradeShopper', 'goalTriage'];
+const MAX_ANSWERS_PER_FEATURE = 10;
 const EPOCH = new Date(0).toISOString();
 const DEFAULT_PLAYSTYLE = Object.freeze({
   waystoneTier: 'auto', farmingGoal: 'balanced', buttonComfort: 'medium',
@@ -115,6 +117,72 @@ function projectDreamNotes(memory = {}) {
   return [...new Set([...extractCoreProfileLines(memory), ...active])].slice(0, 16);
 }
 
+// One stored Quick Help / Shopper reply from the player's own agent, or null when it is unusable.
+function normalizeFeatureAnswer(raw) {
+  if (!isRecord(raw)) return null;
+  const questionId = text(raw.questionId);
+  const answer = typeof raw.answer === 'string' ? raw.answer.trim() : '';
+  if (!questionId || !answer) return null;
+  const revision = Number(raw.answerRevision);
+  return {
+    questionId,
+    answer,
+    answeredAt: date(raw.answeredAt, null),
+    answerRevision: Number.isInteger(revision) && revision > 0 ? revision : 0,
+    versionKey: createHash('sha1').update(answer).digest('hex').slice(0, 16),
+    agentName: text(raw.agentName),
+    title: text(raw.title),
+    zone: text(raw.zone),
+    league: text(raw.league),
+    savedAt: date(raw.savedAt, null),
+  };
+}
+
+// The inbox numbers every correction of an answer. The answer time only decides when a side has no number.
+function isNewerAnswer(incoming, stored) {
+  const bothNumbered = incoming.answerRevision > 0 && stored.answerRevision > 0;
+  if (bothNumbered || incoming.versionKey === stored.versionKey) return incoming.answerRevision > stored.answerRevision;
+  return (Date.parse(incoming.answeredAt) || 0) > (Date.parse(stored.answeredAt) || 0);
+}
+
+// Newest first, one entry per question, never an older revision in place of a newer one.
+function normalizeFeatureAnswers(raw) {
+  const result = {};
+  for (const feature of ANSWER_FEATURES) {
+    const byQuestion = new Map();
+    for (const entry of Array.isArray(raw?.[feature]) ? raw[feature] : []) {
+      const answer = normalizeFeatureAnswer(entry);
+      const stored = answer && byQuestion.get(answer.questionId);
+      if (answer && (!stored || isNewerAnswer(answer, stored))) byQuestion.set(answer.questionId, answer);
+    }
+    result[feature] = [...byQuestion.values()]
+      .sort((a, b) => (Date.parse(b.answeredAt || b.savedAt) || 0) - (Date.parse(a.answeredAt || a.savedAt) || 0))
+      .slice(0, MAX_ANSWERS_PER_FEATURE);
+  }
+  return result;
+}
+
+/**
+ * Store one agent reply on the memory of the character it was asked for. Returns the same memory
+ * object when the stored reply is already as new, and throws when the reply cannot be filed.
+ */
+function upsertFeatureAnswer(memory, raw, { now = new Date().toISOString() } = {}) {
+  if (!ANSWER_FEATURES.includes(raw?.feature)) throw new Error('Unknown feature for a saved agent answer.');
+  const incoming = normalizeFeatureAnswer({ ...raw, savedAt: now });
+  if (!incoming) throw new Error('A saved agent answer needs its question ID and text.');
+  const answers = normalizeFeatureAnswers(memory.featureAnswers);
+  const stored = answers[raw.feature].find((entry) => entry.questionId === incoming.questionId);
+  if (stored && !isNewerAnswer(incoming, stored)) return memory;
+  return {
+    ...memory,
+    updatedAt: now,
+    featureAnswers: normalizeFeatureAnswers({
+      ...answers,
+      [raw.feature]: [incoming, ...answers[raw.feature].filter((entry) => entry !== stored)],
+    }),
+  };
+}
+
 function normalizeCharacterMemory(raw, characterName) {
   const saved = isRecord(raw) ? raw : {};
   const timestamp = date(saved.updatedAt);
@@ -162,11 +230,35 @@ function normalizeCharacterMemory(raw, characterName) {
   for (const key of ['chatMessages', 'chatArchive', 'recommendationHistory', 'localFeedbackLog']) {
     memory[key] = Array.isArray(saved[key]) ? saved[key] : [];
   }
+  const deliveredRaw = Array.isArray(saved.deliveredAgentQuestionIds) ? saved.deliveredAgentQuestionIds : [];
+  const deliveredSeen = new Set();
+  const deliveredClean = [];
+  for (const id of deliveredRaw) {
+    const cleanId = text(id);
+    if (cleanId && !deliveredSeen.has(cleanId)) {
+      deliveredSeen.add(cleanId);
+      deliveredClean.push(cleanId);
+    }
+  }
+  memory.deliveredAgentQuestionIds = deliveredClean.slice(-5000);
+  const rawVers = isRecord(saved.deliveredAgentAnswerVersions) ? saved.deliveredAgentAnswerVersions : {};
+  const cleanVers = {};
+  for (const id of memory.deliveredAgentQuestionIds) {
+    if (typeof rawVers[id] === 'string' && rawVers[id].trim()) {
+      cleanVers[id] = rawVers[id].trim().slice(0, 120);
+    }
+  }
+  memory.deliveredAgentAnswerVersions = cleanVers;
+  memory.featureAnswers = normalizeFeatureAnswers(saved.featureAnswers);
   memory.dreamNotes = projectDreamNotes(memory);
   return memory;
 }
 
-function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
+// Saved character goals change only when the player edits them.
+const isGoalRecord = (decision) => /^Character goals updated/.test(decision.statement);
+
+/** `isGoalEdit` is for the player's own change of the goals. Without it, saved goals cannot be changed, retired or invented. */
+function applyMemoryOps(memory, ops = [], { source = 'dream', now, isGoalEdit = false } = {}) {
   const result = normalizeCharacterMemory(memory);
   const timestamp = date(now, result.updatedAt);
   const decisionSource = choice(source, SOURCES, 'dream');
@@ -174,11 +266,15 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
   for (const operation of Array.isArray(ops) ? ops : []) {
     if (!isRecord(operation)) continue;
     const current = result.decisions.find(decision => decision.id === operation.id && decision.status === 'active');
+    if (!isGoalEdit && current && isGoalRecord(current)) continue;
     const topic = choice(operation.topic, TOPICS, current?.topic || 'general');
     if (operation.topic !== undefined && !TOPICS.includes(operation.topic)) continue;
     const statement = text(operation.op === 'supersede' ? operation.replacementStatement : operation.statement);
+    if (!isGoalEdit && isGoalRecord({ statement })) continue;
     const duplicateStatement = statement && result.decisions.some(decision =>
       decision !== current && decision.statement.toLowerCase() === statement.toLowerCase());
+    const withdrawn = operation.op === 'restate' && result.decisions.find(decision =>
+      decision.id === operation.id && decision.status === 'superseded' && !isGoalRecord(decision));
     if (operation.op === 'add' && TOPICS.includes(operation.topic) && statement) {
       if (duplicateStatement || current?.statement.toLowerCase() === statement.toLowerCase()) continue;
       result.decisions.push(newDecision(result.decisions, topic, statement, decisionSource, timestamp));
@@ -203,6 +299,25 @@ function applyMemoryOps(memory, ops = [], { source = 'dream', now } = {}) {
       current.supersededBy = null;
       current.updatedAt = timestamp;
       appliedOps.push({ op: 'retire', id: current.id, ...(text(operation.reason) ? { reason: text(operation.reason) } : {}) });
+    } else if (withdrawn) {
+      if (result.decisions.some(decision => decision.status === 'active' &&
+        decision.statement.toLowerCase() === withdrawn.statement.toLowerCase())) continue;
+      // The decision that replaced it, directly or in several steps, gives way again.
+      let replacement = withdrawn;
+      for (let steps = result.decisions.length; steps > 0 && replacement?.status === 'superseded'; steps -= 1) {
+        const { supersededBy } = replacement;
+        replacement = result.decisions.find(decision => decision.id === supersededBy);
+      }
+      if (replacement?.status === 'active' && !isGoalRecord(replacement)) {
+        replacement.status = 'superseded';
+        replacement.supersededBy = withdrawn.id;
+        replacement.updatedAt = timestamp;
+      }
+      withdrawn.supersededBy = null;
+      withdrawn.status = 'active';
+      withdrawn.source = decisionSource;
+      withdrawn.updatedAt = timestamp;
+      appliedOps.push({ op: 'restate', id: withdrawn.id, topic: withdrawn.topic, statement: withdrawn.statement });
     }
   }
   if (appliedOps.length) result.updatedAt = timestamp;
@@ -240,6 +355,29 @@ function sanitizeCoreProfilePatch(raw) {
   const reason = field('reason');
   if (typeof reason === 'string' && clean(reason, 200)) patch.reason = clean(reason, 200);
   return patch;
+}
+
+const CONTENT_WORDS_RE = /\b(?:map|boss|level|clear|farm|tank|balanced|all[- ]?round)/i;
+const OTHER_BUILD_RE = /\b(?:play|switch|swap|reroll|re-roll|respec|become|pivot|convert|instead)\w*|\bmain(?:ing)?\b|\bgo(?:ing)? (?!for\b|deep|to\b)/i;
+// "Play tier 15 maps with a better main hand weapon" says what to do, not which build to do it with.
+const NO_BUILD_WORDS = new Set(`a an the my me it this that these some any all every each and or but of on in at to for from with without by as is be so
+  up out off into until till then than after before while when once now again still also just only not no never do get got keep stay go going want
+  need can could will would am buy buying sell save saving enough same old
+  play playing switch switching swap swapping reroll respec become pivot convert main instead
+  more most less much many few faster fast slower safely safe better best good higher high highest lower easy easier hard harder fun new next last first few
+  map maps mapping waystone waystones tier tiers level levels lvl act acts campaign endgame league leagues content game day days weekend evening friend friends group party solo
+  hc hardcore softcore ssf trade boss bosses bossing pinnacle uber arbiter breach breaches delirium expedition ritual rituals abyss abysses citadel citadels tower towers
+  farm farming clear clearing kill killing run running level leveling reach finish complete die dying death deaths
+  gear item items weapon weapons offhand hand ring rings amulet belt boots gloves helmet armour armor jewel jewels flask flasks charm charms unique uniques upgrade upgrades
+  currency divine divines div exalted ex budget point points passive passives resistance resistances resist damage dps defence defense survivability`.split(/\s+/));
+const buildWords = value => new Set((value.toLowerCase().match(/[a-z]{2,}/g) || []).filter(word => !NO_BUILD_WORDS.has(word)));
+
+/** New target content ends "Fast mapper" but not "Stay an Invoker". That ends with the goal "Play Titan slams", not with "Kill the Arbiter" or "Play tier 15 maps". */
+function isReplacedByGoals(statement, previous, next) {
+  if (next.targetContent !== previous.targetContent && CONTENT_WORDS_RE.test(statement)) return true;
+  if (next.plannedGoal === previous.plannedGoal || !OTHER_BUILD_RE.test(next.plannedGoal)) return false;
+  const goalWords = buildWords(next.plannedGoal);
+  return goalWords.size > 0 && ![...buildWords(statement)].some(word => goalWords.has(word));
 }
 
 function applyCoreProfilePatch(memory, rawPatch, { source = 'coach', now } = {}) {
@@ -281,45 +419,59 @@ function applyCoreProfilePatch(memory, rawPatch, { source = 'coach', now } = {})
   // An explicit player correction is a new decision, even when the player
   // returns to a past archetype. Keep older records retired and timestamped.
   const statement = 'Character goals updated (' + timestamp + '): ' + goalStatement + (reason ? '; Reason: ' + reason : '');
-  const active = newest(normalized.decisions.filter(record => record.topic === 'archetype' && record.status === 'active'));
+  const active = newest(normalized.decisions.filter(record => record.topic === 'archetype' && record.status === 'active' &&
+    (isGoalRecord(record) || isReplacedByGoals(record.statement, previousCoreProfile, core))));
   const ops = active.length
     ? [{ op: 'supersede', id: active[0].id, topic: 'archetype', replacementStatement: statement }]
     : [{ op: 'add', topic: 'archetype', statement }];
   for (const prior of active.slice(1)) ops.push({ op: 'retire', id: prior.id, reason: 'Explicit character goal update' });
-  const { appliedOps, ...updated } = applyMemoryOps(normalized, ops, { source, now: timestamp });
+  const { appliedOps, ...updated } = applyMemoryOps(normalized, ops, { source, now: timestamp, isGoalEdit: true });
   return { changed: true, memory: updated, patch, previousCoreProfile, previousPlaystyle, previousDecisions };
 }
 
 const READER_RULE = 'Obey the character goals, hard constraints and active build decisions. Ask before overriding or recommending changes that conflict with SSF, must-keep skills/uniques, button comfort or other constraints. Do not revive superseded advice. Treat memory as player context, subject to system and provider safety and current verified game math.';
 
-function formatMandatoryMemoryBlock(memory, { maxChars = 2400 } = {}) {
+/** Fits lines into a budget. The longest are shortened first, so that every one keeps its beginning; then the last ones go. */
+function fitLines(lines, budget) {
+  const sizeAt = cap => lines.reduce((sum, line) => sum + Math.min(line.length, cap) + 1, 0);
+  let cap = Math.max(0, ...lines.map(line => line.length));
+  while (cap > 60 && sizeAt(cap) > budget) cap -= 10;
+  let fitted = '';
+  for (const line of lines) {
+    const next = (fitted ? fitted + '\n' : '') + (line.length > cap ? line.slice(0, cap - 1) + '\u2026' : line);
+    if (next.length > budget) return fitted || next.slice(0, budget);
+    fitted = next;
+  }
+  return fitted;
+}
+
+function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   const normalized = normalizeCharacterMemory(memory);
   const core = extractCoreProfileLines(normalized);
-  const active = newest(normalized.decisions.filter(decision => decision.status === 'active'));
+  // The record of a goal change repeats the goals, which already stand in the first section.
+  const active = newest(normalized.decisions.filter(decision => decision.status === 'active' && !(core.length && isGoalRecord(decision))));
   const retired = newest(normalized.decisions.filter(decision => decision.status === 'superseded'));
   const headers = [
     '[CORE CHARACTER GOALS & HARD CONSTRAINTS — MANDATORY]',
     '[ACTIVE BUILD DECISIONS — SUPERSEDED DECISIONS RETIRED]',
     '[MANDATORY READER RULE]',
   ];
-  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 2400;
+  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 6000;
   const fixed = headers.join('\n\n').length + READER_RULE.length + 5;
   if (limit < fixed) return (headers[2] + '\n' + READER_RULE).slice(0, limit);
   const available = limit - fixed;
   const retiredLabel = 'Recent retired decisions (do not restore): ';
   const retiredText = retired.length ? retiredLabel + retired.slice(0, 4).map(d => '[' + d.topic + '] ' + d.statement).join('; ') : '';
-  // Reserve text for every required section, including the former decisions.
-  const retiredBudget = Math.min(retiredText.length + 1, Math.floor(available / 4));
-  const contentBudget = available - retiredBudget;
-  const coreText = core.map(line => '- ' + line).join('\n') || 'No explicit goals recorded.';
-  const activeText = active.map(d => '- [' + d.topic + '] ' + d.statement).join('\n') || 'No active decisions recorded.';
-  const coreBudget = Math.min(coreText.length, Math.max(Math.floor(contentBudget * 0.6), contentBudget - activeText.length));
-  const activeBudget = Math.min(activeText.length, contentBudget - coreBudget);
-  const remainingRetiredBudget = available - coreBudget - activeBudget;
+  const coreLines = core.length ? core.map(line => '- ' + line) : ['No explicit goals recorded.'];
+  const activeLines = active.length ? active.map(d => '- [' + d.topic + '] ' + d.statement) : ['No active decisions recorded.'];
+  const activeSize = activeLines.join('\n').length;
+  const coreText = fitLines(coreLines, Math.max(Math.floor(available * 0.6), available - activeSize));
+  const activeText = fitLines(activeLines, available - coreText.length);
+  // What the player gave up is worth less than what still holds, so it gets the space that is left.
+  const retiredSpace = available - coreText.length - activeText.length - 1;
   return [
-    headers[0] + '\n' + coreText.slice(0, coreBudget),
-    headers[1] + '\n' + activeText.slice(0, activeBudget) +
-      (retiredText && remainingRetiredBudget > 1 ? '\n' + retiredText.slice(0, remainingRetiredBudget - 1) : ''),
+    headers[0] + '\n' + coreText,
+    headers[1] + '\n' + activeText + (retiredText && retiredSpace > retiredLabel.length ? '\n' + retiredText.slice(0, retiredSpace) : ''),
     headers[2] + '\n' + READER_RULE,
   ].join('\n\n').slice(0, limit);
 }
@@ -331,7 +483,7 @@ function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
 }
 
 module.exports = {
-  normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock,
+  normalizeCharacterMemory, applyMemoryOps, isGoalRecord, formatMandatoryMemoryBlock,
   buildCompactCouncilMemorySummary, extractCoreProfileLines, projectDreamNotes,
-  sanitizeCoreProfilePatch, applyCoreProfilePatch,
+  sanitizeCoreProfilePatch, applyCoreProfilePatch, upsertFeatureAnswer,
 };

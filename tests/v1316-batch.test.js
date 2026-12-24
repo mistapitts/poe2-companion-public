@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const {
   parsePobXml,
@@ -16,7 +17,7 @@ const { ClientLogWatcher, parseQuestAndBuffEventLine } = require('../overlay/cli
 test('PoB2 XML quest buff extraction enforces strict provenance, 3/3 Act 4 tattoos, and low-level/planner guards', () => {
   // Real imported character with boolean="false" entries proving ImportQuestRewardConfig ran
   const importedXml = `<PathOfBuilding2>
-    <Build level="19" className="Huntress" characterName="ChantingNakedInTheWoods"/>
+    <Build level="19" className="Huntress" characterName="FixtureHuntress"/>
     <Config activeConfigSet="1">
       <ConfigSet id="1">
         <Input name="questAct 1FreythornKing In The Mists" boolean="false"/>

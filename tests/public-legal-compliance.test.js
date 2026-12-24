@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { createRequire } = require('node:module');
+require('./helpers/isolated-env');
 const {
   defaultLegalAcceptance, makeLegalAcceptance, hasCurrentLegalAcceptance, readLegalDocument,
 } = require('../overlay/legal-consent');
@@ -69,13 +70,14 @@ async function mockMain(t, initialConfig = null) {
     setFocusable() {}
     setAlwaysOnTop() {}
     setSkipTaskbar() {}
+    setBounds() {}
     focus() {}
     show() { this.visible = true; }
     showInactive() { this.visible = true; }
     hide() { this.visible = false; }
     isVisible() { return this.visible; }
     isDestroyed() { return false; }
-    loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
+    async loadFile() { setImmediate(() => this.webContents.emit('did-finish-load')); }
   }
   class Tray extends EventEmitter {
     setToolTip() {}
@@ -84,23 +86,35 @@ async function mockMain(t, initialConfig = null) {
   class ClientLogWatcher extends EventEmitter {
     constructor() { super(); this.currentZone = 'The Red Vale'; }
     async start() { calls.watch++; }
+    async refreshNow() {}
     stop() {}
   }
   class WindowsInputBridge {
+    onForegroundScopedKey() {}
+    onForegroundWatchLost() {}
+    onForegroundChanged() {}
+    onClipboardLost() {}
+    async setForegroundScopedKey() { return { ok: true }; }
     start() { calls.helper++; }
     stop() {}
+    beginShutdown() {}
+    cancelShutdown() {}
+    async stopGracefully() { return { ok: true, forcedKill: false, clipboardRecoveryFailed: false }; }
     async captureForegroundPoe2Frame(expected) {
       assert.equal(expected, foregroundIdentity);
       calls.frames++;
       return mockFrame;
     }
     async getForegroundPoe2Identity() { return foregroundIdentity; }
+    async shortcutHeld() { return false; }
+    async menuVersion() { return '1'; }
     async isPoe2Focused() { return Boolean(foregroundIdentity); }
     async copyHoveredItem() { calls.itemCopy++; return { ok: false }; }
     async ocrImageFile() { calls.ocr++; return pausedText; }
     async sendPauseKey(_key, expected) { assert.equal(expected, foregroundIdentity); return { ok: true, value: 'dispatched' }; }
   }
   const nativeImage = {
+    createFromPath: () => ({}),
     createFromDataURL: () => ({
       resize: () => ({}),
       getSize: () => ({ width: 1920, height: 1080 }),
@@ -110,7 +124,7 @@ async function mockMain(t, initialConfig = null) {
   const safeStorage = { isEncryptionAvailable: () => true };
   const electron = {
     app, BrowserWindow, Tray, ipcMain, safeStorage, nativeImage,
-    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) },
+    screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) }),
     Menu: { buildFromTemplate: (items) => items },
     globalShortcut: {
       unregisterAll: () => hotkeys.clear(),
@@ -209,7 +223,7 @@ test('first launch starts no API, log watcher, helper, hotkeys, or gameplay IPC 
   const stored = JSON.parse(fs.readFileSync(m.configPath, 'utf8')).legalAcceptance;
   assert.equal(stored.accepted, true);
   assert.equal(stored.termsVersion, '1.0.0');
-  assert.equal(stored.privacyVersion, '1.0.0');
+  assert.equal(stored.privacyVersion, '1.1.0');
   assert.equal(stored.edition, 'public');
   assert.equal(stored.appVersion, pkg.version);
   assert.ok(Number.isFinite(Date.parse(stored.acceptedAtUtc)));
@@ -271,9 +285,7 @@ test('Alt+S and Alt+A reject an unverified foreground and reuse a single game fr
   assert.equal(m.calls.ocr, 1);
   const cs = read('overlay/win-helper/Poe2WinHelper.cs');
   assert.match(cs, /GetWindowThreadProcessId\(hwnd, out pid\)/);
-  assert.match(cs, /PathOfExile2\|PathOfExileSteam\|PathOfExile_x64Steam/);
-  assert.match(cs, /appmanifest_2694490\.acf/);
-  assert.match(cs, /!IsPoe2SteamInstall\(exePath\)/);
+  assert.match(cs, /\^PathOfExile\\w\*\$/, 'every client of the game: Steam, Epic, standalone');
   assert.match(cs, /proc\.MainWindowHandle != hwnd/);
   assert.match(cs, /GetVerifiedPoe2ForegroundWindow\(\) != hwnd/);
   assert.match(cs, /Native\.PrintWindow\(hwnd, hdc, 2\)/);

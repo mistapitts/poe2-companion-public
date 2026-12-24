@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 
 function loadMarkdownRenderer() {
   const src = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'app.js'), 'utf8');
@@ -45,5 +46,5 @@ test('renderCleanMarkdown also breaks inline dense numbered sections and bold bu
   assert.match(html, /Patch 1\.0\.0 campaign\./);
   assert.match(html, /<ol class="md-list md-ol"><li><strong>Next Point<\/strong>/);
   assert.match(html, /<ul class="md-list"><li><strong>If dying:<\/strong> take res\.<\/li><li><strong>If safe:<\/strong> take damage\.<\/li><\/ul>/);
-  assert.match(html, /<ol class="md-list md-ol"><li><strong>Patch 1\.0\.0 Notes<\/strong>/);
+  assert.match(html, /<ol class="md-list md-ol" start="2"><li><strong>Patch 1\.0\.0 Notes<\/strong>/);
 });

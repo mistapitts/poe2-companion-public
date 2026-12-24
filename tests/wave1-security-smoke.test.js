@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const os = require('os');
+require('./helpers/isolated-env');
 const { parseZoneFromLine, parseWhisperLine } = require('../overlay/client-log');
 const { isSafeWaystoneRegex } = require('../hub/item-parser');
 const { loadConfig } = require('../hub/config');
@@ -138,7 +139,17 @@ test('Wave 1 APPA-01 & APPA-02 Smoke: Public renderer boots init() with zero Ref
 
 test('Wave 1 PUBP-02/HUBP-02/HUBP-03: Public local hub blocks untrusted Origin/null without token and blocks Host rebinding', async () => {
   const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-sec-'));
-  const { server } = createLocalHubServer({ dataDir: tmpData, kbDir: path.join(ROOT, 'kb'), localAuthToken: 'secret_tok_123' });
+  fs.writeFileSync(path.join(tmpData, 'settings.json'), JSON.stringify({
+    agentInboxDir: path.join(tmpData, 'inbox'),
+    agentAnswersDir: path.join(tmpData, 'answers'),
+  }));
+  const { server } = createLocalHubServer({
+    dataDir: tmpData,
+    kbDir: path.join(ROOT, 'kb'),
+    watchAnswers: false,
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+    localAuthToken: 'secret_tok_123',
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+require('./helpers/isolated-env');
 const { createConfigStore } = require('../hub/config');
 const { createLocalHubServer } = require('../hub/server');
 const { callAiProvider } = require('../hub/providers');
@@ -298,7 +299,7 @@ test('legal callback blocks pre-acceptance API activity; encrypted Gemini BYOK w
   assert.equal(ask.ok, true);
   assert.deepEqual(ask.sources, [source]);
   assert.deepEqual(ask.searchEntryPoint, { suggestions: [suggestion] });
-  const build = parsePobXml('<PathOfBuilding2><Build level="60" className="Huntress" ascendClassName="Amazon"><PlayerStat stat="Life" value="1200"/></Build><Tree/><Skills/><Items/></PathOfBuilding2>', { characterNameHint: 'Fixture' });
+  const build = parsePobXml('<PathOfBuilding2><Build level="60" className="Huntress" ascendClassName="Amazon"><PlayerStat stat="Life" value="1200"/></Build><Tree/><Skills/><Items activeItemSet="1"><Item id="1">Rarity: RARE\nFixture Boots\nTrimmed Greaves\n+25% to Fire Resistance</Item><ItemSet id="1"><Slot name="Boots" itemId="1"/></ItemSet></Items></PathOfBuilding2>', { characterNameHint: 'Fixture' });
   const buildAsk = await post('/api/build/ask', { build, question: 'Fixture' }).then(r => r.json());
   assert.equal(buildAsk.ok, true);
   assert.deepEqual(buildAsk.searchEntryPoint, { suggestions: [suggestion] });

@@ -33,10 +33,12 @@ Every contribution to this repository **must** follow these rules:
 ## Submitting a Pull Request (Code Changes)
 
 1. **Fork** this repository on GitHub and clone your fork locally.
-2. Install dependencies:
-   ```bash
+2. Install dependencies with [Node.js](https://nodejs.org/) **22.12.0 or newer** and build the local unsigned dev Windows helper (Windows contributors):
+   ```powershell
    npm install
+   $env:ALLOW_UNSIGNED_DEV='1'; npm run build:helper
    ```
+   *(Official release builds enforce mandatory code signing via `REQUIRE_CODE_SIGN=1`.)*
 3. Create a branch for your change:
    ```bash
    git checkout -b fix/your-short-description
@@ -46,7 +48,17 @@ Every contribution to this repository **must** follow these rules:
    ```bash
    npm test
    ```
+   Start every new test file with `require('./helpers/isolated-env');` before loading any app code. It gives the test a temporary home and agent inbox and blocks internet access, so tests never touch your real files or call paid services. `npm test` downloads the Electron runtime the first time.
 6. Open a **Pull Request** against `main` with a short, plain-English summary of what changed and how you tested it.
+
+---
+
+## Building a Release (Maintainers)
+
+1. `npm run dist:win` builds and signs the x64 installer, portable app and `.zip`. It first downloads the x64 Electron runtime if it is missing (on an ARM64 PC it replaces the ARM64 one). It never publishes. It then compares every file with the source tree, checks the signatures, creates the download names used in the README, and writes their checksums to `dist/SHA256SUMS.txt`.
+2. Run `npm run verify:dist` again right before uploading, and upload only `SHA256SUMS.txt` and the files it lists.
+
+Both commands stop with an error on any missing, unsigned, changed or unexpected file.
 
 ---
 

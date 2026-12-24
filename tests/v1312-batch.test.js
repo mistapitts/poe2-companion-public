@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const ROOT = path.resolve(__dirname, '..');
 const { buildGuideSteps } = require('../overlay/pob-bridge');
@@ -71,15 +72,16 @@ test('v1.3.12: Cross-model audit fixes (single finishPromise, 12s token deadline
   const css = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'styles.css'), 'utf8');
 
   assert.match(appJs, /if \(ld\.finishPromise\) return ld\.finishPromise;/);
-  assert.match(appJs, /if \(stopSid === ld\.seq\)\s*\{\s*cleanupLiveDictation/);
+  assert.match(appJs, /function endDictation\(rec, outcome\) \{\s*const ld = state\.liveDictation;\s*if \(ld\.recording !== rec\) return;/, 'only the recording that is still current may end the dictation');
   assert.doesNotMatch(appJs, /if \(ld\.finalizeResolve === resolve\)/);
   assert.match(appJs, /const started = startFallbackDictationRecorder\(ld\.stream, sid\);/);
   assert.match(appJs, /signal: ld\.abortCtrl\?\.signal,/);
 
-  assert.match(buildJs, /shopperAbortCtrl\.abort\(\)/);
+  assert.match(buildJs, /function cancelActiveShopperUi\(\) \{\s*shopperRunGen \+= 1;\s*abortBuildRequests\('\/api\/build\/advise'/);
   assert.match(buildJs, /\$\('build-advisor-status'\)\?\.classList\.add\('hidden'\)/);
-  assert.match(buildJs, /onCharacterChanged\(ch\)[\s\S]{0,400}if \(!bState\.build \|\| String\(bState\.build\.characterName \|\| ''\)\.toLowerCase\(\) !== nextName\.toLowerCase\(\)\) \{\s*clearCurrentBuild\(\);\s*loadSavedBuildIfAny\(\);/);
-  assert.match(buildJs, /function clearCurrentBuild\(\) \{\s*cancelActiveShopperUi\(\);\s*bState\.build = null;/);
+  assert.match(buildJs, /if \(!isSameCharName\(bState\.build\?\.characterName, nextName\)\) \{[\s\S]{0,300}if \(\(confirmed \|\| !bState\.build\) && \(renamed \|\| newlyConfirmed\)\) \{[\s\S]{0,200}clearCurrentBuild\(\);\s*loadSavedBuildIfAny\(\);/);
+  assert.match(buildJs, /function clearCurrentBuild\(\) \{\s*stopRequestsForBuild\(\);\s*bState\.build = null;/);
+  assert.match(buildJs, /function stopRequestsForBuild\(\) \{[^}]*\n\s*cancelActiveShopperUi\(\);/);
   assert.match(buildJs, /function cancelActiveShopperUi\(\) \{\s*shopperRunGen \+= 1;/);
   assert.match(buildJs, /if \(myPlanGen !== shopperRunGen \|\| err\?\.name === 'AbortError'\) return;/);
 

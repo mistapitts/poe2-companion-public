@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; font-src 'self' data:; object-src 'none'; base-uri 'self';" />
   <title>PoE2 Companion Overlay</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -42,29 +43,15 @@
           <button id="zone-step-next-btn" class="zone-step-btn" title="Mark step done / next quest">✓</button>
           <button id="zone-minimize-btn" class="zone-step-btn zone-min-btn" title="Minimize to Left Wall (Alt+Z)">—</button>
         </span>
-        <span class="muted small zone-hotkey-hint" title="Alt+Z: Minimize to Left Wall · Alt+C: Exits · Alt+L: Move HUD">Alt+Z · Alt+C</span>
+        <span class="muted small zone-hotkey-hint" data-hotkey-title="{toggleZoneMinimize}: Minimize to Left Wall · {connectedZones}: Exits · {editHud}: Move HUD"><span data-hotkey="toggleZoneMinimize">Alt+Z</span> · <span data-hotkey="connectedZones">Alt+C</span></span>
       </div>
     </div>
-    <div id="zone-vertical-tab" class="zone-vertical-tab hidden" title="Click (or press Alt+Z) to expand Zone Guide">
+    <div id="zone-vertical-tab" class="zone-vertical-tab hidden" data-hotkey-title="Click (or press {toggleZoneMinimize}) to expand Zone Guide">
       <span class="zone-vtab-arrow">▸</span>
       <span id="zone-vtab-label">GUIDE</span>
     </div>
     <div id="zone-widget-body" class="hud-widget-body"></div>
     <div class="resize-handle" data-resize="zoneGuide"></div>
-  </div>
-
-  <!-- FLOATING WIDGET 2: AI Answer Card -->
-  <div id="widget-answerCard" class="hud-widget hud-card answer-card hud-interactive hidden" data-widget="answerCard">
-    <div class="hud-widget-header drag-handle">
-      <div class="header-left">
-        <span class="badge" id="answer-badge">AI Answer</span>
-        <span class="muted small" id="answer-meta"></span>
-      </div>
-      <button id="answer-close-btn" class="icon-btn small-close" title="Close">✕</button>
-    </div>
-    <div id="answer-body" class="hud-widget-body"></div>
-    <div id="answer-sources" class="answer-sources hidden"></div>
-    <div class="resize-handle" data-resize="answerCard"></div>
   </div>
 
   <!-- TOP-RIGHT AI / BUILD COACH RESPONSE POPUP (Lets you go back to PoE 2 while AI thinks!) -->
@@ -78,28 +65,29 @@
     </div>
     <div id="ai-ready-preview" class="ai-ready-popup-preview"></div>
     <div class="ai-ready-popup-foot">
-      <span class="muted small">Click to open reply (or Ctrl+D)</span>
+      <span class="muted small">Click to open reply (or <span class="price-hotkey-display">Ctrl+D</span>)</span>
       <button id="ai-ready-open-btn" class="btn btn-primary btn-sm">View Reply ↗</button>
     </div>
   </div>
 
-  <!-- FLOATING WIDGET 3: Trade Whisper Quick-Reply Bar -->
+  <!-- FLOATING WIDGET 2: Trade Whisper Quick-Reply Bar -->
   <div id="widget-whisperBar" class="hud-widget hud-card whisper-card hud-interactive hidden" data-widget="whisperBar">
     <div class="hud-widget-header drag-handle">
       <div class="header-left">
         <span class="badge badge-gold" id="whisper-badge">Trade Whisper</span>
         <strong id="whisper-sender">Exile</strong>
         <span class="muted small" id="whisper-price"></span>
+        <span class="muted small" id="whisper-waiting"></span>
       </div>
       <button id="whisper-close-btn" class="icon-btn small-close" title="Dismiss">✕</button>
     </div>
     <div id="whisper-item-line" class="whisper-item-line"></div>
     <div id="whisper-actions" class="whisper-actions"></div>
-    <div class="whisper-hint muted small">Tip: Customize these quick replies anytime in Settings (Alt+H)</div>
+    <div class="whisper-hint muted small">Tip: Customize these quick replies anytime in Settings (<span data-hotkey="drawer">Alt+H</span>)</div>
     <div class="resize-handle" data-resize="whisperBar"></div>
   </div>
 
-  <!-- FLOATING WIDGET 4: Live Toasts -->
+  <!-- FLOATING WIDGET 3: Live Toasts -->
   <div id="widget-toastStack" class="hud-widget toast-widget" data-widget="toastStack">
     <div class="hud-widget-header drag-handle edit-only-header">
       <span class="badge">Notifications</span>
@@ -130,6 +118,7 @@
 
       <div id="not-paused-warning-banner" class="not-paused-warning-banner hidden" role="alert">
         <span id="not-paused-warning-text">⚠️ <strong>WARNING: GAME NOT PAUSED!</strong> — Press <strong>Esc</strong> in PoE 2 if you are in a combat zone!</span>
+        <button type="button" id="allow-screen-capture-btn" class="btn btn-secondary btn-sm hidden">Allow Auto-Pause</button>
         <button type="button" id="not-paused-dismiss-btn" class="icon-btn small-close" title="Dismiss warning">✕</button>
       </div>
 
@@ -140,7 +129,7 @@
       <div class="panel-topbar">
         <div class="brand">
           <span class="diamond">◆</span>
-          <span>PoE2 Companion</span>
+          <span class="brand-name">PoE2 Companion</span>
           <button id="active-provider-pill" class="pill" style="cursor:pointer;" title="Click to configure AI provider & API key">AI: Setup Needed</button>
         </div>
         <div class="tabs">
@@ -149,7 +138,7 @@
           <button class="tab-btn" data-tab="price">Price Check</button>
           <button class="tab-btn" data-tab="regex">Regex Creator</button>
           <button class="tab-btn" data-tab="guide">📖 PoE2 Guide</button>
-          <button class="tab-btn" data-tab="ninja">💰 Economy Overview (Data via poe.ninja)</button>
+          <button class="tab-btn" data-tab="ninja" title="Economy Overview (Data via poe.ninja)">💰 Economy <span class="tab-source">(poe.ninja)</span></button>
           <button class="tab-btn" data-tab="kb">Knowledge Base <span id="kb-count-badge" class="count-pill">0</span></button>
           <button class="tab-btn" data-tab="aiSetup">🔑 AI Setup</button>
           <button class="tab-btn" data-tab="settings">Settings</button>
@@ -194,7 +183,6 @@
             <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="I want to stop dying so much — look at my defenses, resistances, and max hits and tell me what to fix first.">🛡 Fix Survivability</button>
             <button class="btn btn-secondary btn-sm ask-coach-starter-btn" data-prompt="Compare my attached items/options using my exact PoB2 stats and tell me which is actually best.">⚖️ Compare Attached</button>
           </div>
-          <div id="ask-coach-chips" class="build-coach-chips hidden"></div>
         </div>
 
         <div id="screenshot-preview-wrap" class="screenshot-preview hidden">
@@ -202,6 +190,9 @@
         </div>
 
         <div id="ask-chat-thread" class="ask-chat-thread hidden"></div>
+
+        <!-- Items attached for Build Coach. They go out with the next question, whoever answers it, so they always show. -->
+        <div id="ask-coach-chips" class="build-coach-chips hidden"></div>
 
         <!-- Unmistakable Attachment Bar Directly Above Composer (Thumbnails + Count + Ready Indicator!) -->
         <div id="ask-attach-bar" class="ask-composer-attachments hidden">
@@ -248,14 +239,15 @@
           />
           <button id="ask-send-btn" class="btn btn-primary">Send</button>
         </div>
+        <div id="ask-no-memory-note" class="muted small">Each question goes to the AI on its own, without the earlier ones. For a conversation about your build, use Build Coach in the Build Advisor tab.</div>
         <div class="hotkey-hints">
           <span><kbd>Ctrl+V</kbd> Paste Screenshots (max 4)</span>
-          <span><kbd>Alt+Q</kbd> Item</span>
-          <span><kbd>Alt+S</kbd> Screen</span>
-          <span><kbd>Alt+A</kbd> Both</span>
-          <span><kbd>Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
-          <span><kbd>Alt+C</kbd> Connected Zones</span>
-          <span><kbd>Alt+L</kbd> Move HUD</span>
+          <span><kbd data-hotkey="itemAsk">Alt+Q</kbd> Item</span>
+          <span><kbd data-hotkey="screenAsk">Alt+S</kbd> Screen</span>
+          <span><kbd data-hotkey="bothAsk">Alt+A</kbd> Both</span>
+          <span><kbd class="price-hotkey-display">Ctrl+D</kbd> Open / Price Check (Works on Ritual!)</span>
+          <span><kbd data-hotkey="connectedZones">Alt+C</kbd> Connected Zones</span>
+          <span><kbd data-hotkey="editHud">Alt+L</kbd> Move HUD</span>
           <span><kbd>Esc</kbd> or Click Outside to Close</span>
         </div>
         <div id="ask-status" class="status-line hidden"></div>
@@ -300,6 +292,7 @@
           <div class="form-actions">
             <button id="build-paste-import-btn" class="btn btn-primary btn-sm">Import Build Code</button>
           </div>
+          <div id="build-paste-identity" class="build-identity-question hidden" role="alert"></div>
         </div>
 
         <div id="build-quick-swap-box" class="card-form hidden">
@@ -340,6 +333,9 @@
         <div id="build-empty-state" class="empty-state">
           <p><strong>No character imported yet.</strong></p>
           <p class="muted small">Click <strong>Import / Update (PoB2)</strong> above to open Path of Building 2 with our step-by-step guided overlay — or click <strong>Paste Code</strong> to load a PoB2 code / pobb.in link. Tip: open and click on your PoB window if the overlay guide does not appear.</p>
+          <div class="form-actions">
+            <button id="build-open-saved-btn" type="button" class="btn btn-secondary btn-sm" title="Opens the build you saved most recently on this PC, whichever character it belongs to">📂 Open Last Saved Build</button>
+          </div>
         </div>
 
         <div id="build-main-content" class="build-workspace hidden">
@@ -347,9 +343,9 @@
             <div class="build-rail-card">
               <div class="build-rail-title" style="display:flex;justify-content:space-between;align-items:center;">
                 <span>Quick Help</span>
-                <select id="build-goal-mode-select" title="Choose Instant PoB2 Math ($0) or your API key for Quick Goal Help" style="font-size:10px;padding:1px 4px;width:auto;">
+                <select id="build-goal-mode-select" title="Instant uses local PoB2 math only ($0). My AI also asks your own AI: your API key, or your local agent. The local agent is then asked for Upgrade Shopper plans too." style="font-size:10px;padding:1px 4px;width:auto;">
                   <option value="math">Instant ($0)</option>
-                  <option value="api">My API Key</option>
+                  <option value="api">My AI</option>
                 </select>
               </div>
               <div class="build-quick-help-stack">
@@ -463,6 +459,7 @@
               </div>
 
               <button id="build-generate-btn" class="btn btn-primary" style="width:100%;margin-top:2px;">✨ Shop &amp; Generate Plan</button>
+              <button id="build-cancel-plan-btn" type="button" class="btn btn-secondary btn-sm hidden" style="width:100%;margin-top:4px;">⏹ Cancel Search</button>
             </div>
 
             <div class="build-rail-card">
@@ -493,6 +490,7 @@
             <div id="build-advisor-status" class="status-line hidden"></div>
             <div id="build-export-drawer" class="build-export-drawer hidden"></div>
             <div id="build-goal-result" class="build-goal-card hidden"></div>
+            <div id="build-goal-agent-answers" class="build-agent-answers hidden"></div>
 
             <div id="build-sub-lab" class="build-sub-pane">
               <div class="build-lab-toolbar">
@@ -503,10 +501,10 @@
                 <div class="form-actions">
                   <button class="btn btn-secondary btn-sm build-coach-selected-btn">💬 Ask Build Coach</button>
                   <button class="btn btn-secondary btn-sm build-export-open-btn">📌 Export to Build</button>
-                  <button type="button" class="help-circle" data-help="Check the boxes next to any support gems, passives, respecs, anoints, or upgrades below. Then click 'Ask Build Coach' to send all checked items to the AI at once, or click 'Export to Build' to save them into PoE 2's In-Game Build Planner (you'll pick which skill each support gem applies to inside the Export menu).">?</button>
+                  <button type="button" class="help-circle" data-help="Check the boxes next to any support gems, passives, respecs, anoints, or upgrades below. Then click 'Ask Build Coach' to send all checked items to the AI at once, or click 'Export to Build' to save them to a PoE 2 .build file in Documents\PoE2 Companion Exports (you'll pick which skill each support gem applies to inside the Export menu). To use the file in game, copy it into PoE 2's BuildPlanner folder or import it there.">?</button>
                   <button id="build-lab-refresh-btn" class="btn btn-secondary btn-sm">🔄 Refresh Lab</button>
                   <button id="build-lab-cancel-btn" class="btn btn-secondary btn-sm hidden">⏹ Cancel</button>
-                  <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Only needed after big changes to your main skill, weapon type, or damage type">🔄 Anoints</button>
+                  <button id="build-lab-anoint-refresh-btn" class="btn btn-secondary btn-sm" title="Calculates the list of best anoints again. Refresh Lab does that by itself when your build has changed, so you only need this if the list looks wrong or after an update of Path of Building 2.">🔄 Anoints</button>
                   <button id="build-pob-locate-btn" class="btn btn-secondary btn-sm hidden" title="Path of Building installed but not detected? Pick its install folder here">📂 Locate PoB2</button>
                 </div>
               </div>
@@ -520,6 +518,7 @@
                 <div class="shopper-legend-item"><strong>⏳ Option C</strong><span>Save-Up Breakpoint</span></div>
                 <div class="shopper-legend-item"><strong>💡 Option D</strong><span>Smart Value / Off-Guide</span></div>
               </div>
+              <div id="build-shopper-agent-answers" class="build-agent-answers hidden"></div>
               <div id="build-recs-main" class="build-recs-main"></div>
             </div>
 
@@ -609,6 +608,29 @@
                 <button class="btn btn-secondary btn-sm build-starter-btn" data-prompt="Compare the attached items/options using my exact PoB2 stats and tell me which one is actually best for my build and why.">⚖️ Compare Attached</button>
               </div>
               <div id="build-coach-chips" class="build-coach-chips hidden"></div>
+              <div class="build-coach-council-bar" id="build-coach-council-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;font-size:11.5px;">
+                <label class="checkbox-inline small" style="margin:0;">
+                  <input type="checkbox" id="build-council-enabled-chk" />
+                  <span>Model Council</span>
+                </label>
+                <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+                  <span>Models:</span>
+                  <select id="build-council-count-select" style="width:auto;padding:2px 6px;font-size:11px;">
+                    <option value="1">1</option>
+                    <option value="2" selected>2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                  </select>
+                </label>
+                <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;margin:0;">
+                  <span>Arbiter:</span>
+                  <select id="build-council-arbiter-select" style="width:auto;padding:2px 6px;font-size:11px;"></select>
+                </label>
+                <button type="button" id="build-council-customize-btn" class="btn btn-secondary btn-sm" title="Configure Model Council slots, providers, models, and effort in AI Setup">⚙ Customize</button>
+                <span class="small muted" style="font-size:10.5px;">Uses 1 BYOK request per active slot per turn/sim round; drafts go to your Arbiter.</span>
+                <div id="build-council-slot-pickers" style="width:100%;display:flex;flex-direction:column;gap:4px;margin-top:3px;"></div>
+              </div>
               <div class="build-coach-composer">
                 <textarea id="build-ask-input" rows="2" placeholder="Ask anything about your build, passive tree, supports, crafting, or attached items... (Enter to send, Shift+Enter for new line)"></textarea>
                 <button id="build-ask-send-btn" class="btn btn-primary">Send</button>
@@ -629,11 +651,15 @@
       <section id="tab-price" class="tab-view hidden">
         <div id="price-parse-status-bar" class="status-line hidden" style="margin-bottom:6px;"></div>
         <div id="price-empty" class="empty-state">
-          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd>Ctrl+D</kbd> to price check it directly.</p>
+          <p>Hover any item, <strong>Ritual Reward</strong>, chat-linked item, or Waystone in Path of Exile 2 and press <kbd class="price-hotkey-display">Ctrl+D</kbd> to price check it directly.</p>
           <p class="muted small">Or paste copied PoE2 item / Waystone text below to test outside the game:</p>
+        </div>
+
+        <details id="price-paste-wrap" open>
+          <summary class="small muted">📋 Paste Item Text</summary>
           <textarea id="price-manual-paste" rows="4" placeholder="Item Class: Waystones (or Bows, Rings, etc.)&#10;Rarity: Rare&#10;..."></textarea>
           <button id="price-parse-paste-btn" class="btn btn-secondary">Check Pasted Item</button>
-        </div>
+        </details>
 
         <details id="price-ritual-fallback-wrap" style="margin:6px 0 8px;">
           <summary class="small muted" style="cursor:pointer;">🔮 Manual Name / Screen-Snip Fallback (only needed if a special window blocks Ctrl+C)</summary>
@@ -667,6 +693,7 @@
               <span id="price-auto-confidence" class="price-auto-confidence"></span>
               <span id="price-auto-mode" class="price-auto-mode hidden"></span>
             </div>
+            <div id="price-auto-disclosure"></div>
             <div id="price-auto-status" class="small muted"></div>
             <div id="price-auto-bands" class="price-auto-bands hidden">
               <div class="price-auto-band"><span>Fast Sell</span><strong><span id="price-auto-fast-exalted">—</span><span class="price-auto-unit"> Ex</span></strong><small><span id="price-auto-fast-divine">—</span> Div</small></div>
@@ -687,13 +714,15 @@
             <summary id="price-manual-summary">Manual Trade Filters &amp; Search</summary>
           <div class="price-controls">
             <label>League <select id="price-league-select"></select></label>
-            <label class="checkbox-inline"><input type="checkbox" id="price-online-only" checked /> Online only</label>
+            <label class="checkbox-inline" title="Instant Buyout listings, and sellers who are online. Untick it to see the listings of offline sellers, too."><input type="checkbox" id="price-online-only" checked /> Only listings you can buy now</label>
             <label class="checkbox-inline"><input type="checkbox" id="price-match-base" checked /> Base type</label>
             <label class="mini-num">Min ilvl <input type="number" id="price-min-ilvl" placeholder="any" /></label>
             <label class="mini-num hidden" id="price-min-tier-wrap">Min Tier <input type="number" id="price-min-tier" placeholder="15" /></label>
+            <label class="mini-num hidden" id="price-min-gem-level-wrap">Min Gem Level <input type="number" id="price-min-gem-level" placeholder="any" /></label>
             <label class="mini-num hidden" id="price-min-dps-wrap">Min DPS <input type="number" id="price-min-dps" placeholder="any" /></label>
           </div>
 
+          <div id="price-mods-note" class="muted small hidden" role="status"></div>
           <div id="price-mods-list" class="mods-list"></div>
 
           <div class="price-footer-actions">
@@ -881,10 +910,11 @@
         </div>
 
         <!-- MODE A: LOCAL AGENT INBOX FOLDER + SELF-SETUP AGENT API -->
-        <div id="ai-agent-panel" class="settings-grid">
+        <div id="ai-agent-panel" class="settings-grid" data-edit-form>
           <div class="settings-card">
             <h3>1. Local Agent Inbox &amp; Watched Answers Folder</h3>
             <p class="muted small">Each question saves a folder (<code>question.json</code>, <code>question.md</code>, <code>screenshot.png</code>, <code>item.txt</code>, <code>voice.webm</code>) for your local AI agent to answer — PoE2 Companion watches the answers folder and pops replies onto your HUD automatically!</p>
+            <div id="agent-inbox-warnings" class="agent-inbox-warnings hidden" role="status"></div>
 
             <label>Inbox Folder Path (questions &amp; AGENT_INSTRUCTIONS.md)
               <input id="agent-inbox-dir" type="text" placeholder="Documents\PoE2-Companion-Inbox" />
@@ -927,6 +957,7 @@
               <button id="agent-save-paths-btn" class="btn btn-primary btn-sm">Save Inbox Folders</button>
               <button id="agent-open-folder-btn" class="btn btn-secondary btn-sm">📂 Open Inbox Folder</button>
             </div>
+            <div id="ai-agent-panel-unsaved" class="unsaved-note hidden" role="status">You have unsaved changes. <button type="button" class="btn btn-secondary btn-sm" data-discard="ai-agent-panel">Discard Changes</button></div>
             <div id="agent-status-line" class="status-line hidden"></div>
           </div>
 
@@ -934,7 +965,7 @@
             <h3>2. 1-Click Setup Prompt for Your AI Agent</h3>
             <p class="muted small">Pick your AI agent, click copy, and paste it into your agent chat — it will read our local API (<code>/api/agent/instructions</code>) and set up its own watcher automatically!</p>
             <label>Which AI Agent Are You Using?
-              <select id="agent-type-select">
+              <select id="agent-type-select" data-not-saved>
                 <option value="antigravity">Google Antigravity</option>
                 <option value="claude">Claude Code</option>
                 <option value="gemini_cli">Gemini CLI</option>
@@ -953,7 +984,7 @@
         </div>
 
         <!-- MODE B: OPTIONAL DIRECT API KEY (ALL MAJOR PLATFORMS + LIVE MODEL DROPDOWN) -->
-        <div id="ai-direct-panel" class="settings-grid hidden">
+        <div id="ai-direct-panel" class="settings-grid hidden" data-edit-form>
           <div class="settings-card">
             <h3>1. Choose Your AI Platform &amp; API Key</h3>
             <p class="muted small">Your API keys are saved <strong>locally on your PC only</strong> and sent directly to your chosen AI provider — no middleman servers.</p>
@@ -1006,7 +1037,7 @@
             </div>
 
             <label>Filter Models (optional — great for OpenRouter's 100+ list)
-              <input id="ai-model-filter" type="text" placeholder="Filter by name (e.g. flash, sonnet, gpt-4o, grok)..." />
+              <input id="ai-model-filter" type="text" data-not-saved placeholder="Filter by name (e.g. flash, sonnet, gpt-4o, grok)..." />
             </label>
 
             <label>Selected Default Model
@@ -1019,7 +1050,9 @@
                   <option value="default">Provider Default</option>
                   <option value="low">Low (Fastest / Cheapest)</option>
                   <option value="medium" selected>Medium (Balanced)</option>
-                  <option value="high">High (Deepest)</option>
+                  <option value="high">High (Deep)</option>
+                  <option value="xhigh">XHigh (Extra Deep)</option>
+                  <option value="max">Max (Deepest)</option>
                 </select>
               </label>
               <label style="flex:1;">Quick Goal Help Mode
@@ -1036,17 +1069,40 @@
               <div class="feature-model-grid small">
                 <strong>Ask AI</strong>
                 <input id="ai-ov-askAi-model" type="text" placeholder="Default model" />
-                <select id="ai-ov-askAi-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <select id="ai-ov-askAi-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select>
                 <strong>Quick Goal Help</strong>
                 <input id="ai-ov-goalTriage-model" type="text" placeholder="Default model" />
-                <select id="ai-ov-goalTriage-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <select id="ai-ov-goalTriage-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select>
                 <strong>Upgrade Shopper</strong>
                 <input id="ai-ov-upgradeShopper-model" type="text" placeholder="Default model" />
-                <select id="ai-ov-upgradeShopper-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <select id="ai-ov-upgradeShopper-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select>
                 <strong>Build Coach</strong>
                 <input id="ai-ov-buildCoach-model" type="text" placeholder="Default model" />
-                <select id="ai-ov-buildCoach-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <select id="ai-ov-buildCoach-effort"><option value="">Default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select>
               </div>
+            </details>
+
+            <details id="ai-council-settings-details" data-edit-group style="margin-top:8px;">
+              <summary class="small gold-text" style="cursor:pointer;">🏛️ Model Council (1–5 Models &amp; Selectable Arbiter) ▾</summary>
+              <div class="muted" style="font-size:10.5px;margin-top:3px;">Run 1 to 5 configured models on your Build Coach questions, then let your chosen <strong>Arbiter</strong> reconcile disagreements and give the final answer. <strong>Billing &amp; privacy:</strong> each active slot makes 1 BYOK API call per turn and per PoB2 follow-up round (sending prompts/screenshots to each active provider and specialist drafts to the Arbiter).</div>
+              <div class="form-row" style="gap:8px;margin-top:6px;">
+                <label style="flex:1;">Council Size (1–5 Models)
+                  <select id="ai-council-slot-count">
+                    <option value="1">1 Model (Direct)</option>
+                    <option value="2" selected>2 Models</option>
+                    <option value="3">3 Models</option>
+                    <option value="4">4 Models</option>
+                    <option value="5">5 Models</option>
+                  </select>
+                </label>
+                <label style="flex:1;">Arbiter (Final Say)
+                  <select id="ai-council-arbiter-slot">
+                    <option value="0">Slot 1</option>
+                    <option value="1">Slot 2</option>
+                  </select>
+                </label>
+              </div>
+              <div id="ai-council-slots-editor" class="small" style="display:flex;flex-direction:column;gap:5px;margin-top:6px;"></div>
             </details>
 
             <div id="ai-gemini-age-notice" class="legal-inline hidden">
@@ -1062,6 +1118,7 @@
               <button id="ai-save-btn" class="btn btn-primary">Save API Key &amp; Model</button>
               <button id="ai-test-btn" class="btn btn-secondary">Test Connection</button>
             </div>
+            <div id="ai-direct-panel-unsaved" class="unsaved-note hidden" role="status">You have unsaved changes. <button type="button" class="btn btn-secondary btn-sm" data-discard="ai-direct-panel">Discard Changes</button></div>
             <div id="ai-setup-status" class="status-line hidden"></div>
           </div>
         </div>
@@ -1069,7 +1126,7 @@
 
       <!-- TAB 7: SETTINGS -->
       <section id="tab-settings" class="tab-view hidden">
-        <div class="settings-grid">
+        <div id="settings-form" class="settings-grid" data-edit-form>
           <div class="settings-card">
             <h3>Character &amp; Game Settings</h3>
             <div id="settings-auto-char" class="auto-char-strip">Auto-tracking character name, class, level &amp; furthest act from PoE2...</div>
@@ -1085,7 +1142,7 @@
 
             <h3 style="margin-top:6px;">Overlay Windows &amp; Behavior</h3>
             <div class="form-actions">
-              <button id="open-hud-edit-btn" class="btn btn-primary btn-sm">Move &amp; Resize Overlay (Alt+L)</button>
+              <button id="open-hud-edit-btn" class="btn btn-primary btn-sm">Move &amp; Resize Overlay (<span data-hotkey="editHud">Alt+L</span>)</button>
               <button id="test-whisper-btn" class="btn btn-secondary btn-sm">Test Whisper Bar</button>
             </div>
             <label class="checkbox-inline"><input type="checkbox" id="set-only-in-poe2" /> Only show floating HUD while Path of Exile 2 is active</label>
@@ -1112,19 +1169,44 @@
               <dl>
                 <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
                 <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
-                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
               </dl>
             </details>
             <label class="checkbox-inline"><input type="checkbox" id="set-auto-pause" /> Auto-pause PoE2 when opening overlay (auto-skips if already paused!)</label>
             <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-skip-pause-town" /> Skip Auto-Pause while safely in Town or Hideout</label>
             <label style="margin-left:22px;margin-top:-2px;">Pause Key Sent to PoE2
               <select id="set-pause-key">
-                <option value="esc">Esc — Pause Menu (default)</option>
-                <option value="p">P — Passive Tree (pauses without closing Inventory)</option>
+                <option value="p">P — Passive Tree (pauses cleanly without closing Inventory)</option>
+                <option value="esc">Esc — Pause Menu</option>
               </select>
             </label>
+            <label style="margin-top:4px;">Price Check &amp; Quick Open Hotkey
+              <select id="set-price-check-hotkey">
+                <option value="F2">F2 (Recommended for WASD movement)</option>
+                <option value="CommandOrControl+D">Ctrl+D (Default for Click-to-Move)</option>
+                <option value="F3">F3</option>
+                <option value="F4">F4</option>
+                <option value="CommandOrControl+G">Ctrl+G</option>
+                <option value="CommandOrControl+X">Ctrl+X</option>
+                <option value="CommandOrControl+E">Ctrl+E</option>
+              </select>
+              <span id="set-price-check-wasd-hint" class="muted small" style="display:block;margin-top:2px;"></span>
+            </label>
+            <div class="form-row">
+              <label style="flex:1;">Ask Item Hotkey
+                <select id="set-item-ask-hotkey"><option value="">Automatic</option><option value="Alt+Q">Alt+Q</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
+              </label>
+              <label style="flex:1;">Ask Screen Hotkey
+                <select id="set-screen-ask-hotkey"><option value="">Automatic</option><option value="Alt+S">Alt+S</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
+              </label>
+              <label style="flex:1;">Ask Both Hotkey
+                <select id="set-both-ask-hotkey"><option value="">Automatic</option><option value="Alt+A">Alt+A</option><option value="Alt+G">Alt+G</option><option value="Alt+X">Alt+X</option><option value="F3">F3</option><option value="F9">F9</option><option value="F10">F10</option><option value="F11">F11</option></select>
+              </label>
+            </div>
+            <span class="muted small">Automatic picks keys that do not get in the way if you move with WASD in PoE 2.</span>
+            <div id="hotkey-problems" class="agent-inbox-warnings hidden" role="status"></div>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-enabled" /> Show Zone Guide &amp; Boss Drop HUD</label>
-            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide to left wall in Towns &amp; Hideouts (keeps Stash &amp; Vendors clear; press Alt+Z anytime)</label>
+            <label class="checkbox-inline" style="margin-left:22px;"><input type="checkbox" id="set-zone-automin" /> Auto-minimize Zone Guide to left wall in Towns &amp; Hideouts (keeps Stash &amp; Vendors clear; press <span data-hotkey="toggleZoneMinimize">Alt+Z</span> anytime)</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-campaign" /> Campaign Fast-Path &amp; Next Zone</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-rewards" /> Area Kill Rewards &amp; Permanent Buffs</label>
             <label class="checkbox-inline"><input type="checkbox" id="set-zone-exits" /> Exit Direction Tips</label>
@@ -1136,13 +1218,14 @@
 
           <div class="settings-card">
             <h3>Quick PoE2 Chat Hotkeys <span class="muted small">(Only active inside PoE2)</span></h3>
-            <div id="quick-hotkeys-editor" class="mini-editor-list"></div>
+            <div id="quick-hotkeys-editor" class="mini-editor-list" data-edit-group></div>
 
             <h3 style="margin-top:6px;">Trade Whisper Quick-Reply Buttons</h3>
             <p class="muted small">Use <code>{sender}</code> for the buyer's name.</p>
-            <div id="whisper-replies-editor" class="mini-editor-list"></div>
+            <div id="whisper-replies-editor" class="mini-editor-list" data-edit-group></div>
 
             <button id="save-client-settings-btn" class="btn btn-primary" style="margin-top:6px;">Save Settings</button>
+            <div id="settings-form-unsaved" class="unsaved-note hidden" role="status">You have unsaved changes. <button type="button" class="btn btn-secondary btn-sm" data-discard="settings-form">Discard Changes</button></div>
 
             <h3 style="margin-top:10px;">Legal, Privacy &amp; Third-Party Licenses</h3>
             <div class="legal-doc-links">
@@ -1154,7 +1237,7 @@
             <button type="button" id="check-updates-now-btn" class="btn btn-secondary btn-sm">Check for Updates Now</button>
 
             <h3 style="margin-top:10px;">Bug Report Diagnostic Log</h3>
-            <p class="muted small">Export a privacy-safe diagnostic log (saved settings, build summary &amp; recent actions — all API keys, passwords &amp; tokens stripped) to attach to a GitHub bug report.</p>
+            <p class="muted small">Export a sanitized diagnostic summary (allowlisted settings, build stats summary &amp; recent actions — API keys, passwords, tokens, notes &amp; personal paths omitted). Click <strong>Preview Log</strong> to review before sharing in a public GitHub issue.</p>
             <div class="diag-log-box">
               <div class="diag-log-top">
                 <div class="form-actions">
@@ -1171,7 +1254,7 @@
 
       <div class="modal-footer-bar">
         <span class="muted">This product isn't affiliated with or endorsed by Grinding Gear Games in any way.</span>
-        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.26</span>
+        <span id="overlay-footer-version" class="overlay-version-stamp">PoE2 Companion v1.3.27</span>
       </div>
     </div>
   </div>
@@ -1206,6 +1289,25 @@
       <div class="legal-actions"><button type="button" id="legal-document-close-btn" class="btn btn-secondary">Back</button></div>
     </section>
   </div>
+  <div id="feedback-review-modal" class="modal-shell legal-shell hidden">
+    <section class="legal-card" role="dialog" aria-modal="true" aria-labelledby="feedback-review-title">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+        <h2 id="feedback-review-title" style="margin:0;">Review GitHub Issue Draft</h2>
+        <button type="button" id="feedback-review-close-btn" class="icon-btn" title="Close">✕</button>
+      </div>
+      <p class="muted small" style="margin-top:0;">Public GitHub issues are visible to everyone. Review and edit the sanitized title and body below to remove any personal or character details before opening GitHub. Your character names, emails, keys and folder names are removed once more when you confirm.</p>
+      <label class="small" style="display:block;margin-bottom:6px;">Issue Title
+        <input type="text" id="feedback-review-title-input" style="width:100%;margin-top:3px;" />
+      </label>
+      <label class="small" style="display:block;margin-bottom:8px;">Issue Body
+        <textarea id="feedback-review-body-input" rows="8" style="width:100%;margin-top:3px;"></textarea>
+      </label>
+      <div class="legal-actions">
+        <button type="button" id="feedback-review-confirm-btn" class="btn btn-primary">Confirm &amp; Open GitHub Issue ↗</button>
+        <button type="button" id="feedback-review-cancel-btn" class="btn btn-secondary">Cancel</button>
+      </div>
+    </section>
+  </div>
 
   <!-- INTERACTIVE STARTER GUIDE & TUTORIAL MODAL -->
   <div id="tutorial-shell" class="modal-shell hidden">
@@ -1230,7 +1332,7 @@
               <dl>
                 <dt>Slim Mode Minimum (Older / 16 GB PCs)</dt><dd>4-core CPU · 16 GB RAM · Any PoE 2 1.0-capable GPU · SSD</dd>
                 <dt>Standard Mode Minimum</dt><dd>6-core CPU · 16 GB RAM (close heavy browser tabs) · 6–8 GB VRAM GPU · SSD</dd>
-                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims + Instant Replay Clipping)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
+                <dt>Recommended (Full Suite + Live Build Coach + Multi-Step Sims)</dt><dd>8-core+ CPU · 32 GB RAM · 8–12 GB+ VRAM GPU · NVMe SSD</dd>
               </dl>
             </details>
           </div>
@@ -1318,6 +1420,9 @@
   <script src="regex-catalog.js"></script>
   <script src="guide.js"></script>
   <script src="tutorial.js"></script>
+  <script src="../../hub/local-server-url.js"></script>
+  <script src="../../hub/privacy-sanitizer.js"></script>
+  <script src="../../hub/coach-sim-schema.js"></script>
   <script src="build-advisor.js"></script>
   <script src="grounding-links.js"></script>
   <script src="app.js"></script>

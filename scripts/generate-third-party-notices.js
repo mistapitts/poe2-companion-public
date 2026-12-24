@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { provisionElectron } = require('./provision-electron');
 
 const root = path.resolve(__dirname, '..');
 
@@ -75,6 +76,7 @@ function generateNotices() {
   const electronDir = path.join(root, 'node_modules', 'electron');
   const electron = readJson(path.join(electronDir, 'package.json'));
   const chromiumNotices = path.join(electronDir, 'dist', 'LICENSES.chromium.html');
+  provisionElectron();
   if (!fs.existsSync(chromiumNotices)) {
     throw new Error('Electron runtime Chromium notices are missing. Run npm ci before packaging.');
   }

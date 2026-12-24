@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+require('./helpers/isolated-env');
 const { WindowsInputBridge } = require('../overlay/win-input');
 
 // Exercise the bridge's decision boundary with synthetic identities and commands.

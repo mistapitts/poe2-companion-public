@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const { normalizeCharacterMemory, applyMemoryOps, formatMandatoryMemoryBlock, buildCompactCouncilMemorySummary } = require('../hub/coach-memory');
 const { consolidateBuildMemory } = require('../hub/ai');
 const { Pob2Bridge } = require('../overlay/pob-bridge');
@@ -144,7 +145,7 @@ test('Public intake controls are unique, local, connected to character memory, a
   assert.match(advisor, /existingMemory/);
   assert.match(advisor, /characterMemory/);
   assert.match(advisor, /allowProvider/);
-  assert.doesNotMatch(html, /Model Council|\bSquad\b|\.onrender\.com/i);
+  assert.doesNotMatch(html, /\bSquad\b|\.onrender\.com/i);
 });
 
 test('Slim Mode retains Auto-Pause default and skips all automatic OCR and native input', async () => {
@@ -153,14 +154,13 @@ test('Slim Mode retains Auto-Pause default and skips all automatic OCR and nativ
   const pauseCode = main.slice(main.indexOf('async function maybePausePoe2BeforeOpening('), main.indexOf('let askScreenshotInFlight'));
   const context = {
     loadClientConfig: () => ({ slimMode: true, autoPauseOnOpen: true }),
-    isSafeTownOrHideout: () => false,
-    logWatcher: null,
+    isInSafeZoneNow: async () => false,
     winInput: new Proxy({}, { get() { throw new Error('Must not access game input'); } }),
   };
   const result = await vm.runInNewContext(`${pauseCode}\nmaybePausePoe2BeforeOpening()`, context);
   assert.equal(result.paused, false);
   assert.equal(result.reason, 'slim-mode');
-  const timerCode = main.slice(main.indexOf('function armFocusPoll('), main.indexOf('async function syncPoe2FocusAndMacros('));
+  const timerCode = main.slice(main.indexOf('function armFocusPoll('), main.indexOf('function syncPoe2FocusAndMacros('));
   const intervals = [];
   const cleared = [];
   vm.runInNewContext(`${timerCode}\narmFocusPoll({slimMode:false}); armFocusPoll({slimMode:true});`, {

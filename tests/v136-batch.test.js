@@ -2,9 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+require('./helpers/isolated-env');
 
 const ROOT = path.join(__dirname, '..');
-const { parsePobXml, summarizeBuildForAi, analyzeBuild } = require(path.join(ROOT, 'hub', 'pob-parser'));
+const { parsePobXml, summarizeBuildForAi, analyzeBuild, POB_PARSER_VERSION } = require(path.join(ROOT, 'hub', 'pob-parser'));
 const { summarizeSavedBuild, sanitizeValue } = require(path.join(ROOT, 'overlay', 'diagnostic-log'));
 
 test('v1.3.6 PoB2 item parser handles Implicits+Rune counting, Rune: None, Twice Corrupted/Mirrored, <ModRange/>, and preserves 37% Cast Speed', () => {
@@ -59,7 +60,7 @@ Implicits: 0
 </PathOfBuilding2>`;
 
   const build = parsePobXml(xml, { characterNameHint: 'TestCaster' });
-  assert.equal(build.parserVersion, 2);
+  assert.equal(build.parserVersion, POB_PARSER_VERSION);
   const staff = build.equipped['Weapon 1'];
   assert.ok(!staff.mods.some((m) => m.includes('<ModRange')));
   assert.ok(!staff.mods.some((m) => m.includes('fake disabled')));

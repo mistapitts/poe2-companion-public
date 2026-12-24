@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const { DiagnosticLogRecorder } = require('../overlay/diagnostic-log');
 const { parseVerisiumLine, scanClientLogForVerisium, matchRuneshapeTomeOcr, mergeVerisiumMaps } = require('../overlay/verisium-tracker');
@@ -58,7 +59,7 @@ test('v1.3.5: Verisium tracker auto-detects Farrow NPC lines, honors manual_off,
   fs.writeFileSync(tmpLog, '2026/06/01 10:00:00 [INFO Client 1] [LOADING SCREEN] (Skull of the Titan) Duration = 1.0s\n2026/06/01 10:01:00 [INFO Client 1] Farrow: I\'d say we shouldn\'t linger too long here...\n', 'utf8');
   try {
     const res = await scanClientLogForVerisium(tmpLog);
-    assert.equal(res.detected.v_a2_vault?.status, 'auto');
+    assert.equal(res.detected.v_a2_vault.status, 'auto');
   } finally {
     try { fs.unlinkSync(tmpLog); } catch {}
   }
@@ -67,6 +68,11 @@ test('v1.3.5: Verisium tracker auto-detects Farrow NPC lines, honors manual_off,
 test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grotto collisions, saves all 4 Agent Inbox screenshots & enforces local token on dictation', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-v135-'));
   const token = 'test-local-session-token';
+  fs.writeFileSync(
+    path.join(tmpDir, 'settings.json'),
+    JSON.stringify({ aiMode: 'agent-inbox', agentInboxDir: path.join(tmpDir, 'agent-inbox') }),
+    'utf8'
+  );
   const { server, agentInbox } = createLocalHubServer({
     dataDir: tmpDir,
     watchAnswers: false,
@@ -83,7 +89,10 @@ test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grot
 
     // Non-collision check
     const pit = await fetch(`${base}/api/kb/zone?name=Pit`).then((x) => x.json());
-    assert.equal(pit.campaignGuide, null);
+    assert.equal(pit.campaignGuide?.name, 'Pit');
+    assert.equal(pit.campaignGuide?.bossName, 'Brakkus, the Juggernaut');
+    const grotto = await fetch(`${base}/api/kb/zone?name=Grotto`).then((x) => x.json());
+    assert.equal(grotto.campaignGuide, null);
 
     // All 24 poe.ninja categories exposed
     assert.equal(NINJA_CATEGORIES.length, 24);
@@ -91,15 +100,16 @@ test('v1.3.5: Public local server resolves Mournful Cliffside, prevents Pit/Grot
     assert.equal(cats.categories.length, 24);
 
     // Agent Inbox saves ALL pasted screenshots (not just 1!)
-    await fetch(`${base}/api/settings`, {
+    const setRes = await fetch(`${base}/api/settings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-poe2-local-token': token },
       body: JSON.stringify({ aiMode: 'agent-inbox', agentInboxDir: path.join(tmpDir, 'agent-inbox') }),
     });
+    assert.equal(setRes.status, 200);
     const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const askRes = await fetch(`${base}/api/ask`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-poe2-local-token': token },
       body: JSON.stringify({ question: 'Inspect both screenshots', screenshots: [tinyPng, `${tinyPng} `] }),
     });
     const askJson = await askRes.json();

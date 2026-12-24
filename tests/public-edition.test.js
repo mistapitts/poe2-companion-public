@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+require('./helpers/isolated-env');
 
 const { fetchAvailableModels, callAiProvider, listProviderMetadata } = require('../hub/providers');
 const { createLocalHubServer } = require('../hub/server');
@@ -163,6 +164,10 @@ test('Multi-provider callAiProvider formats requests properly for Gemini, OpenAI
 
 test('Local BYOK Hub API end-to-end: settings, live model fetch, KB save, and Waystone parse', async () => {
   const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-'));
+  fs.writeFileSync(path.join(tmpData, 'settings.json'), JSON.stringify({
+    agentInboxDir: path.join(tmpData, 'inbox'),
+    agentAnswersDir: path.join(tmpData, 'answers'),
+  }));
   const mockFetch = async (url) => {
     if (String(url).includes('api.openai.com/v1/models')) {
       return mockJsonResponse({ data: [{ id: 'gpt-4o-mini', created: 100 }] });
@@ -175,6 +180,7 @@ test('Local BYOK Hub API end-to-end: settings, live model fetch, KB save, and Wa
 
   const { server } = createLocalHubServer({
     dataDir: tmpData,
+    watchAnswers: false,
     fetchImpl: mockFetch,
     tradeClient: {
       matchItemMods: async (item) => item,
@@ -258,10 +264,15 @@ test('Local Agent Inbox (No API Key Mode): creates per-question folder with medi
   const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-pub-agent-'));
   const inboxDir = path.join(tmpData, 'my-inbox');
   const answersDir = path.join(tmpData, 'my-answers');
+  fs.writeFileSync(path.join(tmpData, 'settings.json'), JSON.stringify({
+    agentInboxDir: inboxDir,
+    agentAnswersDir: answersDir,
+  }));
 
   const { server, agentInbox } = createLocalHubServer({
     dataDir: tmpData,
     watchAnswers: false,
+    fetchImpl: async () => mockJsonResponse({}, 404),
     tradeClient: { matchItemMods: async (i) => i, getLeagues: async () => [], search: async () => ({ total: 0, listings: [] }) },
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+require('./helpers/isolated-env');
 const { parsePoe2Item } = require('../hub/item-parser');
 const { Poe2TradeClient } = require('../hub/trade');
 const { CurrencyRatesClient } = require('../hub/currency');
@@ -174,8 +175,7 @@ test('a pricing request can refresh an old cached quote that lacks conversion ev
   delete record.data.pricePrimaryCurrency;
   record.etag = '"old-quote-without-proof"';
   fs.writeFileSync(cachePath, JSON.stringify(record));
-  assert.equal((await client.getCategory(league, 'Currency')).cached, true);
-  assert.equal(seen.length, 1);
+  // Schema v2 fails closed on legacy caches missing conversion verification and refreshes without the stale ETag validator
   const refreshed = await client.getCategory(league, 'Currency', { requireConversionEvidence: true });
   assert.equal(refreshed.exaltedConversionVerified, true);
   assert.equal(seen.length, 2);
@@ -242,7 +242,7 @@ function mockPriceRenderer() {
   const calls = [], opened = [];
   let respond = async () => { throw new Error('No fixture response configured'); };
   const context = {
-    URL, $, document: { createElement: classNode },
+    AbortController, URL, $, document: { createElement: classNode },
     state: { priceParseSeq: 0, priceSearchSeq: 0, priceAutoSeq: 0, priceAutoEligible: false, priceManualTouched: false, hubSettings: { poe2League: league } },
     openModal() {}, getActiveDangerFilter: () => ({ rules: [], name: 'Fixture' }), showToast() {},
     api: { openTradeUrl(url) { opened.push(url); } },

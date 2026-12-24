@@ -1,22 +1,26 @@
+const crypto = require('crypto');
+const { setTimeout: sleep } = require('timers/promises');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig } = require('./config');
+const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
-const { listProviderMetadata, fetchAvailableModels, callAiProvider, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory } = require('./ai');
+const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
+const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_TRANSCRIBE_MODEL, OPENAI_TRANSCRIBE_MODEL, PROVIDERS } = require('./providers');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
+const { planSimPass } = require('./coach-sim-schema');
 const {
   parsePoe2Item,
   evaluateWaystoneDanger,
   evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
 } = require('./item-parser');
-const { Poe2TradeClient } = require('./trade');
+const { Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
 const {
   resolvePobInputToXml,
@@ -28,12 +32,539 @@ const {
   normalizeCoachAppFeedback,
   normalizeRecommendedMainSkills,
   buildTradeSearchUrl,
+  cleanAllocationText,
+  namedAllocation,
+  resolveTradeStatFilter,
+  exaltedRateFromMap,
   parseBudgetToTradeCap,
-  normalizeShoppingItemPrice,
+  priceText,
+  fitPlanToBudget,
+  UNCLEAR_COST_RE,
   parseTargetBuildInput,
   diffCurrentVsTargetBuild,
+  normalizeUniqueName,
+  missingUniqueVariants,
+  isUniqueItemCard,
+  isChaosInoculationBuild,
+  detectEquippedWeaponProfile,
+  weaponClassOf,
+  hasThirdWeaponSet,
+  buildRestrictions,
+  adviceSkillGroup,
+  getEffectiveActResistances,
   FOCUS_LABELS,
+  MAX_ITEMS_PER_PLAN_OPTION,
 } = require('./pob-parser');
+
+const INBOX_FIELDS = ['agentInboxDir', 'agentAnswersDir', 'agentSingleInbox', 'agentFeatureInboxes'];
+// How long Price Check waits for Trade's modifier list and poe.ninja before it shows what the item itself says.
+const ITEM_DATA_WAIT_MS = 1500;
+const MAX_SCREENSHOTS = 4;
+const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+const MAX_SCREENSHOTS_TOTAL_CHARS = 10_500_000;
+
+/** Every attached picture as one list, whichever field it came in, or `{ error }` for the player. */
+function readScreenshots({ screenshots, screenshotBase64 } = {}, what = 'question') {
+  const shots = [...new Set([screenshotBase64, ...(Array.isArray(screenshots) ? screenshots : [])]
+    .filter((shot) => typeof shot === 'string' && shot.trim()))];
+  if (shots.length > MAX_SCREENSHOTS) return { error: `You can attach up to ${MAX_SCREENSHOTS} screenshots per ${what}.` };
+  if (shots.reduce((total, shot) => total + shot.length, 0) > MAX_SCREENSHOTS_TOTAL_CHARS) {
+    return { error: 'Attached screenshots are too large combined (max ~8 MB total).' };
+  }
+  if (shots.some((shot) => Buffer.byteLength(shot.replace(/^data:[^,]*;base64,/i, ''), 'base64') > MAX_SCREENSHOT_BYTES)) {
+    return { error: 'Each attached screenshot must be 5 MB or smaller.' };
+  }
+  return { shots };
+}
+
+/** Prices and listings differ between leagues, so a shopping plan only counts in the league it was made for. */
+function isPlanFromAnotherLeague(plan, league) {
+  const planLeague = String(plan?._league || plan?.league || '').trim().toLowerCase();
+  return Boolean(planLeague) && planLeague !== String(league || '').trim().toLowerCase();
+}
+
+/** The result of `work`, or null if it fails or takes longer than `waitMs`. */
+async function withinTime(work, waitMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(work),
+      new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const signedPct = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? `${n >= 0 ? '+' : ''}${n}%` : '0%';
+};
+const oneLine = (value, max = 400) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const textList = (value) => (Array.isArray(value) ? value : []).filter((entry) => typeof entry === 'string' && entry.trim());
+const requiredLevelOf = (support) => Number(support?.levelRequirement) || 0; // 0 = Path of Building does not know it
+const isSelfFound = (playstyle) => playstyle?.economyMode === 'ssf';
+
+/** The skill the player picked for the Lab and the Shopper, else Path of Building's main skill. */
+function pickedSkillName(build, playstyle) {
+  const picked = adviceSkillGroup(build, playstyle?.primarySkills, playstyle?.selectedSkillGroups);
+  if (picked && playstyle?.selectedSkillGroups?.length) return picked.displayLabel || picked.activeSkill.name;
+  const known = new Set((Array.isArray(build?.skills) ? build.skills : [])
+    .flatMap((group) => [group?.displayLabel, group?.activeSkill?.name]).filter(Boolean).map((name) => String(name).toLowerCase()));
+  return textList(playstyle?.primarySkills).find((name) => known.has(name.trim().toLowerCase())) || build?.mainSkillName || '';
+}
+
+/** Whether a Lab row was ranked for the picked skill. Rows of an older Lab do not name their skill. */
+function isForSkill(row, skillName, playstyle) {
+  const selected = Number(playstyle?.selectedSkillGroups?.[0]);
+  if (row?.socketGroupIndex && selected) return Number(row.socketGroupIndex) === selected;
+  const clean = (name) => String(name || '').trim().toLowerCase();
+  return !clean(row?.forSkill) || !clean(skillName) || clean(row.forSkill).split(' → ')[0] === clean(skillName).split(' → ')[0];
+}
+
+/** What the player told the app about how they play, for the AI. The free text is theirs. */
+function describePlayerGoals(playstyle) {
+  const goals = playstyle && typeof playstyle === 'object' ? playstyle : {};
+  const freeText = (label, value) => (oneLine(value) ? `${label}: ${oneLine(value)}` : '');
+  const lines = [
+    { mapping: 'Plays for: fast mapping', bossing: 'Plays for: killing bosses', balanced: 'Plays for: maps and bosses alike' }[goals.farmingGoal],
+    { chill: 'Buttons: at most 1-2 while fighting', medium: 'Buttons: 3-4 while fighting', combo: 'Buttons: a full combo is fine' }[goals.buttonComfort],
+    isSelfFound(goals)
+      ? 'Trade: none, the player is self-found (SSF). Recommend only what they can find, craft or change on the character, and never tell them to buy anything.'
+      : { 'trade-budget': 'Trade: yes, on a small budget', 'trade-high': 'Trade: yes, expensive items are fine' }[goals.economyMode],
+    freeText('Must keep, never suggest replacing it', goals.mustKeep),
+    freeText('Avoid', goals.avoidThings),
+    freeText('Planned goal', goals.plannedGoal),
+    freeText('Usually dies to', goals.deathPattern),
+    freeText('Notes', goals.extraNotes),
+  ].filter(Boolean);
+  return lines.length ? `=== PLAYER GOALS (respect them) ===\n${lines.join('\n')}` : '';
+}
+
+/** Current value, cap and target of each elemental resistance. */
+function elementalResistances(build, labStats) {
+  const all = getEffectiveActResistances(build, labStats);
+  return ['Fire', 'Cold', 'Lightning'].map((name) => ({ name, ...all[name.toLowerCase()] }));
+}
+
+const describePassive = (row) => `${row.name} (${[
+  `${Number(row.pointsNeeded || row.points || 1)} pts`,
+  `${signedPct(row.dpsDeltaPct)} DPS / ${signedPct(row.ehpDeltaPct)} EHP`,
+  row.forSkill && `for ${row.forSkill}`,
+  ...textList(row.warnings),
+].filter(Boolean).join('; ')})`;
+function validAnointPrice(a, league) {
+  const currentLeagueNorm = String(league || '').trim().toLowerCase();
+  if (!a || typeof a !== 'object') return false;
+  if (a.priceStale === true || a.priceVerified === false || a.exaltedConversionVerified === false) return false;
+  const pLeague = String(a.pricedLeague || a.league || '').trim().toLowerCase();
+  if (pLeague && currentLeagueNorm && pLeague !== currentLeagueNorm) return false;
+  const tsRaw = a.pricedAt ?? a.quotedAtMs ?? a.pricedAtMs;
+  if (tsRaw !== undefined && tsRaw !== null && tsRaw !== '') {
+    const ts = Number(tsRaw);
+    if (!Number.isFinite(ts) || ts <= 0 || (Date.now() - ts) >= 15 * 60 * 1000) return false;
+  }
+  return true;
+}
+
+const describeAnoint = (row) => `${row.name} (${[
+  `${signedPct(row.dpsDeltaPct)} DPS / ${signedPct(row.ehpDeltaPct)} EHP`,
+  row.replaces && `replaces ${row.replaces}`,
+  row.forSkill && `for ${row.forSkill}`,
+  ...textList(row.warnings),
+].filter(Boolean).join('; ')})`;
+const supportTierTag = (row) => (row?.lineage ? ' [Lineage]' : (Number(row?.tier) > 0 ? ` [T${row.tier}]` : ''));
+const describeSupport = (row, level) => `${row.name}${supportTierTag(row)} (${[
+  signedPct(row.dpsDeltaPct),
+  row.replaces && `replaces ${row.replaces}`,
+  requiredLevelOf(row) > level && `needs level ${requiredLevelOf(row)}, so not usable yet`,
+  ...textList(row.warnings).map((warning) => `WARN: ${warning}`),
+].filter(Boolean).join('; ')})`;
+const labRows = (rows) => (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === 'object' && row.name);
+
+/** The passive and anoint advice of a plan in the shape the Shopper shows, whatever the AI made of it. */
+function normalizePassiveAdvice(raw) {
+  const nameOf = (entry) => oneLine(typeof entry === 'object' ? entry?.name || entry?.title || '' : entry, 200);
+  const advice = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { nextNodes: raw };
+  return {
+    nextNodes: [advice.nextNodes ?? []].flat().map(nameOf).filter(Boolean).slice(0, 8),
+    bestAnoint: nameOf([advice.bestAnoint ?? ''].flat()[0]),
+    why: typeof advice.why === 'string' ? oneLine(advice.why, 600) : '',
+  };
+}
+
+// The best modifier tier of PoE 2 1.0 that is easy to find on items a character of that level can wear.
+const EASY_ROLLS = {
+  moveSpeed: [[1, 10], [16, 15], [33, 20], [46, 25], [65, 30]],
+  life: [[1, 10], [16, 20], [24, 30], [33, 40], [46, 60]],
+  bodyLife: [[1, 10], [16, 20], [24, 30], [33, 60], [46, 100]],
+  resistance: [[1, 6], [24, 11], [36, 16], [48, 20], [60, 25]],
+  spirit: [[16, 30]],
+  bodyEs: [[1, 30], [16, 60], [33, 100], [46, 160], [60, 250]],
+  armourEs: [[1, 10], [16, 20], [33, 30], [46, 45], [60, 60]],
+  bootsEs: [[1, 15], [16, 30], [33, 45], [46, 60], [60, 80]],
+  shieldArmour: [[1, 20], [16, 60], [33, 120], [46, 200], [60, 300]],
+  weaponDps: [[1, 15], [11, 30], [21, 50], [33, 80], [45, 130], [55, 180], [65, 250]],
+  weaponSkillLevel: [[5, 1], [35, 2]],
+  amuletSkillLevel: [[10, 1], [60, 2]],
+};
+const easyRoll = (kind, level) => EASY_ROLLS[kind].filter(([from]) => from <= level).at(-1)?.[1] || 0;
+
+/** Keep the selected hand and weapon set with the category through Trade and .build export. */
+function weaponTargetOf(build, family) {
+  const { types, weapons, weaponTypes, weaponSet } = detectEquippedWeaponProfile(build);
+  const preferred = family === 'Minion' ? ['sceptre'] : family === 'Spell' ? ['wand', 'staff'] : [];
+  const shieldAttack = /^(?:Resonating Shield|Shield Wall|Shield Charge|Magma Barrier)$/i.test(build.mainSkillName);
+  const type = shieldAttack ? 'shield' : preferred.find((name) => types.has(name))
+    || [...types].find((name) => toTradeCategory(name).startsWith('weapon'));
+  if (!type) return {};
+  const item = weapons[weaponTypes.indexOf(type)];
+  const suffix = ['', '', ' Swap', ' Set 3'][weaponSet] || '';
+  const offHand = shieldAttack || (item && (build.equipped?.['Weapon 2' + suffix] === item || build.equipped?.['Off Hand'] === item));
+  const slot = (offHand ? 'Weapon 2' : 'Weapon 1') + suffix;
+  if (shieldAttack) return { category: 'armour.shield', slot };
+  const base = String(item?.baseType || item?.name || '');
+  const category = [base, type].map((name) => toTradeCategory(name)).find((id) => id.startsWith('weapon.'));
+  if (category) return { category, slot };
+  // Trade keeps one- and two-handed maces, swords and axes apart. Few bases say it in their name.
+  const isTwoHanded = /(?:great(?:club|mace|hammer|axe|sword)|maul|sledge|longsword|claymore|montante|khanda|flamberge|halberd|glaive|(?:bastard|ritual|chieftain|ancestral) sword|(?:arced|saw|lithe|tyrant|covetous|cursed|primordial) blade|keyblade)$/i.test(base);
+  return { category: 'weapon.' + (isTwoHanded ? 'two' : 'one') + type, slot };
+}
+
+const gearText = value => String(value || '').trim().toLowerCase().replace(/[‘’]/g, "'");
+// Quantifiers are subjects or objects in their own right. Incidental mentions
+// ("my gear is bad", "that's all") cannot set a default for the whole plan.
+const allGear = /^(?:(?:everything|anything)(?: else)?(?: i (?:have|own|wear))?|it all|the rest|all(?: of)?(?: my)?(?: gear| items| equipment)?|my (?:gear|equipment))(?: as (?:is|it is|they are)| alone)?$/;
+const gearSubject = part => part.trim().replace(/^[,\s]+|[,\s]+$/g, '').replace(/^(?:please |just |only )+/, '');
+const gearNoun = /\b(?:gearname\d+|rings?(?: [12])?|amulets?|necklaces?|jewel(?:le)?ry|belts?|boots?|gloves?|gauntlets?|helms?|helmets?|chest(?:piece)?|robe|armou?r|jewels?(?: \d+)?|charms?|flasks?|weapons?(?: [12])?|hands?|wands?|shields?|quivers?|bows?|swords?|axes?|maces?|staff|staves|sceptres?|focus|bucklers?|uniques?|gear|items|equipment|everything|anything|nothing|the rest|all)(?: else)?(?: in)?(?: set ?[123])?\s*$/;
+const handLabel = /\b(?:hands?|weapon [12])\b/;
+const gearPredicate = /^(?:can |may |stay)/;
+const gearNegation = /\b(?:no(?! preference)|nothing|not|never|cannot|(?:don|doesn|didn|won|can|couldn|shouldn|wouldn|mustn|needn|isn|aren|wasn|weren|haven|hasn|hadn)'?t)\b/;
+const bareNegationLead = /^(?:please\s+)?(?:don'?t|do not|never|cannot|can'?t)\s*$/;
+
+/** Bind a command to its list before resolving any individual slot. */
+function gearInstructions(build, playstyle) {
+  let kept = gearText(oneLine(playstyle?.mustKeep));
+  if (!kept) return [];
+  // Protect names containing verbs, conjunctions or the name of a skill.
+  const worn = [build.equipped, build.jewels, build.flasks, build.charms].flatMap(items => Object.values(items || {}));
+  const names = [...new Set(worn.map(item => gearText(item?.name)).filter(name => name.length >= 4))]
+    .sort((a, b) => b.length - a.length);
+  const escape = value => value.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
+  for (const [i, name] of names.entries()) {
+    kept = kept.replace(new RegExp('\\b' + escape(name) + '\\b', 'g'), 'gearname' + i);
+  }
+  for (const name of [build.mainSkillName, ...(build.skills || []).map((sk) => sk.activeSkill?.name), ...(playstyle?.primarySkills || [])]) {
+    if (!name) continue;
+    const literal = escape(gearText(name));
+    kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
+  }
+  // Parse instructions separately from matching gear. Bare lists default to
+  // protection. An exception reverses the governing action, in either direction.
+  const instructions = [];
+  const add = (list, keep, action = '') => {
+    const parts = list.split(/[,;&+/()]|\b(?:plus|as well as|and|or|also|too)\b|\bwith\b(?![^,]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/);
+    // Only a postmodifier on a coordinated run of hands can qualify
+    // earlier hands. A determiner or prefix on the next item is local.
+    const qualified = /\bset\s*[123]\b/.test(list);
+    let sharedSet;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (!parts[i].trim()) continue;
+      if (!handLabel.test(parts[i])) sharedSet = null;
+      else if (/\bset\s*[123]\b/.test(parts[i])) sharedSet = parts[i].match(/\bin (?:the |my )?set\s*([123])\s*$/)?.[1];
+      else if (qualified) parts[i] += ' set ' + (sharedSet || '1');
+    }
+    for (const part of parts) {
+      const subject = gearSubject(part);
+      if (!subject) continue;
+      if (action && /^nothing(?: else)?$/.test(subject)) {
+        instructions.push({ all: true, keep: !keep });
+        continue;
+      }
+      if (allGear.test(subject)) {
+        instructions.push({ all: true, keep });
+        continue;
+      }
+      instructions.push({ part, keep, names: [...part.matchAll(/\bgearname(\d+)\b/g)].map(m => names[m[1]]) });
+    }
+  };
+  const text = kept
+    // In a Trade category the first word is a namespace, not a second slot.
+    .replace(/\barmou?r\.(?=\w)/g, '')
+    .replace(/\b(?:i )?(?:do not|don't|dont) mind (?:changing|replacing|swapping|upgrading|touching)\b/g, 'change')
+    .replace(/\b(?:open to|(?:i )?(?:do not|don't|dont) care about)\s+(?:anything|everything|the rest)\b/g, '')
+    .replace(/\bonly (?:want|wish|need) to\b/g, 'only')
+    .replace(/\b(?:(?:must|should|will|can|has to|have to|needs? to) )?stays?\b/g, (verb, at, line) =>
+      gearNoun.test(line.slice(0, at)) ? 'stay' : ' ')
+    .replace(/\b(?:is|are) allowed to change\b/g, 'can change')
+    .replace(/\brings?\s*([12])\s*(?:and|&|\/)\s*([12])\b/g, 'ring $1 and ring $2')
+    .replace(/\b(?:first|1st) ring\b/g, 'ring 1').replace(/\b(?:second|2nd) ring\b/g, 'ring 2')
+    .replace(/\bnot (?:changing|replacing|upgrading|swapping|selling|touching)\b/g, 'keep')
+    .replace(/\b(?:can|may|should|will|must) be (?:changed|replaced|upgraded|swapped|sold|touched)\b/g, 'can change')
+    .replace(/\b(?:if|unless|provided that|as long as)\b[^,.;!?]*?(?=[,.;!?]|\b(?:but|and|keep|retain|preserve)\b|$)/g, ' ')
+    .replace(/\b(life|mana)\s+(?:and|or|&|\/)\s+(life|mana) flasks?\b/g, '$1 flask and $2 flask')
+    .replace(/\bmain\s*(?:and|or|&|\/)\s*off[- ]?hands?\b/g, 'both hands')
+    .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1')
+    .replace(/\(\s*(set\s*[123]|swap)\s*\)/g, '$1')
+    .replace(/\b(weapon [12]|(?:main|off)[- ]?hand) swap\b/g, '$1 set 2')
+    .replace(/\b(keep|retain|preserve|my|the) swap (weapons?)\b/g, '$1 $2 set 2')
+    .replace(/\bweapon swap(?=\s*(?:[,.;)]|and\b|$))/g, 'weapon')
+    .replace(/\b(?:from|through|via) trade\b|\b(?:best|an?|the|my|this|that|last|first|great|big) upgrade(?=\s*(?:so far|[,.;)]|$))/g, '');
+  for (const clause of text.split(/[.;!?()]|\s+-\s+|\b(?:while|instead)\b/)) {
+    let keep = true, negated = false, start = 0, command = '';
+    const verbs = /\b(?:keep|retain|preserve|leave(?=[^,]*\balone\b)|except|but|(?:can|may) (?:change|go)|stay|replace|change|upgrade|improve|swap|switch|trade|sell|touch)\b/g;
+    const actions = [...clause.matchAll(verbs)];
+    for (const [index, match] of actions.entries()) {
+      if (match.index < start) continue;
+      const verb = match[0];
+      const prefix = clause.slice(start, match.index);
+      const tail = clause.slice(match.index + verb.length);
+      const next = actions[index + 1];
+      const subject = gearSubject(prefix);
+      const quantified = allGear.test(subject) || subject === 'nothing';
+      const exception = verb === 'except' || verb === 'but';
+      const postposed = gearPredicate.test(verb) && !/\b(?:you|i|we|they)\s+$/.test(prefix);
+      // "Old but strong" is descriptive. A following predicate binds a
+      // new subject even without an article ("but boots can change").
+      if (verb === 'but' && !quantified && !/^\s*(?:my|the|not|gearname\d+)\b/.test(tail)
+          && !gearPredicate.test(next?.[0] || '')) continue;
+      start = match.index + verb.length;
+      if (exception) {
+        // "Anything except X may change" applies the predicate to the
+        // quantifier and its inverse to the exception.
+        if (!command && quantified && next && gearPredicate.test(next[0])) {
+          keep = next[0] === 'stay';
+          add(prefix, keep, next[0]);
+          if (subject === 'nothing') keep = !keep;
+          add(clause.slice(start, next.index), !keep);
+          start = next.index + next[0].length;
+        } else {
+          add(prefix, keep, command);
+          keep = !keep;
+        }
+        negated = false;
+      } else if (postposed) {
+        // A bare list shares one predicate. Split off a prior command's
+        // objects or a completed list before a new subject.
+        const comma = prefix.lastIndexOf(',');
+        const priorList = comma >= 0 && /\b(?:and|or)\b/.test(prefix.slice(0, comma));
+        const listStart = !priorList && /\b(?:and|or)\b/.test(prefix.slice(comma + 1)) ? prefix.indexOf(',') : comma;
+        const boundary = prefix.search(/\b(?:everything else|the rest)\b/);
+        const split = boundary >= 0 ? boundary : (command && !/^(?:except|but)$/.test(command) || priorList)
+          ? (listStart >= 0 ? listStart : prefix.lastIndexOf(' and ')) : -1;
+        if (split >= 0) add(prefix.slice(0, split), keep, command);
+        keep = verb === 'stay';
+        const objects = prefix.slice(Math.max(0, split));
+        if (/\bonly\b/.test(objects)) add('everything', !keep);
+        add(objects, keep, verb);
+        negated = false;
+      } else {
+        add(prefix, keep, command);
+        // Commas can enclose an aside in a command. A previous gear
+        // object, unlike an aside, closes the scope of its negation.
+        const modifiers = prefix.split(',').reverse();
+        const boundary = modifiers.findIndex(part => gearNoun.test(part) || allGear.test(gearSubject(part)));
+        const scopedModifiers = modifiers.slice(0, boundary < 0 ? undefined : boundary);
+        const negative = gearNegation.test(scopedModifiers[0] || '') ||
+          (scopedModifiers.length > 1 && scopedModifiers.slice(1).some(part => bareNegationLead.test(part.trim())));
+        if (/^(?:keep|retain|preserve|leave)$/.test(verb)) {
+          keep = !negative;
+          negated = false;
+        } else {
+          const coordinated = !/\w/.test(prefix) || /\bor\s*$/.test(prefix)
+            || /,\s*$/.test(prefix) && /\bor\s+(?:replace|change|upgrade|improve|swap|switch|trade|sell|touch)\b/.test(tail);
+          negated = negative || (negated && coordinated);
+          keep = negated;
+        }
+        const object = clause.slice(start, next?.index);
+        if (/\b(?:only|just)\s*$/.test(prefix) || /^\s*only\b|\bonly\s*,?\s*$/.test(object)) add('everything', !keep);
+      }
+      command = verb;
+    }
+    const rest = clause.slice(start);
+    const except = /^(?:except|but)$/.test(command) ? -1 : rest.search(/\bnot\s+/);
+    if (except >= 0) add(rest.slice(0, except), keep);
+    add(except >= 0 ? rest.slice(except) : rest, except >= 0 ? !keep : keep, command);
+  }
+  return instructions;
+}
+
+// AI cards can use a hand label, a numbered slot or just a Trade category.
+function shopperSlot(row) {
+  const label = String(row.slot || '').trim();
+  const category = toTradeCategory(label, row.tradeCategory, row.baseType, row.title);
+  const weapon = /^(?:weapon\s*([12])?|(main|off)[- ]?hand)\b/i.exec(label);
+  const offHand = /shield|quiver|focus|buckler/.test(category);
+  if (weapon || /^weapon(?:\.|$)/.test(category) || offHand) {
+    const off = weapon?.[2] ? weapon[2].toLowerCase() === 'off' : offHand;
+    const hand = weapon?.[1] || (off ? '2' : '1');
+    const suffix = /\bset\s*3\b/i.test(label) ? ' Set 3' : /\b(?:swap|set\s*2)\b/i.test(label) ? ' Swap' : '';
+    return 'Weapon ' + hand + suffix;
+  }
+  if (/^(?:ring\s*2|(?:second|2nd) ring)$/i.test(label)) return 'Ring 2';
+  if (/\bcharms?\b/i.test(label) || category === 'flask.charm') return 'Charm';
+  const flask = category === 'flask' ? toTradeCategory(row.tradeCategory, row.baseType, row.title) : category;
+  if (flask === 'flask.life') return 'Life Flask';
+  if (flask === 'flask.mana') return 'Mana Flask';
+  if (/\bflasks?\b/i.test(label) || category.startsWith('flask')) return 'Flask';
+  if (/\bjewels?\b/i.test(label) || category === 'jewel') return 'Jewel';
+  return {
+    'armour.chest': 'Body Armour', 'armour.helmet': 'Helmet', 'armour.boots': 'Boots', 'armour.gloves': 'Gloves',
+    'accessory.amulet': 'Amulet', 'accessory.belt': 'Belt', 'accessory.ring': 'Ring 1',
+  }[category] || label;
+}
+
+// Resolve a socket before checking named instructions. Generic cards with
+// no socket information can only identify a single unambiguous worn item.
+function wornAt(build, slot, row) {
+  const items = Object.values((slot === 'Jewel' ? build.jewels : slot === 'Charm' ? build.charms
+    : /Flask$/.test(slot) ? build.flasks : null) || {});
+  if (!items.length) return [];
+  const label = gearText(row.slot);
+  const socket = items.find(item => item.slot && gearText(item.slot) === label);
+  if (socket) return [socket];
+  const replaced = gearText(row.title).match(/\b(?:replace|swap)\s+(.+?)\s+(?:with|for)\b/)?.[1];
+  for (const field of [row.replaces, row.currentItem, row.slot, replaced, row.title, row.why]) {
+    const named = items.filter(item => item.name && gearText(field).includes(gearText(item.name)));
+    if (named.length === 1) return named;
+  }
+  if (/^(Life|Mana) Flask$/.test(slot)) {
+    const kind = slot.split(' ')[0].toLowerCase();
+    return items.filter(item => gearText([item.slot, item.baseType, item.itemClass].join(' ')).includes(kind));
+  }
+  return items.length === 1 ? items : [];
+}
+
+function isKeptSlot(build, instructions, slot, row = {}) {
+  const hand = slot.match(/^Weapon ([12])/);
+  const off = hand?.[1] === '2';
+  const item = build.equipped?.[slot] || (hand && slot === hand[0] && build.equipped?.[off ? 'Off Hand' : 'Main Hand']);
+  const wornItems = wornAt(build, slot, row);
+  const wornNames = wornItems.map(worn => gearText(worn.name));
+  wornNames.push(gearText(item?.name));
+  const type = hand && weaponClassOf(item)?.[0];
+  const words = {
+    'Body Armour': /\b(?:body|chest(?:piece)?|robe|armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
+    Jewel: /\bjewels?\b/, Charm: /\bcharms?\b/, Flask: /\bflasks?\b/,
+    Amulet: /\b(?:amulets?|necklaces?)\b/, 'Ring 1': /\brings?\b(?! 2\b)/, 'Ring 2': /\brings?\b(?! 1\b)/, Belt: /\bbelts?\b/,
+  };
+  const matches = (kept) => {
+    if (/\buniques\b/.test(kept)) return [item, ...wornItems].some(entry => /^unique$/i.test(entry?.rarity));
+    if (/\bjewel(?:le)?ry\b/.test(kept)) return /^(?:Amulet|Ring [12])$/.test(slot);
+    const socket = slot === 'Jewel' && kept.match(/\bjewel\s+(\d+)\b/)?.[1];
+    if (socket) {
+      const target = gearText(row.slot).match(/\bjewel\s+(\d+)\b/)?.[1];
+      return target ? target === socket : wornItems.some(entry => String(entry.nodeId) === socket || gearText(entry.slot) === 'tree jewel ' + socket);
+    }
+    if (/^(Life|Mana) Flask$/.test(slot)) {
+      return /\bflasks?\b/.test(kept) && !kept.includes(slot === 'Life Flask' ? 'mana flask' : 'life flask');
+    }
+    if (hand) {
+      const set = kept.match(/\bset\s*([123])\b/)?.[1] || (/\bweapon [12]\b/.test(kept) && '1');
+      if (set && set !== (slot.endsWith('Swap') ? '2' : slot.endsWith('Set 3') ? '3' : '1')) return false;
+      if (/\bboth hands\b/.test(kept)) return true;
+      if (/\b(?:main[- ]?hand|weapon 1)\b/.test(kept)) return !off;
+      if (/\b(?:off[- ]?hand|weapon 2)\b/.test(kept)) return off;
+    }
+    if (!hand) return words[slot]?.test(kept);
+    if (/\bweapons?\b/.test(kept) && (!off || type) && !['shield', 'focus', 'buckler', 'quiver'].includes(type)) return true;
+    if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
+    if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;
+    if (type === 'axe' && /\b(?:great|one-?handed|two-?handed|battle|war)?axes?\b/.test(kept)) return true;
+    if (type === 'sword' && /\b\w*swords?\b/.test(kept)) return true;
+    if (off && /\b(?:shield|buckler)s?\b/.test(kept) && (!type || type === 'shield')) return true;
+    if (type === 'mace' && /\b\w*(?:mace|hammer|maul)s?\b/.test(kept)) return true;
+    if (type?.endsWith('staff') && /\b\w*(?:staffs?|staves)\b/.test(kept)) return true;
+    if (!type && !off && /\b(?:\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|(?:great|one-?handed|two-?handed|battle|war)?axe|dagger|claw|flail|talisman)s?\b/.test(kept)) return true;
+    return false;
+  };
+  let fallback = false, explicit;
+  for (const { part, keep, names, all } of instructions) {
+    if (all) fallback = keep;
+    else if (names.some(name => wornNames.includes(name)) || matches(part)) explicit = keep;
+  }
+  return explicit ?? fallback;
+}
+
+/**
+ * What a rare item for `slot` should have, for the plan without an AI, or null when that slot has nothing to offer. The
+ * card shows exactly these stats and its Trade link asks for exactly these stats.
+ */
+// Active gem level families from the PoB2 0.27 gem tags, with minion and spell before projectile.
+const skillLevelTypes = require('./skill-level-types.json');
+function describeRareTarget(slot, { build, isCi, skillName, skillGroup, labStats }) {
+  const level = Number(build.level) || 1;
+  const lifeRoll = (kind) => (isCi ? '' : `+${easyRoll(kind, level)} to maximum Life`);
+  const life = lifeRoll('life');
+  const missing = elementalResistances(build, labStats).filter(({ value, target }) => value < target).sort((a, b) => (a.value - a.target) - (b.value - b.target));
+  const resistances = missing.map(({ name }) => `+${easyRoll('resistance', level)}% to ${name} Resistance`);
+  const family = skillLevelTypes[skillName.toLowerCase().split(' → ')[0]];
+  const { category: weapon, slot: weaponSlot } = weaponTargetOf({
+    ...build, mainSkillName: skillName, mainSocketGroup: skillGroup?.index ?? build.mainSocketGroup,
+  }, family);
+  const skillKind = family || { 'weapon.wand': 'Spell', 'weapon.staff': 'Spell', 'weapon.sceptre': 'Minion', 'weapon.bow': 'Projectile', 'weapon.crossbow': 'Projectile' }[weapon]
+    || (/^weapon\.(?:one|two|flail)/.test(weapon) ? 'Melee' : '');
+  const skillLevels = (roll) => (roll && skillKind ? `+${roll} to Level of all ${skillKind} Skills` : '');
+  const spirit = !buildRestrictions(build).noSpirit && easyRoll('spirit', level) ? `+${easyRoll('spirit', level)} to Spirit` : '';
+  const armour = (category, name, esKind, stats) => {
+    const es = isCi ? easyRoll(esKind, level) : 0;
+    return { category, name, stats: [...stats, es ? `${es}+ Energy Shield` : lifeRoll(esKind === 'bodyEs' ? 'bodyLife' : 'life')], ...(es ? { equipmentFilters: { es: { min: es } } } : {}) };
+  };
+  const target = {
+    'Weapon 1': () => {
+      if (!weapon) return null;
+      if (weapon === 'armour.shield') {
+        const min = easyRoll('shieldArmour', level);
+        return { category: weapon, name: 'Shield', stats: [min + '+ Armour'], equipmentFilters: { ar: { min } },
+          why: `${skillName} scales with the Armour of your shield.` };
+      }
+      if ((skillKind === 'Spell' && !['weapon.wand', 'weapon.staff'].includes(weapon)) ||
+          (skillKind === 'Minion' && weapon !== 'weapon.sceptre')) {
+        const source = skillKind === 'Spell' ? 'wands and staves' : 'sceptres';
+        return { category: weapon, name: `${skillName} Weapon`, stats: [], why: `Compare your weapon type within budget. The +${skillKind} Skills modifier rolls on ${source}.` };
+      }
+      if (['Spell', 'Minion'].includes(skillKind)) return { category: weapon, name: `${skillName} Weapon`, stats: [skillLevels(easyRoll('weaponSkillLevel', level))], why: 'Skill levels raise the base damage of everything you cast.' };
+      const dps = easyRoll('weaponDps', level);
+      return { category: weapon, name: `${skillName} Weapon`, stats: [`${dps}+ DPS`], minDps: dps, why: 'Attacks scale with the damage of the weapon. Compare it with the DPS of yours.' };
+    },
+    Boots: () => ({ ...armour('armour.boots', 'Boots', 'bootsEs', [`${easyRoll('moveSpeed', level)}% increased Movement Speed`, resistances[0]]), why: 'Movement speed and defence in one slot.' }),
+    Gloves: () => ({ ...armour('armour.gloves', 'Gloves', 'armourEs', [resistances[0]]), why: 'A cheap slot for defence.' }),
+    Helmet: () => ({ ...armour('armour.helmet', 'Helmet', 'bootsEs', [resistances[0]]), why: 'A cheap slot for defence.' }),
+    'Body Armour': () => ({ ...armour('armour.chest', 'Body Armour', 'bodyEs', [spirit]), why: 'The biggest defensive slot.' }),
+    Amulet: () => ({ category: 'accessory.amulet', name: 'Amulet', stats: [skillLevels(easyRoll('amuletSkillLevel', level)), spirit, skillKind ? '' : life], why: 'An amulet can raise your skill levels and your Spirit.' }),
+    'Ring 1': () => ({ category: 'accessory.ring', name: 'Ring', stats: [...resistances.slice(0, 2), life], why: 'Rings are the easiest place for missing resistances.' }),
+    Belt: () => ({ category: 'accessory.belt', name: 'Belt', stats: [resistances[0], life], why: 'A cheap slot for defence.' }),
+  }[slot]();
+  const stats = target?.stats.filter(Boolean);
+  return stats?.length || target?.stats.length === 0 ? { ...target, slot: slot === 'Weapon 1' ? weaponSlot : slot, stats } : null;
+}
+
+const SELF_FOUND_NOTE = 'You play self-found, so there is no Trade search. Look for these modifiers on drops and crafts.';
+
+/**
+ * The last messages of a Coach chat. New ones come nearly whole, because players ask about details of the last answer.
+ * Every message keeps at least its beginning.
+ */
+function formatChatHistory(history) {
+  let left = 20_000;
+  return history.slice(-14).reverse().map((message) => {
+    const text = String(message?.text || '').trim();
+    const room = Math.max(650, Math.min(6000, left));
+    left -= Math.min(text.length, room);
+    const shown = text.length > room ? `${text.slice(0, room)} [... ${text.length - room} more characters are left out here]` : text;
+    return `${message?.role === 'user' ? 'PLAYER' : 'COACH'}: ${shown}`;
+  }).reverse().join('\n');
+}
+
+const noSearchLabel = (reply) => (reply?.searchNotice ? ' · without web search' : '');
+
+/** The JSON object in an AI's reply, also with small mistakes in it, or null. */
+function readJsonReply(text) {
+  const { parsed } = scanOuterJsonEnvelope(text);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+}
 
 const LIVE_GUIDE_URL =
   'https://raw.githubusercontent.com/mistapitts/poe2-companion-public/main/kb/campaign_zones.json';
@@ -50,8 +581,10 @@ function createLocalHubServer({
   safeStorage,
   isLegalAccepted = () => true,
 } = {}) {
+  const { buildUpgradeTradeQuery } = require('./pob-parser');
   const settingsPath = path.join(dataDir, 'settings.json');
   const configStore = createConfigStore(settingsPath, safeStorage);
+  let settingsRevision = 0;
   const personalNotesPath = path.join(dataDir, 'personal_notes.md');
   const liveCampaignZonesPath = path.join(dataDir, 'campaign_zones_live.json');
   const cacheDir = path.join(dataDir, 'cache');
@@ -61,12 +594,12 @@ function createLocalHubServer({
   const currency = currencyClient || new CurrencyRatesClient(cacheDir, { fetchImpl });
   const bundledCampaignZonesPath = path.join(kbDir, 'campaign_zones.json');
 
+  // The app starts whatever was saved: a folder that cannot be used is replaced or paused, and the player is told.
+  const inboxSettings = (cfg) => resolveInboxSettings(cfg, fallbackInboxDirs(dataDir));
   const initialCfg = configStore.load();
+  let isInboxUnread = configStore.isUnread();
   const agentInbox = new AgentInboxManager({
-    inboxDir: initialCfg.agentInboxDir,
-    answersDir: initialCfg.agentAnswersDir,
-    singleInbox: initialCfg.agentSingleInbox,
-    featureInboxes: initialCfg.agentFeatureInboxes,
+    ...inboxSettings(initialCfg),
     apiBaseUrl: `http://127.0.0.1:${initialCfg.port || 4829}`,
   });
 
@@ -84,6 +617,7 @@ function createLocalHubServer({
   }
 
   agentInbox.on('answer', (record) => {
+    const event = { ...record };
     if (record.saveToKb) {
       try {
         kb.publishEntry({
@@ -91,17 +625,23 @@ function createLocalHubServer({
           body: record.answer,
           zone: record.zone || '',
           tags: ['agent-answer'],
+          sourceQuestionId: record.questionId || '',
+          answerRevision: record.answerRevision || null,
+          characterName: record.characterName || '',
         });
+        event.kbSaved = true;
       } catch {
-        // ignore duplicate/empty
+        event.kbSaved = false; // the app offers to save it by hand
       }
     }
-    emitEvent('agent:answer', record);
+    emitEvent('agent:answer', event);
   });
 
-  if (watchAnswers && isLegalAccepted() === true) {
-    agentInbox.startWatching(1200);
+  // Also called once a request has passed the terms check, because the first reading of the acceptance can fail.
+  function watchForAnswers() {
+    if (watchAnswers) agentInbox.startWatching(1200);
   }
+  if (isLegalAccepted() === true) watchForAnswers();
 
   function loadCampaignData() {
     const readJson = (filePath) => {
@@ -182,31 +722,168 @@ function createLocalHubServer({
 
   const app = express();
 
-  function validateInboxDirs(dirs) {
-    for (const candidate of dirs) {
-      const resolved = path.resolve(candidate);
-      if (fs.existsSync(resolved)) {
-        if (!fs.statSync(resolved).isDirectory()) {
-          return `Folder path is a file, not a folder: ${resolved}`;
-        }
-      } else {
-        fs.mkdirSync(resolved, { recursive: true });
+  function computeAiRoutingSignature(cfg = {}) {
+    return JSON.stringify({
+      aiMode: cfg?.aiMode || '',
+      aiProvider: cfg?.aiProvider || '',
+      aiModel: cfg?.aiModel || '',
+      aiModels: cfg?.aiModels || {},
+      apiKeys: cfg?.apiKeys || {},
+      ollamaBaseUrl: cfg?.ollamaBaseUrl || '',
+      aiFeatureOverrides: cfg?.aiFeatureOverrides || {},
+      aiDefaultEffort: cfg?.aiDefaultEffort || '',
+      aiReasoningEffort: cfg?.aiReasoningEffort || '',
+      modelCouncil: cfg?.modelCouncil || null,
+    });
+  }
+
+  /**
+   * Saves a settings change. The complete result is checked first, so a folder that cannot be used changes nothing.
+   * Returns the new settings, or null after answering the request with the reason.
+   */
+  function saveSettings(patch, res) {
+    const prevCfg = configStore.load();
+    const touchesInbox = INBOX_FIELDS.some((field) => patch[field] !== undefined);
+    let next;
+    try {
+      const invalidInboxes = touchesInbox ? findInvalidInboxes(applyConfigPatch(prevCfg, patch)) : [];
+      if (invalidInboxes.length) {
+        const error = invalidInboxes.map(({ field, feature, path: folder, reason }) => {
+          const name = field === 'agentAnswersDir' ? 'Answers folder' : feature === 'global' ? 'Agent inbox folder' : `${AGENT_FEATURES[feature].label} folder`;
+          return `${name} ${folder}: ${reason}`;
+        }).join('\n');
+        res.status(400).json({ ok: false, error, invalidInboxes });
+        return null;
       }
-      const probe = path.join(resolved, `.poe2_write_probe_${process.pid}.tmp`);
-      fs.writeFileSync(probe, 'ok', 'utf8');
-      fs.unlinkSync(probe);
+      next = configStore.save(patch);
+    } catch (err) {
+      if (err.status === 400) {
+        res.status(400).json({ ok: false, error: err.message });
+        return null;
+      }
+      res.status(500).json({ ok: false, error: `Your settings could not be saved (${err.code || err.message}). Check that ${settingsPath} is not read-only or open in another program.` });
+      return null;
     }
-    return null;
+    if (computeAiRoutingSignature(prevCfg) !== computeAiRoutingSignature(next)) settingsRevision += 1;
+    if (touchesInbox) agentInbox.configure(inboxSettings(next));
+    return next;
+  }
+
+  /**
+   * What one unit of each currency is worth in Exalted Orbs, by lower-case name. Only verified quotes are in it: a
+   * currency that is missing has an unknown rate. Waits a limited time for poe.ninja, then goes on without it.
+   */
+  async function loadVerifiedRates(league, waitMs = 8000) {
+    const quotes = await withinTime(() => currency.getCategory(league, 'Currency', { requireConversionEvidence: true }), waitMs);
+    const rates = { exalted: 1 };
+    if (quotes?.exaltedConversionVerified !== true) return rates;
+    for (const row of [{ name: 'divine', exaltedValue: quotes.divineExaltedRate }, ...(quotes.rates || [])]) {
+      const value = Number(row?.exaltedValue);
+      if (row?.exaltedConversionVerified !== false && Number.isFinite(value) && value > 0) rates[String(row.name).trim().toLowerCase()] = value;
+    }
+    return rates;
+  }
+
+  /** Aborts when the app drops the request, so that nothing paid or rate limited starts for an answer nobody gets. */
+  function abortOnDisconnect(res) {
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    return controller.signal;
+  }
+
+  /** Goes back to the folders the player chose once they work again, or can be read at all. Until then a replacement is in use. */
+  function retryChosenInbox() {
+    if (!isInboxUnread && !agentInbox.notices.length) return;
+    const cfg = configStore.load();
+    isInboxUnread = configStore.isUnread();
+    agentInbox.configure(inboxSettings(cfg));
+  }
+
+  function askAgent(question) {
+    retryChosenInbox();
+    const queued = agentInbox.createQuestion(question);
+    emitEvent('agent:question', queued);
+    return queued;
+  }
+
+  /**
+   * The modifier filters for a local agent's Trade search, and the modifiers that get none. An agent that names no
+   * modifiers gets the ones Price Check ticks for such an item.
+   */
+  function pickAgentTradeFilters(item, requested) {
+    const keyOf = (text) => String(text || '').toLowerCase().replace(/[+-]?(?:\d+(?:\.\d+)?|#)/g, '#').replace(/\s+/g, ' ').trim();
+    const labelOf = (mod) => String(typeof mod === 'string' ? mod : mod.text || mod.template || mod.tradeStatText || mod.tradeStatId || '').trim();
+    let wanted = [];
+    if (Array.isArray(requested)) {
+      wanted = requested.filter((mod) => mod && mod.enabled !== false).map((mod) => {
+        const text = cleanAllocationText(labelOf(mod));
+        if (mod.tradeStatId && !/^Allocates\s+/i.test(text) && (mod.min != null || mod.max != null || !mod.text)) return { ...mod, text };
+        const own = item.mods.find((line) => line.tradeStatId && [line.text, line.template].some((known) => keyOf(known) === keyOf(text)));
+        if (/^Allocates\s+(?![\d#]+\s+.*\bsockets?\b)/i.test(text)) {
+          const type = own?.type || (/jewel/i.test(item.itemClass) || /^Megalomaniac$/i.test(item.name) ? 'explicit' : 'enchant');
+          const stat = namedAllocation(trade.statsIndex, text, type);
+          return { text, tradeStatId: stat?.id };
+        }
+        const known = resolveTradeStatFilter(mod, trade.statsIndex || null, { category: toTradeCategory(item.itemClass, item.baseType), baseType: item.baseType });
+        if (mod.min != null || mod.max != null) {
+          return { text, tradeStatId: own?.tradeStatId || known?.id, min: mod.min, max: mod.max };
+        }
+        return { text, tradeStatId: mod.tradeStatId || own?.tradeStatId || known?.id || null, min: known?.value?.min ?? own?.suggestedMin, max: known?.value?.max ?? own?.suggestedMax };
+      });
+    } else if (String(item.rarity).toLowerCase() !== 'unique' && !item.isWaystone) {
+      const valued = new Set(evaluateItemCraftAndValue(item).highValueMods.map(({ modIndex }) => modIndex));
+      const usable = item.mods.map((mod, index) => ({ mod, index })).filter(({ mod }) => mod.tradeStatId && mod.type === 'explicit');
+      const hasValued = usable.some(({ index }) => valued.has(index));
+      wanted = usable.filter(({ index }) => (hasValued ? valued.has(index) : index < 3))
+        .map(({ mod }) => ({ text: mod.text, tradeStatId: mod.tradeStatId, min: mod.suggestedMin }));
+    }
+    if (!Array.isArray(requested) && String(item.rarity).toLowerCase() === 'unique') {
+      wanted = item.mods.filter(mod => mod.suggestedMax != null && mod.suggestedMin === mod.suggestedMax)
+        .map(mod => ({ text: mod.text, tradeStatId: mod.tradeStatId, min: mod.suggestedMin, max: mod.suggestedMax }));
+    }
+    if (!Array.isArray(requested)) {
+      for (const mod of item.mods) {
+        if (/\.stat_2954116742\|/.test(mod.tradeStatId)) wanted.push({ text: mod.text, tradeStatId: mod.tradeStatId });
+      }
+    }
+    const filters = wanted.filter((mod, i) => mod.tradeStatId && (!/\.stat_2954116742\|/.test(mod.tradeStatId)
+      || wanted.findIndex(other => other.tradeStatId === mod.tradeStatId) === i));
+    const others = Array.isArray(requested) ? wanted.filter((mod) => !mod.tradeStatId) : item.mods.filter((mod) => !filters.some(({ text }) => text === mod.text));
+    return { filters, unfiltered: others.map(labelOf).filter(Boolean) };
+  }
+
+  /** Also asks the local agent, next to an instant result that is valid without it. */
+  function queueAgentCopy(question) {
+    try {
+      const queued = askAgent(question);
+      return { agentQuestionId: queued.id };
+    } catch (err) {
+      return { agentQuestionId: null, agentQueueWarning: err.message };
+    }
+  }
+
+  /** An error with its own status (a paused inbox, a picture that is too large) keeps it; anything else is a 500. */
+  function sendError(res, err, fallback) {
+    res.status(err?.statusCode || 500).json({ ok: false, ...(err?.statusCode && err.code ? { code: err.code } : {}), error: err?.message || fallback });
   }
 
   function hasValidLocalToken(req) {
-    if (!localAuthToken) return true;
+    if (!localAuthToken) return false;
     const headerTok = String(req.header('x-poe2-local-token') || '');
     const queryTok = req.method === 'GET' && req.path === '/api/events' ? String(req.query?.token || '') : '';
     return headerTok === localAuthToken || (queryTok && queryTok === localAuthToken);
   }
 
-  // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes, and no-preflight cross-site POSTs!)
+  function requireLocalTokenIfSet(req, res, next) {
+    if (!localAuthToken) return next();
+    if (!hasValidLocalToken(req)) {
+      return res.status(403).json({ error: 'Local app session token required.' });
+    }
+    return next();
+  }
+
+  // Global loopback Host & browser Origin/Token guard (blocks DNS rebinding, Origin: null sandboxed iframes,
+  // no-preflight cross-site POSTs, and unauthenticated browser access in standalone mode!)
   app.use((req, res, next) => {
     const host = String(req.headers.host || '').trim();
     if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host)) {
@@ -214,6 +891,9 @@ function createLocalHubServer({
     }
     const origin = req.headers.origin;
     if (origin !== undefined) {
+      if (!localAuthToken) {
+        return res.status(403).json({ error: 'Browser-origin access is disabled without an authenticated local session token.' });
+      }
       const isAllowedCorsOrigin =
         origin === 'null' ||
         /^file:\/\//i.test(origin) ||
@@ -221,7 +901,7 @@ function createLocalHubServer({
       if (!isAllowedCorsOrigin) {
         return res.status(403).json({ error: 'Cross-origin request blocked.' });
       }
-      if (req.method !== 'OPTIONS' && localAuthToken && !hasValidLocalToken(req)) {
+      if (req.method !== 'OPTIONS' && !hasValidLocalToken(req)) {
         return res.status(403).json({ error: 'Local app session token required for browser-origin requests.' });
       }
     }
@@ -230,8 +910,10 @@ function createLocalHubServer({
 
   app.use(cors({
     origin(origin, cb) {
-      // Allow Electron renderer (file:// / null origin — authenticated above via x-poe2-local-token) and loopback tools; block arbitrary websites!
-      if (!origin || origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
+      // Allow Electron renderer (file:// / null origin — authenticated above via x-poe2-local-token) and loopback tools; block arbitrary websites & unauthenticated standalone browser origins!
+      if (!origin) return cb(null, true);
+      if (!localAuthToken) return cb(null, false);
+      if (origin === 'null' || /^file:\/\//i.test(origin) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)) {
         return cb(null, true);
       }
       return cb(null, false);
@@ -243,6 +925,7 @@ function createLocalHubServer({
     if (isLegalAccepted() !== true) {
       return res.status(403).json({ ok: false, error: 'Please accept the Terms of Use in the desktop app before using features.' });
     }
+    watchForAnswers();
     return next();
   });
   app.use(express.json({ limit: '25mb' }));
@@ -273,11 +956,15 @@ function createLocalHubServer({
   // LOCAL AI AGENT SELF-SETUP API & INBOX ENDPOINTS
   // ==========================================================
   app.get('/api/agent/instructions', (req, res) => {
+    retryChosenInbox();
     const feature = req.query.feature ? String(req.query.feature) : null;
+    const pausedReason = Object.hasOwn(agentInbox.pausedFeatures, feature) ? agentInbox.pausedFeatures[feature] : '';
+    if (pausedReason) return res.status(409).json({ ok: false, code: 'FEATURE_PAUSED', error: pausedReason });
     res.json({ ok: true, ...agentInbox.getInstructions(feature) });
   });
 
   app.get('/api/agent/config', (_req, res) => {
+    retryChosenInbox();
     const cfg = configStore.load();
     res.json({
       ok: true,
@@ -287,6 +974,7 @@ function createLocalHubServer({
       agentAnswersDir: agentInbox.answersDir,
       agentSingleInbox: agentInbox.singleInbox,
       agentFeatureInboxes: agentInbox.featureInboxes,
+      agentInboxWarnings: agentInbox.getWarnings(),
       apiBaseUrl: agentInbox.apiBaseUrl,
     });
   });
@@ -301,34 +989,14 @@ function createLocalHubServer({
     }
     if (req.body?.aiMode === 'agent-inbox' || req.body?.aiMode === 'api') patch.aiMode = req.body.aiMode;
 
-    // Validate candidate paths BEFORE persisting so an unavailable/invalid folder can never break startup!
-    const dirsToCheck = [];
-    if (patch.agentInboxDir && String(patch.agentInboxDir).trim()) dirsToCheck.push(String(patch.agentInboxDir).trim());
-    if (patch.agentAnswersDir && String(patch.agentAnswersDir).trim()) dirsToCheck.push(String(patch.agentAnswersDir).trim());
-    if (patch.agentFeatureInboxes && typeof patch.agentFeatureInboxes === 'object') {
-      for (const v of Object.values(patch.agentFeatureInboxes)) {
-        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
-      }
-    }
-    for (const d of dirsToCheck) {
-      if (/^\\\\/.test(d)) {
-        return res.status(400).json({ ok: false, error: `Network (UNC) paths are not supported for local inbox polling: ${d}` });
-      }
-      try {
-        fs.mkdirSync(path.resolve(d), { recursive: true });
-      } catch (err) {
-        return res.status(400).json({ ok: false, error: `Cannot access or create folder "${d}": ${err.message}` });
-      }
-    }
-
-    const next = configStore.save(patch);
-    const instructions = agentInbox.configure({
-      inboxDir: next.agentInboxDir,
-      answersDir: next.agentAnswersDir,
-      singleInbox: next.agentSingleInbox,
-      featureInboxes: next.agentFeatureInboxes,
+    const next = saveSettings(patch, res);
+    if (!next) return;
+    res.json({
+      ok: true,
+      settings: { ...toPublicConfig(next), settingsRevision },
+      agentInboxWarnings: agentInbox.getWarnings(),
+      instructions: agentInbox.getInstructions(),
     });
-    res.json({ ok: true, settings: toPublicConfig(next), instructions });
   });
 
   app.get('/api/agent/questions', (req, res) => {
@@ -342,7 +1010,8 @@ function createLocalHubServer({
       const record = agentInbox.recordAnswer(req.params.id, req.body || {});
       res.json({ ok: true, answer: record });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err.message });
+      const status = err?.code === 'UNKNOWN_QUESTION_ID' ? 404 : 400;
+      res.status(status).json({ ok: false, ...(err?.code ? { code: err.code } : {}), error: err.message });
     }
   });
 
@@ -355,7 +1024,8 @@ function createLocalHubServer({
       });
     }
     try {
-      const charName = req.query.name ? String(req.query.name).trim() : '';
+      // The other tools call it characterName, and so does the message to an agent that has to name one.
+      const charName = String(req.query.name || req.query.characterName || '').trim();
       const snap = await pobService.getCharacterSnapshot(charName);
       res.json(snap);
     } catch (err) {
@@ -424,6 +1094,7 @@ function createLocalHubServer({
   });
 
   app.post('/api/agent/trade/search', async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast').trim();
@@ -434,12 +1105,36 @@ function createLocalHubServer({
       if (!parsedItem || typeof parsedItem !== 'object') {
         return res.status(400).json({ ok: false, error: 'Provide either itemText (raw PoE 2 Ctrl+C item) or parsedItem.' });
       }
-      const selectedMods = Array.isArray(req.body?.selectedMods) ? req.body.selectedMods : undefined;
-      const options = req.body?.options && typeof req.body.options === 'object' ? req.body.options : {};
-      const result = await trade.search({ league, parsedItem, selectedMods, options });
-      res.json({ ok: true, ...result });
+      parsedItem = { ...parsedItem, mods: (Array.isArray(parsedItem.mods) ? parsedItem.mods : []).filter((mod) => mod && typeof mod === 'object') };
+      const options = {
+        ...(parsedItem.gemLevel ? { minGemLevel: parsedItem.gemLevel } : {}),
+        ...(req.body?.options && typeof req.body.options === 'object' ? req.body.options : {}),
+      };
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      signal.throwIfAborted();
+      const needsNamedStats = Array.isArray(req.body?.selectedMods) && req.body.selectedMods.some(mod =>
+        /^Allocates\s+/i.test(cleanAllocationText(typeof mod === 'string' ? mod : mod?.text || mod?.template)));
+      if (!parsedItem.mods.every((mod) => mod.tradeStatId) || (needsNamedStats && !trade.statsIndex)) {
+        parsedItem = await withinTime(() => trade.matchItemMods(parsedItem, { signal }), 8000) || parsedItem;
+        signal.throwIfAborted();
+      }
+      const { filters, unfiltered } = pickAgentTradeFilters(parsedItem, req.body?.selectedMods);
+      const result = await trade.search({
+        league, parsedItem, selectedMods: filters, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'), signal,
+      });
+      const warning = [
+        result?.warning,
+        unfiltered.length ? `The Trade search did not filter by these modifiers, so compare them on each listing: ${unfiltered.join('; ')}.` : '',
+      ].filter(Boolean).join(' ');
+      res.json({
+        ok: true,
+        ...result,
+        filteredMods: filters.map(({ text, min, max }) => ({ text, min: min ?? null, max: max ?? null })),
+        unfilteredMods: unfiltered,
+        ...(warning ? { warning } : {}),
+      });
     } catch (err) {
-      res.status(502).json({ ok: false, error: err?.message || 'PoE2 Trade search failed.' });
+      if (!signal.aborted) res.status(502).json({ ok: false, error: err?.message || 'PoE2 Trade search failed.' });
     }
   });
 
@@ -450,12 +1145,12 @@ function createLocalHubServer({
     res.json({ ok: true, providers: listProviderMetadata() });
   });
 
-  app.post('/api/providers/models', async (req, res) => {
+  app.post('/api/providers/models', requireLocalTokenIfSet, async (req, res) => {
     const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
-    const baseUrl = req.body?.baseUrl || cfg.ollamaBaseUrl;
+    const baseUrl = normalizeOllamaUrl(req.body?.baseUrl ?? cfg.ollamaBaseUrl);
 
     try {
       const models = await fetchAvailableModels({ provider, apiKey, baseUrl, fetchImpl });
@@ -465,13 +1160,14 @@ function createLocalHubServer({
     }
   });
 
-  app.post('/api/providers/test', async (req, res) => {
+  app.post('/api/providers/test', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     const cfg = configStore.load();
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
     const model = String(req.body?.model || cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '');
-    const baseUrl = req.body?.baseUrl || cfg.ollamaBaseUrl;
+    const baseUrl = normalizeOllamaUrl(req.body?.baseUrl ?? cfg.ollamaBaseUrl);
 
     try {
       const out = await callAiProvider({
@@ -479,52 +1175,35 @@ function createLocalHubServer({
         apiKey,
         model,
         baseUrl,
+        // The same options as a real question, because a key may allow the model but not its search or thinking.
+        reasoningEffort: resolveFeatureAi({ ...cfg, aiProvider: provider }, 'askAi').reasoningEffort,
         systemPrompt: 'Reply in 5 words or fewer.',
         userPrompt: 'Say "Connected to PoE2 Companion!"',
-        enableGeminiSearch: false,
+        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      res.json({ ok: true, reply: out.text, provider, model });
+      if (out?.refused) {
+        return res.status(400).json({ ok: false, error: `${provider} (${model || 'default'}) refused the connection test request.` });
+      }
+      if (!String(out?.text || '').trim()) {
+        return res.status(400).json({ ok: false, error: `${provider} (${model || 'default'}) returned an empty connection test response.` });
+      }
+      res.json({ ok: true, reply: [out.text, out.searchNotice].filter(Boolean).join(' '), provider, model });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err.message || 'Connection test failed' });
+      if (!signal.aborted) res.status(400).json({ ok: false, error: err.message || 'Connection test failed' });
     }
   });
 
   app.get('/api/settings', (_req, res) => {
-    res.json({ ok: true, settings: toPublicConfig(configStore.load()) });
+    retryChosenInbox();
+    res.json({ ok: true, settings: { ...toPublicConfig(configStore.load()), settingsRevision }, agentInboxWarnings: agentInbox.getWarnings() });
   });
 
   app.post('/api/settings', requireLocalTokenIfSet, (req, res) => {
-    const body = req.body || {};
-    const dirsToCheck = [];
-    if (body.agentInboxDir && String(body.agentInboxDir).trim()) dirsToCheck.push(String(body.agentInboxDir).trim());
-    if (body.agentAnswersDir && String(body.agentAnswersDir).trim()) dirsToCheck.push(String(body.agentAnswersDir).trim());
-    if (body.agentFeatureInboxes && typeof body.agentFeatureInboxes === 'object') {
-      for (const v of Object.values(body.agentFeatureInboxes)) {
-        if (v && String(v).trim()) dirsToCheck.push(String(v).trim());
-      }
-    }
-    try {
-      const errMsg = validateInboxDirs(dirsToCheck);
-      if (errMsg) return res.status(400).json({ ok: false, error: errMsg });
-    } catch (err) {
-      return res.status(400).json({ ok: false, error: `Cannot access or create inbox folder: ${err.message}` });
-    }
-    const next = configStore.save(body);
-    if (
-      body.agentInboxDir !== undefined ||
-      body.agentAnswersDir !== undefined ||
-      body.agentSingleInbox !== undefined ||
-      body.agentFeatureInboxes !== undefined
-    ) {
-      agentInbox.configure({
-        inboxDir: next.agentInboxDir,
-        answersDir: next.agentAnswersDir,
-        singleInbox: next.agentSingleInbox,
-        featureInboxes: next.agentFeatureInboxes,
-      });
-    }
-    res.json({ ok: true, settings: toPublicConfig(next) });
+    const next = saveSettings(req.body || {}, res);
+    if (!next) return;
+    res.json({ ok: true, settings: { ...toPublicConfig(next), settingsRevision }, agentInboxWarnings: agentInbox.getWarnings() });
   });
 
   // ==========================================================
@@ -537,7 +1216,7 @@ function createLocalHubServer({
   app.get('/api/kb/search', (req, res) => {
     const q = String(req.query.q || '');
     const zone = req.query.zone ? String(req.query.zone) : null;
-    res.json({ results: kb.search(q, { maxSections: 8, zone }) });
+    res.json({ results: kb.browse(q, zone) });
   });
 
   app.get('/api/kb/zone', (req, res) => {
@@ -584,64 +1263,50 @@ function createLocalHubServer({
   // ==========================================================
   // ASK AI (LOCAL KB FIRST -> LOCAL AGENT INBOX OR DIRECT API KEY)
   // ==========================================================
-  app.post('/api/ask', async (req, res) => {
+  app.post('/api/ask', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     const cfg = configStore.load();
     const {
       question = '',
       zone = null,
       buildCard = '',
       itemText = '',
-      screenshotBase64 = null,
-      screenshots = [],
       audioBase64 = null,
       audioMimeType = 'audio/webm',
     } = req.body || {};
 
     try {
+      const characterName = typeof req.body?.characterName === 'string' ? req.body.characterName.trim() : '';
+      const lookupName = characterName || String(req.body?.lookupCharacterName || '').trim();
       const effectiveQuery = String(question || '').trim();
-      const rawShotList = Array.isArray(screenshots) ? screenshots : [];
-      if (rawShotList.length > 4) {
-        return res.status(400).json({ error: 'You can attach up to 4 screenshots per question.' });
-      }
-      const shotList = rawShotList.filter((s) => typeof s === 'string' && s.trim());
-      if (shotList.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
-        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
-      }
-      const primaryShot = screenshotBase64 || shotList[0] || null;
-      // 1. Instant $0 Personal KB check for text-only questions
+      const { shots: shotList, error: shotError } = readScreenshots(req.body);
+      if (shotError) return res.status(400).json({ error: shotError });
+      const primaryShot = shotList[0] || null;
+      // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
       if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
-        const hits = kb.search(effectiveQuery, { maxSections: 2, zone });
-        if (hits.length && hits[0].score >= 6) {
-          const top = hits[0];
-          const firstBullet = top.body.split('\n').find((l) => l.trim().startsWith('-')) || top.body.slice(0, 140);
-          return res.json({
-            ok: true,
-            provider: 'local-kb',
-            model: 'Personal PoE2 KB',
-            answeredFromKb: true,
-            kbCitations: [top.heading],
-            transcript: effectiveQuery,
-            answer: `**From Your PoE2 Knowledge Base — ${top.heading}**\n\n${top.body}`,
-            tldr: firstBullet.replace(/^-\s*/, '').replace(/\*\*/g, ''),
-            sources: [],
-          });
+        const hits = typeof kb?.selectAutoAnswerHits === 'function'
+          ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName: lookupName })
+          : [];
+        if (hits.length) {
+          return res.json({ ok: true, ...kb.formatAutoAnswerResponse(hits, effectiveQuery) });
         }
       }
 
       // 2. Default Local Agent Inbox mode (no API key needed!)
       if (cfg.aiMode !== 'api') {
-        const qMeta = agentInbox.createQuestion({
+        const qMeta = askAgent({
           feature: 'askAi',
           question,
           zone,
           buildCard,
+          characterName,
+          league: req.body?.league || cfg.poe2League,
           itemText,
           screenshotBase64: primaryShot,
           screenshots: shotList,
           audioBase64,
           audioMimeType,
         });
-        emitEvent('agent:question', qMeta);
         return res.json({
           ok: true,
           provider: 'agent-inbox',
@@ -661,6 +1326,7 @@ function createLocalHubServer({
         question,
         zone,
         buildCard,
+        characterName: lookupName,
         itemText,
         screenshotBase64: primaryShot,
         screenshots: shotList,
@@ -669,10 +1335,11 @@ function createLocalHubServer({
         kb,
         cfg,
         fetchImpl,
+        signal,
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'AI request failed' });
+      if (!signal.aborted) sendError(res, err, 'AI request failed');
     }
   });
 
@@ -680,48 +1347,100 @@ function createLocalHubServer({
   // PRICE CHECK, WAYSTONE DANGER & CURRENCY RATES
   // ==========================================================
   app.post('/api/item/parse', async (req, res) => {
-    const rawText = String(req.body?.itemText || '');
-    const avoidMods = Array.isArray(req.body?.avoidMods) ? req.body.avoidMods : DEFAULT_DANGER_MODS;
-    const parsed = parsePoe2Item(rawText);
-    if (!parsed) {
-      return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
-    }
-    const cfg = configStore.load();
-    const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
-    const enriched = await trade.matchItemMods(parsed);
-    const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
-    const craftEval = evaluateItemCraftAndValue(enriched);
-
-    let ninjaMatch = null;
+    const signal = abortOnDisconnect(res);
     try {
-      const lookupName = enriched.name && enriched.rarity === 'Unique' ? enriched.name : (enriched.baseType || enriched.name);
-      const hit = await currency.lookupItem(league, lookupName, enriched.itemClass, enriched.gemLevel, enriched.rarity);
-      if (hit) {
-        const stackCount = craftEval.stackCount || 1;
-        const stackTotalExalted = stackCount > 1 ? Number((hit.exaltedValue * stackCount).toFixed(1)) : hit.exaltedValue;
-        const divRate = hit.divineExaltedRate || null;
-        const stackTotalDivine =
-          divRate && divRate > 0 && stackTotalExalted >= divRate
-            ? Number((stackTotalExalted / divRate).toFixed(2))
-            : null;
-        ninjaMatch = {
-          ...hit,
-          stackCount,
-          stackTotalExalted,
-          stackTotalDivine,
-        };
+      const rawText = String(req.body?.itemText || '');
+      const avoidMods = Array.isArray(req.body?.avoidMods) ? req.body.avoidMods : DEFAULT_DANGER_MODS;
+      const parsed = parsePoe2Item(rawText);
+      if (!parsed) {
+        return res.status(400).json({ error: 'Clipboard text does not look like a Path of Exile 2 item.' });
       }
-    } catch {
-      // non-fatal
-    }
+      const cfg = configStore.load();
+      const league = String(req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast');
+      // The modifiers that matter for danger are in the item's own text, so slow web services may not hold them back.
+      const deadline = Date.now() + ITEM_DATA_WAIT_MS;
+      const ninjaNameOf = (item) => (item.name && item.rarity === 'Unique' ? item.name : (item.baseType || item.name));
+      const lookUpPrice = (item, waitMs) => withinTime(async () => ({
+        // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
+        hit: await currency.lookupItem(league, ninjaNameOf(item), item.itemClass, item.gemLevel, item.rarity, parsed.baseType || item.baseType, { isFoil: item.isFoil,
+          sinisterSockets: parsed.mods?.map(mod => mod.text.match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?/i)?.[1]).find(Boolean) }),
+      }), waitMs);
+      const earlyPrice = lookUpPrice(parsed, ITEM_DATA_WAIT_MS);
+      const matched = await withinTime(() => trade.matchItemMods(parsed, { signal, maxWaitMs: ITEM_DATA_WAIT_MS }), ITEM_DATA_WAIT_MS);
+      signal.throwIfAborted();
+      const enriched = matched || parsed;
+      const tradeDataPending = !matched || matched.tradeDataPending === true;
+      let ninjaUnavailable = false;
+      const waystoneDanger = evaluateWaystoneDanger(enriched, avoidMods);
+      const craftEval = evaluateItemCraftAndValue(enriched);
 
-    const { isAutoPriceEligible } = require('./rare-auto-pricer');
-    res.json({ ok: true, item: enriched, waystoneDanger, craftEval, ninjaMatch, autoPriceEligible: isAutoPriceEligible(enriched) });
+      let ninjaMatch = null;
+      try {
+        const lookup = ninjaNameOf(enriched) === ninjaNameOf(parsed) ? await earlyPrice : await lookUpPrice(enriched, Math.max(400, deadline - Date.now()));
+        const hit = lookup?.hit;
+        ninjaUnavailable = !lookup || hit?.unavailable === true;
+        if (hit && !ninjaUnavailable) {
+          const roundKeepSmall = (v, decimals = 2) => {
+            if (!Number.isFinite(v) || v <= 0) return 0;
+            return v >= 1 ? Number(v.toFixed(decimals)) : Number(v.toPrecision(3));
+          };
+          const stackCount = craftEval.stackCount || 1;
+          const hasVerifiedEx = hit.exaltedConversionVerified === true && hit.exaltedValue != null && Number.isFinite(Number(hit.exaltedValue)) && Number(hit.exaltedValue) > 0;
+          const unitEx = hasVerifiedEx ? Number(hit.exaltedValue) : null;
+          const stackTotalExalted = hasVerifiedEx
+            ? (stackCount > 1 ? roundKeepSmall(unitEx * stackCount, 1) : unitEx)
+            : null;
+          const divRate = hit.divineExaltedRate && Number(hit.divineExaltedRate) > 0 ? Number(hit.divineExaltedRate) : null;
+          const stackTotalDivine = hasVerifiedEx && divRate && stackTotalExalted >= divRate
+            ? roundKeepSmall(stackTotalExalted / divRate, 2)
+            : (hit.divineValue != null && Number.isFinite(Number(hit.divineValue)) && Number(hit.divineValue) > 0
+              ? roundKeepSmall(Number(hit.divineValue) * stackCount, 2)
+              : null);
+          const origVal = hit.originalValue != null && Number.isFinite(Number(hit.originalValue)) && Number(hit.originalValue) > 0
+            ? Number(hit.originalValue)
+            : null;
+          const stackTotalOriginalValue = origVal != null
+            ? roundKeepSmall(origVal * stackCount, 2)
+            : null;
+          ninjaMatch = {
+            ...hit,
+            exaltedValue: unitEx,
+            exaltedConversionVerified: hasVerifiedEx,
+            stackCount,
+            stackTotalExalted,
+            stackTotalDivine,
+            originalCurrency: hit.originalCurrency || (hit.divineValue != null ? 'divine' : null),
+            originalValue: origVal,
+            stackTotalOriginalValue,
+          };
+        }
+      } catch {
+        // non-fatal
+      }
+
+      const { isAutoPriceEligible } = require('./rare-auto-pricer');
+      res.json({
+        ok: true,
+        item: enriched,
+        waystoneDanger,
+        craftEval,
+        ninjaMatch,
+        ...(ninjaUnavailable ? { ninjaUnavailable } : {}),
+        ...(tradeDataPending ? { tradeDataPending } : {}),
+        autoPriceEligible: isAutoPriceEligible(enriched),
+      });
+    } catch (err) {
+      if (!signal.aborted) res.status(500).json({ ok: false, error: err?.message || 'Failed to parse item.' });
+    }
   });
 
   app.get('/api/trade/leagues', async (_req, res) => {
-    const leagues = await trade.getLeagues();
-    res.json({ leagues });
+    const signal = abortOnDisconnect(res);
+    try {
+      res.json({ leagues: await trade.getLeagues({ signal }) });
+    } catch (err) {
+      if (!signal.aborted) sendError(res, err, 'Could not load the league list.');
+    }
   });
 
   app.get('/api/currency/rates', async (req, res) => {
@@ -751,8 +1470,9 @@ function createLocalHubServer({
     const itemClass = String(req.query.itemClass || '');
     const gemLevel = req.query.gemLevel ? Number(req.query.gemLevel) : null;
     const rarity = String(req.query.rarity || '');
-    const match = await currency.lookupItem(league, name, itemClass, gemLevel, rarity);
-    res.json({ ok: true, match });
+    const baseType = String(req.query.baseType || '');
+    const hit = await currency.lookupItem(league, name, itemClass, gemLevel, rarity, baseType);
+    res.json({ ok: true, ...(hit?.unavailable ? { match: null, unavailable: true } : { match: hit }) });
   });
 
   app.get('/api/ninja/search', async (req, res) => {
@@ -769,6 +1489,7 @@ function createLocalHubServer({
   });
 
   app.post('/api/trade/search', async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const league = req.body?.league || cfg.poe2League || 'Conquerors of Wraeclast';
@@ -778,15 +1499,20 @@ function createLocalHubServer({
       if (!parsedItem) {
         return res.status(400).json({ error: 'Parsed item payload is required.' });
       }
-      const result = await trade.search({ league, parsedItem, selectedMods, options });
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      signal.throwIfAborted();
+      const result = await trade.search({
+        league, parsedItem, selectedMods, options, currencyRatesMap, divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'), signal,
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(502).json({ error: err.message || 'PoE2 Trade API search failed' });
+      if (!signal.aborted) res.status(502).json({ error: err.message || 'The Trade search failed.' });
     }
   });
 
   app.post('/api/trade/auto-price', requireLocalTokenIfSet, async (req, res) => {
     const { isAutoPriceEligible, normalizeProspectiveItem } = require('./rare-auto-pricer');
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const raw = req.body?.rawText ?? req.body?.item?.raw;
@@ -804,10 +1530,8 @@ function createLocalHubServer({
       }
       const selectedLeague = league.trim();
       const lookup = async (category) => {
-        try {
-          const quote = await currency.getCategory(selectedLeague, category, { requireConversionEvidence: true });
-          return quote?.exaltedConversionVerified === true ? quote : null;
-        } catch { return null; }
+        const quote = await withinTime(() => currency.getCategory(selectedLeague, category, { requireConversionEvidence: true }), 2500);
+        return quote?.exaltedConversionVerified === true ? quote : null;
       };
       const needsRuneQuote = normalizeProspectiveItem(item).runesAdded > 0;
       const [currencyQuote, runeQuote] = await Promise.all([
@@ -815,13 +1539,16 @@ function createLocalHubServer({
         needsRuneQuote ? lookup('Runes') : null,
       ]);
       const currencyRates = {
+        fullSnapshot: true,
         divineExaltedRate: currencyQuote?.divineExaltedRate ?? null,
         exaltedConversionVerified: Boolean(currencyQuote),
         rates: [...(currencyQuote?.rates || []), ...(runeQuote?.rates || [])],
       };
-      const autoPrice = await trade.autoPriceItem(item, { league: selectedLeague, currencyRates });
+      signal.throwIfAborted();
+      const autoPrice = await trade.autoPriceItem(item, { league: selectedLeague, currencyRates, signal });
       res.json({ ok: true, item, autoPrice, rateLimit: trade.getAutoPriceRateLimit() });
     } catch (error) {
+      if (signal.aborted) return;
       const rateLimit = trade.getAutoPriceRateLimit();
       const status = error.status === 400 ? 400 : error.status === 429 ? 429 : 502;
       if (status === 429) {
@@ -846,7 +1573,7 @@ function createLocalHubServer({
       if (!xml) return res.status(400).json({ error: 'Could not read that Path of Building 2 code or link.' });
       const build = parsePobXml(xml, { characterNameHint });
       if (!build) return res.status(400).json({ error: 'That text did not contain a valid Path of Building 2 build.' });
-      const analysis = analyzeBuild(build, { focusTick, budget, league });
+      const analysis = analyzeBuild(build, { focusTick, budget, league, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
       res.json({ ok: true, build, analysis });
     } catch (err) {
       res.status(400).json({ error: err.message || 'Failed to decode PoB2 build.' });
@@ -859,14 +1586,18 @@ function createLocalHubServer({
       const rawInput = String(req.body?.input || '').trim();
       if (!rawInput) return res.json({ ok: true, target: null });
       const target = await parseTargetBuildInput(rawInput);
+      if (target?.kind === 'invalid') return res.status(400).json({ ok: false, error: target.error });
       res.json({ ok: true, target });
     } catch (err) {
       res.status(400).json({ error: err.message || 'Could not read that guide link or PoB2 code.' });
     }
   });
 
+  const UNREAD_GUIDE_NOTE = '(The app could not read this page. Unless a web search shows you what it says, you do not know this guide: say so in "summary", and do not claim that the plan follows it.)';
+
   // Build Advisor: 4-Option A/B/C/D Shopping Plan with LIVE PoE 2 Trade API listings!
-  app.post('/api/build/advise', async (req, res) => {
+  app.post('/api/build/advise', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
@@ -878,18 +1609,60 @@ function createLocalHubServer({
         league = cfg.poe2League || 'Conquerors of Wraeclast',
         targetBuildInput = '',
       } = req.body || {};
-      if (!build || typeof build !== 'object') return res.status(400).json({ error: 'Import your character first.' });
+      if (!build || typeof build !== 'object' || Array.isArray(build)) return res.status(400).json({ error: 'Import your character first.' });
+      if ((budget !== undefined && typeof budget !== 'string') || (league !== undefined && typeof league !== 'string') || (targetBuildInput !== undefined && typeof targetBuildInput !== 'string')) {
+        return res.status(400).json({ error: 'Invalid budget, league, or targetBuildInput format.' });
+      }
+      const { invalidBudget, label: budgetLabel } = parseBudgetToTradeCap(budget);
+      if (invalidBudget) return res.status(400).json({ error: `The budget "${budgetLabel}" could not be read as an amount above zero. Enter one such as "50 ex" or "5 div".` });
 
+      const equippedCount = Array.isArray(build.equippedItems)
+        ? build.equippedItems.length
+        : Array.isArray(build.items)
+          ? build.items.length
+          : (build.equipped && typeof build.equipped === 'object' && !Array.isArray(build.equipped))
+            ? Object.values(build.equipped).filter(Boolean).length
+            : null;
+      if (Number(build.level || 0) >= 5 && equippedCount === 0) {
+        return res.json({
+          ok: true,
+          mode: 'import-incomplete',
+          importIncomplete: true,
+          modelLabel: 'Import Check ($0)',
+          analysis: analyzeBuild(build, { focusTick: Math.max(1, Math.min(7, Number(focusTick || 4))), budget, league, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) }),
+          targetBuildInfo: null,
+          plan: {
+            summary: 'Your imported character shows 0 equipped gear items — re-import from Path of Building 2 before shopping so upgrades are accurate.',
+            parseWarning: 'Zero equipped items detected on this character import. Re-import your build first.',
+            recommendedOption: '',
+            recommendedReason: 'Re-import your character with equipped gear first.',
+            shoppingOptions: {},
+            easyCrafts: [],
+            skillAndSupportUpgrades: [],
+            passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: '' },
+            buffsAndTattoos: '',
+          },
+          sources: [],
+        });
+      }
+
+      const isCiBuild = isChaosInoculationBuild(build, req.body?.pobLab || null);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
-      let divineExaltedRate = 120;
-      try {
-        const rates = await currency.getRates(league);
-        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
-      } catch { /* fallback */ }
-      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate);
-      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      if (targetBuildInfo?.kind === 'invalid') {
+        return res.status(400).json({ ok: false, error: `Your target guide cannot be used. ${targetBuildInfo.error} To shop without a guide, clear it with ✕ next to Link.` });
+      }
+      const protections = gearInstructions(build, playstyle);
+      const selfFound = isSelfFound(playstyle);
+      const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
+      const currencyRatesMap = await loadVerifiedRates(league);
+      signal.throwIfAborted();
+      const divineExaltedRate = exaltedRateFromMap(currencyRatesMap, 'divine');
+      const budgetCap = parseBudgetToTradeCap(budget, divineExaltedRate, currencyRatesMap);
+      const saveUpText = `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`;
+      const budgetProblem = `Your budget (${budgetCap.label}) is worth less than 1 Exalted Orb`;
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle, req.body?.pobLab || null);
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const feat = resolveFeatureAi(cfg, 'upgradeShopper');
@@ -897,94 +1670,188 @@ function createLocalHubServer({
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
-      if (!hasKey) {
-        let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.upgradeShopper) {
-          const queued = agentInbox.createQuestion({
-            feature: 'upgradeShopper',
-            question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName} in ${league} (Budget: ${budgetCap.label}, Focus: ${safeFocus}/7 ${FOCUS_LABELS[safeFocus]}).\n\n${snapshot}`,
-            zone: 'Upgrade Shopper',
-            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
-          });
-          agentQuestionId = queued.id;
-          emitEvent('agent:question', queued);
-        }
-        return res.json({
-          ok: true,
-          mode: 'local-math',
-          agentQuestionId,
-          modelLabel: agentQuestionId
-            ? `Instant Math + Sent to Upgrade Shopper Inbox (${agentQuestionId})`
-            : 'Path of Building Math (Add API Key in Settings for full 4-Option AI shopping)',
-          analysis,
-          targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
-          plan: {
-            summary: analysis.bottlenecks[0]?.title || `4-Option upgrade plan for ${build.characterName} (${budgetCap.label}).`,
-            recommendedOption: analysis.bottlenecks.length >= 2 ? 'B' : 'A',
-            recommendedReason: 'Connect your AI key in Settings for live 4-option PoE 2 Trade shopping & exact target-guide diffing.',
-            shoppingOptions: {
-              A: {
-                title: `High-DPS ${build.mainSkillName} Weapon`,
-                why: 'Weapon DPS multiplies every skill damage scaling bucket.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Weapon 1', kind: 'Rare Blueprint', title: `Higher DPS ${build.mainSkillName} Weapon`, targetStats: ['High Local Damage', '+Skill Levels'], estimatedCost: budgetCap.label, why: 'Strongest single-slot DPS jump.', tradeUrl: buildTradeSearchUrl({ league, category: 'weapon', title: `Higher DPS ${build.mainSkillName} Weapon`, maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-              B: {
-                title: 'Multi-Slot Resist & Speed Bundle',
-                why: 'Fixes multiple bottlenecks together inside your budget.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Boots', kind: 'Rare Blueprint', title: '30% Movement Speed + Life + Res Boots', targetStats: ['30% Movement Speed', '+Life', '+Res'], estimatedCost: 'Half budget', why: 'Movement speed + defense.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.boots', title: '30% Movement Speed + Life + Res Boots', targetMods: [{ template: '#% increased Movement Speed', min: 25 }], targetStats: ['30% Movement Speed', '+60 Maximum Life'], maxPrice: Math.max(5, Math.floor(budgetCap.maxAmount / 2)), priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-              C: {
-                title: 'Save Up for an Endgame Core Breakpoint',
-                extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-                why: 'Skipping an intermediate piece saves currency long-term.',
-                totalEstimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`,
-                items: [{ slot: 'Body Armour', kind: 'Rare Blueprint', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['High Defence', '+Life', '+Spirit'], estimatedCost: `${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}`, why: 'Endgame durability spike.', tradeUrl: buildTradeSearchUrl({ league, category: 'armour.chest', title: 'Endgame High-Defense + Spirit Body Armour', targetStats: ['+100 Life', '+Spirit'], maxPrice: budgetCap.saveUpMax, minPrice: budgetCap.saveUpMin, priceCurrency: budgetCap.saveUpCurrency }), liveListings: [] }],
-              },
-              D: {
-                title: 'Smart Off-Guide / Value Pick',
-                why: 'High power-per-exalted without paying streamer-Unique markup.',
-                totalEstimatedCost: budgetCap.label,
-                items: [{ slot: 'Amulet', kind: 'Rare Blueprint', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+Skill Levels', '+Life/Spirit'], estimatedCost: budgetCap.label, why: '+Skill levels scale base damage hugely.', tradeUrl: buildTradeSearchUrl({ league, category: 'accessory.amulet', title: '+Skill Levels + Spirit / Life Amulet', targetStats: ['+1 to Level of all Skill Gems', '+Spirit'], maxPrice: budgetCap.maxAmount, priceCurrency: budgetCap.currency }), liveListings: [] }],
-              },
-            },
-            easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
-            skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
-            passiveAndAnoint: { nextNodes: ['Path toward nearest Life/ES + Main Damage Cluster'], bestAnoint: 'Connect an AI key in Settings for exact PoE 2 1.0 anoint lookup', why: 'Instant PoB math summary.' },
-            buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
-          },
-          sources: [],
-        });
-      }
-
       const targetSection = targetBuildInfo
         ? (targetBuildInfo.kind === 'pob2' && targetBuildInfo.targetBuild
             ? diffCurrentVsTargetBuild(build, targetBuildInfo.targetBuild)
-            : `=== TARGET BUILD GUIDE ===\nURL: ${targetBuildInfo.guideUrl || 'N/A'}\nTitle: ${targetBuildInfo.label}\n${targetBuildInfo.guideExcerpt || ''}`)
+            : `=== TARGET BUILD GUIDE ===\nURL: ${targetBuildInfo.guideUrl || 'N/A'}\nTitle: ${targetBuildInfo.label}\n${targetBuildInfo.guideExcerpt || UNREAD_GUIDE_NOTE}`)
         : '';
 
       const labLines = [];
       if (pobLab?.scenarios) {
         const bSc = pobLab.scenarios.bossing || pobLab.scenarios.mapping || pobLab.scenarios.unbuffed;
-        if (bSc?.perSkill?.length) {
-          labLines.push(`Per-Skill PoB2 Math: ${bSc.perSkill.map((sk) => `${sk.skillName || sk.shortName}=${sk.value} ${sk.metricLabel || 'DPS'}`).join(' | ')}`);
+        if (Array.isArray(bSc?.perSkill) && bSc.perSkill.length) {
+          labLines.push(`Per-Skill PoB2 Math: ${bSc.perSkill.filter(Boolean).map((sk) => `${sk.skillName || sk.shortName}=${sk.value} ${sk.metricLabel || 'DPS'}`).join(' | ')}`);
         }
       }
-      if (pobLab?.statWeights?.length) {
-        labLines.push(`PoB2 Stat Weights: ${pobLab.statWeights.slice(0, 6).map((w) => `${w.label} (+${w.dpsDeltaPct}% DPS / +${w.ehpDeltaPct}% EHP)`).join(' | ')}`);
+      if (Array.isArray(pobLab?.statWeights) && pobLab.statWeights.length) {
+        labLines.push(`PoB2 Stat Weights: ${pobLab.statWeights.filter(Boolean).slice(0, 6).map((w) => `${w.label} (${signedPct(w.dpsDeltaPct)} DPS / ${signedPct(w.ehpDeltaPct)} EHP)`).join(' | ')}`);
       }
-      if (playstyle?.primarySkills?.length) {
-        labLines.push(`Checked Main Damage Skills: ${playstyle.primarySkills.join(', ')}`);
+      for (const [label, rows, describe, count] of [
+        ['Best supports', pobLab?.supportGems?.availableNow, (row) => describeSupport(row, Number(build.level) || 100), 8],
+        ['Best next passives', pobLab?.nextPassives, describePassive, 6],
+        ['Best anointments', pobLab?.anointments, describeAnoint, 4],
+      ]) {
+        const best = labRows(rows).slice(0, count);
+        if (best.length) labLines.push(`${label} (calculated): ${best.map(describe).join(' | ')}`);
+      }
+      if (textList(pobLab?.warnings).length) labLines.push(`Warnings of the calculation: ${textList(pobLab.warnings).join(' ')}`);
+      if (textList(playstyle?.primarySkills).length) {
+        labLines.push(`Checked Main Damage Skills: ${textList(playstyle.primarySkills).join(', ')}`);
       }
       if (Number(playstyle?.maxSupportTier || 0) > 0) {
         labLines.push(`Player Max Support Gem Tier Available: Tier ${Number(playstyle.maxSupportTier)} (prioritize Tier 1–${Number(playstyle.maxSupportTier)} supports for immediate upgrades!)`);
       }
       const labSection = labLines.length ? `\n\n=== LOCAL PATH OF BUILDING 2 LAB MATH ===\n${labLines.join('\n')}` : '';
 
+      const ciRule = isCiBuild
+        ? ' CRITICAL CHAOS INOCULATION RULE: This character uses Chaos Inoculation (Maximum Life is locked to 1). NEVER recommend Maximum Life, Life Regen, Life Leech, or Life Flasks on any gear, craft, passive, or trade filter; prioritize Energy Shield, Spirit, resistances, and damage.'
+        : '';
+      const planRules = 'The options: A = the one big item that helps most. B = a bundle of cheaper items for several slots, bought together inside the budget. C = one stronger item to save up for. D = a value pick that is cheaper or less obvious. '
+        + `An option holds at most ${MAX_ITEMS_PER_PLAN_OPTION} items, so everything it needs has to fit into that number. `
+        + 'estimatedCost is the whole price in plain numbers such as "15 ex" or "2-3 div", with the price of crafting added as in "15 ex + 10 ex crafting"; write "free" only if nothing has to be paid. '
+        + 'Set baseType on a rare item only if it has to be exactly that base. targetStats is a list of texts such as "+60 to maximum Life".';
       const systemPrompt =
-        'You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). Path of Exile 2 1.0 ONLY — never mix in PoE 1!';
-      const userPrompt = `League: ${league} (Divine ≈ ${divineExaltedRate} ex)\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})\nBudget: ${budgetCap.label} (Save-Up C: ${budgetCap.saveUpMin}–${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency})\n\n${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
+        `You are an elite Path of Exile 2 (PoE 2 1.0) Build Advisor & Trade Shopper. Return ONLY valid JSON (no markdown fences) with keys: summary, recommendedOption ("A"|"B"|"C"|"D"), recommendedReason, shoppingOptions ({A,B,C,D} each with title, why, totalEstimatedCost, optional extraNeeded for C, and items:[{slot,kind,title,uniqueName,baseType,tradeCategory,targetStats,tradeStatFilters:[{template,min}],maxPrice,priceCurrency,estimatedCost,why}]), easyCrafts ([{slot,action,why}]), skillAndSupportUpgrades ([{skill,change,why}]), passiveAndAnoint ({nextNodes,bestAnoint,why}), buffsAndTattoos (string). ${planRules} tradeCategory is one of: ${TRADE_CATEGORY_IDS.join(', ')}. Path of Exile 2 1.0 ONLY — never mix in PoE 1!${ciRule}`;
+      const rateText = divineExaltedRate ? `Divine ≈ ${divineExaltedRate} ex` : "exchange rates unknown, so give every price in the budget's own currency";
+      const goalsText = describePlayerGoals(playstyle);
+      const budgetText = selfFound ? '' : `\nBudget: ${budgetCap.label} (Save-Up C: ${saveUpText})`;
+      const userPrompt = `League: ${league} (${rateText})\nFocus: ${safeFocus}/7 (${FOCUS_LABELS[safeFocus]})${budgetText}\n\n${goalsText ? `${goalsText}\n\n` : ''}${snapshot}${labSection}${targetSection ? `\n\n${targetSection}` : ''}`;
+      if (!hasKey) {
+        // The local agent is asked too when the player picked their own AI for quick answers, or gave the Shopper its
+        // own agent folder. Otherwise this stays an instant plan that costs nothing.
+        const asksLocalAgent = cfg.aiMode !== 'api'
+          && (cfg.goalTriageMode === 'api' || (cfg.agentSingleInbox === false && Boolean(cfg.agentFeatureInboxes?.upgradeShopper)));
+        const agentCopy = asksLocalAgent
+          ? queueAgentCopy({
+              feature: 'upgradeShopper',
+              question: `Generate a 4-option A/B/C/D upgrade shopping plan for ${build.characterName}.\n${planRules}${ciRule}\n\n${userPrompt}`,
+              zone: 'Upgrade Shopper',
+              buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+              characterName: build.characterName || '',
+              league,
+            })
+          : { agentQuestionId: null };
+        const isInsufficientOfflineBudget = !selfFound && budgetCap.insufficientBudget;
+        const skillName = pickedSkillName(build, playstyle);
+        const skillGroup = adviceSkillGroup(build, playstyle?.primarySkills, playstyle?.selectedSkillGroups);
+        const usedSlots = new Set();
+        const makeOfflineItem = (slots, { maxPrice, isSaveUp = false }) => {
+          const target = slots
+            .map((slot) => describeRareTarget(slot, { build, isCi: isCiBuild, skillName, skillGroup, labStats: pobLab?.scenarios?.bossing || pobLab?.stats || null }))
+            .find((item) => item && !usedSlots.has(item.slot) && !isKeptSlot(build, protections, item.slot));
+          if (!target) return null;
+          usedSlots.add(target.slot);
+          const card = {
+            slot: target.slot,
+            kind: 'Rare Blueprint',
+            title: target.stats.length ? `${target.name} with ${target.stats.join(', ')}` : target.name,
+            targetStats: target.stats,
+            tradeCategory: target.category,
+            estimatedCost: selfFound ? 'Self-found' : isSaveUp ? saveUpText : priceText(maxPrice, budgetCap.currency),
+            why: target.why,
+            tradeUrl: null,
+            tradeSearchStatus: 'link_only',
+            tradeSearchNote: 'Open Trade to see current listings.',
+            liveListings: [],
+            tradeMode,
+          };
+          if (selfFound) return { ...card, tradeSearchStatus: 'self_found', tradeSearchNote: SELF_FOUND_NOTE };
+          if (isInsufficientOfflineBudget && !isSaveUp) {
+            return { ...card, tradeSearchStatus: 'insufficient_budget', tradeSearchNote: `${budgetProblem}, so no Trade search link was made.` };
+          }
+          const search = {
+            category: target.category,
+            requiredLevel: build.level,
+            targetStats: target.stats,
+            equipmentFilters: target.equipmentFilters || null,
+            minDps: target.minDps || null,
+            maxPrice: isSaveUp ? budgetCap.saveUpMax : maxPrice,
+            minPrice: isSaveUp ? budgetCap.saveUpMin : undefined,
+            priceCurrency: isSaveUp ? budgetCap.saveUpCurrency : budgetCap.currency,
+            tradeMode,
+            statsIndex: trade?.statsIndex || null,
+          };
+          const prebuiltQuery = Number(search.maxPrice) > 0 ? buildUpgradeTradeQuery(search) : null;
+          card.tradeUrl = prebuiltQuery ? buildTradeSearchUrl({ league, prebuiltQuery, ...search }) || null : null;
+          if (!card.tradeUrl) return { ...card, tradeSearchStatus: 'insufficient_budget', tradeSearchNote: `Budget (${budgetCap.label}) could not produce a bounded Trade cap.` };
+          const unresolved = prebuiltQuery.unresolvedTargetMods || [];
+          return unresolved.length
+            ? { ...card, unresolvedTargetMods: unresolved, tradeSearchNote: `The link does not filter by ${unresolved.join('; ')}, so check that on the listings.` }
+            : card;
+        };
+        const halfBudget = budgetCap.maxAmount >= 2 ? Math.floor(budgetCap.maxAmount / 2) : (budgetCap.maxAmount > 0 ? Math.floor(budgetCap.maxAmount * 50) / 100 : 0);
+        const wholeBudget = { maxPrice: budgetCap.maxAmount };
+        const bundleSlots = ['Boots', 'Ring 1', 'Gloves', 'Helmet', 'Belt'];
+        const offlineItems = {
+          A: [makeOfflineItem(['Weapon 1', 'Amulet', 'Helmet', 'Gloves'], wholeBudget)],
+          C: [makeOfflineItem(['Body Armour', 'Helmet', 'Belt'], { isSaveUp: true })],
+          D: [makeOfflineItem(['Amulet', 'Belt', 'Gloves'], wholeBudget)],
+          B: [makeOfflineItem(bundleSlots, { maxPrice: halfBudget }), makeOfflineItem(bundleSlots, { maxPrice: halfBudget })],
+        };
+        const offlineTexts = {
+          A: { title: 'One Big Item', why: 'The whole budget goes into the slot that matters most.' },
+          B: { title: 'Bundle for Several Slots', why: 'Fixes several weak spots together inside your budget.' },
+          C: { title: 'Save Up for One Strong Item', why: 'Skipping an intermediate piece saves currency long-term.', extraNeeded: `Save up to ~${budgetCap.saveUpMax} ${budgetCap.saveUpCurrency}` },
+          D: { title: 'Value Pick', why: 'A slot that often gives a lot for its price.' },
+        };
+        const selfFoundTexts = {
+          A: { title: 'The Slot to Improve First', why: 'Look for this one first, on drops and when you craft.' },
+          B: { title: 'Several Smaller Fixes', why: 'Weak spots that ordinary drops and crafts can fix.' },
+          C: { title: 'Long-Term Item to Craft or Find', why: 'Worth keeping good bases and crafting currency for.' },
+          D: { title: 'Another Slot Worth Watching', why: 'Pick such an item up when you see one.' },
+        };
+        const shoppingOptions = {};
+        for (const key of ['A', 'B', 'C', 'D']) {
+          const items = offlineItems[key].filter(Boolean);
+          if (!items.length) continue;
+          shoppingOptions[key] = {
+            ...(selfFound ? selfFoundTexts : offlineTexts)[key],
+            totalEstimatedCost: selfFound ? 'Self-found' : key === 'C' ? saveUpText : key === 'B' ? priceText(halfBudget * items.length, budgetCap.currency) : budgetCap.label,
+            items,
+          };
+        }
+        const wantedOption = isInsufficientOfflineBudget ? 'C' : (analysis.bottlenecks.length >= 2 ? 'B' : 'A');
+        const recommendedOption = shoppingOptions[wantedOption] ? wantedOption : Object.keys(shoppingOptions)[0] || null;
+        const nextPassives = labRows(pobLab?.nextPassives).filter((row) => isForSkill(row, skillName, playstyle)).slice(0, 3);
+        const bestAnoint = labRows(pobLab?.anointments).find((row) => isForSkill(row, skillName, playstyle));
+        const offlinePlan = {
+          league,
+          budget: String(budget || budgetCap.label || ''),
+          insufficientBudget: isInsufficientOfflineBudget,
+          summary: analysis.bottlenecks[0]?.title || `Upgrade plan for ${build.characterName}${selfFound ? '' : ` (${budgetCap.label})`}.`,
+          recommendedOption,
+          recommendedReason: isInsufficientOfflineBudget
+            ? `${budgetProblem} — use Option C to save up or enter a higher budget.`
+            : selfFound
+              ? 'Made without an AI, from your Path of Building numbers. You play self-found, so these are targets to find or craft.'
+              : 'Made without an AI, from your Path of Building numbers. With an AI key (AI Setup tab) you also get live Trade listings and a comparison with your target guide.',
+          shoppingOptions,
+          easyCrafts: (analysis.easyCrafts || []).map((c) => ({ slot: c.slot, action: c.suggestions.join(' · '), why: `Direct upgrade on ${c.itemName}.` })),
+          skillAndSupportUpgrades: (analysis.gemChecks || []).map((g) => ({ skill: g.skill, change: g.tip, why: 'Immediate guaranteed skill boost.' })),
+          passiveAndAnoint: {
+            nextNodes: nextPassives.map(describePassive),
+            bestAnoint: bestAnoint ? describeAnoint(bestAnoint) : '',
+            why: nextPassives.length || bestAnoint ? 'The best results of your last PoB2 Lab run.' : '',
+          },
+          buffsAndTattoos: (analysis.runeRecs || []).map((r) => `${r.label}: ${r.reason}`).join('\n'),
+        };
+        if (isCiBuild) filterCiShoppingPlan(offlinePlan);
+        return res.json({
+          ok: true,
+          mode: 'local-math',
+          ...agentCopy,
+          modelLabel: agentCopy.agentQuestionId
+            ? `Instant Math + Sent to Upgrade Shopper Inbox (${agentCopy.agentQuestionId})`
+            : cfg.aiMode === 'api'
+              ? 'Path of Building Math (Add an API key on the AI Setup tab for full 4-Option AI shopping)'
+              : 'Path of Building Math ($0)',
+          analysis,
+          targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
+          plan: offlinePlan,
+          sources: [],
+        });
+      }
+
       const raw = await callAiProvider({
         provider: activeProvider,
         apiKey: activeApiKey,
@@ -995,66 +1862,209 @@ function createLocalHubServer({
         userPrompt,
         enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
-      let plan = null;
-      try { plan = JSON.parse(cleaned); } catch {
-        const m = cleaned.match(/\{[\s\S]*\}/);
-        if (m) try { plan = JSON.parse(m[0]); } catch { /* ignore */ }
-      }
+      if (raw.refused) throw new Error(`${activeProvider} (${activeModel || 'default'}) refused to make a shopping plan. Another model may answer.`);
+      let plan = readJsonReply(raw.text);
+      /** Wanted stats as a list. An AI also writes them as one text or object, with another key for the text, and "30%" as a minimum. */
+      const readWantedStats = (value) => (typeof value === 'string' ? value.split(/[;\n]|,(?!\d{3})/) : [value].flat())
+        .filter((entry) => (typeof entry === 'string' ? entry.trim() : entry && typeof entry === 'object'))
+        .map((entry) => {
+          if (typeof entry === 'string') return entry.trim();
+          const next = { ...entry, template: entry.template || entry.text || entry.mod || entry.label || entry.stat || entry.name };
+          if (typeof next.template === 'string' && !next.id && !next.required && (next.min ?? next.max ?? '') === '') return next.template; // the number is in the text
+          for (const bound of ['min', 'max']) {
+            if (typeof next[bound] === 'string') next[bound] = Number(/-?\d+(?:\.\d+)?/.exec(next[bound].replace(/,(?=\d{3})/g, ''))?.[0] ?? NaN);
+            if (Number.isNaN(next[bound])) delete next[bound];
+          }
+          return next;
+        });
       const normalizeShoppingOptions = (rawOpts) => {
         const clean = {};
-        if (!rawOpts || typeof rawOpts !== 'object' || Array.isArray(rawOpts)) return clean;
+        if (!rawOpts || typeof rawOpts !== 'object') return clean;
+        // Models also write the options as a list, or under keys such as "a" and "Option A".
+        const letterOf = (key) => /^\s*(?:option[\s_-]*)?([A-D])\s*$/i.exec(key)?.[1].toUpperCase();
+        const byLetter = {};
+        for (const [key, option] of Object.entries(rawOpts)) {
+          const letter = Array.isArray(rawOpts) ? letterOf(option?.option) || letterOf(option?.key) || letterOf(option?.id) || 'ABCD'[key] : letterOf(key);
+          if (letter) byLetter[letter] = byLetter[letter] || option;
+        }
+        const genericUniqueRe = /^(?:unique|best|budget|recommended|upgrade|bis|endgame|cheap)\b/i;
         for (const k of ['A', 'B', 'C', 'D']) {
-          const opt = rawOpts[k];
+          const opt = byLetter[k];
           if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue;
-          const items = Array.isArray(opt.items) ? opt.items.filter((it) => it && typeof it === 'object' && !Array.isArray(it)) : [];
+          const items = opt.items && typeof opt.items === 'object'
+            ? [opt.items].flat()
+                .filter((it) => it && typeof it === 'object' && !Array.isArray(it))
+                .map((it) => {
+                  const rawTitle = String(it.title || it.name || '').trim();
+                  let uniqueName = normalizeUniqueName(it.uniqueName, it.baseType);
+                  const isUniqueKind = /^unique(?:\b|$)/i.test(String(it.kind || '').trim());
+                  if (!uniqueName && isUniqueKind && !genericUniqueRe.test(rawTitle)) uniqueName = normalizeUniqueName(rawTitle, it.baseType);
+                  // The search note reads the wanted version from the title.
+                  const variants = uniqueName ? missingUniqueVariants(it.uniqueName, uniqueName, rawTitle) : [];
+                  const next = {
+                    ...it,
+                    uniqueName,
+                    ...(variants.length ? { title: `${rawTitle || uniqueName} (${variants.join(', ')})` } : {}),
+                    kind: (uniqueName || isUniqueKind) ? 'Unique' : (it.kind || 'Rare Blueprint'),
+                  };
+                  for (const field of ['targetStats', 'tradeStatFilters']) if (it[field]) next[field] = readWantedStats(it[field]);
+                  if (isUniqueKind && !uniqueName) {
+                    next.tradeSearchStatus = 'invalid_unique';
+                    next.tradeSearchNote = 'Unique item name was missing or a placeholder, so no generic Trade search was run.';
+                  }
+                  return next;
+                })
+            : [];
           clean[k] = { ...opt, items };
         }
         return clean;
       };
-      if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+      /** The letter of the option an AI recommends in its own words ("Option B", "option_b", "B: Bundle"), or null if the plan has no such option. */
+      const readRecommendedOption = (value, options) => {
+        const text = String(value?.option ?? value ?? '').trim();
+        const letter = (/^\W*([A-D])\s*(?:[^\w\s]|$)/i.exec(text) || /\boption[\W_]*([A-D])(?![a-z0-9])/i.exec(text))?.[1].toUpperCase();
+        return options[letter] ? letter : null;
+      };
+      const retryHint = 'Retry Plan sends a new question to your AI provider.';
+      const cutOffWarning = `The AI's reply was cut off at its length limit, so the plan is incomplete. ${retryHint} A shorter-thinking effort setting or another model can help.`;
+      if (!plan) {
+        const reply = withoutCodeFence(raw.text);
+        const isBrokenJson = /\{\s*(?:["'/]|\w+\s*:)/.test(reply);
+        const isProse = !raw.truncated && !isBrokenJson && scanOuterJsonEnvelope(raw.text).kind === 'prose' && !(isCiBuild && isForbiddenCiLifeProse(reply));
         plan = {
-          summary: 'The AI returned a text summary instead of structured A/B/C/D upgrade cards — click Retry Plan to try again.',
-          parseWarning: 'Structured shopping cards could not be parsed from the AI response. Click Retry Plan to try again.',
-          recommendedOption: 'A',
+          summary: isProse ? oneLine(reply, 900) : 'No upgrade cards this time.',
+          parseWarning: raw.truncated ? cutOffWarning : `The AI's reply was not in the format the upgrade cards need. ${retryHint}`,
+          recommendedOption: null,
           recommendedReason: '',
           shoppingOptions: {},
-          easyCrafts: [],
-          skillAndSupportUpgrades: [],
-          passiveAndAnoint: { nextNodes: [], bestAnoint: '', why: cleaned.slice(0, 500) },
-          buffsAndTattoos: '',
         };
       } else {
         plan.shoppingOptions = normalizeShoppingOptions(plan.shoppingOptions);
-        if (!Object.keys(plan.shoppingOptions).some((k) => plan.shoppingOptions[k].items.length > 0)) {
-          plan.parseWarning = 'The AI returned a partial summary without A/B/C/D gear cards. Click Retry Plan to try again.';
+      }
+      for (const field of ['summary', 'recommendedReason', 'buffsAndTattoos']) {
+        plan[field] = [plan[field] ?? ''].flat().filter((part) => typeof part === 'string').join('\n');
+      }
+      for (const field of ['easyCrafts', 'skillAndSupportUpgrades']) {
+        plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
+      }
+      const changedByLock = new Set();
+      let removedByKeep = false;
+      const thirdSet = hasThirdWeaponSet(build);
+      if (!thirdSet || protections.length) {
+        const unlocked = (row) => thirdSet || !/\bset\s*3\b/i.test(row.slot);
+        const allowed = (row) => {
+          if (!unlocked(row)) return false;
+          if (!protections.length || !isKeptSlot(build, protections, shopperSlot(row), row)) return true;
+          removedByKeep = true;
+          return false;
+        };
+        plan.easyCrafts = plan.easyCrafts.filter(unlocked);
+        for (const [key, option] of Object.entries(plan.shoppingOptions)) {
+          if (!option.items.length) continue;
+          const count = option.items.length;
+          option.items = option.items.filter(allowed);
+          if (option.items.length !== count) {
+            changedByLock.add(key);
+            if (protections.length) {
+              // Avoid repeating the blocked recommendation in the card heading or summary.
+              option.title = option.items.map(item => item.slot || item.title).filter(Boolean).join(' + ') || 'No eligible upgrades';
+              option.why = '';
+              plan.summary = 'Upgrades for protected or unavailable slots were removed.';
+            }
+          }
         }
       }
+      plan.passiveAndAnoint = normalizePassiveAdvice(plan.passiveAndAnoint);
+      plan.recommendedOption = readRecommendedOption(plan.recommendedOption, plan.shoppingOptions);
+      if (isCiBuild) filterCiShoppingPlan(plan);
+      if (changedByLock.has(plan.recommendedOption)) {
+        if (!plan.shoppingOptions[plan.recommendedOption]?.items.length) {
+          plan.recommendedOption = ['A', 'B', 'D'].find(key => plan.shoppingOptions[key]?.items.length) || null;
+        }
+        plan.recommendedReason = '';
+      }
+      if (!plan.parseWarning && !Object.values(plan.shoppingOptions).some((option) => option.items.length > 0)) {
+        if (removedByKeep) plan.summary = 'Must Keep protects all suggested slots. Edit Must Keep to allow replacements.';
+        else plan.parseWarning = raw.truncated ? cutOffWarning : `The AI's reply has no upgrade cards that can be used. ${retryHint}`;
+      }
+      plan.league = league;
+      const priceLimits = selfFound ? new Map() : fitPlanToBudget(plan, { budgetCap, divineExaltedRate, currencyRatesMap });
+      const skipTradeSearch = (item, status, note) => Object.assign(item, {
+        tradeUrl: null, liveListings: [], extraListingIds: [], liveQueryId: '', tradeMode, tradeSearchStatus: status, tradeSearchNote: note,
+      });
 
       // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
-      const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
+      const anointmentPrices = new Map();
+      for (const row of labRows(pobLab?.anointments)) {
+        const label = row.costLabel || row.costText;
+        const price = Number(row.totalEx ?? row.costExalted ?? (label && /[a-z]/i.test(label)
+          ? parseBudgetToTradeCap(label, divineExaltedRate, currencyRatesMap).maxExalted : 0));
+        if (price > 0 && Number.isFinite(price) && validAnointPrice(row, league)) {
+          anointmentPrices.set(String(row.name).trim().toLowerCase(), price);
+        }
+      }
       let tradeCalls = 0;
       let rateLimited = false;
       for (const key of ['A', 'B', 'C', 'D']) {
         const opt = plan.shoppingOptions?.[key];
         if (!opt || !Array.isArray(opt.items)) continue;
-        opt.items = opt.items.filter((it) => it && typeof it === 'object').slice(0, key === 'B' ? 3 : 2);
+        if (selfFound) {
+          opt.totalEstimatedCost = 'Self-found';
+          delete opt.extraNeeded;
+          for (const item of opt.items) {
+            skipTradeSearch(item, 'self_found', SELF_FOUND_NOTE);
+            item.estimatedCost = 'Self-found';
+            delete item.maxPrice;
+          }
+          continue;
+        }
         for (const item of opt.items) {
-          const { currency: priceCurrency, maxPrice, minPrice } = normalizeShoppingItemPrice({
-            item,
-            key,
-            itemCount: opt.items.length,
-            budgetCap,
-            divineExaltedRate,
-          });
+          const { currency: priceCurrency, maxPrice, minPrice, insufficientBudget, isFree, owned } = priceLimits.get(item)
+            || { currency: budgetCap.currency, maxPrice: budgetCap.maxAmount };
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
+          const cleanUnique = normalizeUniqueName(item.uniqueName);
+          const itemIsUnique = isUniqueItemCard(item);
+          const category = itemIsUnique ? '' : toTradeCategory(item.tradeCategory, item.slot, item.baseType);
+          const hasCiIncompatibleFilter = [targetMods, targetStats, item.targetMods]
+            .some((arr) => Array.isArray(arr) && arr.some((e) => e && typeof e === 'object' && e.ciIncompatible === true));
 
-          item.tradeUrl = buildTradeSearchUrl({
-            league,
-            itemName: item.kind === 'Unique' && item.uniqueName ? item.uniqueName : null,
-            category: item.kind !== 'Unique' ? (item.tradeCategory || null) : null,
+          if (owned) {
+            skipTradeSearch(item, 'owned', 'You already own this base. The budget includes the crafting cost.');
+            continue;
+          }
+          if (insufficientBudget || isFree) {
+            const reason = isFree ? 'The plan calls this free' : budgetCap.insufficientBudget ? budgetProblem : `Nothing of your budget (${budgetCap.label}) is left for this item`;
+            skipTradeSearch(item, isFree ? 'free' : 'insufficient_budget', `${reason}, so no live Trade search was run.`);
+            continue;
+          }
+          if (isCiBuild && hasCiIncompatibleFilter) {
+            skipTradeSearch(item, 'ci_blocked', 'Requires a Life or Chaos Resistance modifier that does nothing with Chaos Inoculation, so no Trade search was run.');
+            continue;
+          }
+          if (!itemIsUnique && (/\b(?:orbs?|prisms?|essences?|omens?|gems?|runes?|currency|jeweller's)\b/i.test([item.slot, item.tradeCategory, item.baseType, item.title].join(' ')) && !category)) {
+            skipTradeSearch(item, 'not_equipment', 'This is not equipment. Check its price in Economy.');
+            continue;
+          }
+          if (itemIsUnique && !cleanUnique) {
+            skipTradeSearch(item, 'invalid_unique', 'Unique item name was missing or a placeholder, so no generic Trade search was run.');
+            continue;
+          }
+
+          // Trade refuses a search with a base type it does not know.
+          const wantedBase = itemIsUnique ? '' : oneLine(item.baseType, 80);
+          const knownBase = wantedBase ? await withinTime(() => trade.resolveCanonicalBaseType({ baseType: wantedBase, rarity: 'Rare' }, { signal }), 4000) : null;
+          signal.throwIfAborted();
+          const baseType = knownBase?.matched ? knownBase.baseType : '';
+          const baseNote = wantedBase && !baseType ? `The search does not ask for the base type "${wantedBase}", because ${knownBase?.catalogLoaded ? 'Trade does not list it under that name' : "Trade's list of base types could not be loaded"}.` : '';
+
+          const prebuiltQuery = buildUpgradeTradeQuery({
+            requiredLevel: build.level,
+            uniqueName: itemIsUnique && cleanUnique ? cleanUnique : '',
+            baseType,
+            category,
             title: item.title || '',
             targetMods,
             targetStats,
@@ -1062,6 +2072,28 @@ function createLocalHubServer({
             minPrice,
             priceCurrency,
             tradeMode,
+            statsIndex: trade?.statsIndex || null,
+          });
+          if (prebuiltQuery?.insufficientBudget) {
+            skipTradeSearch(item, 'insufficient_budget', `Budget (${budgetCap.label}) is below the minimum enforceable Trade price cap; no live Trade search was run.`);
+            continue;
+          }
+          const preUnresolved = Array.isArray(prebuiltQuery?.unresolvedTargetMods) ? prebuiltQuery.unresolvedTargetMods : [];
+          item.unresolvedTargetMods = preUnresolved;
+          item.tradeUrl = buildTradeSearchUrl({
+            league,
+            prebuiltQuery,
+            itemName: itemIsUnique && cleanUnique ? cleanUnique : null,
+            baseType,
+            category,
+            title: item.title || '',
+            targetMods,
+            targetStats,
+            maxPrice,
+            minPrice,
+            priceCurrency,
+            tradeMode,
+            statsIndex: trade?.statsIndex || null,
           });
           item.liveListings = [];
           item.extraListingIds = [];
@@ -1070,18 +2102,22 @@ function createLocalHubServer({
           item.tradeSearchStatus = 'pending';
           if (rateLimited) {
             item.tradeSearchStatus = 'rate_limited';
-            item.tradeSearchNote = 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.';
+            const unresSuffix = item.unresolvedTargetMods.length
+              ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
+              : '';
+            item.tradeSearchNote = `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}${baseNote ? ` ${baseNote}` : ''}`;
             continue;
           }
-          if (tradeCalls > 0) {
-            await new Promise((r) => setTimeout(r, 450));
-          }
+          if (tradeCalls > 0) await sleep(450, undefined, { signal });
+          signal.throwIfAborted();
           tradeCalls += 1;
           try {
             const res = await trade.searchUpgradeListing({
+              requiredLevel: build.level,
               league,
-              uniqueName: item.kind === 'Unique' ? (item.uniqueName || '') : '',
-              category: item.kind !== 'Unique' ? (item.tradeCategory || '') : '',
+              uniqueName: itemIsUnique ? cleanUnique : '',
+              baseType,
+              category,
               title: item.title || '',
               targetMods,
               targetStats,
@@ -1090,24 +2126,76 @@ function createLocalHubServer({
               priceCurrency,
               tradeMode,
               divineExaltedRate,
+              currencyRatesMap,
+              anointReserveEx: priceLimits.get(item)?.anointReserveEx,
+              recipeReserve: priceLimits.get(item)?.recipeReserve,
+              requireFinished: priceLimits.get(item)?.requireFinished,
+              anointmentPrices,
               limit: 10,
+              signal,
             });
+            if (res?.insufficientBudget) {
+              item.estimatedCost = opt.totalEstimatedCost = 'Above your budget';
+              item.maxPrice = 0;
+              const note = 'The anointment leaves no safe item price within your budget (' + budgetCap.label + '), so no live Trade search was run.';
+              skipTradeSearch(item, 'insufficient_budget', note);
+              if (plan.recommendedOption === key) {
+                plan.recommendedOption = null;
+                plan.noEligibleRecommendation = true;
+                plan.recommendedReason = note;
+              }
+              continue;
+            }
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;
             item.liveQueryId = res?.queryId || '';
+            item.continuationToken = res?.continuationToken || '';
             item.extraListingIds = res?.extraListingIds || [];
+            item.relaxedSearch = Boolean(res?.relaxed);
+            item.statlessFallback = Boolean(res?.statlessFallback);
+            item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : preUnresolved;
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
-            if (!item.liveListings.length) {
-              item.tradeSearchNote = 'No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.';
+            if (res?.omittedAnointments?.length) item.omittedAnointments = res.omittedAnointments;
+            else delete item.omittedAnointments;
+            if (res?.incomplete) {
+              item.tradeSearchStatus = 'partial';
+              item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. A page could not load. Retry from Next Listings or open Trade.';
+              if (item.omittedAnointments) item.tradeSearchNote += ' Check the cost of adding the missing anointment (' + item.omittedAnointments.join(', ') + ') yourself.';
+            } else if (res?.omittedAnointments?.length) {
+              const prefix = item.liveListings.length ? 'Showing listings' : 'No listings found even';
+              item.tradeSearchNote = prefix + ' without requiring the requested anointment (' + res.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
+              if (item.unresolvedTargetMods.length) item.tradeSearchNote += ' Also check ' + item.unresolvedTargetMods.join(', ') + '.';
+            } else if (!item.liveListings.length) {
+              const unresSuffix = item.unresolvedTargetMods.length
+                ? ` Also note: requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}).`
+                : '';
+              const missing = res?.requiredNotables?.length ? ' with ' + res.requiredNotables.join(', ') : '';
+              item.tradeSearchNote = `No exact live listings matched${missing} right now — click Open Trade Listing ↗ to view or adjust filters.${unresSuffix}`;
+            } else if (item.statlessFallback) {
+              item.tradeSearchNote = item.unresolvedTargetMods.length
+                ? `Requested mod(s) could not be filtered on Trade (${item.unresolvedTargetMods.join('; ')}) — showing unfiltered category/price results; verify rolls carefully.`
+                : 'Nothing for sale has the requested mods, so these listings are only filtered by category and price; verify rolls carefully.';
+            } else if (item.unresolvedTargetMods.length) {
+              item.tradeSearchNote = `Some requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`;
+            } else if (item.relaxedSearch) {
+              item.tradeSearchNote = 'Nothing for sale has every requested mod, so these listings have only some of them; verify rolls carefully.';
             }
           } catch (err) {
+            if (signal.aborted) throw err;
             const is429 = err?.status === 429 || /429/.test(String(err?.message || ''));
             if (is429) rateLimited = true;
             item.tradeSearchStatus = is429 ? 'rate_limited' : 'error';
+            const unresSuffix = item.unresolvedTargetMods.length
+              ? ` Note: could not auto-filter (${item.unresolvedTargetMods.join('; ')}) — verify those rolls on Trade.`
+              : '';
             item.tradeSearchNote = is429
-              ? 'PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.'
-              : 'Live preview unavailable — click Open Trade Listing ↗ to view directly.';
+              ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
+              : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
+          }
+          if (baseNote) {
+            item.baseTypeWarning = baseNote;
+            item.tradeSearchNote = [item.tradeSearchNote, baseNote].filter(Boolean).join(' ');
           }
         }
       }
@@ -1115,7 +2203,7 @@ function createLocalHubServer({
       res.json({
         ok: true,
         mode: 'byok-build-advisor',
-        modelLabel: `${activeProvider} · ${activeModel || 'default'}`,
+        modelLabel: `${activeProvider} · ${activeModel || 'default'}${noSearchLabel(raw)}`,
         analysis,
         targetBuildInfo: targetBuildInfo ? { kind: targetBuildInfo.kind, label: targetBuildInfo.label, guideUrl: targetBuildInfo.guideUrl } : null,
         plan,
@@ -1123,16 +2211,18 @@ function createLocalHubServer({
         searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build Advisor failed' });
+      if (!signal.aborted) sendError(res, err, 'Build Advisor failed');
     }
   });
 
   app.post('/api/trade/fetch-more', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
         queryId = '',
         ids = [],
+        continuationToken = '',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
         tradeMode = 'both',
       } = req.body || {};
@@ -1141,47 +2231,46 @@ function createLocalHubServer({
         .map((x) => String(x || '').trim())
         .filter((x) => /^[a-z0-9]{8,128}$/i.test(x))
         .slice(0, 10);
-      if (!cleanQid || !/^[a-z0-9_-]{4,64}$/i.test(cleanQid) || !cleanIds.length) {
+      if (!cleanQid || !/^[a-z0-9_-]{1,4096}$/i.test(cleanQid) || !cleanIds.length) {
         return res.status(400).json({ error: 'Invalid Trade pagination request.' });
       }
-      let divineExaltedRate = 120;
-      const currencyRatesMap = {};
-      try {
-        const rates = await currency.getRates(league);
-        if (rates?.divineExaltedRate && rates.divineExaltedRate > 10) divineExaltedRate = Math.round(rates.divineExaltedRate);
-        for (const r of rates?.rates || []) {
-          const nm = String(r?.name || '').toLowerCase().trim();
-          const exVal = Number(r?.exaltedValue || 0);
-          if (nm && exVal > 0) currencyRatesMap[nm] = exVal;
-        }
-      } catch { /* fallback 120 */ }
+      const currencyRatesMap = await loadVerifiedRates(league, 2500);
+      signal.throwIfAborted();
       const out = await trade.fetchMoreUpgradeListings({
         queryId: cleanQid,
         ids: cleanIds,
+        continuationToken: String(continuationToken || '').trim().slice(0, 128),
         league,
-        divineExaltedRate,
+        divineExaltedRate: exaltedRateFromMap(currencyRatesMap, 'divine'),
         currencyRatesMap,
         tradeMode,
+        signal,
       });
       if (out?.ok === false) {
         return res.status(out.expired ? 410 : 400).json({ error: out.error || 'Could not load more listings' });
       }
-      res.json({ ok: true, listings: out.listings || [] });
+      const { queryId: nextQuery, tradeUrl, total, extraListingIds, continuationToken: nextToken, omittedAnointments } = out;
+      res.json({ ok: true, listings: out.listings || [], ...(omittedAnointments?.length && {
+        queryId: nextQuery, tradeUrl, total, extraListingIds, continuationToken: nextToken, omittedAnointments,
+      }) });
     } catch (err) {
-      res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
+      if (!signal.aborted) res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
     }
   });
 
   // Build Advisor: "💬 Ask About This" contextual what-if question
-  app.post('/api/build/ask', async (req, res) => {
+  app.post('/api/build/ask', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const { build = null, taggedRec = '', question = '', focusTick = 4, budget = '1-5 div', league = cfg.poe2League || 'Conquerors of Wraeclast' } = req.body || {};
       if (!build || !String(question || '').trim()) return res.status(400).json({ error: 'Import your character and type a question first.' });
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
-      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
-      const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\n[Exact PoB2 Stats]\n${snapshot}`;
+      const pobLabForAsk = req.body?.pobLab || null;
+      const isCiAsk = isChaosInoculationBuild(build, pobLabForAsk);
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiAsk, pobLab: pobLabForAsk, selectedSkillGroups: req.body?.playstyle?.selectedSkillGroups, primarySkills: textList(req.body?.playstyle?.primarySkills) });
+      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null, pobLabForAsk);
+      const fullQ = `${taggedRec ? `[Regarding: ${taggedRec}] ` : ''}${question}\n\nLeague: ${league}\n\n[Exact PoB2 Stats]\n${snapshot}`;
 
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
       const feat = resolveFeatureAi(cfg, 'buildCoach');
@@ -1190,13 +2279,21 @@ function createLocalHubServer({
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
       if (!hasKey) {
-        const queued = agentInbox.createQuestion({
+        if (cfg.aiMode === 'api') {
+          return res.status(400).json({
+            ok: false,
+            code: 'API_KEY_MISSING',
+            error: 'Your selected AI provider API key is missing or unavailable. Open Settings to configure your API key, or switch to Local Agent Inbox mode.',
+          });
+        }
+        const queued = askAgent({
           feature: 'buildCoach',
           question: fullQ,
           zone: 'Build Advisor',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          characterName: build.characterName || '',
+          league,
         });
-        emitEvent('agent:question', queued);
         return res.json({
           ok: true,
           modelLabel: 'Local Agent Inbox',
@@ -1216,10 +2313,14 @@ function createLocalHubServer({
         userPrompt: fullQ,
         enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
+      if (raw.refused || !String(raw.text || '').trim()) {
+        throw new Error(`${activeProvider} (${activeModel || 'default'}) ${raw.refused ? 'refused to answer this question' : 'sent an empty answer'}. Another model may answer.`);
+      }
+      res.json({ ok: true, modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`, answer: raw.text, tldr: String(raw.text || '').split('\n')[0].slice(0, 160), sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build question failed' });
+      if (!signal.aborted) sendError(res, err, 'Build question failed');
     }
   });
 
@@ -1228,11 +2329,13 @@ function createLocalHubServer({
     const cfg = configStore.load();
     const league = String(req.query.league || cfg.poe2League || 'Conquerors of Wraeclast');
     try {
-      const del = await currency.getCategory(league, 'Delirium');
+      const del = await currency.getCategory(league, 'Delirium', { requireConversionEvidence: true });
+      const conversionVerified = del?.exaltedConversionVerified === true && !del?.error;
       const emotions = {};
       const shortNames = ['Ire', 'Guilt', 'Greed', 'Paranoia', 'Envy', 'Disgust', 'Despair', 'Fear', 'Suffering', 'Isolation', 'Contempt', 'Ferocity', 'Melancholy'];
-      const rows = Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : []);
+      const rows = conversionVerified ? (Array.isArray(del?.rates) ? del.rates : (Array.isArray(del?.items) ? del.items : [])) : [];
       for (const item of rows) {
+        if (item?.exaltedConversionVerified === false) continue;
         const name = String(item.name || '');
         if (/ancient|splinter|simulacrum/i.test(name)) continue;
         for (const s of shortNames) {
@@ -1247,14 +2350,16 @@ function createLocalHubServer({
           }
         }
       }
-      res.json({ ok: true, league, divineExaltedRate: del?.divineExaltedRate || 100, emotions });
+      const divineExaltedRate = conversionVerified && Number(del.divineExaltedRate) > 0 ? Number(del.divineExaltedRate) : null;
+      res.json({ ok: true, league, divineExaltedRate, exaltedConversionVerified: conversionVerified, emotions });
     } catch (err) {
-      res.json({ ok: true, league, divineExaltedRate: 100, emotions: {}, error: err.message });
+      res.json({ ok: true, league, divineExaltedRate: null, exaltedConversionVerified: false, emotions: {}, error: err.message });
     }
   });
 
   // Goal-First Quick Actions (Public Edition: Instant PoB2 Math ($0) OR user's API key with goalTriage model/effort!)
-  app.post('/api/build/goal-triage', async (req, res) => {
+  app.post('/api/build/goal-triage', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -1275,58 +2380,473 @@ function createLocalHubServer({
         : 'dying';
       const budgetText = String(rawBudgetText || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
 
+      const isCiTriage = isChaosInoculationBuild(build, pobLab);
       const analysis = analyzeBuild(build, {
         focusTick: Math.max(1, Math.min(7, Number(playstyle?.focusTick || 4))),
         budget: budgetText || '1-5 div',
         league: String(league || 'Conquerors of Wraeclast').slice(0, 60),
+        isCi: isCiTriage,
+        pobLab,
+        selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills),
       });
 
-      const shopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
-      const stats = pobLab?.bossing || pobLab?.unbuffed || build?.stats || {};
+      const rawShopOpts = shopperPlan?.shoppingOptions || shopperPlan?.options || {};
+      const effectiveShopperPlan = shopperPlan && typeof shopperPlan === 'object'
+        ? (isCiTriage ? filterCiShoppingPlan(JSON.parse(JSON.stringify(shopperPlan))) : shopperPlan)
+        : null;
+      const shopOpts = effectiveShopperPlan?.shoppingOptions || effectiveShopperPlan?.options || {};
+      const unavailableLiveCurrencies = new Set();
+      const nonExRe = /(?<![a-z])(?:mirrors?|mir|div(?:ine)?s?|chaos|annul(?:ment)?s?|vaal|alch(?:emy)?|regals?)\b|\b\d+(?:\.\d+)?\s*[dc]\b/i;
+      const needsLiveTriageRate = (() => {
+        if (g !== 'budget' || !budgetText) return false;
+        if (nonExRe.test(String(budgetText))) return true;
+        for (const opt of Object.values(shopOpts || {})) {
+          if (nonExRe.test(String(opt?.totalEstimatedCost || opt?.totalEstimate || ''))) return true;
+          if (Array.isArray(opt?.items) && opt.items.some((it) => nonExRe.test(String(it?.estimatedCost || '')))) return true;
+        }
+        if (Array.isArray(pobLab?.anointments) && pobLab.anointments.some((a) => nonExRe.test(String(a?.costLabel || a?.costText || '')))) return true;
+        return false;
+      })();
+      const liveRates = needsLiveTriageRate
+        ? await loadVerifiedRates(String(league || 'Conquerors of Wraeclast').slice(0, 60), 2500)
+        : { exalted: 1 };
+      signal.throwIfAborted();
+      const normalizeCurrencyUnit = (rawUnit) => {
+        const u = String(rawUnit || '').toLowerCase();
+        if (u.startsWith('mir')) return 'mirror';
+        if (u.startsWith('d')) return 'divine';
+        if (u.startsWith('c')) return 'chaos';
+        if (u.startsWith('annul')) return 'annul';
+        if (u.startsWith('vaal')) return 'vaal';
+        if (u.startsWith('alch')) return 'alchemy';
+        if (u.startsWith('regal')) return 'regal';
+        return 'exalted';
+      };
+      // Parse monetary expressions ("5 ex + 1 div", "10-20 ex", "15 vaal", "10 chaos (~25 ex)",
+      // "~90 ex or 0.75 div", "1.5 div = 180 ex", "1.5 div / 180 ex", "100 ex + (50 ex crafting)")
+      // while treating "or", "=", "≈", "/", and non-additive parentheticals as alternatives, preserving
+      // additive parentheticals like "+ (50 ex crafting)", and rejecting uncapped "90+ ex" item costs
+      // against a finite budget!
+      // Something free costs an empty list of terms. A budget is never free.
+      const parseCostTerms = (rawCost, { allowOpenEnded = false, isBudget = false } = {}) => {
+        const unitPat = '(?:mirrors?|mir\\b|div(?:ine)?s?|d\\b|ex(?:alt(?:ed)?)?s?|exa\\b|ex\\b|e\\b|chaos|c\\b|annul(?:ment)?s?|vaal|regals?|alch(?:emy)?)';
+        const numPat = '(?:\\d+(?:\\.\\d+)?|\\.\\d+)';
+        const pricePat = `(?:~|≈)?\\s*${numPat}(?:\\s*(?:-|to)\\s*${numPat})?\\s*${unitPat}`;
+        let s = String(rawCost || '')
+          .replace(/,/g, '')
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          // Strip leading approximation prefixes ("≈90 ex", "= 90 ex", "~90 ex") BEFORE stripping secondary alternatives!
+          .replace(/^\s*(?:~|≈|=|approx\.?|about)\s*/i, '')
+          // Unwrap ADDITIVE parentheticals like "100 ex + (50 ex crafting)" or "100 ex (+50 ex crafting)" BEFORE stripping equivalents!
+          .replace(/([+&]|\band\b|\bplus\b)\s*\(([^)]*)\)/gi, '$1 $2')
+          .replace(/\(\s*(?:\+|plus\b)\s*([^)]*)\)/gi, ' + $1')
+          // Strip remaining non-additive parenthetical notes/equivalents like "(~25 ex)", "(~1.5 div / 72 chaos)", "(ring + amulet)"
+          .replace(/\([^)]*\)/g, ' ')
+          // Strip alternative currency representations joined by "or", "=", "≈", or "/" (keep primary price only!)
+          .replace(new RegExp(`(?<!^\\s*)(?:\\s+(?:or)\\s+|\\s*(?:=|≈|\\/)\\s*)${pricePat}`, 'gi'), ' ')
+          .toLowerCase()
+          .trim();
+        if (!s) return null;
+        if (!isBudget) {
+          if (/^0(?:\.0+)?$/.test(s)) return [];
+          // "Free base + 50 ex" costs 50 ex, and "free base + crafting" has no price.
+          const [, own, extra] = s.match(/^\W*(?:free|no cost|nothing|self[- ]found)\b(.*?)(?:(?:[+&]|\band\b|\bplus\b)(.*))?$/) || [];
+          const hasPrice = (text) => [...String(text).matchAll(new RegExp(`${numPat}\\s*${unitPat}`, 'gi'))].some(([price]) => /[1-9]/.test(price));
+          if (own !== undefined && !hasPrice(own)) {
+            // "Free (about 5 ex to craft)" is not free either, nor is "free, but needs an omen".
+            if (extra === undefined) return hasPrice(rawCost) || UNCLEAR_COST_RE.test(rawCost) ? null : [];
+            s = extra.trim();
+          }
+        }
+        // A range ("10 - 20 ex", "5 ex to 8 ex", "150 ex - 1 div") costs its dearer end.
+        let hasUnknownEnd = false;
+        s = s.replace(
+          new RegExp(`(${numPat})\\s*(${unitPat})?\\s*(?:-|\\bto\\b)\\s*(${numPat})\\s*(${unitPat})`, 'gi'),
+          (_range, from, fromUnit, to, unit) => {
+            const ends = [{ amount: Number(from), unit: normalizeCurrencyUnit(fromUnit || unit) }, { amount: Number(to), unit: normalizeCurrencyUnit(unit) }];
+            const isMixed = ends[0].unit !== ends[1].unit;
+            const [low, high] = ends.map((end) => {
+              const rate = isMixed ? exaltedRateFromMap(liveRates, end.unit) : 1;
+              if (!rate) unavailableLiveCurrencies.add(end.unit);
+              hasUnknownEnd = hasUnknownEnd || !rate;
+              return end.amount * rate;
+            });
+            const dearer = ends[low > high ? 0 : 1];
+            return `${dearer.amount} ${dearer.unit}`;
+          }
+        );
+        if (hasUnknownEnd) return null;
+        // A dash that is still in front of a number is a minus sign ("-10 ex", "5 ex + -2 ex").
+        if (/(?:^|[\s(+&])-\s*(?:\d|\.\d)/.test(s)) return null;
+        // "20 ex+" has no upper end, but in "20 ex + 5 ex" the plus only adds the next price.
+        const openEnd = '(?:\\+(?!\\s*[~≈]?\\s*\\.?\\d)|\\bor\\s+more\\b|\\band\\s+up\\b|\\bminimum\\b|\\bmin\\b)';
+        const openEndedCostRe = new RegExp(
+          `(?:${numPat}\\s*\\+\\s*${unitPat}|${numPat}\\s*${unitPat}\\s*${openEnd}|\\b(?:over|above|more\\s+than|at\\s+least|starting\\s+at|minimum)\\s+${numPat}\\s*${unitPat})`,
+          'i'
+        );
+        if (openEndedCostRe.test(s)) {
+          if (!allowOpenEnded) return null;
+          s = s
+            .replace(new RegExp(`(${numPat})\\+(?=\\s*${unitPat})`, 'gi'), '$1')
+            .replace(new RegExp(`(${numPat}\\s*${unitPat})\\s*${openEnd}`, 'gi'), '$1');
+        }
+        // Reject unpriced additive crafting/currency suffixes (e.g., "25 ex + craft", "80 ex + crafting cost") under finite budgets!
+        if (!allowOpenEnded && /(?:[+&]|\band\b|\bplus\b)\s*(?:craft(?:ing)?|rolling|annul(?:ling)?|fractur(?:e|ing)|omen|currency|extra|more|fees?|costs?|unknown|unpriced|tbd)\b/i.test(s)) {
+          return null;
+        }
+        // "2 x 40 ex" and "40 ex x 2" both cost 80 ex.
+        const termRe = new RegExp(`(?:(${numPat})\\s*[x×]\\s*)?(${numPat})\\s*(${unitPat})(?:\\s*[x×]\\s*(\\d+)(?![\\d.]|\\s*${unitPat}))?`, 'gi');
+        const terms = [];
+        let m;
+        while ((m = termRe.exec(s)) !== null) {
+          const amt = Number(m[2]) * Number(m[1] || 1) * Number(m[4] || 1);
+          if (!Number.isFinite(amt) || amt < 0 || (isBudget && amt === 0)) return null;
+          terms.push({ amount: amt, unit: normalizeCurrencyUnit(m[3]) });
+        }
+        if (!terms.length) return null;
+        const unparsedCompoundNumericRe = /(?:[+&]|\band\b|\bplus\b)\s*(?:~|≈)?\s*(?:\d|\.\d)/gi;
+        const numericPlusCount = (s.match(unparsedCompoundNumericRe) || []).length;
+        if (numericPlusCount > 0 && terms.length <= numericPlusCount) return null;
+        if (/(?:[+&]|\band\b|\bplus\b)\s*(?:unknown|unpriced|tbd)\b/i.test(s)) return null;
+        return terms.filter((term) => term.amount > 0);
+      };
+      const isFreeCost = (rawCost) => parseCostTerms(rawCost)?.length === 0;
+      const isOpenEndedBudget = g === 'budget' && !/^\s*-/.test(String(budgetText || '')) && /\b(?:\d+(?:\.\d+)?|\.\d+)\s*\+\s*(?:mirrors?|mir\b|div(?:ine)?s?|d\b|ex(?:alt(?:ed)?)?s?|exa\b|ex\b|chaos)/i.test(String(budgetText || ''));
+      const budgetTerms = g === 'budget' && budgetText ? parseCostTerms(budgetText, { allowOpenEnded: isOpenEndedBudget, isBudget: true }) : null;
+      const singleBudgetUnit = budgetTerms && budgetTerms.every((t) => t.unit === budgetTerms[0].unit) ? budgetTerms[0].unit : null;
+      const singleBudgetTotal = singleBudgetUnit ? budgetTerms.reduce((s, t) => s + t.amount, 0) : null;
+      const parseCostToEx = (rawCost, opts = {}) => {
+        const terms = parseCostTerms(rawCost, opts);
+        if (!terms) return null;
+        let total = 0;
+        for (const t of terms) {
+          const rate = exaltedRateFromMap(liveRates, t.unit);
+          if (!rate) {
+            unavailableLiveCurrencies.add(t.unit);
+            return null;
+          }
+          total += t.amount * rate;
+        }
+        return total;
+      };
+      const requestedBudgetEx = isOpenEndedBudget
+        ? 1e9
+        : (g === 'budget' && budgetText ? parseCostToEx(budgetText, { isBudget: true }) : null);
+      const isWithinBudget = (amount, limit) => amount <= limit * (1 + 1e-9); // sums and rates leave binary noise
+      const costFitsBudget = (rawCost) => {
+        if (g !== 'budget' || !budgetText || isFreeCost(rawCost)) return true;
+        if (isOpenEndedBudget) {
+          return Boolean(parseCostTerms(rawCost, { allowOpenEnded: true }));
+        }
+        if (requestedBudgetEx !== null) {
+          const c = parseCostToEx(rawCost);
+          return c !== null && isWithinBudget(c, requestedBudgetEx);
+        }
+        // Offline / missing-rate fallback: allow exact same-unit comparison including compound same-unit sums (e.g. "5 regal + 3 regal" <= "10 regal")!
+        if (singleBudgetUnit && singleBudgetTotal !== null) {
+          const terms = parseCostTerms(rawCost);
+          if (terms && terms.every((t) => t.unit === singleBudgetUnit)) {
+            const sum = terms.reduce((s, t) => s + t.amount, 0);
+            return isWithinBudget(sum, singleBudgetTotal);
+          }
+        }
+        return false;
+      };
+      const optionFitsBudget = (opt) => {
+        if (g !== 'budget' || !budgetText || !opt) return true;
+        const hasAgg = Boolean(String(opt.totalEstimatedCost || opt.totalEstimate || '').trim());
+        const hasItems = Array.isArray(opt.items) && opt.items.length > 0;
+        if ((hasAgg || hasItems) && (!hasAgg || isFreeCost(opt.totalEstimatedCost || opt.totalEstimate)) && (!hasItems || opt.items.every((it) => isFreeCost(it?.estimatedCost)))) return true;
+        if (isOpenEndedBudget) {
+          if (hasItems) return opt.items.every((it) => Boolean(parseCostTerms(it?.estimatedCost, { allowOpenEnded: true })));
+          return hasAgg && Boolean(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate, { allowOpenEnded: true }));
+        }
+        if (requestedBudgetEx !== null) {
+          const aggCostEx = hasAgg ? parseCostToEx(opt.totalEstimatedCost || opt.totalEstimate) : null;
+          if (hasAgg && aggCostEx === null) return false;
+          if (hasItems) {
+            let sum = 0;
+            for (const it of opt.items) {
+              const c = parseCostToEx(it?.estimatedCost);
+              // Incomplete / unpriced items can NEVER pass an explicit budget cap, even when totalEstimatedCost is declared!
+              if (c === null) return false;
+              sum += c;
+            }
+            const effectiveTotal = aggCostEx !== null ? Math.max(aggCostEx, sum) : sum;
+            return isWithinBudget(effectiveTotal, requestedBudgetEx);
+          }
+          return aggCostEx !== null && aggCostEx <= requestedBudgetEx;
+        }
+        // Offline same-unit reconciliation (supports compound same-unit expressions like "4 regal + 2 regal" <= "10 regal")
+        if (singleBudgetUnit && singleBudgetTotal !== null) {
+          const sumSameUnit = (terms) => (terms && terms.every((t) => t.unit === singleBudgetUnit)
+            ? terms.reduce((s, t) => s + t.amount, 0)
+            : null);
+          const aggAmt = hasAgg ? sumSameUnit(parseCostTerms(opt.totalEstimatedCost || opt.totalEstimate)) : null;
+          if (hasAgg && aggAmt === null) return false;
+          if (hasItems) {
+            let sum = 0;
+            for (const it of opt.items) {
+              const itAmt = sumSameUnit(parseCostTerms(it?.estimatedCost));
+              if (itAmt === null) return false;
+              sum += itAmt;
+            }
+            const effectiveAmt = aggAmt !== null ? Math.max(aggAmt, sum) : sum;
+            return isWithinBudget(effectiveAmt, singleBudgetTotal);
+          }
+          return aggAmt !== null && aggAmt <= singleBudgetTotal;
+        }
+        return false;
+      };
+      const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate) || isPlanFromAnotherLeague(shopperPlan, league);
+      const normEquipSlot = (raw) => {
+        const s = String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+        if (!s) return '';
+        if (s === 'ring 1' || s === 'ring1' || s === 'left ring') return 'ring 1';
+        if (s === 'ring 2' || s === 'ring2' || s === 'right ring') return 'ring 2';
+        if (s === 'ring' || s === 'rings') return 'ring';
+        if (s === 'weapon 1' || s === 'weapon1' || s === 'main hand') return 'weapon 1';
+        if (s === 'weapon 2' || s === 'weapon2' || s === 'off hand' || s === 'offhand') return 'weapon 2';
+        if (s === 'body' || s === 'chest' || s === 'body armor' || s === 'body armour') return 'body armour';
+        if (s === 'helm' || s === 'helmet') return 'helmet';
+        return s;
+      };
+      // A unique the player already wears is only worth buying again as another version or with a better roll. Every copy
+      // has the same modifiers, so a wanted modifier that is not found on the worn one is no reason to buy it.
+      const asksForBetterCopy = (it, worn) => {
+        const statText = (stat) => (stat && typeof stat === 'object' ? String(stat.template || stat.text || stat.label || '') : String(stat ?? ''));
+        const wanted = [it.targetStats, it.targetMods, it.tradeStatFilters].flatMap((list) => (Array.isArray(list) ? list : []));
+        const request = [it.uniqueName, it.title, it.variant, ...wanted.map(statText)].filter(Boolean).join(' ').toLowerCase();
+        const prose = `${request} ${String(it.why || '').toLowerCase()}`;
+        const cleanCopyRe = /\b(?:uncorrupted|(?:non|not)[-\s]+corrupted|clean\s+(?:copy|base))\b/g;
+        if (worn.corrupted && prose.search(cleanCopyRe) >= 0) return true;
+        if (/\b(?:(?:better|higher)\s+rolls?|(?:well|better|higher)[-\s]rolled|max[-\s]roll(?:ed)?|near[-\s]max|roll\s+upgrade|upgrade\s+roll)\b/.test(prose)) return true;
+
+        const wornMods = [worn.implicits, worn.explicits, worn.mods].flatMap((list) => (Array.isArray(list) ? list : [])).filter((line) => typeof line === 'string');
+        const wornText = [worn.name, worn.baseType, worn.variant, worn.corrupted ? 'corrupted' : '', ...wornMods].join(' ').toLowerCase();
+        const version = request.replace(cleanCopyRe, ' ');
+        if (['corrupted', 'double corrupted', 'foil', 'reliquary', 'runemastered', 'runeforged', 'foulborn', 'replica']
+          .some((word) => new RegExp(`\\b${word}\\b`).test(version) && !wornText.includes(word))) return true;
+        const sockets = version.match(/(extra|additional|another|more|\+)?\s*(\d+)?[-\s]*(?:rune[-\s]+)?sockets?\b/);
+        if (sockets && (sockets[1] || Number(sockets[2] || 1) > Number(worn.socketCount || 0))) return true;
+
+        const words = (line) => line.toLowerCase().replace(/\([^)]*\)|[^a-z]+/g, ' ').split(' ').filter((word) => word && !['to', 'of', 'the'].includes(word));
+        const isPercent = (line) => /[\d)#]\s*%/.test(line);
+        return wanted.some((stat) => {
+          const text = statText(stat);
+          const allocation = cleanAllocationText(text).toLowerCase();
+          if (/^allocates\s+/.test(allocation)) {
+            return !wornMods.some(line => cleanAllocationText(line).toLowerCase() === allocation);
+          }
+          const limits = stat && typeof stat === 'object' ? stat : { min: text.match(/\d+(?:\.\d+)?/)?.[0] };
+          const [min, max] = [limits.min, limits.max].map((limit) => (limit === undefined || limit === null || limit === '' ? NaN : Number(limit)));
+          const asked = words(text);
+          const line = asked.length && wornMods
+            .filter((mod) => isPercent(mod) === isPercent(text) && asked.every((word) => words(mod).includes(word)))
+            .sort((a, b) => words(a).length - words(b).length)[0];
+          // "(20-40)" is a modifier whose roll is not known.
+          const roll = line && !/\(\s*[-+]?[\d.]+\s*-/.test(line) ? Math.abs(Number(line.match(/\d+(?:\.\d+)?/)?.[0])) : NaN;
+          return roll < Math.abs(min) || roll > Math.abs(max);
+        });
+      };
+      const isOptionAlreadyEquippedOnCurrentBuild = (opt) => {
+        if (!opt || !Array.isArray(opt.items) || !opt.items.length || !build?.equipped) return false;
+        const eqEntries = Object.entries(build.equipped)
+          .filter(([, eq]) => eq && typeof eq === 'object')
+          .map(([slot, eq]) => ({ slotKey: normEquipSlot(slot), eq }));
+        const isSingleItemAlreadyEquipped = (it) => {
+          const wantedName = String(it?.uniqueName || '').trim().toLowerCase();
+          if (!wantedName) return false;
+          // Models also write "Headhunter, Heavy Belt" or "Headhunter (Corrupted)".
+          const isNamed = ({ eq }) => {
+            const wornName = String(eq.name || '').trim().toLowerCase();
+            return Boolean(wornName) && wantedName.startsWith(wornName) && /^(?:$|[\s,(])/.test(wantedName.slice(wornName.length));
+          };
+          const wearsIn = (...slots) => slots.every((slot) => eqEntries.some((e) => e.slotKey === slot && isNamed(e) && !asksForBetterCopy(it, e.eq)));
+          const targetSlot = normEquipSlot(it?.slot);
+          if (targetSlot === 'ring') return wearsIn('ring 1', 'ring 2');
+          if (targetSlot) return wearsIn(targetSlot);
+          const copies = eqEntries.filter(isNamed);
+          return copies.length > 0 && copies.every((e) => !asksForBetterCopy(it, e.eq));
+        };
+        return opt.items.some(isSingleItemAlreadyEquipped);
+      };
+      const hasShopperPlan = Boolean(shopperPlan && typeof shopperPlan === 'object' && Object.keys(rawShopOpts).length > 0);
+      const isOptionEligible = (opt) => Boolean(
+        opt &&
+        typeof opt === 'object' &&
+        opt.title &&
+        !isStaleShopperPlan &&
+        (!isSelfFound(playstyle) || opt.totalEstimatedCost === 'Self-found') && // a plan from before the player chose self-found
+        !isOptionAlreadyEquippedOnCurrentBuild(opt) &&
+        optionFitsBudget(opt) &&
+        (!Array.isArray(opt.items) || (
+          opt.items.length > 0 &&
+          opt.items.every((item) => ![item?.targetStats, item?.targetMods, item?.tradeStatFilters].some((entries) => Array.isArray(entries) && entries.some((entry) => entry?.ciIncompatible)))
+        ))
+      );
+      const eligibleOptionKeys = new Set();
+      const eligibleItemTitles = new Set();
+      const blockedOptionKeys = new Set();
+      const rawBlockedTitles = [];
+      const GENERIC_SLOT_TITLES = new Set(['helm', 'helmet', 'boots', 'gloves', 'belt', 'ring', 'amulet', 'weapon', 'weapon 1', 'weapon 2', 'shield', 'focus', 'quiver', 'chest', 'body armour', 'armour', 'flask', 'jewel', 'upgrades', 'upgrade']);
+      for (const key of ['A', 'B', 'C', 'D']) {
+        const opt = shopOpts[key];
+        const rawOpt = rawShopOpts[key];
+        const optSurvives = effectiveShopperPlan?.noEligibleRecommendation !== true && effectiveShopperPlan?.recommendedOption !== null && isOptionEligible(opt);
+        if (optSurvives) {
+          eligibleOptionKeys.add(key);
+          if (opt.title) eligibleItemTitles.add(String(opt.title).trim().toLowerCase());
+          const survivingSet = new Set();
+          for (const it of (Array.isArray(opt.items) ? opt.items : [])) {
+            const t = String(it?.title || '').trim().toLowerCase();
+            if (t) {
+              survivingSet.add(t);
+              eligibleItemTitles.add(t);
+            }
+          }
+          // Even when an option partially survives, collect titles of any CI-removed items from that option!
+          for (const rawIt of (Array.isArray(rawOpt?.items) ? rawOpt.items : [])) {
+            const rt = String(rawIt?.title || '').trim().toLowerCase();
+            if (rt && !survivingSet.has(rt)) rawBlockedTitles.push(rt);
+          }
+        } else if (rawOpt && typeof rawOpt === 'object') {
+          blockedOptionKeys.add(key);
+          if (rawOpt.title) rawBlockedTitles.push(String(rawOpt.title).trim().toLowerCase());
+          if (Array.isArray(rawOpt.items)) {
+            for (const it of rawOpt.items) {
+              if (it?.title) rawBlockedTitles.push(String(it.title).trim().toLowerCase());
+            }
+          }
+        }
+      }
+      const blockedOptionTitles = [...new Set(rawBlockedTitles)].filter((t) => t.length >= 4 && !GENERIC_SLOT_TITLES.has(t) && !eligibleItemTitles.has(t));
+      const skillName = pickedSkillName(build, playstyle);
+      const characterLevel = Number(build.level) || 100;
+      const isMappingLab = pobLab?.scenario ? pobLab.scenario === 'mapping' : playstyle?.farmingGoal === 'mapping';
+      const dpsLabelOf = (row) => `${isMappingLab ? 'Mapping' : 'Boss'} ${row?.metricLabel || 'DPS'}`;
+      const passiveDetail = (p) => [`${Number(p.pointsNeeded || p.points || 1)} pt(s)`, p.forSkill && `for ${p.forSkill}`, ...textList(p.warnings)].filter(Boolean).join(' · ');
+      const pickEligibleShopOption = (preferredKeys = []) => {
+        if (!effectiveShopperPlan || effectiveShopperPlan.noEligibleRecommendation === true || effectiveShopperPlan.recommendedOption === null) {
+          return null;
+        }
+        const tried = new Set();
+        for (const key of [...preferredKeys, 'A', 'B', 'C', 'D']) {
+          if (!key || tried.has(key)) continue;
+          tried.add(key);
+          if (isOptionEligible(shopOpts[key])) return { key, opt: shopOpts[key] };
+        }
+        return null;
+      };
+      const labScenarioStats = pobLab?.scenarios?.bossing || pobLab?.bossing || pobLab?.scenarios?.unbuffed || pobLab?.unbuffed || pobLab?.stats || null;
+      const stats = labScenarioStats || build?.stats || {};
+      const rawBlockedAnointNames = [];
+      const rawBlockedSupportNames = [];
+      const eligibleAnointNames = new Set();
+      const eligibleSupportNames = new Set();
+      const isAnointPriceValid = a => validAnointPrice(a, league);
+      if (Array.isArray(pobLab?.anointments)) {
+        for (const a of pobLab.anointments) {
+          const nm = String(a?.name || '').trim().toLowerCase();
+          if (!nm) continue;
+          const numericEx = Number(a?.totalEx ?? a?.costExalted);
+          const fits = (g !== 'budget' || !budgetText)
+            ? (g !== 'budget' || isAnointPriceValid(a))
+            : (isAnointPriceValid(a) && (Number.isFinite(numericEx) && numericEx > 0
+                ? (requestedBudgetEx !== null && numericEx <= requestedBudgetEx)
+                : costFitsBudget(a?.costLabel || a?.costText || '')));
+          if (fits && isForSkill(a, skillName, playstyle)) eligibleAnointNames.add(nm);
+          else rawBlockedAnointNames.push(nm);
+        }
+      }
+      const maxSupportTierNow = Number(req.body?.playstyle?.maxSupportTier || 0);
+      const allLabSupportLists = [
+        pobLab?.supportGems?.availableNow,
+        pobLab?.supportGems?.normal,
+        pobLab?.supportGems?.synergySupports,
+        pobLab?.supportGems?.utilityOptions,
+        pobLab?.supportGems?.lineageSupports,
+        ...((Array.isArray(pobLab?.additionalSkillSupports) ? pobLab.additionalSkillSupports : []).flatMap((sub) => [
+          sub?.availableNow, sub?.synergySupports, sub?.utilityOptions, sub?.lineageSupports,
+        ])),
+      ];
+      // Advice may name what is already socketed, for example to swap it out.
+      const wornSupportNames = new Set((Array.isArray(build?.skills) ? build.skills : [])
+        .flatMap((sk) => (Array.isArray(sk?.supports) ? sk.supports : []))
+        .map((sup) => String(sup?.name || '').trim().toLowerCase()));
+      for (const list of allLabSupportLists) {
+        if (!Array.isArray(list)) continue;
+        for (const sg of list) {
+          const nm = String(sg?.name || '').trim().toLowerCase();
+          if (!nm) continue;
+          // A support for survival or sustain is no worse for adding no damage.
+          const isHelpful = Number(sg?.dpsDeltaPct) > 0 || (g === 'dying' && !(Number(sg?.ehpDeltaPct) < 0));
+          const okTier = !(maxSupportTierNow > 0) || (!sg?.lineage && Number(sg.tier || 0) <= maxSupportTierNow);
+          if (isHelpful && okTier && requiredLevelOf(sg) <= characterLevel) eligibleSupportNames.add(nm);
+          else if (!wornSupportNames.has(nm)) rawBlockedSupportNames.push(nm);
+        }
+      }
+      const passiveNames = new Set(labRows(pobLab?.nextPassives).map((row) => String(row.name).trim().toLowerCase()));
+      const blockedLabItemNames = [...new Set([...rawBlockedAnointNames, ...rawBlockedSupportNames])]
+        .filter((nm) => nm.length >= 4 && !eligibleAnointNames.has(nm) && !eligibleSupportNames.has(nm) && !eligibleItemTitles.has(nm));
       const recs = [];
       if (g === 'dying') {
-        const { getEffectiveActResistances } = require('./pob-parser');
-        const effRes = getEffectiveActResistances(build, pobLab?.bossing || pobLab?.unbuffed || null);
-        const resGaps = [];
-        if (Number.isFinite(effRes.fireRes) && effRes.fireRes < effRes.target) resGaps.push(`Fire (${effRes.fireRes}%)`);
-        if (Number.isFinite(effRes.coldRes) && effRes.coldRes < effRes.target) resGaps.push(`Cold (${effRes.coldRes}%)`);
-        if (Number.isFinite(effRes.lightningRes) && effRes.lightningRes < effRes.target) resGaps.push(`Lightning (${effRes.lightningRes}%)`);
+        const resGaps = elementalResistances(build, labScenarioStats).filter(({ value, target }) => value < target);
         if (resGaps.length) {
-          recs.push({ source: 'PoB2 Lab · Defenses', title: `Raise ${resGaps.join(', ')} resistance (${effRes.target === 75 ? 'cap 75%' : `target ${effRes.target}%`})`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
+          const goalOf = ({ target, cap }) => `${target === cap ? 'cap' : 'target'} ${target}%`;
+          const isOneGoal = new Set(resGaps.map(goalOf)).size === 1;
+          const gaps = resGaps.map((gap) => `${gap.name} (${gap.value}%${isOneGoal ? '' : `, ${goalOf(gap)}`})`).join(', ');
+          recs.push({ source: 'PoB2 Lab · Defenses', title: `Raise ${gaps} resistance${isOneGoal ? ` (${goalOf(resGaps[0])})` : ''}`, detail: 'Uncapped elemental resistances multiply incoming hits massively — fix with Runes, rings, or boots first.', actionTab: 'lab' });
         }
-        for (const p of (pobLab?.nextPassives || []).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
-          recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (+${p.ehpDeltaPct}% EHP)`, detail: `${p.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
+        for (const p of labRows(pobLab?.nextPassives).filter((n) => Number(n.ehpDeltaPct) > 0).sort((a, b) => Number(b.ehpDeltaPct) - Number(a.ehpDeltaPct)).slice(0, 2)) {
+          recs.push({ source: 'PoB2 Lab · Next Passives', title: `Allocate ${p.name} (${signedPct(p.ehpDeltaPct)} EHP)`, detail: passiveDetail(p), actionTab: 'lab' });
         }
-        if (shopOpts.B?.title) {
-          recs.push({ source: 'Upgrade Shopper · Option B', title: shopOpts.B.title, detail: shopOpts.B.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
+        const survPick = pickEligibleShopOption(['B', effectiveShopperPlan?.recommendedOption]);
+        if (survPick) {
+          recs.push({ source: `Upgrade Shopper · Option ${survPick.key}`, title: survPick.opt.title, detail: survPick.opt.why || 'Multi-slot defense upgrade.', actionTab: 'shopper' });
         }
       } else if (g === 'bosses') {
         const maxTier = Number(req.body?.playstyle?.maxSupportTier || 0);
-        const allSups = pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal || [];
+        const allSups = labRows(pobLab?.supportGems?.availableNow || pobLab?.supportGems?.normal)
+          .filter((x) => Number(x.dpsDeltaPct) > 0 && requiredLevelOf(x) <= characterLevel)
+          .sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct));
         const tierSups = maxTier > 0
-          ? allSups.filter((x) => !x?.lineage && Number(x?.tier) >= 1 && Number(x.tier) <= maxTier)
+          ? allSups.filter((x) => !x?.lineage && Number(x.tier || 0) <= maxTier)
           : allSups;
         const topSup = tierSups[0] || (maxTier > 0 ? null : allSups[0]);
         if (topSup) {
           const tLbl = Number(topSup.tier) > 0 ? ` (Tier ${topSup.tier})` : '';
-          recs.push({ source: 'PoB2 Lab · Support Gems', title: `Try ${topSup.name}${tLbl} (+${topSup.dpsDeltaPct}% Boss DPS)`, detail: topSup.warnings?.[0] || 'Top calculated support gain.', actionTab: 'lab' });
+          recs.push({ source: 'PoB2 Lab · Support Gems', title: `${topSup.replaces ? `Replace ${topSup.replaces} with` : 'Try'} ${topSup.name}${tLbl} (${signedPct(topSup.dpsDeltaPct)} ${dpsLabelOf(topSup)})`, detail: textList(topSup.warnings).join(' ') || `Top calculated support gain${topSup.skillName ? ` for ${topSup.skillName}` : ''}.`, actionTab: 'lab' });
         }
-        const topPas = (pobLab?.nextPassives || []).slice().sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
-        if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (+${topPas.dpsDeltaPct}% Boss DPS)`, detail: `${topPas.pointsNeeded || 1} pt(s)`, actionTab: 'lab' });
-        if (shopOpts.A?.title) recs.push({ source: 'Upgrade Shopper · Option A', title: shopOpts.A.title, detail: shopOpts.A.why || 'Single big damage upgrade.', actionTab: 'shopper' });
+        const topPas = labRows(pobLab?.nextPassives).filter((n) => Number(n.dpsDeltaPct) > 0 && isForSkill(n, skillName, playstyle)).sort((a, b) => Number(b.dpsDeltaPct) - Number(a.dpsDeltaPct))[0];
+        if (topPas) recs.push({ source: 'PoB2 Lab · Next Passives', title: `Path to ${topPas.name} (${signedPct(topPas.dpsDeltaPct)} ${dpsLabelOf(topPas)})`, detail: passiveDetail(topPas), actionTab: 'lab' });
+        const dmgPick = pickEligibleShopOption(['A', effectiveShopperPlan?.recommendedOption]);
+        if (dmgPick) recs.push({ source: `Upgrade Shopper · Option ${dmgPick.key}`, title: dmgPick.opt.title, detail: dmgPick.opt.why || 'Single big damage upgrade.', actionTab: 'shopper' });
       } else {
         const cleanBudget = String(budgetText || 'your budget').trim();
-        const opt = shopOpts[shopperPlan?.recommendedOption || 'A'];
-        if (opt?.title) recs.push({ source: 'Upgrade Shopper', title: `${opt.title} (${opt.totalEstimatedCost || cleanBudget})`, detail: opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
-        const anoint = (pobLab?.anointments || []).find((a) => a.badge === 'budget') || (pobLab?.anointments || [])[0];
-        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${anoint.name} (+${anoint.dpsDeltaPct}% DPS / +${anoint.ehpDeltaPct}% EHP)`, detail: anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
+        const recKey = effectiveShopperPlan?.recommendedOption;
+        const budgetPick = pickEligibleShopOption(recKey ? [recKey] : []);
+        if (budgetPick) recs.push({ source: `Upgrade Shopper · Option ${budgetPick.key}`, title: `${budgetPick.opt.title} (${budgetPick.opt.totalEstimatedCost || cleanBudget})`, detail: budgetPick.opt.why || 'Strongest value upgrade.', actionTab: 'shopper' });
+        const anointList = labRows(pobLab?.anointments).filter((a) => isAnointPriceValid(a) && isForSkill(a, skillName, playstyle));
+        const affordableAnoints = (g === 'budget' && budgetText)
+          ? anointList.filter((a) => {
+              const num = Number(a?.totalEx ?? a?.costExalted);
+              if (Number.isFinite(num) && num > 0) return requestedBudgetEx !== null && num <= requestedBudgetEx;
+              return costFitsBudget(a?.costLabel || a?.costText || '');
+            })
+          : anointList;
+        const anoint = affordableAnoints.find((a) => a.badge === 'budget') || affordableAnoints[0];
+        if (anoint) recs.push({ source: 'PoB2 Lab · Anointments', title: `Anoint ${describeAnoint(anoint)}`, detail: anoint.costLabel || anoint.costText || 'Affordable amulet anoint.', actionTab: 'lab' });
       }
       if (!recs.length) {
-        recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: 'Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.', actionTab: g === 'budget' ? 'shopper' : 'lab' });
+        const missingRatesNote = unavailableLiveCurrencies.size
+          ? ` Live exchange rates were unavailable for ${[...unavailableLiveCurrencies].join(', ')}, so cross-currency options could not be verified against your budget.`
+          : '';
+        recs.push({ source: 'PoB2 Lab', title: 'Refresh PoB2 Lab or run Upgrade Shopper', detail: `Run local PoB2 calculations to rank your exact passives, supports, and trade upgrades.${missingRatesNote}`, actionTab: g === 'budget' ? 'shopper' : 'lab' });
       }
 
       const fallback = {
-        headline: g === 'dying' ? 'Top survival fixes from your Lab & Shopper data:' : g === 'bosses' ? 'Biggest boss-damage wins from your Lab & Shopper data:' : `Best moves for ${String(budgetText || 'your budget').trim()}:`,
+        headline: g === 'dying' ? 'Top survival fixes from your Lab & Shopper data:' : g === 'bosses' ? (isMappingLab && recs.some(({ source }) => source.startsWith('PoB2 Lab ·')) ? 'Biggest damage wins from your Lab & Shopper data. The Lab ran for mapping, not for a boss:' : 'Biggest boss-damage wins from your Lab & Shopper data:') : `Best moves for ${String(budgetText || 'your budget').trim()}:`,
         recommendations: recs.slice(0, 3),
         coachPromptSuggestion: g === 'dying' ? 'I keep dying — look at my defenses and tell me specifically what is killing me.' : g === 'bosses' ? 'Bosses take too long — what is holding back my single-target DPS?' : `I have ${String(budgetText || '80 ex').trim()} to spend — what gives me the biggest real jump?`,
       };
@@ -1335,32 +2855,36 @@ function createLocalHubServer({
       const savedMode = cfg.goalTriageMode === 'api' ? 'api' : 'math';
       const chosenMode = mode === 'math' ? 'math' : savedMode;
       const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const buildTriageQuestion = () => [
+        `Goal: ${{ dying: 'I keep dying', bosses: 'Bosses take too long', budget: 'Best use of my budget' }[g]}${budgetText ? ` (${budgetText})` : ''}\nLeague: ${league}`,
+        describePlayerGoals(playstyle),
+        summarizeBuildForAi(build, analysis, playstyle, pobLab),
+        `Existing Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+      ].filter(Boolean).join('\n\n');
       if (chosenMode !== 'api' || !hasKey) {
-        let agentQuestionId = null;
-        if (cfg.aiMode !== 'api' && !cfg.agentSingleInbox && cfg.agentFeatureInboxes?.goalTriage) {
-          const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
-          const queued = agentInbox.createQuestion({
-            feature: 'goalTriage',
-            question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''})\n\n${snapshot}\n\nExisting Lab/Shopper Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
-            zone: 'Quick Goal Help',
-            buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
-          });
-          agentQuestionId = queued.id;
-          emitEvent('agent:question', queued);
-        }
+        // Instant mode asks nobody.
+        const agentCopy = chosenMode === 'api' && cfg.aiMode !== 'api'
+          ? queueAgentCopy({
+              feature: 'goalTriage',
+              question: `Quick Goal Help (${g}${budgetText ? ` · ${budgetText}` : ''}) in ${league}\n\n${buildTriageQuestion()}`,
+              zone: 'Quick Goal Help',
+              buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+              characterName: build.characterName || '',
+              league,
+            })
+          : { agentQuestionId: null };
         return res.json({
           ok: true,
           mode: 'local-math',
-          agentQuestionId,
-          modelLabel: agentQuestionId
-            ? `Instant PoB2 Math ($0) + Sent to Quick Goal Inbox (${agentQuestionId})`
+          ...agentCopy,
+          modelLabel: agentCopy.agentQuestionId
+            ? `Instant PoB2 Math ($0) + Sent to Quick Goal Inbox (${agentCopy.agentQuestionId})`
             : 'Instant PoB2 Math ($0)',
           ...fallback,
         });
       }
 
       const feat = resolveFeatureAi(cfg, 'goalTriage');
-      const snapshot = summarizeBuildForAi(build, analysis, req.body?.playstyle || null);
       const raw = await callAiProvider({
         provider: feat.provider,
         apiKey: feat.apiKey,
@@ -1368,53 +2892,152 @@ function createLocalHubServer({
         baseUrl: feat.baseUrl,
         reasoningEffort: feat.reasoningEffort,
         systemPrompt: 'You triage Path of Exile 2 build goals using ONLY the player\'s existing PoB2 Lab and Upgrade Shopper options. Return STRICT JSON ONLY: { "headline": "1 short sentence", "recommendations": [ { "source": "PoB2 Lab ...", "title": "...", "detail": "...", "actionTab": "lab|shopper" } ], "coachPromptSuggestion": "..." }.',
-        userPrompt: `Goal: ${g}${budgetText ? ` (${budgetText})` : ''}\n\n${snapshot}\n\nExisting Picks:\n${recs.map((r) => `- [${r.source}] ${r.title}: ${r.detail}`).join('\n')}`,
+        userPrompt: buildTriageQuestion(),
         enableGeminiSearch: cfg.geminiSearchGrounding !== false,
         fetchImpl,
+        signal,
       });
-      const cleaned = String(raw.text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
-      let parsed = null;
-      try { parsed = JSON.parse(cleaned); } catch {
-        const m = cleaned.match(/\{[\s\S]*\}/);
-        if (m) try { parsed = JSON.parse(m[0]); } catch { /* ignore */ }
-      }
+      const parsed = raw.refused ? null : readJsonReply(raw.text);
       if (parsed && Array.isArray(parsed.recommendations) && parsed.recommendations.length) {
-        return res.json({
-          ok: true,
-          mode: 'byok-goal-triage',
-          modelLabel: `${feat.provider} · ${feat.model || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
-          headline: String(parsed.headline || fallback.headline).slice(0, 200),
-          recommendations: parsed.recommendations.slice(0, 3).map((r) => ({
-            source: String(r?.source || 'PoB2 Lab').slice(0, 60),
-            title: String(r?.title || '').slice(0, 140),
-            detail: String(r?.detail || '').slice(0, 260),
-            actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
-          })),
-          coachPromptSuggestion: String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260),
-          sources: raw.sources || [],
-          searchEntryPoint: raw.searchEntryPoint || null,
-        });
+        const referencesDisallowedOptionOrTitle = (text) => {
+          const s = String(text || '');
+          const sLower = s.toLowerCase();
+          const extractReferencedOptionKeys = (str) => {
+            const keys = new Set();
+            // Case-insensitive "option B/C/D" always refers to a Shopper Option letter
+            for (const m of str.matchAll(/\boption\s+([b-d])\b/gi)) {
+              keys.add(m[1].toUpperCase());
+            }
+            // Case-insensitive "option" + capital "A" ("Choose option A", "Option A")
+            if (/\b[Oo][Pp][Tt][Ii][Oo][Nn]\s+A\b/.test(str)) {
+              keys.add('A');
+            }
+            // Lowercase "option a" when used as a standalone label (end of clause or followed by verb/adverb/punctuation/conjunction),
+            // while sparing ordinary English prose like "good option a player can take"!
+            if (/(?:^|[\s([:])option\s+a(?=$|[.,;:!?)}\-\/–—]|\s+(?:first|second|next|now|right|instead|then|too|either|before|after|over|if|when|since|because|is|was|will|would|costs?|gives?|offers?|provides?|beats?|wins?|fits?|for|with|from|to|in|on|at|or|and|vs\.?|versus|—|-|:|\(|\[))/i.test(str)) {
+              keys.add('A');
+            }
+            if (/\b(?:first|1st)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('A');
+            if (/\b(?:second|2nd)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('B');
+            if (/\b(?:third|3rd)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('C');
+            if (/\b(?:fourth|4th)\s+(?:shopper\s+|upgrade\s+)?option\b/i.test(str)) keys.add('D');
+            return keys;
+          };
+          const refKeys = extractReferencedOptionKeys(s);
+          for (const rk of refKeys) {
+            if (blockedOptionKeys.has(rk) || !eligibleOptionKeys.has(rk)) return true;
+          }
+          for (const bt of blockedOptionTitles) {
+            if (bt.length >= 4 && sLower.includes(bt)) return true;
+          }
+          for (const bl of blockedLabItemNames) {
+            const escBl = bl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            // Supports such as "Freeze" are also plain words: those count only with a capital letter inside a sentence.
+            const isPlainWord = rawBlockedSupportNames.includes(bl) && !bl.includes(' ');
+            const named = isPlainWord
+              ? new RegExp(`(?<=[a-z0-9,:("*] ?)${escBl[0].toUpperCase()}${escBl.slice(1)}(?![a-z0-9])`)
+              : new RegExp(`(?<![a-z0-9])${escBl}(?![a-z0-9])`, 'i');
+            if (!named.test(s)) continue;
+            // An anointment that is too dear can still be a passive to walk to.
+            if (!passiveNames.has(bl) || /\banoint/i.test(s)) return true;
+          }
+          return false;
+        };
+        const normalizedRecs = parsed.recommendations.map((r) => ({
+          source: String(r?.source || 'PoB2 Lab').slice(0, 60),
+          title: String(r?.title || '').slice(0, 140),
+          detail: String(r?.detail || '').slice(0, 260),
+          actionTab: r?.actionTab === 'shopper' ? 'shopper' : 'lab',
+        })).filter((r) => {
+          if (!r.title.trim()) return false;
+          const hay = [r.source, r.title, r.detail].join('. ');
+          if (referencesDisallowedOptionOrTitle(hay)) return false;
+          // Allow general Shopper refresh advice (e.g. "Run Upgrade Shopper again with a 20 ex budget") even when all saved options were over budget,
+          // while still blocking any recommendation that names a blocked option/title!
+          if (isCiTriage && isForbiddenCiLifeProse(hay)) return false;
+          return true;
+        }).slice(0, 3);
+        if (normalizedRecs.length) {
+          const rawHeadline = String(parsed.headline || fallback.headline).slice(0, 200);
+          const safeHeadline = ((isCiTriage && isForbiddenCiLifeProse(rawHeadline)) || referencesDisallowedOptionOrTitle(rawHeadline))
+            ? fallback.headline
+            : rawHeadline;
+          const rawPromptSug = String(parsed.coachPromptSuggestion || fallback.coachPromptSuggestion).slice(0, 260);
+          const safePromptSug = ((isCiTriage && isForbiddenCiLifeProse(rawPromptSug)) || referencesDisallowedOptionOrTitle(rawPromptSug))
+            ? fallback.coachPromptSuggestion
+            : rawPromptSug;
+          return res.json({
+            ok: true,
+            mode: 'byok-goal-triage',
+            modelLabel: `${feat.provider} · ${feat.model || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`,
+            headline: safeHeadline,
+            recommendations: normalizedRecs,
+            coachPromptSuggestion: safePromptSug,
+            sources: raw.sources || [],
+            searchEntryPoint: raw.searchEntryPoint || null,
+          });
+        }
       }
-      return res.json({ ok: true, mode: 'local-math', modelLabel: 'Instant PoB2 Math ($0)', ...fallback, sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
+      return res.json({ ok: true, mode: 'local-math', modelLabel: `PoB2 Math (${feat.provider} was asked, but its reply could not be used)`, ...fallback, sources: raw.sources || [], searchEntryPoint: raw.searchEntryPoint || null });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Goal triage failed' });
+      if (!signal.aborted) sendError(res, err, 'Goal triage failed');
     }
   });
 
   // Build Coach 2.0 (Public Edition: BYOK or Local Agent Inbox + live PoB2 Lab math!)
-  function safeParseCoachJson(rawText = '') {
-    const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    if (!cleaned) return null;
-    try { return JSON.parse(cleaned); } catch { /* try substring */ }
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { return null; }
+  const coachSimTurnBindings = new Map();
+  function computeCoachProviderFingerprint(cfg, { useCouncil = false, councilCheck = null, feat = null } = {}) {
+    const keyTag = (prov) => {
+      const k = String(cfg?.apiKeys?.[prov] || '').trim();
+      return k ? `${k.length}:${k.slice(0, 4)}:${k.slice(-4)}` : '';
+    };
+    if (useCouncil === true && councilCheck) {
+      const activeSlots = (councilCheck.slots || []).slice(0, councilCheck.slotCount).map((s, idx) => ({
+        index: idx,
+        provider: s.provider,
+        model: s.model,
+        effort: s.effort || '',
+        ready: Boolean(s.provider === 'ollama' || String(cfg?.apiKeys?.[s.provider] || '').trim()),
+        keySig: s.provider === 'ollama' ? '' : keyTag(s.provider),
+        baseUrl: s.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '',
+      }));
+      return JSON.stringify({
+        settingsRevision,
+        aiMode: cfg?.aiMode || '',
+        useCouncil: true,
+        slotCount: councilCheck.slotCount,
+        arbiterSlotIndex: councilCheck.arbiterSlotIndex,
+        readySlotIndices: activeSlots.filter((s) => s.ready).map((s) => s.index),
+        slots: activeSlots,
+      });
     }
-    return null;
+    const f = feat || resolveFeatureAi(cfg, 'buildCoach');
+    return JSON.stringify({
+      settingsRevision,
+      aiMode: cfg?.aiMode || '',
+      useCouncil: false,
+      provider: f?.provider || '',
+      model: f?.model || '',
+      baseUrl: f?.baseUrl || '',
+      ready: Boolean(f?.provider === 'ollama' || String(f?.apiKey || '').trim()),
+      keySig: f?.provider === 'ollama' ? '' : keyTag(f?.provider || ''),
+      reasoningEffort: f?.reasoningEffort || '',
+    });
+  }
+  function pruneCoachSimTurnBindings() {
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    for (const [tok, entry] of coachSimTurnBindings.entries()) {
+      if (!entry || entry.createdAt < cutoff) coachSimTurnBindings.delete(tok);
+    }
+    while (coachSimTurnBindings.size > 200) {
+      const firstKey = coachSimTurnBindings.keys().next().value;
+      if (!firstKey) break;
+      coachSimTurnBindings.delete(firstKey);
+    }
   }
 
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const cfg = configStore.load();
       const {
@@ -1433,20 +3056,29 @@ function createLocalHubServer({
         question = '',
         simulationResults = [],
         simRound = 0,
+        isSimFollowup = false,
+        simFollowupToken = '',
         pobEngineAvailable = true,
         focusTick = 4,
         budget = '1-5 div',
         league = cfg.poe2League || 'Conquerors of Wraeclast',
+        useCouncil = false,
+        councilSlotCount = null,
+        councilArbiterSlotIndex = null,
+        councilSlots = null,
       } = req.body || {};
       if (!build || !String(question || '').trim()) {
         return res.status(400).json({ error: 'Import your character and type a question first.' });
       }
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
-      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league });
-      const snapshot = summarizeBuildForAi(build, analysis, playstyle);
+      const isCiCoach = isChaosInoculationBuild(build, pobLab);
+      const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
+      const snapshot = summarizeBuildForAi(build, analysis, playstyle, pobLab);
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
-      const shopperText = formatShopperPlanForCoach(shopperPlan, bundleSimB);
+      const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
+        ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
+        : formatShopperPlanForCoach(shopperPlan, bundleSimB);
       const simText = formatSimulationResultsForCoach(simulationResults);
       const recentRecs = (Array.isArray(recommendationHistory) ? recommendationHistory : [])
         .slice(0, 8)
@@ -1490,35 +3122,66 @@ function createLocalHubServer({
         }
       }
       const maxTier = Number(playstyle?.maxSupportTier || 0);
-      const tierTag = (x) => (x?.lineage ? ' [Lineage]' : (Number(x?.tier) > 0 ? ` [T${x.tier}]` : ''));
-      const withinTier = (list = []) => (maxTier > 0 ? list.filter((x) => !Number(x?.tier) || Number(x.tier) <= maxTier) : list);
+      const describeForCoach = (row) => describeSupport(row, Number(build.level) || 100);
+      const withinTier = (list) => labRows(list).filter((x) => !(maxTier > 0) || !Number(x.tier) || Number(x.tier) <= maxTier);
       if (maxTier > 0) {
         labBits.push(`Player Max Support Gem Tier Available: Tier ${maxTier} (ONLY recommend Tier 1–${maxTier} supports for immediate use!)`);
       }
       if (pobLab?.supportGems?.availableNow?.length) {
         const availF = withinTier(pobLab.supportGems.availableNow);
         if (availF.length) {
-          labBits.push('PoB2 Top Normal Supports: ' + availF.slice(0, 8).map((x) => `${x.name}${tierTag(x)} (+${x.dpsDeltaPct}%${x.warnings?.length ? `; WARN: ${x.warnings[0]}` : ''})`).join(', '));
+          labBits.push('PoB2 Top Normal Supports: ' + availF.slice(0, 8).map(describeForCoach).join(', '));
         }
       }
       if (pobLab?.supportGems?.synergySupports?.length) {
         const synF = withinTier(pobLab.supportGems.synergySupports);
         if (synF.length) {
-          labBits.push('PoB2 Charge/Infusion Synergy Supports: ' + synF.slice(0, 4).map((x) => `${x.name}${tierTag(x)} (${x.synergyReason || 'sustain'})`).join(', '));
+          labBits.push('PoB2 Charge/Infusion Synergy Supports: ' + synF.slice(0, 4).map((x) => `${x.name}${supportTierTag(x)} (${[x.synergyReason || 'sustain', ...textList(x.warnings).map((warning) => `WARN: ${warning}`)].join('; ')})`).join(', '));
         }
       }
       if (pobLab?.additionalSkillSupports?.length) {
         for (const sub of pobLab.additionalSkillSupports.slice(0, 3)) {
           const subF = withinTier(sub?.availableNow || []);
           if (sub?.mainSkill && subF.length) {
-            labBits.push(`Secondary Skill (${sub.mainSkill}) Top Supports: ` + subF.slice(0, 4).map((x) => `${x.name}${tierTag(x)} (+${x.dpsDeltaPct}%)`).join(', '));
+            labBits.push(`Secondary Skill (${sub.mainSkill}) Top Supports: ` + subF.slice(0, 4).map(describeForCoach).join(', '));
           }
         }
       }
       if (pobLab?.nextPassives?.length) {
-        labBits.push('PoB2 Top Next Passives: ' + pobLab.nextPassives.slice(0, 6).map((x) => `${x.name} (${x.points}pts: +${x.dpsDeltaPct}% DPS / +${x.ehpDeltaPct}% EHP)`).join(', '));
+        labBits.push('PoB2 Top Next Passives: ' + labRows(pobLab.nextPassives).slice(0, 6).map(describePassive).join(', '));
       }
-      const hasKey = cfg.aiMode === 'api' && (cfg.aiProvider === 'ollama' || Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim()));
+      const anointRows = labRows(pobLab?.anointments).slice(0, 5);
+      if (anointRows.length) labBits.push(`PoB2 Top Anointments: ${anointRows.map(describeAnoint).join(', ')}`);
+      const ascendancyRows = labRows(pobLab?.ascendancyOrder).slice(0, 6);
+      if (ascendancyRows.length) {
+        labBits.push(`PoB2 Ascendancy Order: ${ascendancyRows.map((x) => `${x.name} (${[
+          Number(x.pointsNeeded) > 0 && `needs ${x.pointsNeeded} points`,
+          textList(x.requires).length && `after ${textList(x.requires).join(', ')}`,
+          x.chooseOne && 'choose only one of its options',
+          `${signedPct(x.dpsDeltaPct)} DPS / ${signedPct(x.ehpDeltaPct)} EHP`,
+          ...textList(x.warnings).map((warning) => `WARN: ${warning}`),
+        ].filter(Boolean).join('; ')})`).join(', ')}`);
+      }
+      if (textList(pobLab?.warnings).length) labBits.push(`Warnings of the Lab calculation: ${textList(pobLab.warnings).join('; ')}`);
+      const councilCheck = useCouncil === true && cfg.aiMode === 'api'
+        ? normalizeModelCouncil({
+            ...cfg.modelCouncil,
+            ...(Array.isArray(councilSlots) ? { slots: councilSlots } : {}),
+            ...(councilSlotCount !== null && councilSlotCount !== undefined ? { slotCount: councilSlotCount } : {}),
+            ...(councilArbiterSlotIndex !== null && councilArbiterSlotIndex !== undefined ? { arbiterSlotIndex: councilArbiterSlotIndex } : {}),
+          }, cfg)
+        : null;
+      const hasReadyCouncilSlot = Boolean(
+        councilCheck &&
+        councilCheck.slots.slice(0, councilCheck.slotCount).some((slot) =>
+          slot.provider === 'ollama' || Boolean(String(cfg.apiKeys?.[slot.provider] || '').trim())
+        )
+      );
+      const hasKey = cfg.aiMode === 'api' && (
+        hasReadyCouncilSlot ||
+        cfg.aiProvider === 'ollama' ||
+        Boolean(String(cfg.apiKeys?.[cfg.aiProvider] || '').trim())
+      );
       const localToolsAvailable = Boolean(pobService) && pobEngineAvailable !== false;
       const agentBase = agentInbox.apiBaseUrl || 'http://127.0.0.1:4829';
       const localCoachHarnessBlock = !hasKey
@@ -1527,6 +3190,7 @@ function createLocalHubServer({
             localToolsAvailable
               ? `Live local Path of Building 2 calculation APIs are AVAILABLE on ${agentBase} — ALWAYS verify DPS/EHP/res math in PoB2 instead of guessing!`
               : `Local PoB2 calculation engine is currently unavailable (answer from the supplied PoB2 snapshot, Lab & Shopper data and note what could not be simulated).`,
+            ...(build?.characterName ? [`- This question is about "${build.characterName}": add ?name=${encodeURIComponent(build.characterName)} to the snapshot and "characterName": ${JSON.stringify(build.characterName)} to every PoB2 body below, because the player may have switched characters since.`] : []),
             `- Live Character Snapshot & Memory: GET ${agentBase}/api/agent/character`,
             `- Run What-If Calculation (gems/supports/passives/anoints/gear/config): POST ${agentBase}/api/agent/pob/whatif`,
             `- Simulate Single Item Upgrade: POST ${agentBase}/api/agent/pob/simulate-item (body: { "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] })`,
@@ -1548,33 +3212,56 @@ function createLocalHubServer({
         labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
         shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
         attachText ? `[Attached Items]\n${attachText}` : '',
-        history?.length ? `[Recent Unified Conversation History]\n${history.slice(-14).map((m) => `${m.role === 'user' ? 'PLAYER' : 'COACH'}: ${String(m.text || '').slice(0, 650)}`).join('\n')}${hasKey ? '\n(Need older messages? Request { "kind": "history", "query": "keyword" } in simRequests!)' : ''}` : '',
+        Array.isArray(history) && history.length ? `[Recent Unified Conversation History]\n${formatChatHistory(history)}${hasKey ? '\n(Need older messages? Request { "kind": "history", "query": "keyword" } in simRequests!)' : ''}` : '',
         simText ? `[On-Demand Local PoB2 Simulations / Queries Executed So Far]\n${simText}\n(${safeRound >= 2 ? 'Final simulation round complete — write your thorough final answer and leave "simRequests": []!' : 'Use these verified numbers! Only request more simRequests if a crucial follow-up test is still needed.'})` : '',
         `Question: ${question}`,
       ].filter(Boolean).join('\n\n');
 
       const feat = resolveFeatureAi(cfg, 'buildCoach');
+      const currentProviderFingerprint = computeCoachProviderFingerprint(cfg, {
+        useCouncil: useCouncil === true,
+        councilCheck,
+        feat,
+      });
+      let earlierNotes = [];
+      if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
+        pruneCoachSimTurnBindings();
+        const cleanTok = String(simFollowupToken || '').trim();
+        const bound = cleanTok ? coachSimTurnBindings.get(cleanTok) : null;
+        if (!bound || bound.fingerprint !== currentProviderFingerprint || bound.hasKey !== hasKey) {
+          return res.status(409).json({
+            error: 'AI provider settings changed while local PoB2 simulations were running; follow-up cancelled so your prompt and screenshots are never sent to a different provider.',
+            code: 'PROVIDER_CHANGED',
+          });
+        }
+        earlierNotes = bound.simulationNotes || [];
+      }
+      const coachPrompt = earlierNotes.length
+        ? `${fullPrompt}\n\n[Not part of the calculations above. Say so if it matters for your answer]\n${earlierNotes.map((note) => `- ${note}`).join('\n')}`
+        : fullPrompt;
       const activeProvider = feat.provider;
       const activeApiKey = feat.apiKey;
       const activeModel = feat.model;
       const activeBaseUrl = feat.baseUrl;
-      const rawCoachShots = Array.isArray(screenshots) ? screenshots : [];
-      if (rawCoachShots.length > 4) {
-        return res.status(400).json({ error: 'You can attach up to 4 screenshots per Build Coach turn.' });
-      }
-      const safeCoachShots = rawCoachShots.filter((s) => typeof s === 'string' && s.trim());
-      if (safeCoachShots.reduce((acc, s) => acc + s.length, 0) > 10_500_000) {
-        return res.status(400).json({ error: 'Attached screenshots are too large combined (max ~8 MB total).' });
-      }
+      const { shots: safeCoachShots, error: coachShotErr } = readScreenshots({ screenshots }, 'Build Coach turn');
+      if (coachShotErr) return res.status(400).json({ error: coachShotErr });
       if (!hasKey) {
-        const queued = agentInbox.createQuestion({
+        if (cfg.aiMode === 'api') {
+          return res.status(400).json({
+            ok: false,
+            code: 'API_KEY_MISSING',
+            error: 'Your selected AI provider API key is missing or unavailable. Open Settings to configure your API key, or switch to Local Agent Inbox mode.',
+          });
+        }
+        const queued = askAgent({
           feature: 'buildCoach',
           question: fullPrompt,
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
+          characterName: build.characterName || '',
+          league,
           screenshots: safeCoachShots,
         });
-        emitEvent('agent:question', queued);
         return res.json({
           ok: true,
           pendingQuestionId: queued.id,
@@ -1590,10 +3277,14 @@ function createLocalHubServer({
         });
       }
 
+      const ciCoachRule = isCiCoach
+        ? '\n9. CHAOS INOCULATION (CONFIRMED): This character has Chaos Inoculation active (Max Life locked to 1, immune to Chaos damage / 100% Chaos Resistance). NEVER recommend Maximum Life, Life Flasks, Soul Core of Jiquani, or Body Runes on armour; scale Energy Shield instead.'
+        : '';
       const publicCoachSystemPrompt = `You are an expert Path of Exile 2 (1.0 "Conquerors of Wraeclast") Build Coach backed by FULL direct access to the player's LIVE local Path of Building 2 calculation engine, their Upgrade Shopper recommendations, and their unified conversation history.
 1. PATH OF EXILE 2 (1.0) ONLY — never mix in PoE 1 mechanics.
 2. CALCULATE IN LOCAL PoB2 FIRST — NEVER GUESS DPS/EHP NUMBERS! When Local PoB2 Engine is AVAILABLE and exact verified numbers aren't already provided, include up to 6 entries in "simRequests" (up to 2 rounds):
    - { "kind": "whatif", "label": "...", "selectedSkillGroups": ["Main Skill"], "addNodeNames": [], "removeNodeNames": [], "anointNotable": "", "addSupportName": "", "removeSupportName": "", "gemChanges": [{ "action": "add|remove|swap|toggle|setLevel", "skillGroupName": "", "gemName": "", "replaceGemName": "", "level": 20, "quality": 20, "enabled": true }], "slot": "", "itemText": "", "items": [], "configOverrides": {}, "exportCode": false }
+     (swap: "gemName" is the NEW gem and "replaceGemName" the gem it replaces; toggle without a "gemName" switches the whole skill group)
    - { "kind": "item", "label": "...", "slot": "Weapon 1", "itemText": "...", "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "bundle", "label": "...", "items": [{ "slot": "...", "itemText": "..." }], "selectedSkillGroups": ["Main Skill"] }
    - { "kind": "query", "label": "...", "queryType": "skills|gems|nodes|uniques|stats", "query": "...", "limit": 15 }
@@ -1603,7 +3294,7 @@ function createLocalHubServer({
 5. UPGRADE SHOPPER & APP SELF-AUDIT: You see the player's entire Upgrade Shopper plan. If you suspect a Shopper calculation/trade filter/Lab/app bug or improvement, verify with PoB2, explain clearly, and optionally return "appFeedback": { "kind": "bug|suggestion", "area": "shopper|pob-lab|build-coach|trade|guide|overlay|other", "severity": "low|medium|high", "title": "...", "detail": "...", "evidence": "..." } (zero player/character names; null on normal turns).
 6. SHARED CHARACTER MEMORY: Respect the supplied core character goals, hard constraints, and active decisions before recommending changes. Do not revive superseded decisions. Explicitly call out any conflict and ask the player before overriding a constraint.
 7. Distinguish confirmed player choices from your suggestions and hypothetical build advice.
-8. CHARACTER GOAL CORRECTIONS: ONLY when the player explicitly says their initial goals are wrong or explicitly chooses a new build path or preference, return a "coreProfilePatch" containing only the changed fields plus a brief plain-English "reason". Do not invent or infer a new goal from gear, recommendations, ordinary optimization, or an exploratory question. Otherwise return null. Allowed fields are targetContent (balanced|mapping|bossing), buttonComfort (chill|medium|combo), buildStyle (guided|diy|hybrid), economyMode (trade-budget|trade-high|ssf), plannedGoal, mustKeep, avoidThings and extraNotes. An explicitly requested removal can use an empty string for a text field. Keep plannedGoal and mustKeep at most 400 characters, avoidThings and extraNotes at most 300, and reason at most 200.
+8. CHARACTER GOAL CORRECTIONS: ONLY when the player explicitly says their initial goals are wrong or explicitly chooses a new build path or preference, return a "coreProfilePatch" containing only the changed fields plus a brief plain-English "reason". Do not invent or infer a new goal from gear, recommendations, ordinary optimization, or an exploratory question. Otherwise return null. Allowed fields are targetContent (balanced|mapping|bossing), buttonComfort (chill|medium|combo), buildStyle (guided|diy|hybrid), economyMode (trade-budget|trade-high|ssf), plannedGoal, mustKeep, avoidThings and extraNotes. An explicitly requested removal can use an empty string for a text field. Keep plannedGoal and mustKeep at most 400 characters, avoidThings and extraNotes at most 300, and reason at most 200.${ciCoachRule}
 
 Return STRICT JSON ONLY (no markdown fences):
 {
@@ -1615,42 +3306,111 @@ Return STRICT JSON ONLY (no markdown fences):
   "coreProfilePatch": null,
   "recommendationSummary": "",
   "appFeedback": null
-}`;
+}
+"clarifyingQuestions" holds at most 2 questions back to the player, each written as { "question": "...", "quickReplies": ["short answer", "short answer"] }. Leave it empty when nothing important is unclear.`;
 
-      const raw = await callAiProvider({
-        provider: activeProvider,
-        apiKey: activeApiKey,
-        model: activeModel,
-        baseUrl: activeBaseUrl,
-        reasoningEffort: feat.reasoningEffort,
-        systemPrompt: publicCoachSystemPrompt,
-        userPrompt: fullPrompt,
-        screenshots: safeCoachShots,
-        enableGeminiSearch: cfg.geminiSearchGrounding !== false,
-        fetchImpl,
-      });
-      const parsed = safeParseCoachJson(raw.text);
-      const answer = parsed && typeof parsed.answer === 'string' && parsed.answer.trim()
-        ? parsed.answer.trim()
-        : String(raw.text || '').trim();
+      let raw;
+      let councilMeta = null;
+      if (useCouncil === true) {
+        councilMeta = await runPublicModelCouncil({
+          cfg,
+          systemPrompt: publicCoachSystemPrompt,
+          userPrompt: coachPrompt,
+          screenshots: safeCoachShots,
+          slotCount: councilSlotCount,
+          arbiterSlotIndex: councilArbiterSlotIndex,
+          slots: Array.isArray(councilSlots) ? councilSlots : null,
+          fetchImpl,
+          signal,
+          expectJson: true,
+          allowSimOnly: safeRound < 2,
+        });
+        raw = {
+          text: councilMeta.text,
+          truncated: Boolean(councilMeta.truncated),
+          stopReason: councilMeta.stopReason || null,
+          sources: councilMeta.sources,
+          searchEntryPoint: councilMeta.searchEntryPoint,
+        };
+      } else {
+        raw = await callAiProvider({
+          provider: activeProvider,
+          apiKey: activeApiKey,
+          model: activeModel,
+          baseUrl: activeBaseUrl,
+          reasoningEffort: feat.reasoningEffort,
+          systemPrompt: publicCoachSystemPrompt,
+          userPrompt: coachPrompt,
+          screenshots: safeCoachShots,
+          enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+          fetchImpl,
+          signal,
+        });
+        if (raw?.refused) {
+          throw new Error(`${activeProvider} (${activeModel || 'default'}) refused to answer. Another model may answer.`);
+        }
+        if (raw?.truncated && !parseStructuredCoachJson(raw.text)) {
+          throw new Error(`The answer of ${activeProvider} (${activeModel || 'default'}) was cut off, because it was too long for this model. Ask again, or pick another model in AI Setup.`);
+        }
+      }
+      const parsed = parseStructuredCoachJson(raw.text);
+      if (useCouncil === true && !parsed) {
+        throw new Error('The answer of the Model Council could not be read. Ask again, or ask a single model.');
+      }
+      const rawFallbackText = String(raw.text || '').trim();
+      if (!parsed && (!rawFallbackText || looksLikeMalformedStructuredJson(rawFallbackText))) {
+        throw new Error('The answer of the AI was cut off or could not be read. Ask again, or pick another model in AI Setup.');
+      }
+      const answer = parsed
+        ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
+        : rawFallbackText;
       const canRequestMoreSims = safeRound < 2;
-      const rawSims = canRequestMoreSims && Array.isArray(parsed?.simRequests)
-        ? parsed.simRequests.filter((sr) => sr && typeof sr === 'object').slice(0, 6)
-        : [];
-      const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build);
+      const askedSims = parsed?.allSimRequests || [];
+      const { run: rawSims, notRun: notRunSims, dropped = [] } = planSimPass(canRequestMoreSims ? askedSims : []);
+      const simulationNotes = [...new Set([
+        ...earlierNotes,
+        // The page lists notRunSims itself, and sends them back with the results.
+        ...dropped.map(({ label, reason }) => `${label || 'PoB2 Check'}: ${reason || 'Not calculated.'}`),
+        ...(canRequestMoreSims ? [] : askedSims.map((sim) => `${oneLine(sim?.label || sim?.queryType, 80) || 'PoB2 Check'}: Not calculated, because one question gets at most two rounds of calculations.`)),
+      ])].slice(0, 20);
+      const normalizedFeedback = normalizeCoachAppFeedback(parsed?.appFeedback, parsed?.sideThought, build, [characterMemory?.characterName]);
       const normalizedMainSkills = normalizeRecommendedMainSkills(parsed?.recommendedMainSkills, build, selectedMainSkills);
       const safeClarifying = Array.isArray(parsed?.clarifyingQuestions)
         ? parsed.clarifyingQuestions
             .filter((cq) => cq && typeof cq.question === 'string' && cq.question.trim())
             .slice(0, 2)
-            .map((cq) => ({
-              question: String(cq.question).trim().slice(0, 220),
-              profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
-              quickReplies: Array.isArray(cq.quickReplies)
-                ? cq.quickReplies.map((r) => String(r || '').trim().slice(0, 80)).filter(Boolean).slice(0, 4)
-                : [],
-            }))
+            .map((cq) => {
+              const rawChoices = Array.isArray(cq.quickReplies) && cq.quickReplies.length
+                ? cq.quickReplies
+                : (Array.isArray(cq.options) ? cq.options : []);
+              const cleanChoices = rawChoices.map((r) => oneLine(r && typeof r === 'object' ? r.label || r.text || r.value : r, 80)).filter(Boolean).slice(0, 4);
+              return {
+                question: String(cq.question).trim().slice(0, 220),
+                profileKey: typeof cq.profileKey === 'string' ? cq.profileKey.slice(0, 40) : '',
+                quickReplies: cleanChoices,
+                options: cleanChoices,
+              };
+            })
         : [];
+      let nextSimFollowupToken = '';
+      if (rawSims.length > 0 && canRequestMoreSims) {
+        pruneCoachSimTurnBindings();
+        const reuseTok = String(simFollowupToken || '').trim();
+        nextSimFollowupToken = (reuseTok && coachSimTurnBindings.has(reuseTok))
+          ? reuseTok
+          : require('node:crypto').randomUUID();
+        coachSimTurnBindings.set(nextSimFollowupToken, {
+          fingerprint: currentProviderFingerprint,
+          hasKey,
+          simulationNotes,
+          createdAt: Date.now(),
+        });
+      } else if (String(simFollowupToken || '').trim()) {
+        coachSimTurnBindings.delete(String(simFollowupToken).trim());
+      }
+      if (!answer && !safeClarifying.length && !rawSims.length) {
+        throw new Error('Build Coach sent neither an answer nor a calculation the app can run. Please ask again.');
+      }
       let safePlaystylePatch = null;
       if (parsed?.playstylePatch && typeof parsed.playstylePatch === 'object' && !Array.isArray(parsed.playstylePatch)) {
         const p = {};
@@ -1664,11 +3424,21 @@ Return STRICT JSON ONLY (no markdown fences):
       res.json({
         ok: true,
         edition: 'public',
-        modelLabel: `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}`,
+        modelLabel: councilMeta ? councilMeta.modelLabel : `${activeProvider} · ${activeModel || 'default'}${feat.reasoningEffort ? ` (${feat.reasoningEffort})` : ''}${noSearchLabel(raw)}`,
+        councilUsed: Boolean(councilMeta?.councilUsed),
+        councilStages: councilMeta?.stages || [],
+        arbiterSlotIndex: councilMeta ? councilMeta.arbiterSlotIndex : null,
+        arbiterLabel: councilMeta?.arbiterLabel || null,
+        arbiterFallbackNotice: councilMeta?.arbiterFallbackNotice || '',
+        skippedSlots: councilMeta?.skippedSlots || [],
+        failedStages: councilMeta?.failedStages || [],
         answer,
         clarifyingQuestions: safeClarifying,
         simRequests: rawSims,
+        notRunSims,
+        simulationNotes,
         simRound: safeRound,
+        ...(nextSimFollowupToken ? { simFollowupToken: nextSimFollowupToken } : {}),
         recommendedMainSkills: normalizedMainSkills,
         playstylePatch: safePlaystylePatch,
         coreProfilePatch: sanitizeCoreProfilePatch(parsed?.coreProfilePatch),
@@ -1676,24 +3446,19 @@ Return STRICT JSON ONLY (no markdown fences):
           ? parsed.recommendationSummary.trim().slice(0, 220)
           : String(answer || '').split('\n')[0].replace(/[#*`]/g, '').slice(0, 180),
         appFeedback: normalizedFeedback,
+        truncated: Boolean(raw?.truncated),
+        stopReason: raw?.stopReason || null,
         sources: raw.sources || [],
         searchEntryPoint: raw.searchEntryPoint || null,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Build Coach failed' });
+      if (!signal.aborted) sendError(res, err, 'Build Coach failed');
     }
   });
 
-  function requireLocalTokenIfSet(req, res, next) {
-    if (!localAuthToken) return next();
-    if (!hasValidLocalToken(req)) {
-      return res.status(403).json({ error: 'Local app session token required.' });
-    }
-    return next();
-  }
-
   // BYOK GPT Live Streaming Dictation (uses the user's own OpenAI API key saved locally, 60s ephemeral TTL!)
   app.post('/api/transcribe/realtime-token', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     const cfg = configStore.load();
     const apiKey = String(cfg.apiKeys?.openai || '').trim();
     if (!apiKey) {
@@ -1711,22 +3476,16 @@ Return STRICT JSON ONLY (no markdown fences):
           session: {
             type: 'transcription',
             audio: {
+              // This model finds pauses and the language itself and refuses settings for either.
               input: {
-                transcription: {
-                  model: 'gpt-4o-mini-transcribe',
-                  language: 'en',
-                  prompt: 'Path of Exile 2 (PoE 2) gaming terminology: Waystones, Verisium, Runestones, Runeshape Tome, Exalted, Divine, Chaos, Vaal, Sekhemas, Ascendancy, Spark, Comet, Stormweaver, Path of Building, DPS, EHP, Vorana, Olroth, Arbiter.',
-                },
-                turn_detection: {
-                  type: 'server_vad',
-                  threshold: 0.45,
-                  prefix_padding_ms: 250,
-                  silence_duration_ms: 480,
-                },
+                format: { type: 'audio/pcm', rate: 24000 },
+                transcription: { model: OPENAI_LIVE_TRANSCRIBE_MODEL },
+                turn_detection: null,
               },
             },
           },
         }),
+        signal,
       });
       if (!r.ok) {
         const errTxt = await r.text().catch(() => '');
@@ -1738,15 +3497,16 @@ Return STRICT JSON ONLY (no markdown fences):
         ok: true,
         clientSecret: data.value,
         expiresAt: data.expires_at || null,
-        model: 'gpt-4o-mini-transcribe',
+        model: OPENAI_LIVE_TRANSCRIBE_MODEL,
         callUrl: 'https://api.openai.com/v1/realtime/calls',
       });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Could not start GPT Live dictation.' });
+      if (!signal.aborted) res.status(500).json({ error: err.message || 'Could not start GPT Live dictation.' });
     }
   });
 
   app.post('/api/transcribe', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     const cfg = configStore.load();
     const apiKey = String(cfg.apiKeys?.openai || '').trim();
     if (!apiKey) {
@@ -1757,58 +3517,67 @@ Return STRICT JSON ONLY (no markdown fences):
       return res.status(400).json({ error: 'Invalid or oversized audio clip.' });
     }
     try {
-      const rawB64 = String(audioBase64).replace(/^data:[^;]+;base64,/, '');
+      const rawB64 = String(audioBase64).replace(/^data:[^,]*;base64,/i, '');
       const buf = Buffer.from(rawB64, 'base64');
       const ext = /ogg/i.test(audioMimeType) ? 'ogg' : /wav/i.test(audioMimeType) ? 'wav' : /mp4|m4a/i.test(audioMimeType) ? 'm4a' : 'webm';
       const form = new FormData();
       form.append('file', new Blob([buf], { type: audioMimeType || 'audio/webm' }), `dictation.${ext}`);
-      form.append('model', 'gpt-4o-mini-transcribe');
-      form.append('language', 'en');
+      form.append('model', OPENAI_TRANSCRIBE_MODEL);
+      form.append('response_format', 'json');
       const r = await fetchImpl('https://api.openai.com/v1/audio/transcriptions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}` },
         body: form,
+        signal,
       });
       if (!r.ok) {
         const errTxt = await r.text().catch(() => '');
         return res.status(502).json({ error: `Transcribe HTTP ${r.status}: ${errTxt.slice(0, 160)}` });
       }
       const data = await r.json();
-      res.json({ ok: true, text: String(data?.text || '').trim(), model: 'gpt-4o-mini-transcribe' });
+      res.json({ ok: true, text: String(data?.text || '').trim(), model: OPENAI_TRANSCRIBE_MODEL });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Audio transcription failed.' });
+      if (!signal.aborted) res.status(500).json({ error: err.message || 'Audio transcription failed.' });
     }
   });
 
   app.post('/api/build/dream', requireLocalTokenIfSet, async (req, res) => {
+    const signal = abortOnDisconnect(res);
     try {
       const { characterName = '', existingNotes = [], existingMemory = null, chatMessages = [], playstyle, allowProvider = false } = req.body || {};
       const safeMessages = (Array.isArray(chatMessages) ? chatMessages : []).slice(-30)
         .filter((m) => m && typeof m.text === 'string' && ['user', 'assistant'].includes(m.role))
-        .map((m) => ({ role: m.role, text: m.text.slice(0, 2400) }));
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 2400), at: typeof m.at === 'string' ? m.at : undefined }));
       const result = await consolidateBuildMemory({
         characterName, existingNotes, existingMemory, chatMessages: safeMessages, playstyle,
-        cfg: configStore.load(), allowProvider: allowProvider === true, fetchImpl,
+        cfg: configStore.load(), allowProvider: allowProvider === true, fetchImpl, signal,
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(500).json({ error: err.message || 'Could not consolidate build memory.' });
+      if (!signal.aborted) res.status(500).json({ error: err.message || 'Could not consolidate build memory.' });
     }
   });
 
   const server = http.createServer(app);
   server.on('close', () => agentInbox.stopWatching());
 
-  return { app, server, kb, trade, agentInbox, settingsPath };
+  return { app, server, kb, trade, agentInbox, settingsPath, currentLeague: () => configStore.load().poe2League };
 }
 
 if (require.main === module) {
   const cfg = loadConfig();
-  const { server, agentInbox } = createLocalHubServer();
+  const hasExplicitEnvToken = Boolean(String(process.env.POE2_LOCAL_AUTH_TOKEN || '').trim());
+  const standaloneToken = hasExplicitEnvToken
+    ? String(process.env.POE2_LOCAL_AUTH_TOKEN).trim()
+    : crypto.randomBytes(24).toString('hex');
+  const { server, agentInbox } = createLocalHubServer({ localAuthToken: standaloneToken });
   server.listen(cfg.port, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: url });
-    console.log(`[poe2-companion-public] Local API listening on ${url}`);
+    console.log(`[poe2-companion-public] Local API listening on ${url} (browser-origin & AI requests require x-poe2-local-token)`);
+    if (!hasExplicitEnvToken) {
+      console.log(`[poe2-companion-public] Generated standalone session token (x-poe2-local-token): ${standaloneToken}`);
+    }
   });
 }
 

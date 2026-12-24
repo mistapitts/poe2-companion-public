@@ -2,17 +2,21 @@
 // never completed-sale evidence. No network, game data file IO or dependencies.
 const MAX_MODS = 64;
 const MAX_LISTINGS = 60;
-const WEAPON_CLASS = /\b(?:bows?|crossbows?|spears?|staves|staff|quarterstaves|quarterstaff|warstaves|warstaff|wands?|sceptres?|maces?|hammers?|swords?|axes|axe|claws?|daggers?|flails?|talismans?)\b/i;
-const ARMOUR_CLASS = /\b(?:body armou?rs?|helmets?|gloves?|boots?|shields?|bucklers?|foci|focus|quivers?)\b/i;
+const WEAPON_CLASS = /\b(?:bows?|crossbows?|spears?|staves|staff|quarterstaves|quarterstaff|warstaves|warstaff|wands?|sceptres?|maces?|hammers?|swords?|axes|axe|claws?|daggers?|flails?|talismans?|traps?)\b/i;
+const ARMOUR_CLASS = /\b(?:body armou?rs?|helmets?|gloves?|boots?|shields?|bucklers?|targes?|foci|focus|quivers?)\b/i;
 const ACCESSORY_CLASS = /\b(?:rings?|amulets?|belts?)\b/i;
 const CASTERS = /\b(?:wands?|staves|staff|warstaves|warstaff|sceptres?|foci|focus)\b/i;
 const EXCLUDED_CLASS = /\b(?:waystones?|maps?|tablets?|gems?|currency|fragments?|flasks?|charms?|relics?)\b/i;
 const FILLER = /light radius|stun threshold|thorns|reflects.*damage|mana regeneration/i;
+// Modifiers that a buyer hardly pays for.
+const MINOR = /light radius|stun threshold|thorns|reflects.*damage|regenerat|accuracy rating|attribute requirements|to (?:all attributes|strength|dexterity|intelligence)\b|(?:flask|charm) charges/i;
 const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const positive = value => finite(value) > 0 ? value : null;
 const boundedText = (value, max = 300) => typeof value === 'string' ? value.slice(0, max).trim() : '';
 const lower = value => boundedText(value).toLowerCase();
 const round = (value, decimals = 2) => Number(value.toFixed(decimals));
+// Prices below 1 keep significant digits instead, so a 0.004 Ex quote does not become 0.
+const roundPrice = (value, digits = 2) => Number(value >= 1 ? value.toFixed(digits) : value.toPrecision(digits));
 const listMods = item => Array.isArray(item?.mods) ? item.mods.slice(0, MAX_MODS) : [];
 const textOf = mod => boundedText(mod?.text || mod?.rawText).replace(/\s*\((?:fractured|desecrated|sanctified|crafted|rune|implicit|enchant)\)\s*/gi, ' ').replace(/\s+/g, ' ').trim();
 
@@ -30,15 +34,18 @@ function isAutoPriceEligible(item) {
   const slot = slotOf(item);
   if (!item || item.unidentified || item.isWaystone || !slot) return false;
   const rarity = lower(item.rarity);
-  return rarity === 'rare' || (slot !== 'jewel' && ['normal', 'magic'].includes(rarity) &&
-    finite(item.itemLevel) >= 65 && !item.corrupted && !item.mirrored);
+  if (rarity === 'rare') return true;
+  if (slot === 'jewel' || !['normal', 'magic'].includes(rarity)) return false;
+  // Anointments can be valuable even on a base unsuitable for crafting.
+  return listMods(item).some((mod) => mod.type === 'enchant' && /^Allocates\s+/i.test(textOf(mod)))
+    || (finite(item.itemLevel) >= 65 && !item.corrupted && !item.mirrored);
 }
 
 function rateFor(currencyRates, names) {
   if (!currencyRates || currencyRates.exaltedConversionVerified !== true) return null;
   const normalized = names.map(lower);
   const rows = Array.isArray(currencyRates.rates) ? currencyRates.rates.slice(0, 600) : [];
-  const row = rows.find(entry => normalized.includes(lower(entry?.name)));
+  const row = rows.find(entry => normalized.includes(lower(entry?.id)) || normalized.includes(lower(entry?.name)));
   if (positive(row?.exaltedValue)) return row.exaltedValue;
   for (const name of normalized) {
     const value = currencyRates.map?.[name] ?? currencyRates[name];
@@ -73,6 +80,7 @@ function actualStats(item) {
   return {
     pdps: finite(item?.pdps) ?? finite(item?.weapon?.pDps),
     edps: finite(item?.edps) ?? finite(item?.weapon?.eDps),
+    cdps: finite(item?.cdps) ?? finite(item?.weapon?.cDps),
     dps: finite(item?.dps) ?? finite(item?.weapon?.totalDps),
     aps: finite(item?.aps) ?? finite(item?.weapon?.aps),
     crit: finite(item?.crit) ?? finite(item?.weapon?.critChance),
@@ -95,7 +103,7 @@ function localIncrease(mods, property) {
       if (exact) increased += Number(exact[1]);
       else if (/% increased (?:local )?Physical Damage/i.test(line)) reliable = false;
     } else {
-      const match = line.match(/^([+-]?\d+(?:\.\d+)?)% increased (Armour(?:,? Evasion)?(?: and Energy Shield)?|Evasion(?: and Energy Shield)?|Energy Shield|Defences)$/i);
+      const match = line.match(/^([+-]?\d+(?:\.\d+)?)% increased (Armour(?:(?:,| and)? Evasion(?: Rating)?)?(?: and Energy Shield)?|Evasion(?: Rating)?(?: and Energy Shield)?|Energy Shield|Defences)$/i);
       if (match && (/^Defences$/i.test(match[2]) || new RegExp(property === 'energyShield' ? 'Energy Shield' : property, 'i').test(match[2]))) {
         increased += Number(match[1]);
       }
@@ -110,7 +118,7 @@ function ordinarySocketLimit(item) {
   // Verified ordinary Artificer's Orb limits (the installed data's potential
   // socketLimit includes exceptional/corrupted sockets; never target that).
   if (/\b(?:body armou?rs?|bows?|crossbows?|staves|staff|quarterstaves|quarterstaff|warstaves|warstaff|two.hand)\b/i.test(klass)) return 2;
-  if (/\b(?:one.hand|wands?|helmets?|gloves?|boots?|shields?|bucklers?|foci|focus|spears?|daggers?|claws?|flails?)\b/i.test(klass)) return 1;
+  if (/\b(?:one.hand|wands?|helmets?|gloves?|boots?|shields?|bucklers?|targes?|foci|focus|spears?|daggers?|claws?|flails?)\b/i.test(klass)) return 1;
   return null;
 }
 
@@ -122,7 +130,7 @@ function normalizeProspectiveItem(item, { currencyRates } = {}) {
   const qualityable = slot === 'weapon' || slot === 'armour' || slot === 'focus' ||
     (slot === 'caster' && /\b(?:wands?|staves|staff|warstaves|warstaff)\b/i.test(boundedText(item?.itemClass)));
   const eligible = lower(item?.rarity) === 'rare' && qualityable &&
-    !item?.corrupted && !item?.mirrored && !item?.sanctified && !item?.unidentified;
+    !item?.corrupted && !item?.mirrored && !item?.sanctified && !item?.unmodifiable && !item?.unidentified;
   const quality = finite(item?.quality);
   const actualQuality = quality === null && qualityable ? 0 : quality;
   const targetQuality = eligible && actualQuality >= 0 && actualQuality < 20 ? 20 : actualQuality;
@@ -132,16 +140,18 @@ function normalizeProspectiveItem(item, { currencyRates } = {}) {
   const filledSockets = finite(item?.filledRuneSockets);
   const knownSockets = Number.isInteger(totalSockets) && totalSockets >= 0 && totalSockets <= 12 &&
     Number.isInteger(filledSockets) && filledSockets >= 0 && filledSockets <= totalSockets && item?.runeSocketOccupancyKnown !== false;
+  // Traps have no sockets at all.
+  const isTrap = /\btraps?\b/i.test(boundedText(item?.itemClass));
   const casterRune = /\b(?:wands?|staves|staff|warstaves|warstaff)\b/i.test(boundedText(item?.itemClass));
   // Verified installed PoB2 Data/ModRunes.lua, Iron Rune (ordinary, not Greater/Perfect):
-  // +16% local physical weapon damage, +16% local armour/evasion/ES, +25% increased
+  // +16% local physical weapon damage, +16% local armour/evasion/ES, +40% increased
   // spell damage for wand/staff. Classes outside those verified effects are skipped.
-  const runeEffect = casterRune ? 'spell' : slot === 'weapon' ? 'physical' : ['armour', 'focus'].includes(slot) ? 'defence' : null;
+  const runeEffect = isTrap ? null : casterRune ? 'spell' : slot === 'weapon' ? 'physical' : ['armour', 'focus'].includes(slot) ? 'defence' : null;
   const desiredLimit = ordinarySocketLimit(item);
   const socketsAdded = eligible && knownSockets && runeEffect && desiredLimit !== null ? Math.max(0, desiredLimit - totalSockets) : 0;
   const targetSockets = knownSockets ? totalSockets + socketsAdded : null;
   const runesAdded = eligible && knownSockets && runeEffect ? targetSockets - filledSockets : 0;
-  let uncertainProjection = Boolean(eligible && (!knownSockets || (runeEffect && desiredLimit === null) ||
+  let uncertainProjection = Boolean(eligible && ((!knownSockets && !isTrap) || (runeEffect && desiredLimit === null) ||
     (casterRune && qualityGain > 0)));
   const affected = ['pdps', 'armour', 'evasion', 'energyShield'];
   for (const property of affected) {
@@ -182,13 +192,13 @@ function normalizeProspectiveItem(item, { currencyRates } = {}) {
       costEx: unit === null ? null : runesAdded * unit, estimatedQuantity: false });
   }
   const costKnown = upgrades.every(upgrade => upgrade.costEx !== null);
-  const upgradeCostEx = costKnown ? round(upgrades.reduce((sum, upgrade) => sum + upgrade.costEx, 0)) : null;
+  const upgradeCostEx = costKnown ? roundPrice(upgrades.reduce((sum, upgrade) => sum + upgrade.costEx, 0)) : null;
   return {
     ...item, ...prospective, actualStats: stats, prospectiveStats: prospective,
     actualQuality, quality: targetQuality, qualityGain, runeEffect, runesAdded, socketsAdded,
     prospectiveRuneSockets: targetSockets,
     prospectiveFilledRuneSockets: knownSockets ? filledSockets + runesAdded : null,
-    addedSpellDamage: runeEffect === 'spell' ? runesAdded * 25 : 0,
+    addedSpellDamage: runeEffect === 'spell' ? runesAdded * 40 : 0,
     upgrades, upgradeCostEx, upgradeCostKnown: costKnown,
     upgradeCostLabel: !upgrades.length ? 'No upgrades projected' : costKnown
       ? (qualityGain ? 'Live unit prices; conservative quality-material quantity estimate' : 'Live Iron Rune quote')
@@ -203,9 +213,10 @@ function keyOfTemplate(value) {
 }
 
 function featureWeight(key, slot) {
-  if (key === 'elementalRes' || key === 'life' || key === 'chaosRes') return slot === 'weapon' || slot === 'caster' ? 3 : 7;
-  if (['pdps', 'edps'].includes(key)) return slot === 'weapon' ? 10 : 3;
-  if (key === 'spellPower' || key === 'gemLevels') return slot === 'caster' || slot === 'focus' ? 10 : 5;
+  if (['elementalRes', 'life', 'chaosRes', 'maximumEs'].includes(key)) return slot === 'weapon' || slot === 'caster' ? 3 : 7;
+  if (['pdps', 'edps', 'cdps'].includes(key)) return slot === 'weapon' ? 10 : 3;
+  if (key === 'spellPower') return slot === 'caster' || slot === 'focus' ? 10 : 5;
+  if (key === 'gemLevels') return slot === 'caster' || slot === 'focus' ? 10 : 8;
   if (['armour', 'evasion', 'energyShield'].includes(key)) return slot === 'armour' || slot === 'focus' ? 8 : 4;
   if (key === 'movementSpeed') return slot === 'armour' ? 8 : 3;
   if (key === 'shieldParry' || key === 'raiseShield') return 7;
@@ -226,11 +237,19 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
   }
   for (const mod of listMods(item)) {
     const line = textOf(mod);
+    if (mod.type === 'enchant' && /^Allocates\s+/i.test(line)) {
+      add('anoint:' + lower(line), line, 1, mod);
+      continue;
+    }
     const first = Number(line.match(/[+-]?\d+(?:\.\d+)?/)?.[0]);
     if (!line || !Number.isFinite(first) || first <= 0) continue;
-    if (/light radius|stun threshold|thorns|reflects.*damage/i.test(line)) continue;
+    if (/(?:reduced Critical (?:Hit |Strike )?Chance against you|Hits against you have [\d.]+% reduced Critical (?:Hit |Strike )?Chance)/i.test(line)) {
+      add('critChanceProtection', 'Reduced chance to take a critical hit', first, mod);
+      continue;
+    }
+    if (/light radius|stun threshold|thorns|reflects.*damage|^\d+(?:\.\d+)?% (?:reduced|less) /i.test(line)) continue;
     const resistance = line.match(/^\+?(\d+(?:\.\d+)?)% to (.+) Resistances?$/i);
-    if (resistance) {
+    if (resistance && !/maximum/i.test(resistance[2])) {
       const elements = resistance[2].match(/Fire|Cold|Lightning/gi) || [];
       const count = /all Elemental/i.test(resistance[2]) ? 3 : new Set(elements.map(lower)).size;
       if (count > 0) add('elementalRes', 'Total elemental resistance', first * count, mod, count);
@@ -239,13 +258,17 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     }
     if (/^\+?\d+ to maximum Life$/i.test(line)) add('life', 'Maximum life', first, mod);
     else if (/^\d+% increased maximum Life$/i.test(line)) add('lifePercent', 'Increased maximum life', first, mod);
+    // On armour and foci the flat amount is local and already part of the item's own Energy Shield.
+    else if (slot !== 'armour' && slot !== 'focus' && /^\+?\d+ to maximum Energy Shield$/i.test(line)) add('maximumEs', 'Maximum energy shield', first, mod);
+    else if (/^\d+% increased maximum Energy Shield$/i.test(line)) add('maximumEsPercent', 'Increased maximum energy shield', first, mod);
     else if (/^\d+% (?:increased|more) Spell Damage$/i.test(line)) add(/\bmore\b/i.test(line) ? 'moreSpell' : 'increasedSpell', 'Spell damage', first, mod);
     else if (/^\+?\d+ to Level of .+Skills?$/i.test(line)) add('gemLevels', 'Skill gem levels', first, mod);
     else if (/^\d+% increased Rarity of Items found/i.test(line)) add('rarity', 'Item rarity (all rolls)', first, mod);
     else if (/^\d+% increased Movement Speed$/i.test(line) && /boots?/i.test(item?.itemClass || '')) add('movementSpeed', 'Boot movement speed', first, mod);
     else if (/^\d+% increased Attack Speed$/i.test(line)) add('attackSpeed', 'Attack speed', first, mod);
     else if (/^\d+% increased Cast Speed$/i.test(line)) add('castSpeed', 'Cast speed', first, mod);
-    else if (/Critical (?:Hit |Strike )?Damage Bonus|Critical Damage Bonus/i.test(line)) add('critBonus', 'Critical damage bonus', first, mod);
+    else if (/Hits against you have [\d.]+% reduced Critical Damage Bonus/i.test(line)) add('critProtection', 'Reduced critical damage taken', first, mod);
+    else if (/Critical (?:Hit |Strike )?Damage Bonus/i.test(line)) add('critBonus', 'Critical damage bonus', first, mod);
     else if (/Critical (?:Hit |Strike )?Chance/i.test(line)) add('critChance', 'Critical chance', first, mod);
     else if (/^\+?\d+ to Spirit$/i.test(line) && !positive(normalized.spirit)) add('spirit', 'Spirit', first, mod);
     else if (/Shield Parry/i.test(line)) add('shieldParry', 'Shield Parry', first, mod);
@@ -261,7 +284,7 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     if (/(?:grants|skill|level)\b.*\bRaise Shield\b/i.test(line) && !features.has('raiseShield')) add('raiseShield', 'Raise Shield', 1, mod);
   }
   for (const [key, label] of [
-    ['pdps', 'Physical DPS'], ['edps', 'Elemental DPS'], ['armour', 'Armour'], ['evasion', 'Evasion'],
+    ['pdps', 'Physical DPS'], ['edps', 'Elemental DPS'], ['cdps', 'Chaos DPS'], ['armour', 'Armour'], ['evasion', 'Evasion'],
     ['energyShield', 'Energy shield'], ['spirit', 'Spirit'], ['block', 'Block chance'],
   ]) add(key, label, positive(normalized[key]));
   const increased = (features.get('increasedSpell')?.value || 0) + normalized.addedSpellDamage;
@@ -281,7 +304,7 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
 
 const PSEUDO_TEMPLATES = {
   elementalRes: ['+#% total Elemental Resistance'], life: ['+# total maximum Life'],
-  chaosRes: ['+#% total Chaos Resistance'], movementSpeed: ['#% increased Movement Speed'],
+  chaosRes: ['+#% total to Chaos Resistance', '+#% total Chaos Resistance'], movementSpeed: ['#% increased Movement Speed'],
 };
 function livePseudo(feature, index) {
   for (const template of PSEUDO_TEMPLATES[feature.key] || []) {
@@ -292,11 +315,17 @@ function livePseudo(feature, index) {
   return null;
 }
 
+/** Any buyer can socket the same rune, so what it adds is no part of what makes two items comparable. */
+function withoutRunes(item) {
+  return { ...item, mods: listMods(item).filter(mod => lower(mod?.type) !== 'rune' && !mod?.rune) };
+}
+
 function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, weightSupported = false } = {}) {
   const rarity = lower(item?.rarity);
   if (!isAutoPriceEligible(item)) return null;
-  const normalized = normalizeProspectiveItem(item, { currencyRates });
-  const features = extractEconomicFeatures(item, { currencyRates });
+  // Trade filters the listed item. Quality and rune projections belong to valuation only.
+  const listed = actualStats(item);
+  const features = extractEconomicFeatures(withoutRunes(item), { currencyRates });
   const typeFilters = { rarity: { option: rarity } };
   if (typeof category === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(category)) typeFilters.category = { option: category };
   const ilvl = finite(item.itemLevel);
@@ -307,36 +336,55 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   if (rarity === 'rare') {
     const slot = slotOf(item);
     for (const [prop, key] of [['pdps', 'pdps'], ['edps', 'edps'], ['armour', 'ar'], ['evasion', 'ev'], ['energyShield', 'es'], ['spirit', 'spirit'], ['block', 'block']]) {
-      const value = normalized[prop];
+      const value = listed[prop];
       if (positive(value) && (slot !== 'caster' || !['pdps', 'edps'].includes(prop))) equipment[key] = { min: round(value * 0.88, 1) };
     }
-    if (slot === 'weapon' && !equipment.pdps && !equipment.edps && positive(normalized.dps)) equipment.dps = { min: round(normalized.dps * 0.88, 1) };
-    if (positive(normalized.prospectiveRuneSockets)) equipment.rune_sockets = { min: normalized.prospectiveRuneSockets };
+    // Trade has no filter for chaos damage alone, but the total contains it.
+    if (slot === 'weapon' && (positive(listed.cdps) || (!equipment.pdps && !equipment.edps)) && positive(listed.dps)) equipment.dps = { min: round(listed.dps * 0.88, 1) };
+    if (positive(item.runeSockets)) equipment.rune_sockets = { min: item.runeSockets };
   }
   const misc = {};
   for (const [field, key] of [['corrupted', 'corrupted'], ['mirrored', 'mirrored'], ['sanctified', 'sanctified'], ['desecrated', 'desecrated'], ['fractured', 'fractured_item'], ['crafted', 'crafted']]) {
     if (item[field] === true) misc[key] = { option: 'true' };
-    else if (['corrupted', 'mirrored'].includes(field) && item[field] === false) misc[key] = { option: 'false' };
-    else if (rarity !== 'rare' && field === 'fractured' && item[field] === false) misc[key] = { option: 'false' };
+    // Listings in another state are not compared, so they must not take up the few places of the search result.
+    else if (field !== 'crafted' && item[field] === false) misc[key] = { option: 'false' };
   }
+  if (item.corrupted) misc.twice_corrupted = { option: String(Boolean(item.twiceCorrupted)) };
   const resolved = new Map();
-  const priority = [...features].sort((a, b) => b.weight - a.weight).slice(0, 12);
+  const anointments = features.filter((feature) => feature.key.startsWith('anoint:'))
+    .flatMap((feature) => feature.mods.map(({ mod }) => mod))
+    .filter((mod) => mod.tradeStatId)
+    .map((mod) => ({ id: mod.tradeStatId }));
+  const priority = features.filter((feature) => !feature.key.startsWith('anoint:')).sort((a, b) => b.weight - a.weight).slice(0, 12);
   for (const feature of priority) {
     const pseudo = livePseudo(feature, resolvedStatIds);
     const candidates = pseudo ? [{ id: pseudo, value: feature.value, share: 1 }] :
       feature.mods.filter(entry => typeof entry.mod?.tradeStatId === 'string' && positive(entry.value))
-        .map(entry => ({ id: entry.mod.tradeStatId, value: entry.value / entry.statFactor, share: entry.value / feature.value }));
+        .map(entry => ({ id: entry.mod.tradeStatId, negated: entry.mod.tradeStatNegated, value: entry.value / entry.statFactor, share: entry.value / feature.value }));
+    // Advanced copies expose separate affixes for the same Trade stat.
+    const rolls = new Map();
     for (const candidate of candidates) {
+      const total = rolls.get(candidate.id);
+      if (total) {
+        total.value += candidate.value;
+        total.share += candidate.share;
+      } else rolls.set(candidate.id, candidate);
+    }
+    for (const candidate of rolls.values()) {
       if (!/^[a-z0-9_.-]{1,100}$/i.test(candidate.id) || resolved.has(candidate.id) || !positive(candidate.value)) continue;
       const weight = Math.max(0.001, round(feature.weight * candidate.share / candidate.value, 4));
-      resolved.set(candidate.id, { id: candidate.id, value: candidate.value, weight });
+      resolved.set(candidate.id, { id: candidate.id, value: candidate.negated ? -candidate.value : candidate.value, weight: candidate.negated ? -weight : weight });
     }
   }
   const entries = [...resolved.values()].slice(0, 14);
   const stats = rarity === 'normal' ? [{ type: 'and', filters: [] }] : weightSupported && entries.length
     ? [{ type: 'weight', value: { min: round(entries.reduce((sum, entry) => sum + entry.value * entry.weight, 0) * 0.9, 2) },
       filters: entries.map(entry => ({ id: entry.id, value: { weight: entry.weight } })) }]
-    : [{ type: 'and', filters: entries.slice(0, 4).map(entry => ({ id: entry.id, value: { min: round(entry.value * 0.82, 2) } })) }];
+    : [{ type: 'and', filters: entries.slice(0, 4).map(entry => ({ id: entry.id, value: { [entry.value < 0 ? 'max' : 'min']: round(entry.value * 0.82, 2) } })) }];
+  if (anointments.length) {
+    if (stats[0].type !== 'and') stats.unshift({ type: 'and', filters: [] });
+    stats[0].filters.unshift(...anointments);
+  }
   return {
     query: {
       status: { option: 'securable' },
@@ -353,6 +401,50 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   };
 }
 
+// Derive the disclosure from the query that supplied the displayed listings.
+// A feature used for comparison or scoring is not necessarily a Trade filter.
+function describePriceSearch(item, query, index, primaryTotal) {
+  const filters = query.stats.flatMap((group) => group.filters);
+  const equipment = query.filters.equipment_filters?.filters || {};
+  const labels = { pdps: 'Physical DPS', edps: 'Elemental DPS', dps: 'Total DPS', ar: 'Armour', ev: 'Evasion',
+    es: 'Energy Shield', spirit: 'Spirit', block: 'Block chance', rune_sockets: 'Rune sockets' };
+  const includedCriteria = [];
+  for (const [key, value] of Object.entries(equipment)) {
+    if (value.min > 0) includedCriteria.push(labels[key] + ' ≥ ' + value.min);
+  }
+  const covered = new Set();
+  for (const feature of extractEconomicFeatures(withoutRunes(item), { prospective: false })) {
+    const pseudo = livePseudo(feature, index);
+    for (const { mod } of feature.mods) {
+      const match = filters.find(({ id }) => id === pseudo || id === mod.tradeStatId);
+      if (!match) continue;
+      covered.add(mod);
+      const { min, max } = match.value || {};
+      const combined = feature.mods.filter(entry => match.id === pseudo || entry.mod.tradeStatId === match.id).length > 1;
+      const title = combined ? feature.label + ' (combined)' : match.id === pseudo ? feature.label : textOf(mod);
+      includedCriteria.push(title + (min != null ? ' (minimum ' + min + ')' : max != null ? ' (maximum ' + max + ')' : ''));
+    }
+  }
+  function inEquipment(line) {
+    if (/^(?:Adds .+|[\d.]+% increased) Physical Damage$/i.test(line)) return equipment.pdps || equipment.dps;
+    if (/^Adds .+ (?:Fire|Cold|Lightning) Damage$/i.test(line)) return equipment.edps || equipment.dps;
+    if (/^Adds .+ Chaos Damage$/i.test(line)) return equipment.dps;
+    if (/^[\d.]+% increased Attack Speed$/i.test(line)) return equipment.pdps || equipment.edps || equipment.dps;
+    if (!/^(?:\+?\d+ to|\d+% increased) (?:maximum )?(?:armour|evasion|energy shield|spirit|block)/i.test(line)) return false;
+    return (/armour/i.test(line) && equipment.ar) || (/evasion/i.test(line) && equipment.ev)
+      || (/energy shield/i.test(line) && equipment.es) || (/spirit/i.test(line) && equipment.spirit) || (/block/i.test(line) && equipment.block);
+  }
+  const mods = listMods(withoutRunes(item)).filter((mod) => (item.corrupted || mod.type !== 'implicit') && textOf(mod));
+  const excludedModifiers = mods.filter((mod) => !covered.has(mod) && !inEquipment(textOf(mod))).map(textOf);
+  const baseOnlyFallback = mods.length > 0 && !includedCriteria.length;
+  const noExactModMatches = baseOnlyFallback || excludedModifiers.some((line) => /^Allocates\s+/i.test(line))
+    || (primaryTotal === 0 && (mods.length > 0 || includedCriteria.length > 0));
+  if (query.type) includedCriteria.unshift(query.type);
+  const ilvl = query.filters.type_filters?.filters?.ilvl?.min;
+  if (ilvl) includedCriteria.push('Item level ≥ ' + ilvl);
+  return { includedCriteria: [...new Set(includedCriteria)], excludedModifiers, baseOnlyFallback, noExactModMatches };
+}
+
 function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
   if (!primary?.query || !Number.isFinite(totalFound) || totalFound >= 5 || totalFound < 0) return null;
   const fallback = JSON.parse(JSON.stringify(primary));
@@ -360,20 +452,26 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     fallback.query.status.option = 'onlineleague';
     return fallback;
   }
+  // Spend the one remaining probe on both a broader roll range and other anointments.
+  for (const group of fallback.query.stats) {
+    group.filters = group.filters.filter(filter => !/^enchant\.stat_2954116742\|/.test(filter.id));
+  }
   // Keep actual rarity and modification states. Relax numeric comparison
-  // thresholds (and broaden strict rare base lock to equipment category when
-  // available) so exactly one follow-up probe can locate live comparables.
+  // thresholds (and broaden strict rare base lock to one equipment class like
+  // accessory.ring when available) so exactly one follow-up probe can locate
+  // live comparables. Jewel bases stay exact: each has its own modifier pool.
   for (const group of fallback.query.stats || []) {
     if (group.type === 'weight' && positive(group.value?.min)) group.value.min = round(group.value.min * 0.85);
     if (group.type === 'and' || group.type === 'count') for (const filter of group.filters || []) {
       if (positive(filter.value?.min)) filter.value.min = round(filter.value.min * 0.82);
+      if (filter.value?.max < 0) filter.value.max = round(filter.value.max * 0.82);
     }
   }
   for (const filter of Object.values(fallback.query.filters?.equipment_filters?.filters || {})) {
     if (positive(filter.min)) filter.min = round(filter.min * 0.85, 1);
   }
   if (fallback.query.filters?.type_filters?.filters?.rarity?.option === 'rare' &&
-      fallback.query.type && fallback.query.filters?.type_filters?.filters?.category?.option) {
+      fallback.query.type && fallback.query.filters?.type_filters?.filters?.category?.option?.includes('.')) {
     delete fallback.query.type;
   }
   return JSON.stringify(fallback) === JSON.stringify(primary) ? null : fallback;
@@ -450,7 +548,7 @@ function detectCraftingChassis(item, { comparables = [] } = {}) {
   const rarity = lower(item?.rarity), slot = slotOf(item);
   const ilvl = finite(item?.itemLevel) || 0;
   const alerts = [];
-  if (!slot || item?.corrupted || item?.mirrored || item?.sanctified) return alerts;
+  if (!slot || item?.corrupted || item?.mirrored || item?.sanctified || item?.unmodifiable) return alerts;
   if (['normal', 'magic'].includes(rarity) && ilvl >= 65 && !item.fractured && !item.desecrated) {
     alerts.push({ kind: 'clean-base', title: 'High item-level crafting base',
       detail: `Item level ${ilvl}; compare like-for-like ${rarity} bases before pricing as a crafted Rare.` });
@@ -487,7 +585,8 @@ function detectCraftingChassis(item, { comparables = [] } = {}) {
   }
   if (ilvl >= 65 && exactGroups && !item.fractured && !fracturedLines(item).size && !item.desecrated &&
       strong.length >= 4 && strong.length <= 5 && groups.length >= 4 && groups.length <= 6) {
-    const open = groups.length < 6;
+    // Rare jewels hold two prefixes and two suffixes, other rare items three of each.
+    const open = groups.length < (slot === 'jewel' ? 4 : 6);
     const junk = groups.some(group => group.lines.every(mod => FILLER.test(textOf(mod)) || ((slot === 'caster' || slot === 'focus') && /Accuracy Rating/i.test(textOf(mod)))));
     if (open) alerts.push({ kind: 'open-slot', title: 'Open affix crafting chassis',
       detail: `Item level ${ilvl}, ${strong.length} economically relevant strong affixes; an open ordinary affix slot may add value.` });
@@ -523,15 +622,54 @@ function weightedQuantile(sorted, q) {
 }
 function displayBand(value, conversion) {
   if (value === null) return 'Unavailable';
-  if (conversion && value >= conversion) return round(value / conversion, 2) + ' Div';
-  return round(value, 2) + ' Ex';
+  if (conversion && value >= conversion) return roundPrice(value / conversion) + ' Div';
+  return roundPrice(value) + ' Ex';
 }
-function sameRareClass(target, candidate) {
+function sameRarityAndState(target, candidate) {
   return candidate && lower(candidate.rarity) === lower(target.rarity) &&
-    (!target.baseType || lower(candidate.baseType) === lower(target.baseType)) &&
     ['corrupted', 'mirrored', 'sanctified', 'fractured', 'desecrated'].every(key =>
       typeof target[key] !== 'boolean' || typeof candidate[key] !== 'boolean' || target[key] === candidate[key]);
 }
+// Searches without a base restriction return other bases of the same class. Such a listing only says something about
+// the price of a rare item when it has all of the item's most valuable properties at a similar strength. The relaxed
+// search asks for about two thirds of each value, so 0.6 leaves room for rounding.
+function comparableAcrossBases(target, features, candidate) {
+  const core = features.filter(feature => !feature.key.startsWith('anoint:')).sort((a, b) => b.weight - a.weight).slice(0, 4);
+  if (lower(target.rarity) !== 'rare' || slotOf(target) === 'jewel' || !core.length) return false;
+  const actual = new Map(extractEconomicFeatures(withoutRunes(candidate), { prospective: false }).map(feature => [feature.key, feature.value]));
+  return core.every(feature => (actual.get(feature.key) || 0) >= feature.value * 0.6);
+}
+// Features that add up different modifiers: levels of Spell Skills are no substitute for levels of Projectile Skills.
+const COLLECTIVE_FEATURES = ['gemLevels', 'critChance', 'critBonus', 'jewelDamage'];
+/** What a buyer pays for: the known features and every other modifier that is not minor. Include corrupted implicits, but leave out ordinary base implicits and runes. */
+function pricedProperties(item) {
+  const slot = slotOf(item);
+  const own = withoutRunes(item);
+  if (!item.corrupted) own.mods = own.mods.filter(mod => lower(mod?.type) !== 'implicit');
+  const features = extractEconomicFeatures(own, { prospective: false }).filter(feature => !COLLECTIVE_FEATURES.includes(feature.key));
+  const properties = new Map(features.map(feature => [feature.key, { label: feature.label, value: feature.value }]));
+  const counted = new Set(features.flatMap(feature => feature.mods.map(entry => entry.mod)));
+  // Local modifiers show in the damage or defences of the item itself.
+  const local = slot === 'weapon' ? /^(?:adds .+ damage|\d+% increased physical damage)$/i
+    : slot === 'armour' || slot === 'focus' ? /^(?:\+?\d+ to|\d+% increased) (?:maximum )?(?:armour|evasion|energy shield|block|defences)/i : null;
+  for (const mod of own.mods) {
+    const line = textOf(mod);
+    if (!line || counted.has(mod) || MINOR.test(line) || local?.test(line)) continue;
+    const key = 'mod:' + keyOfTemplate(line.replace(/\d+(?:\.\d+)?/g, '#'));
+    const value = positive(mod?.value) || 1;
+    properties.set(key, { label: line.slice(0, 80), value: (properties.get(key)?.value || 0) + value });
+  }
+  return properties;
+}
+
+/** The valuable properties that more than a quarter of the compared items lack or have much weaker. */
+function propertiesMissingIn(rows, item) {
+  const compared = rows.map(row => pricedProperties(row.listing.item));
+  return [...pricedProperties(item)]
+    .filter(([key, own]) => compared.filter(other => !((other.get(key)?.value || 0) >= own.value * 0.75)).length > rows.length / 4)
+    .map(([, own]) => own.label);
+}
+
 function listingDeltas(features, comparedItem) {
   const actual = new Map(extractEconomicFeatures(comparedItem, { prospective: false }).map(feature => [feature.key, feature]));
   return features.map(feature => {
@@ -546,13 +684,16 @@ function listingDeltas(features, comparedItem) {
 function debiasAndPriceComparables(item, listings = [], { currencyRates, uniquePrices, queryMeta = {}, nowMs = Date.now() } = {}) {
   const projected = normalizeProspectiveItem(item, { currencyRates });
   const features = extractEconomicFeatures(item, { currencyRates, prospective: false });
+  const ownFeatures = extractEconomicFeatures(withoutRunes(item), { currencyRates, prospective: false });
   const exactFractures = verifiedFractureMods(item).map(mod => lower(textOf(mod)));
   const conversion = divineRate(currencyRates);
   const rows = [];
-  let unknownRates = 0, unmatchedFinish = 0;
+  let unknownRates = 0, unmatchedFinish = 0, partialFinish = 0, costlyFinish = 0;
   for (const listing of Array.isArray(listings) ? listings.slice(0, MAX_LISTINGS) : []) {
-    if (!listing || !sameRareClass(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
+    if (!listing || !sameRarityAndState(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
     if (!queryMeta.usedOnlineFallback && listing.isInstantBuyout !== true) continue;
+    const otherBase = Boolean(item.baseType) && lower(listing.item.baseType) !== lower(item.baseType);
+    if (otherBase && !comparableAcrossBases(item, ownFeatures, listing.item)) continue;
     const amount = finite(listing.amount);
     const priceEx = priceInEx(amount, listing.currency, currencyRates);
     if (priceEx === null || !Number.isFinite(priceEx)) { unknownRates++; continue; }
@@ -564,19 +705,22 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     let adjusted = priceEx;
     if (projected.upgrades.length && qualityFinished && runesFinished) {
       if (projected.upgradeCostEx === null) { unmatchedFinish++; continue; }
-      adjusted = Math.max(0, priceEx - projected.upgradeCostEx);
+      // Nobody pays more for finishing an item than it adds, so the materials never take more than half of a price.
+      const deduction = Math.min(projected.upgradeCostEx, priceEx / 2);
+      if (deduction < projected.upgradeCostEx) costlyFinish++;
+      adjusted = priceEx - deduction;
     } else if (projected.upgrades.length) {
       // Unfinished listings can anchor a current price without a deduction
       // only when neither projected improvement is already present.
       const partialQuality = projected.qualityGain > 0 && comparableQuality > projected.actualQuality;
       const partialRunes = projected.runesAdded > 0 && finite(cmp.filledRuneSockets) > finite(item.filledRuneSockets);
-      if (partialQuality || partialRunes ||
-          (projected.qualityGain && comparableQuality === null && !projected.qualityAssumedZero) ||
-          (projected.runesAdded && finite(cmp.filledRuneSockets) === null)) { unmatchedFinish++; continue; }
+      if ((projected.qualityGain && comparableQuality === null && !projected.qualityAssumedZero) ||
+          (projected.runesAdded && (cmp.runeSocketOccupancyKnown === false || finite(cmp.filledRuneSockets) === null))) { unmatchedFinish++; continue; }
+      if (partialQuality || partialRunes) { partialFinish++; continue; }
     }
     const age = ageWeight(listing.indexed, nowMs);
     const account = boundedText(listing.accountName || listing.account, 150);
-    rows.push({ listing, amount, priceEx, adjusted, weight: age.weight, ageLabel: age.label, account,
+    rows.push({ listing, amount, priceEx, adjusted, otherBase, weight: age.weight * (otherBase ? 0.5 : 1), ageLabel: age.label, account,
       fracturedMatch: exactFractures.length > 0 && exactFractures.every(line => fracturedLines(cmp).has(line)) });
   }
   // Each account may influence the market sample only once. Missing seller
@@ -594,15 +738,15 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   const effective = trimmed.length ? round(trimmed.reduce((sum, row) => sum + row.weight, 0) ** 2 /
     trimmed.reduce((sum, row) => sum + row.weight ** 2, 0), 2) : 0;
   const fair = weightedQuantile(trimmed, 0.5);
-  const fast = trimmed.length ? round(weightedQuantile(trimmed, 0.25) * 0.9) : null;
+  const fast = trimmed.length ? roundPrice(weightedQuantile(trimmed, 0.25) * 0.9) : null;
   const patient = weightedQuantile(trimmed, 0.75);
   const band = {
-    fastSellEx: fast, fairMarketEx: fair === null ? null : round(fair), patientAskEx: patient === null ? null : round(patient),
+    fastSellEx: fast, fairMarketEx: fair === null ? null : roundPrice(fair), patientAskEx: patient === null ? null : roundPrice(patient),
     displayFast: displayBand(fast, conversion), displayFair: displayBand(fair, conversion), displayPatient: displayBand(patient, conversion),
     currencyUnit: fair === null ? 'unknown' : conversion && fair >= conversion ? 'divine' : 'exalted',
-    fastSellDiv: conversion && fast !== null ? round(fast / conversion, 3) : null,
-    fairMarketDiv: conversion && fair !== null ? round(fair / conversion, 3) : null,
-    patientAskDiv: conversion && patient !== null ? round(patient / conversion, 3) : null,
+    fastSellDiv: conversion && fast !== null ? roundPrice(fast / conversion, 3) : null,
+    fairMarketDiv: conversion && fair !== null ? roundPrice(fair / conversion, 3) : null,
+    patientAskDiv: conversion && patient !== null ? roundPrice(patient / conversion, 3) : null,
   };
   let level = 'green';
   const reasons = [];
@@ -614,23 +758,40 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   }
   if (queryMeta.usedRelaxedFallback || queryMeta.usedCoreFallback) {
     if (level === 'green') level = 'amber';
-    reasons.push(queryMeta.usedRelaxedFallback ? 'Comparison thresholds were relaxed after an empty primary sample'
+    reasons.push(queryMeta.usedRelaxedFallback ? 'Few close matches were listed, so weaker rolls were compared and this item may be worth more'
       : 'Only core trade filters could be resolved');
+  }
+  if (trimmed.some(row => row.otherBase)) {
+    if (level === 'green') level = 'amber';
+    reasons.push('Includes other base types with similar key stats');
   }
   if (projected.uncertainProjection || projected.qualityAssumedZero || projected.upgrades.some(upgrade => upgrade.estimatedQuantity)) {
     if (level === 'green') level = 'amber';
-    reasons.push('Prospective quality, socket or local-stat normalization contains a disclosed estimate or unknown');
+    reasons.push('Some quality, rune or item stat changes are estimates');
   }
-  if (unknownRates || unmatchedFinish || trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) {
+  if (unknownRates || partialFinish || unmatchedFinish || trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) {
     if (level === 'green') level = 'amber';
     if (unknownRates) reasons.push('Some listing currencies lacked verified conversion');
-    if (unmatchedFinish) reasons.push('Some upgrade parity or upgrade costs were unverified');
+    if (partialFinish) reasons.push('Some listings were excluded because their quality or runes were only partially upgraded');
+    if (unmatchedFinish) reasons.push('Some listings were excluded because their upgrades or material costs were unknown');
     if (trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) reasons.push('Some seller or age metadata was unavailable');
+  }
+  if (costlyFinish) {
+    if (level === 'green') level = 'amber';
+    reasons.push('Bringing this item to the quality and runes of the compared items costs much of what they sell for, so the price is a rough estimate');
+  }
+  const missing = trimmed.length ? propertiesMissingIn(trimmed, item) : [];
+  if (missing.length) {
+    if (level === 'green') level = 'amber';
+    const more = missing.length > 3 ? ` and ${missing.length - 3} more` : '';
+    reasons.push(`Many compared items lack or have less of: ${missing.slice(0, 3).join(', ')}${more}. This item may be worth more`);
   }
   if (exactFractures.length && !trimmed.some(row => row.fracturedMatch)) {
     if (level === 'green') level = 'amber';
     reasons.push('No comparable verified the same exact fractured roll');
   }
+  const disclosure = queryMeta.disclosure || {};
+  if (disclosure.noExactModMatches) level = 'red';
   if (!reasons.length) reasons.push('Distinct, convertible comparable asking prices; age-adjusted estimate');
   const drivers = [...features].sort((a, b) => b.weight - a.weight).slice(0, 3)
     .map(feature => feature.label + ': ' + feature.value);
@@ -638,33 +799,39 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   drivers.push(`${trimmed.length} distinct seller(s) after deduplication and outlier checks`);
   if (drivers.length < 2) drivers.push('No reliable economic modifiers were identified');
   const comparables = trimmed.slice(0, 5).map(row => ({
-    id: row.listing.id, priceDisplay: row.amount + ' ' + boundedText(row.listing.currency, 30), priceEx: round(row.priceEx),
+    id: row.listing.id, priceDisplay: row.amount + ' ' + boundedText(row.listing.currency, 30), priceEx: roundPrice(row.priceEx),
     currency: boundedText(row.listing.currency, 30), amount: row.amount, account: row.account,
     ageLabel: row.ageLabel, isInstantBuyout: row.listing.isInstantBuyout === true,
-    tradeUrl: safeTradeUrl(row.listing.tradeUrl || queryMeta.tradeUrl), deltas: listingDeltas(features, row.listing.item),
+    tradeUrl: safeTradeUrl(row.listing.tradeUrl || queryMeta.tradeUrl),
+    deltas: [...(row.otherBase ? ['Other base: ' + boundedText(row.listing.item.baseType, 60)] : []), ...listingDeltas(features, row.listing.item)].slice(0, 4),
     fracturedMatch: row.fracturedMatch,
   }));
   let uniqueCeilingWarning;
   if (fair !== null && Array.isArray(uniquePrices)) {
-    const measuredCore = features.filter(feature => ['pdps', 'edps', 'spellPower', 'gemLevels', 'armour', 'evasion', 'energyShield', 'block', 'spirit'].includes(feature.key));
+    const measuredCore = features.filter(feature => ['pdps', 'edps', 'cdps', 'spellPower', 'gemLevels', 'armour', 'evasion', 'energyShield', 'block', 'spirit'].includes(feature.key));
     for (const entry of uniquePrices.slice(0, 100)) {
       if (!entry?.item || lower(entry.item.rarity) !== 'unique' || lower(entry.item.itemClass) !== lower(item.itemClass) ||
           !positive(entry.priceEx) || entry.priceEx >= fair || !measuredCore.length) continue;
       const uniqueFeatures = new Map(extractEconomicFeatures(entry.item, { prospective: false }).map(feature => [feature.key, feature.value]));
       if (measuredCore.every(feature => (uniqueFeatures.get(feature.key) || 0) >= feature.value) &&
           measuredCore.some(feature => uniqueFeatures.get(feature.key) > feature.value)) {
-        uniqueCeilingWarning = `Cached unique ${boundedText(entry.item.name || entry.item.baseType)} has stronger measured core stats at ${round(entry.priceEx)} Ex; compare its other tradeoffs.`;
+        uniqueCeilingWarning = `Cached unique ${boundedText(entry.item.name || entry.item.baseType)} has stronger measured core stats at ${roundPrice(entry.priceEx)} Ex; compare its other tradeoffs.`;
         break;
       }
     }
   }
   return {
+    ...disclosure,
     band, divineExaltedRate: conversion,
     confidence: { level, label: { green: 'Good sample', amber: 'Limited confidence', red: 'Insufficient confidence' }[level],
       reason: reasons.join('. '), sampleSize: trimmed.length, effectiveSampleSize: effective },
     drivers: drivers.slice(0, 5), chassisAlerts: detectCraftingChassis(item, { comparables: trimmed.map(row => row.listing) }),
     ...(uniqueCeilingWarning ? { uniqueCeilingWarning } : {}), comparables,
+    // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
+    missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
+      unconvertedListings: unknownRates > 0, unmatchedUpgrades: unmatchedFinish + partialFinish > 0,
+      statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),
       fromCache: Boolean(queryMeta.fromCache), totalFound: Math.max(0, Number(queryMeta.totalFound) || 0),
@@ -673,12 +840,29 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   };
 }
 
+/** The rates known now, and for a currency that is missing from them the last known one. */
+function mergeCurrencyRates(current, earlier) {
+  // A complete refresh is authoritative, including a failed or expired quote.
+  if (current?.fullSnapshot || current?.exaltedConversionVerified === false) return current;
+  if (current?.exaltedConversionVerified !== true) return earlier || current;
+  if (earlier?.exaltedConversionVerified !== true) return current;
+  const rows = rates => (Array.isArray(rates?.rates) ? rates.rates : []).filter(row => positive(row?.exaltedValue));
+  const nameOf = row => lower(row.name) || lower(row.id);
+  const known = new Set(rows(current).map(nameOf));
+  return {
+    ...earlier, ...current,
+    divineExaltedRate: positive(current.divineExaltedRate) || positive(earlier.divineExaltedRate),
+    rates: [...rows(current), ...rows(earlier).filter(row => !known.has(nameOf(row)))],
+    ...(current.map || earlier.map ? { map: { ...earlier.map, ...current.map } } : {}),
+  };
+}
+
 function autoPriceSignature(item, league) {
   return JSON.stringify([
     boundedText(league, 100), lower(item?.rarity), lower(item?.itemClass), lower(item?.baseType),
     finite(item?.itemLevel), finite(item?.quality), finite(item?.runeSockets), finite(item?.filledRuneSockets),
     Boolean(item?.runeSocketOccupancyKnown), boundedText(item?.sockets, 100), actualStats(item),
-    ...['corrupted', 'mirrored', 'sanctified', 'desecrated', 'fractured', 'crafted', 'unidentified'].map(key => Boolean(item?.[key])),
+    ...['corrupted', 'twiceCorrupted', 'unmodifiable', 'mirrored', 'sanctified', 'desecrated', 'fractured', 'crafted', 'unidentified'].map(key => Boolean(item?.[key])),
     [...fracturedLines(item)].sort(),
     listMods(item).map(mod => [textOf(mod), boundedText(mod?.type, 30), boundedText(mod?.affixKind || mod?.affix, 30),
       finite(mod?.tier), boundedText(mod?.modName, 150), finite(mod?.modIlvlHint),
@@ -688,5 +872,6 @@ function autoPriceSignature(item, league) {
 
 module.exports = {
   isAutoPriceEligible, normalizeProspectiveItem, extractEconomicFeatures, buildAutoPriceQuery,
-  buildFallbackAutoPriceQuery, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
+  buildFallbackAutoPriceQuery, describePriceSearch, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
+  mergeCurrencyRates, priceInEx,
 };
