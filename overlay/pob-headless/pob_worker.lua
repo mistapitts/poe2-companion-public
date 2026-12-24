@@ -216,9 +216,9 @@ local function isTriggerGem(gem)
     or (gem.gemData.tags or {}).meta or effect.name:match("^Cast [oO]n "))
 end
 
-local function triggerOf(grp)
+local function triggerOf(grp, includeDisabled)
   for _, gem in ipairs(grp.gemList or {}) do
-    if gem.enabled ~= false and isTriggerGem(gem) then return gem end
+    if (includeDisabled or gem.enabled ~= false) and isTriggerGem(gem) then return gem end
   end
 end
 
@@ -540,7 +540,19 @@ end
 -- The UI returns both full trigger labels and abbreviated child labels.
 local function requestedSkillName(label)
   local text = tostring(label):lower():gsub("^%s+", ""):gsub("%s+$", "")
-  return text:match("→%s*(.+)$") or text:match("%->%s*(.+)$") or text:match("^(.-)%s+%(co%w+%)$") or text
+  local child, tag = text:match("^(.-)%s+%((%w+)%)$")
+  if tag and (tag == "meta" or tag:match("^co%w+$")) then return child, tag end
+  local trigger, spell = text:match("^(.-)%s*→%s*(.+)$")
+  if not trigger then trigger, spell = text:match("^(.-)%s*%->%s*(.+)$") end
+  return spell or text, trigger
+end
+
+local function matchesTrigger(trigger, tag)
+  if not trigger then return false end
+  local name = trigger.gemData.name:lower()
+  local short = abbreviateTriggerName(name):lower()
+  return name == tag or short == tag or (tag == "coa" and short == "coea")
+    or (tag == "com" and (short == "comd" or name:find("cast on melee", 1, true)))
 end
 
 -- Find a 1-based socketGroupList index by active skill name or group label. An exact name beats part of a name. When
@@ -551,7 +563,7 @@ local function findSocketGroupByName(skillName, measuredGroups)
   local measured = {}
   for _, gIdx in ipairs(measuredGroups or {}) do measured[tonumber(gIdx) or gIdx] = true end
   local bestIdx, bestRank = nil, 0
-  local child = requestedSkillName(target)
+  local child, tag = requestedSkillName(target)
   for i, grp in ipairs(build.skillsTab.socketGroupList) do
     if grp.gemList and grp.gemList[1] then
       local match = 0
@@ -568,8 +580,8 @@ local function findSocketGroupByName(skillName, measuredGroups)
         local name = (g.gemData and g.gemData.name) or g.nameSpec
         compare(name)
         if child ~= target and name and name:lower() == child then
-          local trigger = triggerOf(grp)
-          match = trigger and target:find(trigger.gemData.name:lower(), 1, true) and 4 or 3
+          local trigger = triggerOf(grp, true)
+          match = math.max(match, matchesTrigger(trigger, tag) and 4 or 1)
         end
       end
       compare(grp.label, true)
@@ -639,6 +651,16 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           end
         end
         if isTriggerGem(selected) and (selected.enabled ~= false or type(allowDisabled) == "table" and allowDisabled[selected]) then selected = nil end
+        -- Resolve a container to the actual measured gem before applying the
+        -- selection limit, so its named child cannot get a second vote.
+        if not selected and triggerOf(grp) and grp.enabled ~= false and #selectedSkillGroups > 1 then
+          local saved = saveSkillSelectionState()
+          local _, idx = activateBestSubSkillForGroup(gIdx)
+          local active = (grp.displaySkillList or {})[idx]
+          local source = active and active.activeEffect.srcInstance
+          if source and not isTriggerGem(source) then selected = source end
+          restoreSkillSelectionState(saved)
+        end
         local key = selected or gIdx
         if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
           table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
@@ -786,7 +808,7 @@ local function pinTargetSkillGroups(targetGroups, enabling, named)
       -- Keep the other spell's reservations, but never use its damage as the baseline.
       local p = {
         gIdx = gIdx, group = grp, activeIdx = activeIdx, skillName = fullLabel, shortName = shortLabel,
-        wasOff = off or requestedGem ~= nil, requestedGem = requestedGem,
+        wasOff = off or requestedGem ~= nil, requestedGem = requestedGem, selected = selected,
         respectDisabled = enabling ~= nil or grp.enabled ~= false,
       }
       local skill = (grp.displaySkillList or {})[activeIdx]
@@ -823,6 +845,7 @@ end
 local function whyLost(p, group)
   if not socketGroupIndexOf(group) then return "comes from an item that is taken off here" end
   if p.respectDisabled and group.enabled == false then return "is switched off here" end
+  if p.selected and p.selected.enabled == false then return "is switched off here" end
   if p.measured and build.calcsTab.mainEnv.player.mainSkill.socketGroup ~= group then return "is removed here" end
   return nil
 end
@@ -846,7 +869,8 @@ local function measurePinnedGroups(pinned)
     end
     -- Enabling a trigger can insert a new display skill before its spell.
     -- Follow the original gem and effect through reordering, even with several spells.
-    if group == p.group and group.enabled ~= false and socketGroupIndexOf(group) then
+    if group == p.group and group.enabled ~= false and socketGroupIndexOf(group)
+      and not (p.selected and p.selected.enabled == false) then
       if p.requestedGem then
         activateBestSubSkillForGroup(build.mainSocketGroup, p.requestedGem)
       elseif p.wasOff or not p.source or not p.measured then
@@ -1829,18 +1853,19 @@ local function lineageLimit(gemData)
   end
 end
 
-local function lineageUses(gemData, except)
+local function lineageUses(gemData)
   local count = 0
   for _, group in ipairs(build.skillsTab.socketGroupList) do
     for _, gem in ipairs(group.gemList or {}) do
-      if gem ~= except and gem.gemData and gem.gemData.name == gemData.name then count = count + 1 end
+      if group.enabled ~= false and gem.enabled ~= false and gem.gemData
+        and gem.gemData.name == gemData.name then count = count + 1 end
     end
   end
   return count
 end
 
 local function occupiedSockets(grp)
-  local trigger = triggerOf(grp)
+  local trigger = triggerOf(grp, true)
   local count = 0
   for _, gem in ipairs(grp.gemList) do
     if gemInstanceName(gem) ~= "" and gem ~= trigger
@@ -1871,8 +1896,13 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
   local currentSupports = {}
   local isWorn = {}
   local worn = {} -- those PoB2 knows; the value of any other cannot be compared
+  local spare
   for _, g in ipairs(grp.gemList) do
     local gName = gemInstanceName(g)
+    if g.enabled == false and isSupportGem(g.gemData) then
+      spare = spare or g
+      isWorn[gName:lower()] = true
+    end
     if g.enabled ~= false and gName ~= "" then
       isWorn[gName:lower()] = true
       if isSupportGem(g.gemData) then table.insert(worn, g) end
@@ -1894,8 +1924,8 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
   end
 
   local isFull = occupiedSockets(grp) >= MAX_SUPPORTS
-  local weakest, weakestPct = nil, nil
-  for _, g in ipairs(isFull and worn or {}) do
+  local weakest, weakestPct = spare, nil
+  for _, g in ipairs(isFull and not spare and worn or {}) do
     local out = calcSwap(nil, { g })
     local pct = out and num(computeSkillDelta(calcBase, out).pct, 0)
     if pct and (not weakest or pct > weakestPct) then weakest, weakestPct = g, pct end
@@ -1950,7 +1980,7 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
           statLines = tip.statLines,
         }
         fillIn(entry, replaced, out)
-        if isAnySwap then anySwap[entry] = gem end
+        if isAnySwap and not spare then anySwap[entry] = gem end
         if entry.lineage then
           table.insert(lineageSupports, entry)
         else
@@ -3085,7 +3115,7 @@ end
 
 -- Applies one gem change to its skill group. Returns the group and the new or changed gem, for the checks after the calculation.
 -- `takenOut` remembers the supports that made room for another one of their family.
-local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
+local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations)
   local act = tostring(ch.action or "add"):lower()
   local gemName, groupName = trimmed(ch.gemName), trimmed(ch.skillGroupName)
   local gIdx = gemChangeGroupIndex(ch, targetGroups)
@@ -3096,9 +3126,16 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
     return nil
   end
   local where = describeSkillGroup(gIdx)
+  -- Admission depends on the final equipment and on other changes in this batch.
+  -- Keep enough information to undo only the edit that exceeded the allowance.
+  local function activated(gem, undo)
+    table.insert(activations, { group = grp, gem = gem, note = #notes, undo = undo })
+  end
   if act == "toggle" and gemName == "" then
+    local wasOff = grp.enabled == false
     if ch.enabled == nil then grp.enabled = grp.enabled == false else grp.enabled = ch.enabled == true end
     table.insert(notes, where .. (grp.enabled and " switched on" or " switched off"))
+    if wasOff and grp.enabled then activated(nil, function() grp.enabled = false end) end
     return grp
   end
 
@@ -3116,8 +3153,10 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
     return grp
   end
   if act == "toggle" then
+    local wasOff = gem.enabled == false
     if ch.enabled == nil then gem.enabled = gem.enabled == false else gem.enabled = ch.enabled == true end
     table.insert(notes, gemInstanceName(gem) .. (gem.enabled and " switched on" or " switched off") .. " (" .. where .. ")")
+    if wasOff and gem.enabled and lineageLimit(gem.gemData) then activated(gem, function() gem.enabled = false end) end
     return grp
   end
   if act ~= "setlevel" then
@@ -3131,22 +3170,17 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
       leaveOut("gem " .. gemData.name .. " (it is not a support gem)")
       return nil
     end
-    local limit = lineageLimit(gemData)
-    if limit and lineageUses(gemData, gem) >= limit then
-      leaveOut(gemData.name .. " (Lineage support limit: " .. limit .. ")")
-      return nil
-    end
     -- A skill takes a gem only once, and only one support of a family. Without a tier in the name, the worn tier is meant.
     local replaced = { gem }
     for _, g in ipairs(grp.gemList) do
       local wornName = gemInstanceName(g)
-      if g.enabled ~= false and isSupportGem(g.gemData) == isSupport then
+      if (isSupport or g.enabled ~= false) and isSupportGem(g.gemData) == isSupport then
         local isNewLevel = g == gem and not isSupport and (ch.level or ch.quality)
         if not isNewLevel and (wornName == gemData.name or isSupport and gemNameWithoutTier(wornName) == gemName:lower()) then
           leaveOut("gem " .. wornName .. " (" .. where .. " already has it)")
           return nil
         end
-        if g ~= gem and isSupport and isSameFamily(gemData.grantedEffect, g.gemData.grantedEffect) then table.insert(replaced, g) end
+        if g ~= gem and g.enabled ~= false and isSupport and isSameFamily(gemData.grantedEffect, g.gemData.grantedEffect) then table.insert(replaced, g) end
       end
     end
     local names = {}
@@ -3158,6 +3192,13 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
     table.insert(notes, (names[1] and "Swap " .. table.concat(names, " and ") .. " -> " or "+Gem: ") .. gemData.name .. " (" .. where .. ")")
     gem = newGemInstance(gemData)
     gem.enabled = ch.enabled ~= false
+    if gem.enabled and lineageLimit(gemData) then
+      activated(gem, function()
+        local index = isValueInTable(grp.gemList, gem)
+        table.remove(grp.gemList, index)
+        for i, old in ipairs(replaced) do table.insert(grp.gemList, index + i - 1, old) end
+      end)
+    end
     local first = replaced[1]
     if first then
       grp.gemList[isValueInTable(grp.gemList, first)] = gem
@@ -3325,18 +3366,50 @@ local function simulateWhatIf(req)
   for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
     table.insert(gemChanges, ch)
   end
-  local changedGroups, changedGems, takenOut = {}, {}, {}
+  local changedGroups, changedGems, takenOut, activations, originalSockets = {}, {}, {}, {}, {}
+  if #gemChanges > 0 then
+    for _, grp in ipairs(build.skillsTab.socketGroupList) do originalSockets[grp] = occupiedSockets(grp) end
+  end
   for _, ch in ipairs(gemChanges) do
-    local grp, gem = applyGemChange(ch, targetGroups, notes, leaveOut, takenOut)
+    local grp, gem = applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations)
     if grp then changedGroups[grp] = true end
     if gem then table.insert(changedGems, { group = grp, gem = gem, isAdded = tostring(ch.action or "add"):lower() == "add" }) end
   end
+  for grp in pairs(changedGroups) do build.skillsTab:ProcessSocketGroup(grp) end
+  applyPassiveChanges(req, before.weaponSet, notes, leaveOut)
+  if #test.items > 0 then
+    -- Passives decide which weapons can be worn together.
+    if #notes > 0 then rebuildCalcs() end
+    wearTestItems(test, pinned, before, req.focusTick)
+    rebuildCalcs()
+  end
+  -- Later additions lose ties. A move has already released the original
+  -- copy, irrespective of the order in which the player listed the edits.
+  for i = #activations, 1, -1 do
+    local edit = activations[i]
+    local grp = edit.group
+    for _, gem in ipairs(grp.gemList) do
+      local limit = lineageLimit(gem.gemData)
+      if limit and (not edit.gem or edit.gem == gem) and grp.enabled ~= false and gem.enabled ~= false
+        and lineageUses(gem.gemData) > limit then
+        edit.undo()
+        table.remove(notes, edit.note)
+        leaveOut(gemInstanceName(gem) .. " (Lineage support limit: " .. limit .. ")")
+        build.skillsTab:ProcessSocketGroup(grp)
+        break
+      end
+    end
+  end
+  -- Reverted additions and gems removed later in the batch have no final effects.
+  for i = #changedGems, 1, -1 do
+    local change = changedGems[i]
+    if not isValueInTable(change.group.gemList, change.gem) then table.remove(changedGems, i) end
+  end
   for grp in pairs(changedGroups) do
-    build.skillsTab:ProcessSocketGroup(grp)
     local supports = occupiedSockets(grp)
-    if supports > MAX_SUPPORTS then
+    if supports > MAX_SUPPORTS and supports > originalSockets[grp] then
       test.tooManySupports = true
-      local kind = triggerOf(grp) and "socketed gems" or "supports"
+      local kind = triggerOf(grp, true) and "socketed gems" or "supports"
       table.insert(test.warnings, string.format("%s has %d %s now, but a skill can hold only %d", describeSkillGroup(socketGroupIndexOf(grp)), supports, kind, MAX_SUPPORTS))
     end
   end
@@ -3359,12 +3432,6 @@ local function simulateWhatIf(req)
     if changed.isAdded and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
   end
 
-  applyPassiveChanges(req, before.weaponSet, notes, leaveOut)
-  if #test.items > 0 then
-    -- Passives decide which weapons can be worn together, and PoB2 only knows them once it has calculated.
-    if #notes > 0 then rebuildCalcs() end
-    wearTestItems(test, pinned, before, req.focusTick)
-  end
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end
   for _, left in ipairs(test.leftOut) do leaveOut((left.slot ~= "" and left.slot or "item " .. left.index) .. " (" .. left.reason .. ")") end
   if trimmed(req.anointNotable) ~= "" then
@@ -3384,6 +3451,15 @@ local function simulateWhatIf(req)
   local after = measurePinnedGroups(pinned)
 
   local charLvl = requestCharacterLevel()
+  for _, grp in ipairs(build.skillsTab.socketGroupList) do
+    for _, gem in ipairs(grp.gemList) do
+      local limit = lineageLimit(gem.gemData)
+      if limit and lineageUses(gem.gemData) > limit and not test.lineageError then
+        test.lineageError = gemInstanceName(gem) .. " exceeds the equipped Lineage support limit: " .. limit
+        table.insert(test.warnings, test.lineageError)
+      end
+    end
+  end
   for _, changed in ipairs(changedGems) do
     local grp, gem = changed.group, changed.gem
     local levelRequirement = gemLevelRequirement(gem)
@@ -3402,7 +3478,9 @@ local function simulateWhatIf(req)
   local exportedXml, exportErr = nil, nil
   local appliedItemCount = #test.worn
   if req.exportXml then
-    if test.tooManySupports then
+    if test.lineageError then
+      exportErr = test.lineageError
+    elseif test.tooManySupports then
       exportErr = "Remove a socketed gem before exporting. A skill can hold only 5."
     elseif #entries > 0 and appliedItemCount == 0 then
       exportErr = "None of the items could be worn"
@@ -3744,22 +3822,26 @@ local function exportPoe2BuildPayload(req)
   local function includeTriggeredGems(entry, grp)
     local trigger = triggerOf(grp)
     if not trigger or not trigger.gemData.gameId then return end
-    local stockId = entry.id
     entry.id, entry.additional_text = trigger.gemData.gameId, activeGemText(trigger)
-    local sockets = {}
+    local sockets, children = {}, {}
     for _, gem in ipairs(grp.gemList) do
       if gem ~= trigger and not isSupportGem(gem.gemData) and gem.gemData.gameId then
-        table.insert(sockets, { id = gem.gemData.gameId, additional_text = activeGemText(gem) })
+        if gem.enabled == false then
+          -- Stock ImportSkills enables every socket. Keep alternates in the
+          -- trigger's notes so importing the plan cannot switch them on.
+          entry.additional_text = (entry.additional_text or "") .. "\nSwitched off: " .. gemInstanceName(gem)
+            .. " (" .. (activeGemText(gem) or "") .. ")"
+        else
+          table.insert(children, gem.gemData.gameId)
+          table.insert(sockets, { id = gem.gemData.gameId, additional_text = activeGemText(gem) })
+        end
       end
     end
     if #sockets > 0 then
-      local childId = sockets[1].id
-      for _, child in ipairs(sockets) do
-        if child.id == stockId then childId = stockId end
-      end
+      table.sort(children)
       for _, support in ipairs(entry.support_skills or {}) do table.insert(sockets, support) end
       entry.support_skills = sockets
-      return childId
+      return children
     end
   end
   local entriesPerId, exportedCount = {}, 0
@@ -3768,14 +3850,18 @@ local function exportPoe2BuildPayload(req)
     if gid ~= "" then
       exportedCount = exportedCount + 1
       local entry = baseObj.skills[exportedCount]
-      local childId
+      local children
       if entry and entry.id == gid then
-        childId = includeTriggeredGems(entry, grp)
+        children = includeTriggeredGems(entry, grp)
         gid = entry.id
       end
-      local key = gid .. ":" .. (childId or "")
+      local key = gid .. ":" .. table.concat(children or {}, ":")
       entriesPerId[key] = (entriesPerId[key] or 0) + 1
-      exportedByGroup[grpIdx] = { group = grp, id = gid, childId = childId, occurrence = entriesPerId[key] }
+      local socketIds = {}
+      for _, socket in ipairs(entry and entry.support_skills or {}) do
+        table.insert(socketIds, type(socket) == "table" and socket.id or socket)
+      end
+      exportedByGroup[grpIdx] = { group = grp, id = gid, children = children, occurrence = entriesPerId[key], socketIds = socketIds }
       local fullLabel, shortLabel = formatGroupSkillLabels(grp, num(grp.mainActiveSkill, 1))
       rememberName(fullLabel, grpIdx)
       rememberName(shortLabel, grpIdx)
@@ -3967,13 +4053,26 @@ local function exportPoe2BuildPayload(req)
     end
     local g = supportByName[row.name:lower()]
     local limit = lineageLimit(g)
-    if limit and target and lineageUses(g) + (plannedUses[g] or 0) >= limit then
+    local replaces = g and idsToReplace(g, row.replaces)
+    local sockets = target and target.socketIds
+    local replaceAt
+    for _, id in ipairs(replaces or {}) do
+      replaceAt = isValueInTable(sockets or {}, id)
+      if replaceAt then break end
+    end
+    -- For merges only the destination knows which sockets and copies are free.
+    local placing = not req.destinationTree and g and sockets and not isValueInTable(sockets, g.gameId)
+      and (replaceAt or #sockets < MAX_SUPPORTS)
+    if placing and limit and lineageUses(g) + (plannedUses[g] or 0) >= limit then
       table.insert(skippedSupports, { name = row.name, targetSkill = targetSkillName, reason = "Lineage support limit: " .. limit })
     elseif g and target and not canSupportGroup(g, target.group, target.id) then
       table.insert(skippedSupports, { name = row.name, targetSkill = targetSkillName, reason = "This support does not work with the selected skill." })
     elseif g and target then
-      plannedUses[g] = (plannedUses[g] or 0) + 1
-      table.insert(supportChildren, target.childId or "")
+      if placing then
+        sockets[replaceAt or #sockets + 1] = g.gameId
+        plannedUses[g] = (plannedUses[g] or 0) + 1
+      end
+      table.insert(supportChildren, target.children or "")
       table.insert(addedSupports, {
         lineage_limit = limit,
         id = g.gameId,
@@ -3982,7 +4081,7 @@ local function exportPoe2BuildPayload(req)
         target_skill_name = targetSkillName ~= "" and targetSkillName or nil,
         target_skill_group_index = targetGroupIdx or nil,
         target_skill_occurrence = target.occurrence,
-        replaces_ids = idsToReplace(g, row.replaces),
+        replaces_ids = replaces,
         additional_text = stripMarkupBraces(note ~= "" and ("PoE2 Companion: " .. note) or "PoE2 Companion Recommended Support"),
       })
     else
@@ -4112,7 +4211,14 @@ while true do
           local okLab, labErr = pcall(function()
             local goal = tostring(req.farmingGoal or "balanced"):lower()
             applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
-            local _, _, skillName = activateBestSubSkillForGroup(primaryGroup, primaryGroup == targetGroups[1] and named and named[1] or nil)
+            local primaryPos
+            for pos, idx in ipairs(targetGroups) do
+              if idx == primaryGroup then
+                primaryPos = pos
+                if named and named[pos] then break end
+              end
+            end
+            local _, _, skillName = activateBestSubSkillForGroup(primaryGroup, named and named[primaryPos])
             local warnings = readPobWarnings()
             local mechanicProfile = buildMechanicProfile(build.calcsTab.mainOutput, req)
             local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
@@ -4143,7 +4249,7 @@ while true do
             -- Multi-skill rotation support scan (for 2nd-4th checked Main Damage Skills!)
             local additionalSkillSupports = {}
             for pos, gIdx in ipairs(targetGroups) do
-              if gIdx ~= activeGroupIdx or (pos > 1 and named and named[pos]) then
+              if gIdx ~= activeGroupIdx or (pos ~= primaryPos and named and named[pos]) then
                 activateBestSubSkillForGroup(gIdx, named and named[pos])
                 local subProf = buildMechanicProfile(build.calcsTab.mainOutput, req)
                 local subCalc, subBase = build.calcsTab:GetMiscCalculator()

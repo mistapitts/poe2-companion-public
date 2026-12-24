@@ -95,17 +95,18 @@ test('RC22 ordinary traps and cries do not become containers, disabled spells oc
   assert.match(result.warnings.join(), /6 socketed gems.*only 5/);
 });
 
-test('RC22 export follows Comet in reordered trigger groups and in stock PoB2 child-only files', { skip }, async () => {
+test('RC22 export follows Comet in reordered triggers and skips ambiguous stock child-only files', { skip }, async () => {
   const xml = buildXml({ groups: [group('Cast on Critical', 'Comet'), group('Cast on Critical', 'Spark')] })
     .replaceAll('mainActiveSkill="1"', 'mainActiveSkill="2"');
   const result = await engine.exportPoe2Build(xml, { selectedSupports: [{ name: 'Elemental Penetration', socketGroupIndex: 1 }] });
   assert.ok(result.ok, result.error);
   const [comet, spark] = result.fullBuildObj.skills;
-  for (const skills of [[spark, comet], [{ id: comet.support_skills[0].id }]]) {
-    const { merged, counts } = mergeAdditionsIntoBuildJson({ skills }, result.addedEntries);
-    assert.equal(counts.addedSupports, 1);
-    assert.equal(merged.skills.at(-1).support_skills.at(-1).id, result.addedEntries.supports[0].id);
-  }
+  const { merged, counts } = mergeAdditionsIntoBuildJson({ skills: [spark, comet] }, result.addedEntries);
+  assert.equal(counts.addedSupports, 1);
+  assert.equal(merged.skills.at(-1).support_skills.at(-1).id, result.addedEntries.supports[0].id);
+  const bare = mergeAdditionsIntoBuildJson({ skills: [{ id: comet.support_skills[0].id }] }, result.addedEntries);
+  assert.equal(bare.counts.addedSupports, 0);
+  assert.equal(bare.counts.skippedSupports, 1);
 });
 
 test('RC22 Lineage limits apply across What-If edits, export selections and existing destination sockets', { skip }, async () => {

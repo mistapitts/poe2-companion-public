@@ -105,9 +105,24 @@ function findTargetSkill(skills, { skillId, childId, label, group, occurrence })
     .filter(({ index }) => current.has(skills[index]));
   let same = candidates.filter((entry) => !skillId || entry.id === skillId);
   if (childId) {
-    same = same.filter(({ index }) => activeSockets(skills[index]).some((socket) => normalizeSupportId(socket) === childId));
-    // Stock PoB2 can export the selected spell itself as the skill.
-    if (!same.length) same = candidates.filter((entry) => entry.id === childId);
+    // The worker numbers occurrences within a trigger and its complete set of
+    // spells. Prefer that set, then a unique closest match in an edited plan.
+    // A bare spell has no evidence that it belongs to this trigger.
+    const wanted = new Set([childId].flat());
+    const matches = same.map((entry) => {
+      const ids = activeSockets(skills[entry.index]).map(normalizeSupportId);
+      const shared = ids.filter((id) => wanted.has(id)).length;
+      const extra = ids.filter((id) => /(?:^|\/)SkillGem/.test(id) && !wanted.has(id)).length;
+      return { ...entry, shared, extra };
+    }).filter((entry) => entry.shared);
+    if (matches.length) {
+      const best = Math.max(...matches.map((entry) => entry.shared));
+      const fewest = Math.min(...matches.filter((entry) => entry.shared === best).map((entry) => entry.extra));
+      same = matches.filter((entry) => entry.shared === best && entry.extra === fewest);
+      if (same.length > 1 && (best !== wanted.size || fewest) && !same.some((entry) => entry.group && entry.group === group)) {
+        return { reason: `It is unclear which ${label} skill in this file is meant.` };
+      }
+    } else same = [];
   }
   if (!same.length) return { reason: `This file has no ${label} skill.` };
   const nth = skillId && occurrence ? same[occurrence - 1] : null;
@@ -136,7 +151,7 @@ function finalPhase(list, parent) {
   // A lone leveling interval beside permanent entries instead expires before the end.
   const staged = entries.some((p) => p?.level_interval?.[1] > 0 && p.level_interval[1] < finite);
   const later = entries.some((p) => p?.level_interval?.[0] > finite);
-  const last = staged && !later ? finite : limit || (open || parent ? Math.max(100, finite) : finite);
+  const last = limit || (staged && !later ? finite : open || parent ? Math.max(100, finite) : finite);
   let first = Number(parent?.level_interval?.[0]) || 1;
   for (const p of entries) {
     const [start, end] = Array.isArray(p?.level_interval) ? p.level_interval : [];
@@ -159,6 +174,44 @@ function activeSockets(skill) {
   const sockets = listOf(skill?.support_skills);
   const phase = finalPhase(sockets, skill);
   return sockets.filter((socket) => !phase || !socket?.level_interval?.[1] || socket.level_interval[1] >= phase[0]);
+}
+
+// Check each interval boundary. A support is only in use while its parent
+// skill is active, and a helmet bonus only applies while it is equipped.
+function lineageConflict(build, id, target, phase) {
+  const start = (entry) => Number(entry?.level_interval?.[0]) || 1;
+  const end = (entry) => Number(entry?.level_interval?.[1]) || Infinity;
+  const first = Math.max(start(target), phase?.[0] || 1);
+  const last = Math.min(end(target), phase?.[1] || Infinity);
+  const changes = new Map([[first, 0]]);
+  function interval(from, to, delta) {
+    from = Math.max(first, from);
+    if (from > Math.min(last, to)) return;
+    changes.set(from, (changes.get(from) || 0) + delta);
+    if (to < last) changes.set(to + 1, (changes.get(to + 1) || 0) - delta);
+  }
+  for (const skill of build.skills) {
+    if (skill?.enabled === false) continue;
+    for (const socket of listOf(skill?.support_skills)) {
+      if (socket?.enabled !== false && normalizeSupportId(socket) === id) {
+        interval(Math.max(start(skill), start(socket)), Math.min(end(skill), end(socket)), 1);
+      }
+    }
+  }
+  for (const slot of build.inventory_slots) {
+    if (slot?.inventory_id !== 'Helm1' || slot.enabled === false) continue;
+    // PoB2 writes a formatted item header. Player-authored plans may use unique_name.
+    const text = String(slot.additional_text || '').replace(/<[^>]*>|[{}]/g, '').trim();
+    if (!/^Solus Ipse$/i.test(slot.unique_name || text.split(/\r?\n/)[0].trim())) continue;
+    const bonus = /an additional copy of each Lineage Support Gem/i.test(text) ? 1 : 2;
+    interval(start(slot), end(slot), -bonus);
+  }
+  let usedMinusBonus = 0;
+  for (const level of [...changes.keys()].sort((a, b) => a - b)) {
+    usedMinusBonus += changes.get(level);
+    if (usedMinusBonus >= 1) return level;
+  }
+  return null;
 }
 
 function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
@@ -286,11 +339,6 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       skip(`${label} already has it in this file.`);
       continue;
     }
-    if (s.lineage_limit && finalEntries(out.skills).flatMap(activeSockets)
-      .filter((socket) => normalizeSupportId(socket) === sid).length >= s.lineage_limit) {
-      skip(`Lineage support limit: ${s.lineage_limit}.`);
-      continue;
-    }
     const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';
     const entry = note || supportPhase
       ? { id: sid, ...(note && { additional_text: note }), ...(supportPhase && { level_interval: supportPhase }) } : sid;
@@ -300,6 +348,15 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     const replacedId = listOf(s.replaces_ids).find((id) => placeOf(id) >= 0);
     if (addedHere.has(replacedId)) {
       skip(`${label} takes only one of these, and ${addedHere.get(replacedId)} was added first.`);
+      continue;
+    }
+    if (!replacedId && activeSupports.length >= MAX_SUPPORTS) {
+      skip(`${label} already has ${MAX_SUPPORTS} supports in this file.`);
+      continue;
+    }
+    const conflict = s.lineage_limit && lineageConflict(out, sid, targetSkill, supportPhase);
+    if (conflict) {
+      skip(`Lineage support limit reached at level ${conflict} in this file.`);
       continue;
     }
     if (replacedId) {
@@ -313,11 +370,8 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       } else {
         targetSkill.support_skills[index] = entry;
       }
-    } else if (activeSupports.length < MAX_SUPPORTS) {
-      targetSkill.support_skills.push(entry);
     } else {
-      skip(`${label} already has ${MAX_SUPPORTS} supports in this file.`);
-      continue;
+      targetSkill.support_skills.push(entry);
     }
     addedHere.set(sid, String(s.name || sid));
     addedSupports += 1;

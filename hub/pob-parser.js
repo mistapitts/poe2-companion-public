@@ -628,10 +628,19 @@ function weaponNeededBySkill(text) {
   return '';
 }
 
+function hasThirdWeaponSet(build) {
+  return build?.passiveNodes?.some((id) => String(id) === '50042');
+}
+
+function availableGear(build) {
+  const third = hasThirdWeaponSet(build);
+  return Object.entries(build?.equipped || {}).filter(([slot]) => third || !/ Set 3$/.test(slot)).map(([, item]) => item);
+}
+
 /** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
 function mainWeaponSet(build) {
   const eq = build?.equipped || {};
-  const unlocked = (number) => number !== 3 || build?.passiveNodes?.some((id) => String(id) === '50042');
+  const unlocked = (number) => number !== 3 || hasThirdWeaponSet(build);
   const sets = [
     [eq['Weapon 1'] || eq['Main Hand'], eq['Weapon 2'] || eq['Off Hand']],
     [eq['Weapon 1 Swap'], eq['Weapon 2 Swap']],
@@ -689,7 +698,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
   const wp = detectEquippedWeaponProfile(build);
   const skillText = wp.skillText;
   // Inspect ONLY offensive weapon/damage mods (NEVER defensive elemental resistance affixes!) so a pure Physical build wearing Lightning Res rings doesn't get Shock/Lightning runes!
-  const offensiveGearText = Object.values(build?.equipped || {})
+  const offensiveGearText = availableGear(build)
     .flatMap((it) => it?.mods || [])
     .filter((m) => !/\bresistance\b/i.test(String(m || '')) && /(?:damage|shock|ignite|freeze|chill|bleed|poison|wither|spell|attack|skill)/i.test(String(m || '')))
     .join(' ')
@@ -1137,7 +1146,10 @@ function countHybridLines(lines) {
         const separateDefences = defence.test(flat) && defence.test(second);
         const separateResists = /^to maximum \w+ resistance$/.test(flat) && /^to \w+ resistance$/.test(second);
         const weaponRolls = flat === 'increased physical damage' && second === 'to accuracy rating';
-        if (resourcePair || sameDefence || separateDefences || separateResists || weaponRolls) continue;
+        // PoB2's highest local defence/Life hybrid rolls 42% and 49 Life.
+        const separateLife = /^increased (?:armour|evasion rating|energy shield)$/.test(flat) && second === 'to maximum life'
+          && (lines[i].roll > 42 || lines[i + 1]?.roll > 49);
+        if (resourcePair || sameDefence || separateDefences || separateResists || weaponRolls || separateLife) continue;
       }
       if (signature.length > length && signature.every((text, j) =>
         lines[i + j]?.kind === lines[i].kind && lines[i + j]?.text === text)) length = signature.length;
@@ -1270,7 +1282,7 @@ function parsePobItemBlock(rawBody = '') {
     if (!isImplicit && /\{custom\}/i.test(line)) {
       const text = cleaned.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?%?/g, '').replace(/\s+/g, ' ').trim();
       const kind = line.match(/\{(?:desecrated|bloodmarked)\}/i)?.[0]?.toLowerCase() || '';
-      customLines[mods.length] = { kind, text };
+      customLines[mods.length] = { kind, text, roll: Number(cleaned.match(/\d+/)?.[0]) };
       customAffixes++;
     }
     mods.push(cleaned);
@@ -2690,7 +2702,7 @@ function analyzeBuild(build, { focusTick = 4, budget = '1-5 div', league = 'Conq
   }
 
   // 5. Easy Crafts on Equipped Gear (Open Affix Slots, Missing Quality, Empty Rune Sockets!)
-  const gearSlots = Object.values(build.equipped || {});
+  const gearSlots = availableGear(build);
   for (const item of gearSlots) {
     if (!item) continue;
     const locked = Boolean(item.corrupted || item.mirrored || item.sanctified || item.unmodifiable);
@@ -3359,7 +3371,8 @@ const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|
  * Only what the text itself calls free, or prices at zero, is free, and `isUnclear` if it takes that back again.
  */
 function readCostParts(raw) {
-  const text = plainNumbers(raw);
+  // Start a separate price before the quantity, so "each" only applies to this material.
+  const text = plainNumbers(raw).replace(/(?:[,;]|\bwith\b)\s*(?=\d{1,2}(?:\s*[x×]\s*\d|\s+(?:[\w'-]+\s+)*(?:runes?|omens?|essences?)\s+(?:at|for|@)))/gi, ' + ');
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
   for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
@@ -3371,7 +3384,7 @@ function readCostParts(raw) {
   }
   return [...cuts, [text.length, text.length]].map(([end], i) => text.slice(i ? cuts[i - 1][1] : 0, end).trim()).filter((part) => /[a-z\d]/i.test(part)).map((whole) => {
     const part = whole.split('(').length === whole.split(')').length ? whole : whole.replace(/[()]/g, '').trim();
-    const units = part.match(/\b(\d{1,2})\s+(?:runes?|omens?|essences?)\s+(?:at|for|@)\s*[\d.]+\s*\w+\s+each\b/i);
+    const units = part.match(/\b(\d{1,2})\s+(?:[\w'-]+\s+)*(?:runes?|omens?|essences?)\s+(?:at|for|@)\s*[\d.]+\s*\w+\s+each\b/i);
     const times = Number(units?.[1] || part.match(/(?:^|\s)(\d{1,2})\s*[x\u00d7]\s*(?=[~\d.])/i)?.[1] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?!\s*[a-z])/i)?.[1] || 1);
     const single = readCostText(part);
     const prices = [...(single ? [{ amount: single.amount, currency: single.currency }] : []), ...pricesInText(part, COST_CURRENCIES)].filter(({ amount }) => amount > 0).map((price) => ({ ...price, amount: price.amount * times }));
@@ -3380,7 +3393,7 @@ function readCostParts(raw) {
       const isOpen = /[+>\u2265]|\b(?:or|and) (?:more|up|above|over)\b|\bupwards?\b|\bat least\b|\bminimum\b/i.test(part) || (!units && /\beach\b/i.test(part)) || (!isRange && /\bfrom\b/i.test(part));
       return { text: part, prices, isOpen };
     }
-    const isZero = /^\W*0+(?:\.0+)?(?![\d.])/.test(part) && !/[1-9]/.test(part);
+    const isZero = (/^\W*0+(?:\.0+)?(?![\d.])/.test(part) || pricesInText(part, COST_CURRENCIES).some((p) => p.amount === 0)) && !/[1-9]/.test(part);
     const isCalledFree = isZero || (/\bfree\b|\bno cost\b|\bcosts? nothing\b/i.test(part) && !/\d/.test(part));
     return { text: part, isFree: isCalledFree && !UNCLEAR_COST_RE.test(part), isUnclear: isCalledFree && UNCLEAR_COST_RE.test(part) };
   });
@@ -3435,11 +3448,6 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     // The purchase itself has to be the finished item, not an ingredient used to finish it.
     if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\s+(?:(?:a|an|the|it|already|fully|pre)[- ]+)*(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
     const label = all.slice(0, start);
-    const totals = pricesInText(inner, COST_CURRENCIES);
-    if (/\btotal\b/i.test(inner) && totals.length === 1) {
-      const amounts = readCostParts(label).map((part) => dearest(part.prices || []));
-      if (Math.abs(sumOf(amounts) / inBudgetCurrency(totals[0]) - 1) < 0.02) return '';
-    }
     const parts = readCostParts(inner.replace(/,\s*(?=[a-z ]+[\d.])/gi, ' + '));
     if (!first || !parts.every((part) => part.prices)) return whole;
     const describesPurchase = parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)
@@ -3456,8 +3464,19 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
    * crafting", and `unknown` are the parts without a price. `cost` is all of it, or NaN if that cannot be said.
    */
   const readPlannedPrices = (item) => {
-    const text = withoutBreakdown(withoutConversions(item.estimatedCost)).trim();
+    const raw = withoutConversions(item.estimatedCost).trim();
+    // A trailing total includes the purchase and all listed materials. Reserve only
+    // the difference for crafting costs that were not individually priced.
+    const suffix = raw.match(/[(=,]\s*~?[\d.]+k?\s*[a-z]+(?: orbs?)?\s+total\b[^()\d]*\)?\s*$/i);
+    const total = suffix && pricesInText(raw.slice(0, suffix.index), COST_CURRENCIES).length
+      ? pricesInText(suffix[0], COST_CURRENCIES)[0] : null;
+    const text = withoutBreakdown(total ? raw.slice(0, suffix.index) : raw).trim();
     const allParts = readCostParts(text);
+    if (total) {
+      const listed = sumOf(allParts.filter((part) => !part.isFree).map((part) => dearest(part.prices || [])));
+      const extra = inBudgetCurrency(total) - listed;
+      if (extra > 1e-9) allParts.push({ text: priceText(extra, budget.currency) + ' crafting', prices: [{ ...budget, amount: extra }] });
+    }
     const parts = allParts.filter((part) => !part.isFree);
     // A zero-price base already in the player's inventory needs no purchase.
     if (parts.length && allParts[0]?.isFree && /\b(?:already owned|owned base|already own it|in (?:my|your) stash)\b/i.test(allParts[0].text)) {
@@ -3488,7 +3507,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       extrasText: rest.map((part) => ` + ${part.text}`).join(''),
       cost: rest.length ? { ...budget, amount: unknown.length ? NaN : sumOf([own, ...extras]) } : own,
       // Room for crafting may only be left if the search does not take all that the plan allows.
-      highest: unknown.length && estimate ? estimate : dearest([asked, estimate]),
+      highest: (total || unknown.length) && estimate ? estimate : dearest([asked, estimate]),
       openPrices: itself?.isOpen ? itself.prices : [],
     };
   };

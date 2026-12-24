@@ -233,7 +233,8 @@ function isKeptSlot(build, playstyle, slot) {
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
     // The other hand's qualifier scopes its whole item, up to the next list separator.
-    kept = kept.replace(/\b(?:(?:off|main)[- ]?hand|weapon [12])\b[^,;&+/\n]*?(?=\band\b|\bor\b|[,;&+/\n]|$)/g, ' ');
+    kept = kept.split(/[.,;!?&+/\n]|\b(?:with|plus|as well as|and|or|also|too)\b/)
+      .filter((part) => !/\b(?:(?:off|main)[- ]?hand|weapon [12])\b/.test(part)).join(' ');
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
     if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;

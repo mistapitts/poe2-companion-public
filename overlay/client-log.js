@@ -406,7 +406,15 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   get waitingForLog() {
-    return Boolean(this._isTailMissing);
+    return Boolean(this._isTailMissing || (!this.filePath && this._lastFilePath));
+  }
+
+  get guideVisits() {
+    return this._visits.slice();
+  }
+
+  get guideVisitOffset() {
+    return this._visits.at(-1)?.offset;
   }
 
   matchesGuideSession(session) {
@@ -485,12 +493,19 @@ class ClientLogWatcher extends EventEmitter {
     this._rewards = [];
     this._rewardedName = '';
     this._zones = [];
+    this._visits = [];
     this._usedBooks = new Set(); // reward ids of the zones in which a +2 book was used
     this._leftBooks = new Set(); // and of those that were left without using one
   }
 
   /** `zone` is where the player went, `from` where they were. */
-  _noteZone(zone, from) {
+  _noteZone(zone, from, offset) {
+    // A click belongs to a particular visit. Byte offsets survive a restart
+    // and distinguish a return trip from the original entry in this login.
+    if (zone !== from) {
+      this._visits.push({ zone, offset });
+      if (this._visits.length > MAX_ZONES_PER_LOGIN) this._visits.shift();
+    }
     // In the order of the latest visit, like the saved ones: the guide follows the zone that was visited last.
     this._zones = [...this._zones.filter((visited) => visited !== zone), zone].slice(-MAX_ZONES_PER_LOGIN);
     const bookLeft = zone !== from && PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD[from.toLowerCase()];
@@ -810,6 +825,7 @@ class ClientLogWatcher extends EventEmitter {
   _parseChunk(text, initial, unnamedReason = '', byteOffset = 0) {
     const before = this.character;
     const previousAreaId = this.currentAreaId;
+    const previousVisit = this.guideVisitOffset;
     let resetReason = unnamedReason;
     let loggedOut = false;
     let zone = '';
@@ -874,7 +890,7 @@ class ClientLogWatcher extends EventEmitter {
       if (entered) {
         if (this._pendingAreaId || entered !== (zone || this.currentZone)) this.currentAreaId = this._pendingAreaId;
         this._pendingAreaId = '';
-        this._noteZone(entered, zone || this.currentZone);
+        this._noteZone(entered, zone || this.currentZone, byteOffset + end);
         zone = entered;
       }
       const here = zone || this.currentZone;
@@ -918,7 +934,8 @@ class ClientLogWatcher extends EventEmitter {
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
-    if (here && (here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken)) {
+    if (here && (here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken
+      || (!now && previousVisit !== this.guideVisitOffset))) {
       this.currentZone = here;
       this.emit('zone', { zone: here, initial });
     }

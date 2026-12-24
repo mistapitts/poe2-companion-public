@@ -1179,7 +1179,8 @@ class Poe2TradeClient {
         const own = (parsedItem.mods || []).filter((row) => row.tradeStatId === id);
         for (const key of ['min', 'max']) {
           const bounds = rolls.map((row) => row[key]).filter((v) => v !== '' && v != null && Number.isFinite(Number(v)));
-          if (bounds.length) mod[key] = bounds.reduce((sum, v) => sum + Number(v), 0);
+          if (key === 'max' && bounds.length < rolls.length) delete mod.max;
+          else if (bounds.length) mod[key] = bounds.reduce((sum, v) => sum + Number(v), 0);
         }
         if (own.length === rolls.length && own.every((row, i) => row.value > 0 && Number(rolls[i].min) === row.suggestedMin)) {
           mod.min = suggestedMinimum(own.reduce((sum, row) => sum + row.value, 0));

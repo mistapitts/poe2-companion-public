@@ -873,11 +873,13 @@
           }
         });
       });
-      $('build-exp-existing-select')?.addEventListener('change', clearDrawerResult);
-      $('build-exp-new-name')?.addEventListener('input', clearDrawerResult);
+      let destinationRevision = 0;
+      const changeDestination = () => { destinationRevision++; clearDrawerResult(); };
+      $('build-exp-existing-select')?.addEventListener('change', changeDestination);
+      $('build-exp-new-name')?.addEventListener('input', changeDestination);
       drawer.querySelectorAll('input[name="build-exp-mode"]').forEach((r) => {
         r.addEventListener('change', () => {
-          clearDrawerResult();
+          changeDestination();
           const isMerge = r.value === 'merge' && r.checked;
           $('build-exp-new-row')?.classList.toggle('hidden', isMerge);
           $('build-exp-merge-row')?.classList.toggle('hidden', !isMerge);
@@ -916,6 +918,7 @@
         ++drawerRequest; // Invalidate pending file lists so they cannot detach the save result.
         drawerResult = null;
         const selection = selectionKey();
+        const savingDestination = destinationRevision;
         let saved = false;
         bState.exportingBuild = true;
         $('build-exp-save-btn').disabled = true;
@@ -974,7 +977,8 @@
         } finally {
           bState.exportingBuild = false;
           if (!drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
-            drawerResult = {
+            if (savingDestination !== destinationRevision) clearDrawerResult();
+            else drawerResult = {
               character: drawerChar, selection, saved,
               status: statusEl?.textContent || '',
               skipped: skippedEl && !skippedEl.classList.contains('hidden') ? skippedEl.innerHTML : '',

@@ -1224,6 +1224,7 @@ function readAskHotkeys(hotkeys, customizedBefore) {
 function toPageConfig(cfg, keys) {
   return {
     ...cfg,
+    ...(cfg.guideEdits && logWatcher && { guideVisits: logWatcher.guideVisits }),
     hotkeys: { ...cfg.hotkeys, priceCheck: keys.priceCheck },
     poe2WasdDetected: movesWithWasd,
     effectivePriceCheckHotkey: keys.priceCheck,
@@ -1721,7 +1722,12 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
       path: exePath,
       args: ['--autostart'],
     });
-    if (process.platform === 'win32' && app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).openAtLogin !== Boolean(enabled)) return false;
+    if (process.platform === 'win32') {
+      const { openAtLogin, launchItems } = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] });
+      if (openAtLogin !== Boolean(enabled)) return false;
+      if (enabled && Array.isArray(launchItems) && !launchItems.some((item) =>
+        item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart') && item.enabled !== false)) return false;
+    }
     appliedAutoStart = Boolean(enabled);
     return true;
   } catch {
@@ -1907,7 +1913,8 @@ async function initializeAcceptedServices(cfg) {
   logWatcher.on('zone', ({ zone, initial }) => {
     if (logWatcher.guideSession && !loadClientConfig().guideSession) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
-    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId) });
+    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
+      ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset }) });
   });
   logWatcher.on('game-language', ({ english }) => {
     const title = 'Path of Exile 2 Is Not Set to English';
@@ -1934,7 +1941,14 @@ async function initializeAcceptedServices(cfg) {
       const same = logWatcher.matchesGuideSession(guideEdits.session);
       const actions = guideEdits.actions.flatMap(({ waiting, moves, ...action }) => {
         if (!moves) return same || waiting ? [action] : [];
-        const kept = moves.filter((move) => same || move.waiting).map(({ waiting, ...move }) => move);
+        const kept = moves.filter((move) => same || move.waiting).map(({ waiting, ...move }) => {
+          if (!same) {
+            delete move.checkedRewards;
+            delete move.visitOffset;
+            move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
+          }
+          return move;
+        });
         return kept.length ? [{ ...action, moves: kept }] : [];
       });
       patch.guideEdits = actions.length ? { session: guideSession, actions } : null;
@@ -1962,7 +1976,8 @@ async function initializeAcceptedServices(cfg) {
       ...(isNewLogin && !initial ? endLogin(loadClientConfig(), strangers) : {}),
     });
     sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
-    latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason };
+    latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason,
+      ...(!logWatcher.currentZone && (initial || reason === 'source-lost') && { clearZone: true }) };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
   logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [] }) => {
@@ -2075,7 +2090,8 @@ function registerAcceptedRuntimeIpc() {
     const cfg = loadClientConfig();
     sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
-      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId) });
+      sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId),
+        ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset }) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));

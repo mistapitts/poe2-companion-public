@@ -127,6 +127,10 @@ function localServerBaseUrl(rawUrl) {
   return url;
 }
 
+function nativeOllamaBase(base) {
+  return base.replace(/\/(?:v1|api)$/i, '') + '/api';
+}
+
 function explicitLocalFallback(raw, base) {
   const literal = String(raw || '').trim().replace(/\/+$/, '');
   if (!/\/(?:models|chat\/completions|ollama|api)$/i.test(literal)) return '';
@@ -360,8 +364,8 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       }
       if (res.ok) {
         const data = await res.json();
-        const rows = data.data || data.models || [];
-        if (rows.length) {
+        const rows = data.data || data.models;
+        if (Array.isArray(rows)) {
           return rows.map((m) => {
             const id = m.id || m.name || m.model;
             return { id, label: id, description: 'Local Server' };
@@ -372,8 +376,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       if (err.localError) throw err;
       // Fall back to Ollama native /api/tags
     }
-    const nativeBase = base.replace(/\/(?:v1|api)$/i, '');
-    const res2 = await fetchFrom(meta, `${nativeBase}/api/tags`, {}, { fetchImpl, baseUrl });
+    const res2 = await fetchFrom(meta, nativeOllamaBase(base) + '/tags', { headers }, { fetchImpl, baseUrl });
     if (!res2.ok) {
       throw new Error(`Could not connect to local AI server at ${base}. Make sure Ollama or LM Studio is running.`);
     }
@@ -684,9 +687,23 @@ async function callAiProvider({
   try {
     data = await requestReply(meta, request);
   } catch (err) {
-    const alternate = provider === 'ollama' && missingLocalRoute(err.status, err.detail) && explicitLocalFallback(baseUrl, localServerBaseUrl(baseUrl));
-    if (alternate) {
-      data = await requestReply(meta, { ...request, url: alternate + '/chat/completions' });
+    if (provider === 'ollama' && missingLocalRoute(err.status, err.detail)) {
+      const base = localServerBaseUrl(baseUrl);
+      const alternate = explicitLocalFallback(baseUrl, base);
+      if (alternate) {
+        try {
+          data = await requestReply(meta, { ...request, url: alternate + '/chat/completions' });
+        } catch (fallbackError) {
+          if (!missingLocalRoute(fallbackError.status, fallbackError.detail)) throw fallbackError;
+        }
+      }
+      if (!data) {
+        const user = { role: 'user', content: effectiveUserPrompt };
+        if (imgs.length) user.images = imgs.map((img) => img.data);
+        const native = await requestReply(meta, { ...request, url: nativeOllamaBase(base) + '/chat',
+          body: { model: chosenModel, stream: false, messages: [body.messages[0], user], options: { temperature: 0.25 } } });
+        data = { choices: [{ message: native.message, finish_reason: native.done_reason }] };
+      }
     } else {
       // OpenRouter reserves credit for the longest reply. A smaller balance may cover a shorter one.
       if (provider !== 'openrouter' || err.status !== 402) throw err;

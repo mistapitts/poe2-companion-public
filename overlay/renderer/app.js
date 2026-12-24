@@ -1054,7 +1054,7 @@ async function persistUnnamedActions() {
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
-      await assignUnnamedActions(cfg.autoCharacter.name, []);
+      await assignUnnamedActions(cfg.autoCharacter.name);
     }
   } catch {
     showToast('Guide Save Failed', 'Windows blocked saving these changes. Try again before closing Companion.');
@@ -1082,11 +1082,13 @@ function progressInZone(progress, guide) {
     visitedZones: [...(progress.visitedZones || []), guide.name] };
 }
 
-async function assignUnnamedActions(name, zones) {
+async function assignUnnamedActions(name, zonesSinceLogin = []) {
   if (!isRealCharacterName(name) || !unnamedActions.size) return;
   const key = name.trim().toLowerCase();
   const saved = state.clientConfig?.characterProgress?.[key];
   const questPatch = {};
+  const visits = state.clientConfig?.guideVisits;
+  const zones = visits?.map((visit) => visit.zone) || zonesSinceLogin;
   let lastZone;
   const moves = unnamedActions.get('quest')?.moves || [];
   for (const { delta, zone, owner, checkedRewards, rewards } of moves) {
@@ -1100,9 +1102,12 @@ async function assignUnnamedActions(name, zones) {
     lastZone = guide?.name;
   }
   // Preserve travel after the final click, even if the player has since gone back to town.
-  if (moves.length && lastZone) {
-    const index = zones.findLastIndex((zone) => findCampaignZoneByName(zone)?.name === lastZone);
-    const later = index >= 0 ? zones.slice(index + 1) : [];
+  if (moves.length) {
+    const click = moves.at(-1);
+    const index = zones.findIndex((zone) => zone === click.zone || (lastZone && findCampaignZoneByName(zone)?.name === lastZone));
+    const later = visits && click.visitOffset != null
+      ? visits.filter(({ offset }) => offset > click.visitOffset).map(({ zone }) => zone)
+      : zones.slice(index + 1);
     for (const zone of later) {
       const advanced = progressInZone({ ...saved, ...questPatch }, findCampaignZoneByName(zone));
       if (advanced.questProgressOrder > (questPatch.manualStepOrder || questPatch.questProgressOrder || 0)) {
@@ -1379,6 +1384,7 @@ async function nudgeQuestStep(delta) {
   const click = {
     id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
     zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
+    visitOffset: state.currentZoneUnconfirmed ? state.guideVisitOffset : undefined,
     // Replay on the actual character with only the reward choices in effect at this click.
     owner: getManualCharKey(),
     checkedRewards: progress.checkedRewards,
@@ -4329,11 +4335,19 @@ const AI_FEATURES = ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach'];
 // What the player enters here belongs to the AI platform that was chosen at that moment.
 const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURES.map((fk) => `ai-ov-${fk}-model`)];
 
+function selectedAiModel() {
+  // An empty model in a request would reuse the previous server's saved model.
+  const provider = $('ai-provider-select').value;
+  return $('ai-model-select').value || state.providers.find((p) => p.id === provider)?.defaultModel || '';
+}
+
 function renderModelDropdown() {
   const select = $('ai-model-select');
   const filter = ($('ai-model-filter').value || '').trim().toLowerCase();
   const providerId = $('ai-provider-select').value;
-  const savedModel = state.hubSettings?.keyStatus?.[providerId]?.model || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
+  const newServer = providerId === 'ollama' && $('ai-ollama-url').value.trim() !== (state.hubSettings?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1');
+  const savedModel = newServer ? state.providerModelsCache.ollama?.[0]?.id || ''
+    : state.hubSettings?.keyStatus?.[providerId]?.model || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
   const currentModel = (isEdited('ai-model-select') && select.value) || savedModel;
 
   const list = (state.providerModelsCache[providerId] || []).filter((m) => {
@@ -4831,7 +4845,8 @@ function collectModelCouncilFromEditor() {
 
 async function saveAiSettings() {
   const chosenProvider = $('ai-provider-select').value;
-  const isPlatformEdited = ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const serverEdited = chosenProvider === 'ollama' && isEdited('ai-ollama-url');
+  const isPlatformEdited = serverEdited || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
   const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
   for (const fk of AI_FEATURES) {
@@ -4848,7 +4863,7 @@ async function saveAiSettings() {
   // Only what the player changed: the rest of the form can show something older than what is saved.
   await saveHubSettings({
     aiMode: 'api',
-    ...(isPlatformEdited ? { aiProvider: chosenProvider, aiModel: $('ai-model-select').value } : {}),
+    ...(isPlatformEdited ? { aiProvider: chosenProvider, aiModel: selectedAiModel() } : {}),
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
     ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: $('ai-ollama-url').value.trim() } : {}),
@@ -7059,17 +7074,21 @@ async function init() {
     $('ai-models-status').textContent = '';
     $('ai-setup-status').textContent = '';
     delete state.providerModelsCache.ollama;
+    clearEdits($('ai-direct-panel'), [$('ai-model-select')]);
+    renderModelDropdown();
   });
+  $('ai-api-key-input').addEventListener('input', () => { $('ai-setup-status').textContent = ''; });
   $('ai-test-btn').addEventListener('click', async () => {
     $('ai-test-btn').disabled = true;
     $('ai-setup-status').textContent = 'Testing connection...';
     $('ai-setup-status').classList.remove('hidden');
     const provider = $('ai-provider-select').value;
     const baseUrl = $('ai-ollama-url').value.trim();
-    const current = () => provider === $('ai-provider-select').value && (provider !== 'ollama' || baseUrl === $('ai-ollama-url').value.trim());
+    const rawKey = $('ai-api-key-input').value.trim();
+    const current = () => provider === $('ai-provider-select').value && rawKey === $('ai-api-key-input').value.trim()
+      && (provider !== 'ollama' || baseUrl === $('ai-ollama-url').value.trim());
     try {
-      const rawKey = $('ai-api-key-input').value.trim();
-      const model = $('ai-model-select').value;
+      const model = selectedAiModel();
       const res = await localFetch('/api/providers/test', {
         method: 'POST',
         body: JSON.stringify({
@@ -7587,7 +7606,8 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone, inSafeZone }) => {
+  api.onZoneChanged(({ zone, inSafeZone, visitOffset }) => {
+    state.guideVisitOffset = visitOffset;
     if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;
     state.lastZoneSafety = { zone, inSafeZone };
     // A window that was opened in town did not pause the game. By now the player can be outside.
