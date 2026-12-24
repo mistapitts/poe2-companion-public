@@ -56,3 +56,9 @@ test('detectPoe2LeftPanelFromOcrText detects Stash, Vendor, World Map, Character
   assert.equal(detectPoe2LeftPanelFromOcrText('Treacherous Ground Find the entrance to the Grim Tangle in the Grelwood').open, false);
   assert.equal(detectPoe2LeftPanelFromOcrText('').open, false);
 });
+
+test('WinRT recognizes the open passive tree alongside combat dialogue', () => {
+  const rows = ['PASSI SKILLS', '+ SKILL POItQTS:', 'Weapon Set:', '10 (10)', '10 (10)',
+    'ASCENDANCY POINTS: O', 'p Search here', 'Slimy bastard!'];
+  assert.deepEqual(detectPoe2PausedFromOcrText(rows.join('\n')), { paused: true, reason: 'passive-tree' });
+});

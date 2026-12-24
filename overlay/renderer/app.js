@@ -1149,7 +1149,9 @@ async function assignUnnamedActions(name, zonesSinceLogin = []) {
     const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
     const end = visitBoundary(visits, click);
     for (const offset of click.settledOffsets || []) settledVisits.add(offset);
-    advance(end);
+    // The saved progress already includes the last confirmed visit before
+    // a file lock. Replaying it here would undo a manual Back.
+    if (!click.afterKnownVisit) advance(end);
     cursor = Math.max(cursor, end);
     const base = progressWithPendingRewards(saved, rewards);
     if (owner === key && checkedRewards) base.checkedRewards = checkedRewards;
@@ -1189,6 +1191,10 @@ function applyCharacterUpdate(update) {
     loginGeneration++;
     if (newLogin || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
       settledVisits.clear();
+      cancelPendingQuestDwell();
+      state.lastRecordedZoneKey = null;
+      state.confirmedClickZone = null;
+      state.guideVisitOffset = null;
       state.visitDwell = null;
     }
     state.currentZoneUnconfirmed = false;
@@ -1242,7 +1248,7 @@ function applyCharacterUpdate(update) {
       cancelPendingQuestDwell();
       const visits = state.clientConfig.guideVisits || [];
       const last = moves.at(-1);
-      state.confirmedClickZone = visitBoundary(visits, last) === visits.length ? withoutZoneNote(last.zone) : null;
+      state.confirmedClickZone = visitBoundary(visits, last) === visits.length ? withoutZoneNote(last.zone || visits.at(-1)?.zone) : null;
     }
     void assignUnnamedActions(ch.name, zonesSinceLogin);
     const recovery = resumedFrom == null ? null : state.clientConfig.guideVisits?.filter(v =>
@@ -1251,7 +1257,7 @@ function applyCharacterUpdate(update) {
       state.visitDwell = null;
       state.lastRecordedZoneKey = null;
     }
-    recordZonesSinceLogin(recovery ? recovery.map(v => v.zone) : zonesSinceLogin, wasUnverified && !moves?.length, recovery);
+    recordZonesSinceLogin(recovery ? recovery.map(v => v.zone) : zonesSinceLogin, (wasUnverified || newLogin) && !moves?.length, recovery);
   }
   correctFurthestAct();
   renderAutoCharacterStrip();
@@ -1456,7 +1462,8 @@ async function nudgeQuestStep(delta) {
   const click = {
     id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
     zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
-    visitOffset: state.currentZoneUnconfirmed ? state.guideVisitOffset : undefined,
+    visitOffset: state.currentZoneUnconfirmed ? state.guideVisitOffset : state.clientConfig.guideVisits?.at(-1)?.offset,
+    afterKnownVisit: state.clientConfig.guideLogPending && !state.currentZoneUnconfirmed && Boolean(state.clientConfig.guideVisits?.length),
     settledOffsets: [...settledVisits],
     // Replay on the actual character with only the reward choices in effect at this click.
     owner: getManualCharKey(),
@@ -4938,15 +4945,18 @@ function collectModelCouncilFromEditor() {
 
 async function saveAiSettings() {
   const chosenProvider = $('ai-provider-select').value;
-  const serverEdited = chosenProvider === 'ollama' && isEdited('ai-ollama-url');
-  let catalog = chosenProvider === 'ollama' && state.providerModelsCache.ollama?.map(m => m.id);
+  const serverEdited = isEdited('ai-ollama-url');
+  const localSetup = chosenProvider === 'ollama' || serverEdited || editedLocalSeats.size > 0;
+  let catalog = localSetup && state.providerModelsCache.ollama?.map(m => m.id);
+  const pickedDefault = isEdited('ai-model-select');
   const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
+  const localDefaultWasActive = state.hubSettings?.aiProvider === 'ollama';
   const server = localServerKey(ollamaUrl());
   const savedServer = localServerKey(state.hubSettings?.ollamaBaseUrl);
   // Editing only the spelling of the address is a no-op for model choices.
   if (serverEdited && server === savedServer && !isEdited('ai-model-select') && !isEdited('ai-council-settings-details')
       && !AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-model'))) catalog = null;
-  const isPlatformEdited = serverEdited || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const isPlatformEdited = (serverEdited && chosenProvider === 'ollama') || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
   const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
   for (const fk of AI_FEATURES) {
@@ -4959,52 +4969,62 @@ async function saveAiSettings() {
     if (Object.keys(override).length) aiFeatureOverrides[fk] = override;
   }
 
-  const council = isCouncilEdited ? collectModelCouncilFromEditor() : state.hubSettings?.modelCouncil;
+  const savedCouncil = state.hubSettings?.modelCouncil;
+  const council = isCouncilEdited ? collectModelCouncilFromEditor() : savedCouncil;
   const selectedFeatures = AI_FEATURES.filter(key => aiFeatureOverrides[key]?.model);
   const selectedSeats = [...editedLocalSeats];
-  if (catalog) {
-    const wanted = [selectedAiModel(), ...AI_FEATURES.map(key => $('ai-ov-' + key + '-model').value),
-      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model)];
-    const known = new Set(catalog.map(ollamaModelKey));
-    if (wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
-      // A model may have been installed since discovery. A failed refresh
-      // must not authorize clearing a choice using the stale list.
-      const result = await localFetch('/api/providers/models', {
-        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: ollamaUrl(), apiKey: '__KEEP__' }),
-      });
-      if (server !== localServerKey(ollamaUrl()) || chosenProvider !== $('ai-provider-select').value) return;
-      if (!Array.isArray(result.models)) throw new Error('Could not refresh local models.');
-      state.providerModelsCache.ollama = result.models;
-      catalog = result.models.map(m => m.id);
-    }
-  }
   const endSentEdits = noteSentEdits('ai-direct-panel');
   // Only what the player changed: the rest of the form can show something older than what is saved.
-  await saveHubSettings({
+  const patch = {
     aiMode: 'api',
     ...(isPlatformEdited ? { aiProvider: chosenProvider } : {}),
     ...(isPlatformEdited && (!serverEdited || $('ai-model-select').value) ? { aiModel: selectedAiModel() } : {}),
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
-    ...(chosenProvider === 'ollama' ? { ollamaSelections: { features: selectedFeatures, seats: selectedSeats } } : {}),
-    ...(catalog ? { ollamaModels: catalog, ollamaModelsUrl: ollamaUrl() } : {}),
+    ...(localSetup ? { ollamaSelections: { features: selectedFeatures, seats: selectedSeats } } : {}),
     ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: ollamaUrl() } : {}),
     ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
     ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
     ...(isCouncilEdited ? { modelCouncil: council } : {}),
-  });
+  };
+  if (catalog) {
+    const wanted = [...(chosenProvider === 'ollama' ? [selectedAiModel(), ...AI_FEATURES.map(key => $('ai-ov-' + key + '-model').value)] : []),
+      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model)];
+    const known = new Set(catalog.map(ollamaModelKey));
+    if (wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
+      // A failed refresh says nothing about which models are still installed.
+      const result = await localFetch('/api/providers/models', {
+        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: ollamaUrl(), apiKey: '__KEEP__' }),
+      }).catch(() => null);
+      if (server !== localServerKey(ollamaUrl()) || chosenProvider !== $('ai-provider-select').value) return;
+      if (Array.isArray(result?.models)) {
+        state.providerModelsCache.ollama = result.models;
+        catalog = result.models.map(m => m.id);
+      } else catalog = null;
+    }
+    if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: ollamaUrl() });
+  }
+  await saveHubSettings(patch);
   savedKeyRevision++;
   endSentEdits();
-  editedLocalSeats.clear();
-  if (isCouncilEdited || serverEdited || catalog) {
+  if (!isEdited('ai-council-settings-details')) editedLocalSeats.clear();
+  if (isCouncilEdited || (serverEdited && server !== savedServer)) {
     $('build-council-count-select').dataset.inlineEdited = '0';
     $('build-council-arbiter-select').dataset.inlineEdited = '0';
     syncInlineBuildCouncilControls({ resetFromSettings: true });
+  } else if (catalog) {
+    // Keep temporary Coach choices, but follow corrections to unedited seats.
+    for (const [i, slot] of (state._inlineCouncilSlots || []).entries()) {
+      const before = savedCouncil?.slots?.[i];
+      const after = state.hubSettings.modelCouncil?.slots?.[i];
+      if (slot.provider === 'ollama' && before?.provider === 'ollama' && after
+          && ollamaModelKey(slot.model) === ollamaModelKey(before.model)) slot.model = after.model;
+    }
   }
   fillAiSetup({ reloadModels: false });
   const { aiProvider, aiModel } = state.hubSettings;
-  const changedDefault = catalog?.length && server === savedServer && previousDefault
+  const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
     && !catalog.some(id => ollamaModelKey(id) === ollamaModelKey(previousDefault));
   $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
     + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
@@ -5296,9 +5316,10 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   if (cooldown) parts.push(cooldown);
   showAutoPriceStatus(level, parts.filter(Boolean).join(' · '));
   const disclosure = $('price-auto-disclosure');
-  if (autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
+  if (!available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
     const warning = !available ? (meta.totalFound > 0
-      ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
+      ? meta.unconvertedListings ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
+        : 'No comparable listings matched the item’s base, rarity and modification state.'
       : 'No matching listings found.')
       : autoPrice.baseOnlyFallback ? 'Base price only. No item modifiers were checked.'
       : 'No exact matches. This estimate uses a broader search.';
@@ -5687,7 +5708,7 @@ function renderNinjaPrice(match, note = '') {
       : '';
   banner.innerHTML = `
     <div>
-      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
+      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
       ${stackHtml}
     </div>
     <div class="form-actions">
@@ -7776,7 +7797,8 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits }) => {
+  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits, batch }) => {
+    if (batch?.length && getActiveCharKey()) recordZonesSinceLogin(batch.map(v => v.zone), true, batch);
     state.pendingVisits = visits || [];
     state.guideVisitOffset = visitOffset;
     if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;

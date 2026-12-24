@@ -379,3 +379,34 @@ test('RC26 HUD shows the Blind Beast reward and refreshes a book immediately', a
   await page.receive('overlay:quest-progress', { kind: 'reward', characterName: 'Hero', rewardId: 'a1_crowbell_sp' });
   assert.match(page.text('zone-widget-body'), /Done ·/);
 });
+
+test('RC27 same-zone relog starts a new dwell even when identified in the same read', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(4) });
+  await refresh(page, login(), enter('The Red Vale'), levelUp('Hero', 45));
+  await page.advance(31000);
+  assert.equal(progress(page).questProgressOrder, 5);
+});
+
+test('RC27 a delayed read credits a completed trip for an identified character', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+  await refresh(page, enter('Clearfell Encampment'));
+  await refresh(page, enter(cemetery), enter('Clearfell Encampment').map(l => l.replace('10:00:00', '10:00:46')));
+  assert.ok(progress(page).visitedZones.includes(cemetery));
+  assert.equal(progress(page).questProgressOrder, 7);
+});
+
+test('RC27 Back during a lock stays after visits already credited in the same login', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+  await refresh(page, enter(cemetery));
+  await page.advance(31000);
+  await refresh(page, enter('Clearfell Encampment'));
+  await page.evaluate('nudgeQuestStep(-1)');
+  assert.equal(progress(page).manualStepOrder, 6);
+  const lock = lockLog(t, page);
+  await refresh(page);
+  await page.evaluate('nudgeQuestStep(-1)');
+  lock.mock.restore();
+  await refresh(page);
+  await page.advance(31000);
+  assert.equal(progress(page).manualStepOrder, 5);
+});

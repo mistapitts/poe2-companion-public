@@ -110,7 +110,7 @@ function ensureDataUrl(b64, mime = 'image/png') {
   return `data:${mime};base64,${s}`;
 }
 
-const { localServerBaseUrl } = require('./local-server-url');
+const { localServerBaseUrl, localChatModel } = require('./local-server-url');
 
 function nativeOllamaBase(base) {
   return base.replace(/\/(?:v1|api)$/i, '') + '/api';
@@ -351,7 +351,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
         const data = await res.json();
         const rows = data.data || data.models;
         if (Array.isArray(rows)) {
-          return rows.map((m) => {
+          return rows.filter(m => localChatModel(m?.id || m?.name || m?.model, m)).map((m) => {
             const id = m.id || m.name || m.model;
             return { id, label: id, description: 'Local Server' };
           });
@@ -366,7 +366,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       throw new Error(`Could not connect to local AI server at ${base}. Make sure Ollama or LM Studio is running.`);
     }
     const data2 = await res2.json();
-    return (data2.models || []).map((m) => ({
+    return (data2.models || []).filter(m => localChatModel(m?.name || m?.model, m)).map((m) => ({
       id: m.name || m.model,
       label: m.name || m.model,
       description: 'Ollama Local',

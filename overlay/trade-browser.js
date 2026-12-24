@@ -1,3 +1,4 @@
+const { TRADE_TITLE_RE } = require('./trade-title');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -103,7 +104,6 @@ function resolveTradeBrowserInfo(preference = 'system', detected = null) {
 
 // The window of the overlay itself. A folder or a web page can have "PoE2 Companion" in its title as well.
 const OVERLAY_TITLE_RE = /^poe2 companion(?: overlay)?$/i;
-const TRADE_TITLE_RE = /(?:Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)/i;
 const AUTO_CLOSE_MS = 5 * 60 * 1000;
 const ALLOWED_TRADE_URL_RE = /^https:\/\/(?:www\.)?(?:pathofexile\.com\/trade2\/|pathofexile2\.com\/trade)/i;
 const ALLOWED_IN_OVERLAY_HOSTS = new Set([
@@ -134,7 +134,8 @@ function isAllowedInOverlayNav(rawUrl) {
 }
 
 class TradeBrowserManager {
-  constructor({ winInput, BrowserWindow, shell }) {
+  constructor({ winInput, BrowserWindow, shell, spawnBrowser = spawn }) {
+    this.spawnBrowser = spawnBrowser;
     this.winInput = winInput;
     this.BrowserWindow = BrowserWindow;
     this.shell = shell;
@@ -268,7 +269,7 @@ class TradeBrowserManager {
         : ['-new-window', url];
 
       try {
-        const child = spawn(info.browser.exePath, args, {
+        const child = this.spawnBrowser(info.browser.exePath, args, {
           detached: true,
           stdio: 'ignore',
           windowsHide: false,
@@ -364,13 +365,17 @@ class TradeBrowserManager {
       }
     }
     if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
-      const session = popup.session ?? this.winInput.focusSession ?? 0;
-      if (session === (this.winInput.focusSession || 0)) {
+      const session = this.winInput.focusSession || 0;
+      if ((popup.session ?? session) >= (this.winInput.lastOpenedSession ?? session)) {
         if (this.winInput.getForegroundOwner) {
-          const front = await this.winInput.getForegroundOwner().catch(() => 'unknown');
+          const windows = await this.winInput.listBrowserWindowsDetailed().catch(() => []);
+          const verified = windows.some(row => String(row.hwnd) === String(popup.hwnd)
+            && Number(row.pid) === Number(popup.pid) && TRADE_TITLE_RE.test(row.title));
+          const front = verified && await this.winInput.getForegroundOwner().catch(() => 'unknown');
+          const onTrade = front === String(popup.pid) && TRADE_TITLE_RE.test(await this.winInput.getActiveWindowTitle().catch(() => ''));
           // Bind the native foreground check to the verified process that is
           // actually in front. A reopened overlay invalidates the old ticket.
-          if (session === (this.winInput.focusSession || 0) && (front === String(popup.pid) || front === String(process.pid))) {
+          if (session === (this.winInput.focusSession || 0) && (onTrade || front === String(process.pid))) {
             await this.winInput.focusPoe2(session, Number(front), front === String(popup.pid) ? popup.hwnd : null).catch(() => {});
           }
         } else await this._returnToGame(false);

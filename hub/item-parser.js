@@ -266,7 +266,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
 
   const sections = normalized
     .split(/(?:^|\n)[ \t]*-{5,}[ \t]*(?=\n|$)/)
-    .map((s) => s.split('\n').map((l) => l.trim()).filter(Boolean))
+    .map((s) => s.split('\n').map((l) => l.trim().replace(/^Anointed:\s*(?=Allocates\s)/i, '')).filter(Boolean))
     .filter((lines) => lines.length > 0);
 
   if (!sections.length) return null;

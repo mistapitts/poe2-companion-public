@@ -121,7 +121,7 @@
     const out = { action };
     if (findBadGroupIndex(gc) !== undefined) return null;
     const groupIndex = normalizeGroupIndex(gc.skillGroupIndex) ?? normalizeGroupIndex(gc.socketGroupIndex);
-    const groupName = firstText(gc.skillGroupName, gc.skillGroup).slice(0, 80);
+    const groupName = firstText(gc.skillGroupName, gc.skillGroup).slice(0, 512);
     if (groupIndex !== null) out.skillGroupIndex = groupIndex;
     if (groupName) out.skillGroupName = groupName;
     const enabled = normalizeBoolean(gc.enabled);

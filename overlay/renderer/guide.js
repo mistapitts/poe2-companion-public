@@ -942,7 +942,7 @@
             for (const r of z.rewards) {
               const row = document.createElement('label');
               row.className = `guide-reward-row ${r.permanent ? 'permanent' : ''}`;
-              if (r.permanent && r.id && onToggleReward) {
+              if ((r.permanent || r.pickup) && r.id && onToggleReward) {
                 const cb = document.createElement('input');
                 cb.type = 'checkbox';
                 cb.checked = checked.has(r.id);

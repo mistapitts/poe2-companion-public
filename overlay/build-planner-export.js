@@ -122,7 +122,7 @@ function findTargetSkill(skills, { skillId, childId, label, group, occurrence })
         else if (/(?:^|\/)SkillGem/.test(id)) extra++;
       }
       const shared = wanted.length - remaining.length;
-      return { ...entry, shared, extra };
+      return { ...entry, shared, extra, exact: shared === wanted.length && !extra };
     }).filter((entry) => entry.shared);
     if (matches.length) {
       const best = Math.max(...matches.map((entry) => entry.shared));
@@ -218,9 +218,10 @@ function lineageConflict(build, id, target, phase) {
     const id = slot.item_id || slot.item?.id || slot.id;
     if (!/^Solus Ipse(?:,|$)/i.test(name || (!id && text.split(/\r?\n/)[0].trim()))
       && !/(?:^|\/)SolusIpse$/i.test(id)) continue;
-    // Older files may have only a note. Both versions grant one extra copy,
-    // but only the current item's explicit modifier establishes a second.
-    const bonus = /\b2 additional copies of each Lineage Support Gem/i.test(text) ? 2 : 1;
+    // RC25 recorded the equipped roll even when a note replaced the item.
+    // In formatted exports the first modifier precedes any appended notes.
+    const roll = text.match(/^\s*You can Socket (an additional copy|2 additional copies) of each Lineage Support Gem\b/im);
+    const bonus = roll ? (roll[1].startsWith('2') ? 2 : 1) : 1;
     interval(start(slot), end(slot), -bonus);
   }
   let usedMinusBonus = 0;
@@ -245,7 +246,16 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }) : [],
     inventory_slots: Array.isArray(existing?.inventory_slots) ? existing.inventory_slots.map((s) => (s && typeof s === 'object' ? { ...s } : s)) : [],
   };
-  for (const slot of out.inventory_slots) if (slot && typeof slot === 'object') delete slot.lineage_bonus;
+  // Migrate the old allowance into a standard Planner field for later merges.
+  for (const slot of out.inventory_slots) {
+    if (!slot || typeof slot !== 'object' || !Object.hasOwn(slot, 'lineage_bonus')) continue;
+    if (slot.inventory_id === 'Helm1' && slot.unique_name === 'Solus Ipse' && [1, 2].includes(slot.lineage_bonus)) {
+      const copies = slot.lineage_bonus === 2 ? '2 additional copies' : 'an additional copy';
+      const line = 'You can Socket ' + copies + ' of each Lineage Support Gem, in different Skills';
+      slot.additional_text = [line, slot.additional_text].filter(Boolean).join('\n');
+    }
+    delete slot.lineage_bonus;
+  }
   const wrongAscendancy = added.treeAscendancy && out.ascendancy && added.treeAscendancy !== out.ascendancy;
   if (added.ascendancy && !out.ascendancy) out.ascendancy = added.ascendancy;
 
@@ -327,19 +337,27 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const skippedSupportDetails = [];
   const lineageEdits = [];
   const addedToSkill = new Map(); // skill entry -> the names of the supports added to it here, by id
+  // Reserve exact trigger/spell matches before considering a retargeted edit.
+  // Resolve against the original file so edit order cannot change ownership.
+  const targets = listOf(added.supports).map((s, position) => s && findTargetSkill(out.skills, {
+    skillId: String(s.target_skill_id || mainSkillId || ''),
+    childId: added.supportChildren?.[position],
+    label: String(s.target_skill_name || s.target_skill_id || mainSkillId || 'main'),
+    group: positiveInt(s.target_skill_group_index),
+    occurrence: positiveInt(s.target_skill_occurrence),
+  }));
+  const reserved = new Set(targets.filter(t => t?.exact).map(t => t.index));
   for (const [position, s] of listOf(added.supports).entries()) {
     if (!s || !s.id) continue;
     const sid = String(s.id);
     const skillId = String(s.target_skill_id || mainSkillId || '');
     const label = String(s.target_skill_name || skillId || 'main');
     const skip = (reason) => skippedSupportDetails.push({ name: String(s.name || sid), targetSkill: String(s.target_skill_name || ''), reason });
-    const target = findTargetSkill(out.skills, {
-      skillId,
-      childId: added.supportChildren?.[position],
-      label,
-      group: positiveInt(s.target_skill_group_index),
-      occurrence: positiveInt(s.target_skill_occurrence),
-    });
+    const target = targets[position];
+    if (!target.exact && added.supportChildren?.[position] && reserved.has(target.index)) {
+      skip('Another selected trigger matches the spells in this file exactly.');
+      continue;
+    }
     if (target.reason) {
       skip(target.reason);
       continue;

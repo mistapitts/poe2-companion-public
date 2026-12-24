@@ -1090,7 +1090,15 @@ test('RC26 agent reports only exact named allocations sent to Trade', async t =>
   assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters.map(f => f.id), entries.map(e => e.id));
   assert.deepEqual(res.body.filteredMods.map(m => m.text), selectedMods.slice(0, 2));
   assert.deepEqual(res.body.unfilteredMods, selectedMods.slice(2));
+  for (const requested of [undefined, entries.map(e => e.text + ' (enchant)')]) {
+    await call('/api/agent/trade/search', { itemText: itemText('Amulets', 'Gold Amulet', selectedMods.slice(0, 2)), selectedMods: requested });
+    assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters.map(f => f.id), entries.map(e => e.id));
+  }
   const voices = 'Item Class: Jewels\nRarity: Unique\nVoices\nDiamond\n--------\nItem Level: 82\n--------\nAllocates 4 Sinister Jewel sockets';
+  for (const bound of [{ min: 5 }, { min: 3 }, { max: 3 }]) {
+    await call('/api/agent/trade/search', { itemText: voices, selectedMods: [{ text: 'Allocates 4 Sinister Jewel sockets', ...bound }] });
+    assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters[0].value, bound);
+  }
   await call('/api/agent/trade/search', { itemText: voices });
   assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters, [{ id: sockets.id, disabled: false, value: { min: 4, max: 4 } }]);
 });
@@ -1104,5 +1112,38 @@ test('RC26 no empty recommendation after removing a locked weapon set', async t 
     const { plan } = (await call('/api/build/advise', { build: BUILD, playstyle: { economyMode: tradeMode }, budget: '50 ex' })).body;
     assert.equal(plan.recommendedOption, 'B');
     assert.doesNotMatch(plan.recommendedReason, /Third set/);
+  }
+});
+
+test('RC27 a partially locked option loses advice to buy its removed item', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  net.ai = aiJson({ recommendedOption: 'A', recommendedReason: 'Buy the third-set wand first.', shoppingOptions: {
+    A: { items: [rare('Weapon 1 (Set 3)'), rare('Helmet')] },
+  } });
+  for (const economyMode of ['trade', 'ssf']) {
+    const { plan } = (await call('/api/build/advise', { build: BUILD, playstyle: { economyMode }, budget: '50 ex' })).body;
+    assert.deepEqual(plan.shoppingOptions.A.items.map(i => i.slot), ['Helmet']);
+    assert.doesNotMatch(plan.recommendedReason, /wand/);
+  }
+});
+
+test('RC27 Upgrade Shopper and Open Trade use the same scoped notable filters', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const trade = net.trade;
+  const text = 'Allocates Shattering Daze';
+  const groups = ['explicit', 'enchant'].map(id => ({ id, entries: [{ id: id + '.stat_2954116742|64415', text }] }));
+  net.trade = url => url.endsWith('/stats') ? json({ result: [...groups, ...STATS] }) : trade(url);
+  for (const [type, card] of [
+    ['enchant', rare('Amulet', { tradeCategory: 'accessory.amulet', targetStats: ['Anointed: ' + text] })],
+    ['explicit', { kind: 'Unique', uniqueName: 'Megalomaniac', slot: 'Jewel', estimatedCost: '20 ex', targetStats: [text] }],
+  ]) {
+    net.log.length = 0;
+    net.ai = aiJson(planWith([card]));
+    const plan = await instantPlan(call, { budget: '50 ex' });
+    const [item] = plan.shoppingOptions.A.items;
+    for (const query of [net.searches()[0].body.query, queryOf(item.tradeUrl)]) {
+      assert.deepEqual(query.stats[0].filters.map(f => f.id), [type + '.stat_2954116742|64415']);
+    }
+    assert.deepEqual(item.unresolvedTargetMods, []);
   }
 });

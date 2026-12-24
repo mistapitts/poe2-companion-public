@@ -26,4 +26,14 @@ function ollamaModelKey(value) {
   return String(value || '').trim().replace(/:latest$/, '');
 }
 
-if (typeof module !== 'undefined') module.exports = { localServerBaseUrl, localServerKey, ollamaModelKey };
+// Both OpenAI-compatible servers and native Ollama may list non-chat models.
+function localChatModel(id, metadata = {}) {
+  if (!id || typeof id !== 'string') return false;
+  if (Array.isArray(metadata.capabilities) && metadata.capabilities.length) {
+    return metadata.capabilities.some(c => /^(?:chat|completion)$/i.test(c));
+  }
+  return !/(?:^|[-_/:. ])(?:embedd?ings?|embed|rerank(?:er)?|bge|e5)(?:$|[-_/:. ])/i.test(
+    [id, metadata.type, metadata.details?.family].join(' '));
+}
+
+if (typeof module !== 'undefined') module.exports = { localServerBaseUrl, localServerKey, ollamaModelKey, localChatModel };

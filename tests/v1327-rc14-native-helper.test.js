@@ -33,6 +33,8 @@ $handoff = $program.GetMethod('IsFocusHandoffAllowed', $flags)
 $result.handoff = @('shell', 'game', '123', '456', 'unknown', '') | ForEach-Object {
   $handoff.Invoke($null, @($_.PSObject.BaseObject, [long]7, [uint32]123))
 }
+$tradeTitle = $program.GetMethod('IsTradeWindowTitle', $flags)
+$result.titles = @('Trade - Path of Exile', 'Personal notes - Firefox') | ForEach-Object { $tradeTitle.Invoke($null, @($_.PSObject.BaseObject)) }
 $result.popup = $handoff.Invoke($null, @('4242', [long]7, [uint32]4242))
 $result.reopened = $handoff.Invoke($null, @('123', [long]6, [uint32]123))
 # Feed raw key records directly without registering a window or injecting input.
@@ -81,6 +83,7 @@ test('RC14 the Windows helper compiles, drops window commands that waited too lo
   assert.equal(result.location, '', 'Nothing may be written to disk');
 
   assert.deepEqual(result.handoff, [true, true, true, false, false, false]);
+  assert.deepEqual(result.titles, [true, false]);
   assert.equal(result.popup, true);
   assert.equal(result.reopened, false);
   assert.deepEqual(result.keys, [false, false, false, true, false, true, true, false, false, false, false, true, false],

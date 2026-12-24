@@ -1,3 +1,4 @@
+const { TRADE_TITLE_RE } = require('./trade-title');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
@@ -617,12 +618,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return res.ok ? res.value.trim() : '';
   }
 
-  setInteractiveSession(generation) {
+  setInteractiveSession(generation, opening = true) {
+    if (opening) this.lastOpenedSession = generation;
     this.focusSession = generation;
     if (this.usingNativeHelper && !this.legacyFocus) {
       const proc = this.proc;
       void this._send('INTERACTIVE_SESSION', String(generation), 800).then(reply => {
-        if (proc === this.proc && reply.value === 'unknown') this.legacyFocus = true;
+        if (proc !== this.proc) return;
+        if (reply.value === 'unknown') this.legacyFocus = true;
+        this.popupFocusVerified = reply.value === 'updated-popup';
       });
     }
   }
@@ -630,8 +634,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async getForegroundOwner() {
     const res = await this._send('FOREGROUND_OWNER', '', 500);
     if (!res.ok && res.value === 'unknown') this.legacyFocus = true;
-    if (this.legacyFocus) {
+    if (this.legacyFocus || res.value === 'unknown') {
       const title = await this.getActiveWindowTitle();
+      if (/^path of exile 2$/i.test(title.trim())) return 'game';
       if (/^poe2 companion(?: overlay)?$/i.test(title.trim())) return String(process.pid);
     }
     return res.ok ? res.value : 'unknown';
@@ -640,7 +645,17 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   async focusPoe2(generation = this.focusSession || 0, owner = process.pid, popup = null) {
     if (generation !== (this.focusSession || 0)) return false;
     const ticket = this.usingNativeHelper && !this.legacyFocus ? [focusDeadline(), generation, owner, ...(popup ? [popup] : [])].join('|') : focusDeadline();
-    const res = await this._send('FOCUS_POE', ticket, 800);
+    let res = await this._send('FOCUS_POE', ticket, 800);
+    // Older session-aware helpers reject the fourth field as stale. Only
+    // retry when the PID uniquely identifies this same foreground Trade page.
+    if (popup && !this.popupFocusVerified && res.value === 'stale' && Date.now() < Number(ticket.split('|')[0])) {
+      const windows = (await this.listBrowserWindowsDetailed()).filter(row => row.pid === owner);
+      if (windows.length !== 1 || windows[0].hwnd !== String(popup)
+          || windows[0].title !== await this.getActiveWindowTitle()
+          || !TRADE_TITLE_RE.test(windows[0].title) || await this.getForegroundOwner() !== String(owner)
+          || generation !== this.focusSession) return false;
+      res = await this._send('FOCUS_POE', ticket.split('|').slice(0, 3).join('|'), 800);
+    }
     return Boolean(res.ok && res.value === 'focused');
   }
 

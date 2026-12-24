@@ -1611,7 +1611,8 @@
           "id": "a2_sun_relic",
           "target": "Sun Clan Relic (Drop)",
           "reward": "Second half of Valley of the Titans permanent altar buff",
-          "permanent": true,
+          "permanent": false,
+          "pickup": true,
           "priority": "must-grab"
         }
       ],
@@ -1697,7 +1698,8 @@
           "id": "a2_kabala_relic",
           "target": "Kabala Clan Relic (Random Drop)",
           "reward": "Half of Valley of the Titans permanent altar buff",
-          "permanent": true,
+          "permanent": false,
+          "pickup": true,
           "priority": "must-grab"
         }
       ],
@@ -4786,7 +4788,7 @@
       "questName": "Act 5 — The Undercroft (Makeshift Prison)",
       "requiredObjective": "Navigate the Undercroft, free the prisoner Rafe (friendly NPC — not a boss fight!), and continue to Cradle of the Nine (or branch into Den of Pleasure for +2 Weapon Set Points).",
       "nextZone": "Den of Pleasure",
-      "exitTip": "Indoor dungeon tileset — sweep the perimeter walls systematically; exits to Cradle of the Nine (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the Makeshift Prison!",
+      "exitTip": "Follow the outer walls. Exits to Cradle of the Nine (and the alternate door to Den of Pleasure / Armando +2 SP) spawn at the dead-ends of the longest corridors. Find Rafe in the Makeshift Prison!",
       "rewards": [],
       "connectedZones": [
         "Estate of the High Templar",

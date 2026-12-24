@@ -20,7 +20,7 @@ const {
   evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
 } = require('./item-parser');
-const { namedAllocation, Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory } = require('./trade');
+const { Poe2TradeClient, TRADE_CATEGORY_IDS, toTradeCategory } = require('./trade');
 const { CurrencyRatesClient } = require('./currency');
 const {
   resolvePobInputToXml,
@@ -32,6 +32,8 @@ const {
   normalizeCoachAppFeedback,
   normalizeRecommendedMainSkills,
   buildTradeSearchUrl,
+  cleanAllocationText,
+  namedAllocation,
   resolveTradeStatFilter,
   exaltedRateFromMap,
   parseBudgetToTradeCap,
@@ -236,7 +238,7 @@ function isKeptSlot(build, playstyle, slot) {
     // dual-wield builds where both weapons have the same class.
     const handName = (off ? 'off' : 'main') + '[- ]?hand';
     kept = kept.replace(/[‘’]/g, "'")
-      .replace(/\b(?:do not|don't|can't|cannot|never) (?:want to )?(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g, 'keep')
+      .replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to) (?:want to )?(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g, 'keep')
       .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
     const released = new RegExp('\\b(?:not|(?:while (?:i |you )?)?(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?: out)?) (?:the |my )?' + handName
       + '\\b|\\b' + handName + ' can (?:go|change)\\b');
@@ -588,16 +590,19 @@ function createLocalHubServer({
     let wanted = [];
     if (Array.isArray(requested)) {
       wanted = requested.filter((mod) => mod && mod.enabled !== false).map((mod) => {
-        const text = labelOf(mod);
+        const text = cleanAllocationText(labelOf(mod));
         if (mod.tradeStatId && !/^Allocates\s+/i.test(text)) return { ...mod, text };
         const own = item.mods.find((line) => line.tradeStatId && [line.text, line.template].some((known) => keyOf(known) === keyOf(text)));
-        if (/^Allocates\s+(?!\d+\b.*\bsockets?\b)/i.test(text)) {
+        if (/^Allocates\s+(?![\d#]+\s+.*\bsockets?\b)/i.test(text)) {
           const type = own?.type || (/jewel/i.test(item.itemClass) || /^Megalomaniac$/i.test(item.name) ? 'explicit' : 'enchant');
           const stat = namedAllocation(trade.statsIndex, text, type);
           return { text, tradeStatId: stat?.id };
         }
         const known = resolveTradeStatFilter(mod, trade.statsIndex || null, { category: toTradeCategory(item.itemClass, item.baseType), baseType: item.baseType });
-        return { text, tradeStatId: own?.tradeStatId || known?.id || null, min: mod.min ?? known?.value?.min ?? own?.suggestedMin, max: mod.max ?? known?.value?.max ?? own?.suggestedMax };
+        if (mod.min !== undefined || mod.max !== undefined) {
+          return { text, tradeStatId: own?.tradeStatId || known?.id, min: mod.min, max: mod.max };
+        }
+        return { text, tradeStatId: own?.tradeStatId || known?.id || null, min: known?.value?.min ?? own?.suggestedMin, max: known?.value?.max ?? own?.suggestedMax };
       });
     } else if (String(item.rarity).toLowerCase() !== 'unique' && !item.isWaystone) {
       const valued = new Set(evaluateItemCraftAndValue(item).highValueMods.map(({ modIndex }) => modIndex));
@@ -609,6 +614,11 @@ function createLocalHubServer({
     if (!Array.isArray(requested) && String(item.rarity).toLowerCase() === 'unique') {
       wanted = item.mods.filter(mod => mod.suggestedMax != null && mod.suggestedMin === mod.suggestedMax)
         .map(mod => ({ text: mod.text, tradeStatId: mod.tradeStatId, min: mod.suggestedMin, max: mod.suggestedMax }));
+    }
+    if (!Array.isArray(requested)) {
+      for (const mod of item.mods) {
+        if (/\.stat_2954116742\|/.test(mod.tradeStatId)) wanted.push({ text: mod.text, tradeStatId: mod.tradeStatId });
+      }
     }
     const filters = wanted.filter((mod, i) => mod.tradeStatId && (!/\.stat_2954116742\|/.test(mod.tradeStatId)
       || wanted.findIndex(other => other.tradeStatId === mod.tradeStatId) === i));
@@ -877,7 +887,7 @@ function createLocalHubServer({
       const currencyRatesMap = await loadVerifiedRates(league, 2500);
       signal.throwIfAborted();
       const needsNamedStats = Array.isArray(req.body?.selectedMods) && req.body.selectedMods.some(mod =>
-        /^\s*Allocates\s+/i.test(typeof mod === 'string' ? mod : mod?.text || mod?.template || ''));
+        /^Allocates\s+/i.test(cleanAllocationText(typeof mod === 'string' ? mod : mod?.text || mod?.template)));
       if (!parsedItem.mods.every((mod) => mod.tradeStatId) || (needsNamedStats && !trade.statsIndex)) {
         parsedItem = await withinTime(() => trade.matchItemMods(parsedItem, { signal }), 8000) || parsedItem;
         signal.throwIfAborted();
@@ -1126,7 +1136,8 @@ function createLocalHubServer({
       const ninjaNameOf = (item) => (item.name && item.rarity === 'Unique' ? item.name : (item.baseType || item.name));
       const lookUpPrice = (item, waitMs) => withinTime(async () => ({
         // Use parsed.baseType (pre-catalog-normalization) so special variants like Runemastered/Foil keep exact variant identity!
-        hit: await currency.lookupItem(league, ninjaNameOf(item), item.itemClass, item.gemLevel, item.rarity, parsed.baseType || item.baseType, { isFoil: item.isFoil }),
+        hit: await currency.lookupItem(league, ninjaNameOf(item), item.itemClass, item.gemLevel, item.rarity, parsed.baseType || item.baseType, { isFoil: item.isFoil,
+          sinisterSockets: parsed.mods?.map(mod => mod.text.match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?/i)?.[1]).find(Boolean) }),
       }), waitMs);
       const earlyPrice = lookUpPrice(parsed, ITEM_DATA_WAIT_MS);
       const matched = await withinTime(() => trade.matchItemMods(parsed, { signal, maxWaitMs: ITEM_DATA_WAIT_MS }), ITEM_DATA_WAIT_MS);
@@ -1711,21 +1722,24 @@ function createLocalHubServer({
       for (const field of ['easyCrafts', 'skillAndSupportUpgrades']) {
         plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
       }
-      const emptiedByLock = new Set();
+      const changedByLock = new Set();
       if (!hasThirdWeaponSet(build)) {
         const unlocked = (row) => !/\bset\s*3\b/i.test(row.slot);
         plan.easyCrafts = plan.easyCrafts.filter(unlocked);
         for (const [key, option] of Object.entries(plan.shoppingOptions)) {
           if (!option.items.length) continue;
+          const count = option.items.length;
           option.items = option.items.filter(unlocked);
-          if (!option.items.length) emptiedByLock.add(key);
+          if (option.items.length !== count) changedByLock.add(key);
         }
       }
       plan.passiveAndAnoint = normalizePassiveAdvice(plan.passiveAndAnoint);
       plan.recommendedOption = readRecommendedOption(plan.recommendedOption, plan.shoppingOptions);
       if (isCiBuild) filterCiShoppingPlan(plan);
-      if (emptiedByLock.has(plan.recommendedOption)) {
-        plan.recommendedOption = ['A', 'B', 'D'].find(key => plan.shoppingOptions[key]?.items.length) || null;
+      if (changedByLock.has(plan.recommendedOption)) {
+        if (!plan.shoppingOptions[plan.recommendedOption]?.items.length) {
+          plan.recommendedOption = ['A', 'B', 'D'].find(key => plan.shoppingOptions[key]?.items.length) || null;
+        }
         plan.recommendedReason = '';
       }
       if (!plan.parseWarning && !Object.values(plan.shoppingOptions).some((option) => option.items.length > 0)) {
@@ -2335,6 +2349,10 @@ function createLocalHubServer({
         const isPercent = (line) => /[\d)#]\s*%/.test(line);
         return wanted.some((stat) => {
           const text = statText(stat);
+          const allocation = cleanAllocationText(text).toLowerCase();
+          if (/^allocates\s+/.test(allocation)) {
+            return !wornMods.some(line => cleanAllocationText(line).toLowerCase() === allocation);
+          }
           const limits = stat && typeof stat === 'object' ? stat : { min: text.match(/\d+(?:\.\d+)?/)?.[0] };
           const [min, max] = [limits.min, limits.max].map((limit) => (limit === undefined || limit === null || limit === '' ? NaN : Number(limit)));
           const asked = words(text);

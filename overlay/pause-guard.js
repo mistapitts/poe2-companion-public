@@ -48,12 +48,12 @@ const ESCAPE_MENU_MARKERS = [
   /\bMICROTRANSACTIONS\b/,
 ];
 
-const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-|./\\[\]():\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b|[.!|•·\-–—\s]*$)/i;
+const PAUSE_UI_LABEL_PREFIX_RE = /^(?:[+•·@#*~\-|./\\[\]():\s]*)(?:(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET|SKILL\s+POI\S{0,4}TS?|ASCENDANCY\s+POI\S{0,3}TS?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|MICROTRANSACTIONS|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|CHARACTER\s+SELECT(?:ION)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|GAME\s+PAUSED|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|REFUND\s+PASSIVES?)(?:\s*:|\s*$|\s+\d|\s+[I12]\b|[.!|•·\-–—\s]*$)/i;
 
 // Canonical standalone PoE 2 pause & panel labels recognized in ANY capitalization (UPPER / Title / Sentence / lower)
 // BEFORE generic lowercase-prose rejection, so chat-context ambiguity checks never miss sentence/lowercase controls
 // while still ignoring ordinary conversational fragments like "any options?" or "resume later".
-const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-|./\\[\]()\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,3}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?[.!|•·\-–—\]\[()~\s]*$/i;
+const EXACT_CANONICAL_PAUSE_LABEL_RE = /^(?:[+•·@#*~\-|./\\[\]()\s]*)(?:GAME\s+PAUSED|PAUSED|RESUME(?:\s+GAME)?|OPTIONS(?:\s+MENU)?|CHARACTER\s+SELECT(?:ION)?|EXIT(?:\s+TO\s+LOG\s*IN(?:\s+SCREEN)?|\s+TO\s+CHARACTER\s+SELECT(?:ION)?|\s+PATH\s+OF\s+EXILE(?:\s+2)?)?|(?:RETURN|RESPAWN)\s+TO\s+CHECKPOINT|MICROTRANSACTIONS|PASSI?[A-Z0-9]{1,4}\s+SKILLS?|PASSIVE\s+TREE|ATLAS\s+(?:PASSIVE|SKILL)\s+TREE|ATLAS\s+(?:PASSIVE|TREE)|(?:(?:I|II|l|ll|1|11|2)\s+)?WEAPON\s+SET(?:\s*:?|\s+[I12])?|SKILL\s+POI\S{0,4}TS?|ASCENDANCY\s+POI\S{0,3}TS?|REFUND\s+PASSIVES?|(?:\d+\s+)?POINTS?\s+AVAILABLE|(?:p\s+)?SEARCH(?:\s+HERE)?|WORLD(?:\s+MAP)?(?:\s+QUESTS)?|QUESTS|SHOW\s+POINTS\s+OF\s+INTEREST|(?:ACT\s+[1-6](?:\s+ACT\s+[1-6])*))(?:\s*[:\-–—]?\s*(?:[\dO/()]+|[I12]+(?:\s*\([\dO]+\))?))?[.!|•·\-–—\]\[()~\s]*$/i;
 
 const STRONG_CHAT_STARTER_RE = /^(?:[|•·\s]*)(?:\[(?:Global|Trade|Party|Guild|Whisper|Local)\b|(?:C|I|l|\()\s*(?:Global|Trade|Party|Guild|Whisper|Local)\s*[\])]|<[\p{L}\p{M}0-9_ -]{1,16}>\s*[^:]+:|(?:From|To)\s+[^:]+:|\d{1,2}:\d{2}(?::\d{2})?\s+|:?\s*(?:YOU\s+HAVE\s+RECEIVED|QUEST\s+(?:UPDATED|COMPLETE))\b)/iu;
 const PREFIX_OR_SPEAKER_CHAT_STARTER_RE = /^(?:[@#$%&]|[\p{L}][\p{L}\p{M}0-9_ -]{1,28}:\s+)/iu;
@@ -330,7 +330,7 @@ function detectPoe2PausedFromOcrText(ocrInput, options = {}) {
   const hasPassiveHeader = upperRows.some((row) =>
     /\bPASSI?[A-Z0-9]{1,4}\s+SKILLS?\b(?!\s+(?:POINTS?|IN\s+RADIUS)\b)|(?<!\bATLAS\s+)\bPASSIVE\s+TREE\b/.test(row)
   );
-  const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,3}TS?\b/.test(row) && !/\b(?:QUEST\s+REWARD|BOOK\s+OF\s+SPECIALISATION|PASSIVE\s+SKILL\s+POINTS?)\b/.test(row));
+  const hasSkillPointsPanel = upperRows.some((row) => /\bSKILL\s+POI\S{0,4}TS?\b/.test(row) && !/\b(?:QUEST\s+REWARD|BOOK\s+OF\s+SPECIALISATION|PASSIVE\s+SKILL\s+POINTS?)\b/.test(row));
   const hasAscendancyPointsPanel = upperRows.some((row) => /\bASCENDANCY\s+POI\S{0,3}TS?\b/.test(row));
   // stripEdgeMarks strips trailing ')' from "I Weapon Set 6 (6)" -> "I WEAPON SET 6 (6", so ')' must be optional.
   // Recognize both Roman (I/II) and OCR numeric (1/2) Weapon Set headers and OCR '0' -> 'O'.

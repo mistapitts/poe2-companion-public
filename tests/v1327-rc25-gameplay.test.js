@@ -42,7 +42,7 @@ function market(item, { outage = false, zero = false, sparse = false } = {}) {
     assert.match(url, /\/search\/poe2\//);
     controls.onAttempt();
     searches.push(JSON.parse(options.body).query);
-    const result = entries.slice(0, searches.length === 1 && zero ? 0 : searches.length === 1 && sparse ? 1 : entries.length).map((e) => e.id);
+    const result = entries.slice(0, searches.length === 1 && zero ? 0 : searches.length === 1 && sparse ? Number(sparse) : entries.length).map((e) => e.id);
     return { id: 'query', total: result.length, result };
   };
   return { client, searches, entries, price: () => client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } }) };
@@ -189,7 +189,8 @@ test('RC25 all campaign drop references resolve, including both Heart zones, bot
   const drops = zones.flatMap((z) => z.questDrops || []);
   for (const drop of drops) {
     assert.ok(drop.item && drop.instructions);
-    for (const id of [drop.rewardId, drop.pickupId]) if (id) assert.ok(rewards.has(id), drop.item);
+    if (drop.rewardId) assert.ok(rewards.has(drop.rewardId), drop.item);
+    if (drop.pickupId) assert.ok(rewards.has(drop.pickupId) || zones.some(z => z.rewards?.some(r => r.pickup && r.id === drop.pickupId)), drop.item);
   }
   for (const id of rewards) {
     if (/^a[1-6]_/.test(id)) assert.ok(drops.some((d) => d.rewardId === id || d.pickupId === id), id);
@@ -298,6 +299,7 @@ test('RC26 a fast Trade action waits for verified ownership and binds foreground
   helper.replies.CLOSE_BROWSER_HWND = 'closed';
   for (const [owner, reopened, expected] of [['4242', false, true], [String(process.pid), false, true],
     ['999999', false, false], [String(process.pid), true, false], ['shell', false, false]]) {
+    helper.foreground = owner === '4242' ? 'Trade - Path of Exile' : 'PoE2 Companion';
     helper.replies.FOREGROUND_OWNER = owner;
     winInput.setInteractiveSession(7);
     const before = helper.sent('FOCUS_POE').length;
@@ -368,5 +370,131 @@ test('RC26 Guide data, rendered tabs, tooltips and Zone HUD contain only player 
     const text = page.evaluate('(() => { state.currentZoneGuide = guideFixture.zones[' + i + ']; state.currentZone = state.currentZoneGuide.name; ' +
       'renderZoneGuideWidget(); return $("zone-widget-body").textContent; })()');
     assert.doesNotMatch(text, internal, zones[i].name);
+  }
+});
+
+test('RC27 scarce exact anointments stay separate from cheaper unallocated listings', async () => {
+  for (const count of [1, 4]) {
+    const item = amulet('Rare', [anoints[0], '+100 to maximum Life']);
+    const { entries, searches, price } = market(item, { sparse: count });
+    entries.forEach((row, i) => {
+      row.listing.price.amount = i < count ? 500 + i * 5 : 20 + i;
+      if (i >= count) row.item.enchantMods = [];
+    });
+    const result = await price();
+    assert.equal(searches.length, 2);
+    assert.deepEqual(searches[1].stats, searches[0].stats);
+    assert.equal(searches[1].type, searches[0].type);
+    assert.equal(result.noExactModMatches, false);
+    assert.ok(result.band.fairMarketEx >= 500);
+    assert.doesNotMatch(result.queryMeta.rateLimitNote, /fallback|primary sample/i);
+  }
+});
+
+test('RC27 Shopper uses the allocation for the item type and flags unknown notables', async () => {
+  const { buildUpgradeTradeQuery } = require('../hub/pob-parser');
+  const { client } = market(amulet('Rare', anoints));
+  const statsIndex = await client._ensureStatsIndex({});
+  const parsed = await client.matchItemMods(amulet('Rare', ['Anointed: ' + anoints[0]]));
+  assert.equal(parsed.mods[0].tradeStatId, enchant + '|64415');
+  for (const [opts, type] of [[{ category: 'accessory.amulet' }, 'enchant'], [{ category: 'jewel' }, 'explicit'],
+    [{ uniqueName: 'Megalomaniac' }, 'explicit']]) {
+    for (const label of [anoints[0], anoints[0] + ' (enchant)', 'Anointed: ' + anoints[0]]) {
+      const result = buildUpgradeTradeQuery({ ...opts, statsIndex, targetMods: [label], targetStats: [anoints[1]] });
+      assert.deepEqual(result.query.stats[0].filters.map(f => f.id), [64415, 5703].map(n => type + '.stat_2954116742|' + n));
+      assert.deepEqual(result.unresolvedTargetMods, []);
+    }
+    const missing = buildUpgradeTradeQuery({ ...opts, statsIndex, targetMods: ['Allocates Echoing'] });
+    assert.deepEqual(missing.unresolvedTargetMods, ['Allocates Echoing']);
+  }
+});
+
+test('RC27 Voices prices require the right socket variant even on a row without a base', async () => {
+  const { CurrencyRatesClient } = require('../hub/currency');
+  const client = new CurrencyRatesClient(root);
+  const row = { name: 'Voices', variant: '3 Sinister Sockets', divineValue: 2 };
+  client.getCategory = async () => ({ rates: [row] });
+  const lookup = count => client.lookupItem('Standard', 'Voices', 'Jewels', null, 'Unique', 'Diamond', { sinisterSockets: count });
+  for (const baseType of ['', 'Diamond']) {
+    row.baseType = baseType;
+    assert.equal(await lookup(4), null);
+    assert.equal((await lookup(3)).divineValue, 2);
+  }
+});
+
+test('RC27 corrupted items without comparable listings do not blame conversion', async t => {
+  const item = { ...amulet('Rare', ['+70 to maximum Life']), corrupted: true };
+  const { entries, price } = market(item);
+  for (const entry of entries) Object.assign(entry.item, { corrupted: true, twiceCorrupted: true });
+  const page = await openPage(t);
+  page.evaluate('renderAutoPriceResult(' + JSON.stringify(await price()) + ', {}, "Standard")');
+  const text = page.el('price-auto-disclosure').textContent;
+  assert.match(text, /modification state/);
+  assert.doesNotMatch(text, /conversion/);
+});
+
+test('RC27 Ancient Vows is one permanent reward and the guide uses player wording', async t => {
+  const page = await openPage(t);
+  const html = page.evaluate("(() => { const el = document.createElement('div'); POE2_GUIDE.renderPoE2GuideTab({ containerEl: el, allZones: state.allCampaignZones, subTab: 'buffs', charProgress: { checkedRewards: ['a2_titan_altar', 'a2_sun_relic', 'a2_kabala_relic'] } }); return el.textContent; })()");
+  assert.match(html, /Collected: 1 \/ 32/);
+  assert.doesNotMatch(html, /Sun Clan Relic \(Drop\)|Kabala Clan Relic \(Random Drop\)/);
+  const copy = fs.readFileSync(path.join(__dirname, '../kb/poe2_campaign_buffs.md'), 'utf8');
+  assert.doesNotMatch(copy + JSON.stringify(zones), /tileset|should be verified in-game|Path of Building 2 does not count/i);
+});
+
+test('RC27 all tray drawers respect other apps and the hidden menu owner', async t => {
+  const page = await openPage(t);
+  const { app } = page;
+  for (const label of [/^Open PoE2/, /^Build Advisor/, /^Ask AI/, /^AI Provider/, /^Settings/, /^Price Check/]) {
+    app.helper.foreground = 'Notepad';
+    app.helper.replies.FOREGROUND_OWNER = label.test('Settings') ? String(process.pid) : '999999';
+    await app.trayMenu.find(row => label.test(row.label)).click();
+    await page.idle();
+    app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+    await page.click('close-btn');
+    await app.sleep(90);
+    assert.equal(app.helper.sent('FOCUS_POE').length, 0, String(label));
+  }
+});
+
+test('RC27 in-game hotkeys and legacy game titles restore focus after tray use', async t => {
+  for (const legacy of [false, true]) {
+    const page = await openPage(t);
+    const { app } = page;
+    app.helper.foreground = legacy ? 'Path of Exile 2' : 'Notepad';
+    app.helper.replies.FOREGROUND_OWNER = legacy ? 'unknown' : '999999';
+    if (legacy) app.helper.replies.INTERACTIVE_SESSION = 'unknown';
+    await app.trayMenu.find(row => row.label === 'Settings').click();
+    await page.idle();
+    if (!legacy) {
+      app.helper.foreground = 'Path of Exile 2';
+      await app.pollFocus();
+      await app.hotkeys.get('Alt+H')();
+      await page.idle();
+      app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+    }
+    app.helper.foreground = 'PoE2 Companion';
+    await page.click('close-btn');
+    await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'focus after tray');
+  }
+});
+
+test('RC27 Trade survives drawer close, verifies the current title and supports three-field tickets', async t => {
+  const { TradeBrowserManager } = require('../overlay/trade-browser');
+  const { helper, winInput } = await startMainApp(t);
+  const manager = new TradeBrowserManager({ winInput });
+  helper.replies.FOREGROUND_OWNER = '4242';
+  helper.replies.CLOSE_BROWSER_HWND = 'closed';
+  helper.replies.FOCUS_POE = arg => arg.split('|').length === 3 ? 'focused' : 'stale';
+  for (const onTrade of [false, true]) {
+    winInput.setInteractiveSession(7);
+    manager.activePopup = { mode: 'external', hwnd: '12345', pid: 4242, session: 7, ownershipVerified: true, openedAt: Date.now() };
+    winInput.setInteractiveSession(8, false);
+    helper.foreground = onTrade ? 'Trade - Path of Exile' : 'Personal notes - Firefox';
+    helper.replies.LIST_BROWSER_WINDOWS_DETAILED = '12345:4242:' + Buffer.from(helper.foreground).toString('base64');
+    await manager.handleTradeActionDetected();
+    const sent = helper.sent('FOCUS_POE');
+    if (onTrade) assert.deepEqual(sent.at(-1).arg.split('|').slice(1), ['8', '4242']);
+    else assert.equal(sent.length, 0);
   }
 });

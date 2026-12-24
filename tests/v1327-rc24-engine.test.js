@@ -233,3 +233,66 @@ test('RC26 merge checks the current spell on the only matching trigger', { skip 
     if (!count) assert.match(result.skippedSupportDetails[0].reason, /spells/);
   }
 });
+
+test('RC27 What-If counts moved damage once and follows cross-group swaps', { skip }, async () => {
+  const remove = edit('remove', 'Spark');
+  const xml = buildXml({ groups: [group('Spark'), group(['Spark', 18, false])] });
+  const both = await simulate(xml, [remove, edit('toggle', 'Spark', 2, true)], { selectedSkillGroups: [1, 2] });
+  assert.equal(both.perSkill.length, 2);
+  assert.equal(both.perSkill.filter(row => row.after > 0).length, 1, JSON.stringify(both.perSkill));
+  const moved = await simulate(buildXml({ groups: [group('Spark'), group('Arc')] }),
+    [remove, { ...edit('swap', 'Spark', 2), replaceGemName: 'Arc', level: 18 }], { selectedSkillGroups: ['Spark'] });
+  assert.ok(moved.perSkill[0].after > 0);
+  assert.doesNotMatch(moved.warnings.join(), /Spark is removed/);
+});
+
+test('RC27 What-If binds long Coach names before editing the socket list', { skip }, async () => {
+  for (const spells of [['Comet', 'Spark'], ['Lightning Conduit', 'Ball Lightning', 'Eye of Winter', 'Essence Drain', 'Fireball']]) {
+    const label = coc + ' → ' + spells.join(', ');
+    const changes = [{ action: 'remove', gemName: spells.at(-1) }, { action: 'add', gemName: spells.length === 2 ? 'Fireball' : 'Spark' }];
+    const result = await simulate(buildXml({ groups: [group(coc, ...spells)] }),
+      changes.map(ch => ({ ...ch, skillGroupName: label })), { selectedSkillGroups: [label] });
+    assert.deepEqual(result.unapplied, [], result.error);
+    assert.ok(result.exportedXml.includes(changes[1].gemName));
+  }
+});
+
+test('RC27 a new damaging spell wins over a curse, and unmeasured toggles warn', { skip }, async () => {
+  const xml = buildXml({ groups: [group(coc, 'Spark', ['Enfeeble', 18, false])] });
+  const changes = [edit('toggle', 'Enfeeble', 1, true), { ...edit('add', 'Comet'), level: 18 }];
+  const opts = { selectedSkillGroups: ['Spark'] };
+  for (const order of [changes, [...changes].reverse()]) {
+    const result = await simulate(xml, [edit('remove', 'Spark'), ...order], opts);
+    assert.ok(result.perSkill[0].after > 0, JSON.stringify(result.perSkill));
+    assert.match(result.perSkill[0].skillName, /Comet/);
+  }
+  const toggled = await simulate(buildXml({ groups: [group(coc, 'Spark', ['Comet', 18, false])] }),
+    [edit('toggle', 'Comet', 1, true)], opts);
+  assert.match(toggled.warnings.join(), /Comet itself is not calculated/);
+});
+
+test('RC27 Planner reserves the exact trigger before compatible fallback edits', { skip }, async () => {
+  const src = buildXml({ groups: [group(coc, 'Fireball'), group(coc, 'Spark')] });
+  const dest = await exportPlan(buildXml({ groups: [group(coc, 'Spark')] }), []);
+  const picks = [{ name: 'Pierce II', socketGroupIndex: 1 }, { name: 'Pierce I', socketGroupIndex: 2 }];
+  for (const order of [picks, [...picks].reverse()]) {
+    const { addedEntries } = await exportPlan(src, order);
+    const result = merge(dest.fullBuildObj, addedEntries);
+    assert.equal(result.counts.addedSupports, 1);
+    assert.ok(JSON.stringify(result.merged.skills).includes(addedEntries.supports.find(s => s.name === 'Pierce I').id));
+  }
+});
+
+test('RC27 equipped Lineage rolls survive notes and legacy files', { skip }, async () => {
+  const groups = [group('Spark'), group('Arc', [lineage, 1]), group('Comet', [lineage, 1])];
+  const note = 'Upgrade to the roll with 2 additional copies of each Lineage Support Gem';
+  const legacy = helmet.replace('2 additional copies', 'an additional copy');
+  const xml = buildXml({ groups, items: { Helmet: legacy } }).replace('<Slot name="Helmet"', '<Slot name="Helmet" note="' + note + '"');
+  const plan = await exportPlan(xml, [{ name: lineage, socketGroupIndex: 1 }], { destinationTree: { passives: [] } });
+  const slot = plan.fullBuildObj.inventory_slots.find(s => s.inventory_id === 'Helm1');
+  assert.ok(slot.additional_text.includes(note));
+  delete slot.lineage_bonus;
+  assert.equal(merge(plan.fullBuildObj, plan.addedEntries).counts.addedSupports, 0);
+  Object.assign(slot, { lineage_bonus: 2, additional_text: 'Upgrade after maps' });
+  assert.equal(merge(plan.fullBuildObj, plan.addedEntries).counts.addedSupports, 1);
+});

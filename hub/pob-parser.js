@@ -2134,10 +2134,34 @@ function isUsableTradeStatId(id, template, key, { statsIndex, explicitScope, con
   return scopesAgree(getCandidateScope(official || { id }), explicitScope, inferDesiredStatScope(texts[0] || key, context));
 }
 
+function cleanAllocationText(value) {
+  return String(value || '').trim().replace(/^Anointed:\s*(?=Allocates\s)/i, '')
+    .replace(/^(Allocates\s+.+?)\s*\((?:enchant|explicit)\)$/i, '$1')
+    .replace(/^Allocates\s+.+/i, line => line.replace(/\s+/g, ' '));
+}
+
+function namedAllocation(index, text, type) {
+  const key = value => cleanAllocationText(value).toLowerCase();
+  const name = key(text);
+  return index?.get(normalizeTradeStatKey(name))?.find(stat => stat.type === type && key(stat.text) === name);
+}
+
 function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const rawInputText = typeof entry === 'object' ? String(entry?.template || entry?.text || '').trim() : String(entry || '').trim();
   const parsed = parseTargetModEntry(entry);
   if (!parsed) return null;
+  const allocation = cleanAllocationText(parsed.template);
+  const allocationType = /jewel/i.test(context.category || context.baseType) ? 'explicit' : 'enchant';
+  if (/\.stat_2954116742\|/.test(parsed.id) && !parsed.id.startsWith(allocationType + '.')) return null;
+  if (/^Allocates\s+(?![\d#]+\s+.*\bsockets?\b)/i.test(allocation)) {
+    // Keep a supplied, correctly scoped allocation ID when the catalog is offline.
+    if (!statsIndex?.size && parsed.id?.startsWith(allocationType + '.stat_2954116742|')) {
+      return { id: parsed.id, disabled: false };
+    }
+    const match = namedAllocation(statsIndex, allocation, allocationType);
+    if (!match || (parsed.id && parsed.id !== match.id)) return null;
+    return { id: match.id, disabled: false };
+  }
   const key = normalizeTradeStatKey((parsed.template || '').replace(/\d+(?:\.\d+)?/g, '#'));
   if (!key && !parsed.id) return null;
 
@@ -2275,7 +2299,7 @@ function buildUpgradeTradeQuery({
     query.filters.type_filters = { filters: typeFilters };
   }
 
-  // A unique is searched by its name alone.
+  // Unique names identify the base, but allocated notables can vary.
   const eq = uName ? {} : inferEquipmentFilters({ title, category, minDps, equipmentFilters, targetMods, targetStats });
   if (Object.keys(eq).length) {
     query.filters.equipment_filters = { filters: eq };
@@ -2318,7 +2342,7 @@ function buildUpgradeTradeQuery({
   };
   const hasFiniteBound = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
   if (uName) {
-    // Name-only Unique searches do not emit explicit roll or variant filters — flag actual roll/variant constraints
+    // Flag roll and variant constraints that a unique name alone cannot enforce
     // (numeric thresholds/ranges, corrupted/foil/runemastered/socket/anoint requirements), without flagging generic
     // descriptive stats that merely describe the Unique itself!
     const isRollOrVariantConstraint = (rawMod, lbl) => {
@@ -2343,6 +2367,16 @@ function buildUpgradeTradeQuery({
       const lbl = labelOf(m);
       if (!lbl) continue;
       if (lbl.toLowerCase() === uName.toLowerCase()) continue;
+      if (/^Allocates\s+/i.test(cleanAllocationText(lbl)) || /\.stat_2954116742\|/.test(m?.id)) {
+        requestedModCount += 1;
+        const filter = resolveTradeStatFilter(m, statsIndex, { category: /^Megalomaniac$/i.test(uName) ? 'jewel' : category, baseType });
+        const filters = query.stats[0].filters;
+        if (filter && filters.length < MAX_TRADE_STAT_FILTERS) {
+          if (!filters.some(f => f.id === filter.id)) filters.push(filter);
+          resolvedModCount += 1;
+        } else recordUnresolved(lbl);
+        continue;
+      }
       if (!isRollOrVariantConstraint(m, lbl)) continue;
       requestedModCount += 1;
       recordUnresolved(lbl);
@@ -3404,11 +3438,17 @@ function readCostParts(raw) {
     const units = part.match(materialUnits);
     const times = Number(units?.[1] || units?.[2] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?=\s*(?:omens?|runes?|essences?)\b|\s*[^a-z\s]|$)/i)?.[1] || 1);
     const single = readCostText(part);
-    const prices = [...(single ? [{ amount: single.amount, currency: single.currency }] : []), ...pricesInText(part, COST_CURRENCIES)].filter(({ amount }) => amount > 0).map((price) => ({ ...price, amount: price.amount * times }));
-    if (prices.length) {
+    // The quantity applies only to the unit quote (including both ends of a range).
+    // A second price such as "11 ex each, 22 ex total" is already extended.
+    const quotes = pricesInText(part, COST_CURRENCIES);
+    const unitCount = units ? pricesInText(units[0], COST_CURRENCIES).length : quotes.length;
+    const prices = quotes.map((price, i) => ({ ...price, amount: price.amount * (i < unitCount ? times : 1) }));
+    if (single) prices.push({ amount: single.amount * times, currency: single.currency });
+    const positivePrices = prices.filter(({ amount }) => amount > 0);
+    if (positivePrices.length) {
       const isRange = /\d\D{0,12}(?:[-\u2010-\u2015\u2212]|\bto\b)\s*[\d.]/i.test(part);
       const isOpen = /[+>\u2265]|\b(?:or|and) (?:more|up|above|over)\b|\bupwards?\b|\bat least\b|\bminimum\b/i.test(part) || (!units && /\beach\b/i.test(part)) || (!isRange && /\bfrom\b/i.test(part));
-      return { text: part, prices, isOpen };
+      return { text: part, prices: positivePrices, isOpen };
     }
     const isZero = (/^\W*0+(?:\.0+)?(?![\d.])/.test(part) || pricesInText(part, COST_CURRENCIES).some((p) => p.amount === 0)) && !/[1-9]/.test(part.replace(/\b(?:ilvl|item level)\s*:?\s*\d+\b/gi, ''));
     const isCalledFree = isZero || (/\bfree\b|\bno cost\b|\bcosts? nothing\b/i.test(part) && !/\d/.test(part.replace(/\b(?:ilvl|item level)\s*:?\s*\d+\b/gi, '')));
@@ -3445,7 +3485,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const [second, ...others] = pricesInText(inner);
     const before = plainNumbers(all.slice(0, start));
     const adjacent = [...before.matchAll(priceRe(PROSE_CURRENCIES))].at(-1);
-    if (!adjacent || !/^(?:\s+orbs?)?\s*$/i.test(before.slice(adjacent.index + adjacent[0].length))) return whole;
+    if (!adjacent || !/^(?:\s+orbs?)?(?:\s+[a-z-]+){0,3}\s*$/i.test(before.slice(adjacent.index + adjacent[0].length))) return whole;
     const first = pricesInText(adjacent[0])[0];
     if (first?.currency === second?.currency) return whole;
     if (!first || !second || others.length || !/^\W*(?:(?:about|approx\w*|roughly|around|or|currently)\W+)?\d[\d.,]*k?[\s-]*[a-z]+(?: orbs?)?\W*$/i.test(inner)) return whole;
@@ -3473,7 +3513,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     if (!first || !parts.every((part) => part.prices)) return whole;
     const describesPurchase = parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)
       && (!/\bbase\b/i.test(label) || /\b(?:base|item|purchase)\b/i.test(part.text)));
-    const isPart = /\bincl/i.test(inner) || parts.length > 1
+    const isPart = (/\bincl/i.test(inner) && !/\btotal\b/i.test(inner)) || parts.length > 1
       && (describesPurchase || /\btotal\b/i.test(label))
       && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
     return isPart ? '' : whole;
@@ -3486,13 +3526,13 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
    */
   const readPlannedPrices = (item) => {
     // A parenthesized subtotal can repeat an already priced material.
-    const raw = withoutConversions(item.estimatedCost).trim().replace(
+    const raw = withoutBreakdown(withoutConversions(item.estimatedCost)).trim().replace(
       /\s*\(([\d.]+k?\s*[a-z]+(?: orbs?)?)\s+total for (runes?|omens?|essences?|crafting)\)$/i,
       (whole, amount, material, at, source) => {
         const parts = readCostParts(source.slice(0, at)).slice(1);
         const named = parts.filter((part) => part.prices && new RegExp('\\b' + material + '\\b', 'i').test(part.text));
         const stated = pricesInText(amount, COST_CURRENCIES)[0];
-        return named.length && stated && sumOf(named.map((part) => dearest(part.prices))) === inBudgetCurrency(stated) ? '' : whole;
+        return named.length && stated && Math.abs(sumOf(named.map((part) => dearest(part.prices))) - inBudgetCurrency(stated)) < 1e-9 ? '' : whole;
       });
     // A trailing total includes the purchase and all listed materials. Reserve only
     // the difference for crafting costs that were not individually priced.
@@ -3502,10 +3542,13 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const last = prior.at(-1);
     const materialSubtotal = last && /\b(?:runes?|omens?|essences?)\b/i.test(last.text)
       && (!last.prices || /\b(?:for|at)\s*$/i.test(last.text)) && !/\btotal for (?:both|everything|the item)\b/i.test(suffix[0]);
-    const stated = suffix && !materialSubtotal && /\btotal\b/i.test(suffix[0]) && prior.some(part => part.prices)
-      ? pricesInText(suffix[0], COST_CURRENCIES).at(-1) : null;
-    const total = stated && !(inBudgetCurrency(stated) < knownSum(prior.filter(p => p.prices).map(p => dearest(p.prices)))) ? stated : null;
-    const text = withoutBreakdown(total ? beforeTotal : raw).trim();
+    const priced = prior.filter(part => part.prices).map(part => dearest(part.prices));
+    const stated = suffix && !materialSubtotal && priced.length ? pricesInText(suffix[0], COST_CURRENCIES).at(-1) : null;
+    const difference = stated ? inBudgetCurrency(stated) - knownSum(priced) : NaN;
+    const repeatsSum = stated && priced.length > 1 && /[(=,~]/.test(suffix[0])
+      && Math.abs(inBudgetCurrency(stated) - sumOf(priced)) < 1e-9;
+    const total = stated && (repeatsSum || (/\btotal\b/i.test(suffix[0]) && !(difference < -1e-9))) ? stated : null;
+    const text = total ? beforeTotal : raw;
     const allParts = readCostParts(text);
     if (total) {
       const listed = sumOf(allParts.filter((part) => part.prices).map((part) => dearest(part.prices)));
@@ -3972,7 +4015,7 @@ module.exports = {
   adviceSkillGroup,
   isLifeCentricTradeStat,
   resolveTradeStatusOption,
-  resolveTradeStatFilter,
+  cleanAllocationText, namedAllocation, resolveTradeStatFilter,
   inferDesiredStatScope,
   pickStatCandidate,
   buildUpgradeTradeQuery,

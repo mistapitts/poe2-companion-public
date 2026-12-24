@@ -12,13 +12,13 @@ const { Poe2TradeClient } = require('../hub/trade');
 const { mergeAdditionsIntoBuildJson: merge } = require('../overlay/build-planner-export');
 const { openPage } = require('./helpers/renderer-page');
 
-function fit(estimatedCost, budget = 40) {
+function fit(estimatedCost, budget = 40, divine = 300) {
   const item = { estimatedCost };
   const option = { items: [item, { estimatedCost: '4 ex' }] };
   const plan = { recommendedOption: 'A', shoppingOptions: { A: option } };
-  const rates = { exalted: 1, divine: 300 };
-  const limits = fitPlanToBudget(plan, { budgetCap: parseBudgetToTradeCap(budget + ' ex', 300, rates),
-    currencyRatesMap: rates, divineExaltedRate: 300 });
+  const rates = { exalted: 1, divine };
+  const limits = fitPlanToBudget(plan, { budgetCap: parseBudgetToTradeCap(budget + ' ex', divine, rates),
+    currencyRatesMap: rates, divineExaltedRate: divine });
   return [limits.get(item).maxPrice, option.totalEstimatedCost, plan.recommendedOption];
 }
 
@@ -76,7 +76,8 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
     assert.ok(!(await slots('my mace ' + phrase)).includes('Weapon 1'), phrase);
     assert.ok((await slots('my mace ' + phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
   }
-  for (const phrase of ["I don't want to replace my main hand", "can't change my main hand", 'don’t replace my main hand', 'can’t change my main hand']) {
+  for (const phrase of ["dont swap my main hand", "I won't upgrade my main hand", "no need to upgrade my main hand",
+    "I don't want to replace my main hand", "can't change my main hand", 'don’t replace my main hand', 'can’t change my main hand']) {
     assert.ok(!(await slots(phrase)).includes('Weapon 1'), phrase);
   }
   for (const verb of ['replace', 'upgrade', 'improve', 'swap', 'switch']) {
@@ -338,4 +339,79 @@ test('RC26 saving refreshes stale discovery and explains a missing default', asy
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'new-local:14b');
   assert.equal(page.evaluate('state.hubSettings.aiModel'), 'new-installed');
   assert.match(page.el('ai-setup-status').textContent, /removed.*no longer installed.*new-installed/);
+});
+
+test('RC27 material subtotals, conversions and repeated sums leave the purchase cap intact', () => {
+  assert.deepEqual(fit('0.1 div base + 0.2 div crafting (0.3 div total)', 94, 297), [29.7, 'up to 0.3 div + 4 ex', 'A']);
+  for (const [text, base, extras] of [
+    ['20 ex base + 4 Greater Iron Runes at 4 ex each (16 ex total)', 20, 16],
+    ['20 ex base + 2 runes (11 ex each, 22 ex total)', 20, 22],
+    ['20 ex base (~0.07 div)', 20, 0],
+    ['30 ex (20 ex base + 10 ex crafting) + 5 ex for anointment, 35 ex total', 30, 5],
+    ['20 ex base + 3 Greater Essences at 2 ex each (~26 ex)', 20, 6],
+    ...['(~25 ex)', '= 25 ex', ', 25 ex', '~25 ex'].map(end => ['15 ex + 10 ex crafting ' + end, 15, 10]),
+  ]) {
+    const budget = base + extras + 4;
+    assert.deepEqual(fit(text, budget), [base, 'up to ' + budget + ' ex', 'A'], text);
+  }
+});
+
+test('RC27 discovery and saved defaults skip non-chat models on both Ollama endpoints', async t => {
+  const { fetchAvailableModels } = require('../hub/providers');
+  const post = await localHub(t, async () => { throw new Error('unexpected request'); });
+  const ids = ['nomic-embed-text:latest', 'qwen3:14b'];
+  for (const native of [false, true]) {
+    const rows = [...ids.map(name => ({ name })), { name: 'vectors', capabilities: ['embedding'] }];
+    const models = await fetchAvailableModels({ provider: 'ollama', baseUrl: 'http://localhost:11434', fetchImpl: async url =>
+      native && !url.endsWith('/tags') ? new Response('', { status: 404 }) : Response.json(native ? { models: rows } : { data: rows }) });
+    assert.deepEqual(models.map(m => m.id), ['qwen3:14b']);
+  }
+  const { settings } = await post('settings', { aiProvider: 'ollama', ollamaModels: ids, ollamaModelsUrl: 'http://127.0.0.1:11434/v1' });
+  assert.equal(settings.aiModel, ids[1]);
+});
+
+test('RC27 a chosen first model is not described as replacing an uninstalled model', async t => {
+  const page = await localModelsPage(t, ['qwen3:8b'], 'llama3.2');
+  await page.choose('ai-model-select', 'qwen3:8b');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'qwen3:8b');
+  assert.doesNotMatch(page.el('ai-setup-status').textContent, /no longer installed/);
+});
+
+test('RC27 save snapshots edits before refreshing, and tolerates offline discovery', async t => {
+  const page = await localModelsPage(t, ['shared']);
+  const waiting = page.hold('POST /api/providers/models');
+  await page.type('ai-ov-askAi-model', 'first');
+  await page.click('ai-save-btn');
+  await page.type('ai-ov-askAi-model', 'second');
+  await waiting[0].answer({ models: ['first', 'shared'].map(id => ({ id })) });
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'first');
+  assert.equal(page.el('ai-ov-askAi-model').value, 'second');
+  assert.ok(page.evaluate("isEdited('ai-ov-askAi-model')"));
+  page.answer('POST /api/providers/models', () => { throw new Error('offline'); });
+  await page.choose('ai-default-effort', 'low');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiDefaultEffort'), 'low');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'second');
+});
+
+test('RC27 unrelated saves retain the inline council, including seat count and arbiter', async t => {
+  const page = await localModelsPage(t, ['shared', 'qwen3', 'llama3.2', 'phi4']);
+  page.evaluate("state._inlineCouncilSlots[0].model = 'phi4'; for (const [k,v] of [['count',3],['arbiter',2]]) { const el = $('build-council-' + k + '-select'); el.dataset.inlineEdited = '1'; el.value = String(v); syncInlineBuildCouncilControls(); }");
+  await page.choose('ai-default-effort', 'low');
+  await page.click('ai-save-btn');
+  assert.equal(page.el('build-council-count-select').value, '3');
+  assert.equal(page.el('build-council-arbiter-select').value, '2');
+  assert.equal(page.evaluate('state._inlineCouncilSlots[0].model'), 'phi4');
+});
+
+test('RC27 a new local council selection survives saving with a cloud default', async t => {
+  const page = await localModelsPage(t, ['new-default', 'new-specialist'], 'old-default');
+  await page.type('ai-ollama-url', 'localhost:2244');
+  await page.click('ai-fetch-models-btn');
+  await page.choose('ai-council-slot-0-model', 'new-specialist');
+  await page.choose('ai-provider-select', 'openrouter');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiProvider'), 'openrouter');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'new-specialist');
 });

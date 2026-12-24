@@ -3,7 +3,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { ensureDir, atomicWriteJson } = require('./config');
 const { EQUIPMENT_CATEGORIES, equipmentCategory, suggestedMinimum } = require('./item-parser');
-const { tradeCurrencyId, exaltedRateFromMap, buildUpgradeTradeQuery, buildTradeSearchUrl, inferDesiredStatScope, pickStatCandidate } = require('./pob-parser');
+const { cleanAllocationText, namedAllocation, tradeCurrencyId, exaltedRateFromMap, buildUpgradeTradeQuery, buildTradeSearchUrl, inferDesiredStatScope, pickStatCandidate } = require('./pob-parser');
 
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
 const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
@@ -133,11 +133,6 @@ function buildSellerListingTradeUrl({
   }
   const token = encodeTradeQueryToken(q);
   return `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${token}`;
-}
-
-function namedAllocation(index, text, type) {
-  const key = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  return index?.get(normalizeKey(text))?.find(stat => stat.type === type && key(stat.text) === key(text));
 }
 
 function normalizeKey(text) {
@@ -1571,6 +1566,12 @@ class Poe2TradeClient {
     if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || Boolean(actual.mirrored || actual.duplicated) !== Boolean(targetItem.mirrored)) return null;
     const baseType = cleanPoe2Markup(actual.baseType || actual.typeLine);
     if (!baseType || (payload.query.type && baseType.toLowerCase() !== String(payload.query.type).toLowerCase())) return null;
+    // A listing can change between search and fetch. Never mix a stripped
+    // amulet into a sample whose query still requires its anointments.
+    const required = new Set((payload.query.stats || []).flatMap(group => group.filters.map(f => f.id)));
+    const allocated = extractTradeItemModLines(actual.enchantMods).map(line => cleanAllocationText(line).toLowerCase());
+    if (targetItem.mods?.some(mod => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text)
+        && required.has(mod.tradeStatId) && !allocated.includes(cleanAllocationText(mod.text).toLowerCase()))) return null;
     const itemClass = cleanPoe2Markup(actual.itemClass || targetItem.itemClass);
     const header = [itemClass ? `Item Class: ${itemClass}` : '', `Rarity: ${rarity}`,
       cleanPoe2Markup(actual.name), baseType].filter(Boolean);
@@ -1748,7 +1749,7 @@ class Poe2TradeClient {
     let tradeUrl = initial.tradeUrl;
     let listings = initial.listings;
     const anointedRare = matchedItem.rarity === 'Rare' && matchedItem.mods.some(mod => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text));
-    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound, anointedRare });
+    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound: anointedRare && !listings.length ? 0 : totalFound });
     if (fallback && probesUsed < 2) {
       try {
         const next = await probe(fallback);
@@ -1781,14 +1782,14 @@ class Poe2TradeClient {
           usedOnlineFallback = fallback.query.status?.option === 'onlineleague';
           usedRelaxedFallback = relaxed;
         } else {
-          rateLimitNote = [rateLimitNote, 'Fallback returned no additional usable listings; showing the available primary sample.'].filter(Boolean).join(' ');
+          rateLimitNote = [rateLimitNote, 'The second search found no more comparable listings.'].filter(Boolean).join(' ');
         }
       } catch (error) {
         throwIfAborted(signal);
         cacheable = false;
         const reason = error.status === 429
-          ? 'Trade rate limit deferred the fallback; showing the available primary sample.'
-          : 'Fallback unavailable; showing the available primary sample.';
+          ? 'Trade’s rate limit delayed the second search. Only the first search is shown.'
+          : 'The second search failed. Only the first search is shown.';
         rateLimitNote = [rateLimitNote, reason].filter(Boolean).join(' ');
       }
     }

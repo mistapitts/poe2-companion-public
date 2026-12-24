@@ -789,9 +789,15 @@ namespace Poe2WinHelper
                 && session == Interlocked.Read(ref _focusSession);
         }
 
+        private static bool IsTradeWindowTitle(string title)
+        {
+            return Regex.IsMatch(title, @"(Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)", RegexOptions.IgnoreCase);
+        }
+
         private static bool CanReturnFocus(long session, uint owner, long popup)
         {
-            return (popup == 0 || Native.GetForegroundWindow().ToInt64() == popup)
+            return (popup == 0 || (Native.GetForegroundWindow().ToInt64() == popup
+                    && IsTradeWindowTitle(GetWindowTitle(new IntPtr(popup)))))
                 && IsFocusHandoffAllowed(ForegroundOwner(), session, owner)
                 && !_inputClosed && !IsCurrentCommandStale(FocusBudgetMs);
         }
@@ -1043,7 +1049,7 @@ namespace Poe2WinHelper
                 if (!BrowserProcessNames.Contains(p.ProcessName)) return "not-browser";
                 var title = GetWindowTitle(hWnd);
                 // Require an explicit Path of Exile Trade window title (never match unrelated "Trade" or PoE wiki tabs!)
-                if (!Regex.IsMatch(title, @"(Trade\s*[-–—]\s*Path of Exile|Path of Exile\s*2?\s*Trade)", RegexOptions.IgnoreCase))
+                if (!IsTradeWindowTitle(title))
                 {
                     return "title-mismatch";
                 }
@@ -2368,7 +2374,7 @@ namespace Poe2WinHelper
                             break;
 
                         case "INTERACTIVE_SESSION":
-                            val = "updated";
+                            val = "updated-popup";
                             break;
 
                         case "FOREGROUND_OWNER":

@@ -639,7 +639,7 @@ if ($rc -ne 0) {
   /** The numbers and names of the skills to calculate. The worker says which of them it cannot use. */
   normalizeSkillGroupTargets(selected) {
     const out = [selected].flat()
-      .map((entry) => String(entry ?? '').trim().slice(0, 80))
+      .map((entry) => String(entry ?? '').trim().slice(0, 512))
       .filter(Boolean)
       .map((entry) => (/^\d+$/.test(entry) ? Number(entry) : entry));
     return out.length ? out : undefined;
@@ -738,7 +738,7 @@ if ($rc -ne 0) {
       removeSupportName: req.removeSupportName || '',
       gemChanges: gemChanges.length ? gemChanges : undefined,
       skillGroupIndex: Number(req.skillGroupIndex) || undefined,
-      skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 80) : undefined,
+      skillGroupName: typeof req.skillGroupName === 'string' ? req.skillGroupName.trim().slice(0, 512) : undefined,
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
       exportXml: Boolean(req.exportCode || req.exportXml),
       characterName: req.characterName || '',

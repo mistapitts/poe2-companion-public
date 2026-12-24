@@ -3128,10 +3128,9 @@ end
 
 -- Applies one gem change to its skill group. Returns the group and the new or changed gem, for the checks after the calculation.
 -- `takenOut` remembers the supports that made room for another one of their family.
-local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations, removed)
+local function applyGemChange(ch, gIdx, notes, leaveOut, takenOut, activations, removed)
   local act = tostring(ch.action or "add"):lower()
   local gemName, groupName = trimmed(ch.gemName), trimmed(ch.skillGroupName)
-  local gIdx = gemChangeGroupIndex(ch, targetGroups)
   local grp = gIdx and build.skillsTab.socketGroupList[gIdx]
   if not grp or not grp.gemList then
     local wanted = ch.skillGroupIndex or groupName
@@ -3224,6 +3223,7 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activ
     end
     local first = replaced[1]
     if first then
+      if not isSupport then removed[first] = gem end
       grp.gemList[isValueInTable(grp.gemList, first)] = gem
       for i = #grp.gemList, 1, -1 do
         if isValueInTable(replaced, grp.gemList[i]) then table.remove(grp.gemList, i) end
@@ -3408,9 +3408,11 @@ local function simulateWhatIf(req)
   end
   -- Only advance independent support disables. Repeated edits of the same
   -- gem must retain their order, including edits addressed by an alias.
-  local ordered, touched = {}, {}
+  -- Resolve every label against the original sockets, before any edit changes it.
+  local ordered, touched, destinations = {}, {}, {}
   for _, ch in ipairs(gemChanges) do
-    local grp = build.skillsTab.socketGroupList[gemChangeGroupIndex(ch, targetGroups)]
+    destinations[ch] = gemChangeGroupIndex(ch, targetGroups)
+    local grp = build.skillsTab.socketGroupList[destinations[ch]]
     local at = grp and findGemInGroup(grp, trimmed(ch.gemName), ch.supportsOnly)
     local gem = at and grp.gemList[at]
     if gem and not touched[gem] and tostring(ch.action):lower() == "toggle" and ch.enabled == false and isSupportGem(gem.gemData) then
@@ -3421,9 +3423,9 @@ local function simulateWhatIf(req)
   end
   for _, ch in ipairs(gemChanges) do if not ordered[ch] then table.insert(ordered, ch) end end
   for _, ch in ipairs(ordered) do
-    local grp, gem = applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations, removed)
+    local grp, gem = applyGemChange(ch, destinations[ch], notes, leaveOut, takenOut, activations, removed)
     if grp then changedGroups[grp] = true end
-    if gem then table.insert(changedGems, { group = grp, gem = gem, isAdded = tostring(ch.action or "add"):lower() == "add", enabledHere = tostring(ch.action):lower() == "toggle" }) end
+    if gem then table.insert(changedGems, { group = grp, gem = gem, activated = tostring(ch.action):lower() ~= "setlevel" }) end
   end
   for grp in pairs(changedGroups) do build.skillsTab:ProcessSocketGroup(grp) end
   applyPassiveChanges(req, before.weaponSet, notes, leaveOut)
@@ -3466,6 +3468,29 @@ local function simulateWhatIf(req)
   -- Follow an exact re-socket even across groups. A different replacement
   -- belongs to the same group and must have become active in this request.
   local claimed = {}
+  -- A destination that is itself selected owns its surviving gem or direct swap.
+  -- Leave the source at zero in that case, so the final damage is counted once.
+  local function follow(p, group, gem)
+    p.group = group
+    p.selected, p.source, p.requestedGem, p.removed = gem, gem, gem, false
+    claimed[gem] = true
+  end
+  for _, p in ipairs(pinned) do
+    local source = p.selected or p.source
+    if p.wasOff and not p.selected and p.group.enabled ~= false and hasActiveGem(p.group) then
+      local _, idx = activateBestSubSkillForGroup(socketGroupIndexOf(p.group))
+      local skill = (p.group.displaySkillList or {})[idx]
+      source = skill and skill.activeEffect.srcInstance
+      if source then follow(p, p.group, source) end
+    end
+    local replacement = removed[source]
+    while type(replacement) == "table" and removed[replacement] do replacement = removed[replacement] end
+    if type(replacement) == "table" then
+      follow(p, p.group, replacement)
+    elseif not replacement and source then
+      claimed[source] = true
+    end
+  end
   for pass = 1, 3 do
     for _, p in ipairs(pinned) do
       local source = p.selected or p.source
@@ -3475,12 +3500,10 @@ local function simulateWhatIf(req)
           local gem = change.gem
           local same = change.group == p.group
           local exact = gemInstanceName(gem) == gemInstanceName(source)
-          if (change.isAdded or change.enabledHere) and not claimed[gem] and not isSupportGem(gem.gemData)
+          if change.activated and not claimed[gem] and not isSupportGem(gem.gemData)
             and gem.enabled ~= false and change.group.enabled ~= false
-            and ((pass == 1 and same and exact) or (pass == 2 and exact) or (pass == 3 and same)) then
-            p.group = change.group
-            p.selected, p.source, p.requestedGem, p.removed = gem, gem, gem, false
-            claimed[gem] = true
+            and ((pass == 1 and same and exact) or (pass == 2 and exact) or (pass == 3 and same and damageSkillOf({ gem }))) then
+            follow(p, change.group, gem)
             break
           end
         end
@@ -3513,7 +3536,7 @@ local function simulateWhatIf(req)
     if not isMeasured[grp] and grp.enabled ~= false and damageSkillOf(grp.gemList) then warnNotCalculated(describeSkillGroup(socketGroupIndexOf(grp))) end
   end
   for _, changed in ipairs(changedGems) do
-    if changed.isAdded and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
+    if changed.activated and changed.group.enabled ~= false and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
   end
 
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end

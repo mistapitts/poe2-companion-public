@@ -953,9 +953,13 @@ class ClientLogWatcher extends EventEmitter {
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
     if (here && (resumed || here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken
-      || (!now && previousVisit !== this.guideVisitOffset))) {
+      || previousVisit !== this.guideVisitOffset)) {
       this.currentZone = here;
-      this.emit('zone', { zone: here, initial });
+      // A delayed poll can contain an entire trip. Forward the intervening
+      // visits once, even if the last line returns to the starting town.
+      const batch = now && !resumed && !newlyNamed && !initial
+        ? this._visits.filter(v => v.offset > (previousVisit ?? 0)) : [];
+      this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
     for (const { type, event } of earned) this.emit(initial ? 'startup-book' : type, event);
     // An English game is only worth a word after another language.

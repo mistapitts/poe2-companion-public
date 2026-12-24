@@ -310,6 +310,18 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     require.cache[file].exports = { ...real, ...make(real) };
     return () => { if (require.cache[file]) require.cache[file].exports = before; };
   };
+  replaceExports('../../overlay/trade-browser', ({ TradeBrowserManager }) => ({
+    TradeBrowserManager: class extends TradeBrowserManager {
+      constructor(options) {
+        super({ ...options, spawnBrowser(_path, args) {
+          app.opened.push(args.find(arg => arg.includes('https://'))?.replace(/^--app=/, ''));
+          const child = Object.assign(new EventEmitter(), { unref() {} });
+          setImmediate(() => child.emit('spawn'));
+          return child;
+        } });
+      }
+    },
+  }));
   replaceExports('../../overlay/win-input', ({ WindowsInputBridge }) => ({
     WindowsInputBridge: class extends WindowsInputBridge {
       constructor() {

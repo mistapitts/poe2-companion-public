@@ -445,10 +445,10 @@ function describePriceSearch(item, query, index, primaryTotal) {
   return { includedCriteria: [...new Set(includedCriteria)], excludedModifiers, baseOnlyFallback, noExactModMatches };
 }
 
-function buildFallbackAutoPriceQuery(primary, { totalFound, anointedRare = false } = {}) {
+function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
   if (!primary?.query || !Number.isFinite(totalFound) || totalFound >= 5 || totalFound < 0) return null;
   const fallback = JSON.parse(JSON.stringify(primary));
-  if (totalFound > 0 && !anointedRare) {
+  if (totalFound > 0) {
     fallback.query.status.option = 'onlineleague';
     return fallback;
   }
@@ -829,6 +829,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
     missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
+      unconvertedListings: unknownRates > 0,
       statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),

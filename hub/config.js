@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { localServerKey, ollamaModelKey } = require('./local-server-url');
+const { localServerKey, ollamaModelKey, localChatModel } = require('./local-server-url');
 const { PROVIDERS } = require('./providers');
 const { getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
 
@@ -472,7 +472,7 @@ function applyConfigPatch(current, patch) {
   // Reconcile after merging so an echoed form or a stale draft cannot restore old server models.
   const moved = localServerKey(next.ollamaBaseUrl) !== localServerKey(current.ollamaBaseUrl);
   const models = Array.isArray(patch.ollamaModels) && localServerKey(patch.ollamaModelsUrl) === localServerKey(next.ollamaBaseUrl)
-    ? patch.ollamaModels.filter(id => typeof id === 'string' && id) : null;
+    ? patch.ollamaModels.filter(id => localChatModel(id)) : null;
   if (moved || models) {
     const available = new Set(models?.map(ollamaModelKey));
     const missing = model => models && !available.has(ollamaModelKey(model));

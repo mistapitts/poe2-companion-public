@@ -673,7 +673,7 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
   lastHoverAllowClick = false;
   focusCheckGen += 1;
   const opGen = focusCheckGen;
-  winInput.setInteractiveSession(opGen);
+  winInput.setInteractiveSession(opGen, nextInteractive);
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
   if (nextInteractive) {
@@ -928,6 +928,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
     // screenshots is a window of the app itself, and the game need not be in front again after it.)
     if (identity && !hasAskedForConsent && await winInput.getForegroundPoe2Identity() !== identity) return;
     if (shutdownInProgress || request !== newestOpenRequest) return;
+    if (triggerKey && identity) trayOpenedOutsideGame = false;
     dispatchToRenderer('overlay:open-ask', {
       itemText,
       copyStatus,
@@ -1053,6 +1054,7 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   if (request !== newestOpenRequest || await isGameLeft()) return;
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest) return;
+  if (fromHotkey && identity) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
     copyStatus,
@@ -1072,6 +1074,7 @@ async function openDrawerByHotkey() {
   // The player left the game while its picture was read, so this window must not take the keyboard from another program.
   if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
   if (shutdownInProgress || request !== newestOpenRequest) return;
+  if (identity) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
 }
 
@@ -1306,7 +1309,7 @@ function listShortcuts(cfg, keys) {
     { id: 'drawer', name: 'Open Overlay', key: keys.drawer, isActive: inOwnWindow || cfg.onlyShowInPoe2 === false, run: openDrawerByHotkey },
     { id: 'connectedZones', name: 'Connected Zones', key: keys.connectedZones, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-connected-zones') },
     { id: 'toggleZoneMinimize', name: 'Minimize Zone Guide', key: keys.toggleZoneMinimize, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-zone-minimize') },
-    { id: 'editHud', name: 'Move HUD', key: keys.editHud, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-hud-edit') },
+    { id: 'editHud', name: 'Move HUD', key: keys.editHud, isActive: inOwnWindow, run: () => { if (frontWindow === 'game') trayOpenedOutsideGame = false; dispatchToRenderer('overlay:toggle-hud-edit'); } },
     ...listChatKeys(cfg).map(({ key, command }, index) => (
       { id: `chat${index}`, name: `the chat command ${command}`, key, isActive: frontWindow === 'game', canChange: true, run: () => sendChatKey(key, command) }
     )),
@@ -1776,55 +1779,27 @@ function updateTrayStatusMenu() {
       : `PoE2 Companion v${app.getVersion()} — Not Running (No Path of Exile 2 Window Detected)`
   );
 
+  // Electron's hidden tray window can itself own foreground while the menu
+  // is open. Its PID alone is never evidence that the game was in front.
+  const fromTray = action => async () => {
+    const generation = focusCheckGen;
+    const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
+    if (generation !== focusCheckGen) return;
+    trayOpenedOutsideGame = owner !== 'game';
+    return action();
+  };
+  const drawer = tab => fromTray(() => dispatchToRenderer('overlay:open-drawer', { tab }));
   const menu = Menu.buildFromTemplate([
     { label: statusLabel, enabled: false },
     { type: 'separator' },
-    {
-      label: 'Open PoE2 Companion Window',
-      click: () => {
-        dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
-      },
-    },
-    {
-      label: 'Build Advisor & PoB2 Lab',
-      click: () => {
-        dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
-      },
-    },
-    {
-      label: `Ask AI (${show('itemAsk')} / ${show('screenAsk')} / ${show('bothAsk')})`,
-      click: () => triggerAskMode({ includeItem: false, includeScreenshot: false }),
-    },
-    {
-      label: `Price Check & Waystone Danger (${show('priceCheck')})`,
-      click: () => triggerPriceCheck(),
-    },
-    {
-      label: 'AI Provider & API Key Setup',
-      click: () => {
-        dispatchToRenderer('overlay:open-drawer', { tab: 'aiSetup' });
-      },
-    },
-    {
-      label: `Move & Resize HUD (${show('editHud')})`,
-      click: () => dispatchToRenderer('overlay:toggle-hud-edit'),
-    },
-    {
-      label: 'Starter Guide & Tutorial',
-      click: () => {
-        dispatchToRenderer('overlay:open-tutorial');
-      },
-    },
-    {
-      label: 'Settings',
-      click: async () => {
-        const generation = focusCheckGen;
-        const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
-        if (generation !== focusCheckGen) return;
-        trayOpenedOutsideGame = owner !== 'game' && owner !== String(process.pid);
-        dispatchToRenderer('overlay:open-drawer', { tab: 'settings' });
-      },
-    },
+    { label: 'Open PoE2 Companion Window', click: drawer('ask') },
+    { label: 'Build Advisor & PoB2 Lab', click: drawer('build') },
+    { label: `Ask AI (${show('itemAsk')} / ${show('screenAsk')} / ${show('bothAsk')})`, click: fromTray(() => triggerAskMode({})) },
+    { label: `Price Check & Waystone Danger (${show('priceCheck')})`, click: fromTray(() => triggerPriceCheck()) },
+    { label: 'AI Provider & API Key Setup', click: drawer('aiSetup') },
+    { label: `Move & Resize HUD (${show('editHud')})`, click: fromTray(() => dispatchToRenderer('overlay:toggle-hud-edit')) },
+    { label: 'Starter Guide & Tutorial', click: fromTray(() => dispatchToRenderer('overlay:open-tutorial')) },
+    { label: 'Settings', click: drawer('settings') },
     { type: 'separator' },
     {
       label: 'Auto-Start With Windows (Idle Until PoE 2 Opens)',
@@ -1932,11 +1907,11 @@ async function initializeAcceptedServices(cfg) {
     const patch = returnCredits(loadClientConfig(), login);
     if (patch) saveCredits(patch);
   });
-  logWatcher.on('zone', ({ zone, initial }) => {
+  logWatcher.on('zone', ({ zone, initial, batch }) => {
     const cfg = loadClientConfig();
     if (logWatcher.guideSession && (!cfg.guideSession || cfg.guideLogPending)) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
-    dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
+    dispatchToRenderer('overlay:zone-changed', { zone, initial, ...(batch && { batch }), inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
       ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset, visits: logWatcher.guideVisits }) });
   });
   logWatcher.on('game-language', ({ english }) => {
@@ -2106,6 +2081,7 @@ function recoveredGuideActions(actions, same) {
       if (!same) {
         delete move.checkedRewards;
         delete move.visitOffset;
+        delete move.afterKnownVisit;
         delete move.settledOffsets;
         move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
       }

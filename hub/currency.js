@@ -697,7 +697,13 @@ class CurrencyRatesClient {
         continue;
       }
       for (const target of targets) {
-        const matches = list.filter((it) => String(it.name || '').toLowerCase() === target);
+        const voices = target === 'voices';
+        const matches = list.filter((it) => {
+          if (String(it.name || '').toLowerCase() !== target) return false;
+          if (!voices) return true;
+          const count = String(it.variant || '').match(/\b(\d+)\s+Sinister (?:Jewel )?Sockets?\b/i)?.[1];
+          return count && count === String(variantOrOptions?.sinisterSockets);
+        });
         if (!matches.length) continue;
         let hit = null;
         if (!isUniqueCategory && !wantsSpecialBase && matches.length === 1) {
@@ -708,7 +714,9 @@ class CurrencyRatesClient {
             if (!rowRaw) return false;
             return rowRaw === cleanBase || (normQueryBase && normalizeBaseForNinja(rowRaw) === normQueryBase);
           });
-          if (exactMatches.length) {
+          if (voices && exactMatches.length) {
+            hit = exactMatches.find(it => isFoilRow(it) === wantsFoilBase && isNonFoilSpecialRow(it) === wantsNonFoilSpecial);
+          } else if (exactMatches.length) {
             const scoped = wantsSpecialBase
               ? (wantsFoilBase
                   ? exactMatches.filter((it) => isFoilRow(it) && (wantsNonFoilSpecial ? isNonFoilSpecialRow(it) : !isNonFoilSpecialRow(it)))
