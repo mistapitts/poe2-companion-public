@@ -3425,8 +3425,8 @@ const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|
 // side of "Omen"/"Rune", but never across digits or other price clauses.
 const unitCurrency = String.raw`\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
 const unitPrice = String.raw`~?[\d.]+k?(?:(?:${unitCurrency})?\s*(?:[-–—]|to)\s*[\d.]+k?)?${unitCurrency}`;
-const materialName = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?)\b(?:\s+(?!at\b|for\b)[a-z'-]+){0,5}`;
-const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence))\b`;
+const materialName = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?|catalysts?)\b(?:\s+(?!at\b|for\b)[a-z'-]+){0,5}`;
+const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence|catalyst))\b`;
 const namedUnits = String.raw`${materialName}\s*(?:for\s+${unitPrice}${perUnit}|(?:(?:at|@)\s*|\(\s*)${unitPrice}(?:${perUnit}|(?=\s*(?:[),;+]|$))))`;
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
 const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${materialName}\s*(?:for|at|@|\(|,)|${directUnits})`, 'gi');
@@ -3442,11 +3442,16 @@ function readCostParts(raw) {
   const text = plainNumbers(raw).replace(materialSeparator, ' + ')
     .replace(/\((base|craft(?:ing)?|runes?|omens?|essences?|catalysts?)\)/gi, ' $1')
     // Split a labelled component only when the separator leads to another price.
-    .replace(/(?:[,;|/]|\bwith\b)\s*(?:then\s+)?(?=[^,;|/+()]{0,35}\b(?:craft\w*|base|runes?|essences?|omens?|catalysts?)\b)/gi,
-      (separator, at, value) => pricesInText(value.slice(at + separator.length).split(/[,;|/+()]/, 1)[0], COST_CURRENCIES).length ? ' + ' : separator);
+    .replace(/(?:[,;|/]|\bwith\b)\s*(?:then\s+)?(?=[^,;|/+()]{0,35}\b(?:craft\w*|runes?|essences?|omens?|catalysts?)\b)/gi,
+      (separator, at, value) => {
+        // "craft with 15 ex essences" describes one component.
+        if (/^with/i.test(separator) && /\b(?:craft\w*|slam|combined)\s+$/i.test(value.slice(0, at))) return separator;
+        const component = value.slice(at + separator.length).split(/[,;|/+()]/, 1)[0];
+        return pricesInText(component, COST_CURRENCIES).length ? ' + ' : separator;
+      });
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
-  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
     const rest = text.slice(m.index + m[0].length);
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
@@ -3570,15 +3575,25 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       });
     // A quoted all-in price includes the material reserve. Split it back
     // into a purchase and a component before applying the player's cap.
-    const included = costText.match(/^([^()+]+)\(\s*(?:total(?:\s+cost)?\s*,?\s+)?incl(?:\.|uding)?\s+([~\d.][^()]*?\b(?:craft\w*|omens?|essences?|runes?|catalysts?))\s*\)$/i);
-    if (included) {
+    const breakdown = costText.match(/^([^()+:]+):\s*(.+\bbase\b.*)$/i);
+    if (breakdown) {
+      const [full] = pricesInText(breakdown[1], COST_CURRENCIES);
+      const parts = readCostParts(breakdown[2]);
+      if (full && parts.length > 1 && Math.abs(sumOf(parts.map(part => dearest(part.prices || []))) - inBudgetCurrency(full)) < 1e-9) {
+        costText = breakdown[2];
+      }
+    }
+    const included = costText.match(/^([^()+,]+?)\s*[(,]?\s*(?:total(?:\s+cost)?\s*,?\s+)?(?:incl(?:\.|uding)?|of which|with(?=.+\bincluded\b))\s+(.+?)(?:\s+included)?\s*\)?$/i);
+    if (included && /\b(?:craft\w*|omens?|essences?|runes?|catalysts?)\b/i.test(included[2])) {
       const [full] = pricesInText(included[1], COST_CURRENCIES);
-      const [material] = pricesInText(included[2], COST_CURRENCIES);
-      if (full && material) {
-        const base = inBudgetCurrency(full) - inBudgetCurrency(material);
+      const materials = readCostParts(included[2]);
+      if (full && materials.length && materials.every(part => part.prices && !part.isOpen)) {
+        const base = inBudgetCurrency(full) - sumOf(materials.map(part => dearest(part.prices)));
         if (base > 0) costText = priceText(floorDigits(base), budget.currency) + ' + ' + included[2];
       }
     }
+    // The second alternative describes the finished item, not another purchase.
+    costText = costText.replace(/,\s*or\s+[\d.]+\s*[a-z]+\s+with\s+craft\w*$/i, '');
     const raw = withoutBreakdown(costText).trim().replace(
       /\s*\(([\d.]+k?\s*[a-z]+(?: orbs?)?)\s+total for (runes?|omens?|essences?|crafting)\)$/i,
       (whole, amount, material, at, source) => {
@@ -3592,7 +3607,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const normalized = raw.replace(/\b(?:all[- ]in|altogether|combined|totall?ing)\b/gi, 'total')
       .replace(/\btotal\s*,?\s+incl(?:\.|uding)?\s+[^()\d]*?(?=\)|$)/gi, 'total')
       .replace(/(\btotal)\s*,\s*~?\s*[\d.]+\s*(?:div(?:ines?)?|ex(?:alted)?)\s*\)$/i, '$1)');
-    const suffix = normalized.match(/(?:[(=,→]\s*|->\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|[~≈])?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
+    const suffix = normalized.match(/(?:[(=,→]\s*|->\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|[~≈]\s*)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
     const beforeTotal = suffix && normalized.slice(0, suffix.index).trim().replace(/\s*\+$/, '').trim();
     const prior = beforeTotal ? readCostParts(beforeTotal) : [];
     const last = prior.at(-1);

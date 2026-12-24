@@ -126,3 +126,17 @@ test('Campaign reward sources and the spoken Reforging Bench answer match the qu
     assert.match(instant(kb, start + ' unlocks the reforging bench?').tldr, /Varric.*Reforging/);
   }
 });
+
+test('Campaign answers respect Atlas, named zones and all requested rewards', () => {
+  const kb = openBundledKb();
+  assert.equal(instant(kb, 'Which quests give atlas passive points?'), null);
+  const answer = instant(kb, 'Which boss gives passive skill points in the Jungle Ruins?').answer;
+  assert.match(answer, /Mighty Silverfist/);
+  assert.doesNotMatch(answer, /Crowbell/);
+  for (const [query, a, b] of [['cold resistance and fire resistance', /Beira/, /Blackjaw/],
+    ['passive points and spirit', /Crowbell/, /Gembloom Skull/], ['passive points and maximum life', /Crowbell/, /Candlemass/]]) {
+    const result = instant(kb, 'Which quests give ' + query + '?').answer;
+    assert.match(result, a);
+    assert.match(result, b);
+  }
+});

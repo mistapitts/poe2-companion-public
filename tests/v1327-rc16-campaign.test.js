@@ -690,7 +690,7 @@ test('Vault evidence distinguishes legacy completion from Act 4 field dialogue, 
   const { parseVerisiumLine, mergeEntryStatus } = require('../overlay/verisium-tracker');
   const line = (speech, zone = 'Deserted Post') => parseVerisiumLine('2026/12/01 10:01:00 [INFO Client 1] Farrow: ' + speech, zone);
   assert.equal(line('Best we get a move on soon, eh?').id, 'v_a4_vault');
-  assert.equal(line('Best we get a move on soon, eh?').status, 'visited');
+  assert.equal(line('Best we get a move on soon, eh?').status, 'expedition');
   for (const legacy of ['Lost Catacombs', 'Skull of the Titan', 'Mystic Refuge']) {
     assert.equal(line('Best we get a move on soon, eh?', legacy).status, 'auto');
   }
@@ -753,6 +753,7 @@ test('The Search respects corrections to log credit, peaceful visits, revisits a
   assert.match(visit({ visitedZones }).weaponProgress, /0\/3/);
   for (const name of ends) assert.doesNotMatch(GUIDE.renderQuestDrops(zoneOf(name), { visitedZones }), /Done · Weapon Piece/);
   const completedDialogueZones = [...ends];
+  assert.match(visit({ visitedZones: ['Arastas', ...ends, 'Kingsmarch'], completedDialogueZones }).weaponProgress, /3\/3.*Hooded One/);
   assert.match(visit({ visitedZones: [...visitedZones, 'Shrike Island'], completedDialogueZones }).weaponProgress, /Completed/);
   const corrected = visit({ visitedZones, completedDialogueZones, uncheckedRewards: ['pickup_weapon_piece_isle_of_kin'] });
   assert.match(corrected.weaponProgress, /2\/3/);

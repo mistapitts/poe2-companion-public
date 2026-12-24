@@ -231,6 +231,7 @@ const STATUS_RANK = {
   missing: 0,
   visited: 1,
   nearby: 2,
+  expedition: 2,
   auto: 3,
   verified: 4,
   manual: 5,
@@ -307,7 +308,7 @@ function parseVerisiumLine(line, currentZone = '') {
         kind: 'vault',
         act: entry.act,
         zone: entry.zone,
-        status: entry.act === 4 ? 'visited' : 'auto',
+        status: entry.act === 4 ? 'expedition' : 'auto',
         source: 'clientlog',
         evidence: `Farrow: ${speech.slice(0, 140)}`,
         regionComplete: false,
@@ -358,8 +359,17 @@ function parseVerisiumLine(line, currentZone = '') {
   return null;
 }
 
+// Older saves marked the field line as a visit or as the final unlock.
+function fieldEvidence(id, record) {
+  if (id !== 'v_a4_vault' || !['auto', 'visited'].includes(record?.status)) return record;
+  const speech = record.evidence?.match?.(/^Farrow:\s*(.+)$/i)?.[1];
+  return speech && FARROW_VAULT_COMPLETE_RE.test(speech.trim()) ? { ...record, status: 'expedition' } : record;
+}
+
 function mergeEntryStatus(map, id, nextRec) {
-  const prev = map[id];
+  nextRec = fieldEvidence(id, nextRec);
+  const prev = fieldEvidence(id, map[id]);
+  if (prev !== map[id]) map[id] = prev;
   const prevRank = STATUS_RANK[prev?.status || 'missing'] ?? 0;
   const nextRank = STATUS_RANK[nextRec?.status || 'missing'] ?? 0;
   // A new click can reverse either manual choice. Scans cannot.
@@ -576,6 +586,7 @@ function matchRuneshapeTomeOcr(rawText = '') {
 
 function mergeVerisiumMaps(existing = {}, incoming = {}) {
   const out = { ...(existing && typeof existing === 'object' ? existing : {}) };
+  if (out.v_a4_vault) out.v_a4_vault = fieldEvidence('v_a4_vault', out.v_a4_vault);
   for (const [id, rec] of Object.entries(incoming || {})) {
     if (!rec || typeof rec !== 'object') continue;
     mergeEntryStatus(out, id, rec);

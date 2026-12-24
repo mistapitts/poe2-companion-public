@@ -268,7 +268,7 @@ class TradeBrowserManager {
           beforeHandles = null;
         }
       }
-      if (sequence !== this._openSequence) return { ok: false, error: 'A newer Trade link was opened.' };
+      if (sequence !== this._openSequence) return { superseded: true };
       const args = info.mode === 'app-popup'
         ? [`--app=${url}`, '--window-size=1040,760', '--new-window']
         : ['-new-window', url];
@@ -293,7 +293,7 @@ class TradeBrowserManager {
         });
         if (!spawnOk) throw new Error('Browser spawn failed');
         child.unref();
-        if (sequence !== this._openSequence) return { ok: true, mode: info.mode, label: info.label };
+        if (sequence !== this._openSequence) return { superseded: true };
 
         const popupRecord = {
           mode: 'external',
@@ -319,9 +319,11 @@ class TradeBrowserManager {
 
     if (this.shell && sequence === this._openSequence) {
       await this.shell.openExternal(url);
-      if (sequence === this._openSequence) this.activePopup = null;
+      if (sequence !== this._openSequence) return { superseded: true };
+      this.activePopup = null;
       return { ok: true, mode: 'system', label: info.label };
     }
+    if (sequence !== this._openSequence) return { superseded: true };
     return { ok: false, error: 'Unable to open browser.' };
   }
 
@@ -354,11 +356,12 @@ class TradeBrowserManager {
 
   async handleTradeActionDetected({ autoClose = true } = {}) {
     const popup = this.activePopup;
+    const sequence = this._openSequence;
     // A window that has been open for longer is not about this trade any more. It stays open, and stays ours.
     if (!autoClose || !popup || Date.now() - (popup.openedAt || 0) > AUTO_CLOSE_MS) return false;
     // A whisper can arrive before the first window enumeration completes.
     if (popup.capture) await popup.capture;
-    if (this.activePopup !== popup) return false;
+    if (this.activePopup !== popup || sequence !== this._openSequence) return false;
     this.activePopup = null;
 
     if (popup.mode === 'in-overlay' && popup.win && !popup.win.isDestroyed()) {
@@ -381,7 +384,7 @@ class TradeBrowserManager {
           const onTrade = front === String(popup.pid) && TRADE_TITLE_RE.test(await this.winInput.getActiveWindowTitle().catch(() => ''));
           // Bind the native foreground check to the verified process that is
           // actually in front. A reopened overlay invalidates the old ticket.
-          if (session === (this.winInput.focusSession || 0) && (onTrade || front === String(process.pid))) {
+          if (sequence === this._openSequence && session === (this.winInput.focusSession || 0) && (onTrade || front === String(process.pid))) {
             await this.winInput.focusPoe2(session, Number(front), front === String(popup.pid) ? popup.hwnd : null).catch(() => {});
           }
         } else await this._returnToGame(false, popup.session);
@@ -396,11 +399,12 @@ class TradeBrowserManager {
    * program is left alone. It happens before the window closes, because then Windows picks the next one by itself.
    */
   async _returnToGame(isTradePageInFront, openedSession) {
+    const sequence = this._openSequence;
     const session = this.winInput?.focusSession || 0;
     if (session === this.winInput?.lastOpenedSession && (openedSession ?? session) < session) return;
     const title = String(await this.winInput?.getActiveWindowTitle().catch(() => '') || '').trim();
     if (isTradePageInFront || TRADE_TITLE_RE.test(title) || /poe2 trade/i.test(title) || OVERLAY_TITLE_RE.test(title)) {
-      if (session === (this.winInput?.focusSession || 0)) await this.winInput?.focusPoe2(session).catch(() => {});
+      if (sequence === this._openSequence && session === (this.winInput?.focusSession || 0)) await this.winInput?.focusPoe2(session).catch(() => {});
     }
   }
 

@@ -270,9 +270,18 @@
 
   /** The step to play now where branches can be played in any order (`isOpen`: it is in one of them), or null anywhere else. */
   const weaponEnds = PARALLEL_BRANCHES.find(group => group.weaponPieces).branches.map(branch => branch.at(-1));
-  function passedWeaponGate(visited, completed) {
-    return completed.has('arastas') || ['the excavation', 'ngakanu', 'heart of the tribe', 'oriath harbour'].some(name => visited.has(name) || completed.has(name))
-      || (visited.has('arastas') && weaponEnds.every(name => completed.has(norm(name))));
+  function passedWeaponGate(visited, completed, reported) {
+    if (completed.has('arastas') || ['the excavation', 'ngakanu', 'heart of the tribe', 'oriath harbour']
+      .some(name => visited.has(name) || completed.has(name))) return true;
+    // A peaceful visit before the bosses cannot prove the Kingsmarch hand-in.
+    // Manual pickup checks have no visit timestamp, so keep the hand-in visible.
+    const route = [...visited];
+    const arrival = route.indexOf('arastas');
+    return arrival >= 0 && weaponEnds.every(name => {
+      const key = norm(name);
+      const visit = route.indexOf(key);
+      return visit >= 0 && visit < arrival && reported.has(key) && completed.has(key);
+    });
   }
 
   function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder }) {
@@ -286,10 +295,9 @@
       const lastOrder = Math.max(...members.map((z) => z.stepOrder));
       const later = steps.filter((z) => z.stepOrder >= lastOrder && !members.includes(z));
       if (weaponPieces) {
-        // Arastas can be entered while it is still peaceful. Progress beyond
-        // it, or all three confirmed pieces, establishes the story gate.
+        // Once all pieces are collected, the next required step is Arastas.
         if (later.some(z => z.name !== 'Arastas' && isReached(z))) continue;
-        if (passedWeaponGate(visited, completed)) {
+        if (passedWeaponGate(visited, completed, reported)) {
           return { step: stepOf(completed.has('arastas') ? 'The Excavation' : 'Arastas'), isOpen: false };
         }
       } else if (later.some(isReached)) continue;
@@ -482,8 +490,13 @@
     return order === 45 ? zones.find((z) => z.name === 'Blighted Crypt')?.stepOrder ?? order : order;
   }
 
-  // A pin names the destination. Route to its prerequisite first when the
-  // character has neither visited the destination nor proved the unlock.
+  const returnToFarrow = 'Expedition complete. Return to Farrow in Kingsmarch for the Verisium Anvil, then check off the hand-in.';
+  function handedInMap(visited, checked, verisium) {
+    return checked.has('pickup_dannig_hand_in') || visited.has("plunder's point") || visited.has('deserted post')
+      || ['visited', 'expedition', 'manual', 'auto', 'verified'].includes(verisium?.v_a4_vault?.status);
+  }
+
+  // Route a manual pin to its prerequisite until the destination is unlocked.
   function routePrerequisite(target, visited, completed, progress, verisium) {
     if (!target || visited.has(norm(target.name)) || completed.has(norm(target.name))) return null;
     const checked = id => progress?.checkedRewards?.includes(id);
@@ -501,7 +514,7 @@
     if (target.name === 'Eye of Hinekora' && !checked('pickup_matiki_rescue') && !done('Halls of the Dead')) {
       return { nextZone: 'Kingsmarch', objective: 'Free Matiki from his cage after the island boss. Speak to Matiki and Makoru in Kingsmarch to unlock the voyage.' };
     }
-    if (target.name === "Plunder's Point" && !['auto', 'verified', 'manual'].includes(verisium?.v_a4_vault?.status)) {
+    if (target.name === "Plunder's Point" && !handedInMap(visited, new Set(progress?.checkedRewards || []), verisium)) {
       const missing = MAP_PIECES.find(([id]) => !['auto', 'verified', 'manual'].includes(verisium?.[id]?.status));
       if (missing) return { nextZone: missing[1], objective: 'Collect the four Map Pieces and tick them in Verisium Runes. Visiting an island alone does not count.' };
       if (!checked('pickup_dannig_hand_in')) return { nextZone: 'Kingsmarch', objective: 'Give all four Map Pieces to Dannig in Kingsmarch, then sail with Makoru.' };
@@ -538,7 +551,7 @@
       for (const drop of zone.questDrops || []) {
         if (!drop.completedByZone) continue;
         const key = norm(drop.completedByZone);
-        if (charProgress?.uncheckedRewards?.includes(drop.checkId)) completed.delete(key);
+        if (charProgress?.uncheckedRewards?.includes(drop.checkId) && !charProgress.confirmedPickups?.includes(drop.checkId)) completed.delete(key);
         else if (charProgress?.checkedRewards?.includes(drop.checkId)) completed.add(key);
       }
     }
@@ -564,7 +577,7 @@
     const parallelStep = parallel?.step;
     const weaponCount = weaponEnds.filter(name => completed.has(norm(name))).length;
     const weaponProgress = guide?.act === 4 && effectiveOrder >= 29 && ['Kingsmarch', 'Arastas'].includes(guide.name)
-      ? passedWeaponGate(visited, completed) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
+      ? passedWeaponGate(visited, completed, reported) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
         ? 'The Search · Completed'
         : 'The Search · ' + weaponCount + '/3 Weapon Pieces · ' + (weaponCount === 3
           ? 'Speak to The Hooded One in Kingsmarch, then sail to Arastas.'
@@ -622,6 +635,9 @@
       }
     }
 
+    if (guide.name === "Plunder's Point" && verisiumProgress?.v_a4_vault?.status === 'expedition') {
+      stageOverride = { label: 'The Runeseeker', objective: returnToFarrow, nextZone: 'Kingsmarch' };
+    }
     if (hasManualOverride && !stageOverride) {
       const gate = routePrerequisite(activeCampaignStep, visited, completed, charProgress, verisiumProgress);
       if (gate) stageOverride = { ...gate, label: activeCampaignStep.questName || activeCampaignStep.name };
@@ -635,7 +651,9 @@
     const zoneOrder = typeof guide.stepOrder === 'number' ? guide.stepOrder : 0;
     const isEndgameBacktrack = !hasManualOverride && effectiveOrder >= 59 && zoneOrder > 0 && zoneOrder < 59
       && Boolean(afterCampaign || guide.act !== activeCampaignStep?.act);
-    const isInsideOptionalBranch = OPTIONAL_BRANCH_ZONES.has(norm(guide.name)) && !charProgress?.stepsMarkedDone?.includes(guide.name);
+    const optional = OPTIONAL_BRANCH_ZONES.has(norm(guide.name));
+    const isInsideOptionalBranch = optional && !charProgress?.stepsMarkedDone?.includes(guide.name);
+    const finishedDetour = optional && !isInsideOptionalBranch && norm(activeCampaignStep?.name) !== norm(guide.name);
     const isRevisitingEarlier =
       !stageOverride &&
       !guide.isEndgameBossMap &&
@@ -644,9 +662,9 @@
       !(guide.name === 'Arastas' && weaponProgress) &&
       effectiveOrder > 0 &&
       zoneOrder > 0 &&
-      (parallelStep
+      (finishedDetour || (parallelStep
         ? (effectiveOrder >= zoneOrder || guide.isTown || completed.has(norm(guide.name))) && norm(parallelStep.name) !== norm(guide.name)
-        : hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
+        : hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder));
 
     const routeTargetName = stageOverride?.nextZone
       ? stageOverride.nextZone
@@ -867,12 +885,16 @@
     const unlocked = (id) => ['auto', 'manual', 'verified'].includes(verisium?.[id]?.status);
     const completed = new Set([...(progress?.completedDialogueZones || []), ...(progress?.stepsMarkedDone || [])].map(norm));
     const visited = new Set((progress?.visitedZones || []).map(norm));
-    const weaponGate = passedWeaponGate(visited, completed);
+    const weaponGate = passedWeaponGate(visited, completed, new Set((progress?.completedDialogueZones || []).map(norm)));
+    const hasMap = handedInMap(visited, checked, verisium);
     const rows = zone.questDrops.map(({ item, instructions, rewardId, pickupId, verisiumId, checkId, completedByVisit, completedByZone }) => {
+      if (verisiumId === 'v_a4_vault' && verisium?.v_a4_vault?.status === 'expedition') {
+        return '<div class="quest-drop"><strong>✓ Expedition complete · ' + esc(item) + '</strong> Return to Farrow in Kingsmarch.</div>';
+      }
       const inferred = (weaponGate && weaponEnds.includes(completedByZone)) || completed.has(norm(completedByZone)) || completedByVisit?.some(name => visited.has(norm(name)) || completed.has(norm(name)));
       const collected = checkId && (checked.has(checkId) || (inferred && !progress?.uncheckedRewards?.includes(checkId)));
       const done = collected || checked.has(rewardId) || (verisiumId && (unlocked(verisiumId)
-        || (unlocked('v_a4_vault') && verisium?.[verisiumId]?.status !== 'manual_off')));
+        || (hasMap && MAP_PIECES.some(([id]) => id === verisiumId) && verisium?.[verisiumId]?.status !== 'manual_off')));
       const marker = verisiumId
         ? done ? unlocked('v_a4_vault') ? '✓ Verisium Unlocked Here · ' : '✓ Map Piece Collected · '
           : verisium?.[verisiumId]?.status === 'nearby'
@@ -1439,11 +1461,12 @@
 
       const vMap = (verisiumProgress && typeof verisiumProgress === 'object') ? verisiumProgress : {};
       const isDoneStatus = (st) => st === 'manual' || st === 'verified' || st === 'auto';
+      const hasMap = handedInMap(visited, checked, vMap);
       const getItemState = (it) => {
         const rec = vMap[it.id];
         const vault = vMap.v_a4_vault?.status;
-        if (it.kind === 'map_piece' && isDoneStatus(vault) && !isDoneStatus(rec?.status) && rec?.status !== 'manual_off') {
-          return { status: vault === 'manual' ? 'manual' : 'auto', evidence: "Plunder's Point is done, and it opens only with all 4 Map Pieces." };
+        if (it.kind === 'map_piece' && hasMap && !isDoneStatus(rec?.status) && rec?.status !== 'manual_off') {
+          return { status: vault === 'manual' ? 'manual' : 'auto', evidence: "The voyage to Plunder's Point requires all four Map Pieces." };
         }
         if (rec && rec.status) return rec;
         if (it.kind !== 'ancient_rune' && visited.has(norm(it.zone))) {
@@ -1458,7 +1481,8 @@
       const ancientDone = ancientItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
       const vault = campaignItems.find(it => it.kind === 'vault');
       const atVault = ['visited', 'nearby'].includes(getItemState(vault).status);
-      const nextMissing = atVault
+      const fieldComplete = getItemState(vault).status === 'expedition';
+      const nextMissing = fieldComplete ? { ...vault, zone: 'Kingsmarch', detail: returnToFarrow } : atVault
         ? { ...vault, detail: 'Complete the Expedition, summon Farrow in Deserted Post and return to Kingsmarch.' }
         : campaignItems.find(it => !isDoneStatus(getItemState(it).status)) || null;
       const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
@@ -1559,6 +1583,7 @@
         if (rec.status === 'manual') return `<span class="verisium-status-chip st-manual"${tip}>✓ Checked</span>`;
         if (rec.status === 'manual_off') return `<span class="verisium-status-chip st-missing"${tip}>○ Unchecked</span>`;
         if (rec.status === 'nearby') return `<span class="verisium-status-chip st-nearby"${tip}>📡 Heard Nearby</span>`;
+        if (rec.status === 'expedition') return '<span class="verisium-status-chip st-visited">✓ Expedition complete</span>';
         if (rec.status === 'visited') return `<span class="verisium-status-chip st-visited"${tip}>◐ Zone Visited</span>`;
         return `<span class="verisium-status-chip st-missing">○ Missing</span>`;
       };
@@ -1589,7 +1614,7 @@
               <input type="checkbox" ${done ? 'checked' : ''} style="margin-top:3px;" />
               <div style="${done ? 'opacity:0.78;' : ''}">
                 <strong>${esc(it.label)}</strong>
-                <div class="muted small">${esc(it.detail)}</div>
+                <div class="muted small">${esc(rec.status === 'expedition' ? returnToFarrow : it.detail)}</div>
                 ${rec.evidence ? `<div class="small" style="color:#9ec5ff;margin-top:1px;">${esc(rec.evidence)}</div>` : ''}
               </div>
             </label>
@@ -1621,7 +1646,7 @@
 
   globalObj.POE2_GUIDE = {
     renderQuestDrops,
-    OPTIONAL_BRANCH_ZONES,
+    OPTIONAL_BRANCH_ZONES, handedInMap, returnToFarrow,
     findZoneRoute,
     findCampaignZone,
     applyPrerequisiteQuestCompletions,

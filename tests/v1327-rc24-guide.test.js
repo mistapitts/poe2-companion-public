@@ -511,3 +511,114 @@ test('Optional island clicks never credit another boss and Back retraces the fin
     assert.equal(view(last), zone);
   }
 });
+
+test('Optional quest confirmation advances once and Back removes the local mark without rewinding the route', async t => {
+  for (const [zone, order] of [['The Azak Bog', 26], ['Mud Burrow', 4], ['Whakapanu Island', 33.8], ['Freythorn', 10]]) {
+    const page = await openPage(t, { config: configAt(order), clientLog: logText(login(), enter(zone), levelUp('Hero', 44)) });
+    const before = view(page);
+    await next(page);
+    assert.ok(progress(page).stepsMarkedDone.includes(zone), zone);
+    await page.evaluate('nudgeQuestStep(-1)');
+    assert.equal(view(page), before, zone);
+    assert.equal(progress(page).questProgressOrder, order, zone);
+    assert.ok(!progress(page).stepsMarkedDone.includes(zone), zone);
+  }
+  for (const [zone, order] of [['Freythorn', 0], ['Freythorn', 8], ['The Azak Bog', 25], ['The Molten Vault', 27.6]]) {
+    const page = await openPage(t, { config: configAt(order), clientLog: logText(login(), enter(zone), levelUp('Hero', 44)) });
+    await next(page);
+    const first = view(page);
+    assert.ok(first, zone);
+    if (!order) assert.equal(first, 'Ogham Farmlands');
+    await next(page);
+    assert.notEqual(view(page), first, zone);
+    if (!order) assert.equal(view(page), 'Ogham Village');
+  }
+});
+
+test('A later branch confirmation or boss line supersedes an untick', async t => {
+  for (const dialogue of [false, true]) {
+    const page = await openPage(t, { config: configAt(31.5), clientLog: logText(login(), enter('Volcanic Warrens'), levelUp('Hero', 47)) });
+    const id = 'pickup_weapon_piece_isle_of_kin';
+    await tick(page, id);
+    await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_isle_of_kin', checked: false } })");
+    assert.equal(view(page), 'Volcanic Warrens');
+    if (dialogue) await refresh(page, logLine('Matiki: My thanks to you.'));
+    else await next(page);
+    assert.ok(!progress(page).uncheckedRewards.includes(id));
+    assert.equal(view(page), 'Shrike Island');
+  }
+});
+
+test('Weapon checkboxes retain the Kingsmarch hand-in and Back follows the last checked island', async t => {
+  const page = await openPage(t, { config: configAt(34.4), clientLog: logText(login(), enter('Arastas'), levelUp('Hero', 47), enter('Kingsmarch')) });
+  for (const piece of ['isle_of_kin', 'shrike_island', 'abandoned_prison']) await tick(page, 'pickup_weapon_piece_' + piece);
+  await page.evaluate('renderZoneGuideWidget()');
+  assert.match(page.text('zone-widget-body'), /3\/3 Weapon Pieces.*Hooded One/);
+  assert.equal(view(page), 'Arastas');
+  await page.evaluate('nudgeQuestStep(-1)');
+  assert.equal(view(page), 'Solitary Confinement');
+});
+
+test('Resistance follows recorded acts through character changes and level 66', async t => {
+  const page = await openPage(t, { clientLog: logText(login(), enter('Jungle Ruins'), levelUp('Hero', 44), enter('Clearfell')) });
+  await refresh(page, login(), enter('Clearfell'), levelUp('Alt', 6));
+  assert.match(page.text('zone-widget-act'), /0% res/);
+  await refresh(page, login(), enter('Clearfell'), levelUp('Hero', 45));
+  assert.match(page.text('zone-widget-act'), /−20% res/);
+  await refresh(page, enter("Asala's Dream"), levelUp('Hero', 65));
+  assert.match(page.text('zone-widget-act'), /−50% res/);
+  await refresh(page, levelUp('Hero', 66));
+  await page.evaluate('renderZoneGuideWidget()');
+  assert.match(page.text('zone-widget-act'), /−50% res/);
+  await refresh(page, enter('The Ziggurat Refuge'), enter('Clearfell'));
+  assert.match(page.text('zone-widget-act'), /−60% res/);
+});
+
+test('Startup discards queued visits belonging to a retired character with the same name', async t => {
+  const old = logText(login(), enter('The Black Chambers'), levelUp('Hero', 44));
+  const fresh = logText(login(), enter('The Riverbank'), levelUp('Hero', 2)).replaceAll('10:00:00', '10:02:00');
+  const page = await openPage(t, { clientLog: old + fresh, config: { characterLevels: { hero: { level: 44, at: '2026/12/22 09:00:00' } } } });
+  assert.equal(page.app.readConfig().archivedProgress.at(-1).level, 44);
+  assert.equal(view(page), 'The Riverbank');
+  assert.deepEqual(progress(page).visitedZones, ['The Riverbank']);
+  assert.match(page.text('zone-widget-act'), /Act 1 · 0%/);
+});
+
+test('Voyage, expedition dialogue and legacy Farrow evidence precede the final hand-in', async t => {
+  const evidence = 'Farrow: Best we get a move on soon, eh?';
+  for (const legacy of [false, true]) {
+    const config = legacy ? { verisiumProgress: { v_a4_vault: { status: 'auto', source: 'clientlog', evidence } } } : {};
+    const page = await openPage(t, { config, clientLog: logText(login(), enter("Plunder's Point"), levelUp('Hero', 50)) });
+    await page.receive('overlay:open-drawer', { tab: 'guide' });
+    await page.click('.guide-subtab-btn[data-guide-sub="verisium"]');
+    assert.match(page.text('guide-accordion'), /4 \/ 5/);
+    if (legacy) assert.match(page.text('guide-accordion'), /Expedition complete/);
+    await refresh(page, enter('Deserted Post'), logLine(evidence));
+    assert.match(page.text('guide-accordion'), /4 \/ 5/);
+    assert.match(page.text('guide-accordion'), /Next Step to Unlock:.*Return to Farrow in Kingsmarch/);
+    assert.match(page.text('zone-widget-body'), /Expedition complete/);
+    assert.doesNotMatch(page.text('zone-widget-body'), /NOT FOUND YET|Complete the Expedition/);
+    await refresh(page, enter('Whakapanu Island'));
+    assert.match(page.text('zone-widget-body'), /Map Piece Collected/);
+  }
+});
+
+test('Back from a local detour retains an existing manual pin', async t => {
+  const config = configAt(26);
+  config.characterProgress.hero.manualStepOrder = 26;
+  const page = await openPage(t, { config, clientLog: logText(login(), enter('The Azak Bog'), levelUp('Hero', 44)) });
+  await next(page);
+  await page.evaluate('nudgeQuestStep(-1)');
+  assert.equal(progress(page).manualStepOrder, 26);
+  assert.ok(!progress(page).stepsMarkedDone.includes('The Azak Bog'));
+});
+
+test('An Act 6 step confirmation can correct an unchecked cocoon', async t => {
+  const page = await openPage(t, { config: configAt(54), clientLog: logText(login(), enter("Asala's Dream"), levelUp('Hero', 65)) });
+  await tick(page, 'pickup_asala_s_cocoon');
+  await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_asala_s_cocoon', checked: false } })");
+  assert.equal(view(page), "Asala's Dream");
+  await next(page);
+  assert.equal(view(page), "Doryani's Dream");
+  assert.ok(!progress(page).uncheckedRewards.includes('pickup_asala_s_cocoon'));
+});

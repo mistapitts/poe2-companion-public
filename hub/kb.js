@@ -592,15 +592,26 @@ class KnowledgeBase {
     // score incidental words in an unrelated section higher than the source.
     if (!queryActs.size && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
         && !topical.some(hit => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) {
-      const element = effectiveQuery.match(/\b(cold|fire|lightning) resistance\b/i)?.[1];
       const passives = /\bpassive (?:skill )?points?\b/i.test(effectiveQuery) && /\b(?:quests?|boss(?:es)?)\b/i.test(effectiveQuery);
-      const reward = passives ? /\+2 Weapon Set Passive Skill Points/i
-        : element && /\b(?:quest\w*|permanent|bonuses|gives?|grants?)\b/i.test(effectiveQuery) && new RegExp('\\+10% ' + element + ' Resistance', 'i');
-      if (reward && !/\b(?:how many|total)\b/i.test(effectiveQuery)) {
-        const sources = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md')
-          .map(note => ({ ...note, body: note.body.split('\n').filter(line => reward.test(line)).join('\n') }))
+      if (passives && /\batlas\b/i.test(effectiveQuery)) return [];
+      const rewards = [];
+      if (passives) rewards.push(/\+2 Weapon Set Passive Skill Points/i);
+      if (/\bresistances?\b/i.test(effectiveQuery) && /\b(?:quest\w*|permanent|bonuses|gives?|grants?)\b/i.test(effectiveQuery)) {
+        for (const [element] of effectiveQuery.matchAll(/\b(?:cold|fire|lightning)\b/gi)) {
+          rewards.push(new RegExp('\\+10% ' + element + ' Resistance', 'i'));
+        }
+      }
+      if (rewards.length && !/\b(?:how many|total)\b/i.test(effectiveQuery)) {
+        if (/\bspirit\b/i.test(effectiveQuery)) rewards.push(/Maximum Spirit/i);
+        if (/\blife\b/i.test(effectiveQuery)) rewards.push(/Maximum Life/i);
+        const notes = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md' && !isEndgameNote(note));
+        const places = notes.flatMap(note => (note.zone || '').toLowerCase().split(/,\s*/))
+          .filter(place => place && effectiveQuery.toLowerCase().includes(place));
+        const sources = notes.map(note => ({ ...note, body: note.body.split('\n').filter(line =>
+          (!places.length || places.some(place => line.toLowerCase().includes(place))) && rewards.some(re => re.test(line))).join('\n') }))
           .filter(note => note.body);
-        if (sources.length && holdsAnswer(sources)) return sources;
+        if (sources.length && holdsAnswer(sources) && rewards.every(re => sources.some(note => re.test(note.body)))) return sources;
+        if (places.length || rewards.length > 1) return [];
       }
     }
     // Life recovery from flasks isn't a bonus to maximum Life.

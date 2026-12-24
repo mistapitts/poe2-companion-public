@@ -555,9 +555,8 @@ local function matchesTrigger(trigger, tag)
     or (tag == "com" and (short == "comd" or name:find("cast on melee", 1, true)))
 end
 
--- Find a 1-based socketGroupList index by active skill name or group label. An exact name beats part of a name. When
--- several groups have the same skill, a group that is being measured wins, then one that is switched on.
-local function findSocketGroupByName(skillName, measuredGroups)
+-- Find a 1-based socketGroupList index by active skill name or group label. An exact name beats part of a name.
+local function findSocketGroupByName(skillName, measuredGroups, activating)
   local target = tostring(skillName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if target == "" then return nil end
   local measured = {}
@@ -611,8 +610,11 @@ local function findSocketGroupByName(skillName, measuredGroups)
           compareGem(g)
         end
       end
-      local rank = match * 4 + (measured[i] and 2 or 0)
-        + (enabledMatch == match and grp.enabled ~= false and hasActiveGem(grp) and 1 or 0)
+      -- Prefer a working copy for edits. An explicit activation can instead
+      -- be aimed at the selected group precisely because it is switched off.
+      local active = enabledMatch == match and grp.enabled ~= false and hasActiveGem(grp)
+      local rank = match * 4 + (measured[i] and (activating and 2 or 1) or 0)
+        + (active and (activating and 1 or 2) or 0)
       local legacyLabel = tag and tag:match("^co[fsi]$") and tostring(grp.label):lower() == target
         and matchesTrigger(triggerOf(grp, true), "coea")
       if match > 0 and (not tag or match >= 3 or legacyLabel) and rank > bestRank then
@@ -670,13 +672,16 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         local enabling = type(allowDisabled) == "table" and allowDisabled[gIdx]
         if not selected and #selectedSkillGroups > 1 and (enabling or grp.enabled ~= false and hasActiveGem(grp)) then
           local saved = saveSkillSelectionState()
-          -- Preview only the requested activations, then restore the off baseline.
+          -- Pin a working baseline before enabling additional spells. Only a
+          -- dormant group needs a preview to identify its future damage source.
+          local dormant = grp.enabled == false or not hasActiveGem(grp)
           local wasEnabled, preview = grp.enabled, {}
-          if enabling then
+          if enabling and dormant then
             grp.enabled = true
             for _, gem in ipairs(grp.gemList) do
-              if allowDisabled[gem] and gem.enabled == false then
-                preview[gem], gem.enabled = true, true
+              if allowDisabled[gem] ~= nil and allowDisabled[gem] ~= gem.enabled then
+                table.insert(preview, { gem = gem, enabled = gem.enabled })
+                gem.enabled = allowDisabled[gem]
               end
             end
           end
@@ -684,9 +689,9 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           local active = (grp.displaySkillList or {})[idx]
           local source = active and active.activeEffect.srcInstance
           if source and not isTriggerGem(source) then selected = source end
-          if enabling then
+          if enabling and dormant then
             grp.enabled = wasEnabled
-            for gem in pairs(preview) do gem.enabled = false end
+            for _, entry in ipairs(preview) do entry.gem.enabled = entry.enabled end
             build.skillsTab:ProcessSocketGroup(grp)
           end
           restoreSkillSelectionState(saved)
@@ -2977,6 +2982,7 @@ local function findGemInGroup(grp, name, supportsOnly)
     if not supportsOnly or isSupportGem(g.gemData) then
       local gn = gemInstanceName(g):lower()
       local rank = gn == target and 3 or gemNameWithoutTier(gn) == target and 2 or gn:find(target, 1, true) and (family == target or gemNameWithoutTier(gn) ~= family) and 1 or 0
+      if rank > 0 and g.enabled ~= false then rank = rank + 0.5 end
       if rank > bestRank then best, bestRank = i, rank end
     end
   end
@@ -3143,7 +3149,9 @@ end
 
 local function gemChangeGroupIndex(ch, targetGroups)
   if ch.skillGroupIndex ~= nil then return tonumber(ch.skillGroupIndex) end
-  if trimmed(ch.skillGroupName) ~= "" then return findSocketGroupByName(ch.skillGroupName, targetGroups) end
+  if trimmed(ch.skillGroupName) ~= "" then
+    return findSocketGroupByName(ch.skillGroupName, targetGroups, ch.action == "toggle" and ch.enabled ~= false)
+  end
   local first = targetGroups and targetGroups[1]
   return tonumber(first) or (first and findSocketGroupByName(first))
 end
@@ -3366,13 +3374,15 @@ local function simulateWhatIf(req)
     if ch.skillGroupIndex == nil and trimmed(ch.skillGroupName) == "" then
       ch.skillGroupIndex, ch.skillGroupName = req.skillGroupIndex, req.skillGroupName
     end
-    if ch.action == "toggle" and ch.enabled ~= false then
+    if ch.action == "toggle" then
       local target = gemChangeGroupIndex(ch, wantedGroups or { build.mainSocketGroup })
       local grp = target and build.skillsTab.socketGroupList[target]
       local name = trimmed(ch.gemName)
       local at = grp and name ~= "" and findGemInGroup(grp, name, ch.supportsOnly)
       local gem = at and grp.gemList[at]
-      if grp and name == "" and grp.enabled == false and hasActiveGem(grp) then
+      if gem and ch.enabled == false then
+        enable[gem] = false
+      elseif grp and name == "" and ch.enabled ~= false and grp.enabled == false and hasActiveGem(grp) then
         enable[target] = enable[target] or true
       elseif gem and gem.enabled == false and gem.gemData and not isSupportGem(gem.gemData) then
         enable[gem] = true

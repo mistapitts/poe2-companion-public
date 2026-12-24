@@ -63,7 +63,7 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
     const progress = { ...config.characterProgress[owner] };
     for (const { patch, moves } of pending.actions) {
       if (moves) {
-        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone']) progress[key] = prior?.[key];
+        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone', 'optionalDetour']) progress[key] = prior?.[key];
       } else if (patch?.manualToggle) {
         const id = patch.manualToggle.rewardId;
         for (const key of ['checkedRewards', 'uncheckedRewards']) {

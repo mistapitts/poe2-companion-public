@@ -228,13 +228,25 @@ function isKeptSlot(build, playstyle, slot) {
     kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
   }
   if (!kept) return false;
-  // Negation carries across a coordinated list of actions, including
-  // "don't replace my main hand or change my off hand".
+  // Scope intent to the action's whole list. A negated action also governs
+  // coordinated verbs ("don't replace, change or sell"), until a new clause.
   const action = /\b(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g;
-  kept = kept.replace(/[‘’]/g, "'").replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to|not going to) (?:(?:want|plan|intend) to )?(?=replace|change|upgrade|improve|swap|switch|trade|sell)[^.;!?]*/g,
-    clause => clause.replace(/^(?:(?!\b(?:but|while|instead|except)\b).)*/, list => list.replace(action, 'keep')));
-  const released = name => new RegExp('\\b(?:not|(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?: out)?) (?:the |my )?'
-    + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept);
+  const exceptions = [];
+  kept = kept.replace(/[‘’]/g, "'").split(/[.;!?]|\b(?:but|while|except|instead)\b/).map(clause => {
+    let negated = false;
+    return clause.replace(action, (verb, at) => {
+      const prefix = clause.slice(0, at).split(action).at(-1);
+      if (verb === 'change' && /\bcan\s+$/.test(prefix)) return verb;
+      if (/\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix)) negated = true;
+      else if (/\w[^,]*,\s*$/.test(prefix)) negated = false;
+      return negated ? 'keep' : 'replace';
+    }).replace(/\breplace\b(.*?)(?=\b(?:keep|retain|preserve|replace|not|never)\b|$)/g, (_, list) => {
+      exceptions.push(list);
+      return ' ';
+    });
+  }).join(' ; ');
+  const released = name => new RegExp('\\bnot (?:the |my )?' + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept)
+    || exceptions.some(list => new RegExp('\\b' + name + '\\b').test(list));
   const hand = slot.match(/^Weapon ([12])/);
   if (hand) {
     const off = hand[1] === '2';

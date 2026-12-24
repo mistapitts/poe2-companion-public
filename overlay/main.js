@@ -156,6 +156,7 @@ let lastPoe2Running = null;
 let lastRunningCheckAt = 0;
 let returnFocusToPoe2OnClose = false;
 let trayOpenedOutsideGame = false;
+let gameBehindTray = false;
 let contextMenuOpen = false;
 let overlayPausedGame = false; // for the open window: true, false, or 'maybe' once the pause key was sent or the game was in front again
 let isGameInAnotherLanguage = false; // as far as the log or a copied item has shown
@@ -324,7 +325,9 @@ function completeClientConfig(saved) {
       ? saved.dangerFilters.map(updateDefaultDangerFilter)
       : defaults.dangerFilters,
     characterProgress: { ...(saved.characterProgress || {}) },
-    verisiumProgress: { ...(saved.verisiumProgress || {}) },
+    verisiumProgress: mergeVerisiumMaps(saved.verisiumProgress),
+    verisiumProgressByScope: Object.fromEntries(Object.entries(saved.verisiumProgressByScope || {})
+      .map(([key, records]) => [key, mergeVerisiumMaps(records)])),
     hudLayout: {
       zoneGuide: (() => {
         const zg = { ...defaults.hudLayout.zoneGuide, ...(saved.hudLayout?.zoneGuide || {}) };
@@ -1417,6 +1420,9 @@ async function checkFrontWindow() {
   const inOverlay = isOverlayTitle(title);
   const inTradeWin = /poe2 trade/i.test(title) || tradeBrowser.isTradeWindowFocused();
   const wasInGame = frontWindow === 'game';
+  // An untitled tray menu interrupts game hotkeys but preserves its focus history.
+  gameBehindTray = inPoe2 || (gameBehindTray && answer !== null && !title
+    && await winInput.getForegroundOwner().catch(() => 'unknown') === String(process.pid));
   frontWindow = inPoe2 ? 'game' : inOverlay || inTradeWin ? 'overlay' : 'other';
   lastPoe2Focused = inPoe2;
   if (inOverlay) hasOverlayBeenInFront = true;
@@ -1726,11 +1732,11 @@ function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
   }
   const enabled = Boolean(cfg.autoStartWithPoe2);
   if (enabled !== appliedAutoStart || cfg.autoStartPending) {
-    if (!applyAutoStartSetting(enabled)) return;
+    if (!applyAutoStartSetting(enabled)) return false;
     if (cfg.autoStartPending && app.isPackaged) saveClientConfig({ autoStartPending: false });
     if (!quitting) updateTrayStatusMenu();
   } else if (portableRefreshPending && enabled) {
-    if (!applyAutoStartSetting(true, true)) return;
+    if (!applyAutoStartSetting(true, true)) return false;
   }
   portableRefreshPending = false;
 }
@@ -1809,7 +1815,7 @@ function updateTrayStatusMenu() {
     const generation = focusCheckGen;
     const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
     const title = owner === String(process.pid) ? await winInput.getActiveWindowTitle({ whenUnknown: null }).catch(() => null) : null;
-    const gameBehindMenu = title != null && (isPoe2GameTitle(title) || (!title.trim() && frontWindow === 'game' && lastPoe2Focused));
+    const gameBehindMenu = title != null && (isPoe2GameTitle(title) || (!title.trim() && gameBehindTray));
     if (generation !== focusCheckGen) return;
     trayOpenedOutsideGame = owner !== 'game' && !gameBehindMenu;
     return action();
@@ -2009,6 +2015,12 @@ async function initializeAcceptedServices(cfg) {
       pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
       const { guideEdits, guideAssignment } = loadClientConfig();
       const owner = ch.name.toLowerCase();
+      // Queued credits from the retired character predate this new login.
+      pendingRendererEvents = pendingRendererEvents.filter(({ channel, payload }) => {
+        const player = channel === 'overlay:zone-changed' ? payload?.player
+          : ['overlay:quest-progress', 'overlay:verisium-event'].includes(channel) ? payload?.characterName : null;
+        return player?.trim().toLowerCase() !== owner;
+      });
       if (guideEdits) levelPatch.guideEdits = { ...guideEdits, actions: guideEdits.actions.filter((a) => a.onlyOwner !== owner) };
       if (guideAssignment?.owner === owner) levelPatch.guideAssignment = null;
     }
@@ -2264,6 +2276,9 @@ function registerAcceptedRuntimeIpc() {
       }
     }
 
+    // Only fresh evidence for this branch can supersede an earlier correction.
+    for (const id of patch.confirmedPickups || []) uncheckedSet.delete(id);
+
     // Auto-check rewards from PoB2 or Client.txt (never overrides explicit manual uncheck or re-labels existing sourceless manual checks!)
     if (Array.isArray(patch.autoAddRewards)) {
       const src = String(patch.autoAddSource || 'pob2');
@@ -2302,6 +2317,8 @@ function registerAcceptedRuntimeIpc() {
       rewardSources: sources,
     };
 
+    if (patch.optionalDetour) nextEntry.optionalDetour = patch.optionalDetour;
+    else if (patch.manualStepOrder !== undefined || patch.stepsMarkedDone) delete nextEntry.optionalDetour;
     if (typeof patch.questProgressOrder === 'number') {
       nextEntry.questProgressOrder = patch.allowQuestRewind
         ? patch.questProgressOrder
@@ -2451,8 +2468,9 @@ function registerAcceptedRuntimeIpc() {
     const cur = loadClientConfig();
     const pref = cur.tradeBrowser || 'system';
     suppressBlurCloseUntil = Date.now() + 2500;
+    const generation = focusCheckGen;
     const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea });
-    if (res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
+    if (generation === focusCheckGen && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
       suppressBlurCloseUntil = Date.now() + 2500;
       mainWindow.setAlwaysOnTop(false);
@@ -2564,10 +2582,10 @@ function registerAcceptedRuntimeIpc() {
     if (configFile.hasPendingWrite() || readClientConfig().isUnread) {
       throw new Error('Windows is blocking the settings file. Close any program using it and save again before quitting.');
     }
-    syncSavedSettings(next, safePatch.autoStartWithPoe2 !== undefined);
+    const autoStartFailed = syncSavedSettings(next, safePatch.autoStartWithPoe2 !== undefined) === false;
     const hasNewKeys = safePatch.hotkeys !== undefined || safePatch.quickChatHotkeys !== undefined;
     const { cfg, keys } = hasNewKeys && acceptedServicesStarted ? registerPrimaryHotkeys(next) : syncHotkeys(next);
-    return toPageConfig(cfg, keys);
+    return { ...toPageConfig(cfg, keys), autoStartFailed };
   });
   ipcMain.handle('overlay:chat-command', async (_e, cmd) => {
     const res = await winInput.sendChatCommand(cmd);

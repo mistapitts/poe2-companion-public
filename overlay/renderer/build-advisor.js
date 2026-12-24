@@ -5481,6 +5481,9 @@
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
         const councilSlotsNow = useCouncilNow ? getLiveCouncilSlots() : null;
+        if (state.providerModelsCache?.ollama?.length === 0 && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama')) {
+          throw new Error('No local chat models available. Choose another Council model or refresh models in AI Setup.');
+        }
 
         const basePayload = {
           askedBy: state.clientConfig?.playerName || 'Exile',

@@ -409,3 +409,49 @@ test('Planner refuses two unrelated trigger retargets to the same destination', 
   assert.equal(result.counts.addedSupports, 0);
   assert.equal(result.skippedSupportDetails.length, 2);
 });
+
+test('What-If pins the same trigger baseline and preview with an extra group', { skip }, async () => {
+  for (const active of [false, true]) {
+    const trigger = { ...group(active ? coc : 'Cast on Dodge', 'Spark', ['Comet', 18, !active]), enabled: active };
+    const xml = buildXml({ groups: [trigger, group('Arc')] });
+    const changes = [...(active ? [] : [edit('toggle', '', 1, true)]), edit('toggle', 'Comet', 1, active)];
+    const run = selectedSkillGroups => simulate(xml, changes, { selectedSkillGroups });
+    const one = await run([1]);
+    const both = await run([1, 2]);
+    assert.ok(one.perSkill[0].after > 0, JSON.stringify(one.perSkill));
+    assert.deepEqual(both.perSkill[0], one.perSkill[0]);
+  }
+});
+
+test('What-If edits enabled copies across groups and within a swapped group', { skip }, async () => {
+  const xml = buildXml({ groups: [group(coc, 'Spark', ['Comet', 5, false]), group(coc, ['Comet', 5])] });
+  const change = { action: 'setlevel', gemName: 'Comet', level: 20, skillGroupName: coc + ' → Comet' };
+  const result = await simulate(xml, [change], { selectedSkillGroups: ['Spark'] });
+  assert.match(result.exportedXml.split('</Skill>')[1], /<Gem\b(?=[^>]*Comet)(?=[^>]*level="20")/);
+  for (const gems of [[['Comet', 5, false], 'Arc'], ['Arc', ['Comet', 5, false]]]) {
+    const swapped = await simulate(buildXml({ groups: [group(coc, 'Spark', ...gems)] }),
+      [{ ...edit('swap', 'Comet'), replaceGemName: 'Arc' }, edit('remove', 'Comet')]);
+    assert.match(swapped.exportedXml, /<Gem\b(?=[^>]*Comet)(?=[^>]*enabled="false")/);
+    assert.doesNotMatch(swapped.exportedXml, /<Gem\b(?=[^>]*Comet)(?=[^>]*enabled="true")/);
+  }
+});
+
+test('Planner reserves exact matches through Lineage rejection and counts only compatible source groups', { skip }, async () => {
+  const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet')] });
+  const run = async (groups, picks) => {
+    const dest = await exportPlan(buildXml({ groups }), []);
+    const { addedEntries } = await exportPlan(src, picks);
+    assert.equal(addedEntries.supports.length, 2);
+    return merge(dest.fullBuildObj, addedEntries);
+  };
+  const first = { name: 'Boundless Energy I', socketGroupIndex: 1 };
+  const second = { name: 'Energy Retention', socketGroupIndex: 2 };
+  const shared = await run([group(coc, 'Arc')], [first, { name: second.name, targetSkill: 'Spark' }]);
+  assert.equal(shared.counts.addedSupports, 2, JSON.stringify(shared.skippedSupportDetails));
+  const rejected = await run([group(coc, 'Spark'), group('Arc', [lineage, 1])], [{ ...first, name: lineage }, second]);
+  assert.equal(rejected.counts.addedSupports, 0, JSON.stringify(rejected.skippedSupportDetails));
+  assert.match(JSON.stringify(rejected.skippedSupportDetails), /Lineage/);
+  const compatible = await run([group(coc, 'Firestorm')], [{ ...first, name: 'Pierce I' }, second]);
+  assert.equal(compatible.counts.addedSupports, 1, JSON.stringify(compatible.skippedSupportDetails));
+  assert.match(compatible.skippedSupportDetails[0].reason, /does not work/);
+});

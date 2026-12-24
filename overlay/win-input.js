@@ -150,7 +150,7 @@ class WindowsInputBridge {
       }
     };
     spawnedProc.stdin.on('error', () => {});
-    if (wasNative && this.focusSession) this.setInteractiveSession(this.focusSession);
+    if (wasNative && this.focusSession) this.setInteractiveSession(this.focusSession, false);
     spawnedProc.on('error', (err) => {
       const isCurrent = isCurrentProc();
       settleOwnedPending('helper error');

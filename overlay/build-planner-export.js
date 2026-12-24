@@ -232,7 +232,7 @@ function lineageConflict(build, id, target, phase) {
   return null;
 }
 
-function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
+function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', reserved = new Set()) {
   const out = {
     ...(existing && typeof existing === 'object' ? existing : {}),
     passives: Array.isArray(existing?.passives) ? [...existing.passives] : [],
@@ -346,14 +346,22 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     group: positiveInt(s.target_skill_group_index),
     occurrence: positiveInt(s.target_skill_occurrence),
   }));
-  const reserved = new Set(targets.filter(t => t?.exact).map(t => t.index));
+  for (const target of targets) if (target?.exact) reserved.add(target.index);
+  const compatibleWith = (position, sockets) => {
+    const compatible = added.supportCompatibility?.[position];
+    const skillId = String(added.supports[position].target_skill_id || mainSkillId || '');
+    return !compatible || compatible[skillId] || sockets.some(socket =>
+      socket?.enabled !== false && compatible[normalizeSupportId(socket)]);
+  };
   const claims = new Map();
   targets.forEach((target, position) => {
     const children = added.supportChildren?.[position];
     if (!children || !target || target.reason || target.exact) return;
+    if (!compatibleWith(position, activeSockets(out.skills[target.index]))) return;
     const support = added.supports[position];
     const owners = claims.get(target.index) || new Set();
-    owners.add(JSON.stringify([support.target_skill_group_index, support.target_skill_occurrence, [children].flat().sort()]));
+    // Occurrences are numbered within each resolved spell set, even for name-only picks.
+    owners.add(JSON.stringify([support.target_skill_occurrence || support.target_skill_group_index, [children].flat().sort()]));
     claims.set(target.index, owners);
   });
   for (const [position, s] of listOf(added.supports).entries()) {
@@ -400,9 +408,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       skip('This support has no active levels in the selected phase.');
       continue;
     }
-    const compatible = added.supportCompatibility?.[position];
-    if (compatible && !compatible[skillId] && !activeSupports.some((socket) =>
-      socket?.enabled !== false && compatible[normalizeSupportId(socket)])) {
+    if (!compatibleWith(position, activeSupports)) {
       skip('This support does not work with the spells in this file.');
       continue;
     }
@@ -457,7 +463,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     edit.skip('Lineage support limit reached at level ' + conflict + ' in this file.');
     const supports = added.supports.slice();
     supports[edit.position] = null;
-    const retry = mergeAdditionsIntoBuildJson(existing, { ...added, supports }, mainSkillId);
+    const retry = mergeAdditionsIntoBuildJson(existing, { ...added, supports }, mainSkillId, reserved);
     retry.counts.skippedSupports++;
     retry.skippedSupportDetails.unshift(skippedSupportDetails.at(-1));
     return retry;

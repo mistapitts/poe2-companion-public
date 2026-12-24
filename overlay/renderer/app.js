@@ -340,7 +340,7 @@ const VERISIUM_ZONE_TO_ID = {
   "plunder's point": 'v_a4_vault',
   'deserted post': 'v_a4_vault',
 };
-const VERISIUM_STATUS_RANK = { missing: 0, visited: 1, nearby: 2, auto: 3, verified: 4, manual: 5, manual_off: 6 };
+const VERISIUM_STATUS_RANK = { missing: 0, visited: 1, nearby: 2, expedition: 2, auto: 3, verified: 4, manual: 5, manual_off: 6 };
 
 function mergeVerisiumRecords(baseMap, incomingMap) {
   const next = { ...(baseMap || {}) };
@@ -1054,13 +1054,15 @@ function noteReachedAct(act) {
 // tell better. One that is not in the guide counts as a map, so nobody loses the mark without a reason.
 function correctFurthestAct() {
   const ch = state.autoCharacter;
-  if (state.autoCharacterUnverified || !ch?.name || actRank(ch.furthestAct) !== 99 || !state.allCampaignZones.length) return;
+  if (state.autoCharacterUnverified || !ch?.name || !state.allCampaignZones.length) return;
+  const previous = actRank(ch.furthestAct);
   const ranks = (getActiveCharProgress().visitedZones || []).filter((name) => !/\bhideout\b/i.test(name)).map((name) => {
     const zone = findCampaignZoneByName(name);
-    return zone ? actRank(zone.act) : 99;
+    return zone ? actRank(zone.act) : previous === 99 ? 99 : 0;
   });
   const reached = Math.max(0, ...ranks);
-  if (reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
+  if (reached > previous) noteReachedAct(reached === 99 ? 'Endgame' : reached);
+  else if (previous === 99 && reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
 }
 
 // Only replay explicit choices made since this login. Older anonymous data might belong to another character.
@@ -1519,26 +1521,43 @@ function questMove(delta, progress, guide) {
   const marked = progress.stepsMarkedDone || [];
   // On a detour the HUD shows the local objective, even when a different
   // island is still the active main quest. Never award that island's piece.
-  const local = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name)) && !view.stageOverride && !view.isRevisitingEarlier
+  const optional = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name));
+  if (delta < 0 && optional && marked.at(-1) === guide.name && (!progress.manualStepOrder || progress.optionalDetour === guide.name)) {
+    const patch = { stepsMarkedDone: marked.slice(0, -1) };
+    return { patch, step: guide };
+  }
+  const local = optional && !marked.includes(guide.name) && !view.stageOverride && !view.isRevisitingEarlier
     && guide.name !== view.activeCampaignStep?.name;
   const shownStep = local ? guide.name : view.activeCampaignStep?.name;
   if (delta > 0 && local) {
-    const patch = { stepsMarkedDone: [...new Set([...marked, shownStep])] };
+    const patch = { stepsMarkedDone: [...marked, shownStep] };
+    if (progress.manualStepOrder) patch.optionalDetour = shownStep;
+    if (!view.activeCampaignStep) {
+      const next = steps.find(order => order > guide.stepOrder);
+      if (next) patch.questProgressOrder = next;
+    }
     return { patch, step: viewWith(patch).activeCampaignStep };
   }
   const markChange = delta > 0
     ? { stepsMarkedDone: [...marked.filter((name) => name !== shownStep), shownStep], manualStepOrder: null }
     : { stepsMarkedDone: marked.slice(0, -1) };
+  const shownZone = orderedZones.find(zone => zone.name === shownStep);
+  const pickup = shownZone?.questDrops?.find(drop => drop.completedByZone === shownStep)?.checkId;
+  if (delta > 0 && pickup) markChange.confirmedPickups = [...(progress.confirmedPickups || []), pickup];
   const automatic = viewWith({ manualStepOrder: null });
   const isAmongBranches = delta > 0
     ? automatic.openBranchStep && automatic.openBranchStep === shownStep
     : marked.length > 0 && !progress.manualStepOrder && viewWith(markChange).openBranchStep === marked.at(-1);
   // The last branch leads directly to Arastas. A reverse click must
   // retrace it even after a detour through later, manually pinned steps.
-  if (delta < 0 && shownStep === 'Arastas' && marked.length) {
-    const prior = orderedZones.find(z => z.name === marked.at(-1));
-    if (prior?.questDrops?.some(d => d.completedByZone === prior.name)) {
-      return { patch: { ...markChange, manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
+  if (delta < 0 && shownStep === 'Arastas') {
+    const pieces = orderedZones.filter(zone => zone.act === 4 && zone.questDrops?.some(d => d.completedByZone === zone.name));
+    const markedPiece = pieces.find(zone => zone.name === marked.at(-1));
+    const lastPiece = (progress.checkedRewards || []).findLast(id => pieces.some(zone => zone.questDrops.some(d => d.checkId === id)));
+    const prior = markedPiece || pieces.find(zone => lastPiece && zone.questDrops.some(d => d.checkId === lastPiece))
+      || pieces.findLast(zone => progress.completedDialogueZones?.includes(zone.name));
+    if (prior) {
+      return { patch: { ...(markedPiece && markChange), manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
     }
   }
   if (isAmongBranches) return { patch: markChange, step: viewWith(markChange).activeCampaignStep };
@@ -1569,6 +1588,7 @@ function questMove(delta, progress, guide) {
     : marked.length && marked.at(-1) === step?.name;
   return {
     patch: { ...(gate && { stepsMarkedDone: markChange.stepsMarkedDone }),
+      ...(markChange.confirmedPickups && { confirmedPickups: markChange.confirmedPickups, stepsMarkedDone: markChange.stepsMarkedDone }),
       manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
     step,
   };
@@ -1740,7 +1760,9 @@ function renderPoE2GuideView() {
         const autoCount = count('auto');
         const visitedCount = count('visited');
         const visitedNote = visitedCount > 0 ? ` (+${visitedCount} visited zone${visitedCount === 1 ? '' : 's'})` : '';
-        if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
+        if (saved.v_a4_vault?.status === 'expedition' && count('expedition')) {
+          showToast('Verisium Log Scan', window.POE2_GUIDE.returnToFarrow);
+        } else if (res.dialogueLog?.found && res.dialogueLog?.enabled === false && autoCount === 0) {
           showToast(
             '⚠ PoE 2 Dialogue Logging is OFF',
             `Confirmed 0 Runestones/Vaults${visitedNote} because PoE 2's "Output Dialogue to Chat" is OFF. Turn it ON in PoE 2 (Options → UI → Chat), hit Save, and click Re-check — past runes won't populate retroactively.`
@@ -1837,8 +1859,9 @@ function renderZoneGuideWidget() {
   const isHideoutZone = !g && /\bhideout\b/i.test(zoneName || '');
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
-  const penaltyAct = Math.min(7, Math.max(Number(g?.act) || 1,
-    preview || state.currentZoneUnconfirmed ? 0 : charLvl > 65 ? 7 : actRank(state.autoCharacter?.furthestAct)));
+  const progress = preview ? null : getActiveCharProgress();
+  const reached = progress?.visitedZones?.includes('The Ziggurat Refuge') ? 7 : actRank(state.autoCharacter?.furthestAct);
+  const penaltyAct = Math.min(7, Math.max(Number(g?.act) || 1, preview || state.currentZoneUnconfirmed ? 0 : reached));
   const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${penaltyAct === 1 ? 0 : "−" + (penaltyAct - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
@@ -1847,7 +1870,7 @@ function renderZoneGuideWidget() {
     ? window.POE2_GUIDE.resolveSmartZoneView({
         guide: g,
         allZones: state.allCampaignZones,
-        charProgress: preview ? null : getActiveCharProgress(),
+        charProgress: progress,
         verisiumProgress: preview ? null : getVerisiumProgress(),
       })
     : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
@@ -1878,13 +1901,16 @@ function renderZoneGuideWidget() {
     const { [vId]: vRec, v_a4_vault: vault } = getVerisiumProgress();
     const isDone = (rec) => ['auto', 'verified', 'manual'].includes(rec?.status);
     // Plunder's Point opens only with all 4 map pieces, so nothing is left to find on the islands and in Kingsmarch.
-    const vDone = isDone(vRec) || (Number(g.act) === 4 && vRec?.status !== 'manual_off' && isDone(vault));
+    const progress = getActiveCharProgress();
+    const mapPiece = vId && vId !== 'v_a4_vault' && Number(g.act) === 4 && window.POE2_GUIDE.handedInMap(
+      new Set(progress.visitedZones.map(normalizeZoneKey)), new Set(progress.checkedRewards), { v_a4_vault: vault });
+    const vDone = isDone(vRec) || (Number(g.act) === 4 && vRec?.status !== 'manual_off' && (isDone(vault) || mapPiece));
     const vPrefix = vDone
       ? Number(g.act) === 4 && !isDone(vault) ? '✅ Map Piece Collected · ' : '✅ Verisium Unlocked Here: '
       : vRec?.status === 'nearby'
         ? '📡 Farrow Sensed Runestone Nearby — Click It! · '
         : '🔮 NOT FOUND YET — ';
-    parts.push(`<div class="verisium-banner">${escapeHtml(vPrefix)}${escapeHtml(g.verisiumNote)}</div>`);
+    parts.push(`<div class="verisium-banner">${escapeHtml(Number(g.act) === 4 && vault?.status === 'expedition' && !mapPiece ? window.POE2_GUIDE.returnToFarrow : vPrefix + g.verisiumNote)}</div>`);
   }
 
   if (g && opts.showCampaignGuide !== false) {
@@ -4467,8 +4493,14 @@ const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURE
 const ollamaUrl = (value = $('ai-ollama-url').value) => String(value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434/v1';
 let savedKeyRevision = 0;
 const noLocalChat = 'No local chat models available. Install a chat model and fetch models again.';
-let localDiscoveryRevision = 0;
-let loadedLocalRevision = 0;
+let localDiscovery;
+function discoverModels(provider, baseUrl, apiKey) {
+  const request = localFetch('/api/providers/models', {
+    method: 'POST', body: JSON.stringify({ provider, baseUrl, apiKey }),
+  });
+  if (provider === 'ollama') localDiscovery = { request, server: localServerKey(baseUrl) };
+  return request;
+}
 function selectedAiModel() {
   const provider = $('ai-provider-select').value;
   if (provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) return '';
@@ -4522,22 +4554,13 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   const baseUrl = ollamaUrl();
   state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
   const reqSeq = state._modelFetchSeq;
-  if (provider === 'ollama') localDiscoveryRevision++;
 
   $('ai-fetch-models-btn').disabled = true;
   if (!silent) $('ai-models-status').textContent = 'Fetching live models...';
 
   try {
-    const res = await localFetch('/api/providers/models', {
-      method: 'POST',
-      body: JSON.stringify({
-        provider,
-        apiKey: rawKey || '__KEEP__',
-        baseUrl,
-      }),
-    });
+    const res = await discoverModels(provider, baseUrl, rawKey || '__KEEP__');
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
-    if (provider === 'ollama') loadedLocalRevision = localDiscoveryRevision;
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
@@ -4545,6 +4568,12 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
     $('ai-models-status').textContent = provider === 'ollama' && !state.providerModelsCache.ollama.length ? noLocalChat : `✓ Loaded ${state.providerModelsCache[provider].length} available models`;
   } catch (err) {
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
+    if (provider === 'ollama') {
+      delete state.providerModelsCache.ollama;
+      renderModelDropdown();
+      renderPublicCouncilSettingsEditor();
+      syncInlineBuildCouncilControls();
+    }
     if (!silent) $('ai-models-status').textContent = err.message;
   } finally {
     if (reqSeq === state._modelFetchSeq) {
@@ -4723,7 +4752,7 @@ function getInlineAvailableCouncilOptions(currentSlot = null) {
   const pushOpt = (provider, model) => {
     const cleanProv = String(provider || '').trim();
     const cleanModel = String(model || '').trim();
-    if (!cleanProv || !cleanModel) return;
+    if (!cleanProv || !cleanModel || (cleanProv === 'ollama' && state.providerModelsCache.ollama?.length === 0)) return;
     const key = `${cleanProv}::${cleanModel}`;
     const identity = cleanProv === 'ollama' ? ollamaModelKey(key) : key;
     if (seen.has(identity)) return;
@@ -4926,7 +4955,8 @@ function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
       const curVal = `${s.provider}::${s.model}`;
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;';
-      const modelOptionsHtml = choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+      const unavailable = s.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0;
+      const modelOptionsHtml = (unavailable ? '<option value="" selected disabled>No local chat models available</option>' : '') + choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
       row.innerHTML = `
         <span class="small muted" style="min-width:44px;">Slot ${i + 1}:</span>
         <select id="build-council-slot-${i}-model" style="width:auto;max-width:240px;padding:2px 6px;font-size:11px;">${modelOptionsHtml}</select>
@@ -4987,7 +5017,8 @@ function collectModelCouncilFromEditor() {
       : base.model;
     slots.push({
       provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
-      model: modelVal,
+      model: !modelVal && base.provider === 'ollama' && !editedLocalSeats.has(i) && prev.slots?.[i]?.provider === 'ollama'
+        ? prev.slots[i].model : modelVal,
       effort: $(`ai-council-slot-${i}-effort`) ? $(`ai-council-slot-${i}-effort`).value : base.effort,
     });
   }
@@ -4998,8 +5029,8 @@ async function saveAiSettings() {
   const isLatestSave = takeTicket('ai-direct-save');
   const address = ollamaUrl();
   const chosenProvider = $('ai-provider-select').value;
-  const serverEdited = isEdited('ai-ollama-url');
-  const localSetup = chosenProvider === 'ollama' || serverEdited || editedLocalSeats.size > 0;
+  const localSetup = chosenProvider === 'ollama' || editedLocalSeats.size > 0;
+  const serverEdited = localSetup && isEdited('ai-ollama-url');
   let catalog = localSetup && state.providerModelsCache.ollama;
   const pickedDefault = isEdited('ai-model-select');
   const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
@@ -5034,7 +5065,7 @@ async function saveAiSettings() {
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
     ...(localSetup ? { ollamaSelections: { features: selectedFeatures, seats: selectedSeats } } : {}),
-    ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: ollamaUrl() } : {}),
+    ...(serverEdited ? { ollamaBaseUrl: address } : {}),
     ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
     ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
@@ -5053,26 +5084,33 @@ async function saveAiSettings() {
     const known = new Set(catalog?.map(m => ollamaModelKey(m.id)));
     if (!catalog || (catalog.length && wanted.some(model => model && !known.has(ollamaModelKey(model))))) {
       // A later Fetch Models supersedes this discovery, even at the same address.
-      const revision = ++localDiscoveryRevision;
       if (chosenProvider === 'ollama') {
         state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
         $('ai-fetch-models-btn').disabled = false;
       }
-      const result = await localFetch('/api/providers/models', {
-        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: address, apiKey: '__KEEP__' }),
-      }).catch(() => null);
-      if (!isLatestSave()) return;
-      if (revision !== localDiscoveryRevision) {
-        if (loadedLocalRevision !== localDiscoveryRevision || server !== localServerKey(ollamaUrl())) return;
-        catalog = state.providerModelsCache.ollama;
-      } else {
-        catalog = Array.isArray(result?.models) ? result.models : null;
-        if (catalog && server === localServerKey(ollamaUrl())) state.providerModelsCache.ollama = catalog;
+      let request = discoverModels('ollama', address, '__KEEP__');
+      while (true) {
+        const result = await request.catch(() => null);
+        if (!isLatestSave()) return;
+        if (localDiscovery.server !== server || localDiscovery.request === request) {
+          catalog = Array.isArray(result?.models) ? result.models : null;
+          break;
+        }
+        request = localDiscovery.request;
+      }
+      if (server === localServerKey(ollamaUrl())) {
+        if (catalog) state.providerModelsCache.ollama = catalog;
+        else delete state.providerModelsCache.ollama;
+        if ($('ai-provider-select').value === 'ollama') {
+          $('ai-models-status').textContent = !catalog ? 'Local server offline.' : !catalog.length ? noLocalChat
+            : '✓ Loaded ' + catalog.length + ' available models';
+        }
       }
     }
     if (catalog?.length === 0) {
       renderModelDropdown();
       renderPublicCouncilSettingsEditor();
+      syncInlineBuildCouncilControls();
       throw new Error(noLocalChat);
     }
     if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: address });
@@ -5082,6 +5120,7 @@ async function saveAiSettings() {
   savedKeyRevision++;
   endSentEdits();
   if (!isEdited('ai-council-settings-details')) editedLocalSeats.clear();
+  if (!localSetup && server !== savedServer && state.modelServer === server) delete state.providerModelsCache.ollama;
   if (isCouncilEdited || (serverEdited && server !== savedServer)) {
     $('build-council-count-select').dataset.inlineEdited = '0';
     $('build-council-arbiter-select').dataset.inlineEdited = '0';
@@ -7610,8 +7649,9 @@ async function init() {
       },
     };
     const endSentEdits = noteSentEdits('settings-form');
+    let saved;
     try {
-      await saveClientConfig(settings);
+      saved = await saveClientConfig(settings);
     } catch (err) {
       flashButtonFeedback($('save-client-settings-btn'), 'Not Saved', { isError: true });
       showToast('Settings Not Saved', err.message);
@@ -7637,7 +7677,11 @@ async function init() {
     }
     applyHudLayout();
     renderZoneGuideWidget();
-    if (leagueErr) {
+    if (saved.autoStartFailed) {
+      flashButtonFeedback($('save-client-settings-btn'), 'Auto-Start Pending', { isError: true });
+      showToast('Auto-Start Pending', 'Settings saved. Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.'
+        + (leagueErr ? ' League update failed. ' + leagueErr : ''));
+    } else if (leagueErr) {
       flashButtonFeedback($('save-client-settings-btn'), 'Saved (League Warn)', { isError: true });
       showToast('Settings Saved (League Warning)', `Local settings saved, but league update returned: ${leagueErr}`);
     } else {
@@ -8021,6 +8065,8 @@ async function init() {
         allZ, cur, doneZ.name, isOptional ? [] : (ev.completedPrerequisites || []),
       );
       if (!questPatch) return;
+      if (!ev.initial) questPatch.confirmedPickups = (doneZ.questDrops || [])
+        .filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
 
       let targetZ = isOptional ? null : findCampaignZoneByName(ev.nextZone, allZ);
       if (targetZ && (typeof targetZ.stepOrder !== 'number' || OPTIONAL_BRANCH_ZONE_KEYS.has(targetZ.name.toLowerCase()))) targetZ = null;

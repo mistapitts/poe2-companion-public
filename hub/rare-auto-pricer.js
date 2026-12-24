@@ -714,9 +714,9 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       // only when neither projected improvement is already present.
       const partialQuality = projected.qualityGain > 0 && comparableQuality > projected.actualQuality;
       const partialRunes = projected.runesAdded > 0 && finite(cmp.filledRuneSockets) > finite(item.filledRuneSockets);
-      if (partialQuality || partialRunes) { partialFinish++; continue; }
       if ((projected.qualityGain && comparableQuality === null && !projected.qualityAssumedZero) ||
-          (projected.runesAdded && finite(cmp.filledRuneSockets) === null)) { unmatchedFinish++; continue; }
+          (projected.runesAdded && (cmp.runeSocketOccupancyKnown === false || finite(cmp.filledRuneSockets) === null))) { unmatchedFinish++; continue; }
+      if (partialQuality || partialRunes) { partialFinish++; continue; }
     }
     const age = ageWeight(listing.indexed, nowMs);
     const account = boundedText(listing.accountName || listing.account, 150);

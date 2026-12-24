@@ -81,6 +81,19 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
     "I don't want to replace my main hand", "can't change my main hand", 'don’t replace my main hand', 'can’t change my main hand']) {
     assert.ok(!(await slots(phrase)).includes('Weapon 1'), phrase);
   }
+  for (const keep of ["Don't replace my main hand, replace my off hand instead", "Keep my main hand, but replace my shield"]) {
+    assert.ok((await slots(keep, 'Omen Crest Shield', 'Shield Charge')).includes('Weapon 2'), keep);
+    assert.ok(!(await slots(keep)).includes('Weapon 1'), keep);
+  }
+  for (const keep of ["I don't need to replace my boots", "I'd rather not replace my boots or amulet", "Please don't ever replace my boots"]) {
+    assert.ok(!(await slots(keep)).includes('Boots'), keep);
+  }
+  for (const keep of ["I can't afford to replace my amulet", "Nothing should replace my amulet", "I'm not planning to replace my amulet"]) {
+    assert.ok(!(await slots(keep)).includes('Amulet'), keep);
+  }
+  for (const keep of ['Change my gloves and boots but keep my helmet', 'Change my gloves, boots and rings. Keep my helmet']) {
+    assert.deepEqual(await slots(keep), await slots('Keep my helmet'), keep);
+  }
   for (const verb of ['replace', 'upgrade', 'improve', 'swap', 'switch']) {
     const phrase = 'keep the main hand, ' + verb + ' the off hand';
     assert.ok((await slots(phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
@@ -555,4 +568,65 @@ test('Ollama combines native family information with compatibility endpoint alia
     ? { models: [{ name: 'alias:latest', details: { family: 'bert' } }] }
     : { data: [{ id: 'alias' }, { id: 'qwen3:8b' }] }) });
   assert.deepEqual(models.map(m => m.id), ['qwen3:8b']);
+});
+
+test('Shopper reserves all included materials and counts alternative prices only once', () => {
+  for (const cost of ['35 ex (including 2 runes at 7.5 ex each)', '35 ex (including 10 ex crafting and 5 ex runes)',
+    '35 ex (including 10 ex runes and 5 ex essences)', '35 ex, including 15 ex runes', '35 ex with 15 ex runes included',
+    '35 ex, of which 15 ex runes', '35 ex: 20 ex base with 15 ex craft', '20 ex base, craft with 15 ex essence',
+    '20 ex base, combined with 15 ex runes', '20 ex base, slam with 15 ex omen']) {
+    assert.deepEqual(fit(cost, 39), [20, 'up to 39 ex', 'A'], cost);
+  }
+  for (const cost of ['20 ex + 10 ex runes ≈ 30 ex', '20 ex + 10 ex runes ~ 30 ex', '20 ex + 10 ex runes (≈ 30 ex)',
+    '30 ex total: 20 ex base + 10 ex craft', '20 ex + 20 catalysts at 0.5 ex each']) {
+    assert.deepEqual(fit(cost, 36), [20, 'up to 34 ex', 'A'], cost);
+  }
+  assert.deepEqual(fit('20 ex / 0.1 div base', 24, 200), fit('20 ex', 24));
+  assert.deepEqual(fit('20 ex, max 25 ex base'), fit('25 ex'));
+  assert.deepEqual(fit('20 ex, or 25 ex with craft'), fit('20 ex'));
+  assert.deepEqual(fit('30 ex base / 0.1 div base + 15 ex crafting', 49), [30, 'up to 49 ex', 'A']);
+});
+
+test('Ollama save waits for a later refresh and finishes the status of an earlier one', async t => {
+  for (const saveFirst of [true, false]) {
+    const page = await localModelsPage(t, ['shared']);
+    await page.type('ai-ollama-url', 'localhost:3333');
+    await page.choose('ai-default-effort', 'low');
+    const held = page.hold('POST /api/providers/models');
+    await page.click(saveFirst ? 'ai-save-btn' : 'ai-fetch-models-btn');
+    await page.click(saveFirst ? 'ai-fetch-models-btn' : 'ai-save-btn');
+    await held[0].answer({ models: [{ id: 'old' }] });
+    await held[1].answer({ models: [{ id: 'new' }] });
+    assert.equal(page.evaluate('state.hubSettings.aiModel'), 'new');
+    assert.equal(page.evaluate('state.hubSettings.aiDefaultEffort'), 'low');
+    assert.match(page.text('ai-models-status'), /Loaded 1/);
+    assert.match(page.text('ai-setup-status'), /Saved!/);
+  }
+});
+
+test('An empty Ollama server cannot block cloud saves or leak into inline choices', async t => {
+  const page = await localModelsPage(t, []);
+  await page.type('ai-ollama-url', 'localhost:3333');
+  await page.click('ai-fetch-models-btn');
+  assert.equal(page.evaluate("getInlineAvailableCouncilOptions({provider:'ollama',model:'other'}).some(c => c.provider === 'ollama')"), false);
+  await page.choose('ai-provider-select', 'openrouter');
+  await page.type('ai-api-key-input', 'fixture');
+  await page.choose('ai-council-slot-0-provider', 'openrouter');
+  await page.choose('ai-council-slot-0-effort', 'low');
+  await page.click('ai-save-btn');
+  assert.match(page.text('ai-setup-status'), /Saved! Active AI: openrouter/);
+  assert.doesNotMatch(page.evaluate('state.hubSettings.ollamaBaseUrl'), /3333/);
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
+  assert.ok(page.evaluate('state.hubSettings.keyStatus.openrouter.hasKey'));
+});
+
+test('Failed refresh releases an obsolete empty catalog for manual offline edits', async t => {
+  const page = await localModelsPage(t, []);
+  page.answer('POST /api/providers/models', () => { throw new Error('offline'); });
+  await page.click('ai-fetch-models-btn');
+  await page.type('ai-ov-askAi-model', 'manual');
+  await page.choose('ai-default-effort', 'low');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'manual');
+  assert.equal(page.evaluate('state.hubSettings.aiDefaultEffort'), 'low');
 });
