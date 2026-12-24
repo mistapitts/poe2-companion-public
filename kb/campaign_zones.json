@@ -3677,10 +3677,18 @@
       "bossTips": {
         "boss": "Yama The White",
         "damageType": "Physical / Chaos",
-        "watchOut": "Physical & Chaos spirit boss! Watch for him leaping onto his staff to fire his 5-projectile Soulrend Chaos fan, and clear his Ancestral Spirit summons promptly.",
+        "watchOut": "Physical & Chaos spirit boss with a lethal clone one-shot! When he vanishes and spawns clones of you around the arena, quickly spot the clone with the purple safe circle and stand inside it (or break line of sight behind an arena pillar). Also watch his 5-projectile Soulrend fan and clear Ancestral Spirit summons.",
         "special": "Drops his Silver Coin for Navali in Trial of the Ancestors (★ +2 Weapon Set Passive Skill Points!).",
         "familyId": "yama",
         "attacks": [
+          {
+            "id": "player-clones-safe-circle",
+            "name": "Player Clones & Safe Purple Circle (Arena One-Shot)",
+            "risk": "lethal_risk",
+            "cue": "Yama vanishes and spawns clones of your character around the arena while charging a massive screen-wide Chaos blast.",
+            "response": "Follow the real clone marked with the purple circle and sprint inside its safe zone before the detonation (backup: break line of sight from where Yama vanished behind an arena pillar).",
+            "effect": "Lethal arena-wide Chaos one-shot if outside the safe circle."
+          },
           {
             "id": "soulrend-fan",
             "name": "Staff-Leap Soulrend (5-Way Chaos Fan)",
@@ -9456,10 +9464,18 @@
       "bossTips": {
         "boss": "Yama The White",
         "damageType": "Physical / Chaos",
-        "watchOut": "Physical & Chaos spirit boss! Watch for him leaping onto his staff to fire his 5-projectile Soulrend Chaos fan, and clear his Ancestral Spirit summons promptly.",
-        "special": "Prepare for physical and chaos damage. Dodge the fan of Soulrend projectiles and watch for summoned Ancestral Spirits.",
+        "watchOut": "Physical & Chaos spirit boss with a lethal clone one-shot! When he vanishes and spawns clones of you around the arena, quickly spot the clone with the purple safe circle and stand inside it (or break line of sight behind an arena pillar). Also watch his 5-projectile Soulrend fan and clear Ancestral Spirit summons.",
+        "special": "Prepare for physical and chaos damage, his lethal clone safe-circle one-shot, Soulrend projectile fan, and summoned Ancestral Spirits.",
         "familyId": "yama",
         "attacks": [
+          {
+            "id": "player-clones-safe-circle",
+            "name": "Player Clones & Safe Purple Circle (Arena One-Shot)",
+            "risk": "lethal_risk",
+            "cue": "Yama vanishes and spawns clones of your character around the arena while charging a massive screen-wide Chaos blast.",
+            "response": "Follow the real clone marked with the purple circle and sprint inside its safe zone before the detonation (backup: break line of sight from where Yama vanished behind an arena pillar).",
+            "effect": "Lethal arena-wide Chaos one-shot if outside the safe circle."
+          },
           {
             "id": "soulrend-fan",
             "name": "Staff-Leap Soulrend (5-Way Chaos Fan)",
