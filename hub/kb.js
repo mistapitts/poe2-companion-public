@@ -588,6 +588,21 @@ class KnowledgeBase {
     const isAboutAnAct = queryActs.size > 0 && !/\bendgame\b/i.test(effectiveQuery);
     const topical = hits.filter((hit) => qualifies(hit) && !answersOppositeQuestion(effectiveQuery, hit) && !(isAboutAnAct && isEndgameNote(hit)) &&
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
+    // Compare the actual reward lines across acts. Broad questions often
+    // score incidental words in an unrelated section higher than the source.
+    if (!queryActs.size && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
+        && !topical.some(hit => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) {
+      const element = effectiveQuery.match(/\b(cold|fire|lightning) resistance\b/i)?.[1];
+      const passives = /\bpassive (?:skill )?points?\b/i.test(effectiveQuery) && /\b(?:quests?|boss(?:es)?)\b/i.test(effectiveQuery);
+      const reward = passives ? /\+2 Weapon Set Passive Skill Points/i
+        : element && /\b(?:quest\w*|permanent|bonuses|gives?|grants?)\b/i.test(effectiveQuery) && new RegExp('\\+10% ' + element + ' Resistance', 'i');
+      if (reward && !/\b(?:how many|total)\b/i.test(effectiveQuery)) {
+        const sources = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md')
+          .map(note => ({ ...note, body: note.body.split('\n').filter(line => reward.test(line)).join('\n') }))
+          .filter(note => note.body);
+        if (sources.length && holdsAnswer(sources)) return sources;
+      }
+    }
     // Life recovery from flasks isn't a bonus to maximum Life.
     const wantsLife = /\bpermanent\b/i.test(effectiveQuery) && /\blife\b/i.test(effectiveQuery) && !/\b(?:flasks?|recovery|regen\w*)\b/i.test(effectiveQuery);
     if (wantsLife && !queryActs.size && facts.flat().every((word) => ['maximum', 'life'].includes(word))) {

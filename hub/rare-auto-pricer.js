@@ -688,7 +688,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   const exactFractures = verifiedFractureMods(item).map(mod => lower(textOf(mod)));
   const conversion = divineRate(currencyRates);
   const rows = [];
-  let unknownRates = 0, unmatchedFinish = 0, costlyFinish = 0;
+  let unknownRates = 0, unmatchedFinish = 0, partialFinish = 0, costlyFinish = 0;
   for (const listing of Array.isArray(listings) ? listings.slice(0, MAX_LISTINGS) : []) {
     if (!listing || !sameRarityAndState(item, listing.item) || typeof listing.id !== 'string' || !listing.id) continue;
     if (!queryMeta.usedOnlineFallback && listing.isInstantBuyout !== true) continue;
@@ -714,8 +714,8 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
       // only when neither projected improvement is already present.
       const partialQuality = projected.qualityGain > 0 && comparableQuality > projected.actualQuality;
       const partialRunes = projected.runesAdded > 0 && finite(cmp.filledRuneSockets) > finite(item.filledRuneSockets);
-      if (partialQuality || partialRunes ||
-          (projected.qualityGain && comparableQuality === null && !projected.qualityAssumedZero) ||
+      if (partialQuality || partialRunes) { partialFinish++; continue; }
+      if ((projected.qualityGain && comparableQuality === null && !projected.qualityAssumedZero) ||
           (projected.runesAdded && finite(cmp.filledRuneSockets) === null)) { unmatchedFinish++; continue; }
     }
     const age = ageWeight(listing.indexed, nowMs);
@@ -769,9 +769,10 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     if (level === 'green') level = 'amber';
     reasons.push('Some quality, rune or item stat changes are estimates');
   }
-  if (unknownRates || unmatchedFinish || trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) {
+  if (unknownRates || partialFinish || unmatchedFinish || trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) {
     if (level === 'green') level = 'amber';
     if (unknownRates) reasons.push('Some listing currencies lacked verified conversion');
+    if (partialFinish) reasons.push('Some listings were excluded because their quality or runes were only partially upgraded');
     if (unmatchedFinish) reasons.push('Some listings were excluded because their upgrades or material costs were unknown');
     if (trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) reasons.push('Some seller or age metadata was unavailable');
   }
@@ -829,7 +830,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
     missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
-      unconvertedListings: unknownRates > 0, unmatchedUpgrades: unmatchedFinish > 0,
+      unconvertedListings: unknownRates > 0, unmatchedUpgrades: unmatchedFinish + partialFinish > 0,
       statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),
@@ -872,5 +873,5 @@ function autoPriceSignature(item, league) {
 module.exports = {
   isAutoPriceEligible, normalizeProspectiveItem, extractEconomicFeatures, buildAutoPriceQuery,
   buildFallbackAutoPriceQuery, describePriceSearch, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
-  mergeCurrencyRates,
+  mergeCurrencyRates, priceInEx,
 };

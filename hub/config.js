@@ -474,6 +474,7 @@ function applyConfigPatch(current, patch) {
   const models = Array.isArray(patch.ollamaModels) && localServerKey(patch.ollamaModelsUrl) === localServerKey(next.ollamaBaseUrl)
     ? patch.ollamaModels.filter(row => typeof row === 'string' ? localChatModel(row) : localChatModel(row?.id, row || {}))
       .map(row => typeof row === 'string' ? row : row.id) : null;
+  if (models?.length === 0) throw Object.assign(new Error('No local chat models available. Install a chat model and fetch models again.'), { status: 400 });
   if (moved || models) {
     const available = new Set(models?.map(ollamaModelKey));
     const missing = model => models && !available.has(ollamaModelKey(model));

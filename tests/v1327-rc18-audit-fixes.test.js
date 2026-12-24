@@ -234,7 +234,7 @@ test('RC18 custom-port native and compatible endpoints keep distinct discovery a
     } };
     await fetchAvailableModels(options);
     await callAiProvider({ ...options, model: 'local', userPrompt: 'u', systemPrompt: 's' });
-    assert.deepEqual(paths, [base + '/models', base + '/chat/completions']);
+    assert.deepEqual(paths, [base + '/models', '/api/tags', base + '/chat/completions']);
   }
 });
 

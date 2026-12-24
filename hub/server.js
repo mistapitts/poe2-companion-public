@@ -228,6 +228,13 @@ function isKeptSlot(build, playstyle, slot) {
     kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
   }
   if (!kept) return false;
+  // Negation carries across a coordinated list of actions, including
+  // "don't replace my main hand or change my off hand".
+  const action = /\b(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g;
+  kept = kept.replace(/[‘’]/g, "'").replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to|not going to) (?:(?:want|plan|intend) to )?(?=replace|change|upgrade|improve|swap|switch|trade|sell)[^.;!?]*/g,
+    clause => clause.replace(/^(?:(?!\b(?:but|while|instead|except)\b).)*/, list => list.replace(action, 'keep')));
+  const released = name => new RegExp('\\b(?:not|(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?: out)?) (?:the |my )?'
+    + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept);
   const hand = slot.match(/^Weapon ([12])/);
   if (hand) {
     const off = hand[1] === '2';
@@ -237,12 +244,8 @@ function isKeptSlot(build, playstyle, slot) {
     // An explicit exception belongs to the hand it names, including on
     // dual-wield builds where both weapons have the same class.
     const handName = (off ? 'off' : 'main') + '[- ]?hand';
-    kept = kept.replace(/[‘’]/g, "'")
-      .replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to|not going to) (?:(?:want|plan|intend) to )?(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?:\s+(?:or|and|nor)\s+(?:replace|change|upgrade|improve|swap|switch|trade|sell))*\b/g, 'keep')
-      .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
-    const released = new RegExp('\\b(?:not|(?:while (?:i |you )?)?(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?: out)?) (?:the |my )?' + handName
-      + '\\b|\\b' + handName + ' can (?:go|change)\\b');
-    if (released.test(kept)) return false;
+    kept = kept.replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
+    if (released(handName) || released('weapon ' + hand[1])) return false;
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
     // The other hand's qualifier scopes its whole item, up to the next list separator.
@@ -263,6 +266,8 @@ function isKeptSlot(build, playstyle, slot) {
     Amulet: /\bamulet\b/, 'Ring 1': /\brings?\b/, Belt: /\bbelt\b/,
   };
   const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
+  if (words[slot] && released(words[slot].source)) return false;
+  if (wornName && released(wornName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))) return false;
   return words[slot]?.test(kept) || (wornName.length >= 4 && kept.includes(wornName));
 }
 
@@ -522,19 +527,23 @@ function createLocalHubServer({
   function saveSettings(patch, res) {
     const prevCfg = configStore.load();
     const touchesInbox = INBOX_FIELDS.some((field) => patch[field] !== undefined);
-    const invalidInboxes = touchesInbox ? findInvalidInboxes(applyConfigPatch(prevCfg, patch)) : [];
-    if (invalidInboxes.length) {
-      const error = invalidInboxes.map(({ field, feature, path: folder, reason }) => {
-        const name = field === 'agentAnswersDir' ? 'Answers folder' : feature === 'global' ? 'Agent inbox folder' : `${AGENT_FEATURES[feature].label} folder`;
-        return `${name} ${folder}: ${reason}`;
-      }).join('\n');
-      res.status(400).json({ ok: false, error, invalidInboxes });
-      return null;
-    }
     let next;
     try {
+      const invalidInboxes = touchesInbox ? findInvalidInboxes(applyConfigPatch(prevCfg, patch)) : [];
+      if (invalidInboxes.length) {
+        const error = invalidInboxes.map(({ field, feature, path: folder, reason }) => {
+          const name = field === 'agentAnswersDir' ? 'Answers folder' : feature === 'global' ? 'Agent inbox folder' : `${AGENT_FEATURES[feature].label} folder`;
+          return `${name} ${folder}: ${reason}`;
+        }).join('\n');
+        res.status(400).json({ ok: false, error, invalidInboxes });
+        return null;
+      }
       next = configStore.save(patch);
     } catch (err) {
+      if (err.status === 400) {
+        res.status(400).json({ ok: false, error: err.message });
+        return null;
+      }
       res.status(500).json({ ok: false, error: `Your settings could not be saved (${err.code || err.message}). Check that ${settingsPath} is not read-only or open in another program.` });
       return null;
     }

@@ -276,7 +276,7 @@ test('RC19 native Ollama and unversioned local chat URLs use v1 for discovery an
     } };
     await fetchAvailableModels(options);
     await callAiProvider({ ...options, model: 'local', userPrompt: 'u', systemPrompt: 's' });
-    assert.deepEqual(paths, ['/v1/models', '/v1/chat/completions']);
+    assert.deepEqual(paths, ['/v1/models', '/api/tags', '/v1/chat/completions']);
   }
 });
 

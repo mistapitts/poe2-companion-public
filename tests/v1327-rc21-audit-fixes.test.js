@@ -360,7 +360,7 @@ test('RC21 local discovery and chat honor proxy paths and only fall back on miss
     const opts = { provider: 'ollama', baseUrl: 'http://' + address, model: 'local', fetchImpl: async (url) => {
       const path = new URL(url).pathname;
       paths.push(path);
-      if (path === prefix + '/models') return Response.json({ data: [{ id: 'local' }] });
+      if (path === prefix + '/models') return Response.json({ data: [{ id: 'local', capabilities: ['chat'] }] });
       if (path === prefix + '/chat/completions') return Response.json({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] });
       return new Response('404 page not found', { status: 404 });
     } };

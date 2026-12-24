@@ -504,7 +504,7 @@ test('Voices socket text and split bounds constrain queries and fetched listings
   const { client } = market(amulet('Rare', anoints));
   const statsIndex = await client._ensureStatsIndex({});
   const template = 'Allocates # Sinister Jewel sockets';
-  for (const [targetMods, targetStats] of [[[{ text: template.replace('#', 4) }], []], [[{ template, max: 4 }], [{ template, min: 4 }]]]) {
+  for (const [targetMods, targetStats] of [[[{ template, text: template.replace('#', 4), min: null, max: null }], []], [[{ text: template.replace('#', 4) }], []], [[{ template, max: 4 }], [{ template, min: 4 }]]]) {
     const { query } = buildUpgradeTradeQuery({ uniqueName: 'Voices', statsIndex, targetMods, targetStats });
     assert.deepEqual(query.stats[0].filters, [{ id: sockets, value: { min: 4, max: 4 }, disabled: false }]);
     const entries = [3, 4, 5].map(n => ({ id: String(n), item: { explicitMods: [template.replace('#', n)] } }));
@@ -589,4 +589,141 @@ test('Embedded and slow external Trade close without focusing over a newer drawe
   Object.assign(manager.activePopup, { ownershipVerified: true, hwnd: '456' });
   assert.equal(await manager.handleTradeActionDetected(), true);
   assert.equal(focus, 0);
+});
+
+function uniqueMarket(pages, offline = false) {
+  const { client } = market(amulet('Rare', []));
+  const queries = [];
+  client._fetchJson = async (url, options) => {
+    if (url.endsWith('/stats')) {
+      if (offline) throw new Error('offline');
+      return { result: catalog };
+    }
+    if (url.includes('/search/')) {
+      const rows = pages[queries.length];
+      queries.push(JSON.parse(options.body).query);
+      if (rows instanceof Error) throw rows;
+      return { id: 'query' + queries.length, result: rows.map(row => row.id), total: rows.length };
+    }
+    const ids = url.split('/fetch/')[1].split('?')[0].split(',');
+    return { result: pages[queries.length - 1].filter(row => ids.includes(row.id)) };
+  };
+  return { client, queries };
+}
+const uniqueRow = (i, mods, fee = 0) => ({ id: 'listing00' + i, item: { frameType: 3, ...mods },
+  listing: { price: { amount: 10, currency: 'exalted' }, fee } });
+
+test('Shopper matches bare Megalomaniac names and keeps scoped allocation text when the catalog is offline', async () => {
+  const { client, queries } = uniqueMarket([[uniqueRow(1, { explicitMods: anoints.slice(1) }), uniqueRow(2, { explicitMods: anoints })]]);
+  const result = await client.searchUpgradeListing({ uniqueName: 'Megalomaniac', targetStats: names });
+  assert.equal(queries[0].stats[0].filters.length, 2);
+  assert.deepEqual(result.listings.map(row => row.id), ['listing002']);
+  for (const [uniqueName, type] of [['Megalomaniac', 'explicit'], ['Astramentis', 'enchant']]) {
+    const offline = uniqueMarket([[uniqueRow(1, { [type + 'Mods']: anoints })]], true);
+    const res = await offline.client.searchUpgradeListing({ uniqueName, targetMods: [{ id: type + '.stat_2954116742|5703', text: anoints[1] }] });
+    assert.equal(res.listings.length, 1);
+    assert.equal(offline.queries.length, 1);
+  }
+});
+
+test('Exact anointments remain available on later pages and failed retries preserve the first search', async () => {
+  const request = { uniqueName: 'Astramentis', targetStats: [anoints[1]] };
+  const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { enchantMods: i === 10 ? anoints : [] }));
+  const { client, queries } = uniqueMarket([rows]);
+  const { queryId, continuationToken, extraListingIds } = await client.searchUpgradeListing(request);
+  assert.equal(queries.length, 1);
+  const more = await client.fetchMoreUpgradeListings({ queryId, continuationToken, ids: extraListingIds });
+  assert.deepEqual(more.listings.map(row => row.id), [rows[10].id]);
+  for (const failure of [new Error('timeout'), Object.assign(new Error('rate limit'), { status: 429 })]) {
+    const retry = uniqueMarket([[], failure]);
+    const result = await retry.client.searchUpgradeListing(request);
+    assert.equal(retry.queries.length, 2);
+    assert.equal(result.queryId, 'query1');
+    assert.equal(result.relaxed, false);
+    assert.deepEqual(result.omittedAnointments, []);
+  }
+});
+
+test('Whisper fallback only offers amulets that can take the missing anointment', async () => {
+  const { client, queries } = uniqueMarket([[uniqueRow(0, { enchantMods: anoints }, 1)], [
+    uniqueRow(1, { corrupted: true }), uniqueRow(2, { mirrored: true }), uniqueRow(3, { sanctified: true }), uniqueRow(4, {})]]);
+  const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], tradeMode: 'whisper' });
+  assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
+  assert.deepEqual(result.listings.map(row => row.id), ['listing004']);
+  assert.deepEqual(result.omittedAnointments, [anoints[1]]);
+});
+
+test('Manual Price Check verifies anointments and automatic retry counts only convertible prices', async () => {
+  const item = amulet('Rare', [anoints[1], '+100 to maximum Life']);
+  const { client, entries, searches, price } = market(item, { sparse: 5 });
+  entries.slice(0, 5).forEach(row => { row.listing.price.currency = 'unknown'; });
+  const result = await price();
+  assert.equal(searches.length, 2);
+  assert.ok(result.band.fairMarketEx > 0);
+  const parsedItem = await client.matchItemMods(item);
+  const original = client._fetchJson;
+  client._fetchJson = (url, opts) => original(url, opts, { onAttempt() {} });
+  entries.splice(3);
+  entries.forEach((row, i) => {
+    row.item.enchantMods = [[], [anoints[0]], [anoints[1]]][i];
+    row.listing.price = { amount: [10, 12, 40][i], currency: 'exalted' };
+  });
+  const manual = await client.search({ parsedItem, selectedMods: [parsedItem.mods.find(m => m.text === anoints[1])] });
+  assert.equal(manual.summary.median, 40);
+  assert.equal(manual.summary.sampleSize, 1);
+});
+
+test('A partial quality upgrade is identified separately from missing material prices', () => {
+  const { debiasAndPriceComparables } = require('../hub/rare-auto-pricer');
+  const item = { rarity: 'Rare', itemClass: 'Body Armours', baseType: 'Corvus Mantle', quality: 0, mods: [] };
+  const listings = [10, 20].map(quality => ({ id: 'quality' + quality, item: { ...item, quality },
+    amount: 40, currency: 'exalted', isInstantBuyout: true }));
+  const result = debiasAndPriceComparables(item, listings, { currencyRates: { exaltedConversionVerified: true,
+    rates: [{ name: "Armourer's Scrap", exaltedValue: 0.5 }] } });
+  assert.equal(result.band.fairMarketEx, 30);
+  assert.match(result.confidence.reason, /partially upgraded/);
+  assert.doesNotMatch(result.confidence.reason, /costs were unknown/);
+});
+
+test('An untitled tray menu over the game and embedded Trade after a closed drawer return focus', async t => {
+  const page = await openPage(t);
+  const { app } = page;
+  app.helper.foreground = 'Path of Exile 2';
+  await app.pollFocus();
+  app.helper.foreground = '';
+  app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+  await app.trayMenu.find(row => row.label === 'Settings').click();
+  await page.idle();
+  app.helper.foreground = 'PoE2 Companion';
+  await page.click('close-btn');
+  await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'focus after hidden tray');
+  const { TradeBrowserManager } = require('../overlay/trade-browser');
+  const manager = new TradeBrowserManager({ winInput: app.winInput });
+  app.winInput.setInteractiveSession(41);
+  manager.activePopup = { mode: 'in-overlay', session: 41, openedAt: Date.now(), win: { isDestroyed: () => false, isFocused: () => true, close() {} } };
+  app.winInput.setInteractiveSession(42, false);
+  app.winInput.setInteractiveSession(43);
+  app.winInput.setInteractiveSession(44, false);
+  const before = app.helper.sent('FOCUS_POE').length;
+  await manager.handleTradeActionDetected();
+  assert.equal(app.helper.sent('FOCUS_POE').length, before + 1);
+});
+
+test('External Trade tracks the newest request when two mock spawns finish in reverse order', async () => {
+  const { TradeBrowserManager } = require('../overlay/trade-browser');
+  const { EventEmitter } = require('node:events');
+  const children = [];
+  const manager = new TradeBrowserManager({ spawnBrowser: () => {
+    const child = Object.assign(new EventEmitter(), { pid: 123 + children.length, unref() {} });
+    children.push(child);
+    return child;
+  } });
+  manager.getDetectedBrowsers = () => ({ defaultPopupBrowser: { exePath: 'mock', supportsAppPopup: true } });
+  const open = () => manager.openTradeUrl('https://www.pathofexile.com/trade2/search/poe2/Test', { preference: 'auto-popup' });
+  const first = open(), second = open();
+  children[1].emit('spawn');
+  await second;
+  children[0].emit('spawn');
+  await first;
+  assert.equal(manager.activePopup.pid, children[1].pid);
 });

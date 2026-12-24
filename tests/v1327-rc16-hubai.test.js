@@ -136,7 +136,7 @@ test('RC16 local AI: the address works in every usual spelling, and a stopped se
     return net.calls.map((call) => call.url);
   };
   for (const typed of ['http://127.0.0.1:11434/v1', 'http://127.0.0.1:11434', 'http://127.0.0.1:11434/', '127.0.0.1:11434', 'http://127.0.0.1:11434/api', 'http://127.0.0.1:11434/v1/chat/completions', '']) {
-    assert.deepEqual(await seen(typed), ['http://127.0.0.1:11434/v1/chat/completions', 'http://127.0.0.1:11434/v1/models'], typed);
+    assert.deepEqual(await seen(typed), ['http://127.0.0.1:11434/v1/chat/completions', 'http://127.0.0.1:11434/v1/models', 'http://127.0.0.1:11434/api/tags'], typed);
   }
   assert.equal((await seen('https://my-server.example/openai/v2'))[0], 'https://my-server.example/openai/v2/chat/completions', 'Another path is taken as it is');
   assert.equal((await seen('http://localhost:3000/api'))[0], 'http://localhost:3000/v1/chat/completions', 'Ollama can use another port');

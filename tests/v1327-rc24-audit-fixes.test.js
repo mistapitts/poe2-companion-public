@@ -153,7 +153,7 @@ test('RC24 Ollama uses the same default for blank URLs, retires stale models and
     return plan.easyCrafts.map((row) => row.slot);
   };
   assert.deepEqual(await advise([]), ['Helmet']);
-  assert.ok(requests.every(({ url }) => url.startsWith('http://127.0.0.1:11434/v1/')));
+  assert.ok(requests.every(({ url }) => url.startsWith('http://127.0.0.1:11434/v1/') || url === 'http://127.0.0.1:11434/api/tags'));
   assert.equal(requests.at(-1).body.model, 'fresh');
   assert.doesNotMatch(JSON.stringify(requests.at(-1).body.messages), /Weapon 1 Set 3/);
   await post('settings', { aiFeatureOverrides: override });
@@ -163,7 +163,7 @@ test('RC24 Ollama uses the same default for blank URLs, retires stale models and
   assert.match(JSON.stringify(requests.at(-1).body.messages), /Weapon 1 Set 3/);
 });
 
-test('RC24 URL-only saves preserve the selected model and stale connection replies cannot claim success', async (t) => {
+test('RC24 Equivalent URLs preserve the model, new servers reconcile it and stale connection replies cannot claim success', async (t) => {
   const url = 'http://localhost:2222/v1';
   const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'local-only:8b',
     ollamaBaseUrl: url, apiKeys: { openrouter: 'fixture' } },
@@ -174,7 +174,7 @@ test('RC24 URL-only saves preserve the selected model and stale connection repli
   await page.click('ai-save-btn');
   await page.type('ai-ollama-url', 'http://localhost:3333/v1');
   await page.click('ai-save-btn');
-  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'local-only:8b');
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'one');
   await page.click('ai-fetch-models-btn');
   await page.choose('ai-model-select', 'one');
   const held = page.hold('POST /api/providers/test');
@@ -323,6 +323,7 @@ test('RC26 explicit models survive a server change with and without discovery an
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.upgradeShopper.model'), 'qwen3');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
   assert.equal(page.evaluate('state._inlineCouncilSlots[0].model'), 'fresh');
+  page.answer('POST /api/providers/models', () => { throw new Error('offline'); });
   await page.type('ai-ollama-url', 'localhost:2255');
   await page.type('ai-ov-askAi-model', 'new-ask:14b');
   await page.click('ai-save-btn');
@@ -423,7 +424,7 @@ test('Shopper distinguishes explanations, rounded totals and separate costs', ()
     assert.deepEqual(fit('20 ex + 10 ex crafting ' + phrase, 34, 287), [20, 'up to 34 ex', 'A'], phrase);
   }
   for (const text of ['30 ex (total incl. 10 ex crafting)', '30 ex (total cost including 10 ex runes)']) {
-    assert.deepEqual(fit(text, 34), [30, 'up to 34 ex', 'A'], text);
+    assert.deepEqual(fit(text, 34), [20, 'up to 34 ex', 'A'], text);
   }
   for (const text of ['10 ex for 2 runes at 5 ex each', '10 ex (2 runes at 5 ex each)']) {
     assert.deepEqual(fit('20 ex base + ' + text, 35), [20, 'up to 34 ex', 'A'], text);
@@ -479,4 +480,79 @@ test('Cloud-only edits preserve local overrides and a new local seat reconciles 
   await page.click('ai-save-btn');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3:8b');
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), local.model);
+});
+
+test('Shopper distinguishes component separators, conversions, included reserves and totals', () => {
+  for (const phrase of ['20 ex base with 15 ex crafting', '20 ex base | 15 ex crafting', 'Base: 20 ex / Craft: 15 ex',
+    '20 ex base, then 15 ex for runes', '20 ex base, 15 ex of essences', '20 ex base, 15 ex catalysts',
+    '35 ex (total, incl. 15 ex crafting)', '35 ex (total cost including 15 ex of essences)',
+    ...['craft', 'crafting', 'runes', 'essences'].map(label => '20 ex (base) + 15 ex (' + label + ')')]) {
+    for (const budget of [30, 100]) assert.deepEqual(fit(phrase, budget), fit('20 ex base + 15 ex crafting', budget), phrase);
+  }
+  for (const ending of ['(30 ex / 0.1 div)', '(≈0.1 div)', '(30 ex altogether)', '(30 ex combined)', ', totalling 30 ex']) {
+    assert.deepEqual(fit('20 ex + 10 ex crafting ' + ending, 35), [20, 'up to 34 ex', 'A'], ending);
+  }
+  assert.deepEqual(fit('60 ex base and runes (~0.2 div)', 80), fit('60 ex', 80));
+  assert.deepEqual(fit('20 ex + 15 ex for runes + crafting ~0.1 div', 50), [2, 'up to 20 ex + 0.1 div', 'A']);
+  assert.deepEqual(fit('20 ex base (total including 25 ex crafting: 45 ex)', 35), fit('20 ex base + 25 ex crafting', 35));
+});
+
+test('Mode switches and key removal supersede direct saves waiting on Council discovery', async t => {
+  for (const mode of [false, true]) {
+    const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'openrouter', apiKeys: { openrouter: 'fixture' } },
+      answers: { 'POST /api/providers/models': { models: [{ id: 'cloud' }] } } });
+    await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+    page.el('ai-council-settings-details').open = true;
+    await page.choose('ai-council-slot-0-provider', 'ollama');
+    await page.type('ai-api-key-input', 'replacement');
+    const held = page.hold('POST /api/providers/models');
+    await page.click('ai-save-btn');
+    if (mode) {
+      page.el('ai-mode-agent').checked = true;
+      page.el('ai-mode-agent').dispatch('change');
+      await page.idle();
+    } else await page.click('ai-clear-key-btn');
+    await held[0].answer({ models: [{ id: 'local' }] });
+    if (mode) assert.equal(page.evaluate('state.hubSettings.aiMode'), 'agent-inbox');
+    else assert.equal(page.evaluate('state.hubSettings.keyStatus.openrouter.hasKey'), false);
+  }
+});
+
+test('Ollama reconciles URL moves and newer model fetches, and refuses an empty chat catalog', async t => {
+  const page = await localModelsPage(t, ['shared']);
+  const held = page.hold('POST /api/providers/models');
+  await page.click('ai-save-btn');
+  await page.click('ai-fetch-models-btn');
+  await held[1].answer({ models: [{ id: 'new-only' }] });
+  await held[0].answer({ models: [{ id: 'old-only' }] });
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'new-only');
+  assert.equal(page.evaluate('state.providerModelsCache.ollama[0].id'), 'new-only');
+  await page.type('ai-ollama-url', 'localhost:3333');
+  page.answer('POST /api/providers/models', { models: [{ id: 'other' }] });
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'other');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'other');
+  page.answer('POST /api/providers/models', { models: [] });
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-save-btn');
+  assert.match(page.text('ai-setup-status'), /No local chat models/);
+  assert.equal(page.el('ai-model-select').value, '');
+  assert.equal(page.evaluate('state._draftCouncilSlots[0].model'), '');
+  assert.doesNotMatch(page.text('ai-setup-status'), /Saved!/);
+  await page.click('ai-test-btn');
+  assert.match(page.text('ai-setup-status'), /No local chat models/);
+});
+
+test('The settings store rejects an embedding-only catalog before replacing local choices', () => {
+  const { applyConfigPatch, loadConfig } = require('../hub/config');
+  const config = loadConfig(path.join(root, 'missing-settings.json'));
+  assert.throws(() => applyConfigPatch(config, { ollamaModelsUrl: config.ollamaBaseUrl, ollamaModels: ['nomic-embed-text'] }), /No local chat models/);
+});
+
+test('Ollama combines native family information with compatibility endpoint aliases', async () => {
+  const { fetchAvailableModels } = require('../hub/providers');
+  const models = await fetchAvailableModels({ provider: 'ollama', fetchImpl: async url => Response.json(url.endsWith('/tags')
+    ? { models: [{ name: 'alias:latest', details: { family: 'bert' } }] }
+    : { data: [{ id: 'alias' }, { id: 'qwen3:8b' }] }) });
+  assert.deepEqual(models.map(m => m.id), ['qwen3:8b']);
 });

@@ -84,11 +84,11 @@ test('RC16 a map and a campaign zone with nearly the same name are told apart', 
   assert.match(zoneText(page), /Gulzal/);
   assert.equal(furthestAct(page), 'Endgame');
   await logs(page, enter('The Molten Vault'));
-  assert.deepEqual(zone(page), ['Act 3 · −20% res', 'The Molten Vault']);
+  assert.deepEqual(zone(page), ['Act 3 · −60% res', 'The Molten Vault']);
   assert.match(zoneText(page), /Mektul/);
   // Names that differ only by the article still lead to the zone.
   await logs(page, enter('Grelwood'));
-  assert.deepEqual(zone(page), ['Act 1 · 0% res', 'The Grelwood']);
+  assert.deepEqual(zone(page), ['Act 1 · −60% res', 'The Grelwood']);
   assert.deepEqual(progressOf(page, 'hero').visitedZones, ['Kingsmarch', 'Molten Vault', 'The Molten Vault', 'The Grelwood']);
 });
 

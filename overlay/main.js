@@ -1808,7 +1808,8 @@ function updateTrayStatusMenu() {
   const fromTray = action => async () => {
     const generation = focusCheckGen;
     const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
-    const gameBehindMenu = owner === String(process.pid) && isPoe2GameTitle(await winInput.getActiveWindowTitle().catch(() => ''));
+    const title = owner === String(process.pid) ? await winInput.getActiveWindowTitle({ whenUnknown: null }).catch(() => null) : null;
+    const gameBehindMenu = title != null && (isPoe2GameTitle(title) || (!title.trim() && frontWindow === 'game' && lastPoe2Focused));
     if (generation !== focusCheckGen) return;
     trayOpenedOutsideGame = owner !== 'game' && !gameBehindMenu;
     return action();
@@ -2134,7 +2135,7 @@ function registerAcceptedRuntimeIpc() {
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
     for (const ev of queued) {
       // Initial character & zone state were just sent synchronously above; skip redundant queued zone/char snapshots
-      if (ev.channel === 'overlay:character-updated' || ev.channel === 'overlay:zone-changed') continue;
+      if (ev.channel === 'overlay:character-updated' || (ev.channel === 'overlay:zone-changed' && !ev.payload?.player)) continue;
       sendToRenderer(ev.channel, ev.payload);
     }
     if (legalAcceptedThisLaunch || (!hasPendingUiOpen && !cfg.hasSeenTutorial && !launchedInAutostart)) {

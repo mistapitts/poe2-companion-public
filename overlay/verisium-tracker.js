@@ -266,7 +266,10 @@ const FARROW_ACTIVATED_RE =
 
 const FARROW_REGION_COMPLETE_RE = /that's it!\s*the last one!/i;
 
-// Farrow_A4_VerisiumSequence_B2_Wild. Earlier lines occur before the end.
+const LEGACY_VAULT_RE =
+  /(?:and this\.\.\.\s*liquid verisium|good\.\s*now i'll be able to get that out of here|best we get a move on soon|well well\.\.\.\s*none of this is maraketh|i'd say we shouldn't linger too long here|the jungle holds many secrets|so\.\.\.\s*are we done here\?|buried knowledge\.\.\.\s*heh!|so all this just\.\.\.\s*explodes\?|i suppose\.\.\.\s*we could get moving now)/i;
+
+// Field dialogue confirms the expedition, not the Kingsmarch hand-in.
 const FARROW_VAULT_COMPLETE_RE = /^Best we get a move on soon,?\s*eh\??$/i;
 
 const isCharacterSelectOrLoginBoundary = (line) => isLoggedOut(readLogMessage(line));
@@ -298,13 +301,13 @@ function parseVerisiumLine(line, currentZone = '') {
   if (!entry) return null;
 
   if (entry.kind === 'vault') {
-    if (entry.act === 4 && FARROW_VAULT_COMPLETE_RE.test(speech)) {
+    if ((entry.act === 4 ? FARROW_VAULT_COMPLETE_RE : LEGACY_VAULT_RE).test(speech)) {
       return {
         id: entry.id,
         kind: 'vault',
         act: entry.act,
         zone: entry.zone,
-        status: 'auto',
+        status: entry.act === 4 ? 'visited' : 'auto',
         source: 'clientlog',
         evidence: `Farrow: ${speech.slice(0, 140)}`,
         regionComplete: false,

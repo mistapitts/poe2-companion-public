@@ -436,3 +436,78 @@ test('Completed visits survive poll and login boundaries for the correct player'
     assert.ok(!page.app.readConfig().characterProgress.next?.visitedZones?.includes(cemetery));
   }
 });
+
+test('Back survives a restart for the same visit, whether it ends before or after the timer', async t => {
+  for (const wait of [1000, 31000]) {
+    const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+    await refresh(page, enter(cemetery));
+    await page.advance(31000);
+    await page.evaluate('nudgeQuestStep(-1)');
+    const restart = await openPage(t, { config: page.app.readConfig() });
+    await restart.advance(wait);
+    await refresh(restart, enter('Clearfell Encampment').map(l => l.replace('10:00:00', '10:00:48')));
+    assert.equal(progress(restart).manualStepOrder, 6);
+    await refresh(restart, enter(cemetery));
+    await restart.advance(31000);
+    assert.equal(progress(restart).questProgressOrder, 7);
+    assert.equal(progress(restart).manualStepOrder, null);
+  }
+});
+
+test('Travel during startup belongs to the departed player and later logins cannot change their act', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(5), beforeOpen: async app => {
+    fs.appendFileSync(app.logPath, logText(enter(cemetery), enter('Clearfell Encampment').map(l => l.replace('10:00:00', '10:00:48')),
+      login(), enter('Keth'), levelUp('Next', 20)));
+    await app.logWatcher._poll();
+  } });
+  assert.equal(progress(page).questProgressOrder, 7);
+  assert.ok(progress(page).visitedZones.includes(cemetery));
+  await refresh(page, login(), enter('Oriath Harbour'), levelUp('Alt', 55), login());
+  assert.ok(page.app.readConfig().characterProgress.alt.visitedZones.includes('Oriath Harbour'));
+  await refresh(page, enter('Keth'), levelUp('Next', 21));
+  assert.equal(page.app.readConfig().autoCharacter.furthestAct, 'Act 2');
+  await refresh(page, enter('Clearfell'));
+  assert.match(page.text('zone-widget-act'), /Act 1 · −10%/);
+});
+
+test('Checking a prerequisite advances, and Kingsmarch does not steal an earlier quest', async t => {
+  for (const [zone, order, destination] of [["Jiquani's Sanctum", 27.2, 'The Matlan Waterways'],
+    ['Apex of Filth', 27.7, 'Temple of Kopec'], ['The Excavation', 35.7, 'Ngakanu']]) {
+    const page = await openPage(t, { clientLog: logText(login(), enter(zone), levelUp('Hero', 43)), config: configAt(order) });
+    await next(page);
+    assert.equal(view(page), destination);
+    assert.ok(page.text('zone-widget-body').includes('· ' + destination + ')'), page.text('zone-widget-body'));
+  }
+  const page = await openPage(t, { clientLog: logText(login(), enter('Infested Barrens'), levelUp('Hero', 36)), config: configAt(24) });
+  await refresh(page, enter('Kingsmarch'));
+  assert.equal(view(page), 'Infested Barrens');
+  await refresh(page, enter('Aggorat'), enter('The Black Chambers'));
+  await page.advance(31000);
+  await refresh(page, enter('Kingsmarch'));
+  for (let i = 0; i < 3; i++) await page.evaluate('nudgeQuestStep(-1)');
+  assert.equal(view(page), 'Utzaal');
+  for (const zone of ['Aggorat', 'The Black Chambers']) {
+    await next(page);
+    assert.equal(view(page), zone);
+  }
+});
+
+test('Optional island clicks never credit another boss and Back retraces the final island', async t => {
+  const page = await openPage(t, { clientLog: logText(login(), enter('Shrike Island'), levelUp('Hero', 47)), config: configAt(33.8) });
+  await refresh(page, enter('Whakapanu Island'));
+  await next(page);
+  assert.ok(!progress(page).stepsMarkedDone.includes('Shrike Island'));
+  await refresh(page, enter('Kingsmarch'));
+  assert.match(page.text('zone-widget-body'), /0\/3/);
+  const config = configAt(34.4);
+  config.characterProgress.hero.stepsMarkedDone = ['Volcanic Warrens', 'Shrike Island'];
+  const last = await openPage(t, { config, clientLog: logText(login(), enter('Solitary Confinement'), levelUp('Hero', 47)) });
+  for (const zone of ['Arastas', 'The Excavation', 'Ngakanu']) {
+    await next(last);
+    assert.equal(view(last), zone);
+  }
+  for (const zone of ['The Excavation', 'Arastas', 'Solitary Confinement']) {
+    await last.evaluate('nudgeQuestStep(-1)');
+    assert.equal(view(last), zone);
+  }
+});

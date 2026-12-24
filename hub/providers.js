@@ -110,7 +110,7 @@ function ensureDataUrl(b64, mime = 'image/png') {
   return `data:${mime};base64,${s}`;
 }
 
-const { localServerBaseUrl, localChatModel } = require('./local-server-url');
+const { localServerBaseUrl, localChatModel, ollamaModelKey } = require('./local-server-url');
 
 function nativeOllamaBase(base) {
   return base.replace(/\/(?:v1|api)$/i, '') + '/api';
@@ -351,7 +351,22 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
         const data = await res.json();
         const rows = data.data || data.models;
         if (Array.isArray(rows)) {
-          return rows.filter(m => localChatModel(m?.id || m?.name || m?.model, m)).map((m) => {
+          // The compatibility endpoint can expose an embedding model under an
+          // arbitrary alias. Supplement its IDs with native family metadata.
+          const native = new Map();
+          if (rows.some(m => (m?.id || m?.name || m?.model) && !m.capabilities?.length && !m.details?.family && !m.family)) {
+            try {
+              const tags = await fetchImpl(nativeOllamaBase(base) + '/tags', { headers, signal: AbortSignal.timeout(3000) });
+              if (tags.ok) for (const row of (await tags.json()).models || []) {
+                native.set(ollamaModelKey(row.name || row.model), row);
+              }
+            } catch { /* OpenAI-compatible servers need not support Ollama tags. */ }
+          }
+          return rows.filter(m => {
+            const id = m?.id || m?.name || m?.model;
+            const details = native.get(ollamaModelKey(id));
+            return localChatModel(id, m) && (!details || m.capabilities?.length || localChatModel(id, details));
+          }).map((m) => {
             const id = m.id || m.name || m.model;
             return { id, label: id, description: 'Local Server', ...(Array.isArray(m.capabilities) && { capabilities: m.capabilities }) };
           });

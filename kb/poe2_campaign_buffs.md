@@ -8,7 +8,7 @@ Tags: act 1, spirit, cold resistance, life, passive points, salvage bench, refor
 - **The King in the Mists (Freythorn):** Gembloom Skull → **+30 Permanent Maximum Spirit**.
 - **Una's Lute (Ogham Farmlands → turn in to Una):** +2 Weapon Set Passive Skill Points.
 - **Renly's Tools / Finding the Forge (Ogham Village → turn in to Renly):** Unlocks the **Salvage Bench**.
-- **Varric's Reforging Bench (Act 1 Conquerors 1.0):** Meet Varric before his missions. In the Mausoleum of the Praetor, defeat the Sanguar Acolyte and bring the Reforging Hammer to Varric.
+- **Varric's Reforging Bench (Act 1 Conquerors 1.0):** Unlocks in Act 1. Meet Varric before his missions. In the Mausoleum of the Praetor, defeat the Sanguar Acolyte and bring the Reforging Hammer to Varric.
 - **Candlemass, the Living Rite (Ogham Manor):** +20 Flat Maximum Life (Permanent).
 
 ## Act 2 - Vastiri Desert Permanent Buffs & Ancient Vows

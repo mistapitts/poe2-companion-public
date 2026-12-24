@@ -140,6 +140,7 @@ class TradeBrowserManager {
     this.BrowserWindow = BrowserWindow;
     this.shell = shell;
     this.activePopup = null; // { mode: 'in-overlay'|'external', win?, hwnd?, openedAt }
+    this._openSequence = 0;
     this._pagesStarted = 0; // how often the window inside the app began to open a page
     this.detected = detectInstalledBrowsers();
   }
@@ -185,6 +186,7 @@ class TradeBrowserManager {
       return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
     }
 
+    const sequence = ++this._openSequence;
     const session = this.winInput?.focusSession || 0;
     const info = resolveTradeBrowserInfo(preference, this.getDetectedBrowsers());
 
@@ -266,6 +268,7 @@ class TradeBrowserManager {
           beforeHandles = null;
         }
       }
+      if (sequence !== this._openSequence) return { ok: false, error: 'A newer Trade link was opened.' };
       const args = info.mode === 'app-popup'
         ? [`--app=${url}`, '--window-size=1040,760', '--new-window']
         : ['-new-window', url];
@@ -290,6 +293,7 @@ class TradeBrowserManager {
         });
         if (!spawnOk) throw new Error('Browser spawn failed');
         child.unref();
+        if (sequence !== this._openSequence) return { ok: true, mode: info.mode, label: info.label };
 
         const popupRecord = {
           mode: 'external',
@@ -313,9 +317,9 @@ class TradeBrowserManager {
       }
     }
 
-    if (this.shell) {
+    if (this.shell && sequence === this._openSequence) {
       await this.shell.openExternal(url);
-      this.activePopup = null;
+      if (sequence === this._openSequence) this.activePopup = null;
       return { ok: true, mode: 'system', label: info.label };
     }
     return { ok: false, error: 'Unable to open browser.' };
@@ -368,7 +372,7 @@ class TradeBrowserManager {
     }
     if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
       const session = this.winInput.focusSession || 0;
-      if ((popup.session ?? session) >= (this.winInput.lastOpenedSession ?? session)) {
+      if (session !== this.winInput.lastOpenedSession || (popup.session ?? session) >= session) {
         if (this.winInput.getForegroundOwner) {
           const windows = await this.winInput.listBrowserWindowsDetailed().catch(() => []);
           const verified = windows.some(row => String(row.hwnd) === String(popup.hwnd)
@@ -393,7 +397,7 @@ class TradeBrowserManager {
    */
   async _returnToGame(isTradePageInFront, openedSession) {
     const session = this.winInput?.focusSession || 0;
-    if ((openedSession ?? session) < (this.winInput?.lastOpenedSession ?? session)) return;
+    if (session === this.winInput?.lastOpenedSession && (openedSession ?? session) < session) return;
     const title = String(await this.winInput?.getActiveWindowTitle().catch(() => '') || '').trim();
     if (isTradePageInFront || TRADE_TITLE_RE.test(title) || /poe2 trade/i.test(title) || OVERLAY_TITLE_RE.test(title)) {
       if (session === (this.winInput?.focusSession || 0)) await this.winInput?.focusPoe2(session).catch(() => {});
@@ -401,6 +405,7 @@ class TradeBrowserManager {
   }
 
   dispose() {
+    this._openSequence++;
     if (this.activePopup && this.activePopup.mode === 'in-overlay' && this.activePopup.win && !this.activePopup.win.isDestroyed()) {
       try {
         this.activePopup.win.close();

@@ -271,10 +271,8 @@
   /** The step to play now where branches can be played in any order (`isOpen`: it is in one of them), or null anywhere else. */
   const weaponEnds = PARALLEL_BRANCHES.find(group => group.weaponPieces).branches.map(branch => branch.at(-1));
   function passedWeaponGate(visited, completed) {
-    const route = [...visited];
-    const at = route.indexOf('arastas');
     return completed.has('arastas') || ['the excavation', 'ngakanu', 'heart of the tribe', 'oriath harbour'].some(name => visited.has(name) || completed.has(name))
-      || (at >= 0 && weaponEnds.every(name => route.slice(0, at).includes(norm(name))));
+      || (visited.has('arastas') && weaponEnds.every(name => completed.has(norm(name))));
   }
 
   function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder }) {
@@ -284,12 +282,12 @@
       const branches = names.map((branch) => branch.map(stepOf).filter(Boolean)).filter((branch) => branch.length);
       const members = branches.flat();
       const firstOrder = stepOf(opensAt)?.stepOrder;
-      if (!members.length || !(effectiveOrder >= firstOrder || (weaponPieces && visited.has('kingsmarch')))) continue;
+      if (!members.length || !(effectiveOrder >= firstOrder || (weaponPieces && visited.has('kingsmarch') && effectiveOrder >= stepOf('The Black Chambers')?.stepOrder))) continue;
       const lastOrder = Math.max(...members.map((z) => z.stepOrder));
       const later = steps.filter((z) => z.stepOrder >= lastOrder && !members.includes(z));
       if (weaponPieces) {
         // Arastas can be entered while it is still peaceful. Progress beyond
-        // it, or entry from all three boss areas, confirms the story gate.
+        // it, or all three confirmed pieces, establishes the story gate.
         if (later.some(z => z.name !== 'Arastas' && isReached(z))) continue;
         if (passedWeaponGate(visited, completed)) {
           return { step: stepOf(completed.has('arastas') ? 'The Excavation' : 'Arastas'), isOpen: false };
@@ -537,8 +535,11 @@
     const completed = new Set([...reported, ...(charProgress?.stepsMarkedDone || []).map(norm)]); // or by the player
 
     for (const zone of campaignSteps) {
-      if (zone.questDrops?.some(d => d.completedByZone && charProgress?.checkedRewards?.includes(d.checkId))) {
-        completed.add(norm(zone.name));
+      for (const drop of zone.questDrops || []) {
+        if (!drop.completedByZone) continue;
+        const key = norm(drop.completedByZone);
+        if (charProgress?.uncheckedRewards?.includes(drop.checkId)) completed.delete(key);
+        else if (charProgress?.checkedRewards?.includes(drop.checkId)) completed.add(key);
       }
     }
 
@@ -562,7 +563,7 @@
     const parallel = hasManualOverride ? null : findParallelStep({ guide, steps: requiredSteps, visited, completed, reported, effectiveOrder });
     const parallelStep = parallel?.step;
     const weaponCount = weaponEnds.filter(name => completed.has(norm(name))).length;
-    const weaponProgress = guide?.act === 4 && ['Kingsmarch', 'Arastas'].includes(guide.name)
+    const weaponProgress = guide?.act === 4 && effectiveOrder >= 29 && ['Kingsmarch', 'Arastas'].includes(guide.name)
       ? passedWeaponGate(visited, completed) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
         ? 'The Search · Completed'
         : 'The Search · ' + weaponCount + '/3 Weapon Pieces · ' + (weaponCount === 3
@@ -634,7 +635,7 @@
     const zoneOrder = typeof guide.stepOrder === 'number' ? guide.stepOrder : 0;
     const isEndgameBacktrack = !hasManualOverride && effectiveOrder >= 59 && zoneOrder > 0 && zoneOrder < 59
       && Boolean(afterCampaign || guide.act !== activeCampaignStep?.act);
-    const isInsideOptionalBranch = OPTIONAL_BRANCH_ZONES.has(norm(guide.name));
+    const isInsideOptionalBranch = OPTIONAL_BRANCH_ZONES.has(norm(guide.name)) && !charProgress?.stepsMarkedDone?.includes(guide.name);
     const isRevisitingEarlier =
       !stageOverride &&
       !guide.isEndgameBossMap &&
@@ -644,7 +645,7 @@
       effectiveOrder > 0 &&
       zoneOrder > 0 &&
       (parallelStep
-        ? (effectiveOrder >= zoneOrder || guide.isTown) && norm(parallelStep.name) !== norm(guide.name)
+        ? (effectiveOrder >= zoneOrder || guide.isTown || completed.has(norm(guide.name))) && norm(parallelStep.name) !== norm(guide.name)
         : hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
 
     const routeTargetName = stageOverride?.nextZone
@@ -873,7 +874,8 @@
       const done = collected || checked.has(rewardId) || (verisiumId && (unlocked(verisiumId)
         || (unlocked('v_a4_vault') && verisium?.[verisiumId]?.status !== 'manual_off')));
       const marker = verisiumId
-        ? done ? '✓ Verisium Unlocked Here · ' : verisium?.[verisiumId]?.status === 'nearby'
+        ? done ? unlocked('v_a4_vault') ? '✓ Verisium Unlocked Here · ' : '✓ Map Piece Collected · '
+          : verisium?.[verisiumId]?.status === 'nearby'
           ? 'Farrow Sensed Runestone Nearby — Click It! · ' : 'NOT FOUND YET · '
         : done ? '✓ Done · ' : checked.has(pickupId) ? 'Collected · ' : rewardId ? '★ ' : '• ';
       const check = interactive && checkId ? '<input type="checkbox" data-pickup="' + esc(checkId) + '" aria-label="' + esc(item) + '"' + (done ? ' checked' : '') + '> ' : '';
@@ -1504,7 +1506,7 @@
         okBanner.innerHTML = `
           <div style="flex:1;min-width:220px;">
             <strong>✅ PoE 2's "Output Dialogue to Chat" is now ON!</strong>
-            <div class="small" style="margin-top:2px;">Future Runestones &amp; Vaults will now auto-check live as Farrow calls them out. <strong>Any runes you already found before turning this on won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome ${esc(tomeKeyTag)}</strong>.</div>
+            <div class="small" style="margin-top:2px;">Farrow’s dialogue can reveal progress. Check the Map Pieces and the final Kingsmarch hand-in manually. <strong>Any runes you already found before turning this on won't populate automatically</strong> — check past ones off manually below or use <strong>Scan Runeshape Tome ${esc(tomeKeyTag)}</strong>.</div>
           </div>
           <button id="verisium-dismiss-dialogue-btn" type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;">Got it ✓</button>
         `;

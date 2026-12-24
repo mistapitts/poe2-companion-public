@@ -657,6 +657,8 @@ let hubSettingsSaves = Promise.resolve();
 let hubSettingsSaved = 0;
 
 function saveHubSettings(patch, endpoint = '/api/settings') {
+  // A direct save may still be discovering local models before joining this queue.
+  if (patch.aiMode !== undefined || patch.apiKeys) takeTicket('ai-direct-save');
   const saving = hubSettingsSaves
     .then(() => localFetch(endpoint, { method: 'POST', body: JSON.stringify(patch) }))
     .then((res) => {
@@ -1114,7 +1116,15 @@ function savedQuestOrder(progress) {
       ? Math.max(order, zone.stepOrder) : order;
   }, 0);
 }
-function replayVisits(base, visits, start = 0, end = visits.length) {
+// The same Client.txt visit may be replayed at startup, on logout, or
+// after a read interruption. A manual move cancelled its whole dwell.
+function cancelledVisit(offset, owner = getActiveCharKey()) {
+  const assignment = state.clientConfig.guideAssignment;
+  return offset != null && assignment?.owner === owner && assignment.session === state.clientConfig.guideSession
+    && assignment.actions.some(action => action.moves?.some(move => move.visitOffset === offset));
+}
+
+function replayVisits(base, visits, start = 0, end = visits.length, owner = getActiveCharKey()) {
   const progress = { ...base, visitedZones: [...(base?.visitedZones || [])] };
   progress.questProgressOrder = savedQuestOrder(progress);
   for (let i = start; i < end; i++) {
@@ -1122,7 +1132,7 @@ function replayVisits(base, visits, start = 0, end = visits.length) {
     const guide = findCampaignZoneByName(visit.zone);
     const name = guide?.name || visit.zone;
     progress.visitedZones = [...progress.visitedZones.filter((z) => z !== name), name];
-    if (!guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(name.toLowerCase())) continue;
+    if (cancelledVisit(visit.offset, owner) || !guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(name.toLowerCase())) continue;
     const saved = progress.manualStepOrder || progress.questProgressOrder || 0;
     const elapsed = (i + 1 < end ? visits[i + 1].at : visit.endedAt || 0) - visit.at;
     if (saved && !settledVisits.has(visit.offset) && !(visit.at && elapsed >= QUEST_DWELL_MS)) continue;
@@ -1293,11 +1303,11 @@ function applyCharacterUpdate(update) {
 function recordZonesSinceLogin(names, includeProgress, recovery, owner = getActiveCharKey()) {
   const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
   if (!zones.length) return;
-  for (const zone of zones) noteReachedAct(zone.act);
+  if (owner === getActiveCharKey()) for (const zone of zones) noteReachedAct(zone.act);
   const patch = { visitedZones: zones.map((zone) => zone.name) };
   if (includeProgress) {
     const saved = owner === getActiveCharKey() ? getActiveCharProgress() : state.clientConfig.characterProgress?.[owner] || {};
-    const reached = replayVisits(saved, recovery || state.clientConfig.guideVisits || state.pendingVisits || []);
+    const reached = replayVisits(saved, recovery || state.clientConfig.guideVisits || state.pendingVisits || [], 0, undefined, owner);
     if (reached.questProgressOrder && (reached.questProgressOrder !== saved.questProgressOrder || reached.manualStepOrder !== saved.manualStepOrder)) {
       Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: reached.manualStepOrder });
     }
@@ -1350,7 +1360,9 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
     if (patch?.manualToggle) {
       const { rewardId, checked } = patch.manualToggle;
       progress.checkedRewards = progress.checkedRewards.filter((id) => id !== rewardId);
+      progress.uncheckedRewards = (progress.uncheckedRewards || []).filter(id => id !== rewardId);
       if (checked) progress.checkedRewards.push(rewardId);
+      else progress.uncheckedRewards.push(rewardId);
     }
   }
   return progress;
@@ -1441,7 +1453,7 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
     };
     const dwell = state.visitDwell;
     if (!dwell) state.questAdvanceTimer = setTimeout(advance, QUEST_DWELL_MS);
-    else if (dwell.cancelled) return;
+    else if (dwell.cancelled || cancelledVisit(dwell.offset, ownerCharKey)) return;
     else if (dwell.settled) await advance();
     else dwell.advance = advance;
   }
@@ -1465,7 +1477,7 @@ async function nudgeQuestStep(delta) {
   const click = {
     id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
     zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
-    visitOffset: state.currentZoneUnconfirmed ? state.guideVisitOffset : state.clientConfig.guideVisits?.at(-1)?.offset,
+    visitOffset: state.guideVisitOffset ?? state.clientConfig.guideVisits?.at(-1)?.offset,
     afterKnownVisit: state.clientConfig.guideLogPending && !state.currentZoneUnconfirmed && Boolean(state.clientConfig.guideVisits?.length),
     settledOffsets: [...settledVisits],
     // Replay on the actual character with only the reward choices in effect at this click.
@@ -1505,13 +1517,30 @@ function questMove(delta, progress, guide) {
   // Where branches can be played in any order, the next number may lead past one of them. There the check mark is saved
   // with the name of the step on screen, and the guide finds the next open one. The back button takes the last mark back.
   const marked = progress.stepsMarkedDone || [];
-  const shownStep = view.activeCampaignStep?.name;
+  // On a detour the HUD shows the local objective, even when a different
+  // island is still the active main quest. Never award that island's piece.
+  const local = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name)) && !view.stageOverride && !view.isRevisitingEarlier
+    && guide.name !== view.activeCampaignStep?.name;
+  const shownStep = local ? guide.name : view.activeCampaignStep?.name;
+  if (delta > 0 && local) {
+    const patch = { stepsMarkedDone: [...new Set([...marked, shownStep])] };
+    return { patch, step: viewWith(patch).activeCampaignStep };
+  }
   const markChange = delta > 0
     ? { stepsMarkedDone: [...marked.filter((name) => name !== shownStep), shownStep], manualStepOrder: null }
     : { stepsMarkedDone: marked.slice(0, -1) };
+  const automatic = viewWith({ manualStepOrder: null });
   const isAmongBranches = delta > 0
-    ? viewWith({ manualStepOrder: null }).openBranchStep
-    : marked.length > 0 && viewWith(markChange).openBranchStep === marked.at(-1);
+    ? automatic.openBranchStep && automatic.openBranchStep === shownStep
+    : marked.length > 0 && !progress.manualStepOrder && viewWith(markChange).openBranchStep === marked.at(-1);
+  // The last branch leads directly to Arastas. A reverse click must
+  // retrace it even after a detour through later, manually pinned steps.
+  if (delta < 0 && shownStep === 'Arastas' && marked.length) {
+    const prior = orderedZones.find(z => z.name === marked.at(-1));
+    if (prior?.questDrops?.some(d => d.completedByZone === prior.name)) {
+      return { patch: { ...markChange, manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
+    }
+  }
   if (isAmongBranches) return { patch: markChange, step: viewWith(markChange).activeCampaignStep };
 
   const shownOrder = view.openBranchStep ? view.activeCampaignStep.stepOrder : view.effectiveOrder;
@@ -1535,9 +1564,13 @@ function questMove(delta, progress, guide) {
     const campaignDone = Math.max(...orderedZones.map((z) => z.stepOrder));
     return { patch: { manualStepOrder: null, questProgressOrder: campaignDone, allowQuestRewind: true } };
   }
+  const step = orderedZones.find(z => z.stepOrder === steps[nextIdx] && !z.isTown);
+  const gate = delta > 0 ? ['Apex of Filth', "Jiquani's Sanctum", 'The Excavation'].includes(shownStep)
+    : marked.length && marked.at(-1) === step?.name;
   return {
-    patch: { manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
-    step: orderedZones.find((z) => z.stepOrder === steps[nextIdx] && !z.isTown),
+    patch: { ...(gate && { stepsMarkedDone: markChange.stepsMarkedDone }),
+      manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
+    step,
   };
 }
 
@@ -1654,7 +1687,7 @@ function renderPoE2GuideView() {
       try {
         const st = await refreshVerisiumDialogueStatus({ rerender: true });
         if (st?.enabled === true) {
-          showToast('✅ PoE 2 Dialogue Logging is ON!', 'Future Runestones & Vaults will auto-check live! Any runes found before turning this on must be checked manually.');
+          showToast('✅ PoE 2 Dialogue Logging is ON!', 'Farrow’s dialogue can reveal progress. Check the Map Pieces and the final Kingsmarch hand-in manually.');
         } else if (st?.enabled === false) {
           showToast('Still OFF in PoE 2', 'In PoE 2 go to Options → UI → Chat → Output Dialogue to Chat (ON), hit Save, then click Re-check.');
         } else {
@@ -1804,7 +1837,9 @@ function renderZoneGuideWidget() {
   const isHideoutZone = !g && /\bhideout\b/i.test(zoneName || '');
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
-  const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${g.act === 1 ? 0 : "−" + (g.act - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
+  const penaltyAct = Math.min(7, Math.max(Number(g?.act) || 1,
+    preview || state.currentZoneUnconfirmed ? 0 : charLvl > 65 ? 7 : actRank(state.autoCharacter?.furthestAct)));
+  const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${penaltyAct === 1 ? 0 : "−" + (penaltyAct - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
 
@@ -1845,7 +1880,7 @@ function renderZoneGuideWidget() {
     // Plunder's Point opens only with all 4 map pieces, so nothing is left to find on the islands and in Kingsmarch.
     const vDone = isDone(vRec) || (Number(g.act) === 4 && vRec?.status !== 'manual_off' && isDone(vault));
     const vPrefix = vDone
-      ? '✅ Verisium Unlocked Here: '
+      ? Number(g.act) === 4 && !isDone(vault) ? '✅ Map Piece Collected · ' : '✅ Verisium Unlocked Here: '
       : vRec?.status === 'nearby'
         ? '📡 Farrow Sensed Runestone Nearby — Click It! · '
         : '🔮 NOT FOUND YET — ';
@@ -4431,8 +4466,12 @@ const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURE
 
 const ollamaUrl = (value = $('ai-ollama-url').value) => String(value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434/v1';
 let savedKeyRevision = 0;
+const noLocalChat = 'No local chat models available. Install a chat model and fetch models again.';
+let localDiscoveryRevision = 0;
+let loadedLocalRevision = 0;
 function selectedAiModel() {
   const provider = $('ai-provider-select').value;
+  if (provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) return '';
   return $('ai-model-select').value || state.hubSettings?.keyStatus?.[provider]?.model
     || (state.hubSettings?.aiProvider === provider && state.hubSettings.aiModel) || state.providers.find((p) => p.id === provider)?.defaultModel || '';
 }
@@ -4447,7 +4486,7 @@ function renderModelDropdown() {
       || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
   const desired = (isEdited('ai-model-select') && select.value) || savedModel;
   const available = state.providerModelsCache.ollama;
-  const currentModel = providerId === 'ollama' && newServer && !available?.some(m => ollamaModelKey(m.id) === ollamaModelKey(desired))
+  const currentModel = providerId === 'ollama' && (newServer || available?.length === 0) && !available?.some(m => ollamaModelKey(m.id) === ollamaModelKey(desired))
     ? available?.[0]?.id || '' : desired;
 
   const list = (state.providerModelsCache[providerId] || []).map(m =>
@@ -4483,6 +4522,7 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
   const baseUrl = ollamaUrl();
   state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
   const reqSeq = state._modelFetchSeq;
+  if (provider === 'ollama') localDiscoveryRevision++;
 
   $('ai-fetch-models-btn').disabled = true;
   if (!silent) $('ai-models-status').textContent = 'Fetching live models...';
@@ -4497,11 +4537,12 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
       }),
     });
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
+    if (provider === 'ollama') loadedLocalRevision = localDiscoveryRevision;
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
     syncInlineBuildCouncilControls();
-    $('ai-models-status').textContent = `✓ Loaded ${state.providerModelsCache[provider].length} available models`;
+    $('ai-models-status').textContent = provider === 'ollama' && !state.providerModelsCache.ollama.length ? noLocalChat : `✓ Loaded ${state.providerModelsCache[provider].length} available models`;
   } catch (err) {
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     if (!silent) $('ai-models-status').textContent = err.message;
@@ -4644,6 +4685,7 @@ const CURATED_COUNCIL_MODELS = {
 };
 
 function getSelectableModelsForProvider(providerId, currentModel = '') {
+  if (providerId === 'ollama' && state.providerModelsCache.ollama?.length === 0) return [];
   const out = [];
   const seen = new Set();
   const add = (id) => {
@@ -4765,6 +4807,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
+    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) slotObj.model = '';
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
   }
@@ -4986,7 +5029,6 @@ async function saveAiSettings() {
   const endSentEdits = noteSentEdits('ai-direct-panel');
   // Only what the player changed: the rest of the form can show something older than what is saved.
   const patch = {
-    aiMode: 'api',
     ...(isPlatformEdited ? { aiProvider: chosenProvider } : {}),
     ...(isPlatformEdited && (!serverEdited || $('ai-model-select').value) ? { aiModel: selectedAiModel() } : {}),
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
@@ -4998,7 +5040,7 @@ async function saveAiSettings() {
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
     ...(isCouncilEdited ? { modelCouncil: council } : {}),
   };
-  if (catalog || (selectedSeats.length && !serverEdited)) {
+  if (catalog || selectedSeats.length || (serverEdited && server !== savedServer)) {
     const wanted = [
       chosenProvider === 'ollama' ? selectedAiModel() : state.hubSettings?.keyStatus?.ollama?.model,
       ...AI_FEATURES.map(key => {
@@ -5009,14 +5051,29 @@ async function saveAiSettings() {
       ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model),
     ];
     const known = new Set(catalog?.map(m => ollamaModelKey(m.id)));
-    if (!catalog || wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
-      // Keep the clicked form snapshot even if the user moves to another provider.
+    if (!catalog || (catalog.length && wanted.some(model => model && !known.has(ollamaModelKey(model))))) {
+      // A later Fetch Models supersedes this discovery, even at the same address.
+      const revision = ++localDiscoveryRevision;
+      if (chosenProvider === 'ollama') {
+        state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+        $('ai-fetch-models-btn').disabled = false;
+      }
       const result = await localFetch('/api/providers/models', {
         method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: address, apiKey: '__KEEP__' }),
       }).catch(() => null);
       if (!isLatestSave()) return;
-      catalog = Array.isArray(result?.models) ? result.models : null;
-      if (catalog && server === localServerKey(ollamaUrl())) state.providerModelsCache.ollama = catalog;
+      if (revision !== localDiscoveryRevision) {
+        if (loadedLocalRevision !== localDiscoveryRevision || server !== localServerKey(ollamaUrl())) return;
+        catalog = state.providerModelsCache.ollama;
+      } else {
+        catalog = Array.isArray(result?.models) ? result.models : null;
+        if (catalog && server === localServerKey(ollamaUrl())) state.providerModelsCache.ollama = catalog;
+      }
+    }
+    if (catalog?.length === 0) {
+      renderModelDropdown();
+      renderPublicCouncilSettingsEditor();
+      throw new Error(noLocalChat);
     }
     if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: address });
   }
@@ -7303,6 +7360,11 @@ async function init() {
     const baseUrl = ollamaUrl();
     const rawKey = $('ai-api-key-input').value.trim();
     const model = selectedAiModel();
+    if (provider === 'ollama' && !model) {
+      $('ai-setup-status').textContent = noLocalChat;
+      $('ai-test-btn').disabled = false;
+      return;
+    }
     const revision = savedKeyRevision;
     const current = () => revision === savedKeyRevision
       && (provider === 'ollama' ? ollamaModelKey(model) === ollamaModelKey(selectedAiModel()) : model === selectedAiModel())
@@ -7844,7 +7906,7 @@ async function init() {
     // A visit owns its clock. Losing or learning the character changes who
     // can receive credit, without starting another thirty seconds.
     if (state.visitDwell?.zone !== zone || (visitOffset != null && state.visitDwell.offset !== visitOffset)) {
-      const dwell = state.visitDwell = { zone, offset: visitOffset };
+      const dwell = state.visitDwell = { zone, offset: visitOffset, cancelled: cancelledVisit(visitOffset, owner) };
       setTimeout(async () => {
         if (state.visitDwell !== dwell) return;
         dwell.settled = true;

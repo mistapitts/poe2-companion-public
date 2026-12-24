@@ -3939,7 +3939,7 @@
       "questName": "The Karui Archipelago",
       "requiredObjective": "Defeat The Prisoner, take the Weapon Piece and speak to The Hooded One in Kingsmarch.",
       "nextZone": "Kingsmarch",
-      "exitTip": "Follow the cellblock corridors downward to The Prisoner's flooded cell.",
+      "exitTip": "Return to Kingsmarch with the Weapon Piece and speak to The Hooded One.",
       "bossTips": {
         "boss": "The Prisoner",
         "damageType": "Physical / Cold",
@@ -4082,9 +4082,9 @@
       "areaLevel": 53,
       "stepOrder": 35.2,
       "questName": "Optional · Island Map Pieces (Runeforging Route)",
-      "requiredObjective": "Give all 4 Map Pieces (Isle of Kin, Whakapanu, Shrike Island, Kedge Bay) to Dannig in Kingsmarch, then sail with Makoru to Plunder's Point for the Runeforging route & treasure.",
+      "requiredObjective": "Complete the Expedition and summon Farrow in Deserted Post. Return to Farrow in Kingsmarch for the Verisium Anvil and 300 Verisium.",
       "nextZone": "Kingsmarch",
-      "exitTip": "Makoru sails here once all 4 Map Pieces are handed in.",
+      "exitTip": "After summoning Farrow, return to Kingsmarch for the hand-in.",
       "rewards": [],
       "connectedZones": [
         "Kingsmarch"
@@ -4097,7 +4097,7 @@
         "ggg",
         "reddit"
       ],
-      "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): Clear Dannig's Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!",
+      "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): After giving all four Map Pieces to Dannig and sailing with Makoru, clear the Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!",
       "questDrops": [
         {
           "item": "Runesmithing Knowledge",

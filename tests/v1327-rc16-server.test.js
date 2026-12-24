@@ -1033,6 +1033,13 @@ test('RC20 offline Shopper respects the equipped hand and scales each shield att
       'Weapon 2': { baseType: off },
     },
   } });
+  for (const keep of ['Do not replace my main hand or change my off hand', "don't replace, change or sell my off hand"]) {
+    assert.ok(!cardsOf(await plan('Shield Charge', keep, 'Omen Crest Shield')).some(card => card.slot === 'Weapon 2'), keep);
+  }
+  for (const keep of ['Keep my amulet, but replace my boots', 'Never replace my amulet. Boots can go']) {
+    const slots = cardsOf(await instantPlan(call, { playstyle: { mustKeep: keep } })).map(card => card.slot);
+    assert.ok(slots.includes('Boots') && !slots.includes('Amulet'), keep);
+  }
   for (const keep of ['keep my weapon', 'keep both weapons', 'keep my off-hand', 'keep my sceptre']) {
     assert.ok(!cardsOf(await plan('Raise Zombie', keep)).some((card) => /^Weapon/.test(card.slot)), keep);
   }
@@ -1051,6 +1058,7 @@ test('RC20 offline Shopper respects the equipped hand and scales each shield att
 test('RC21 offline Shopper evaluates both hands and compound weapon names independently', async (t) => {
   const { call } = await startHub(t);
   for (const [name, baseType, mustKeep] of [
+    ['Spark', 'Dueling Wand', "don't replace, change or sell my main hand"],
     ['Spark', 'Dueling Wand', 'my weapon, offhand and amulet'],
     ['Spark', 'Dueling Wand', 'wand and off-hand'],
     ['Glacial Hammer', 'Warpick', 'weapon and off-hand'],

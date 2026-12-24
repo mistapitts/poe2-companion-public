@@ -667,15 +667,31 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         if isTriggerGem(selected) and (selected.enabled ~= false or type(allowDisabled) == "table" and allowDisabled[selected]) then selected = nil end
         -- Resolve a container to the actual measured gem before applying the
         -- selection limit, so its named child cannot get a second vote.
-        if not selected and triggerOf(grp, true) and grp.enabled ~= false and hasActiveGem(grp) and #selectedSkillGroups > 1 then
+        local enabling = type(allowDisabled) == "table" and allowDisabled[gIdx]
+        if not selected and #selectedSkillGroups > 1 and (enabling or grp.enabled ~= false and hasActiveGem(grp)) then
           local saved = saveSkillSelectionState()
+          -- Preview only the requested activations, then restore the off baseline.
+          local wasEnabled, preview = grp.enabled, {}
+          if enabling then
+            grp.enabled = true
+            for _, gem in ipairs(grp.gemList) do
+              if allowDisabled[gem] and gem.enabled == false then
+                preview[gem], gem.enabled = true, true
+              end
+            end
+          end
           local _, idx = activateBestSubSkillForGroup(gIdx)
           local active = (grp.displaySkillList or {})[idx]
           local source = active and active.activeEffect.srcInstance
           if source and not isTriggerGem(source) then selected = source end
+          if enabling then
+            grp.enabled = wasEnabled
+            for gem in pairs(preview) do gem.enabled = false end
+            build.skillsTab:ProcessSocketGroup(grp)
+          end
           restoreSkillSelectionState(saved)
         end
-        local key = triggerOf(grp, true) and selected or gIdx
+        local key = selected or gIdx
         if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
           table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
         elseif grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
@@ -2509,8 +2525,10 @@ local function whyNotWorn(entry, weaponSets, taken)
   if itemObj.type == "Jewel" then return itemObj.name .. " needs an allocated jewel socket that fits it" end
   if itemObj.type == "Quiver" then return itemObj.name .. " can only be worn with a bow" end
   if itemObj.type == "Shield" or tostring(itemObj.type):match(" Shield$") or itemObj.type == "Buckler" or itemObj.type == "Focus" then
-    for weaponSet in pairs(weaponSets) do
-      local mainHand = itemsTab.items[itemsTab.slots[weaponSetSlotName("Weapon 1", weaponSet)].selItemId]
+    local _, requested = readSlotName(entry.slot)
+    for weaponSet in pairs(requested and { [requested] = true } or weaponSets) do
+      local slot = itemsTab.slots[weaponSetSlotName("Weapon 1", weaponSet)]
+      local mainHand = slot and itemsTab.items[slot.selItemId]
       if mainHand then return itemObj.name .. " cannot be worn together with " .. mainHand.name end
     end
   end
@@ -3436,7 +3454,7 @@ local function simulateWhatIf(req)
       local child, tag = requestedSkillName(ch.skillGroupName)
       for i = #changedGems, 1, -1 do
         local edit = changedGems[i]
-        if edit.activated and not isSupportGem(edit.gem.gemData) and gemInstanceName(edit.gem):lower() == child
+        if edit.activated and edit.group.enabled ~= false and edit.gem.enabled ~= false and not isSupportGem(edit.gem.gemData) and gemInstanceName(edit.gem):lower() == child
           and isValueInTable(edit.group.gemList, edit.gem) and (not tag or matchesTrigger(triggerOf(edit.group, true), tag)) then
           destination = socketGroupIndexOf(edit.group)
           break
@@ -3587,7 +3605,10 @@ local function simulateWhatIf(req)
     if not isMeasured[grp] and grp.enabled ~= false and damageSkillOf(grp.gemList) then warnNotCalculated(describeSkillGroup(socketGroupIndexOf(grp))) end
   end
   for _, changed in ipairs(changedGems) do
-    if changed.activated and changed.group.enabled ~= false and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
+    if changed.group.enabled ~= false and changed.gem.enabled ~= false and not claimed[changed.gem]
+      and isMeasured[changed.group] and isValueInTable(changed.group.gemList, changed.gem) then
+      warnNotCalculated(damageSkillOf({ changed.gem }))
+    end
   end
 
   local charLvl = requestCharacterLevel()

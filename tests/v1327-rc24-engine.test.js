@@ -364,3 +364,48 @@ test('Planner reserves a trigger with no enabled spells in either edit order', {
     assert.ok(JSON.stringify(result.merged.skills).includes(addedEntries.supports.find(s => s.name === 'Energy Retention').id));
   }
 });
+
+test('What-If deduplicates a newly enabled container before the limit and keeps distinct standalone skills', { skip }, async () => {
+  const groups = [{ ...group('Cast on Dodge', 'Spark'), enabled: false }, group('Comet'), group('Arc'), group('Fireball')];
+  const changes = [edit('toggle', '', 1, true)];
+  const selected = ['Spark', 'Comet', 'Arc', 'Fireball'];
+  const run = selectedSkillGroups => simulate(buildXml({ groups }), changes, { selectedSkillGroups });
+  const base = await run(selected);
+  assert.equal(base.perSkill.length, 4);
+  for (const aliases of [[1, ...selected], ['Spark', 1, ...selected.slice(1)]]) {
+    const result = await run(aliases);
+    assert.deepEqual(result.perSkill, base.perSkill);
+    assert.deepEqual(result.unapplied, []);
+  }
+  const pair = await simulate(buildXml({ groups: [group('Spark', 'Comet')] }),
+    [{ ...edit('setlevel', 'Comet'), level: 20 }], { selectedSkillGroups: ['Spark', 'Comet'] });
+  assert.equal(pair.perSkill.length, 2);
+  assert.ok(pair.perSkill[1].after > pair.perSkill[1].before);
+});
+
+test('What-If levels the enabled copy and warns when its damage is outside the comparison', { skip }, async () => {
+  const xml = buildXml({ groups: [group(coc, ['Comet', 5]), group(coc, 'Arc')] });
+  const swap = { ...edit('swap', 'Comet', 2, false), replaceGemName: 'Arc' };
+  const level = { action: 'setlevel', gemName: 'Comet', level: 20, skillGroupName: coc + ' → Comet' };
+  const result = await simulate(xml, [swap, level], { selectedSkillGroups: [1] });
+  assert.ok(result.perSkill[0].after > result.perSkill[0].before, result.error);
+  const other = await simulate(buildXml({ groups: [group(coc, 'Spark', ['Comet', 5])] }), [level], { selectedSkillGroups: ['Spark'] });
+  assert.match(other.warnings.join(), /Comet itself is not calculated/);
+});
+
+test('What-If identifies the main hand in the requested weapon set', { skip }, async () => {
+  const rare = (name, base) => ['Rarity: RARE', name, base, 'Implicits: 0', '+10 to Strength'].join('\n');
+  const xml = buildXml({ groups: [group('Spark')], items: { 'Weapon 1': rare('First Wand', 'Volatile Wand'), 'Weapon 1 Swap': rare('Other Staff', 'Ashen Staff') } });
+  const result = await simulate(xml, [], { items: [{ slot: 'Weapon 2 Swap', itemText: rare('Shield', 'Omen Crest Shield') }] });
+  assert.match(result.error, /Other Staff/);
+});
+
+test('Planner refuses two unrelated trigger retargets to the same destination', { skip }, async () => {
+  const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet')] });
+  const dest = await exportPlan(buildXml({ groups: [group(coc, 'Arc')] }), []);
+  const picks = [{ name: 'Boundless Energy I', socketGroupIndex: 1 }, { name: 'Energy Retention', socketGroupIndex: 2 }];
+  const { addedEntries } = await exportPlan(src, picks);
+  const result = merge(dest.fullBuildObj, addedEntries);
+  assert.equal(result.counts.addedSupports, 0);
+  assert.equal(result.skippedSupportDetails.length, 2);
+});

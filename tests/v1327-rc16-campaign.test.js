@@ -617,7 +617,8 @@ test('The Search counts three independent boss rewards and recognizes later stor
   assert.match(ready.weaponProgress, /3\/3.*Hooded One/);
   assert.equal(goalOf(ready), 'Arastas');
   assert.match(viewIn('Kingsmarch', all).weaponProgress, /Visited.*tick/);
-  for (const gate of ['Arastas', 'The Excavation', 'Ngakanu', 'Heart of the Tribe']) {
+  assert.match(viewIn('Kingsmarch', [...all, 'Arastas']).weaponProgress, /0\/3/);
+  for (const gate of ['The Excavation', 'Ngakanu', 'Heart of the Tribe']) {
     const after = viewIn('Kingsmarch', [...all, gate]);
     assert.match(after.weaponProgress, /Completed/);
     assert.equal(goalOf(after), gate);
@@ -685,11 +686,14 @@ test('Campaign references agree on penalties, reward amounts, recovery and route
   }
 });
 
-test('Vault evidence is final, Act 4 only, and manual Verisium corrections work both ways', () => {
+test('Vault evidence distinguishes legacy completion from Act 4 field dialogue, and manual Verisium corrections work both ways', () => {
   const { parseVerisiumLine, mergeEntryStatus } = require('../overlay/verisium-tracker');
   const line = (speech, zone = 'Deserted Post') => parseVerisiumLine('2026/12/01 10:01:00 [INFO Client 1] Farrow: ' + speech, zone);
   assert.equal(line('Best we get a move on soon, eh?').id, 'v_a4_vault');
-  assert.equal(line('Best we get a move on soon, eh?', 'Skull of the Titan'), null);
+  assert.equal(line('Best we get a move on soon, eh?').status, 'visited');
+  for (const legacy of ['Lost Catacombs', 'Skull of the Titan', 'Mystic Refuge']) {
+    assert.equal(line('Best we get a move on soon, eh?', legacy).status, 'auto');
+  }
   for (const speech of ["I'd say we shouldn't linger too long here...", 'I suppose... we could get moving now.', 'Best we get a move on soon, eh? More to come.']) assert.equal(line(speech), null);
   const map = {};
   for (const status of ['manual', 'manual_off', 'manual']) assert.equal(mergeEntryStatus(map, 'v_a4_vault', { status }).status, status);
@@ -740,4 +744,36 @@ test('Weapon Piece clicks and corrections survive a fresh render without countin
     assert.equal(opened.app.readConfig().characterProgress.hero.checkedRewards.includes(id), checked);
     assert.ok(opened.text('zone-widget-body').includes((checked ? '1' : '0') + '/3 Weapon Pieces'));
   }
+});
+
+test('The Search respects corrections to log credit, peaceful visits, revisits and the route out of prison', () => {
+  const ends = ACT4_BRANCHES.map(branch => branch.at(-1));
+  const visit = (charProgress, zone = 'Kingsmarch') => GUIDE.resolveSmartZoneView({ guide: zoneOf(zone), allZones: ALL_ZONES, charProgress });
+  const visitedZones = [...ends, 'Arastas', 'Kingsmarch'];
+  assert.match(visit({ visitedZones }).weaponProgress, /0\/3/);
+  for (const name of ends) assert.doesNotMatch(GUIDE.renderQuestDrops(zoneOf(name), { visitedZones }), /Done · Weapon Piece/);
+  const completedDialogueZones = [...ends];
+  assert.match(visit({ visitedZones: [...visitedZones, 'Shrike Island'], completedDialogueZones }).weaponProgress, /Completed/);
+  const corrected = visit({ visitedZones, completedDialogueZones, uncheckedRewards: ['pickup_weapon_piece_isle_of_kin'] });
+  assert.match(corrected.weaponProgress, /2\/3/);
+  assert.equal(goalOf(corrected), 'Volcanic Warrens');
+  const exit = visit({ visitedZones: ends, completedDialogueZones }, 'Solitary Confinement');
+  assert.match(exit.routeToQuest.fromHereTip, /Kingsmarch/);
+  assert.doesNotMatch(exit.routeToQuest.fromHereTip, /flooded cell/);
+});
+
+test('The Runeseeker distinguishes one pickup, the field expedition and the hand-in', async t => {
+  const piece = GUIDE.renderQuestDrops(zoneOf('Whakapanu Island'), {}, { v_a4_whakapanu: { status: 'manual' } });
+  assert.match(piece, /Map Piece Collected/);
+  assert.doesNotMatch(piece, /Verisium Unlocked/);
+  const page = await openPage(t, { clientLog: logText(login(), enter('Kingsmarch'), levelUp('Hero', 50)) });
+  await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_dannig_hand_in', checked: true } })");
+  await page.receive('overlay:zone-changed', { zone: 'Deserted Post' });
+  const hud = page.text('zone-widget-body');
+  assert.doesNotMatch(hud, /Give all 4 Map Pieces/);
+  assert.match(hud, /Complete the Expedition.*return/i);
+  await page.receive('overlay:verisium-event', { id: 'v_a4_vault', status: 'visited', characterName: 'Hero' });
+  await page.receive('overlay:open-drawer', { tab: 'guide' });
+  await page.click('.guide-subtab-btn[data-guide-sub="verisium"]');
+  assert.doesNotMatch(page.text('guide-accordion'), /Verisium Unlocked!|5 \/ 5/);
 });

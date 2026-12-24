@@ -109,3 +109,20 @@ test('RC16 Ask AI: the chat keeps what was typed next to a recording', async (t)
     assert.match(page.text('ask-chat-thread'), shown);
   }
 });
+
+test('Campaign reward sources and the spoken Reforging Bench answer match the question', () => {
+  const kb = openBundledKb();
+  for (const [element, source] of [['Cold', 'Beira'], ['Lightning', 'Sisters of Garukhan'], ['Fire', 'Blackjaw']]) {
+    for (const start of ['Which quest gives ', 'Which permanent bonuses give ']) {
+      const answer = instant(kb, start + element + ' Resistance?');
+      assert.match(answer.answer, new RegExp(source + '.*10% ' + element));
+    }
+  }
+  for (const source of ['campaign quests', 'bosses']) {
+    const answer = instant(kb, 'Which ' + source + ' give passive skill points?');
+    assert.equal(answer.answer.match(/\+2 Weapon Set Passive Skill Points/g).length, 12);
+  }
+  for (const start of ['Which quest', 'Who']) {
+    assert.match(instant(kb, start + ' unlocks the reforging bench?').tldr, /Varric.*Reforging/);
+  }
+});

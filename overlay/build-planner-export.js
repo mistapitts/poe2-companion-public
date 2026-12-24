@@ -347,6 +347,15 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     occurrence: positiveInt(s.target_skill_occurrence),
   }));
   const reserved = new Set(targets.filter(t => t?.exact).map(t => t.index));
+  const claims = new Map();
+  targets.forEach((target, position) => {
+    const children = added.supportChildren?.[position];
+    if (!children || !target || target.reason || target.exact) return;
+    const support = added.supports[position];
+    const owners = claims.get(target.index) || new Set();
+    owners.add(JSON.stringify([support.target_skill_group_index, support.target_skill_occurrence, [children].flat().sort()]));
+    claims.set(target.index, owners);
+  });
   for (const [position, s] of listOf(added.supports).entries()) {
     if (!s || !s.id) continue;
     const sid = String(s.id);
@@ -356,6 +365,10 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     const target = targets[position];
     if (!target.exact && added.supportChildren?.[position] && reserved.has(target.index)) {
       skip('Another selected trigger matches the spells in this file exactly.');
+      continue;
+    }
+    if (claims.get(target.index)?.size > 1 && !target.exact) {
+      skip('Several selected triggers would use the same skill in this file.');
       continue;
     }
     if (target.reason) {

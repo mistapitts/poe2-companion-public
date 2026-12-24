@@ -59,7 +59,7 @@ test('v1.3.5: Verisium tracker auto-detects Farrow NPC lines, honors manual_off,
   fs.writeFileSync(tmpLog, '2026/06/01 10:00:00 [INFO Client 1] [LOADING SCREEN] (Skull of the Titan) Duration = 1.0s\n2026/06/01 10:01:00 [INFO Client 1] Farrow: I\'d say we shouldn\'t linger too long here...\n', 'utf8');
   try {
     const res = await scanClientLogForVerisium(tmpLog);
-    assert.equal(res.detected.v_a2_vault.status, 'visited');
+    assert.equal(res.detected.v_a2_vault.status, 'auto');
   } finally {
     try { fs.unlinkSync(tmpLog); } catch {}
   }
