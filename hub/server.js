@@ -68,7 +68,7 @@ function readScreenshots({ screenshots, screenshotBase64 } = {}, what = 'questio
   if (shots.reduce((total, shot) => total + shot.length, 0) > MAX_SCREENSHOTS_TOTAL_CHARS) {
     return { error: 'Attached screenshots are too large combined (max ~8 MB total).' };
   }
-  if (shots.some((shot) => Buffer.byteLength(shot.replace(/^data:[^;]+;base64,/i, ''), 'base64') > MAX_SCREENSHOT_BYTES)) {
+  if (shots.some((shot) => Buffer.byteLength(shot.replace(/^data:[^,]*;base64,/i, ''), 'base64') > MAX_SCREENSHOT_BYTES)) {
     return { error: 'Each attached screenshot must be 5 MB or smaller.' };
   }
   return { shots };
@@ -232,17 +232,17 @@ function isKeptSlot(build, playstyle, slot) {
     const type = weaponClassOf(item)?.[0];
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
-    // Remove the other hand's label without discarding a second item.
-    kept = kept.replace(/\b(?:off|main)[- ]?hand(?:\s+weapon)?\b|\bweapon [12]\b/g, ' ');
+    // The other hand's qualifier scopes its whole item, up to the next list separator.
+    kept = kept.replace(/\b(?:(?:off|main)[- ]?hand|weapon [12])\b[^,;&+/\n]*?(?=\band\b|\bor\b|[,;&+/\n]|$)/g, ' ');
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
     if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;
-    if (type === 'axe' && /\b\w*axes?\b/.test(kept)) return true;
+    if (type === 'axe' && /\b(?:great|one-?handed|two-?handed|battle|war)?axes?\b/.test(kept)) return true;
     if (type === 'sword' && /\b\w*swords?\b/.test(kept)) return true;
     if (off && /\b(?:shield|buckler)s?\b/.test(kept) && (!type || type === 'shield')) return true;
     if (type === 'mace' && /\b\w*(?:mace|hammer|maul)s?\b/.test(kept)) return true;
     if (type?.endsWith('staff') && /\b\w*(?:staffs?|staves)\b/.test(kept)) return true;
-    if (!type && !off && /\b(?:\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|\w*axe|dagger|claw|flail|talisman)s?\b/.test(kept)) return true;
+    if (!type && !off && /\b(?:\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|(?:great|one-?handed|two-?handed|battle|war)?axe|dagger|claw|flail|talisman)s?\b/.test(kept)) return true;
   }
   const words = {
     'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
@@ -1716,7 +1716,7 @@ function createLocalHubServer({
           continue;
         }
         for (const item of opt.items) {
-          const { currency: priceCurrency, maxPrice, minPrice, insufficientBudget, isFree } = priceLimits.get(item)
+          const { currency: priceCurrency, maxPrice, minPrice, insufficientBudget, isFree, owned } = priceLimits.get(item)
             || { currency: budgetCap.currency, maxPrice: budgetCap.maxAmount };
           const targetMods = Array.isArray(item.tradeStatFilters) ? item.tradeStatFilters : [];
           const targetStats = Array.isArray(item.targetStats) ? item.targetStats : [];
@@ -1726,6 +1726,10 @@ function createLocalHubServer({
           const hasCiIncompatibleFilter = [targetMods, targetStats, item.targetMods]
             .some((arr) => Array.isArray(arr) && arr.some((e) => e && typeof e === 'object' && e.ciIncompatible === true));
 
+          if (owned) {
+            skipTradeSearch(item, 'owned', 'You already own this base. The budget includes the crafting cost.');
+            continue;
+          }
           if (insufficientBudget || isFree) {
             const reason = isFree ? 'The plan calls this free' : budgetCap.insufficientBudget ? budgetProblem : `Nothing of your budget (${budgetCap.label}) is left for this item`;
             skipTradeSearch(item, isFree ? 'free' : 'insufficient_budget', `${reason}, so no live Trade search was run.`);
@@ -3183,7 +3187,7 @@ Return STRICT JSON ONLY (no markdown fences):
       return res.status(400).json({ error: 'Invalid or oversized audio clip.' });
     }
     try {
-      const rawB64 = String(audioBase64).replace(/^data:[^;]+;base64,/, '');
+      const rawB64 = String(audioBase64).replace(/^data:[^,]*;base64,/i, '');
       const buf = Buffer.from(rawB64, 'base64');
       const ext = /ogg/i.test(audioMimeType) ? 'ogg' : /wav/i.test(audioMimeType) ? 'wav' : /mp4|m4a/i.test(audioMimeType) ? 'm4a' : 'webm';
       const form = new FormData();

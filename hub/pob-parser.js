@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 7;
+const POB_PARSER_VERSION = 8;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -631,17 +631,18 @@ function weaponNeededBySkill(text) {
 /** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
 function mainWeaponSet(build) {
   const eq = build?.equipped || {};
+  const unlocked = (number) => number !== 3 || build?.passiveNodes?.some((id) => String(id) === '50042');
   const sets = [
     [eq['Weapon 1'] || eq['Main Hand'], eq['Weapon 2'] || eq['Off Hand']],
     [eq['Weapon 1 Swap'], eq['Weapon 2 Swap']],
     [eq['Weapon 1 Set 3'], eq['Weapon 2 Set 3']],
-  ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items }) => items.length);
+  ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items, number }) => items.length && unlocked(number));
   const mainGroup = (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
   const candidates = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
   candidates.sort((a, b) => Number(b.number === build?.activeWeaponSet) - Number(a.number === build?.activeWeaponSet));
   const needed = weaponNeededBySkill(build?.mainSkillName);
   const chosen = candidates.find(({ items }) => needed && items.some((item) => weaponClassOf(item)?.[0] === needed)) || candidates[0];
-  return chosen || { number: mainGroup?.weaponSets?.[0] || build?.activeWeaponSet || 1, items: [] };
+  return chosen || { number: mainGroup?.weaponSets?.find(unlocked) || (unlocked(build?.activeWeaponSet) && build?.activeWeaponSet) || 1, items: [] };
 }
 
 function detectEquippedWeaponProfile(build) {
@@ -1132,7 +1133,11 @@ function countHybridLines(lines) {
         const [flat, second] = signature;
         const resourcePair = flat === 'to maximum life' && second === 'to maximum mana';
         const sameDefence = flat.startsWith('to ') && second === 'increased ' + flat.replace(/^to (?:maximum )?/, '');
-        if (resourcePair || sameDefence) continue;
+        const defence = /^to (?:armour|evasion rating|maximum energy shield)$/;
+        const separateDefences = defence.test(flat) && defence.test(second);
+        const separateResists = /^to maximum \w+ resistance$/.test(flat) && /^to \w+ resistance$/.test(second);
+        const weaponRolls = flat === 'increased physical damage' && second === 'to accuracy rating';
+        if (resourcePair || sameDefence || separateDefences || separateResists || weaponRolls) continue;
       }
       if (signature.length > length && signature.every((text, j) =>
         lines[i + j]?.kind === lines[i].kind && lines[i + j]?.text === text)) length = signature.length;
@@ -1600,12 +1605,19 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const allowedSets = (mainSkillGroup?.weaponSets || []).filter(available);
   const selected = available(activeWeaponSet) ? activeWeaponSet : 1;
   const measuredSet = allowedSets.includes(selected) ? selected : allowedSets[0] || selected;
+  const passiveWeaponSets = new Map();
+  for (const set of [1, 2, 3]) {
+    for (const row of xmlChildren(activeSpec, 'WeaponSet' + set)) {
+      for (const id of specNodeIds(row)) passiveWeaponSets.set(id, set);
+    }
+  }
+  const allocatedHere = (id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === measuredSet);
   const wornMods = [...Object.values(equipped), ...jewels].filter(({ slot }) => !/^Weapon /.test(slot)
     || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet).flatMap((item) => [...item.mods, ...item.runes]);
   // Unconditional player caps on the 1.0 tree. Anoints and tree allocations
   // grant the same passive only once. Conditional bonuses require PoB's stats.
   for (const [id, name, element] of [['9928', 'Embracing Frost', 'Cold'], ['56988', 'Electric Blood', 'Lightning']]) {
-    if (passiveSet.has(id) || wornMods.some((line) => line.toLowerCase() === 'allocates ' + name.toLowerCase())) {
+    if (allocatedHere(id) || wornMods.some((line) => line.toLowerCase() === 'allocates ' + name.toLowerCase())) {
       wornMods.push('+1% to Maximum ' + element + ' Resistance');
     }
   }
@@ -1618,7 +1630,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     let bonus = 0;
     for (const line of wornMods) {
       const mod = line.match(/^([+-]\d+)% to (?:all )?Maximum (?:(Fire|Cold|Lightning|Elemental) )?Resistances?$/i);
-      if (mod && ['elemental', element.toLowerCase()].includes((mod[2] || 'elemental').toLowerCase())) bonus += Number(mod[1]);
+      if (!mod) continue;
+      const type = (mod[2] || 'elemental').toLowerCase();
+      if (type === 'elemental' || type === element.toLowerCase() || (type === 'fire' && allocatedHere('48537'))) bonus += Number(mod[1]); // Forged in Flame
     }
     return bonus ? Math.min(90, 75 + bonus) : null;
   };
@@ -3357,12 +3371,13 @@ function readCostParts(raw) {
   }
   return [...cuts, [text.length, text.length]].map(([end], i) => text.slice(i ? cuts[i - 1][1] : 0, end).trim()).filter((part) => /[a-z\d]/i.test(part)).map((whole) => {
     const part = whole.split('(').length === whole.split(')').length ? whole : whole.replace(/[()]/g, '').trim();
-    const times = Number(part.match(/(?:^|\s)(\d{1,2})\s*[x\u00d7]\s*(?=[~\d.])/i)?.[1] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?!\s*[a-z])/i)?.[1] || 1);
+    const units = part.match(/\b(\d{1,2})\s+(?:runes?|omens?|essences?)\s+(?:at|for|@)\s*[\d.]+\s*\w+\s+each\b/i);
+    const times = Number(units?.[1] || part.match(/(?:^|\s)(\d{1,2})\s*[x\u00d7]\s*(?=[~\d.])/i)?.[1] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?!\s*[a-z])/i)?.[1] || 1);
     const single = readCostText(part);
     const prices = [...(single ? [{ amount: single.amount, currency: single.currency }] : []), ...pricesInText(part, COST_CURRENCIES)].filter(({ amount }) => amount > 0).map((price) => ({ ...price, amount: price.amount * times }));
     if (prices.length) {
       const isRange = /\d\D{0,12}(?:[-\u2010-\u2015\u2212]|\bto\b)\s*[\d.]/i.test(part);
-      const isOpen = /[+>\u2265]|\b(?:or|and) (?:more|up|above|over)\b|\bupwards?\b|\bat least\b|\bminimum\b|\beach\b/i.test(part) || (!isRange && /\bfrom\b/i.test(part));
+      const isOpen = /[+>\u2265]|\b(?:or|and) (?:more|up|above|over)\b|\bupwards?\b|\bat least\b|\bminimum\b/i.test(part) || (!units && /\beach\b/i.test(part)) || (!isRange && /\bfrom\b/i.test(part));
       return { text: part, prices, isOpen };
     }
     const isZero = /^\W*0+(?:\.0+)?(?![\d.])/.test(part) && !/[1-9]/.test(part);
@@ -3414,15 +3429,21 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   /** "15 ex (10 ex base + 5 ex craft)" only explains the first price. */
   const withoutBreakdown = (text) => text.replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
     const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
-    const positive = inner.replace(/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|runes?|crafting)\b(?:\s+(?:needed|required))?\s*[,;]?\s*(?:but\s+)?/i, '');
+    if (/^\s*(?:(?:runes?|essences?|omens?)\s+(?:already\s+)?included|(?:has\s+)?\d+\s+rune sockets?)\s*$/i.test(inner)) return '';
+    const positive = inner.replace(/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|runes?|crafting)\b(?:\s+(?:or|and)\s+(?:omens?|essences?|runes?|crafting)\b)*(?:\s+(?:needed|required))?\s*[,;]?\s*(?:but\s+)?/i, '');
     if (positive !== inner) return positive ? ' (' + positive + ')' : '';
     // The purchase itself has to be the finished item, not an ingredient used to finish it.
-    if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\s+(?:(?:a|an|the|already|fully|pre)[- ]+)*(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
-    const parts = readCostParts(inner);
-    if (!first || !parts.every((part) => part.prices)) return whole;
+    if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\s+(?:(?:a|an|the|it|already|fully|pre)[- ]+)*(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
     const label = all.slice(0, start);
-    const describesPurchase = /\b(?:base|item|purchase)\b/i.test(inner)
-      || (!/\bbase\b/i.test(label) && parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)));
+    const totals = pricesInText(inner, COST_CURRENCIES);
+    if (/\btotal\b/i.test(inner) && totals.length === 1) {
+      const amounts = readCostParts(label).map((part) => dearest(part.prices || []));
+      if (Math.abs(sumOf(amounts) / inBudgetCurrency(totals[0]) - 1) < 0.02) return '';
+    }
+    const parts = readCostParts(inner.replace(/,\s*(?=[a-z ]+[\d.])/gi, ' + '));
+    if (!first || !parts.every((part) => part.prices)) return whole;
+    const describesPurchase = parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)
+      && (!/\bbase\b/i.test(label) || /\b(?:base|item|purchase)\b/i.test(part.text)));
     const isPart = /\bincl/i.test(inner) || parts.length > 1
       && (describesPurchase || /\btotal\b/i.test(label))
       && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
@@ -3438,6 +3459,12 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const text = withoutBreakdown(withoutConversions(item.estimatedCost)).trim();
     const allParts = readCostParts(text);
     const parts = allParts.filter((part) => !part.isFree);
+    // A zero-price base already in the player's inventory needs no purchase.
+    if (parts.length && allParts[0]?.isFree && /\b(?:already owned|owned base|already own it|in (?:my|your) stash)\b/i.test(allParts[0].text)) {
+      const extras = parts.filter((part) => part.prices).map((part) => dearest(part.prices));
+      const unknown = parts.filter((part) => !part.prices || part.isOpen).map((part) => part.text);
+      return { owned: true, prices: extras, extras, unknown, cost: { ...budget, amount: unknown.length ? NaN : sumOf(extras) } };
+    }
     const inText = pricesInText(text, COST_CURRENCIES);
     const amount = positiveNumber(item.maxPrice);
     const currency = tradeCurrencyId(item.priceCurrency) || inText.find((price) => price.amount === amount)?.currency || dearest(parts[0]?.prices || [])?.currency;
@@ -3490,13 +3517,21 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const planned = items.map(readPlannedPrices);
     const isAffordable = key !== 'C' && sumOf(planned.map(({ cost }) => cost)) <= budget.amount * (1 + 1e-9);
     // What to save up for is divided among the items, those without a price counting as an even part.
-    const saveUpPrices = key === 'C' ? planned.map(({ highest, isFree }) => {
-      if (isFree) return 0;
+    const saveUpPrices = key === 'C' ? planned.map(({ highest, isFree, owned }) => {
+      if (isFree || owned) return 0;
       const rate = highest ? worth(highest) / worth({ amount: 1, currency: budgetCap.saveUpCurrency }) : NaN;
       return (highest?.currency === budgetCap.saveUpCurrency ? highest.amount : rate) || budgetCap.saveUpMax / items.length;
     }) : [];
     for (const [idx, item] of items.entries()) {
       const { isFree, isUnpriced, estimate, extras, unknown, extrasText, cost, highest, openPrices } = planned[idx];
+      if (planned[idx].owned) {
+        limits.set(item, { owned: true, maxPrice: 0 });
+        item.maxPrice = 0;
+        costs.push(...extras);
+        unknownCosts.push(...unknown);
+        if (remaining !== null && (remaining -= knownSum(extras)) < 0) isAbove = true;
+        continue;
+      }
       if (isFree) {
         limits.set(item, { isFree });
         item.maxPrice = 0;

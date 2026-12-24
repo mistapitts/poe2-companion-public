@@ -316,7 +316,8 @@ function withoutRunes(item) {
 function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, weightSupported = false } = {}) {
   const rarity = lower(item?.rarity);
   if (!isAutoPriceEligible(item)) return null;
-  const normalized = normalizeProspectiveItem(item, { currencyRates });
+  // Trade filters the listed item. Quality and rune projections belong to valuation only.
+  const listed = actualStats(item);
   const features = extractEconomicFeatures(withoutRunes(item), { currencyRates });
   const typeFilters = { rarity: { option: rarity } };
   if (typeof category === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(category)) typeFilters.category = { option: category };
@@ -328,12 +329,12 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   if (rarity === 'rare') {
     const slot = slotOf(item);
     for (const [prop, key] of [['pdps', 'pdps'], ['edps', 'edps'], ['armour', 'ar'], ['evasion', 'ev'], ['energyShield', 'es'], ['spirit', 'spirit'], ['block', 'block']]) {
-      const value = normalized[prop];
+      const value = listed[prop];
       if (positive(value) && (slot !== 'caster' || !['pdps', 'edps'].includes(prop))) equipment[key] = { min: round(value * 0.88, 1) };
     }
     // Trade has no filter for chaos damage alone, but the total contains it.
-    if (slot === 'weapon' && (positive(normalized.cdps) || (!equipment.pdps && !equipment.edps)) && positive(normalized.dps)) equipment.dps = { min: round(normalized.dps * 0.88, 1) };
-    if (positive(normalized.prospectiveRuneSockets)) equipment.rune_sockets = { min: normalized.prospectiveRuneSockets };
+    if (slot === 'weapon' && (positive(listed.cdps) || (!equipment.pdps && !equipment.edps)) && positive(listed.dps)) equipment.dps = { min: round(listed.dps * 0.88, 1) };
+    if (positive(item.runeSockets)) equipment.rune_sockets = { min: item.runeSockets };
   }
   const misc = {};
   for (const [field, key] of [['corrupted', 'corrupted'], ['mirrored', 'mirrored'], ['sanctified', 'sanctified'], ['desecrated', 'desecrated'], ['fractured', 'fractured_item'], ['crafted', 'crafted']]) {
@@ -349,7 +350,16 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
     const candidates = pseudo ? [{ id: pseudo, value: feature.value, share: 1 }] :
       feature.mods.filter(entry => typeof entry.mod?.tradeStatId === 'string' && positive(entry.value))
         .map(entry => ({ id: entry.mod.tradeStatId, negated: entry.mod.tradeStatNegated, value: entry.value / entry.statFactor, share: entry.value / feature.value }));
+    // Advanced copies expose separate affixes for the same Trade stat.
+    const rolls = new Map();
     for (const candidate of candidates) {
+      const total = rolls.get(candidate.id);
+      if (total) {
+        total.value += candidate.value;
+        total.share += candidate.share;
+      } else rolls.set(candidate.id, candidate);
+    }
+    for (const candidate of rolls.values()) {
       if (!/^[a-z0-9_.-]{1,100}$/i.test(candidate.id) || resolved.has(candidate.id) || !positive(candidate.value)) continue;
       const weight = Math.max(0.001, round(feature.weight * candidate.share / candidate.value, 4));
       resolved.set(candidate.id, { id: candidate.id, value: candidate.negated ? -candidate.value : candidate.value, weight: candidate.negated ? -weight : weight });

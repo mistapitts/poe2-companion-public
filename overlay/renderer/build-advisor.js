@@ -723,8 +723,7 @@
       const drawerChar = bState.build.characterName;
       const updating = !drawer.classList.contains('hidden');
       if (!updating || drawerResult?.character !== drawerChar) drawerResult = null;
-      if (drawerResult && !afterSave && drawerResult.selection !== selectionKey()) clearDrawerResult();
-      const result = drawerResult;
+      const requestedSelection = selectionKey();
       const total = getExportSelectionCount();
       const summaryBits = [];
       if (s.passives.size) summaryBits.push(`${s.passives.size} Passive${s.passives.size === 1 ? '' : 's'}`);
@@ -844,8 +843,13 @@
         <div id="build-exp-skipped" class="shopper-notice-bar hidden"></div>
       `;
 
-      if (result && result === drawerResult) {
-        $('build-exp-status').textContent = result.status;
+      const result = drawerResult;
+      const changed = result && result.selection !== requestedSelection;
+      // Check only after the file list wins its race. Keep failure feedback and
+      // the last receipt after Clear, but never label a new selection as saved.
+      if (changed && (!afterSave || (total && result.saved))) clearDrawerResult();
+      else if (result) {
+        $('build-exp-status').textContent = (changed ? 'Previous export — ' : '') + result.status;
         $('build-exp-skipped').innerHTML = result.skipped;
         $('build-exp-skipped').classList.toggle('hidden', !result.skipped);
       }
@@ -912,6 +916,7 @@
         ++drawerRequest; // Invalidate pending file lists so they cannot detach the save result.
         drawerResult = null;
         const selection = selectionKey();
+        let saved = false;
         bState.exportingBuild = true;
         $('build-exp-save-btn').disabled = true;
         skippedEl?.classList.add('hidden');
@@ -935,6 +940,7 @@
             selectedAnoints: getSelectedRows('anoints').map(({ name }) => ({ name })),
           });
           if (res?.ok) {
+            saved = true;
             const c = res.counts || {};
             const dirLabel = res.dirLabel || EXPORTS_DIR_LABEL;
             const amount = (field) => Number(c[field] ?? res[field] ?? 0);
@@ -969,11 +975,11 @@
           bState.exportingBuild = false;
           if (!drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
             drawerResult = {
-              character: drawerChar, selection,
+              character: drawerChar, selection, saved,
               status: statusEl?.textContent || '',
               skipped: skippedEl && !skippedEl.classList.contains('hidden') ? skippedEl.innerHTML : '',
             };
-            if (drawerNeedsRefresh) await openBuildPlannerExportDrawer(true);
+            if (drawerNeedsRefresh || selection !== selectionKey()) await openBuildPlannerExportDrawer(true);
           }
           if ($('build-exp-save-btn')) $('build-exp-save-btn').disabled = false;
         }

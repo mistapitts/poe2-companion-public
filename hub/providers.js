@@ -100,7 +100,7 @@ const PROVIDERS = {
 
 function stripDataUrlPrefix(b64) {
   if (!b64) return '';
-  return String(b64).replace(/^data:[^;]+;base64,/, '').trim();
+  return String(b64).replace(/^data:[^,]*;base64,/i, '').trim();
 }
 
 function ensureDataUrl(b64, mime = 'image/png') {
@@ -138,14 +138,14 @@ function explicitLocalFallback(raw, base) {
 }
 
 function missingLocalRoute(status, detail = '') {
-  if (status !== 404 || /model[_ -]not[_ -]found|\bmodel\b.*\bnot found\b/i.test(detail)) return false;
+  if (![404, 405].includes(status) || /model[_ -]not[_ -]found|\bmodel\b.*\bnot found\b/i.test(detail)) return false;
   let message = detail.trim();
   try {
     const body = JSON.parse(message);
     message = String(body?.error?.message || body?.error || body?.detail || body?.message || message);
   } catch {}
-  return !message || /^(?:missing|(?:404[: ]*)?(?:(?:page|route|endpoint|path) )?not found)[.!]?$/i.test(message)
-    || /cannot (?:post|get) \/|(?:unknown|missing|invalid) (?:route|endpoint)|<title>404/i.test(message);
+  return status === 405 || !message || /^(?:missing|(?:404[: ]*)?(?:(?:page|route|endpoint|path) )?not found)[.!]?$/i.test(message)
+    || /no route matches|cannot (?:post|get) \/|(?:unknown|missing|invalid) (?:route|endpoint)|<title>404/i.test(message);
 }
 
 // Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.
@@ -352,7 +352,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       let res = await fetchImpl(base + '/models', { headers });
       const alternate = explicitLocalFallback(baseUrl, base);
       for (const next of [alternate, '']) {
-        if (res.status !== 404) break;
+        if (![404, 405].includes(res.status)) break;
         const detail = await res.text();
         if (!missingLocalRoute(res.status, detail)) throw Object.assign(new Error(detail), { localError: true });
         if (!next) break;
@@ -372,7 +372,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       if (err.localError) throw err;
       // Fall back to Ollama native /api/tags
     }
-    const nativeBase = base.replace(/\/v1$/i, '');
+    const nativeBase = base.replace(/\/(?:v1|api)$/i, '');
     const res2 = await fetchFrom(meta, `${nativeBase}/api/tags`, {}, { fetchImpl, baseUrl });
     if (!res2.ok) {
       throw new Error(`Could not connect to local AI server at ${base}. Make sure Ollama or LM Studio is running.`);
@@ -421,7 +421,7 @@ function normalizeProviderScreenshots(screenshotBase64 = null, screenshots = [])
   }
   const out = [];
   for (const item of raw.slice(0, 4)) {
-    const m = item.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
+    const m = item.match(/^data:(image\/(?:png|jpeg|jpg|webp))(?:;[^,]*)?;base64,(.+)$/i);
     if (m) {
       const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
       out.push({ mimeType: mime, data: m[2].trim() });

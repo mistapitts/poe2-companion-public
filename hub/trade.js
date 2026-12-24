@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { ensureDir, atomicWriteJson } = require('./config');
-const { EQUIPMENT_CATEGORIES, equipmentCategory } = require('./item-parser');
+const { EQUIPMENT_CATEGORIES, equipmentCategory, suggestedMinimum } = require('./item-parser');
 const { tradeCurrencyId, exaltedRateFromMap, buildUpgradeTradeQuery, buildTradeSearchUrl, inferDesiredStatScope, pickStatCandidate } = require('./pob-parser');
 
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
@@ -1165,9 +1165,26 @@ class Poe2TradeClient {
       query.filters.equipment_filters = { filters: equipFilters };
     }
 
-    // Selected modifier filters
+    // Combine selected rolls before rounding their default minimum. Preserve edited bounds.
+    const selectedById = new Map();
     for (const mod of selectedMods) {
       if (!mod.tradeStatId || mod.enabled === false) continue;
+      const rolls = selectedById.get(mod.tradeStatId) || [];
+      rolls.push(mod);
+      selectedById.set(mod.tradeStatId, rolls);
+    }
+    for (const [id, rolls] of selectedById) {
+      const mod = { ...rolls[0] };
+      if (rolls.length > 1) {
+        const own = (parsedItem.mods || []).filter((row) => row.tradeStatId === id);
+        for (const key of ['min', 'max']) {
+          const bounds = rolls.map((row) => row[key]).filter((v) => v !== '' && v != null && Number.isFinite(Number(v)));
+          if (bounds.length) mod[key] = bounds.reduce((sum, v) => sum + Number(v), 0);
+        }
+        if (own.length === rolls.length && own.every((row, i) => row.value > 0 && Number(rolls[i].min) === row.suggestedMin)) {
+          mod.min = suggestedMinimum(own.reduce((sum, row) => sum + row.value, 0));
+        }
+      }
       const value = {};
       if (mod.min !== '' && mod.min !== null && mod.min !== undefined && !Number.isNaN(Number(mod.min))) {
         value.min = Number(mod.min);

@@ -107,7 +107,7 @@ function agentTag(ownRoot) {
 
 function stripDataUrlPrefix(b64) {
   if (!b64) return '';
-  return String(b64).replace(/^data:[^;]+;base64,/, '').trim();
+  return String(b64).replace(/^data:[^,]*;base64,/i, '').trim();
 }
 
 function normalizeFeatureKey(feature) {
@@ -137,7 +137,7 @@ const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
 function decodeScreenshots(rawShots) {
   const pictures = [];
   for (const rawShot of rawShots.slice(0, MAX_SCREENSHOTS)) {
-    const type = rawShot.match(/^data:image\/(png|jpeg|jpg|webp);base64,/i)?.[1].toLowerCase() || 'png';
+    const type = rawShot.match(/^data:image\/(png|jpeg|jpg|webp)(?:;[^,]*)?;base64,/i)?.[1].toLowerCase() || 'png';
     const bytes = Buffer.from(stripDataUrlPrefix(rawShot), 'base64');
     if (bytes.length > MAX_SCREENSHOT_BYTES) {
       throw Object.assign(new Error('Each attached screenshot must be 5 MB or smaller.'), { statusCode: 400 });
@@ -902,7 +902,7 @@ class AgentInboxManager extends EventEmitter {
       title: String(payload.title || asked || `PoE2 Answer (${cleanId})`).trim().split(/\r?\n/)[0].slice(0, 80),
       answer: answerText,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
-      zone: payload.zone !== undefined ? payload.zone : (q.zone || ''),
+      zone: String(payload.zone || '').trim().replace(/^Optional zone name$/i, '') || q.zone || '',
       characterName: (q.characterName && String(q.characterName).trim()) || (payload.characterName !== undefined ? payload.characterName : null),
       league: q.league || null,
       agentName: String(payload.agentName || 'Local AI Agent').trim(),

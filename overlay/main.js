@@ -1694,7 +1694,7 @@ function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
   const enabled = Boolean(cfg.autoStartWithPoe2);
   if (enabled !== appliedAutoStart || cfg.autoStartPending) {
     if (!applyAutoStartSetting(enabled)) return;
-    if (cfg.autoStartPending) saveClientConfig({ autoStartPending: false });
+    if (cfg.autoStartPending && app.isPackaged) saveClientConfig({ autoStartPending: false });
     if (!quitting) updateTrayStatusMenu();
   } else if (portableRefreshPending && enabled) {
     if (!applyAutoStartSetting(true, true)) return;
@@ -1721,6 +1721,7 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
       path: exePath,
       args: ['--autostart'],
     });
+    if (process.platform === 'win32' && app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).openAtLogin !== Boolean(enabled)) return false;
     appliedAutoStart = Boolean(enabled);
     return true;
   } catch {
@@ -1920,13 +1921,25 @@ async function initializeAcceptedServices(cfg) {
     });
   });
   const guideSessionPatch = () => {
+    const { guideSession: prior, guideEdits, guideAssignment } = loadClientConfig();
+    // While the file is locked, keep the old queue intact. New actions are
+    // tagged separately until we can tell whether this is still that login.
+    if (logWatcher.waitingForLog) return { guideSession: prior || 'waiting-for-log', guideLogPending: true };
     const guideSession = logWatcher.guideSession;
-    const { guideEdits, guideAssignment } = loadClientConfig();
-    // A missing or locked file is not proof of another login.
-    return { guideSession,
-      ...(guideSession && guideEdits && guideEdits.session !== guideSession ? { guideEdits: null } : {}),
-      ...(guideSession && guideAssignment && guideAssignment.session !== guideSession ? { guideAssignment: null } : {}),
-    };
+    const patch = { guideSession, guideLogPending: false };
+    if (!guideSession) return patch;
+    if (guideAssignment) patch.guideAssignment = logWatcher.matchesGuideSession(guideAssignment.session)
+      ? { ...guideAssignment, session: guideSession } : null;
+    if (guideEdits) {
+      const same = logWatcher.matchesGuideSession(guideEdits.session);
+      const actions = guideEdits.actions.flatMap(({ waiting, moves, ...action }) => {
+        if (!moves) return same || waiting ? [action] : [];
+        const kept = moves.filter((move) => same || move.waiting).map(({ waiting, ...move }) => move);
+        return kept.length ? [{ ...action, moves: kept }] : [];
+      });
+      patch.guideEdits = actions.length ? { session: guideSession, actions } : null;
+    }
+    return patch;
   };
   logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '' }) => {
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
@@ -1982,7 +1995,7 @@ async function initializeAcceptedServices(cfg) {
     });
     // A guided import that is waiting for the player's Copy is meant for the character they are playing.
     pobBridge.currentCharacterHint = latestCharacterUpdate.name;
-    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, ...(isNewLogin && !ch.initial ? { newLogin: true } : {}), ...(startedOver ? { startedOver: true } : {}) });
+    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, clearZone: Boolean(ch.initial && !logWatcher.currentZone && !zonesSinceLogin.length), ...(isNewLogin && !ch.initial ? { newLogin: true } : {}), ...(startedOver ? { startedOver: true } : {}) });
   });
   logWatcher.on('whisper', (whisper) => {
     diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
@@ -2264,14 +2277,12 @@ function registerAcceptedRuntimeIpc() {
     if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
 
     const nextEntry = applyProgressPatch(prev, patch);
-    const assigned = curCfg.guideAssignment;
-    const id = patch.manualToggle?.rewardId;
-    const update = id && assigned?.owner === safeKey && assigned.session === logWatcher.guideSession
-      && assigned.actions.some((a) => a.patch?.manualToggle?.rewardId === id);
-    const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry },
-      ...(update && { guideAssignment: { ...assigned, actions: assigned.actions.map((a) =>
-        a.patch?.manualToggle?.rewardId === id ? { patch } : a) } }),
-    });
+    const session = logWatcher?.guideSession;
+    const action = patch.guideMove ? { moves: [patch.guideMove], patch } : { patch };
+    const assignment = session && (patch.manualToggle || patch.guideMove)
+      && assignGuideEdits(curCfg, { session, actions: [action] }, safeKey, patch, session);
+    const saved = saveClientConfig(assignment ? { ...assignment, guideEdits: curCfg.guideEdits }
+      : { characterProgress: { [safeKey]: nextEntry } });
     return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
   });
   function toggleRecord(cur, entryId, checked, reset) {
@@ -2331,6 +2342,14 @@ function registerAcceptedRuntimeIpc() {
     if (!entryId) return { ok: false, error: 'Missing entryId' };
     const curCfg = loadClientConfig();
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
+    const session = logWatcher?.guideSession;
+    const owner = logWatcher?.character?.name;
+    if (owner && session && isVerisiumScopeOf(safeKey, owner)) {
+      const actions = [{ scopeKey: safeKey, entryId, checked, reset }];
+      const assignment = assignGuideEdits(curCfg, { session, actions }, owner, null, session);
+      const saved = saveClientConfig({ ...assignment, guideEdits: curCfg.guideEdits });
+      return { ok: true, scopeKey: safeKey, progress: readVerisiumScope(saved, safeKey), clientConfig: saved };
+    }
     const cur = readVerisiumScope(curCfg, safeKey);
     toggleRecord(cur, entryId, checked, reset);
     const saved = saveClientConfig({ verisiumProgressByScope: { ...curCfg.verisiumProgressByScope, [safeKey]: cur } });
@@ -2343,7 +2362,7 @@ function registerAcceptedRuntimeIpc() {
     const snip = await captureScreenSnipFromUser();
     if (!snip.ok || !snip.dataUrl) return { ...snip, ok: false };
     const tmpPath = path.join(os.tmpdir(), `poe2_${name}_snip_${Date.now()}.jpg`);
-    fs.writeFileSync(tmpPath, Buffer.from(snip.dataUrl.replace(/^data:image\/\w+;base64,/, ''), 'base64'));
+    fs.writeFileSync(tmpPath, Buffer.from(snip.dataUrl.replace(/^data:[^,]*;base64,/i, ''), 'base64'));
     try {
       const { text, unavailable } = await winInput.readImageText(tmpPath, timeoutMs);
       if (!unavailable) return { ok: true, text: text || '' };
@@ -2449,7 +2468,17 @@ function registerAcceptedRuntimeIpc() {
     const prevCfg = loadClientConfig();
     if (safePatch.guideEdits) {
       const edits = safePatch.guideEdits;
-      if (!edits.session || edits.session !== logWatcher?.guideSession) delete safePatch.guideEdits;
+      // A delayed renderer save can contain clicks already claimed at level-up.
+      const assigned = prevCfg.guideAssignment;
+      if (assigned && assigned.session === edits.session) {
+        const claimed = new Set(assigned.actions.flatMap((action) => action.moves || []).map((move) => move.id).filter(Boolean));
+        edits.actions = edits.actions.flatMap((action) => {
+          if (!action.moves) return [action];
+          const moves = action.moves.filter((move) => !claimed.has(move.id));
+          return moves.length ? [{ ...action, moves }] : [];
+        });
+      }
+      if (!edits.session || edits.session !== prevCfg.guideSession) delete safePatch.guideEdits;
       else if (logWatcher.character && !edits.actions.some((action) => action.moves)) {
         // The level-up may have overtaken the checkbox IPC. There may never be another.
         Object.assign(safePatch, assignGuideEdits(prevCfg, edits, logWatcher.character.name, null, edits.session));

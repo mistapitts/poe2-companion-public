@@ -2,7 +2,6 @@ const fs = require('fs');
 const { createHash } = require('crypto');
 const path = require('path');
 const EventEmitter = require('events');
-const { StringDecoder } = require('string_decoder');
 const { CharacterTracker, PLAYER_CHAT_RE, isEnglishClient, isLoggedOut, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
 const { parseVerisiumLine } = require('./verisium-tracker');
 
@@ -372,6 +371,9 @@ function parseOutgoingTradeActionLine(line) {
   return null;
 }
 
+const connecting = (message) => /^(?:\[[^\]]+\]\s*)?(?:Async )?Connecting to /i.test(message);
+const connected = (message) => /^(?:\[[^\]]+\]\s*)?Connected to /i.test(message);
+
 class ClientLogWatcher extends EventEmitter {
   /**
    * `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker.
@@ -400,9 +402,27 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   get guideSession() {
+    return this._sessionKey(this._boundary);
+  }
+
+  get waitingForLog() {
+    return Boolean(this._isTailMissing);
+  }
+
+  matchesGuideSession(session) {
+    if (!session) return false;
+    return [this._boundary, this._connectedBoundary].some((boundary) => {
+      const key = this._sessionKey(boundary);
+      // RC20 stored only the file identity and login offset (zero before any login marker).
+      return key && (session === key || session === key.slice(0, key.lastIndexOf('/'))
+        || (!boundary.login && session === key.split('/').slice(0, 3).join('/') + '/0'));
+    });
+  }
+
+  _sessionKey(boundary) {
     const file = this._fileIdentity;
-    if (!file || !this._boundary) return '';
-    const { end, hash } = this._boundary;
+    if (!file || !boundary) return '';
+    const { end, hash } = boundary;
     // A short file's header keeps growing. Only include bytes that already
     // existed at the boundary so ordinary appends cannot change the key.
     const head = Buffer.from(file.head, 'base64').subarray(0, end);
@@ -410,21 +430,20 @@ class ClientLogWatcher extends EventEmitter {
     return [file.dev, file.ino, file.birthtimeMs, end, fingerprint].join('/');
   }
 
-  _lineBoundary(raw, end) {
-    const bytes = Buffer.from(raw + '\n');
-    return { end, length: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
+  _lineBoundary(bytes, end, message) {
+    return { end, length: bytes.length, hash: createHash('sha256').update(bytes).digest('hex'),
+      login: isLoggedOut(message), connecting: connecting(message) };
   }
 
   get completeOffset() {
-    const decoder = this._utf8Decoder;
-    const pending = decoder?.lastNeed ? decoder.lastTotal - decoder.lastNeed : 0;
-    return this.offset - pending - Buffer.byteLength(this._lineRemainder || '');
+    return this.offset - (this._lineRemainder?.length || 0);
   }
 
   // Recover only the boundary, never old level-ups or rewards. Walk backwards
   // in blocks, retaining the split line, even when the entire tail is chat.
   _findBoundary(fd, end) {
     let suffix = Buffer.alloc(0);
+    let completion;
     while (end > 0) {
       const start = Math.max(0, end - 65536);
       const block = Buffer.alloc(end - start);
@@ -434,10 +453,13 @@ class ClientLogWatcher extends EventEmitter {
       while (right > 0) {
         const left = right > 1 ? data.lastIndexOf(10, right - 2) + 1 : 0;
         if (!left && start) break;
-        const raw = data.toString('utf8', left, right - 1);
-        if (!left || isLoggedOut(readLogMessage(raw.trimEnd()) || '')) {
-          return this._lineBoundary(raw, start + right);
-        }
+        const message = readLogMessage(data.toString('utf8', left, right - 1).trimEnd()) || '';
+        if (!left || isLoggedOut(message)) {
+          const boundary = this._lineBoundary(data.subarray(left, right), start + right, message);
+          if (completion) return connecting(message) ? { ...boundary, completion } : completion;
+          if (!connected(message) || !left) return boundary;
+          completion = boundary;
+        } else if (completion && (readZone(message) || readLevelUp(message))) return completion;
         right = left;
       }
       suffix = data.subarray(0, right);
@@ -449,6 +471,7 @@ class ClientLogWatcher extends EventEmitter {
     this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
     this.currentZone = '';
     this._boundary = null;
+    this._connectedBoundary = null;
     this._loginSince = ''; // when this login began, or how far back it is known
     this._lastTime = '';
     this._levelsSeen = []; // level-ups that listeners have not heard of yet
@@ -495,6 +518,7 @@ class ClientLogWatcher extends EventEmitter {
       this._isToldEnglish = true;
       this.offset = 0;
       this._fileIdentity = null;
+      this._isTailMissing = false;
       this._resetStreamBuffer();
     }
     this.filePath = filePath;
@@ -565,21 +589,16 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   _resetStreamBuffer() {
-    this._lineRemainder = '';
-    this._utf8Decoder = new StringDecoder('utf8');
+    this._lineRemainder = null;
   }
 
   _feedBuffer(buf, initial = false, unnamedReason = '') {
-    if (!this._utf8Decoder) this._utf8Decoder = new StringDecoder('utf8');
-    const combined = (this._lineRemainder || '') + this._utf8Decoder.write(buf);
-    const lines = combined.split('\n');
-    // Always preserve any unfinished trailing line across ALL read paths (initial tail, replacement tail, and live poll)!
-    this._lineRemainder = lines.pop() || '';
-    if (lines.length || unnamedReason) {
-      const text = lines.join('\n');
-      const start = this.completeOffset - Buffer.byteLength(text) - (lines.length ? 1 : 0);
-      this._parseChunk(text, initial, unnamedReason, start);
-    }
+    // Keep bytes until a newline arrives. A malformed UTF-8 sequence can decode to
+    // a different byte length, so decoded text cannot locate a session boundary.
+    const combined = this._lineRemainder ? Buffer.concat([this._lineRemainder, buf]) : buf;
+    const end = combined.lastIndexOf(10) + 1;
+    this._lineRemainder = end < combined.length ? Buffer.from(combined.subarray(end)) : null;
+    if (end || unnamedReason) this._parseChunk(combined.subarray(0, end), initial, unnamedReason, this.offset - combined.length);
   }
 
   _readTailAndParse(filePath, unnamedReason = 'startup-unverified') {
@@ -589,8 +608,9 @@ class ClientLogWatcher extends EventEmitter {
       const stat = fs.fstatSync(fd);
       this._loadTail(fd, stat, this._readFileHeaderFromFd(fd, stat.size), unnamedReason);
     } catch {
+      const firstFailure = !this._isTailMissing;
       this._isTailMissing = true;
-      if (unnamedReason) this.emit('character-reset', { path: filePath, reason: unnamedReason, initial: true });
+      if (firstFailure && unnamedReason) this.emit('character-reset', { path: filePath, reason: unnamedReason, initial: true });
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
@@ -604,13 +624,19 @@ class ClientLogWatcher extends EventEmitter {
     if (start) {
       const newline = tail.indexOf(10);
       if (newline >= 0) tail = tail.subarray(newline + 1);
-      if (!tail.toString().split('\n').slice(0, -1).some((line) => isLoggedOut(readLogMessage(line.trimEnd()) || ''))) {
+      if (!tail.toString().split('\n').slice(0, -1).some((line) => {
+        const message = readLogMessage(line.trimEnd()) || '';
+        return isLoggedOut(message) && !connected(message);
+      })) {
         boundary = this._findBoundary(fd, stat.size - tail.length);
       }
     }
     // Commit the replacement only after all reads succeeded.
     if (reason === 'replaced' || reason === 'truncated') this._forgetSession();
-    if (boundary) this._boundary = boundary;
+    if (boundary) {
+      this._boundary = boundary;
+      this._connectedBoundary = boundary.completion;
+    }
     this._fileIdentity = { ino: stat.ino || 0, dev: stat.dev || 0, birthtimeMs: Math.round(stat.birthtimeMs || 0), head };
     this.offset = stat.size;
     this._isTailMissing = false;
@@ -791,9 +817,12 @@ class ClientLogWatcher extends EventEmitter {
     let earnedBeforeLogin = 0;
     let isEnglish = null; // as far as the latest line tells
 
-    for (const raw of text.split('\n')) {
-      byteOffset += Buffer.byteLength(raw) + 1;
-      if (raw && !this._boundary) this._boundary = this._lineBoundary(raw, byteOffset);
+    const bytes = Buffer.isBuffer(text) ? text : Buffer.from(text.endsWith('\n') ? text : text + '\n');
+    for (let start = 0, end; start < bytes.length; start = end) {
+      end = bytes.indexOf(10, start) + 1;
+      if (!end) break;
+      const raw = bytes.toString('utf8', start, end - 1);
+      if (raw && !this._boundary) this._boundary = this._lineBoundary(bytes.subarray(start, end), byteOffset + end, '');
       const line = raw.replace(/\r$/, '');
       const message = readLogMessage(line);
       if (!message) continue;
@@ -801,12 +830,18 @@ class ClientLogWatcher extends EventEmitter {
       this._lastTime = readLogTime(line) || this._lastTime;
       this._loginSince ||= this._lastTime;
       isEnglish = isEnglishClient(message) ?? isEnglish;
+      if (this._boundary?.connecting && !this._connectedBoundary && connected(message) && isLoggedOut(message)
+          && !this.character && !this._zones.length) {
+        this._connectedBoundary = this._lineBoundary(bytes.subarray(start, end), byteOffset + end, message);
+        continue;
+      }
       const change = this._player.read(message, this._lastTime);
       if (change === 'logged-out') {
         // Said now, because what comes next belongs to another login.
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
         if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
-        this._boundary = this._lineBoundary(raw, byteOffset);
+        this._boundary = this._lineBoundary(bytes.subarray(start, end), byteOffset + end, message);
+        this._connectedBoundary = null;
         this._loginSince = this._lastTime;
         loggedOut = true;
         resetReason = 'character-select';
@@ -897,7 +932,7 @@ class ClientLogWatcher extends EventEmitter {
 
   stop() {
     this._generation += 1;
-    this._lineRemainder = '';
+    this._resetStreamBuffer();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;

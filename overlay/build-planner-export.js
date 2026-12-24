@@ -98,12 +98,17 @@ const positiveInt = (value) => (Number.isInteger(Number(value)) && Number(value)
  * PoB2's exporter writes no group numbers and leaves disabled groups out, so a group number only means something
  * in a file that has them. Otherwise "the 2nd Spark" decides.
  */
-function findTargetSkill(skills, { skillId, label, group, occurrence }) {
+function findTargetSkill(skills, { skillId, childId, label, group, occurrence }) {
   const current = new Set(finalEntries(skills));
-  const same = skills
+  const candidates = skills
     .map((skill, index) => ({ index, id: skillIdOf(skill), group: groupNumberOf(skill) }))
-    .filter(({ index }) => current.has(skills[index]))
-    .filter((entry) => !skillId || entry.id === skillId);
+    .filter(({ index }) => current.has(skills[index]));
+  let same = candidates.filter((entry) => !skillId || entry.id === skillId);
+  if (childId) {
+    same = same.filter(({ index }) => activeSockets(skills[index]).some((socket) => normalizeSupportId(socket) === childId));
+    // Stock PoB2 can export the selected spell itself as the skill.
+    if (!same.length) same = candidates.filter((entry) => entry.id === childId);
+  }
   if (!same.length) return { reason: `This file has no ${label} skill.` };
   const nth = skillId && occurrence ? same[occurrence - 1] : null;
   if (group && [...current].some((skill) => groupNumberOf(skill) > 0)) {
@@ -127,7 +132,11 @@ function finalPhase(list, parent) {
   const finite = entries.reduce((max, p) => Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
   const open = entries.some((p) => !p?.level_interval?.[1]);
   if (!limit && !finite && !entries.some((p) => p?.level_interval?.[0] > 1)) return null;
-  const last = limit || (open || parent ? Math.max(100, finite) : finite);
+  // A separate final interval is an explicit phase, even beside permanent entries.
+  // A lone leveling interval beside permanent entries instead expires before the end.
+  const staged = entries.some((p) => p?.level_interval?.[1] > 0 && p.level_interval[1] < finite);
+  const later = entries.some((p) => p?.level_interval?.[0] > finite);
+  const last = staged && !later ? finite : limit || (open || parent ? Math.max(100, finite) : finite);
   let first = Number(parent?.level_interval?.[0]) || 1;
   for (const p of entries) {
     const [start, end] = Array.isArray(p?.level_interval) ? p.level_interval : [];
@@ -144,6 +153,12 @@ function finalEntries(list, parent) {
   const lastLevel = Number(parent?.level_interval?.[1]) || entries.reduce((max, p) =>
     Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
   return entries.filter((p) => endLevel(p) >= lastLevel);
+}
+
+function activeSockets(skill) {
+  const sockets = listOf(skill?.support_skills);
+  const phase = finalPhase(sockets, skill);
+  return sockets.filter((socket) => !phase || !socket?.level_interval?.[1] || socket.level_interval[1] >= phase[0]);
 }
 
 function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
@@ -240,7 +255,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   // 2. Add each support to the exact skill it was chosen for, or say why that is not possible
   const skippedSupportDetails = [];
   const addedToSkill = new Map(); // skill entry -> the names of the supports added to it here, by id
-  for (const s of listOf(added.supports)) {
+  for (const [position, s] of listOf(added.supports).entries()) {
     if (!s || !s.id) continue;
     const sid = String(s.id);
     const skillId = String(s.target_skill_id || mainSkillId || '');
@@ -248,6 +263,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     const skip = (reason) => skippedSupportDetails.push({ name: String(s.name || sid), targetSkill: String(s.target_skill_name || ''), reason });
     const target = findTargetSkill(out.skills, {
       skillId,
+      childId: added.supportChildren?.[position],
       label,
       group: positiveInt(s.target_skill_group_index),
       occurrence: positiveInt(s.target_skill_occurrence),
@@ -263,11 +279,16 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       continue;
     }
     if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
-    const activeSupports = finalEntries(targetSkill.support_skills, targetSkill);
+    const activeSupports = activeSockets(targetSkill);
     const supportPhase = targetSkill.support_skills.some((support) => support?.level_interval)
       ? finalPhase(targetSkill.support_skills, targetSkill) : null;
     if (activeSupports.some((support) => normalizeSupportId(support) === sid)) {
       skip(`${label} already has it in this file.`);
+      continue;
+    }
+    if (s.lineage_limit && finalEntries(out.skills).flatMap(activeSockets)
+      .filter((socket) => normalizeSupportId(socket) === sid).length >= s.lineage_limit) {
+      skip(`Lineage support limit: ${s.lineage_limit}.`);
       continue;
     }
     const note = s.additional_text ? stripPoE2MarkupBraces(s.additional_text) : '';

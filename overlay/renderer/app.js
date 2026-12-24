@@ -231,7 +231,7 @@ async function mergeVerisiumProgressAtomic(incoming, explicitScopeKey = '', conf
   const scopeKey = explicitScopeKey || getActiveVerisiumScopeKey();
   if (onlyOwner && !pendingLogin() && onlyOwner !== getManualCharKey()) return getVerisiumProgress(scopeKey);
   if (!confirmed && pendingLogin()) {
-    unnamedActions.set(Symbol(), { scopeKey, incoming, onlyOwner, historyLevel });
+    unnamedActions.set(Symbol(), { scopeKey, incoming, onlyOwner, historyLevel, waiting: state.clientConfig.guideLogPending });
     await persistUnnamedActions();
     return getVerisiumProgress(scopeKey);
   }
@@ -255,7 +255,7 @@ async function toggleVerisiumEntryAtomic(entryId, checked, { reset = false, scop
       }
     }
     if (!undo || savedVerisiumProgress(scopeKey)[entryId]?.status === 'manual_off') {
-      unnamedActions.set(Symbol(), { scopeKey, entryId, checked, reset: undo });
+      unnamedActions.set(Symbol(), { scopeKey, entryId, checked, reset: undo, waiting: state.clientConfig.guideLogPending });
     }
     await persistUnnamedActions();
     return getVerisiumProgress(scopeKey);
@@ -349,7 +349,10 @@ function mergeVerisiumRecords(baseMap, incomingMap) {
     const prev = next[id];
     const prevRank = VERISIUM_STATUS_RANK[prev?.status || 'missing'] ?? 0;
     const nextRank = VERISIUM_STATUS_RANK[rec.status] ?? 0;
-    if (!prev || nextRank >= prevRank) {
+    const manualPair = prevRank >= VERISIUM_STATUS_RANK.manual && nextRank >= VERISIUM_STATUS_RANK.manual;
+    const elapsed = Date.parse(rec.updatedAt) - Date.parse(prev?.updatedAt);
+    const useTime = manualPair && Number.isFinite(elapsed) && elapsed !== 0;
+    if (useTime ? elapsed > 0 : nextRank >= prevRank) {
       next[id] = { ...(prev || {}), ...rec, updatedAt: rec.updatedAt || new Date().toISOString() };
     }
   }
@@ -1082,16 +1085,30 @@ function progressInZone(progress, guide) {
 async function assignUnnamedActions(name, zones) {
   if (!isRealCharacterName(name) || !unnamedActions.size) return;
   const key = name.trim().toLowerCase();
-  const base = progressWithPendingRewards(state.clientConfig?.characterProgress?.[key]);
+  const saved = state.clientConfig?.characterProgress?.[key];
   const questPatch = {};
   let lastZone;
-  for (const { delta, zone } of unnamedActions.get('quest')?.moves || []) {
+  const moves = unnamedActions.get('quest')?.moves || [];
+  for (const { delta, zone, owner, checkedRewards, rewards } of moves) {
+    const base = progressWithPendingRewards(saved, rewards);
+    if (owner === key && checkedRewards) base.checkedRewards = checkedRewards;
     // Only character select can borrow the first zone. A hideout has no campaign step.
     const guide = findCampaignZoneByName(zone === '' ? zones[0] : zone);
     let progress = { ...base, ...questPatch };
     if (guide && guide.name !== lastZone) progress = progressInZone(progress, guide);
     Object.assign(questPatch, questMove(delta, progress, guide)?.patch);
     lastZone = guide?.name;
+  }
+  // Preserve travel after the final click, even if the player has since gone back to town.
+  if (moves.length && lastZone) {
+    const index = zones.findLastIndex((zone) => findCampaignZoneByName(zone)?.name === lastZone);
+    const later = index >= 0 ? zones.slice(index + 1) : [];
+    for (const zone of later) {
+      const advanced = progressInZone({ ...saved, ...questPatch }, findCampaignZoneByName(zone));
+      if (advanced.questProgressOrder > (questPatch.manualStepOrder || questPatch.questProgressOrder || 0)) {
+        Object.assign(questPatch, { manualStepOrder: null, questProgressOrder: advanced.questProgressOrder });
+      }
+    }
   }
   unnamedActions.clear();
   try {
@@ -1120,7 +1137,7 @@ async function adoptFirstBuildVerisium(name) {
 }
 
 function applyCharacterUpdate(update) {
-  const { startedOver = false, zonesSinceLogin = [], newLogin = false, ...ch } = update || {};
+  const { startedOver = false, zonesSinceLogin = [], newLogin = false, clearZone = false, ...ch } = update || {};
   if (newLogin || !ch.name || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
     loginGeneration++;
     state.currentZoneUnconfirmed = false;
@@ -1151,7 +1168,7 @@ function applyCharacterUpdate(update) {
     state.lastRecordedZoneKey = null;
   }
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch.name).trim().toLowerCase();
-  if (!sameCharacter) clearZoneState();
+  if (!sameCharacter || clearZone) clearZoneState();
   if (!sameCharacter || startedOver) {
     state.autoCharacter = { ...ch, furthestAct: null };
   } else {
@@ -1170,7 +1187,7 @@ function applyCharacterUpdate(update) {
   renderAutoCharacterStrip();
   buildAdvisor?.onCharacterChanged?.(state.autoCharacter);
   if (state.askCoachChips.length) renderAskCoachChips();
-  if (!sameCharacter || startedOver || state.autoCharacterUnverified || wasUnverified !== state.autoCharacterUnverified) {
+  if (clearZone || !sameCharacter || startedOver || state.autoCharacterUnverified || wasUnverified !== state.autoCharacterUnverified) {
     renderZoneGuideWidget();
     renderGuideTabIfOpen();
   }
@@ -1219,11 +1236,11 @@ function getActiveCharProgress() {
   return progress;
 }
 
-function progressWithPendingRewards(base) {
+function progressWithPendingRewards(base, actions = unnamedActions.values()) {
   const progress = { ...base, checkedRewards: [...(base?.checkedRewards || [])], visitedZones: base?.visitedZones || [],
     manualStepOrder: window.POE2_GUIDE?.campaignPin(base?.manualStepOrder, state.allCampaignZones || []) ?? base?.manualStepOrder ?? null };
   if (base?.questProgressOrder === 45) progress.questProgressOrder = window.POE2_GUIDE.campaignPin(45, state.allCampaignZones || []);
-  for (const { patch } of unnamedActions.values()) {
+  for (const { patch } of actions) {
     if (patch?.manualToggle) {
       const { rewardId, checked } = patch.manualToggle;
       progress.checkedRewards = progress.checkedRewards.filter((id) => id !== rewardId);
@@ -1236,7 +1253,7 @@ function progressWithPendingRewards(base) {
 async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
   if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
-    unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch });
+    unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch, waiting: state.clientConfig.guideLogPending });
     await persistUnnamedActions();
     return getActiveCharProgress();
   }
@@ -1356,16 +1373,26 @@ async function nudgeQuestStep(delta) {
   }
   cancelPendingQuestDwell();
   const guide = state.currentZoneGuide;
-  const move = questMove(delta, getActiveCharProgress(), guide);
+  const progress = getActiveCharProgress();
+  const move = questMove(delta, progress, guide);
   if (!move) return;
+  const click = {
+    id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
+    zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
+    // Replay on the actual character with only the reward choices in effect at this click.
+    owner: getManualCharKey(),
+    checkedRewards: progress.checkedRewards,
+    rewards: [...(state.clientConfig.guideAssignment?.actions || []), ...unnamedActions.values()]
+      .filter((action) => action.patch?.manualToggle),
+    waiting: state.clientConfig.guideLogPending,
+  };
   if (pendingLogin()) {
     const previous = unnamedActions.get('quest');
-    const moves = previous?.moves || [];
-    moves.push({ delta, zone: state.currentZoneUnconfirmed ? (guide?.name || state.currentZone || null) : '' });
+    const moves = [...(previous?.moves || []), click];
     unnamedActions.set('quest', { moves, patch: { ...previous?.patch, ...move.patch } });
     await persistUnnamedActions();
   } else {
-    await saveActiveCharProgress(move.patch, { charKey: getActiveCharKey() || getManualCharKey() });
+    await saveActiveCharProgress({ ...move.patch, guideMove: click }, { charKey: getActiveCharKey() || getManualCharKey() });
   }
   renderZoneGuideWidget();
   if (move.step) showToast('Quest Step Updated', 'Active Quest: Act ' + move.step.act + ' · ' + move.step.name);
@@ -1585,7 +1612,8 @@ function renderPoE2GuideView() {
         const scopeLabel = includeHistory ? ' including earlier finds for ' + res.historyOwner
           : res.filteredByCharacter && charName ? ' for ' + charName : '';
         const finds = mergeVerisiumRecords(includeHistory ? res.history : {}, res.detected || {});
-        const count = (status) => Object.keys(finds).filter((id) => finds[id].status === status && saved[id]?.status === status).length;
+        const count = (status) => Object.keys(finds).filter((id) => finds[id].status === status
+          && saved[id]?.status !== 'manual_off' && VERISIUM_STATUS_RANK[saved[id]?.status] >= VERISIUM_STATUS_RANK[status]).length;
         const autoCount = count('auto');
         const visitedCount = count('visited');
         const visitedNote = visitedCount > 0 ? ` (+${visitedCount} visited zone${visitedCount === 1 ? '' : 's'})` : '';
@@ -7024,12 +7052,22 @@ async function init() {
       $('ai-setup-status').classList.remove('hidden');
     }
   });
+  $('ai-ollama-url').addEventListener('input', () => {
+    if ($('ai-provider-select').value !== 'ollama') return;
+    state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
+    $('ai-fetch-models-btn').disabled = false;
+    $('ai-models-status').textContent = '';
+    $('ai-setup-status').textContent = '';
+    delete state.providerModelsCache.ollama;
+  });
   $('ai-test-btn').addEventListener('click', async () => {
     $('ai-test-btn').disabled = true;
     $('ai-setup-status').textContent = 'Testing connection...';
     $('ai-setup-status').classList.remove('hidden');
+    const provider = $('ai-provider-select').value;
+    const baseUrl = $('ai-ollama-url').value.trim();
+    const current = () => provider === $('ai-provider-select').value && (provider !== 'ollama' || baseUrl === $('ai-ollama-url').value.trim());
     try {
-      const provider = $('ai-provider-select').value;
       const rawKey = $('ai-api-key-input').value.trim();
       const model = $('ai-model-select').value;
       const res = await localFetch('/api/providers/test', {
@@ -7038,13 +7076,14 @@ async function init() {
           provider,
           apiKey: rawKey || '__KEEP__',
           model,
-          baseUrl: $('ai-ollama-url').value.trim(),
+          baseUrl,
         }),
       });
-      $('ai-setup-status').textContent = `✓ Connected (${res.provider} / ${res.model}): ${res.reply}`;
+      if (current()) $('ai-setup-status').textContent = `✓ Connected (${res.provider} / ${res.model}): ${res.reply}`;
     } catch (err) {
-      $('ai-setup-status').textContent = `Connection failed: ${err.message}`;
+      if (current()) $('ai-setup-status').textContent = `Connection failed: ${err.message}`;
     } finally {
+      if (!current() && $('ai-setup-status').textContent === 'Testing connection...') $('ai-setup-status').textContent = '';
       $('ai-test-btn').disabled = false;
     }
   });

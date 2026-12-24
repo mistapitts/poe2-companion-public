@@ -91,7 +91,7 @@ function normalizeModTemplate(rawLine) {
   let value = null;
   if (numbers.length === 1) {
     value = numbers[0];
-  } else if (numbers.length === 2 && /to\s+#/i.test(template)) {
+  } else if (numbers.length === 2 && /#%?\s+to\s+\+?#/i.test(template)) {
     value = Number(((numbers[0] + numbers[1]) / 2).toFixed(1));
   } else if (numbers.length > 0) {
     value = numbers[0];
@@ -885,6 +885,7 @@ module.exports = {
   isSafeWaystoneRegex,
   normalizeRawPoeItemText,
   normalizeModTemplate,
+  suggestedMinimum,
   parseStackCount,
   evaluateItemCraftAndValue,
   DEFAULT_DANGER_MODS,
