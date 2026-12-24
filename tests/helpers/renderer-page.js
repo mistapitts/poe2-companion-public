@@ -444,7 +444,7 @@ async function openPage(t, { answers = {}, ai = [], settings = null, storage = n
   const ipcRenderer = {
     invoke: (channel, payload) => ask({ name: channel, body: structuredClone(payload) }, () => app.invoke(channel, structuredClone(payload)))
       .then((value) => structuredClone(value), (error) => { throw new Error(`Error invoking remote method '${channel}': ${error}`); }),
-    send: (channel, payload) => { page.log.push({ name: channel, body: structuredClone(payload) }); app.send(channel, structuredClone(payload)); },
+    send: (channel, payload, ...args) => { page.log.push({ name: channel, body: structuredClone(payload) }); app.send(channel, structuredClone(payload), ...structuredClone(args)); },
     on: (channel, fn) => { listeners.set(channel, [...(listeners.get(channel) || []), fn]); },
   };
   const deliver = ({ channel, payload }) => {

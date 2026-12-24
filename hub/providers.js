@@ -110,22 +110,7 @@ function ensureDataUrl(b64, mime = 'image/png') {
   return `data:${mime};base64,${s}`;
 }
 
-/** "127.0.0.1:11434", "http://localhost:11434/" and Ollama's own ".../api" all mean the server that answers under /v1. */
-function localServerBaseUrl(rawUrl) {
-  const typed = String(rawUrl || '').trim().replace(/\/+$/, '') || PROVIDERS.ollama.defaultBaseUrl;
-  const url = /^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `http://${typed}`;
-  const endpoint = /\/(?:chat\/completions|models)$/i;
-  if (endpoint.test(url)) {
-    const root = url.replace(endpoint, '');
-    // Preserve explicit proxy paths. Keep the conventional shorthand for desktop installs.
-    if (/^https?:\/\/[^/]+:1234$/i.test(root)) return root + '/v1';
-    if (!/^https?:\/\//i.test(typed) && /^https?:\/\/[^/]+:11434(?:\/api)?$/i.test(root)) return root.replace(/\/api$/i, '') + '/v1';
-    return root;
-  }
-  if (/^https?:\/\/[^/]+\/api$/i.test(url) || /\/api\/(?:chat|generate|tags)$/i.test(url)) return url.replace(/\/api(?:\/[^/]+)?$/i, '/v1');
-  if (/^https?:\/\/[^/]+$/i.test(url)) return url + '/v1';
-  return url;
-}
+const { localServerBaseUrl } = require('./local-server-url');
 
 function nativeOllamaBase(base) {
   return base.replace(/\/(?:v1|api)$/i, '') + '/api';

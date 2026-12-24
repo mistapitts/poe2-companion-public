@@ -125,7 +125,7 @@ function takeTicket(kind) {
 
 // Some answers of the main process are the saved settings alone, without what it works out from them.
 const WORKED_OUT_CONFIG_FIELDS = [
-  'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
+  'guideOffline', 'guideVisits', 'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
   'effectiveHotkeys', 'effectiveHotkeyDisplays', 'hotkeyErrors',
 ];
 function adoptClientConfig(next) {
@@ -929,6 +929,7 @@ function getShownCharacterName() {
 }
 
 function getManualCharKey() {
+  if (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) return getLoadedBuildCharacterName().toLowerCase();
   return getShownCharacterName().toLowerCase() || 'default';
 }
 
@@ -1046,14 +1047,22 @@ let loginGeneration = 0;
 // The last known character is a read-only starting point until this login is identified.
 // Offline builds without a game session still own their manual edits immediately.
 function pendingLogin() {
+  if (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) return false;
   return state.autoCharacterUnverified && Boolean(state.clientConfig?.guideSession);
 }
 
 async function persistUnnamedActions(click) {
   const session = state.clientConfig.guideSession;
-  const actions = [...unnamedActions.values()];
   try {
     if (click && !click.waiting) click.visitOffset = (await api.guideClickOffset()) ?? click.visitOffset;
+    if (session !== state.clientConfig.guideSession) return;
+    // The offset round trip can finish after a newer reward edit, or after
+    // confirmation reloaded the queue from disk before this click was saved.
+    const actions = [...unnamedActions.values()];
+    if (click && !actions.some((action) => action.moves?.some((move) => move.id === click.id))) {
+      actions.push({ moves: [click] });
+    }
+    if (!actions.length) return;
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
@@ -1075,14 +1084,26 @@ function restoreUnnamedActions() {
   }
 }
 
-function progressInZone(progress, guide) {
-  if (!progress.questProgressOrder && !progress.manualStepOrder && !progress.visitedZones?.length) return progress;
-  if (!guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(guide.name.toLowerCase())) return progress;
-  const saved = progress.manualStepOrder || progress.questProgressOrder || Math.max(0,
-    ...(progress.visitedZones || []).map((name) => findCampaignZoneByName(name)?.stepOrder || 0));
-  if (guide.stepOrder <= saved) return progress;
-  return { ...progress, manualStepOrder: null, questProgressOrder: guide.stepOrder,
-    visitedZones: [...(progress.visitedZones || []), guide.name] };
+// Replay visits in log order, including towns and optional branches. They
+// affect routing even when they cannot advance the main campaign step.
+const settledVisits = new Set();
+function replayVisits(base, visits, start = 0, end = visits.length) {
+  const progress = { ...base, visitedZones: [...(base?.visitedZones || [])] };
+  for (let i = start; i < end; i++) {
+    const visit = visits[i];
+    const guide = findCampaignZoneByName(visit.zone);
+    const name = guide?.name || visit.zone;
+    progress.visitedZones = [...progress.visitedZones.filter((z) => z !== name), name];
+    if (!guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(name.toLowerCase())) continue;
+    const saved = progress.manualStepOrder || progress.questProgressOrder || 0;
+    const elapsed = i + 1 < end ? visits[i + 1].at - visit.at : 0;
+    if (saved && !settledVisits.has(visit.offset) && !(visit.at && elapsed >= QUEST_DWELL_MS)) continue;
+    if (guide.stepOrder > saved) {
+      progress.manualStepOrder = null;
+      progress.questProgressOrder = guide.stepOrder;
+    }
+  }
+  return progress;
 }
 
 function visitBoundary(visits, click) {
@@ -1099,31 +1120,33 @@ function visitBoundary(visits, click) {
 async function assignUnnamedActions(name, zonesSinceLogin = []) {
   if (!isRealCharacterName(name) || !unnamedActions.size) return;
   const key = name.trim().toLowerCase();
-  const saved = state.clientConfig?.characterProgress?.[key];
+  // A delayed click can arrive after confirmation recorded later travel.
+  // Replay the first unclaimed move against the pre-confirmation step.
+  const baseline = state.guideBaseline;
+  const saved = baseline?.session === state.clientConfig.guideSession && baseline.key === key
+    && !state.clientConfig.guideAssignment?.actions?.some((action) => action.moves)
+    ? baseline.progress : state.clientConfig?.characterProgress?.[key];
   const questPatch = {};
   const visits = state.clientConfig?.guideVisits || zonesSinceLogin.map((zone) => ({ zone }));
   const moves = unnamedActions.get('quest')?.moves || [];
   let cursor = 0;
-  const advance = (guide) => {
-    const progress = { ...saved, ...questPatch };
-    const next = progressInZone(progress, guide);
-    if (next !== progress) Object.assign(questPatch, { manualStepOrder: null, questProgressOrder: next.questProgressOrder });
+  const advance = (end) => {
+    const next = replayVisits({ ...saved, ...questPatch }, visits, cursor, end);
+    for (const field of ['visitedZones', 'manualStepOrder', 'questProgressOrder']) {
+      if (next[field] !== undefined) questPatch[field] = next[field];
+    }
   };
-  for (const [i, click] of moves.entries()) {
+  for (const click of moves) {
     const { delta, zone, owner, checkedRewards, rewards } = click;
     const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
     const end = visitBoundary(visits, click);
-    if (i || guide?.isTown) {
-      for (const visit of visits.slice(cursor, end)) advance(findCampaignZoneByName(visit.zone));
-    } else advance(guide);
+    advance(end);
     cursor = Math.max(cursor, end);
     const base = progressWithPendingRewards(saved, rewards);
     if (owner === key && checkedRewards) base.checkedRewards = checkedRewards;
     Object.assign(questPatch, questMove(delta, { ...base, ...questPatch }, guide)?.patch);
   }
-  if (moves.length) {
-    for (const visit of visits.slice(cursor)) advance(findCampaignZoneByName(visit.zone));
-  }
+  if (moves.length) advance(visits.length);
   unnamedActions.clear();
   try {
     const session = state.clientConfig.guideSession;
@@ -1154,6 +1177,7 @@ function applyCharacterUpdate(update) {
   const { startedOver = false, zonesSinceLogin = [], newLogin = false, clearZone = false, ...ch } = update || {};
   if (newLogin || !ch.name || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
     loginGeneration++;
+    if (newLogin || ch.reason === 'character-select') settledVisits.clear();
     state.currentZoneUnconfirmed = false;
   }
   restoreUnnamedActions();
@@ -1195,6 +1219,10 @@ function applyCharacterUpdate(update) {
   }
   if (!state.autoCharacterUnverified) {
     const moves = unnamedActions.get('quest')?.moves;
+    if (wasUnverified) {
+      const key = ch.name.trim().toLowerCase();
+      state.guideBaseline = { key, session: state.clientConfig.guideSession, progress: state.clientConfig.characterProgress?.[key] };
+    }
     if (moves?.length) {
       // Confirmation repeats the current zone. A manual Back there has
       // already cancelled its automatic advance for this visit.
@@ -1220,10 +1248,12 @@ function recordZonesSinceLogin(names, includeProgress) {
   if (!zones.length) return;
   for (const zone of zones) noteReachedAct(zone.act);
   const patch = { visitedZones: zones.map((zone) => zone.name) };
-  if (includeProgress && (zones.at(-1).isTown || /hideout/i.test(zones.at(-1).name))) {
+  if (includeProgress) {
     const saved = getActiveCharProgress();
-    const reached = zones.reduce(progressInZone, saved);
-    if (reached !== saved) Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: null });
+    const reached = replayVisits(saved, state.clientConfig.guideVisits || state.pendingVisits || []);
+    if (reached.questProgressOrder && reached.questProgressOrder !== saved.questProgressOrder) {
+      Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: reached.manualStepOrder });
+    }
   }
   patchCharProgressAtomic(getActiveCharKey(), patch).then(() => {
     renderZoneGuideWidget();
@@ -1254,16 +1284,13 @@ function getActiveCharProgress() {
   const key = getActiveCharKey() || getManualCharKey() || 'default';
   const map = state.clientConfig?.characterProgress || {};
   const base = pendingLogin() ? (key === 'default' ? null : map[key]) : getUnnamedProgressFor(key) || map[key];
-  let progress = progressWithPendingRewards(base);
-  const quest = unnamedActions.get('quest');
+  let progress = progressWithPendingRewards(base, pendingLogin() ? unnamedActions.values() : []);
+  const quest = pendingLogin() && unnamedActions.get('quest');
   if (quest) Object.assign(progress, quest.patch);
   if (pendingLogin() && state.currentZoneUnconfirmed) {
     const visits = state.pendingVisits || [];
     const click = quest?.moves.at(-1);
-    if (click || state.currentZoneGuide?.isTown) {
-      const start = click ? visitBoundary(visits, click) : 0;
-      for (const { zone } of visits.slice(start)) progress = progressInZone(progress, findCampaignZoneByName(zone));
-    } else progress = progressInZone(progress, state.currentZoneGuide);
+    progress = replayVisits(progress, visits, click ? visitBoundary(visits, click) : 0);
   }
   return progress;
 }
@@ -1422,7 +1449,7 @@ async function nudgeQuestStep(delta) {
   if (pendingLogin()) {
     const previous = unnamedActions.get('quest');
     const moves = [...(previous?.moves || []), click];
-    unnamedActions.set('quest', { moves, patch: { ...previous?.patch, questProgressOrder: progress.questProgressOrder, ...move.patch } });
+    unnamedActions.set('quest', { moves, patch: { ...previous?.patch, visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder, ...move.patch } });
     await persistUnnamedActions(click);
   } else {
     await saveActiveCharProgress({ ...move.patch, guideMove: click }, { charKey: getActiveCharKey() || getManualCharKey() });
@@ -1578,6 +1605,7 @@ function renderPoE2GuideView() {
         manualToggle: { rewardId, checked: Boolean(checked) },
       }, { confirmed: !wasPending });
       renderPoE2GuideView();
+      renderZoneGuideWidget();
     },
     onToggleVerisium: async (entryId, checked) => {
       await toggleVerisiumEntryAtomic(entryId, checked, { scopeKey: scopeKeyAtStart, confirmed: !wasPending });
@@ -1777,7 +1805,10 @@ function renderZoneGuideWidget() {
     const drops = g.chaseDrops.map((d) => `<div>★ ${escapeHtml(d)}</div>`).join('');
     parts.push(`<div class="chase-drop-banner"><strong>🔥 SPECIAL BOSS DROP MAP — ${escapeHtml(g.bossName || g.name)}</strong>${drops}</div>`);
   }
-  if (g?.verisiumNote) {
+  if (g && opts.showRewardsAdvisor !== false) {
+    parts.push(window.POE2_GUIDE.renderQuestDrops(g, getActiveCharProgress(), getVerisiumProgress()));
+  }
+  if (g?.verisiumNote && (!g.questDrops?.some((drop) => drop.verisiumId) || opts.showRewardsAdvisor === false)) {
     const vId = VERISIUM_ZONE_TO_ID[String(g.name || '').toLowerCase()];
     const { [vId]: vRec, v_a4_vault: vault } = getVerisiumProgress();
     const isDone = (rec) => ['auto', 'verified', 'manual'].includes(rec?.status);
@@ -1850,13 +1881,14 @@ function renderZoneGuideWidget() {
   }
 
   const visibleRewards = (g?.rewards || []).filter((r) => {
+    if (g.questDrops?.some((drop) => drop.rewardId === r.id || drop.pickupId === r.id)) return false;
     if (smart.isRevisitingEarlier && !r.permanent) return false;
     return true;
   });
   if (g && opts.showRewardsAdvisor !== false && visibleRewards.length) {
     const items = visibleRewards
       .map((r) => {
-        const cls = r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
+        const cls = getActiveCharProgress().checkedRewards.includes(r.id) ? 'quest-drop done' : r.permanent ? 'permanent' : r.priority === 'skip' ? 'skip' : '';
         const icon = r.permanent ? '★ ' : r.priority === 'skip' ? '↷ ' : '• ';
         return `<div class="reward-item ${cls}"><strong>${icon}${escapeHtml(r.target)}:</strong> ${escapeHtml(r.reward)}</div>`;
       })
@@ -2391,7 +2423,7 @@ function closeFeedbackReviewModal() {
   $('feedback-review-modal')?.classList.add('hidden');
 }
 
-function closeModal(keepInteractive = false) {
+function closeModal(keepInteractive = false, dismissToGame = true) {
   closeFeedbackReviewModal();
   if (legalModalVisible('legal-document-modal')) closeLegalDocument();
   $('voice-dictation-notice').classList.add('hidden');
@@ -2402,7 +2434,7 @@ function closeModal(keepInteractive = false) {
   stopDictationOnLeave();
   lastHudOverInteractive = false;
   if (!keepInteractive && !state.hudEditMode && !state.tutorialOpen) {
-    api.setInteractive(false);
+    api.setInteractive(false, dismissToGame);
     reconcileHudHoverPassthrough();
   }
 }
@@ -4376,12 +4408,14 @@ function renderModelDropdown() {
   const select = $('ai-model-select');
   const filter = ($('ai-model-filter').value || '').trim().toLowerCase();
   const providerId = $('ai-provider-select').value;
-  if (providerId === 'ollama') state.modelServer = ollamaUrl();
-  const newServer = providerId === 'ollama' && state.modelServer !== ollamaUrl(state.hubSettings?.ollamaBaseUrl || '');
-  const savedModel = newServer ? state.providerModelsCache.ollama?.[0]?.id || ''
-    : state.hubSettings?.keyStatus?.[providerId]?.model || (state.hubSettings?.aiProvider === providerId && state.hubSettings.aiModel)
+  if (providerId === 'ollama') state.modelServer = localServerKey(ollamaUrl());
+  const newServer = providerId === 'ollama' && state.modelServer !== localServerKey(state.hubSettings?.ollamaBaseUrl);
+  const savedModel = state.hubSettings?.keyStatus?.[providerId]?.model || (state.hubSettings?.aiProvider === providerId && state.hubSettings.aiModel)
       || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
-  const currentModel = (isEdited('ai-model-select') && select.value) || savedModel;
+  const desired = (isEdited('ai-model-select') && select.value) || savedModel;
+  const available = state.providerModelsCache.ollama;
+  const currentModel = providerId === 'ollama' && newServer && !available?.some((m) => m.id === desired)
+    ? available?.[0]?.id || '' : desired;
 
   const list = (state.providerModelsCache[providerId] || []).filter((m) => {
     if (!filter) return true;
@@ -4429,6 +4463,13 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
     });
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
+    if (provider === 'ollama') {
+      const ids = new Set(state.providerModelsCache.ollama.map((m) => m.id));
+      for (const fk of AI_FEATURES) {
+        const field = $('ai-ov-' + fk + '-model');
+        if (field.value && !ids.has(field.value.trim())) field.value = '';
+      }
+    }
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
     syncInlineBuildCouncilControls();
@@ -4694,6 +4735,12 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
+    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama
+        && !state.providerModelsCache.ollama.some((m) => m.id === slotObj.model)) {
+      const preferred = $('ai-provider-select').value === 'ollama' ? selectedAiModel() : defaultModelForProvider('ollama');
+      const available = state.providerModelsCache.ollama;
+      slotObj.model = available.some((m) => m.id === preferred) ? preferred : available[0]?.id || '';
+    }
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
   }
@@ -4879,6 +4926,7 @@ function collectModelCouncilFromEditor() {
 async function saveAiSettings() {
   const chosenProvider = $('ai-provider-select').value;
   const serverEdited = chosenProvider === 'ollama' && isEdited('ai-ollama-url');
+  const catalog = chosenProvider === 'ollama' && state.providerModelsCache.ollama?.map((m) => m.id);
   const isPlatformEdited = serverEdited || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
   const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
@@ -4886,6 +4934,7 @@ async function saveAiSettings() {
     const override = {};
     if (isEdited(`ai-ov-${fk}-model`)) {
       override.model = $(`ai-ov-${fk}-model`).value.trim();
+      if (catalog && !catalog.includes(override.model)) override.model = '';
       if (override.model) override.provider = chosenProvider;
     }
     if (isEdited(`ai-ov-${fk}-effort`)) override.effort = $(`ai-ov-${fk}-effort`).value;
@@ -4900,6 +4949,7 @@ async function saveAiSettings() {
     ...(isPlatformEdited && (!serverEdited || $('ai-model-select').value) ? { aiModel: selectedAiModel() } : {}),
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
+    ...(catalog ? { ollamaModels: catalog, ollamaModelsUrl: ollamaUrl() } : {}),
     ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: ollamaUrl() } : {}),
     ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
     ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
@@ -5144,7 +5194,7 @@ function clearAutoPriceCard() {
   for (const id of ['price-auto-bands', 'price-auto-mode', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-open-btn', 'price-auto-comps-wrap']) {
     $(id)?.classList.add('hidden');
   }
-  for (const id of ['price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode']) {
+  for (const id of ['price-auto-disclosure', 'price-auto-chassis', 'price-auto-unique-ceiling', 'price-auto-drivers', 'price-auto-comps', 'price-auto-status', 'price-auto-confidence', 'price-auto-mode']) {
     const node = $(id);
     if (node) node.textContent = '';
   }
@@ -5188,7 +5238,7 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   const broadened = meta.usedRelaxedFallback === true || meta.usedCoreFallback === true || meta.usedOnlineFallback === true || Boolean(meta.rateLimitNote);
   const available = ['fastSellEx', 'fastSellDiv', 'fairMarketEx', 'fairMarketDiv', 'patientAskEx', 'patientAskDiv']
     .some(key => typeof band[key] === 'number' && Number.isFinite(band[key]) && band[key] >= 0);
-  const level = !available ? 'red' : reportedLevel === 'green' && broadened ? 'amber' : reportedLevel;
+  const level = !available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback ? 'red' : reportedLevel === 'green' && broadened ? 'amber' : reportedLevel;
   const sample = Number(confidence.sampleSize);
   const effective = Number(confidence.effectiveSampleSize);
   const parts = [league, meta.fromCache ? 'Cached estimate' : 'Live Trade estimate', confidence.reason];
@@ -5196,13 +5246,28 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   if (Number.isFinite(effective) && effective !== sample) parts.push(`${effective} effective sample after weighting`);
   if (Number.isFinite(meta.totalFound)) parts.push(`${meta.totalFound} total matches`);
   if (!meta.fromCache && Number.isFinite(meta.probesUsed) && meta.probesUsed > 0) parts.push(`${meta.probesUsed} search${meta.probesUsed === 1 ? '' : 'es'}`);
-  if (meta.usedCoreFallback === true) parts.push('Core-only comparable search');
+  if (meta.usedCoreFallback === true) parts.push('Base item comparison');
   if (meta.usedRelaxedFallback === true) parts.push('Broader comparable search');
   if (!available) parts.push('Price estimate unavailable');
   if (meta.rateLimitNote) parts.push(meta.rateLimitNote);
   const cooldown = autoPriceCooldownText(rateLimit);
   if (cooldown) parts.push(cooldown);
   showAutoPriceStatus(level, parts.filter(Boolean).join(' · '));
+  const disclosure = $('price-auto-disclosure');
+  if (autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
+    const warning = !available ? 'No matching listings found.'
+      : autoPrice.baseOnlyFallback ? 'Base price only. No item modifiers were checked.'
+      : 'No exact matches. This estimate uses a broader search.';
+    appendPriceAutoText(disclosure, 'strong', meta.statCatalogUnavailable
+      ? 'Trade could not load modifier details. ' + warning : warning, 'price-match-warning');
+  }
+  for (const [label, rows] of [['Checked in this price', autoPrice.includedCriteria],
+    ['Not included in this price', autoPrice.excludedModifiers]]) {
+    if (!rows?.length) continue;
+    appendPriceAutoText(disclosure, 'strong', label);
+    appendPriceAutoText(disclosure, 'div', rows.join(' · '));
+  }
+  if (autoPrice.excludedModifiers?.length) appendPriceAutoText(disclosure, 'small', 'Review these in Manual Mod Check below.');
   const confidenceEl = $('price-auto-confidence');
   if (confidenceEl && confidence.label && level === reportedLevel) confidenceEl.textContent = confidence.label;
 
@@ -5613,8 +5678,8 @@ function renderItemMods(item, craftEval) {
     const autoCheck =
       !isUnique &&
       !item.isWaystone &&
-      eligibleMod(mod) &&
-      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3);
+      (mod.tradeStatOption != null || (eligibleMod(mod) &&
+      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3)));
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
       <span class="mod-tag ${mod.type}">${row.dataset.tag}</span>
@@ -5682,6 +5747,7 @@ async function runTradeSearch() {
     const maxEl = document.querySelector(`.mod-max[data-mod-idx="${idx}"]`);
     return {
       tradeStatId: mod.tradeStatId,
+      tradeStatOption: mod.tradeStatOption,
       enabled: Boolean(cb && cb.checked),
       min: minEl ? minEl.value : '',
       max: maxEl ? maxEl.value : '',
@@ -6517,7 +6583,10 @@ async function init() {
         return;
       }
     }
-    closeModal();
+    // The document-level transparent-window failsafe must not send a second
+    // dismissal and invalidate this click's pending focus return.
+    e.stopPropagation();
+    closeModal(false, true);
   });
   $('tutorial-shell').addEventListener('mousedown', (e) => { if (e.target === $('tutorial-shell')) closeTutorial(true); });
 
@@ -7105,12 +7174,25 @@ async function init() {
     }
   });
   $('ai-ollama-url').addEventListener('input', () => {
-    if ($('ai-provider-select').value !== 'ollama' || state.modelServer === ollamaUrl()) return;
+    if ($('ai-provider-select').value !== 'ollama' || state.modelServer === localServerKey(ollamaUrl())) return;
     state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
     $('ai-fetch-models-btn').disabled = false;
     $('ai-models-status').textContent = '';
     $('ai-setup-status').textContent = '';
     delete state.providerModelsCache.ollama;
+    for (const fk of AI_FEATURES) {
+      const field = $('ai-ov-' + fk + '-model');
+      field.value = '';
+      clearEdits($('ai-direct-panel'), [field]);
+    }
+    for (const [i, slot] of (state._draftCouncilSlots || []).entries()) {
+      if (slot.provider !== 'ollama') continue;
+      slot.model = '';
+      for (const suffix of ['model', 'model-custom']) {
+        const field = $('ai-council-slot-' + i + '-' + suffix);
+        if (field) field.value = '';
+      }
+    }
     clearEdits($('ai-direct-panel'), [$('ai-model-select')]);
     renderModelDropdown();
   });
@@ -7632,7 +7714,7 @@ async function init() {
   });
   api.onForceCloseModal?.(() => {
     closeFeedbackReviewModal();
-    if (state.modalOpen) closeModal();
+    if (state.modalOpen) closeModal(false, false);
     if (state.hudEditMode) setHudEditMode(false);
     if (state.tutorialOpen) interruptTutorial();
   });
@@ -7654,6 +7736,14 @@ async function init() {
     // A window that was opened in town did not pause the game. By now the player can be outside.
     if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
     loadZoneGuide(zone);
+    if (visitOffset != null && pendingLogin()) {
+      const generation = state.questDwellGen;
+      state.questAdvanceTimer = setTimeout(() => {
+        if (generation !== state.questDwellGen || visitOffset !== state.guideVisitOffset) return;
+        settledVisits.add(visitOffset);
+        renderZoneGuideWidget();
+      }, QUEST_DWELL_MS);
+    }
   });
   if (api.onPanelState) {
     api.onPanelState(({ open }) => {

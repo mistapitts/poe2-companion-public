@@ -143,9 +143,8 @@ test('RC23 What-If and Planner use the equipped Lineage limit after a swap and i
   assert.deepEqual(gained.unapplied, []);
   assert.equal(gained.exportedXml.match(/nameSpec="[^"]*Radiance"/g)?.length, 2);
   const dropped = await simulate(gained.exportedXml, [], { slot: 'Helmet', itemText: 'Rarity: RARE\nStorm Crown\nIron Crown\nImplicits: 0\n+40 to maximum Life' });
-  // A gear-only update must still save the new helmet, even with existing duplicates.
-  assert.match(dropped.exportedXml, /Storm Crown/);
-  assert.equal(dropped.exportedXml.match(/nameSpec="[^"]*Radiance"/g)?.length, 2);
+  assert.match(dropped.exportErr, /Lineage/);
+  assert.ok(!dropped.exportedXml);
 });
 
 test('RC23 full Spark cannot reserve the Lineage copy Arc can use', { skip }, async () => {

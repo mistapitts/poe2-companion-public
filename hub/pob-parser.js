@@ -1128,6 +1128,12 @@ for (const signature of require('./custom-affix-signatures.json')) {
   customAffixesByFirstLine.set(signature[0], choices);
 }
 
+// LocalIncreased*AndLife tiers in PoB2 0.27 Data/ModItem.lua, paired by tier.
+const defenceLifeTiers = [
+  [6, 13, 7, 10], [14, 20, 11, 19], [21, 26, 20, 25],
+  [27, 32, 26, 32], [33, 38, 33, 41], [39, 42, 42, 49],
+];
+
 function countHybridLines(lines) {
   let extra = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -1146,9 +1152,9 @@ function countHybridLines(lines) {
         const separateDefences = defence.test(flat) && defence.test(second);
         const separateResists = /^to maximum \w+ resistance$/.test(flat) && /^to \w+ resistance$/.test(second);
         const weaponRolls = flat === 'increased physical damage' && second === 'to accuracy rating';
-        // PoB2's highest local defence/Life hybrid rolls 42% and 49 Life.
         const separateLife = /^increased (?:armour|evasion(?: rating)?|energy shield)(?: and (?:evasion(?: rating)?|energy shield))?$/.test(flat) && second === 'to maximum life'
-          && (lines[i].roll > 42 || lines[i + 1]?.roll > 49);
+          && !defenceLifeTiers.some(([lo, hi, minLife, maxLife]) => lines[i].roll >= lo && lines[i].roll <= hi
+            && lines[i + 1]?.roll >= minLife && lines[i + 1]?.roll <= maxLife);
         if (resourcePair || sameDefence || separateDefences || separateResists || weaponRolls || separateLife) continue;
       }
       if (signature.length > length && signature.every((text, j) =>
@@ -3367,8 +3373,8 @@ const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|
 
 // A quantity requires a currency price. Material names can extend either
 // side of "Omen"/"Rune", but never across digits or other price clauses.
-const unitPrice = String.raw`~?[\d.]+k?\s*(?:${COST_CURRENCIES})\b`;
-const namedUnits = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?)\b(?:\s+[a-z'-]+){0,5}\s*(?:(?:at|for|@)\s*|\(\s*)${unitPrice}\s+each\b`;
+const unitPrice = String.raw`~?[\d.]+k?(?:\s*(?:[-–—]|to)\s*[\d.]+k?)?\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
+const namedUnits = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?)\b(?:\s+[a-z'-]+){0,5}\s*(?:(?:at|for|@)\s*|\(\s*)${unitPrice}(?:\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence))\b|(?=\s*(?:[),;+]|$)))`;
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
 const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${namedUnits}|${directUnits})`, 'gi');
 const materialUnits = new RegExp(String.raw`\b(?:${namedUnits}|${directUnits})`, 'i');
@@ -3393,7 +3399,7 @@ function readCostParts(raw) {
   return [...cuts, [text.length, text.length]].map(([end], i) => text.slice(i ? cuts[i - 1][1] : 0, end).trim()).filter((part) => /[a-z\d]/i.test(part)).map((whole) => {
     const part = whole.split('(').length === whole.split(')').length ? whole : whole.replace(/[()]/g, '').trim();
     const units = part.match(materialUnits);
-    const times = Number(units?.[1] || units?.[2] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?!\s*[a-z])/i)?.[1] || 1);
+    const times = Number(units?.[1] || units?.[2] || part.match(/[a-z]\s+[x\u00d7]\s*(\d{1,2})\b(?=\s*(?:omens?|runes?|essences?)\b|\s*[^a-z\s]|$)/i)?.[1] || 1);
     const single = readCostText(part);
     const prices = [...(single ? [{ amount: single.amount, currency: single.currency }] : []), ...pricesInText(part, COST_CURRENCIES)].filter(({ amount }) => amount > 0).map((price) => ({ ...price, amount: price.amount * times }));
     if (prices.length) {
@@ -3402,7 +3408,7 @@ function readCostParts(raw) {
       return { text: part, prices, isOpen };
     }
     const isZero = (/^\W*0+(?:\.0+)?(?![\d.])/.test(part) || pricesInText(part, COST_CURRENCIES).some((p) => p.amount === 0)) && !/[1-9]/.test(part.replace(/\b(?:ilvl|item level)\s*:?\s*\d+\b/gi, ''));
-    const isCalledFree = isZero || (/\bfree\b|\bno cost\b|\bcosts? nothing\b/i.test(part) && !/\d/.test(part));
+    const isCalledFree = isZero || (/\bfree\b|\bno cost\b|\bcosts? nothing\b/i.test(part) && !/\d/.test(part.replace(/\b(?:ilvl|item level)\s*:?\s*\d+\b/gi, '')));
     return { text: part, isFree: isCalledFree && !UNCLEAR_COST_RE.test(part), isUnclear: isCalledFree && UNCLEAR_COST_RE.test(part) };
   });
 }
@@ -3472,13 +3478,23 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
    * crafting", and `unknown` are the parts without a price. `cost` is all of it, or NaN if that cannot be said.
    */
   const readPlannedPrices = (item) => {
-    const raw = withoutConversions(item.estimatedCost).trim();
+    // A parenthesized subtotal can repeat an already priced material.
+    const raw = withoutConversions(item.estimatedCost).trim().replace(
+      /\s*\(([\d.]+k?\s*[a-z]+(?: orbs?)?)\s+total for (runes?|omens?|essences?|crafting)\)$/i,
+      (whole, amount, material, at, source) => {
+        const parts = readCostParts(source.slice(0, at)).slice(1);
+        const named = parts.filter((part) => part.prices && new RegExp('\\b' + material + '\\b', 'i').test(part.text));
+        const stated = pricesInText(amount, COST_CURRENCIES)[0];
+        return named.length && stated && sumOf(named.map((part) => dearest(part.prices))) === inBudgetCurrency(stated) ? '' : whole;
+      });
     // A trailing total includes the purchase and all listed materials. Reserve only
     // the difference for crafting costs that were not individually priced.
-    const suffix = raw.match(/(?:[(=,]\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|~)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
-    const total = suffix && /\btotal\b/i.test(suffix[0]) && pricesInText(raw.slice(0, suffix.index), COST_CURRENCIES).length
+    const suffix = raw.match(/(?:[(=,]\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|~)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
+    const beforeTotal = suffix && raw.slice(0, suffix.index).trim().replace(/\s*\+$/, '').trim();
+    const materialSubtotal = /\b(?:runes?|omens?|essences?)\b[^+(),]*\b(?:for|at)\s*$/i.test(beforeTotal);
+    const total = suffix && !materialSubtotal && /\btotal\b/i.test(suffix[0]) && pricesInText(raw.slice(0, suffix.index), COST_CURRENCIES).length
       ? pricesInText(suffix[0], COST_CURRENCIES).at(-1) : null;
-    const text = withoutBreakdown(total ? raw.slice(0, suffix.index) : raw).trim();
+    const text = withoutBreakdown(total ? beforeTotal : raw).trim();
     const allParts = readCostParts(text);
     if (total) {
       const listed = sumOf(allParts.filter((part) => part.prices).map((part) => dearest(part.prices)));

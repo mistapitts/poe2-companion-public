@@ -661,16 +661,18 @@ async function isExternalSnipToolFocused(title, { allowProcessProbe = false } = 
   return false;
 }
 
-function setOverlayInteractive(interactive) {
+function setOverlayInteractive(interactive, dismissToGame = false) {
   const nextInteractive = Boolean(interactive);
   if (legalWelcomeActive || !acceptedServicesStarted) return;
   if (nextInteractive && !rendererReady) {
     return;
   }
+  const wasInteractive = modalOrEditInteractive;
   modalOrEditInteractive = nextInteractive;
   lastHoverAllowClick = false;
   focusCheckGen += 1;
   const opGen = focusCheckGen;
+  winInput.setInteractiveSession(opGen);
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const cfg = loadClientConfig();
   if (nextInteractive) {
@@ -691,46 +693,45 @@ function setOverlayInteractive(interactive) {
     if (wasExternalSnip) {
       try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
     }
-    const shouldRefocusPoe2 = returnFocusToPoe2OnClose;
+    const shouldRefocusPoe2 = returnFocusToPoe2OnClose || (wasInteractive && dismissToGame);
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
-    mainWindow.blur();
-    mainWindow.setFocusable(false);
     if (shouldRefocusPoe2) {
-      isFlushingFrame = true;
-      try {
+      const current = () => opGen === focusCheckGen && !modalOrEditInteractive && mainWindow && !mainWindow.isDestroyed();
+      const handoff = async () => {
+        // The helper reports the owner PID even for untitled windows. Unknown
+        // processes, including an Alt-Tab destination, must keep foreground.
+        const owner = await winInput.getForegroundOwner();
+        if (!current()) return false;
+        if (owner === 'game') return true;
+        if (owner !== 'shell' && owner !== String(process.pid)) return null;
+        return winInput.focusPoe2(opGen);
+      };
+      // Hand over before giving up foreground privilege. Verify again after
+      // hiding because Windows can briefly select the desktop during a blur.
+      handoff().catch(() => null).then((first) => {
+        if (!current()) return;
+        mainWindow.blur();
+        mainWindow.setFocusable(false);
         mainWindow.setAlwaysOnTop(false);
         if (mainWindow.isVisible()) mainWindow.hide();
-      } finally {
-        setTimeout(() => {
-          isFlushingFrame = false;
-        }, 120);
-      }
-      setTimeout(() => {
-        if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
-        winInput.getActiveWindowTitle().then((fgTitle) => {
-          if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
-          const cleanFg = String(fgTitle || '').trim();
-          if (!isPoe2GameTitle(cleanFg)) {
-            lastPoe2Focused = false;
-            if (cfg.onlyShowInPoe2 === false && !mainWindow.isDestroyed()) {
-              mainWindow.setAlwaysOnTop(true, 'screen-saver');
-              mainWindow.showInactive();
-            } else {
-              hideOverlayCompletely();
-            }
-            return;
-          }
-          lastPoe2Focused = true;
-          winInput.focusPoe2().finally(() => {
-            if (opGen !== focusCheckGen || !mainWindow || mainWindow.isDestroyed() || modalOrEditInteractive) return;
+        setTimeout(async () => {
+          if (!current()) return;
+          const focused = first !== null && Boolean(await handoff().catch(() => false));
+          if (!current()) return;
+          lastPoe2Focused = focused;
+          if (focused || cfg.onlyShowInPoe2 === false) {
             mainWindow.setAlwaysOnTop(true, 'screen-saver');
             mainWindow.showInactive();
-          });
-        }).catch(() => {});
-      }, 60);
-    } else if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
+          } else hideOverlayCompletely();
+        }, 60);
+      });
+      return;
+    }
+    mainWindow.blur();
+    mainWindow.setFocusable(false);
+    if (cfg.onlyShowInPoe2 !== false && !lastPoe2Focused) {
       hideOverlayCompletely();
     } else {
       flushOverlayWindowFrame();
@@ -1225,7 +1226,7 @@ function readAskHotkeys(hotkeys, customizedBefore) {
 function toPageConfig(cfg, keys) {
   return {
     ...cfg,
-    ...(cfg.guideEdits && logWatcher && { guideVisits: logWatcher.guideVisits }),
+    ...(logWatcher && { guideVisits: logWatcher.guideVisits, guideOffline: !logWatcher.filePath }),
     hotkeys: { ...cfg.hotkeys, priceCheck: keys.priceCheck },
     poe2WasdDetected: movesWithWasd,
     effectivePriceCheckHotkey: keys.priceCheck,
@@ -1675,6 +1676,7 @@ function recoverPage(reason) {
   externalTradeHandoff = false;
   externalSnipActive = false;
   focusCheckGen += 1;
+  winInput.setInteractiveSession(focusCheckGen);
   hideOverlayCompletely();
   pageRestarts = pageRestarts.filter((at) => Date.now() - at < PAGE_RESTART_WINDOW_MS);
   if (pageRestarts.length >= MAX_PAGE_RESTARTS) {
@@ -1713,10 +1715,11 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     // Chromium omits switches from launchItems.args. Windows can also
     // disable the registered command independently in Task Manager.
-    const registeredItem = (items) => items?.find((item) =>
-      (item.executablePath || item.path)?.toLowerCase() === exePath.toLowerCase());
+    const registeredItem = ({ launchItems, openAtLogin }) => launchItems?.find((item) =>
+      (item.executablePath || item.path)?.toLowerCase() === exePath.toLowerCase()
+      && (item.args?.length ? item.args.length === 1 && item.args[0] === '--autostart' : openAtLogin));
     if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
-      const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).launchItems);
+      const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }));
       if (existing) return refreshPath || existing.enabled !== false;
     }
     app.setLoginItemSettings({
@@ -1728,7 +1731,7 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     if (process.platform === 'win32') {
       const { openAtLogin, launchItems } = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] });
       if (enabled && Array.isArray(launchItems)) {
-        const item = registeredItem(launchItems);
+        const item = registeredItem({ launchItems, openAtLogin });
         if (!item || item.enabled === false) {
           if (item) appliedAutoStart = true;
           return false;
@@ -2125,7 +2128,7 @@ function registerAcceptedRuntimeIpc() {
     registerPrimaryHotkeys(cfg);
     if (!focusPollTimer) armFocusPoll(cfg);
   });
-  ipcMain.on('overlay:set-interactive', (_e, interactive) => setOverlayInteractive(interactive));
+  ipcMain.on('overlay:set-interactive', (_e, interactive, dismissToGame) => setOverlayInteractive(interactive, dismissToGame === true));
   ipcMain.on('overlay:hover-passthrough', (_e, allowClick) => setHoverPassthrough(allowClick));
   ipcMain.on('overlay:log-action', (_e, payload) => {
     if (!payload || !diagLog) return;
@@ -2514,18 +2517,26 @@ function registerAcceptedRuntimeIpc() {
         edits.actions = recoveredGuideActions(edits.actions, false);
         if (prevCfg.guideEdits?.session === edits.session) edits.actions.unshift(...prevCfg.guideEdits.actions);
       }
-      // A delayed renderer save can contain clicks already claimed at level-up.
-      const assigned = prevCfg.guideAssignment;
-      if (assigned && assigned.session === edits.session) {
-        const claimed = new Set(assigned.actions.flatMap((action) => action.moves || []).map((move) => move.id).filter(Boolean));
-        edits.actions = edits.actions.flatMap((action) => {
-          if (!action.moves) return [action];
-          const moves = action.moves.filter((move) => !claimed.has(move.id));
-          return moves.length ? [{ ...action, moves }] : [];
-        });
+      // A Next save can have been sent before a reward save that arrived
+      // first. A missing checkbox is not an uncheck (that has checked: false).
+      if (prevCfg.guideEdits?.session === edits.session && edits.actions.some((action) => action.moves)) {
+        const present = new Set(edits.actions.map((action) => action.patch?.manualToggle?.rewardId));
+        for (const action of prevCfg.guideEdits.actions) {
+          const id = action.patch?.manualToggle?.rewardId;
+          if (id && !present.has(id)) edits.actions.push(action);
+        }
       }
+      // A delayed snapshot may include both recovered and already claimed clicks.
+      const assigned = prevCfg.guideAssignment;
+      const claimed = new Set((assigned?.session === edits.session ? assigned.actions : [])
+        .flatMap((action) => action.moves || []).map((move) => move.id).filter(Boolean));
+      edits.actions = edits.actions.flatMap((action) => {
+        if (!action.moves) return [action];
+        const moves = action.moves.filter(({ id }) => !id || (!claimed.has(id) && claimed.add(id)));
+        return moves.length ? [{ ...action, moves }] : [];
+      });
       if (!edits.session || edits.session !== prevCfg.guideSession) delete safePatch.guideEdits;
-      else if (logWatcher.character && !edits.actions.some((action) => action.moves)) {
+      else if (!logWatcher.waitingForLog && logWatcher.character && !edits.actions.some((action) => action.moves)) {
         // The level-up may have overtaken the checkbox IPC. There may never be another.
         Object.assign(safePatch, assignGuideEdits(prevCfg, edits, logWatcher.character.name, null, edits.session));
       }

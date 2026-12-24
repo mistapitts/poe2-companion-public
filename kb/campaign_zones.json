@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-23T12:00:00.000Z",
+  "updatedAt": "2026-12-24T05:04:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -111,6 +111,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Runed Spikes",
+          "instructions": "Give Renly the three runed pieces from The Red Vale. Take the spikes to the Tree of Souls in The Grelwood to free the Hooded One."
+        }
       ]
     },
     {
@@ -184,6 +190,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Head of the Winter Wolf",
+          "instructions": "Defeat Beira and consume the head here for +10% permanent Cold Resistance.",
+          "rewardId": "a1_beira_cold"
+        }
       ]
     },
     {
@@ -248,7 +261,13 @@
         "maxroll",
         "mobalytics"
       ],
-      "noWaypoint": true
+      "noWaypoint": true,
+      "questDrops": [
+        {
+          "item": "Treacherous Ground",
+          "instructions": "Defeat the Devourer and report to Renly in Clearfell Encampment for an Uncut Support Gem."
+        }
+      ]
     },
     {
       "name": "The Grelwood",
@@ -256,7 +275,7 @@
       "areaLevel": 4,
       "stepOrder": 4,
       "questName": "The Mysterious Shade",
-      "requiredObjective": "Find the Tree of Souls (waypoint), talk to Una, then enter The Red Vale to collect the 3 Runed Spikes.",
+      "requiredObjective": "Find the Tree of Souls (waypoint), talk to Una, then collect the three runed pieces in The Red Vale. Renly in Clearfell Encampment turns them into Runed Spikes.",
       "nextZone": "The Red Vale",
       "exitTip": "Follow the main dirt paths to find the central Tree of Souls, then hug edges for The Red Vale & The Grim Tangle.",
       "questStages": [
@@ -335,7 +354,7 @@
       "areaLevel": 5,
       "stepOrder": 5,
       "questName": "Secrets in the Dark",
-      "requiredObjective": "Activate the 3 Runed Obelisks, defeat The Rust King, and collect all 3 Runed Girdles — return to Renly in town to forge the Runed Spikes, then use them on the 3 Runic Seals in The Grelwood.",
+      "requiredObjective": "Secrets in the Dark — Loot the three obelisks and defeat the Rust King. Renly in Clearfell Encampment makes Runed Spikes for the Tree of Souls in The Grelwood.",
       "nextZone": "The Grelwood",
       "exitTip": "Circle the outer perimeter clockwise to hit all 3 obelisks cleanly; portal to town/Grelwood after Rust King.",
       "bossTips": {
@@ -390,6 +409,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Runed Girdle, Runed Guard and Runed Skull Cap",
+          "instructions": "Loot the three obelisks and defeat the Rust King. Renly in Clearfell Encampment makes Runed Spikes for the Tree of Souls in The Grelwood."
+        }
       ]
     },
     {
@@ -506,6 +531,16 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Count Lachlann's Ring",
+          "instructions": "Defeat Lachlann and take the ring to Una in Clearfell Encampment to finish Sorrow Among Stones."
+        },
+        {
+          "item": "Knight's Sword",
+          "instructions": "Loot monsters and return the sword to the Knight's Grave here for an Orb of Alchemy and Hedge Knights."
+        }
       ]
     },
     {
@@ -570,6 +605,16 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Reforging Hammer",
+          "instructions": "Use the Blood Basin, defeat the Sanguar Acolyte and take the hammer to Varric in Clearfell Encampment for the Reforging Bench."
+        },
+        {
+          "item": "Draven's Memorial Key Piece",
+          "instructions": "Defeat Draven. Use both pieces at the Memorial Gate in Cemetery of the Eternals to reach Lachlann."
+        }
       ]
     },
     {
@@ -633,6 +678,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Asinia's Memorial Key Piece",
+          "instructions": "Defeat Asinia. Use both pieces at the Memorial Gate in Cemetery of the Eternals to reach Lachlann."
+        }
       ]
     },
     {
@@ -706,6 +757,18 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Book of Specialisation",
+          "instructions": "Defeat the Crowbell and use the book here for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a1_crowbell_sp"
+        },
+        {
+          "item": "Ritual altars",
+          "instructions": "Follow the rituals to Freythorn. Defeat the King in the Mists there and use the Gembloom Skull for +30 Spirit.",
+          "rewardId": "a1_king_spirit"
+        }
       ]
     },
     {
@@ -779,6 +842,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Gembloom Skull",
+          "instructions": "Clear the Ritual altars, defeat the King in the Mists and consume the skull for +30 Spirit. Return to Finn in Clearfell Encampment to finish Ominous Altars.",
+          "rewardId": "a1_king_spirit"
+        }
       ]
     },
     {
@@ -811,6 +881,13 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Una's Lute",
+          "instructions": "Search Una’s burnt hut. Return the lute to Una in Clearfell Encampment and use her book for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a1_unas_lute"
+        }
       ]
     },
     {
@@ -883,6 +960,17 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Blacksmith's Tools",
+          "instructions": "Take the Smithing Tools from Renly’s workshop to Renly in Clearfell Encampment for the Salvage Bench.",
+          "rewardId": "a1_salvage_bench"
+        },
+        {
+          "item": "Blank Rune",
+          "instructions": "Open the nearby Blacksmith’s Chest. Exchange the rune with Renly in Clearfell Encampment for a Lesser Rune."
+        }
       ]
     },
     {
@@ -992,6 +1080,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Candlemass' Essence",
+          "instructions": "Defeat Candlemass and consume the essence here for +20 permanent maximum Life.",
+          "rewardId": "a1_candlemass_life"
+        }
       ]
     },
     {
@@ -1094,6 +1189,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Horn of the Vastiri",
+          "instructions": "Give Zarka the Mastodon Tusks, Essence of Water and Flame Ruby. Sound the horn at the front of the caravan at The Halani Gates to clear the sandstorm and reach Deshar."
+        }
       ]
     },
     {
@@ -1253,6 +1354,14 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Balbala's Djinn Barya",
+          "instructions": "Defeat Balbala. Use the Barya at the Relic Altar in Trial of the Sekhemas and finish floor one for your first 2 Ascendancy Points.",
+          "pickupId": "a2_balbala_asc",
+          "rewardId": "a2_sekhemas_asc"
+        }
       ]
     },
     {
@@ -1519,6 +1628,18 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Sun Clan Relic",
+          "instructions": "Monsters here can drop it. Place it with the Kabala Clan Relic from Keth in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration (formerly +15% Mana Recovery from Flasks).",
+          "pickupId": "a2_sun_relic",
+          "rewardId": "a2_titan_altar"
+        },
+        {
+          "item": "Mastodon Tusks",
+          "instructions": "Defeat Iktab and Ekbab. Bring this to Zarka on The Ardura Caravan for an Uncut Support Gem. All three parts make the Horn of the Vastiri to clear the sandstorm."
+        }
       ]
     },
     {
@@ -1593,6 +1714,19 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Kabala Clan Relic",
+          "instructions": "Monsters here can drop it. Place it with the Sun Clan Relic from The Bone Pits in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration (formerly +15% Mana Recovery from Flasks).",
+          "pickupId": "a2_kabala_relic",
+          "rewardId": "a2_titan_altar"
+        },
+        {
+          "item": "Book of Specialisation",
+          "instructions": "Defeat Kabala and use the book here for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a2_kabala_sp"
+        }
       ]
     },
     {
@@ -1670,6 +1804,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Essence of Water",
+          "instructions": "Defeat Azarian and light the Water Goddess’s ember. Bring this to Zarka on The Ardura Caravan for an Uncut Support Gem. All three parts make the Horn of the Vastiri to clear the sandstorm."
+        }
       ]
     },
     {
@@ -1756,6 +1896,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Flame Ruby",
+          "instructions": "Defeat Zalmarath. Bring this to Zarka on The Ardura Caravan for an Uncut Support Gem. All three parts make the Horn of the Vastiri to clear the sandstorm."
+        }
       ]
     },
     {
@@ -1788,6 +1934,13 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Final Letter",
+          "instructions": "Search the Fallen Dekhara. Give the letter to Shambrin on The Ardura Caravan and use the book for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a2_final_letter"
+        }
       ]
     },
     {
@@ -1881,6 +2034,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Sisters of Garukhan Shrine",
+          "instructions": "Activate the shrine here for +10% permanent Lightning Resistance.",
+          "rewardId": "a2_garukhan_light"
+        }
       ]
     },
     {
@@ -2141,6 +2301,17 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Book of Specialisation",
+          "instructions": "Defeat Mighty Silverfist and use the book here for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a3_silverfist_sp"
+        },
+        {
+          "item": "Large Soul Core altar",
+          "instructions": "Return with Zicoatl’s Large Soul Core from Jiquani’s Sanctum. Use the Stone Altar here to enter The Matlan Waterways."
+        }
       ]
     },
     {
@@ -2173,6 +2344,13 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Corpse-snake Venom (Venom Vial)",
+          "instructions": "Search the corpse for the vial. Return it to Servi in Ziggurat Encampment and drink a Venom Draught for permanent +25% Stun Threshold, +30% Elemental Ailment Threshold or +25% Mana Regeneration Rate.",
+          "rewardId": "a3_venom_draught"
+        }
       ]
     },
     {
@@ -2262,6 +2440,17 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Gemrot Skull",
+          "instructions": "Defeat Ignagduk and consume the skull here for +30 permanent Spirit.",
+          "rewardId": "a3_ignagduk_spirit"
+        },
+        {
+          "item": "Ignagduk's Ghastly Spear",
+          "instructions": "Return the spear to Servi in Ziggurat Encampment for a Charm of your choice."
+        }
       ]
     },
     {
@@ -2329,6 +2518,14 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Chimeral Inscribed Ultimatum",
+          "instructions": "Defeat Xyclucian. Place the Ultimatum in the Temple Offering in The Temple of Chaos and finish four rooms for 2 Ascendancy Points.",
+          "pickupId": "a3_trial_chaos",
+          "rewardId": "a3_chaos_asc"
+        }
       ]
     },
     {
@@ -2473,6 +2670,17 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Flame Core",
+          "instructions": "Defeat Blackjaw and consume the core here for +10% permanent Fire Resistance.",
+          "rewardId": "a3_blackjaw_fire"
+        },
+        {
+          "item": "Small Soul Cores",
+          "instructions": "Place these cores in the Stone Altars here to open the doors through the Machinarium."
+        }
       ]
     },
     {
@@ -2537,6 +2745,20 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Medium Soul Cores",
+          "instructions": "Power both generators here with a Medium Soul Core each to reach Zicoatl."
+        },
+        {
+          "item": "Large Soul Core",
+          "instructions": "Defeat Zicoatl. Take the core back to the Stone Altar in Jungle Ruins to open The Matlan Waterways."
+        },
+        {
+          "item": "Golden Emblem",
+          "instructions": "Check side rooms for this treasure. Sell it to Oswald in Ziggurat Encampment for gold."
+        }
       ]
     },
     {
@@ -2647,6 +2869,13 @@
         "poevault",
         "ggg",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Hammer of Kamasa",
+          "instructions": "Defeat Mektul. Take the hammer to Oswald in Ziggurat Encampment for the Forgemaster's Bench (formerly Reforging Bench). Varric unlocks the 1.0 Reforging Bench in Act 1.",
+          "rewardId": "a3_molten_reforge"
+        }
       ]
     },
     {
@@ -2711,6 +2940,16 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Red, Green and Blue Mushrooms",
+          "instructions": "Loot monsters here and bring all three to the Cauldron Keeper at Bubbling Respite in this area for a Life Flask and a Mana Flask."
+        },
+        {
+          "item": "Temple Door Idol",
+          "instructions": "Defeat the Queen of Filth. Return to Alva in Ziggurat Encampment and use the idol at the temple door to open Temple of Kopec."
+        }
       ]
     },
     {
@@ -2815,6 +3054,17 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Sacrificial Heart",
+          "instructions": "Monsters in Utzaal and Aggorat can drop it. Take it to the Sacrificial Altar in Aggorat, pick up the Sacrificial Dagger and sacrifice the heart for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a3_sacrificial_sp"
+        },
+        {
+          "item": "Golden idols and Golden Emblem",
+          "instructions": "Search Peculiar Fortunes and sell the idols to Oswald in Ziggurat Encampment for gold."
+        }
       ]
     },
     {
@@ -2845,6 +3095,17 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Sacrificial Heart",
+          "instructions": "Monsters in Utzaal and Aggorat can drop it. Take it to the Sacrificial Altar in Aggorat, pick up the Sacrificial Dagger and sacrifice the heart for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a3_sacrificial_sp"
+        },
+        {
+          "item": "Golden idols",
+          "instructions": "Search Peculiar Fortunes and sell the idols to Oswald in Ziggurat Encampment for gold."
+        }
       ]
     },
     {
@@ -2945,7 +3206,23 @@
         "maxroll",
         "mobalytics"
       ],
-      "verisiumNote": "Act 4 Verisium Unlock (The Runeseeker): Talk to Farrow in Kingsmarch! Grab the 4 Treasure Map Pieces across Isle of Kin, Whakapanu Island, Kedge Bay & Shrike Island, turn them in to Dannig, and clear Plunder's Point to unlock the Verisium Anvil & Runeforging (+300 Verisium)."
+      "verisiumNote": "Act 4 Verisium Unlock (The Runeseeker): Talk to Farrow in Kingsmarch! Grab the 4 Treasure Map Pieces across Isle of Kin, Whakapanu Island, Kedge Bay & Shrike Island, turn them in to Dannig, and clear Plunder's Point to unlock the Verisium Anvil & Runeforging (+300 Verisium).",
+      "questDrops": [
+        {
+          "item": "Boat Charter",
+          "instructions": "Take Rog’s charter to Makoru at the docks here to sail to the islands."
+        },
+        {
+          "item": "Verisium Spikes",
+          "instructions": "Give Captain Hartlin’s Verisium Ingots to Dannig here. Take the spikes to Journey’s End to free Freya and continue Dark Mists.",
+          "rewardId": "a4_omniphobia_sp"
+        },
+        {
+          "item": "Mist-shrouded Tome",
+          "instructions": "After defeating Omniphobia in Dark Mists, collect the tome from Tujen here and use it for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a4_omniphobia_sp"
+        }
+      ]
     },
     {
       "name": "Isle of Kin",
@@ -3002,7 +3279,18 @@
         "mobalytics",
         "poevault"
       ],
-      "verisiumNote": "Act 4 The Runeseeker (Map Piece 1/4): Loot the Torn Map Piece from the Flayed Sailor by the wreck (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 1/4): Loot the Torn Map Piece from the Flayed Sailor by the wreck (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
+      "questDrops": [
+        {
+          "item": "Torn Map Piece",
+          "instructions": "Search the Flayed Sailor at the wreck. Give all four pieces to Dannig in Kingsmarch and sail with Makoru to Plunder’s Point for the Verisium Anvil quest.",
+          "verisiumId": "v_a4_isle_of_kin"
+        },
+        {
+          "item": "Blank Greater Rune",
+          "instructions": "Defeat the Blind Beast and exchange the rune with Dannig in Kingsmarch for a Greater Rune."
+        }
+      ]
     },
     {
       "name": "Volcanic Warrens",
@@ -3116,7 +3404,19 @@
         "mobalytics",
         "poevault"
       ],
-      "verisiumNote": "Act 4 The Runeseeker (Map Piece 2/4): Loot the Frayed Map Piece from the Petrified Pirate (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 2/4): Loot the Frayed Map Piece from the Petrified Pirate (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
+      "questDrops": [
+        {
+          "item": "Frayed Map Piece",
+          "instructions": "Search the Petrified Pirate. Give all four pieces to Dannig in Kingsmarch and sail with Makoru to Plunder’s Point for the Verisium Anvil quest.",
+          "verisiumId": "v_a4_whakapanu"
+        },
+        {
+          "item": "Shark Fin",
+          "instructions": "Defeat the Great White One. Bring the fin to Kaimana in Ngakanu or later in Kingsmarch for Kaom's Lesson (+30% global defences) or Rakiata's Lesson (elemental mitigation, deflection and faster shield recharge).",
+          "rewardId": "a4_shark_fin_lesson"
+        }
+      ]
     },
     {
       "name": "Singing Caverns",
@@ -3164,6 +3464,12 @@
         "poe2wiki",
         "maxroll",
         "mobalytics"
+      ],
+      "questDrops": [
+        {
+          "item": "Humming Pearl",
+          "instructions": "Open the Beckoning Clam and bring the pearl to Rog in Kingsmarch for a Pearlescent Amulet."
+        }
       ]
     },
     {
@@ -3194,6 +3500,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Navali's Blessing",
+          "instructions": "Visit Navali's Rest here for +5% permanent maximum Mana.",
+          "rewardId": "a4_navali_mana"
+        }
       ]
     },
     {
@@ -3260,6 +3573,18 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Blank Tattoos",
+          "instructions": "Complete the Tawhoa, Tasalio and Ngamahu tests. Use the Totem of Hinekora or speak to Navali for three tattoos, each granting +5 to an attribute or +5% resistance.",
+          "rewardId": "a4_tattoo_shrines"
+        },
+        {
+          "item": "Silver Coin",
+          "instructions": "Defeat Yama the White. Take the coin to Navali at the Trial of the Ancestors and use the Tattoo of Hinekora for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a4_hinekora_sp"
+        }
       ]
     },
     {
@@ -3290,6 +3615,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Tattoo of Hinekora",
+          "instructions": "Give Navali the Silver Coin from Yama in Halls of the Dead. Use the tattoo for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a4_hinekora_sp"
+        }
       ]
     },
     {
@@ -3312,7 +3644,14 @@
         "maxroll",
         "mobalytics"
       ],
-      "verisiumNote": "Act 4 The Runeseeker (Map Piece 3/4): Loot the Ripped Map Piece from Dead Man's Chest at Smuggler's Stash (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil)."
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 3/4): Loot the Ripped Map Piece from Dead Man's Chest at Smuggler's Stash (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
+      "questDrops": [
+        {
+          "item": "Ripped Map Piece",
+          "instructions": "Search the Dead Man's Chest at Smuggler’s Stash. Give all four pieces to Dannig in Kingsmarch and sail with Makoru to Plunder’s Point for the Verisium Anvil quest.",
+          "verisiumId": "v_a4_kedge_bay"
+        }
+      ]
     },
     {
       "name": "Shrike Island",
@@ -3361,7 +3700,14 @@
         "maxroll",
         "mobalytics"
       ],
-      "verisiumNote": "Act 4 The Runeseeker (Map Piece 4/4): Loot the Ragged Map Piece from the Impaled Karui at the Corpse Nest (bring to Dannig in Kingsmarch to sail to Plunder's Point & unlock the Verisium Anvil)."
+      "verisiumNote": "Act 4 The Runeseeker (Map Piece 4/4): Loot the Ragged Map Piece from the Impaled Karui at the Corpse Nest (bring to Dannig in Kingsmarch to sail to Plunder's Point & unlock the Verisium Anvil).",
+      "questDrops": [
+        {
+          "item": "Ragged Map Piece",
+          "instructions": "Search the Impaled Karui at the Corpse Nest. Give all four pieces to Dannig in Kingsmarch and sail with Makoru to Plunder’s Point for the Verisium Anvil quest.",
+          "verisiumId": "v_a4_shrike_island"
+        }
+      ]
     },
     {
       "name": "Abandoned Prison",
@@ -3419,6 +3765,13 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Chapel Key",
+          "instructions": "Open the Chapel Door, defeat Forael and visit the Goddess of Justice here for +30% Life or Mana Recovery from Flasks.",
+          "rewardId": "a4_justice_flask"
+        }
       ]
     },
     {
@@ -3534,6 +3887,17 @@
         "maxroll",
         "mobalytics",
         "poevault"
+      ],
+      "questDrops": [
+        {
+          "item": "Verisium Ingots",
+          "instructions": "Defeat Captain Hartlin. Take the ingots to Dannig in Kingsmarch for Verisium Spikes. Bring them back to free Freya and continue Dark Mists."
+        },
+        {
+          "item": "Mist-shrouded Tome",
+          "instructions": "Defeat Omniphobia in Dark Mists. Claim the tome from Tujen in Kingsmarch and use it for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a4_omniphobia_sp"
+        }
       ]
     },
     {
@@ -3560,7 +3924,14 @@
         "ggg",
         "reddit"
       ],
-      "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): Clear Dannig's Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!"
+      "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): Clear Dannig's Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!",
+      "questDrops": [
+        {
+          "item": "Runesmithing Knowledge",
+          "instructions": "Complete the Expedition, enter Deserted Post and summon Farrow. Return to him in Kingsmarch for the Verisium Anvil and 300 Verisium.",
+          "verisiumId": "v_a4_vault"
+        }
+      ]
     },
     {
       "name": "Arastas",
@@ -3796,6 +4167,12 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Seafarer's Key",
+          "instructions": "Defeat the Admiral and unlock the chest aboard The Fair Marylene here for loot."
+        }
       ]
     },
     {
@@ -3850,6 +4227,18 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Mysterious Vial",
+          "instructions": "After destroying the Roach Nests in The Cisterns, collect the vial from Elwynian here. Drink it for +5% permanent maximum Life.",
+          "rewardId": "a5_cisterns_life"
+        },
+        {
+          "item": "Book of Specialisation",
+          "instructions": "After rescuing Veronica in The Grand Arena, return here for the book and use it for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a5_thrax_sp"
+        }
       ]
     },
     {
@@ -3961,6 +4350,13 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Mysterious Vial",
+          "instructions": "Destroy the Roach Nests at the Waterwheel. Claim the vial from Elwynian in The Hideaway and drink it for +5% permanent maximum Life.",
+          "rewardId": "a5_cisterns_life"
+        }
       ]
     },
     {
@@ -4071,7 +4467,14 @@
         "mobalytics",
         "reddit"
       ],
-      "optionalBranch": true
+      "optionalBranch": true,
+      "questDrops": [
+        {
+          "item": "Veronica",
+          "instructions": "Defeat Thrax and rescue Veronica. Return to Cedrus or Elwynian in The Hideaway for a Book of Specialisation granting +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a5_thrax_sp"
+        }
+      ]
     },
     {
       "name": "Eternal Pantheon",
@@ -4299,6 +4702,13 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Gemcrust Skull",
+          "instructions": "Defeat Blighted Revulsion and consume the skull here for +40 permanent Spirit. Report to The Hideaway to complete The Blighted.",
+          "rewardId": "a5_blighted_spirit"
+        }
       ]
     },
     {
@@ -4359,6 +4769,12 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Four busts",
+          "instructions": "Put the busts of Voll, Maxarius, Speratus and Gallio on the matching Dining Hall plinths here to reach Siro."
+        }
       ]
     },
     {
@@ -4445,7 +4861,14 @@
         "mobalytics",
         "reddit"
       ],
-      "optionalBranch": true
+      "optionalBranch": true,
+      "questDrops": [
+        {
+          "item": "Book of Specialisation",
+          "instructions": "Defeat Armando and use the book here for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a5_armando_sp"
+        }
+      ]
     },
     {
       "name": "Cradle of the Nine",
@@ -4496,6 +4919,12 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Twilight Doctrine",
+          "instructions": "Read it here for experience."
+        }
       ]
     },
     {
@@ -4904,6 +5333,13 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Book of Specialisation",
+          "instructions": "Defeat Oriana, the Fractured and use the book here for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a6_oriana_sp"
+        }
       ]
     },
     {
@@ -4998,6 +5434,13 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Final Book of Specialisation",
+          "instructions": "After defeating The Beast in Nexus of Nightmare, speak to Doryani in The Ziggurat Refuge for the book and Atlas access. Use the book for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a6_the_beast_sp"
+        }
       ]
     },
     {
@@ -5021,6 +5464,13 @@
         "maxroll",
         "mobalytics",
         "reddit"
+      ],
+      "questDrops": [
+        {
+          "item": "Final Book of Specialisation",
+          "instructions": "After defeating The Beast, speak to Doryani here for the book and Atlas access. Use the book for +2 Weapon Set Passive Skill Points.",
+          "rewardId": "a6_the_beast_sp"
+        }
       ]
     },
     {

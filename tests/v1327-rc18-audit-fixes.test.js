@@ -80,7 +80,9 @@ test('RC18 pending manual campaign choices follow the new character and preserve
   await logs(page, levelUp('Next', 10));
   const next = config().characterProgress.next;
   assert.ok(next.checkedRewards.includes('a1_beira_cold'));
-  assert.deepEqual(next.stepsMarkedDone, [...existing, 'Lightless Passage']);
+  // The confirmed character has reached the Mastodon branch. Its two
+  // clicks should mark the same two steps as with identification at login.
+  assert.deepEqual(next.stepsMarkedDone, [...existing, 'Mastodon Badlands', 'The Bone Pits']);
   assert.equal(mark('next').status, 'manual');
 });
 

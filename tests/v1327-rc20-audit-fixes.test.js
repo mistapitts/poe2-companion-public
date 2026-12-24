@@ -79,6 +79,7 @@ test('RC20 a party correction restores the friend and replays only pending choic
     verisiumProgressByScope: { [scope + 'friend']: { v_ar_blades: { status: 'verified' } } },
   } });
   await logs(page, login(), enter('Ogham Farmlands'));
+  await page.advance(31000);
   await mark(page);
   await logs(page, levelUp('Friend', 35));
   assert.ok(page.app.readConfig().characterProgress.friend.checkedRewards.includes('a1_crowbell_sp'));
@@ -94,6 +95,7 @@ test('RC20 a party correction restores the friend and replays only pending choic
 test('RC20 Next rebases on Ogham Farmlands instead of the earlier Red Vale route', async (t) => {
   const page = await openPage(t, { clientLog: playing('The Red Vale'), config: { characterProgress: { hero: { questProgressOrder: 5 } } } });
   await logs(page, login(), enter('The Grim Tangle'), enter('Cemetery of the Eternals'), enter('Hunting Grounds'), enter('Ogham Farmlands'));
+  await page.advance(31000);
   await page.evaluate('nudgeQuestStep(1)');
   assert.equal(progress(page)[2], 11);
   await logs(page, levelUp('Hero', 45));
@@ -238,7 +240,8 @@ test('RC20 ordered multi-line custom signatures occupy one slot, with no cross-t
   const open = (...lines) => parsePobXml(buildXml({ items: { Helmet: ['Rarity: RARE', 'Night Crown', 'Iron Crown',
     'Crafted: true', 'Prefix: A', 'Prefix: B', 'Suffix: C', 'Suffix: D', 'Implicits: 0',
     ...lines.map((line) => '{custom}' + line)].join('\n') } })).equipped.Helmet.openSlots;
-  assert.equal(open('25% increased Armour', '+10 to maximum Life'), 1);
+  assert.equal(open('25% increased Armour', '+10 to maximum Life'), 0);
+  assert.equal(open('25% increased Armour', '+22 to maximum Life'), 1);
   assert.equal(open('12% increased Evasion and Energy Shield', '+12 to Spirit'), 1);
   assert.equal(open('+10 to Armour', '+15 to Evasion Rating', '20% increased Armour and Evasion'), 1);
   assert.equal(open('25% increased Armour', '{bloodmarked}+10 to maximum Life'), 0);

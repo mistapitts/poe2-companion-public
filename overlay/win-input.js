@@ -148,6 +148,7 @@ class WindowsInputBridge {
       }
     };
     spawnedProc.stdin.on('error', () => {});
+    if (wasNative && this.focusSession) this.setInteractiveSession(this.focusSession);
     spawnedProc.on('error', (err) => {
       const isCurrent = isCurrentProc();
       settleOwnedPending('helper error');
@@ -615,8 +616,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     return res.ok ? res.value.trim() : '';
   }
 
-  async focusPoe2() {
-    const res = await this._send('FOCUS_POE', focusDeadline(), 800);
+  setInteractiveSession(generation) {
+    this.focusSession = generation;
+    if (this.usingNativeHelper) void this._send('INTERACTIVE_SESSION', String(generation), 800);
+  }
+
+  async getForegroundOwner() {
+    const res = await this._send('FOREGROUND_OWNER', '', 500);
+    return res.ok ? res.value : 'unknown';
+  }
+
+  async focusPoe2(generation = this.focusSession || 0) {
+    if (generation !== (this.focusSession || 0)) return false;
+    const ticket = this.usingNativeHelper ? [focusDeadline(), generation, process.pid].join('|') : focusDeadline();
+    const res = await this._send('FOCUS_POE', ticket, 800);
     return Boolean(res.ok && res.value === 'focused');
   }
 

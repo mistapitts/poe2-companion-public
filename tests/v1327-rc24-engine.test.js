@@ -121,3 +121,59 @@ test('RC24 Planner reads Solus Ipse through a slot note and Lineage transfers ar
     }
   }
 });
+
+test('RC25 re-socketed skills keep their measurement and tier toggles are order independent', { skip }, async () => {
+  const xml = buildXml({ groups: [group('Spark')] });
+  for (const name of ['Spark', 'Comet']) {
+    const change = { ...edit('add', name), level: 20 };
+    const result = await simulate(xml, [edit('remove', 'Spark'), change]);
+    const direct = await simulate(xml, [{ ...change, action: 'swap', replaceGemName: 'Spark' }]);
+    assert.ok(result.perSkill[0].after > 0);
+    assert.equal(result.perSkill[0].after, direct.perSkill[0].after);
+  }
+  const missing = await simulate(xml, [{ action: 'add', gemName: 'Rapid Casting I', skillGroupName: coc + ' → Spark' }]);
+  assert.match([missing.error, missing.unapplied].join(), /no skill group/i);
+  assert.doesNotMatch(missing.exportedXml || '', /Rapid Casting/);
+  const tiers = buildXml({ groups: [group('Spark', ['Rapid Casting I', 1], ['Rapid Casting II', 1, false])] });
+  const actions = [edit('toggle', 'Rapid Casting II', 1, true), edit('toggle', 'Rapid Casting I', 1, false)];
+  const up = await simulate(tiers, actions);
+  assert.deepEqual(up.unapplied, []);
+  assert.ok(up.dpsDeltaPct > 0);
+  assert.equal(up.dpsDeltaPct, (await simulate(tiers, actions.reverse())).dpsDeltaPct);
+});
+
+test('RC25 over-cap copies cannot move and legacy or foil helmet notes preserve the legal limit', { skip }, async () => {
+  const groups = [group('Spark', [lineage, 1]), group('Comet', [lineage, 1]), group('Arc')];
+  const result = await simulate(buildXml({ groups }), [edit('remove', lineage), edit('add', lineage, 3)]);
+  assert.match(result.unapplied.join(), /Lineage/);
+  for (const rarity of ['UNIQUE', 'RELIC']) {
+    for (const legacy of [false, true]) {
+      const item = helmet.replace('UNIQUE', rarity).replace('2 additional copies', legacy ? 'an additional copy' : '2 additional copies');
+      const xml = buildXml({ groups, items: { Helmet: item } }).replace('<Slot name="Helmet"', '<Slot name="Helmet" note="After maps"');
+      const plan = await exportPlan(xml, [{ name: lineage, socketGroupIndex: 3 }], { destinationTree: { passives: [] } });
+      const merged = merge(plan.fullBuildObj, plan.addedEntries);
+      assert.equal(merged.counts.addedSupports, legacy ? 0 : 1, rarity + ' ' + legacy);
+    }
+  }
+});
+
+test('RC25 Planner checks destination-only spells, repeated children, rejected sockets and level boundaries', { skip }, async () => {
+  const source = await exportPlan(buildXml({ groups: [group(coc, 'Spark', 'Comet')] }), [{ name: 'Pierce I', socketGroupIndex: 1 }]);
+  const destination = await exportPlan(buildXml({ groups: [group(coc, 'Fireball', 'Comet')] }), []);
+  assert.equal(merge(destination.fullBuildObj, source.addedEntries).counts.addedSupports, 1);
+  const duplicates = await exportPlan(buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Spark', 'Spark')] }),
+    [{ name: 'Pierce I', socketGroupIndex: 1 }]);
+  const merged = merge(duplicates.fullBuildObj, duplicates.addedEntries);
+  assert.match(JSON.stringify(merged.merged.skills[0]), /Pierce/);
+  const full = buildXml({ groups: [group('Spark', ...supports.slice(0, 4).map((s) => [s, 1])), group('Comet', [lineage, 1])] });
+  const picks = [lineage, 'Controlled Destruction'].map((name) => ({ name, socketGroupIndex: 1 }));
+  const plan = await exportPlan(full, picks, { destinationTree: { passives: [] } });
+  const result = merge(plan.fullBuildObj, plan.addedEntries);
+  assert.equal(result.counts.addedSupports, 1, JSON.stringify(result.skippedSupportDetails));
+  assert.equal(result.counts.skippedSupports, 1);
+  assert.match(result.skippedSupportDetails[0].reason, /Lineage/);
+  const later = { id: 'Ballistics', level_interval: [91, 0] };
+  const phased = merge({ skills: [{ id: 'Spark', support_skills: [{ id: 'I', level_interval: [31, 90] }, later] }] },
+    { supports: [{ id: 'II', replaces_ids: ['I'], target_skill_id: 'Spark' }] });
+  assert.deepEqual(phased.merged.skills[0].support_skills, [{ id: 'II', level_interval: [31, 90] }, later]);
+});

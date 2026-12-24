@@ -24,7 +24,9 @@ test('RC23 forward travel survives a return visit, Hideout, and delayed Next IPC
     const held = delay && page.hold('overlay:save-client-config');
     const click = next(page);
     if (!delay) await click;
-    await refresh(page, enter('Ogham Farmlands'), enter(zone), levelUp('Hero', 45));
+    await refresh(page, enter('Ogham Farmlands'));
+    await page.advance(31000);
+    await refresh(page, enter(zone), levelUp('Hero', 45));
     if (delay) {
       await held[0].go();
       await click;

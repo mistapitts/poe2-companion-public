@@ -231,17 +231,19 @@ function isKeptSlot(build, playstyle, slot) {
     const off = hand[1] === '2';
     const item = build.equipped?.[slot] || build.equipped?.[off ? 'Off Hand' : 'Main Hand'];
     const type = weaponClassOf(item)?.[0];
-    if (/\b(?:both hands|main\s*(?:and|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
+    if (/\b(?:both hands|main\s*(?:and|or|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
     // An explicit exception belongs to the hand it names, including on
     // dual-wield builds where both weapons have the same class.
     const handName = (off ? 'off' : 'main') + '[- ]?hand';
-    const released = new RegExp('\\b(?:not|while (?:i |you )?(?:replace|change)) (?:the |my )?' + handName
+    kept = kept.replace(/\b(?:do not|don't|never) (?:replace|change)\b/g, 'keep')
+      .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
+    const released = new RegExp('\\b(?:not|(?:while (?:i |you )?)?(?:replace|change)) (?:the |my )?' + handName
       + '\\b|\\b' + handName + ' can (?:go|change)\\b');
     if (released.test(kept)) return false;
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
     // The other hand's qualifier scopes its whole item, up to the next list separator.
-    kept = kept.split(/[.,;!?&+/()\n]|\s+-\s+|\b(?:but|not|while|plus|as well as|and|or|also|too)\b|\bwith\b(?![^.,;!?&+/()\n]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)
+    kept = kept.split(/\b(?:replace|change)\b|[.,;!?&+/()\n]|\s+-\s+|\b(?:but|not|while|plus|as well as|and|or|also|too)\b|\bwith\b(?![^.,;!?&+/()\n]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)
       .filter((part) => !/\b(?:(?:off|main)[- ]?hand|weapon [12])\b/.test(part)).join(' ');
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
@@ -1696,7 +1698,11 @@ function createLocalHubServer({
       for (const field of ['easyCrafts', 'skillAndSupportUpgrades']) {
         plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
       }
-      if (!hasThirdWeaponSet(build)) plan.easyCrafts = plan.easyCrafts.filter((row) => !/\bset\s*3\b/i.test(row.slot));
+      if (!hasThirdWeaponSet(build)) {
+        const unlocked = (row) => !/\bset\s*3\b/i.test(row.slot);
+        plan.easyCrafts = plan.easyCrafts.filter(unlocked);
+        for (const option of Object.values(plan.shoppingOptions)) option.items = option.items.filter(unlocked);
+      }
       plan.passiveAndAnoint = normalizePassiveAdvice(plan.passiveAndAnoint);
       plan.recommendedOption = readRecommendedOption(plan.recommendedOption, plan.shoppingOptions);
       if (isCiBuild) filterCiShoppingPlan(plan);

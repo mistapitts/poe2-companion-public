@@ -897,6 +897,7 @@ class Poe2TradeClient {
         index.get(key).push({
           id: entry.id,
           text: entry.text,
+          ...(Array.isArray(entry.option?.options) && { option: entry.option }),
           // The site files runes, soul cores and talismans under "augment"; the item parser calls them all runes.
           type: String(entry.type || groupType).replace(/^augment$/, 'rune'),
         });
@@ -1020,6 +1021,15 @@ class Poe2TradeClient {
     const category = equipmentCategory(parsedItem.itemClass) || '';
 
     const matchedMods = parsedItem.mods.map((mod) => {
+      if (mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text)) {
+        const name = mod.text.replace(/^Allocates\s+/i, '').trim().toLowerCase();
+        for (const stat of index.get('allocates #') || []) {
+          if (stat.type !== 'enchant') continue;
+          const option = stat.option?.options?.find((o) => String(o.text).replace(/^Allocates\s+/i, '').trim().toLowerCase() === name);
+          if (option?.id != null) return { ...mod, tradeStatId: stat.id, tradeStatText: stat.text, tradeStatOption: option.id };
+        }
+        return { ...mod, tradeStatId: null, tradeStatOption: null };
+      }
       const ownKey = normalizeKey(mod.template);
       const remarked = isUnique && index.has(ownKey) ? null : findRemarked(index, mod, ownKey, parsedItem.itemClass);
       const reworded = remarked || index.has(ownKey) ? null : findReworded(index, mod);
@@ -1169,6 +1179,10 @@ class Poe2TradeClient {
     const selectedById = new Map();
     for (const mod of selectedMods) {
       if (!mod.tradeStatId || mod.enabled === false) continue;
+      if (mod.tradeStatOption != null) {
+        query.stats[0].filters.push({ id: mod.tradeStatId, value: { option: mod.tradeStatOption } });
+        continue;
+      }
       const rolls = selectedById.get(mod.tradeStatId) || [];
       rolls.push(mod);
       selectedById.set(mod.tradeStatId, rolls);
@@ -1681,7 +1695,7 @@ class Poe2TradeClient {
 
   /** Searches Trade for items like this one. Everything that a price is made of, but the exchange rates. */
   async _findAutoPriceListings(parsedItem, { league, signal }) {
-    const { buildAutoPriceQuery, buildFallbackAutoPriceQuery } = require('./rare-auto-pricer');
+    const { buildAutoPriceQuery, buildFallbackAutoPriceQuery, describePriceSearch } = require('./rare-auto-pricer');
     const [index, resolvedBase] = await Promise.all([this._ensureStatsIndex({ signal }), this.resolveCanonicalBaseType(parsedItem, { signal })]);
     const matchedItem = this._matchItemModsUsingIndex({ ...parsedItem, mods: parsedItem.mods || [] }, index, resolvedBase);
     // If a catalog is available and this base is not recognized, do not send an
@@ -1697,10 +1711,10 @@ class Poe2TradeClient {
     let probesUsed = 0;
     let usedOnlineFallback = false;
     let usedRelaxedFallback = false;
-    const usedCoreFallback = String(matchedItem.rarity).toLowerCase() !== 'normal' &&
-      !primary.query.stats?.some(group => Array.isArray(group.filters) && group.filters.length > 0);
-    let rateLimitNote = usedCoreFallback ? 'No verified stat filters matched; compared the available core equipment and base filters.' : '';
-    let cacheable = true;
+    let pricedQuery = primary;
+    const statCatalogUnavailable = !index.size && matchedItem.mods.some((m) => m.type !== 'implicit' && m.type !== 'rune');
+    let rateLimitNote = '';
+    let cacheable = !statCatalogUnavailable;
     const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
     const safeQueryId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,4096}$/.test(value);
     const safeId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -1746,12 +1760,15 @@ class Poe2TradeClient {
         }
         listings = [...byId.values()];
         if (additionalListings > 0) {
+          pricedQuery = fallback;
           tradeUrl = next.tradeUrl;
           usedOnlineFallback = fallback.query.status?.option === 'onlineleague';
           usedRelaxedFallback = initial.totalFound === 0 && fallback.query.status?.option === 'securable';
           if (usedRelaxedFallback) {
+            const droppedAnoints = primary.query.stats.some((group) => group.filters.some((f) => f.value?.option != null));
             const alsoOtherBases = primary.query.type && !fallback.query.type ? ' and other bases of the same class' : '';
-            rateLimitNote = [rateLimitNote, `No close securable match; searched again with lower stat minimums${alsoOtherBases}.`].filter(Boolean).join(' ');
+            rateLimitNote = droppedAnoints ? 'No listings matched the anointments. Searched again without them.'
+              : [rateLimitNote, `No close securable match; searched again with lower stat minimums${alsoOtherBases}.`].filter(Boolean).join(' ');
           }
         } else {
           rateLimitNote = [rateLimitNote, 'Fallback returned no additional usable listings; showing the available primary sample.'].filter(Boolean).join(' ');
@@ -1765,10 +1782,11 @@ class Poe2TradeClient {
         rateLimitNote = [rateLimitNote, reason].filter(Boolean).join(' ');
       }
     }
+    const disclosure = describePriceSearch(matchedItem, pricedQuery.query, index, initial.totalFound);
     return {
       item: matchedItem,
       listings,
-      queryMeta: { probesUsed, usedOnlineFallback, usedRelaxedFallback, usedCoreFallback, fromCache: false, totalFound, tradeUrl, rateLimitNote },
+      queryMeta: { probesUsed, usedOnlineFallback, usedRelaxedFallback, usedCoreFallback: disclosure.baseOnlyFallback, statCatalogUnavailable, disclosure, fromCache: false, totalFound, tradeUrl, rateLimitNote },
       savedAt: Date.now(),
       cacheable,
     };

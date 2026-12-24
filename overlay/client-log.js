@@ -406,7 +406,7 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   get waitingForLog() {
-    return Boolean(this._isTailMissing || !this.filePath);
+    return Boolean(this._isTailMissing || this._interrupted || !this.filePath);
   }
 
   get guideVisits() {
@@ -476,6 +476,7 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   _forgetSession() {
+    this._interrupted = false;
     this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
     this.currentZone = '';
     this._boundary = null;
@@ -503,7 +504,7 @@ class ClientLogWatcher extends EventEmitter {
     // A click belongs to a particular visit. Byte offsets survive a restart
     // and distinguish a return trip from the original entry in this login.
     if (zone !== from) {
-      this._visits.push({ zone, offset });
+      this._visits.push({ zone, offset, at: Date.parse(this._lastTime) || 0 });
       if (this._visits.length > MAX_ZONES_PER_LOGIN) this._visits.shift();
     }
     // In the order of the latest visit, like the saved ones: the guide follows the zone that was visited last.
@@ -728,9 +729,11 @@ class ClientLogWatcher extends EventEmitter {
 
   _logUnavailable(generation, filePath) {
     if (generation !== this._generation || this.filePath !== filePath || this._isTailMissing) return;
-    this._isTailMissing = true;
-    this._forgetSession();
-    this.emit('character-reset', { path: filePath, reason: 'source-lost' });
+    if (this._interrupted) return;
+    // Suspend attribution, but keep the verified offset, decoder and character.
+    // The next open checks identity and login bytes before consuming live events.
+    this._interrupted = true;
+    this.emit('character-reset', { path: filePath, reason: 'read-interrupted' });
   }
 
   async _readNews() {
@@ -806,7 +809,10 @@ class ClientLogWatcher extends EventEmitter {
           this._loadTail(fh.fd, stat, curHead, fileReplaced ? 'replaced' : 'truncated');
           return;
         }
-        if (stat.size === this.offset) return;
+        if (stat.size === this.offset) {
+          if (this._interrupted) this._parseChunk('', false);
+          return;
+        }
         const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
         const toRead = Math.min(MAX_POLL_CHUNK_BYTES, stat.size - this.offset);
         chunkBuf = Buffer.allocUnsafe(toRead);
@@ -821,8 +827,7 @@ class ClientLogWatcher extends EventEmitter {
       this.offset += bytesRead;
       this._feedBuffer(chunkBuf.subarray(0, bytesRead), false);
     } catch {
-      // A locked file can conceal a logout. Re-read the tail before
-      // crediting anyone, even if the file size has not changed.
+      // A locked file can conceal a logout. Suspend credit until the next verified read.
       this._logUnavailable(myGen, polledPath);
       return false;
     }
@@ -931,15 +936,17 @@ class ClientLogWatcher extends EventEmitter {
     // Listeners hear who is playing first, then where, then what was earned. Otherwise a reset would wipe
     // a zone that was entered after it, or a reward could reach the previous character.
     const now = this.character;
+    const resumed = this._interrupted;
+    this._interrupted = false;
     const login = { otherPlayers: this._player.notPlaying, strangers: this._player.strangers, since: this._loginSince };
-    if (!now && (before || unnamedReason || (loggedOut && !initial))) {
+    if (!now && (resumed || before || unnamedReason || (loggedOut && !initial))) {
       this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
     const newlyNamed = Boolean(now && (!before || loggedOut || now.name !== before.name));
-    if (now && (newlyNamed || now.className !== before.className || now.level !== before.level)) {
+    if (now && (resumed || newlyNamed || now.className !== before.className || now.level !== before.level)) {
       const levels = this._levelsSeen.filter(({ name }) => name === now.name);
       this._levelsSeen = this._levelsSeen.filter(({ name }) => name !== now.name);
-      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: [...this._zones], ...login });
+      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: resumed && !newlyNamed ? [] : [...this._zones], ...login });
     }
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.

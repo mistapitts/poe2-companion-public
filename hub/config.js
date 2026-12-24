@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { localServerKey } = require('./local-server-url');
 const { PROVIDERS } = require('./providers');
 const { getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
 
@@ -426,15 +427,6 @@ function applyConfigPatch(current, patch) {
   if (['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(patch.aiDefaultEffort || ''))) {
     next.aiDefaultEffort = patch.aiDefaultEffort;
   }
-  if (normalizeOllamaUrl(next.ollamaBaseUrl) !== normalizeOllamaUrl(current.ollamaBaseUrl)
-      || next.aiModels.ollama !== current.aiModels?.ollama) {
-    next.aiFeatureOverrides = { ...current.aiFeatureOverrides };
-    for (const [key, override] of Object.entries(next.aiFeatureOverrides)) {
-      if ((override.provider || current.aiProvider) === 'ollama') {
-        next.aiFeatureOverrides[key] = { model: '', effort: override.effort || '' };
-      }
-    }
-  }
   if (patch.aiFeatureOverrides && typeof patch.aiFeatureOverrides === 'object') {
     next.aiFeatureOverrides = { ...next.aiFeatureOverrides };
     const providerSwitched = Boolean(patch.aiProvider && PROVIDERS[patch.aiProvider] && patch.aiProvider !== current.aiProvider);
@@ -477,6 +469,26 @@ function applyConfigPatch(current, patch) {
     next.modelCouncil = normalizeModelCouncil(current.modelCouncil, next);
   }
 
+  // Reconcile after merging so an echoed form or a stale draft cannot restore old server models.
+  const moved = localServerKey(next.ollamaBaseUrl) !== localServerKey(current.ollamaBaseUrl);
+  const models = Array.isArray(patch.ollamaModels) && localServerKey(patch.ollamaModelsUrl) === localServerKey(next.ollamaBaseUrl)
+    ? new Set(patch.ollamaModels.filter((id) => typeof id === 'string' && id)) : null;
+  if (moved || models) {
+    const availableDefault = models?.size && !models.has(next.aiModels.ollama) ? models.values().next().value : next.aiModels.ollama;
+    if (moved) next.aiModels.ollama = availableDefault;
+    next.aiFeatureOverrides = { ...next.aiFeatureOverrides };
+    for (const [key, override] of Object.entries(next.aiFeatureOverrides)) {
+      if ((override.provider || current.aiProvider) !== 'ollama' || !override.model) continue;
+      if (!models?.has(override.model) || (moved && override.model === current.aiFeatureOverrides?.[key]?.model)) {
+        next.aiFeatureOverrides[key] = { model: '', effort: override.effort || '' };
+      }
+    }
+    for (const [i, slot] of next.modelCouncil.slots.entries()) {
+      if (slot.provider === 'ollama' && (!models?.has(slot.model) || (moved && slot.model === current.modelCouncil?.slots?.[i]?.model))) {
+        slot.model = availableDefault;
+      }
+    }
+  }
   return next;
 }
 

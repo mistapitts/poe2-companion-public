@@ -954,7 +954,8 @@ test('RC14 a relaxed rare search prices similar items on other bases at reduced 
 
   const priced = await autoPrice(['+70 to maximum Life', '+35% to Fire Resistance']);
   assert.ok(priced.band.fairMarketEx >= 20 && priced.band.fairMarketEx <= 25, String(priced.band.fairMarketEx));
-  assert.equal(priced.confidence.level, 'amber');
+  assert.equal(priced.noExactModMatches, true);
+  assert.equal(priced.confidence.level, 'red');
   assert.match(priced.confidence.reason, /weaker rolls were compared.*other base types/);
   assert.ok(priced.comparables.length > 0 && priced.comparables.every((row) => row.deltas[0] === 'Other base: Ruby Ring'));
   assert.match(priced.queryMeta.rateLimitNote, /lower stat minimums and other bases of the same class/);

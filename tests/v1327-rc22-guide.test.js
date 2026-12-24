@@ -92,11 +92,13 @@ test('RC22 delayed second Next cannot replay the already claimed first click', a
   assert.equal(page.app.readConfig().characterProgress.hero.manualStepOrder, 7);
 });
 
-test('RC22 travel after the last click clears the earlier pin before the dwell timer', async (t) => {
+test('RC22 travel after the last click clears the earlier pin after the dwell timer', async (t) => {
   const page = await openPage(t, { clientLog: playing('The Red Vale') });
   await logs(page, login(), enter('The Red Vale'));
   await next(page);
-  await logs(page, enter('Ogham Farmlands'), levelUp('Hero', 45));
+  await logs(page, enter('Ogham Farmlands'));
+  await page.advance(31000);
+  await logs(page, levelUp('Hero', 45));
   await logs(page, enter('Clearfell Encampment'));
   const progress = page.app.readConfig().characterProgress.hero;
   assert.equal(progress.questProgressOrder, 10);

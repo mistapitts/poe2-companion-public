@@ -34,8 +34,11 @@ function isAutoPriceEligible(item) {
   const slot = slotOf(item);
   if (!item || item.unidentified || item.isWaystone || !slot) return false;
   const rarity = lower(item.rarity);
-  return rarity === 'rare' || (slot !== 'jewel' && ['normal', 'magic'].includes(rarity) &&
-    finite(item.itemLevel) >= 65 && !item.corrupted && !item.mirrored);
+  if (rarity === 'rare') return true;
+  if (slot === 'jewel' || !['normal', 'magic'].includes(rarity)) return false;
+  // Anointments can be valuable even on a base unsuitable for crafting.
+  return listMods(item).some((mod) => mod.type === 'enchant' && /^Allocates\s+/i.test(textOf(mod)))
+    || (finite(item.itemLevel) >= 65 && !item.corrupted && !item.mirrored);
 }
 
 function rateFor(currencyRates, names) {
@@ -234,6 +237,10 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
   }
   for (const mod of listMods(item)) {
     const line = textOf(mod);
+    if (mod.type === 'enchant' && /^Allocates\s+/i.test(line)) {
+      add('anoint:' + lower(line), line, 1, mod);
+      continue;
+    }
     const first = Number(line.match(/[+-]?\d+(?:\.\d+)?/)?.[0]);
     if (!line || !Number.isFinite(first) || first <= 0) continue;
     if (/(?:reduced Critical (?:Hit |Strike )?Chance against you|Hits against you have [\d.]+% reduced Critical (?:Hit |Strike )?Chance)/i.test(line)) {
@@ -344,7 +351,11 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   }
   if (item.corrupted) misc.twice_corrupted = { option: String(Boolean(item.twiceCorrupted)) };
   const resolved = new Map();
-  const priority = [...features].sort((a, b) => b.weight - a.weight).slice(0, 12);
+  const anointments = features.filter((feature) => feature.key.startsWith('anoint:'))
+    .flatMap((feature) => feature.mods.map(({ mod }) => mod))
+    .filter((mod) => mod.tradeStatId && mod.tradeStatOption != null)
+    .map((mod) => ({ id: mod.tradeStatId, value: { option: mod.tradeStatOption } }));
+  const priority = features.filter((feature) => !feature.key.startsWith('anoint:')).sort((a, b) => b.weight - a.weight).slice(0, 12);
   for (const feature of priority) {
     const pseudo = livePseudo(feature, resolvedStatIds);
     const candidates = pseudo ? [{ id: pseudo, value: feature.value, share: 1 }] :
@@ -370,6 +381,10 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
     ? [{ type: 'weight', value: { min: round(entries.reduce((sum, entry) => sum + entry.value * entry.weight, 0) * 0.9, 2) },
       filters: entries.map(entry => ({ id: entry.id, value: { weight: entry.weight } })) }]
     : [{ type: 'and', filters: entries.slice(0, 4).map(entry => ({ id: entry.id, value: { [entry.value < 0 ? 'max' : 'min']: round(entry.value * 0.82, 2) } })) }];
+  if (anointments.length) {
+    if (stats[0].type !== 'and') stats.unshift({ type: 'and', filters: [] });
+    stats[0].filters.unshift(...anointments);
+  }
   return {
     query: {
       status: { option: 'securable' },
@@ -386,6 +401,50 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   };
 }
 
+// Derive the disclosure from the query that supplied the displayed listings.
+// A feature used for comparison or scoring is not necessarily a Trade filter.
+function describePriceSearch(item, query, index, primaryTotal) {
+  const filters = query.stats.flatMap((group) => group.filters);
+  const equipment = query.filters.equipment_filters?.filters || {};
+  const labels = { pdps: 'Physical DPS', edps: 'Elemental DPS', dps: 'Total DPS', ar: 'Armour', ev: 'Evasion',
+    es: 'Energy Shield', spirit: 'Spirit', block: 'Block chance', rune_sockets: 'Rune sockets' };
+  const includedCriteria = [];
+  for (const [key, value] of Object.entries(equipment)) {
+    if (value.min > 0) includedCriteria.push(labels[key] + ' ≥ ' + value.min);
+  }
+  const covered = new Set();
+  for (const feature of extractEconomicFeatures(withoutRunes(item), { prospective: false })) {
+    const pseudo = livePseudo(feature, index);
+    for (const { mod } of feature.mods) {
+      const match = filters.find(({ id, value }) => id === pseudo ||
+        (id === mod.tradeStatId && value.option === mod.tradeStatOption));
+      if (!match) continue;
+      covered.add(mod);
+      const { min, max } = match.value;
+      const title = match.id === pseudo ? feature.label : textOf(mod);
+      includedCriteria.push(title + (min != null ? ' (minimum ' + min + ')' : max != null ? ' (maximum ' + max + ')' : ''));
+    }
+  }
+  function inEquipment(line) {
+    if (/^(?:Adds .+|[\d.]+% increased) Physical Damage$/i.test(line)) return equipment.pdps || equipment.dps;
+    if (/^Adds .+ (?:Fire|Cold|Lightning) Damage$/i.test(line)) return equipment.edps || equipment.dps;
+    if (/^Adds .+ Chaos Damage$/i.test(line)) return equipment.dps;
+    if (/^[\d.]+% increased Attack Speed$/i.test(line)) return equipment.pdps || equipment.edps || equipment.dps;
+    if (!/^(?:\+?\d+ to|\d+% increased) (?:maximum )?(?:armour|evasion|energy shield|spirit|block)/i.test(line)) return false;
+    return (/armour/i.test(line) && equipment.ar) || (/evasion/i.test(line) && equipment.ev)
+      || (/energy shield/i.test(line) && equipment.es) || (/spirit/i.test(line) && equipment.spirit) || (/block/i.test(line) && equipment.block);
+  }
+  const mods = listMods(withoutRunes(item)).filter((mod) => mod.type !== 'implicit' && textOf(mod));
+  const excludedModifiers = mods.filter((mod) => !covered.has(mod) && !inEquipment(textOf(mod))).map(textOf);
+  const baseOnlyFallback = mods.length > 0 && !includedCriteria.length;
+  const noExactModMatches = baseOnlyFallback || excludedModifiers.some((line) => /^Allocates\s+/i.test(line))
+    || (primaryTotal === 0 && (mods.length > 0 || includedCriteria.length > 0));
+  if (query.type) includedCriteria.unshift(query.type);
+  const ilvl = query.filters.type_filters?.filters?.ilvl?.min;
+  if (ilvl) includedCriteria.push('Item level ≥ ' + ilvl);
+  return { includedCriteria: [...new Set(includedCriteria)], excludedModifiers, baseOnlyFallback, noExactModMatches };
+}
+
 function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
   if (!primary?.query || !Number.isFinite(totalFound) || totalFound >= 5 || totalFound < 0) return null;
   const fallback = JSON.parse(JSON.stringify(primary));
@@ -393,6 +452,17 @@ function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
     fallback.query.status.option = 'onlineleague';
     return fallback;
   }
+  // A second probe can price the same base without the exact anointments.
+  // Keep every other filter intact so the difference is clear.
+  let dropped = false;
+  for (const group of fallback.query.stats) {
+    group.filters = group.filters.filter((filter) => {
+      if (filter.value?.option == null) return true;
+      dropped = true;
+      return false;
+    });
+  }
+  if (dropped) return fallback;
   // Keep actual rarity and modification states. Relax numeric comparison
   // thresholds (and broaden strict rare base lock to one equipment class like
   // accessory.ring when available) so exactly one follow-up probe can locate
@@ -726,6 +796,8 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     if (level === 'green') level = 'amber';
     reasons.push('No comparable verified the same exact fractured roll');
   }
+  const disclosure = queryMeta.disclosure || {};
+  if (disclosure.noExactModMatches) level = 'red';
   if (!reasons.length) reasons.push('Distinct, convertible comparable asking prices; age-adjusted estimate');
   const drivers = [...features].sort((a, b) => b.weight - a.weight).slice(0, 3)
     .map(feature => feature.label + ': ' + feature.value);
@@ -755,6 +827,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     }
   }
   return {
+    ...disclosure,
     band, divineExaltedRate: conversion,
     confidence: { level, label: { green: 'Good sample', amber: 'Limited confidence', red: 'Insufficient confidence' }[level],
       reason: reasons.join('. '), sampleSize: trimmed.length, effectiveSampleSize: effective },
@@ -763,6 +836,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
     missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
+      statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),
       fromCache: Boolean(queryMeta.fromCache), totalFound: Math.max(0, Number(queryMeta.totalFound) || 0),
@@ -803,6 +877,6 @@ function autoPriceSignature(item, league) {
 
 module.exports = {
   isAutoPriceEligible, normalizeProspectiveItem, extractEconomicFeatures, buildAutoPriceQuery,
-  buildFallbackAutoPriceQuery, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
+  buildFallbackAutoPriceQuery, describePriceSearch, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
   mergeCurrencyRates,
 };

@@ -601,7 +601,9 @@ local function findSocketGroupByName(skillName, measuredGroups)
       end
       local rank = match * 4 + (measured[i] and 2 or 0)
         + (enabledMatch == match and grp.enabled ~= false and hasActiveGem(grp) and 1 or 0)
-      if match > 0 and rank > bestRank then
+      local legacyLabel = tag and tag:match("^co[fsi]$") and tostring(grp.label):lower() == target
+        and matchesTrigger(triggerOf(grp, true), "coea")
+      if match > 0 and (not tag or match >= 3 or legacyLabel) and rank > bestRank then
         bestIdx, bestRank = i, rank
       end
     end
@@ -3376,17 +3378,33 @@ local function simulateWhatIf(req)
     table.insert(gemChanges, ch)
   end
   local changedGroups, changedGems, takenOut, activations, removed = {}, {}, {}, {}, {}
-  local originalSockets, originalActive, originalUses = {}, {}, {}
+  local originalSockets, originalActive, originalUses, originalLimits = {}, {}, {}, {}
   for _, grp in ipairs(build.skillsTab.socketGroupList) do
     originalSockets[grp], originalActive[grp] = occupiedSockets(grp), occupiedSockets(grp, true)
     for _, gem in ipairs(grp.gemList) do
-      if lineageLimit(gem.gemData) then originalUses[gem.gemData.name] = lineageUses(gem.gemData) end
+      local limit = lineageLimit(gem.gemData)
+      if limit then
+        originalLimits[gem.gemData.name] = limit
+        originalUses[gem.gemData.name] = lineageUses(gem.gemData)
+      end
     end
   end
   local function exceedsLimit(data, limit)
-    return limit and lineageUses(data) > math.max(limit, originalUses[data.name] or 0)
+    if not limit then return false end
+    local unchanged = limit >= (originalLimits[data.name] or limit)
+    return lineageUses(data) > math.max(limit, unchanged and originalUses[data.name] or 0)
   end
+  -- Disable a worn tier before enabling its replacement, in either input order.
+  local ordered = {}
   for _, ch in ipairs(gemChanges) do
+    if tostring(ch.action):lower() == "toggle" and ch.enabled == false then
+      local grp = build.skillsTab.socketGroupList[gemChangeGroupIndex(ch, targetGroups)]
+      local at = grp and findGemInGroup(grp, trimmed(ch.gemName), true)
+      if at and isSupportGem(grp.gemList[at].gemData) then ordered[ch] = true; table.insert(ordered, ch) end
+    end
+  end
+  for _, ch in ipairs(gemChanges) do if not ordered[ch] then table.insert(ordered, ch) end end
+  for _, ch in ipairs(ordered) do
     local grp, gem = applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations, removed)
     if grp then changedGroups[grp] = true end
     if gem then table.insert(changedGems, { group = grp, gem = gem, isAdded = tostring(ch.action or "add"):lower() == "add" }) end
@@ -3411,7 +3429,7 @@ local function simulateWhatIf(req)
       for _, gem in ipairs(grp.gemList) do
         local limit = lineageLimit(gem.gemData)
         if (not edit.gem or edit.gem == gem) and grp.enabled ~= false and gem.enabled ~= false
-          and exceedsLimit(gem.gemData, limit) then
+          and limit and lineageUses(gem.gemData) > limit then
           edit.undo()
           table.remove(activations, i)
           rejected[edit.note] = true
@@ -3424,11 +3442,30 @@ local function simulateWhatIf(req)
   end
   while rejectConflict() do end
   for i = #notes, 1, -1 do if rejected[i] then table.remove(notes, i) end end
-  for _, p in ipairs(pinned) do p.removed = removed[p.selected or p.source] end
   -- Reverted additions and gems removed later in the batch have no final effects.
   for i = #changedGems, 1, -1 do
     local change = changedGems[i]
     if not isValueInTable(change.group.gemList, change.gem) then table.remove(changedGems, i) end
+  end
+  -- Pair only newly added active gems with removed measurements in the same
+  -- group. Prefer exact re-sockets and never substitute a surviving sibling.
+  local claimed = {}
+  for _, exact in ipairs({ true, false }) do
+    for _, p in ipairs(pinned) do
+      local source = p.selected or p.source
+      if removed[source] then
+        p.removed = true
+        for _, change in ipairs(changedGems) do
+          local gem = change.gem
+          if change.group == p.group and change.isAdded and not claimed[gem] and not isSupportGem(gem.gemData)
+            and (not exact or gemInstanceName(gem) == gemInstanceName(source)) then
+            p.selected, p.source, p.requestedGem, p.removed = gem, gem, gem, false
+            claimed[gem] = true
+            break
+          end
+        end
+      end
+    end
   end
   for grp in pairs(changedGroups) do
     local supports = occupiedSockets(grp)
@@ -3826,9 +3863,14 @@ local function exportPoe2BuildPayload(req)
   -- Preserve the equipped unique independently of player-authored text.
   local helmSlot = build.itemsTab.activeItemSet.Helmet
   local helm = helmSlot and build.itemsTab.items[helmSlot.selItemId]
-  if helm and helm.rarity == "UNIQUE" then
+  if helm and (helm.rarity == "UNIQUE" or helm.rarity == "RELIC") then
     for _, slot in ipairs(baseObj.inventory_slots or {}) do
-      if slot.inventory_id == "Helm1" then slot.unique_name = helm.title end
+      if slot.inventory_id == "Helm1" then
+        slot.unique_name = helm.title
+        if helm.title == "Solus Ipse" then
+          slot.lineage_bonus = math.max(0, build.calcsTab.mainEnv.modDB:Sum("BASE", nil, "MaxLineageCount") - 1)
+        end
+      end
     end
   end
 
@@ -4119,6 +4161,16 @@ local function exportPoe2BuildPayload(req)
       local compatible
       if target.children then
         compatible = {}
+        -- The destination may socket different spells. Ask PoB about every
+        -- active gem, then include the source's calculated effects below.
+        for _, candidate in pairs(build.data.gems) do
+          local effect = candidate.grantedEffect
+          if candidate.gameId and not isSupportGem(candidate) and effect and effect.skillTypes then
+            local skill = { activeEffect = { grantedEffect = effect, gemData = candidate },
+              skillTypes = effect.skillTypes, minionSkillTypes = effect.minionSkillTypes, actor = build.calcsTab.mainEnv.player }
+            if calcLib.canGrantedEffectSupportActiveSkill(g.grantedEffect, skill) then compatible[candidate.gameId] = true end
+          end
+        end
         for _, skill in ipairs(target.group.displaySkillList or {}) do
           local source = skill.activeEffect.srcInstance
           local id = source and source.gemData and source.gemData.gameId

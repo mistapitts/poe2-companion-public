@@ -142,6 +142,7 @@ test('RC21 later zones supersede an earlier queued Next in both preview and save
   await logs(page, login(), enter('The Red Vale'));
   await next(page);
   await logs(page, enter('Ogham Farmlands'));
+  await page.advance(31000);
   await next(page);
   assert.equal(pin(page), 11);
   await logs(page, levelUp('Hero', 45));

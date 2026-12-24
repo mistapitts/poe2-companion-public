@@ -786,6 +786,25 @@
     return groups.filter((g) => g.items.length > 0);
   }
 
+  // Cross-zone pickups reference the destination reward. Never add a second
+  // permanent bonus to the checklist for the same turn-in.
+  function renderQuestDrops(zone, progress, verisium) {
+    if (!Array.isArray(zone?.questDrops) || !zone.questDrops.length) return '';
+    const checked = new Set(progress?.checkedRewards || []);
+    const unlocked = (id) => ['auto', 'manual', 'verified'].includes(verisium?.[id]?.status);
+    const rows = zone.questDrops.map(({ item, instructions, rewardId, pickupId, verisiumId }) => {
+      const done = checked.has(rewardId) || (verisiumId && (unlocked(verisiumId)
+        || (unlocked('v_a4_vault') && verisium?.[verisiumId]?.status !== 'manual_off')));
+      const marker = verisiumId
+        ? done ? '✓ Verisium Unlocked Here · ' : verisium?.[verisiumId]?.status === 'nearby'
+          ? 'Farrow Sensed Runestone Nearby — Click It! · ' : 'NOT FOUND YET · '
+        : done ? '✓ Done · ' : checked.has(pickupId) ? 'Collected · ' : rewardId ? '★ ' : '• ';
+      return '<div class="quest-drop' + (done ? ' done' : rewardId ? ' permanent' : '') + '"><strong>'
+        + marker + esc(item) + '</strong> ' + esc(instructions) + '</div>';
+    });
+    return '<div class="zone-section quest-drops"><div class="zone-section-label">In this area</div>' + rows.join('') + '</div>';
+  }
+
   function renderPoE2GuideTab({
     containerEl,
     allZones = [],
@@ -856,6 +875,7 @@
             z.bossTips?.knownBug,
             ...(z.bossTips?.attacks || []).map((a) => `${a.name || ''} ${a.cue || ''} ${a.response || ''} ${a.effect || ''} ${a.phase || ''} ${a.actor || ''}`),
             ...(z.chaseDrops || []),
+            ...(z.questDrops || []).flatMap((drop) => [drop.item, drop.instructions]),
             ...(z.rewards || []).map((r) => `${r.target} ${r.reward}`),
           ]
             .filter(Boolean)
@@ -898,6 +918,7 @@
               `<div class="guide-pending-banner">🆕 <strong>1.0 Launch Zone:</strong> Exact side-quests, permanent buffs &amp; boss tips are still being verified and will update here automatically with <strong>no reinstall needed</strong>!</div>`
             );
           }
+          parts.push(renderQuestDrops(z, charProgress, verisiumProgress));
           if (z.questName) {
             parts.push(`<div class="small"><span class="muted">Quest:</span> <strong>${esc(z.questName)}</strong></div>`);
           }
@@ -1513,6 +1534,7 @@
   }
 
   globalObj.POE2_GUIDE = {
+    renderQuestDrops,
     findZoneRoute,
     findCampaignZone,
     applyPrerequisiteQuestCompletions,

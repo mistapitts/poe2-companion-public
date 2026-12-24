@@ -27,6 +27,13 @@ function Test-Stale([int]$limit, [int]$waitedMs) {
   $isStale.Invoke($null, @($limit))
 }
 $result = @{ location = $types[0].Assembly.Location; limits = @{} }
+# Verify queued handoffs without reading the desktop or setting focus.
+$program.GetField('_focusSession', $flags).SetValue($null, [long]7)
+$handoff = $program.GetMethod('IsFocusHandoffAllowed', $flags)
+$result.handoff = @('shell', 'game', '123', '456', 'unknown', '') | ForEach-Object {
+  $handoff.Invoke($null, @($_.PSObject.BaseObject, [long]7, [uint32]123))
+}
+$result.reopened = $handoff.Invoke($null, @('123', [long]6, [uint32]123))
 # Feed raw key records directly without registering a window or injecting input.
 $watchType = $types | Where-Object { $_.Name -eq 'Poe2ForegroundKeyWatcher' }
 $keyType = $types | Where-Object { $_.Name -eq 'RAWKEYBOARD' }
@@ -72,6 +79,8 @@ test('RC14 the Windows helper compiles, drops window commands that waited too lo
   const result = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
   assert.equal(result.location, '', 'Nothing may be written to disk');
 
+  assert.deepEqual(result.handoff, [true, true, true, false, false, false]);
+  assert.equal(result.reopened, false);
   assert.deepEqual(result.keys, [false, false, false, true, false, true, true, false, false, false, false, true, false],
     'Ctrl+C and injected copy keep the frame, bare C and both Inventory bindings invalidate it');
 

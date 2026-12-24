@@ -3483,3 +3483,18 @@ body.slim-mode :focus-visible { outline: 2px solid var(--gold-bright); outline-o
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
+
+#price-auto-disclosure { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+#price-auto-disclosure strong { display: block; margin-top: 6px; color: #ebcf94; }
+#price-auto-disclosure .price-match-warning {
+  padding: 7px 10px;
+  border-left: 3px solid #ed806e;
+  background: #481f1d;
+  color: #ffd4c7;
+}
+
+.quest-drops { padding: 6px 8px; border-left: 2px solid #c99749; background: rgba(95, 64, 20, .18); }
+.quest-drop + .quest-drop { margin-top: 5px; }
+.quest-drop.permanent strong { color: #ffdc8b; }
+.quest-drop.done { opacity: .58; }
+.quest-drop.done strong { color: #a8daba; }

@@ -109,6 +109,7 @@ function suggestedMinimum(value) {
 
 function detectModType(rawLine) {
   const lower = rawLine.toLowerCase();
+  if (/^allocates\s+/.test(lower)) return /^allocates\s+\d+\b.*\bsockets?\b/.test(lower) ? 'explicit' : 'enchant';
   if (lower.includes('(implicit)')) return 'implicit';
   if (lower.includes('(enchant)')) return 'enchant';
   if (/\((?:rune|bonded|soul core|talisman)\)/i.test(lower)) return 'rune';

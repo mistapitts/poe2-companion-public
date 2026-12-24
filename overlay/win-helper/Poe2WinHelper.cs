@@ -147,6 +147,21 @@ namespace Poe2WinHelper
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(uint processId);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint from, uint to, bool attach);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDesktopWindow();
+
+        [DllImport("user32.dll")]
         public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
         // Windows 10 1703 and newer
@@ -745,6 +760,39 @@ namespace Poe2WinHelper
             var sb = new StringBuilder(512);
             Native.GetWindowText(hWnd, sb, sb.Capacity);
             return sb.ToString();
+        }
+
+        private static long _focusSession;
+
+        // An empty title says nothing about ownership. Only the desktop, the
+        // shell's taskbars and our own browser process are safe handoff points.
+        private static string ForegroundOwner()
+        {
+            var hwnd = Native.GetForegroundWindow();
+            if (hwnd == IntPtr.Zero || hwnd == Native.GetDesktopWindow() || hwnd == Native.GetShellWindow()) return "shell";
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0) return "unknown";
+            if (hwnd == Native.FindWindow("Shell_TrayWnd", null) || hwnd == Native.FindWindow("Shell_SecondaryTrayWnd", null))
+            {
+                uint shellPid;
+                Native.GetWindowThreadProcessId(Native.GetShellWindow(), out shellPid);
+                if (shellPid == pid) return "shell";
+            }
+            if (GetVerifiedPoe2ForegroundWindow() == hwnd) return "game";
+            return pid.ToString();
+        }
+
+        private static bool IsFocusHandoffAllowed(string front, long session, uint owner)
+        {
+            return (front == "shell" || front == "game" || front == owner.ToString())
+                && session == Interlocked.Read(ref _focusSession);
+        }
+
+        private static bool CanReturnFocus(long session, uint owner)
+        {
+            return IsFocusHandoffAllowed(ForegroundOwner(), session, owner)
+                && !_inputClosed && !IsCurrentCommandStale(FocusBudgetMs);
         }
 
         private static Process FindPoe2Process()
@@ -2170,6 +2218,13 @@ namespace Poe2WinHelper
                     string ln;
                     while ((ln = Console.In.ReadLine()) != null)
                     {
+                        // Invalidate focus work on the reader thread, even while the
+                        // command loop is busy with an earlier clipboard operation.
+                        var fields = ln.Split(new[] { '|' }, 3);
+                        long generation;
+                        if (fields.Length == 3 && fields[1] == "INTERACTIVE_SESSION" && long.TryParse(fields[2], out generation)
+                            && generation > Interlocked.Read(ref _focusSession))
+                            Interlocked.Exchange(ref _focusSession, generation);
                         stdinQueue.Enqueue(new QueuedCommand
                         {
                             Line = ln,
@@ -2311,22 +2366,42 @@ namespace Poe2WinHelper
                             val = FindPoe2ExecutablePath();
                             break;
 
+                        case "INTERACTIVE_SESSION":
+                            val = "updated";
+                            break;
+
+                        case "FOREGROUND_OWNER":
+                            val = ForegroundOwner();
+                            break;
+
                         case "FOCUS_POE":
                         {
-                            var p = IsCurrentCommandStale(FocusBudgetMs) ? null : FindPoe2Process();
-                            if (IsCurrentCommandStale(FocusBudgetMs))
+                            var ticket = arg.Split('|');
+                            long session;
+                            uint owner;
+                            val = "stale";
+                            if (ticket.Length != 3 || !long.TryParse(ticket[1], out session) || !uint.TryParse(ticket[2], out owner)
+                                || IsCurrentCommandStale(FocusBudgetMs)) break;
+                            using (var p = FindPoe2Process())
                             {
-                                val = "stale";
-                            }
-                            else if (p != null)
-                            {
-                                try { Native.SetForegroundWindow(p.MainWindowHandle); } catch { }
-                                try { Interaction.AppActivate(p.Id); } catch { }
-                                val = "focused";
-                            }
-                            else
-                            {
-                                val = "not-found";
+                                if (p == null) { val = "not-found"; break; }
+                                var target = p.MainWindowHandle;
+                                if (target == IntPtr.Zero || Native.IsIconic(target) || !CanReturnFocus(session, owner)) break;
+                                Native.AllowSetForegroundWindow((uint)p.Id);
+                                if (CanReturnFocus(session, owner)) Native.SetForegroundWindow(target);
+                                if (Native.GetForegroundWindow() != target && CanReturnFocus(session, owner))
+                                {
+                                    uint pid;
+                                    uint tid = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
+                                    uint current = Native.GetCurrentThreadId();
+                                    bool attached = tid != 0 && tid != current && Native.AttachThreadInput(current, tid, true);
+                                    try
+                                    {
+                                        if (!Native.IsIconic(target) && CanReturnFocus(session, owner)) Native.SetForegroundWindow(target);
+                                    }
+                                    finally { if (attached) Native.AttachThreadInput(current, tid, false); }
+                                }
+                                val = Native.GetForegroundWindow() == p.MainWindowHandle ? "focused" : "denied";
                             }
                             break;
                         }

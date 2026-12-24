@@ -68,14 +68,18 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
     const { plan } = await post('build/advise', { build, budget: '50 ex', playstyle: { mustKeep } });
     return Object.values(plan.shoppingOptions).flatMap((option) => (option.items || []).map((item) => item.slot));
   };
-  for (const keep of ['my main and off hand', 'main/off hand weapons', 'both hands']) {
+  for (const keep of ['do not replace my main or off hand', 'my main and off hand', 'main/off hand weapons', 'both hands']) {
     assert.ok(!(await slots(keep, 'Crown Mace')).includes('Weapon 1'), keep);
     assert.ok(!(await slots(keep, 'Buckler', 'Shield Charge')).includes('Weapon 2'), keep);
   }
-  for (const phrase of ['but not the off-hand', 'not the off-hand', 'while I replace the off-hand', '(off-hand can go)', '- off-hand can change']) {
+  for (const phrase of ['replace the off hand', 'but not the off-hand', 'not the off-hand', 'while I replace the off-hand', '(off-hand can go)', '- off-hand can change']) {
     assert.ok(!(await slots('my mace ' + phrase)).includes('Weapon 1'), phrase);
     assert.ok((await slots('my mace ' + phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
   }
+  for (const phrase of ['mace (off hand)', 'mace - off hand', 'weapon (off hand)']) {
+    assert.ok((await slots(phrase, 'Crown Mace')).includes('Weapon 1'), phrase);
+  }
+  assert.ok((await slots('keep my mace, replace the off hand', 'Buckler', 'Shield Charge')).includes('Weapon 2'));
   const scoped = await slots('my mace with Fire Damage in the off hand', 'Crown Mace');
   assert.ok(scoped.includes('Weapon 1'));
   assert.ok(!scoped.includes('Weapon 2'));
@@ -86,6 +90,9 @@ test('RC24 full dual-defence chests have no craftable slot', () => {
     const chest = ['Rarity: RARE', 'Storm Shell', 'Corvus Mantle', 'Quality: 20', 'Crafted: true',
       'Prefix: A', 'Suffix: B', 'Suffix: C', 'Suffix: D', 'Implicits: 0', '{custom}70% increased ' + pair, '{custom}+100 to maximum Life'].join('\n');
     const build = parsePobXml(buildXml({ items: { 'Body Armour': chest } }));
+    const rolls = (life) => parsePobXml(buildXml({ items: { 'Body Armour': chest.replace('70%', '35%').replace('+100', '+' + life) } }));
+    assert.equal(rolls(25).equipped['Body Armour'].openSlots, 0, pair);
+    assert.equal(rolls(35).equipped['Body Armour'].openSlots, 1, pair);
     assert.equal(build.equipped['Body Armour'].openSlots, 0, pair);
     assert.ok(!analyzeBuild(build).easyCrafts.some((item) => item.slot === 'Body Armour'));
   }
@@ -118,7 +125,8 @@ test('RC24 Ollama uses the same default for blank URLs, retires stale models and
     if (!String(url).startsWith('http://')) return Response.json({ result: [] });
     requests.push({ url: String(url), body: init?.body && JSON.parse(init.body) });
     if (url.endsWith('/models')) return Response.json({ data: [{ id: 'fresh' }] });
-    const content = JSON.stringify({ easyCrafts: [{ slot: third, action: 'Exalt' }, { slot: 'Helmet', action: 'Exalt' }], shoppingOptions: {} });
+    const content = JSON.stringify({ easyCrafts: [{ slot: third, action: 'Exalt' }, { slot: 'Helmet', action: 'Exalt' }], shoppingOptions: { A: { items:
+      [third, 'Weapon 2 Set 3'].map((slot) => ({ slot, title: 'Crown Mace', estimatedCost: '10 ex', category: 'weapon.onemace' })) } } });
     return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
   });
   const old = 'http://localhost:2222/v1';
@@ -130,7 +138,9 @@ test('RC24 Ollama uses the same default for blank URLs, retires stale models and
   const weapon = 'Rarity: RARE\nStorm Flame\nWarpick\nImplicits: 0\n80% increased Fire Damage';
   const advise = async (nodes) => {
     const build = parsePobXml(buildXml({ items: { 'Weapon 1': weapon, [third]: weapon }, nodes }));
-    return (await post('build/advise', { build, budget: '50 ex' })).plan.easyCrafts.map((row) => row.slot);
+    const { plan } = await post('build/advise', { build, budget: '50 ex' });
+    if (!nodes.length) assert.equal(plan.shoppingOptions.A?.items.length || 0, 0);
+    return plan.easyCrafts.map((row) => row.slot);
   };
   assert.deepEqual(await advise([]), ['Helmet']);
   assert.ok(requests.every(({ url }) => url.startsWith('http://127.0.0.1:11434/v1/')));
@@ -139,7 +149,7 @@ test('RC24 Ollama uses the same default for blank URLs, retires stale models and
   await post('settings', { aiFeatureOverrides: override });
   await post('settings', { aiModel: 'another' });
   assert.deepEqual(await advise([50042]), [third, 'Helmet']);
-  assert.equal(requests.at(-1).body.model, 'another');
+  assert.equal(requests.at(-1).body.model, 'old');
   assert.match(JSON.stringify(requests.at(-1).body.messages), /Weapon 1 Set 3/);
 });
 
@@ -167,4 +177,62 @@ test('RC24 URL-only saves preserve the selected model and stale connection repli
   await page.click('ai-clear-key-btn');
   await held[1].answer({ provider: 'openrouter', model: 'one', reply: 'OK' });
   assert.doesNotMatch(page.text('ai-setup-status'), /Connected|Testing/);
+});
+
+test('RC25 Shopper reserves material quantities, ranges and subtotals once', () => {
+  for (const [part, amount] of [
+    ['with 1 omen at 5 ex', 5], ['with 1 Greater Essence at 20 ex', 20],
+    ['+ 2 runes for 6 ex total', 6], ['+ 3 omens for 15 ex total', 15],
+    ['+ 3x 5-6 ex omens', 18], ['+ 2 x 4–5 ex', 10], ['+ 2x 4 to 5 ex', 10],
+    ['+ 4 ex x 3 omens', 12], ['+ 2 Omens of Whittling at 4 Exalted Orbs each', 8],
+    ...['per omen', 'apiece', 'ea'].map((end) => ['+ 3 Omens of Whittling at 4 ex ' + end, 12]),
+  ]) {
+    assert.deepEqual(fit('10 ex base ' + part), [10, 'up to ' + (14 + amount) + ' ex', 'A'], part);
+    assert.deepEqual(fit('10 ex base ' + part, 20), fit('10 ex base + ' + amount + ' ex crafting', 20), part);
+  }
+  for (const suffix of ['cost', 'for both', 'for everything', 'for the item', 'spend', 'investment', 'budget']) {
+    assert.deepEqual(fit('60 ex + 30 ex omens (90 ex total ' + suffix + ')', 100), [60, 'up to 94 ex', 'A']);
+  }
+  assert.deepEqual(fit('30 ex base + 10 ex runes (10 ex total for runes)', 100), [30, 'up to 44 ex', 'A']);
+  assert.deepEqual(fit('10 ex base + 20 ex total', 100), [10, 'up to 24 ex', 'A']);
+  assert.deepEqual(fit('Free base already owned, ilvl 82 + 8 ex crafting', 12), [0, 'up to 12 ex', 'A']);
+});
+
+test('RC25 Ollama URL aliases, default changes and new catalogs reconcile only affected slots', async (t) => {
+  const post = await localHub(t, async () => { throw new Error('unexpected request'); });
+  const local = { provider: 'ollama', model: 'custom', effort: 'high' };
+  const other = { provider: 'openai', model: 'kept' };
+  const set = async (patch) => (await post('settings', patch)).settings;
+  await set({ aiProvider: 'ollama', aiModel: 'shared', aiFeatureOverrides: { upgradeShopper: local },
+    modelCouncil: { slots: [local, other] } });
+  const same = await set({ ollamaBaseUrl: '127.0.0.1:11434', aiModel: 'new-default' });
+  assert.equal(same.aiFeatureOverrides.upgradeShopper.model, 'custom');
+  assert.equal(same.modelCouncil.slots[0].model, 'custom');
+  const refreshed = await set({ ollamaModelsUrl: 'http://127.0.0.1:11434/v1', ollamaModels: ['available'] });
+  assert.equal(refreshed.aiFeatureOverrides.upgradeShopper.model, '');
+  assert.equal(refreshed.modelCouncil.slots[0].model, 'available');
+  const moved = await set({ ollamaBaseUrl: 'localhost:3333', aiModel: 'fresh',
+    aiFeatureOverrides: { askAi: local }, modelCouncil: { slots: [local, other] } });
+  assert.equal(moved.aiFeatureOverrides.upgradeShopper.model, '');
+  assert.equal(moved.aiFeatureOverrides.askAi.model, '');
+  assert.equal(moved.modelCouncil.slots[0].model, 'fresh');
+  assert.equal(moved.modelCouncil.slots[1].model, 'kept');
+});
+
+test('RC25 model discovery keeps the saved default and discards missing draft and saved choices', async (t) => {
+  const local = { provider: 'ollama', model: 'removed' };
+  const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'shared',
+    aiFeatureOverrides: { upgradeShopper: local }, modelCouncil: { slots: [local] } },
+    answers: { 'POST /api/providers/models': { models: [{ id: 'first' }, { id: 'shared' }] } } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  page.el('ai-ov-askAi-model').closest('details').open = true;
+  await page.type('ai-ov-askAi-model', 'old-draft');
+  await page.type('ai-ollama-url', 'localhost:2222');
+  await page.click('ai-fetch-models-btn');
+  assert.equal(page.el('ai-model-select').value, 'shared');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'shared');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), '');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.upgradeShopper.model'), '');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'shared');
 });
