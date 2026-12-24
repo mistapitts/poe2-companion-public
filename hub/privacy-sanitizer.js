@@ -218,9 +218,13 @@
     s = s.replace(/(\/Users\/|\/home\/)(?:[^/:\r\n",}\]]+(?=\/)|[^/:\r\n"',}\]]+)/g, (_m, p) => `${p}<USER>`);
 
     // OneDrive also appears as a relative folder or a file URL. Match
-    // the directory component only. Unquoted paths can end mid-sentence.
-    s = s.replace(/(\bOneDrive(?:[ \t]|%20)+-(?:[ \t]|%20)+)(?!<ORGANIZATION>)((?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?)(?=[\\/]|%2f|%5c|["<>“”‘\r\n]|['’](?!\p{L})|[,;:!?)\]}]|\.(?:\s|$)|$)/giu,
-      (whole, prefix, folder, at, source) => {
+    // the directory component only. When a path separator follows, mask the
+    // entire folder name (including commas/periods like "St. John's" or
+    // "Smith, Jones & Partners LLP"). Unquoted paths without a separator can
+    // end mid-sentence.
+    s = s.replace(/(\bOneDrive(?:[ \t]|%20)+-(?:[ \t]|%20)+)(?!<ORGANIZATION>)(?:(?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?(?=[\\/]|%2f|%5c)|(?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?(?=["<>“”‘\r\n]|['’](?!\p{L})|[,;:!?)\]}]|\.(?:\s|$)|$))/giu,
+      (whole, prefix, at, source) => {
+        const folder = whole.slice(prefix.length);
         const rest = source.slice(at + whole.length);
         const hidden = prefix + '<ORGANIZATION>';
         if (/^(?:[\\/"'”’]|%2f|%5c)/i.test(rest)) return hidden;

@@ -980,6 +980,9 @@ test('Feedback bounds the encoded fallback title and preserves prose around orga
   const page = await openPage(t);
   const detail = [
     'OneDrive - Example Group\\PoB2\\Settings.xml',
+    "C:\\Users\\TestUser\\OneDrive - St. John's University\\PoB2\\Settings.xml",
+    'OneDrive - Smith, Jones & Partners LLP\\PoB2\\Settings.xml',
+    'OneDrive - Example, Private Division\\PoB2\\Settings.xml',
     'file:///C:/Users/TestUser/OneDrive%20-%20Example%20Group/PoB2/Settings.xml',
     "After choosing 'D:\\OneDrive - Example Group', Save Settings stopped responding.",
     'My plan in D:\\OneDrive - Example Group will not open. It crashes after I click Import.',
@@ -987,7 +990,7 @@ test('Feedback bounds the encoded fallback title and preserves prose around orga
   ].join('\n');
   await page.evaluate('window.POE2_OPEN_FEEDBACK_REVIEW(' + JSON.stringify({ title: 'Draft', kind: 'bug', detail }) + ')');
   const body = page.el('feedback-review-body-input').value;
-  assert.doesNotMatch(body, /Example|Group|TestUser/);
+  assert.doesNotMatch(body, /Example|Group|TestUser|John|University|Smith|Jones|Partners|Private|Division/);
   assert.match(body, /', Save Settings stopped responding/);
   assert.match(body, /will not open\. It crashes after I click Import/);
   assert.match(body, /keeps failing\./);
@@ -997,4 +1000,11 @@ test('Feedback bounds the encoded fallback title and preserves prose around orga
   assert.ok(url && url.length <= 2000);
   assert.match(new URL(url).searchParams.get('title'), /^😀+$/u);
   assert.match(new URL(url).searchParams.get('body'), /Ctrl\+V/);
+});
+
+test('RC37: Edge multi-tab Trade title and not-including cost exclusion', () => {
+  const { TRADE_TITLE_RE } = require('../overlay/trade-title');
+  assert.equal(TRADE_TITLE_RE.test('Trade - Path of Exile and 3 more pages - Personal - Microsoft Edge'), true);
+  assert.equal(TRADE_TITLE_RE.test('Path of Exile 2 Trade Guide - YouTube'), false);
+  assert.deepEqual(fit('25 ex (not including 15 ex anoint)', 60), fit('25 ex + 15 ex crafting', 60));
 });

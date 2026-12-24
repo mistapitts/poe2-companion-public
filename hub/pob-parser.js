@@ -3500,7 +3500,7 @@ function costClauses(raw) {
   const material = /\b(?:craft\w*|runes?|omens?|essences?|catalysts?|distilled|anoint\w*)\b/i;
   const inclusive = /\b(?:(?:(?:this|price) )?includes?|including|included|incl|of which)\b\.?/i;
   const charge = /\b(?:extra|pay(?:ing)?|needs?|requires?|on top)\b|^(?:it |also )?costs?\b/i;
-  const excluded = /\b(?:not included|(?:is|are)n['’]t included|excluded|excluding|does not include|doesn['’]t include)\b/i;
+  const excluded = /\b(?:not includ(?:ed|ing)|(?:is|are)n['’]t included|excluded|excluding|does not include|doesn['’]t include)\b/i;
   const existing = /\b(?:\d+%\s+quality from (?:[a-z'-]+\s+){0,2}catalysts?|(?:runes?|catalysts?) (?:already )?(?:socketed|applied)|(?:needs?|requires?)\s+(?:level\s+\d+|\d+\s*(?:int(?:elligence)?|dex(?:terity)?|str(?:ength)?)|no (?:catalysts?|runes?|omens?|essences?)))\b/i;
   const clauses = (text, note = false) => {
     const parts = [];

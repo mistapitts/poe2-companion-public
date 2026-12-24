@@ -241,7 +241,8 @@ const gearSubject = part => part.trim().replace(/^[,\s]+|[,\s]+$/g, '').replace(
 const gearNoun = /\b(?:gearname\d+|rings?(?: [12])?|amulets?|necklaces?|jewel(?:le)?ry|belts?|boots?|gloves?|gauntlets?|helms?|helmets?|chest(?:piece)?|robe|armou?r|jewels?(?: \d+)?|charms?|flasks?|weapons?(?: [12])?|hands?|wands?|shields?|quivers?|bows?|swords?|axes?|maces?|staff|staves|sceptres?|focus|bucklers?|uniques?|gear|items|equipment|everything|anything|nothing|the rest|all)(?: else)?(?: in)?(?: set ?[123])?\s*$/;
 const handLabel = /\b(?:hands?|weapon [12])\b/;
 const gearPredicate = /^(?:can |may |stay)/;
-const gearNegation = /\b(?:no(?! preference)|nothing|not|never|cannot|\w+n'?t)\b/;
+const gearNegation = /\b(?:no(?! preference)|nothing|not|never|cannot|(?:don|doesn|didn|won|can|couldn|shouldn|wouldn|mustn|needn|isn|aren|wasn|weren|haven|hasn|hadn)'?t)\b/;
+const bareNegationLead = /^(?:please\s+)?(?:don'?t|do not|never|cannot|can'?t)\s*$/;
 
 /** Bind a command to its list before resolving any individual slot. */
 function gearInstructions(build, playstyle) {
@@ -365,7 +366,9 @@ function gearInstructions(build, playstyle) {
         // object, unlike an aside, closes the scope of its negation.
         const modifiers = prefix.split(',').reverse();
         const boundary = modifiers.findIndex(part => gearNoun.test(part) || allGear.test(gearSubject(part)));
-        const negative = gearNegation.test(modifiers.slice(0, boundary < 0 ? undefined : boundary).join(' '));
+        const scopedModifiers = modifiers.slice(0, boundary < 0 ? undefined : boundary);
+        const negative = gearNegation.test(scopedModifiers[0] || '') ||
+          (scopedModifiers.length > 1 && scopedModifiers.slice(1).some(part => bareNegationLead.test(part.trim())));
         if (/^(?:keep|retain|preserve|leave)$/.test(verb)) {
           keep = !negative;
           negated = false;

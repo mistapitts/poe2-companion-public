@@ -1496,6 +1496,11 @@ test('Must Keep binds whole-gear defaults, local commands and explicit sockets b
   await check('Keep jewelry', ['Amulet', 'Ring 1', 'Ring 2'], ['Amulet', 'Ring 1', 'Ring 2', 'Belt']);
   for (const text of ['Keep Tree Jewel 123', 'Keep Megalomaniac']) await check(text, ['Tree Jewel 123', 'Jewel'], ['Tree Jewel 123', 'Tree Jewel 456', 'Jewel']);
   await check('Keep Voices', ['Tree Jewel 456'], ['Tree Jewel 123', 'Tree Jewel 456', 'Jewel']);
+  for (const text of ['I want to keep my Headhunter', 'It is important to keep Headhunter', "Money isn't an issue, keep Headhunter"]) {
+    await check(text, ['Belt']);
+  }
+  await check('I have no currency, keep my amulet', ['Amulet']);
+  await check('I want to keep all my gear', gear);
   assert.equal(net.searches().length, 0);
 });
 
