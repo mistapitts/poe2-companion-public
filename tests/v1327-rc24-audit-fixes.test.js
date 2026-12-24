@@ -982,17 +982,24 @@ test('Feedback bounds the encoded fallback title and preserves prose around orga
     'OneDrive - Example Group\\PoB2\\Settings.xml',
     "C:\\Users\\TestUser\\OneDrive - St. John's University\\PoB2\\Settings.xml",
     'OneDrive - Smith, Jones & Partners LLP\\PoB2\\Settings.xml',
+    'D:\\OneDrive - Smith, Jones & Partners LLP',
+    "C:\\Users\\TestUser\\OneDrive - Teachers' Credit Union\\PoB2\\Settings.xml",
+    "C:\\Users\\TestUser\\OneDrive - Teachers' College, Leeds\\Documents\\x.txt",
     'OneDrive - Example, Private Division\\PoB2\\Settings.xml',
     'file:///C:/Users/TestUser/OneDrive%20-%20Example%20Group/PoB2/Settings.xml',
     "After choosing 'D:\\OneDrive - Example Group', Save Settings stopped responding.",
     'My plan in D:\\OneDrive - Example Group will not open. It crashes after I click Import.',
+    'D:\\OneDrive - Example Group will not open. Then C:\\Users\\TestUser\\Documents also failed.',
+    'My build is in D:\\OneDrive - Acme. The DPS/EHP numbers dropped.',
     'D:\\OneDrive - Example Group keeps failing.',
   ].join('\n');
   await page.evaluate('window.POE2_OPEN_FEEDBACK_REVIEW(' + JSON.stringify({ title: 'Draft', kind: 'bug', detail }) + ')');
   const body = page.el('feedback-review-body-input').value;
-  assert.doesNotMatch(body, /Example|Group|TestUser|John|University|Smith|Jones|Partners|Private|Division/);
+  assert.doesNotMatch(body, /Example|Group|TestUser|John|University|Smith|Jones|Partners|Private|Division|Teachers|Credit|Union|College|Leeds|Acme/);
   assert.match(body, /', Save Settings stopped responding/);
   assert.match(body, /will not open\. It crashes after I click Import/);
+  assert.match(body, /will not open\. Then C:\\Users\\<USER>\\Documents also failed\./);
+  assert.match(body, /\. The DPS\/EHP numbers dropped\./);
   assert.match(body, /keeps failing\./);
   await page.type('feedback-review-title-input', '😀'.repeat(160));
   await page.click('feedback-review-confirm-btn');

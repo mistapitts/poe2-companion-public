@@ -217,23 +217,36 @@
     s = s.replace(/(?:\bfile:|(?<![\\/:]))[\\/]{2,}[^\\/\s:"'<>]+[\\/]+(?:[^:\r\n",}\]]*[\\/])?[^\\/:\r\n"',}\]]*/gi, () => '<NETWORK_PATH>');
     s = s.replace(/(\/Users\/|\/home\/)(?:[^/:\r\n",}\]]+(?=\/)|[^/:\r\n"',}\]]+)/g, (_m, p) => `${p}<USER>`);
 
-    // OneDrive also appears as a relative folder or a file URL. Match
-    // the directory component only. When a path separator follows, mask the
-    // entire folder name (including commas/periods like "St. John's" or
-    // "Smith, Jones & Partners LLP"). Unquoted paths without a separator can
-    // end mid-sentence.
-    s = s.replace(/(\bOneDrive(?:[ \t]|%20)+-(?:[ \t]|%20)+)(?!<ORGANIZATION>)(?:(?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?(?=[\\/]|%2f|%5c)|(?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?(?=["<>“”‘\r\n]|['’](?!\p{L})|[,;:!?)\]}]|\.(?:\s|$)|$))/giu,
-      (whole, prefix, at, source) => {
-        const folder = whole.slice(prefix.length);
-        const rest = source.slice(at + whole.length);
+    // OneDrive also appears as a relative folder or a file URL. Match the full
+    // directory component (including commas, periods and plural possessives like
+    // "St. John's University", "Teachers' Credit Union" or "Smith, Jones & Partners LLP").
+    // If preceded by a single quote, stop at the closing quote; otherwise only
+    // hand back trailing prose starting at a sentence/message verb so no org
+    // fragment can leak and no surrounding bug-report prose is dropped.
+    s = s.replace(/(\bOneDrive(?:[ \t]|%20)+-(?:[ \t]|%20)+)(?!<ORGANIZATION>)([^\\/\r\n"<>“”]+?)(?=[\\/]|%2f|%5c|["<>“”\r\n]|$)/giu,
+      (whole, prefix, folder, at, source) => {
         const hidden = prefix + '<ORGANIZATION>';
-        if (/^(?:[\\/"'”’]|%2f|%5c)/i.test(rest)) return hidden;
-        // No closing delimiter. Keep the message beginning at its verb.
+        const before = source.slice(0, at);
+        const lastSingleQuote = before.search(/['‘][^'’\r\n]*$/);
+        if (lastSingleQuote >= 0 && !/[\r\n]/.test(before.slice(lastSingleQuote))) {
+          const closeIdx = folder.search(/['’](?!\p{L})/u);
+          if (closeIdx >= 0) return hidden + folder.slice(closeIdx);
+        }
+        const rest = source.slice(at + whole.length);
+        const hasPathSep = /^(?:[\\/]|%2f|%5c)/i.test(rest);
+        // Detect prose sentence break (e.g. ". The DPS/EHP", " will not open. Then C:")
+        const sentenceBreak = folder.match(/\.\s+(?:The|It|This|That|Then|When|After|Before|My|Our|But|And|However|Also|Still|Now)\b/);
+        let cut = sentenceBreak ? sentenceBreak.index : -1;
         for (const word of folder.matchAll(/\s+([a-z]+(?:['’]t)?)\b/g)) {
-          if (MESSAGE_WORDS.has(word[1]) || /^(?:\w+n['’]t|keeps?|kept|stops?|stopped|crashes|crashed|hangs|froze|freezes|throws|makes|causes|returns|and)$/.test(word[1])) {
-            return hidden + folder.slice(word.index);
+          if (MESSAGE_WORDS.has(word[1]) || /^(?:\w+n['’]t|keeps?|kept|stops?|stopped|crashes|crashed|hangs|froze|freezes|throws|makes|causes|returns|will|would|failed|fails|also)$/.test(word[1])) {
+            if (cut < 0 || word.index < cut) cut = word.index;
+            break;
           }
         }
+        if (cut > 0) return hidden + folder.slice(cut);
+        if (hasPathSep) return hidden;
+        const trailingPunct = folder.search(/[!?;:)\]}]+\s*$/);
+        if (trailingPunct > 0) return hidden + folder.slice(trailingPunct);
         return hidden;
       });
 
