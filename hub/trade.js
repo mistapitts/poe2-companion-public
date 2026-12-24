@@ -1893,15 +1893,23 @@ class Poe2TradeClient {
     };
   }
 
-  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', baseQuery = null, allocationSpecs = [], divineExaltedRate, currencyRatesMap, buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], league = 'Conquerors of Wraeclast' } = {}) {
+  _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', baseQuery = null, allocationSpecs = [], anointBudget, divineExaltedRate, currencyRatesMap, buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], league = 'Conquerors of Wraeclast' } = {}) {
     const allocations = this._requiredAllocations(baseQuery, allocationSpecs);
     const matches = this._matchesAllocations(baseQuery, allocations);
     const cleanUnresolved = Array.isArray(unresolvedTargetMods) ? unresolvedTargetMods.filter(Boolean) : [];
-    const needsAnoint = usedRelaxedSearch && baseQuery?.name && baseQuery.filters?.misc_filters?.filters?.corrupted?.option === 'false';
+    const needsAnoint = usedRelaxedSearch && baseQuery?.filters?.misc_filters?.filters?.corrupted?.option === 'false';
     return (entries || []).filter(entry => {
       const item = entry?.item;
       if (needsAnoint && (!item || item.corrupted || item.twiceCorrupted || item.mirrored || item.duplicated || item.sanctified || item.unmodifiable)) return false;
       if ((needsAnoint || allocations.length || socketBounds(baseQuery) || /^voices$/i.test(baseQuery?.name)) && !hasListingPrice(entry)) return false;
+      if (needsAnoint && !baseQuery.name && tradeItemRarity(item) === 'Unique') return false;
+      if (anointBudget) {
+        const present = new Set(extractTradeItemModLines(item.enchantMods).map(line => cleanAllocationText(line).toLowerCase()));
+        const missing = anointBudget.prices.reduce((sum, p) => sum + (present.has(p.name) ? 0 : p.cost), 0);
+        const { amount, currency } = entry.listing.price;
+        const cost = toExaltedEquivalent(amount, currency, divineExaltedRate, currencyRatesMap);
+        if (cost == null || cost + missing > anointBudget.limit * (1 + 1e-9)) return false;
+      }
       return entry && matches(item) && withinSearchCap(entry, baseQuery, divineExaltedRate, currencyRatesMap);
     }).map((entry) => {
       const price = entry?.listing?.price || null;
@@ -2006,7 +2014,7 @@ class Poe2TradeClient {
     });
   }
 
-  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, variantAnchors = null, baseQuery = null, allocationSpecs = [], buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], continuationToken = '', retryAnoint = null } = {}) {
+  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, variantAnchors = null, baseQuery = null, allocationSpecs = [], buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], continuationToken = '', retryAnoint = null, anointBudget } = {}) {
     if (!queryId || !allowedIds.length) return false;
     if (!this._continuationCache) this._continuationCache = new Map();
     if (!this._continuationByToken) this._continuationByToken = new Map();
@@ -2022,7 +2030,7 @@ class Poe2TradeClient {
       league,
       tradeMode: String(tradeMode || 'both').toLowerCase(),
       anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
-      variantAnchors, retryAnoint,
+      variantAnchors, retryAnoint, anointBudget,
       baseQuery, allocationSpecs,
       buyoutOnly: Boolean(buyoutOnly),
       usedRelaxedSearch: Boolean(usedRelaxedSearch),
@@ -2126,7 +2134,7 @@ class Poe2TradeClient {
       if (!Array.isArray(fetchRes?.result)) throw new Error('PoE 2 Trade sent an invalid listing response. Try again later.');
       let listings = this._mapFetchedUpgradeEntries(fetchRes.result, {
         actualSearchUrl,
-        baseQuery, allocationSpecs: effMeta.allocationSpecs, divineExaltedRate, currencyRatesMap,
+        baseQuery, allocationSpecs: effMeta.allocationSpecs, anointBudget: effMeta.anointBudget, divineExaltedRate, currencyRatesMap,
         buyoutOnly,
         usedRelaxedSearch,
         usedStatlessFallback,
@@ -2186,6 +2194,7 @@ class Poe2TradeClient {
     targetStats = [],
     anointmentPrices = new Map(),
     anointReserveEx = 0,
+    includedAnointEx = 0,
     maxPrice = null,
     minPrice = null,
     priceCurrency = 'exalted',
@@ -2230,6 +2239,14 @@ class Poe2TradeClient {
     }
     baseOpts.statsIndex = await this._ensureStatsIndex({ signal });
     primaryPayload = buildUpgradeTradeQuery(baseOpts);
+    const exactAnoint = this._requiredAllocations(primaryPayload.query).some(f => f.enchant);
+    const price = primaryPayload.query.filters.trade_filters?.filters?.price;
+    if (exactAnoint && includedAnointEx && price?.max) {
+      // The plan split the inclusive quote into a base and materials.
+      // An exact match already has those materials on it.
+      const rate = toExaltedEquivalent(1, price.option, divineExaltedRate, currencyRatesMap);
+      if (rate) price.max = Math.floor(Number(((price.max + includedAnointEx / rate) * 1e6).toPrecision(12))) / 1e6;
+    }
     const fullFilterUrl = buildTradeSearchUrl({ league, prebuiltQuery: primaryPayload });
 
     const runSearch = async (payload) => {
@@ -2247,7 +2264,7 @@ class Poe2TradeClient {
     const allRequestedUnresolved = Boolean(!uniqueName && requestedModCount > 0 && statFiltersCount === 0 && !Object.keys(primaryPayload?.query?.filters?.equipment_filters?.filters || {}).length);
     let usedStatlessFallback = allRequestedUnresolved;
     let usedRelaxedSearch = Boolean(allRequestedUnresolved || (!uniqueName && unresolvedTargetMods.length > 0));
-    if ((!searchRes?.result || searchRes.result.length === 0) && !uniqueName && statFiltersCount >= 1) {
+    if ((!searchRes?.result || searchRes.result.length === 0) && !uniqueName && !exactAnoint && statFiltersCount >= 1) {
       const relaxedPayload = statFiltersCount >= 2
         ? buildUpgradeTradeQuery({
             ...baseOpts,
@@ -2270,15 +2287,16 @@ class Poe2TradeClient {
 
     const allocationSpecs = [targetMods, targetStats].filter(Array.isArray).flat()
       .filter(m => /\.stat_2954116742\|/.test(m?.id)).map(({ id, text, template }) => ({ id, text, template }));
-    return this._upgradePages({ league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, allocationSpecs, usedQuery, sort: primaryPayload.sort,
+    return this._upgradePages({ league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, includedAnointEx, allocationSpecs, usedQuery, sort: primaryPayload.sort,
       buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
       searchRes, signal, divineExaltedRate, currencyRatesMap });
   }
 
-  async _upgradePages({ league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, allocationSpecs, usedQuery, sort,
+  async _upgradePages({ league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, includedAnointEx, allocationSpecs, usedQuery, sort,
     buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
     searchRes, signal, divineExaltedRate, currencyRatesMap }) {
     const retrying = searchRes === null;
+    let anointBudget;
     const fetchPage = async (remaining) => {
       const queryId = searchRes?.id || '';
       const total = searchRes?.total || 0;
@@ -2300,7 +2318,7 @@ class Poe2TradeClient {
       if (!Array.isArray(fetchRes?.result)) throw new Error(UNREADABLE_ANSWER);
       const listings = this._mapFetchedUpgradeEntries(fetchRes.result, {
         actualSearchUrl,
-        baseQuery: usedQuery, allocationSpecs, divineExaltedRate, currencyRatesMap,
+        baseQuery: usedQuery, allocationSpecs, anointBudget, divineExaltedRate, currencyRatesMap,
         buyoutOnly,
         usedRelaxedSearch,
         usedStatlessFallback,
@@ -2316,15 +2334,20 @@ class Poe2TradeClient {
     let page;
     const mode = String(tradeMode || 'both').toLowerCase();
     const usable = row => mode === 'instant' ? row.isInstantBuyout : mode !== 'whisper' || !row.isInstantBuyout;
-    const canRetry = uniqueName && required.some(f => f.enchant) && !requiredNotables.length;
-    try {
-      page = await fetchPage();
-    } catch (error) {
-      throwIfAborted(signal);
-      if (!canRetry || !searchRes?.result?.length || !searchRes.id) throw error;
-      page = { queryId: searchRes.id, total: searchRes.total || searchRes.result.length, tradeUrl: fullFilterUrl,
-        listings: [], extraListingIds: searchRes.result.slice(0, 100), incomplete: true };
-    }
+    const canRetry = required.some(f => f.enchant) && !requiredNotables.length;
+    const firstPage = async () => {
+      try {
+        return await fetchPage();
+      } catch (error) {
+        throwIfAborted(signal);
+        if (!canRetry || !searchRes?.result?.length || !searchRes.id) throw error;
+        const relaxed = omittedAnointments.length > 0;
+        return { queryId: searchRes.id, total: searchRes.total || searchRes.result.length,
+          tradeUrl: relaxed ? buildTradeSearchUrl({ league, prebuiltQuery: { query: usedQuery, sort } }) : fullFilterUrl,
+          listings: [], extraListingIds: searchRes.result.slice(0, relaxed ? 30 : 100), incomplete: true };
+      }
+    };
+    page = await firstPage();
     // Exhaust the same bounded continuation before offering an unallocated item.
     while (!page.incomplete && exactVariant && !page.listings.some(usable) && page.extraListingIds.length) {
       try {
@@ -2338,21 +2361,35 @@ class Poe2TradeClient {
     // The exact cap buys a finished item. Reserve the recipe only for a
     // bare amulet and credit any materials already included in the budget.
     const cap = usedQuery.filters.trade_filters?.filters?.price;
-    const recipe = canRetry && required.reduce((sum, { name }) =>
-      sum + (anointmentPrices.get(name.replace(/^Allocates\s+/i, '').toLowerCase()) || 0), 0);
-    let baseMax = cap?.max;
-    if (baseMax && recipe > anointReserveEx) {
-      const rate = toExaltedEquivalent(1, cap.option, divineExaltedRate, currencyRatesMap);
-      const room = rate && baseMax - (recipe - anointReserveEx) / rate;
-      baseMax = Math.floor(Number((room * 1e6).toPrecision(12))) / 1e6;
-    }
-    const affordable = !cap?.max || (baseMax > 0 && baseMax >= (cap.min || 0));
+    const prices = required.map(({ name }) => ({
+      name: name.toLowerCase(), cost: anointmentPrices.get(name.replace(/^Allocates\s+/i, '').toLowerCase()) || 0,
+    }));
+    const recipe = prices.reduce((sum, p) => sum + p.cost, 0);
+    const partial = /^Strugglescream$/i.test(uniqueName) && prices.length > 1;
+    const rate = cap?.max && toExaltedEquivalent(1, cap.option, divineExaltedRate, currencyRatesMap);
+    // A partly finished amulet may need only the cheapest remaining recipe.
+    // Recheck its actual enchants on every page before offering it.
+    const credit = anointReserveEx - includedAnointEx;
+    const reserve = Math.max(0, (partial ? Math.min(...prices.map(p => p.cost)) : Math.max(recipe, includedAnointEx)) - credit);
+    const deduction = rate ? reserve / rate : 0;
+    const baseMax = cap?.max && Math.floor(Number(((cap.max - deduction) * 1e6).toPrecision(12))) / 1e6;
+    const affordable = !cap?.max || ((!reserve || rate) && baseMax > 0);
     if (canRetry && affordable && !page.extraListingIds.length && !page.listings.some(usable)) {
       const exact = usedQuery;
       try {
         omittedAnointments = required.map(f => f.name);
         usedQuery = structuredClone(exact);
-        if (cap?.max) usedQuery.filters.trade_filters.filters.price.max = baseMax;
+        if (cap?.max) {
+          const price = usedQuery.filters.trade_filters.filters.price;
+          price.max = baseMax;
+          if (price.min) {
+            // The least expensive base can still require every recipe.
+            const floorReduction = partial && rate ? Math.max(0, recipe - credit) / rate : deduction;
+            if (price.min > floorReduction) price.min = Number((price.min - floorReduction).toPrecision(12));
+            else delete price.min;
+          }
+          if (partial && rate) anointBudget = { prices, limit: cap.max * rate + credit };
+        }
         for (const group of usedQuery.stats) {
           group.filters = group.filters.filter(f => !/^enchant\.stat_2954116742\|/.test(f.id));
         }
@@ -2362,7 +2399,8 @@ class Poe2TradeClient {
         searchRes = await this._fetchJson(`${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`, {
           method: 'POST', body: JSON.stringify({ query: usedQuery, sort }), signal,
         });
-        page = await fetchPage();
+        page = await firstPage();
+        if (!uniqueName && !page.listings.length && !page.extraListingIds.length) page.tradeUrl = fullFilterUrl;
       } catch (error) {
         throwIfAborted(signal);
         if (retrying) throw error;
@@ -2400,16 +2438,16 @@ class Poe2TradeClient {
       continuationToken = `ct_${Date.now().toString(36)}_${this._contTokenSeq}`;
       if (!this._registerContinuation(queryId, {
         allowedIds: extraListingIds,
-        retryAnoint: page.incomplete && canRetry ? {
+        retryAnoint: page.incomplete && !omittedAnointments.length && canRetry ? {
           remaining: new Set(extraListingIds),
-          options: { league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, allocationSpecs, usedQuery, sort, buyoutOnly,
+          options: { league, tradeMode, uniqueName, anointmentPrices, anointReserveEx, includedAnointEx, allocationSpecs, usedQuery, sort, buyoutOnly,
             usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl },
         } : null,
         league,
         tradeMode,
         anchorEx: page1Anchor,
         variantAnchors,
-        baseQuery: usedQuery, allocationSpecs,
+        baseQuery: usedQuery, allocationSpecs, anointBudget,
         buyoutOnly,
         usedRelaxedSearch,
         usedStatlessFallback,

@@ -436,7 +436,7 @@ test('What-If edits enabled copies across groups and within a swapped group', { 
   }
 });
 
-test('Planner reserves exact matches through Lineage rejection and counts only compatible source groups', { skip }, async () => {
+test('Planner releases exact matches after Lineage rejection and counts only compatible source groups', { skip }, async () => {
   const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet')] });
   const run = async (groups, picks) => {
     const dest = await exportPlan(buildXml({ groups }), []);
@@ -448,9 +448,14 @@ test('Planner reserves exact matches through Lineage rejection and counts only c
   const second = { name: 'Energy Retention', socketGroupIndex: 2 };
   const shared = await run([group(coc, 'Arc')], [first, { name: second.name, targetSkill: 'Spark' }]);
   assert.equal(shared.counts.addedSupports, 2, JSON.stringify(shared.skippedSupportDetails));
-  const rejected = await run([group(coc, 'Spark'), group('Arc', [lineage, 1])], [{ ...first, name: lineage }, second]);
-  assert.equal(rejected.counts.addedSupports, 0, JSON.stringify(rejected.skippedSupportDetails));
-  assert.match(JSON.stringify(rejected.skippedSupportDetails), /Lineage/);
+  for (const name of [second.name, 'Rapid Casting I']) {
+    const picks = [{ ...first, name: lineage }, { ...second, name }];
+    for (const order of [picks, [...picks].reverse()]) {
+      const rejected = await run([group(coc, 'Spark'), group('Arc', [lineage, 1])], order);
+      assert.equal(rejected.counts.addedSupports, 1, JSON.stringify(rejected.skippedSupportDetails));
+      assert.match(rejected.skippedSupportDetails[0].reason, /Lineage/);
+    }
+  }
   const compatible = await run([group(coc, 'Firestorm')], [{ ...first, name: 'Pierce I' }, second]);
   assert.equal(compatible.counts.addedSupports, 1, JSON.stringify(compatible.skippedSupportDetails));
   assert.match(compatible.skippedSupportDetails[0].reason, /does not work/);
@@ -565,4 +570,30 @@ test('An impossible exact trigger addition leaves the full group available for a
     assert.equal(result.skippedSupportDetails[0].name, 'Energy Retention');
     assert.match(result.skippedSupportDetails[0].reason, /already has 5/);
   }
+});
+
+test('What-If resolves new and replaced spells before deduplication and the comparison limit', { skip }, async () => {
+  const swap = { ...edit('swap', 'Spark'), replaceGemName: 'Comet', level: 18 };
+  const trigger = buildXml({ groups: [group(coc, 'Comet', ['Spark', 18, false])] });
+  const run = (xml, changes, selectedSkillGroups) => simulate(xml, changes, { selectedSkillGroups });
+  const single = await run(trigger, [swap], ['Comet']);
+  assert.ok(single.perSkill[0].before > 0 && single.perSkill[0].after > 0);
+  for (const order of [['Spark', 'Comet'], ['Comet', 'Spark']]) {
+    assert.deepEqual((await run(trigger, [swap], order)).perSkill, single.perSkill);
+  }
+  const disabled = buildXml({ groups: [group(['Comet', 18, false])] });
+  const added = buildXml({ groups: [group(['Spark', 18, false])] });
+  for (const [xml, change] of [[disabled, swap], [added, { ...edit('add', 'Comet'), level: 18 }]]) {
+    const byName = await run(xml, [change], ['Comet']);
+    assert.ok(byName.ok, byName.error);
+    assert.deepEqual(byName.perSkill, (await run(xml, [change], [1])).perSkill);
+    assert.equal(byName.perSkill[0].before, 0);
+    assert.ok(byName.perSkill[0].after > 0);
+  }
+  const active = ['Arc', 'Spark', 'Fireball', 'Frostbolt'];
+  const xml = buildXml({ groups: [group(['Ice Nova', 18, false]), ...active.map(name => group(name))] });
+  const changes = [edit('add', 'Comet', 1, false), { ...edit('setLevel', 'Frostbolt', 5), level: 20 }];
+  const result = await run(xml, changes, [1, ...active]);
+  assert.deepEqual(result.perSkill.map(s => s.skillName), active);
+  assert.ok(result.perSkill[3].after > result.perSkill[3].before);
 });

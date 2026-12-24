@@ -18,6 +18,7 @@ const {
 } = require('electron');
 
 const { createLocalHubServer } = require('../hub/server');
+const { TRADE_TITLE_RE } = require('./trade-title');
 const { adoptOldSourceData } = require('./old-source-data');
 const { createSettingsFile } = require('./settings-file');
 const { createClipboardIo } = require('./clipboard-io');
@@ -166,6 +167,7 @@ let suppressBlurCloseUntil = 0;
 let focusCheckGen = 0;
 let dialogOpen = false;
 let externalTradeHandoff = false;
+let openingBrowserTitle = '';
 let externalSnipActive = false;
 const launchedInAutostart = process.argv.includes('--autostart');
 
@@ -513,7 +515,7 @@ const LOCAL_API_PORTS = [4829, 14829, 24829, 34829, 0];
 async function startEmbeddedLocalApi() {
   const dataDir = path.join(app.getPath('userData'), 'data');
   const kbDir = path.join(__dirname, '..', 'kb');
-  const { server, agentInbox } = createLocalHubServer({
+  const { server, agentInbox, currentLeague } = createLocalHubServer({
     dataDir,
     kbDir,
     localAuthToken: localApiToken,
@@ -541,6 +543,7 @@ async function startEmbeddedLocalApi() {
     }
     localApiUrl = `http://127.0.0.1:${server.address().port}`;
     agentInbox.configure({ apiBaseUrl: localApiUrl });
+    return currentLeague;
   } catch (error) {
     try { server.close(); } catch { /* ignore */ }
     localServer = null;
@@ -1421,7 +1424,7 @@ async function checkFrontWindow() {
   const inPoe2 = gameTitle && !unansweredIdentities && Boolean(identity || winInput.gameRunsAsAdmin || winInput.isNativeHelperMissing);
   if (shutdownInProgress) return;
   const inOverlay = isOverlayTitle(title);
-  const inTradeWin = /poe2 trade/i.test(title) || tradeBrowser.isTradeWindowFocused();
+  const inTradeWin = /poe2 trade/i.test(title) || (externalTradeHandoff && TRADE_TITLE_RE.test(title)) || tradeBrowser.isTradeWindowFocused();
   const wasInGame = frontWindow === 'game';
   // An untitled tray menu interrupts game hotkeys but preserves its focus history.
   gameBehindTray = inPoe2 || (gameBehindTray && answer !== null && !title
@@ -1521,7 +1524,19 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
   }
 
   if (modalOrEditInteractive) {
-    if (externalTradeHandoff) return;
+    if (externalTradeHandoff) {
+      // The default browser may still show the previous tab while loading.
+      // Once Trade opens, leaving it follows the normal visibility setting.
+      if (inTradeWin) {
+        openingBrowserTitle = '';
+        return;
+      }
+      if (Date.now() < suppressBlurCloseUntil) {
+        if (!openingBrowserTitle && /\b(?:firefox|chrome|edge|brave|opera|vivaldi)\b/i.test(title)) openingBrowserTitle = title;
+        return;
+      }
+      if (title && title === openingBrowserTitle) return;
+    }
     const inTransientShell = isTransientWindowsShellTitle(title);
     if (
       !dialogOpen &&
@@ -1771,7 +1786,7 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
       if (item.args?.length) return item.args.length === 1 && item.args[0].toLowerCase() === '--autostart';
       // Electron compares the entire command case-sensitively, even though
       // Windows accepts either spelling of the path. Check the stored spelling.
-      return item.enabled === false || openAtLogin || (registered !== exePath && app.getLoginItemSettings({ path: registered, args: ['--autostart'] }).openAtLogin);
+      return openAtLogin || (registered !== exePath && app.getLoginItemSettings({ path: registered, args: ['--autostart'] }).openAtLogin);
     });
     if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
       const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }));
@@ -1937,7 +1952,7 @@ async function initializeAcceptedServices(cfg) {
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
   appliedAutoStart = Boolean(cfg.autoStartWithPoe2) && (process.platform === 'win32' || !cfg.autoStartPending);
   syncSavedSettings(cfg, true);
-  await startEmbeddedLocalApi();
+  const currentLeague = await startEmbeddedLocalApi();
   winInput.cancelShutdown();
   winInput.start();
   warmPobDiscoveryCache();
@@ -2031,7 +2046,10 @@ async function initializeAcceptedServices(cfg) {
   });
   function recordLevel(ch, { now = ch.at, levels, takeRetiredCredits }) {
     const cfg = loadClientConfig();
-    const { startedOver, lastSeen, patch: levelPatch } = noteCharacterLevel(cfg, { ...ch, levels, takeRetiredCredits }, now);
+    const { startedOver, lastSeen, patch: levelPatch } = noteCharacterLevel(cfg, { ...ch, levels, takeRetiredCredits, currentLeague }, now);
+    if (levelPatch.characterLevels && cfg.autoCharacter?.name?.toLowerCase() === ch.name.toLowerCase()) {
+      levelPatch.autoCharacter = { ...cfg.autoCharacter, level: levelPatch.characterLevels[ch.name.toLowerCase()].level };
+    }
     if (startedOver) {
       diagLog?.record('log', 'char:started-over', { level: ch.level });
       pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
@@ -2160,7 +2178,7 @@ function recoveredGuideActions(actions, same) {
         delete move.visitOffset;
         delete move.afterKnownVisit;
         delete move.settledOffsets;
-        move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
+        delete move.rewards;
       }
       return move;
     });
@@ -2376,7 +2394,10 @@ function registerAcceptedRuntimeIpc() {
     const changedPiece = isPiece(patch.manualToggle?.rewardId) || patch.confirmedPickups?.some(isPiece);
     const confirmedHere = changedPiece && patch.logOffset == null && route.at(-1) === 'Arastas';
     if ((changedPiece || patch.restorePickups?.some(isPiece)) && [...uncheckedSet].some(isPiece)) {
+      if (prev.arrivedAfterIslands) nextEntry.arrivalBeforeCorrection = true;
       nextEntry.arrivedAfterIslands = false;
+    } else if (changedPiece && prev.arrivalBeforeCorrection && patch.manualToggle?.checked) {
+      nextEntry.arrivedAfterIslands = true;
     } else if (!prev.arrivedAfterIslands && arrival >= 0 && (visiting || arrivedLater || confirmedHere)) {
       const islands = [['Volcanic Warrens', 'isle_of_kin'], ['Solitary Confinement', 'abandoned_prison'], ['Shrike Island', 'shrike_island']];
       nextEntry.arrivedAfterIslands = islands.every(([name, suffix]) => {
@@ -2385,6 +2406,12 @@ function registerAcceptedRuntimeIpc() {
           && (completedDialogueZones.has(name) || checkedSet.has(id)
           || (patch.stepsMarkedDone || prev.stepsMarkedDone)?.includes(name));
       });
+    }
+    // A new trip to an island after an uncheck is fresh evidence.
+    // A second click in town simply undoes the correction.
+    if (nextEntry.arrivedAfterIslands || (patch.addVisitedZones || patch.visitedZones || [])
+      .slice(-1).some(name => ['Volcanic Warrens', 'Solitary Confinement', 'Shrike Island'].includes(name))) {
+      delete nextEntry.arrivalBeforeCorrection;
     }
     const pickup = patch.manualToggle?.rewardId;
     const pieces = new Set(prev.pieceOrder || []);
@@ -2461,9 +2488,9 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('guide:click-offset', () => logClickBoundary()?.offset ?? null);
   // Assign the entire queue and its undo information in one settings write.
   // A second level-up or an old renderer cannot apply the same relative move twice.
-  ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatch }) => {
+  ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatches }) => {
     const cfg = loadClientConfig();
-    const assignment = assignGuideEdits(cfg, cfg.guideEdits, name, questPatch, session);
+    const assignment = assignGuideEdits(cfg, cfg.guideEdits, name, questPatches, session);
     return assignment ? saveClientConfig(assignment) : cfg;
   });
 
@@ -2475,9 +2502,17 @@ function registerAcceptedRuntimeIpc() {
     const scopes = { ...cfg.verisiumProgressByScope };
     let progress = cfg.characterProgress[owner];
     const before = previous?.before || { progress: progress || null, scopes: {} };
+    let moveIndex = 0;
     for (const action of edits.actions) {
-      if (action.moves || action.patch) {
-        progress = applyProgressPatch(progress || {}, action.moves ? questPatch : action.patch);
+      if (action.moves) {
+        for (const guideMove of action.moves) {
+          const patch = Array.isArray(questPatch) ? questPatch[moveIndex++] : questPatch;
+          progress = applyProgressPatch(progress || {}, { ...patch, guideMove });
+        }
+        continue;
+      }
+      if (action.patch) {
+        progress = applyProgressPatch(progress || {}, action.patch);
         continue;
       }
       const scope = action.scopeKey.split('|')[0] + '|' + getVerisiumScopeKey('', owner).split('|')[1];
@@ -2562,6 +2597,7 @@ function registerAcceptedRuntimeIpc() {
     const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea, logBoundary });
     if (generation === focusCheckGen && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
+      openingBrowserTitle = '';
       suppressBlurCloseUntil = Date.now() + 2500;
       mainWindow.setAlwaysOnTop(false);
       // An overlay that also stays on screen outside the game has to stay usable next to the browser.
@@ -2647,22 +2683,21 @@ function registerAcceptedRuntimeIpc() {
         edits.actions = recoveredGuideActions(edits.actions, false);
         if (prevCfg.guideEdits?.session === edits.session) edits.actions.unshift(...prevCfg.guideEdits.actions);
       }
-      // A Next save can have been sent before a reward save that arrived
-      // first. A missing checkbox is not an uncheck (that has checked: false).
-      if (prevCfg.guideEdits?.session === edits.session && edits.actions.some((action) => action.moves)) {
-        const present = new Set(edits.actions.map((action) => action.patch?.manualToggle?.rewardId));
+      // A delayed snapshot can arrive after a newer click or after a
+      // claim. Preserve the queue's suffix and consume each click once.
+      const idsOf = action => action.moves ? action.moves.map(move => move.id) : [action.id];
+      if (prevCfg.guideEdits?.session === edits.session) {
+        const present = new Set(edits.actions.flatMap(idsOf));
         for (const action of prevCfg.guideEdits.actions) {
-          const id = action.patch?.manualToggle?.rewardId;
-          if (id && !present.has(id)) edits.actions.push(action);
+          if (idsOf(action).some(id => id && !present.has(id))) edits.actions.push(action);
         }
       }
-      // A delayed snapshot may include both recovered and already claimed clicks.
       const assigned = prevCfg.guideAssignment;
-      const claimed = new Set((assigned?.session === edits.session ? assigned.actions : [])
-        .flatMap((action) => action.moves || []).map((move) => move.id).filter(Boolean));
-      edits.actions = edits.actions.flatMap((action) => {
-        if (!action.moves) return [action];
-        const moves = action.moves.filter(({ id }) => !id || (!claimed.has(id) && claimed.add(id)));
+      const claimed = new Set((assigned?.session === edits.session ? assigned.actions : []).flatMap(idsOf).filter(Boolean));
+      const unclaimed = ({ id }) => !id || (!claimed.has(id) && claimed.add(id));
+      edits.actions = edits.actions.flatMap(action => {
+        if (!action.moves) return unclaimed(action) ? [action] : [];
+        const moves = action.moves.filter(unclaimed);
         return moves.length ? [{ ...action, moves }] : [];
       });
       if (!edits.session || edits.session !== prevCfg.guideSession) delete safePatch.guideEdits;

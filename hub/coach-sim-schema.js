@@ -169,7 +169,7 @@
     for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
-    if (!isMissing(req.configOverrides) && !isPlainObject(req.configOverrides)) return '"configOverrides" has to be an object such as {"enemyIsBoss": "Pinnacle"}.';
+    if (!isMissing(req.configOverrides) && !isPlainObject(req.configOverrides)) return 'The combat settings for this calculation could not be read.';
     const gemChanges = req.gemChanges || [];
     for (const [name, entry] of [['The calculation', req], ...gemChanges.map((change, i) => [`Gem change ${i + 1}`, change])]) {
       const badGroup = isPlainObject(entry) ? findBadGroupIndex(entry) : undefined;
@@ -177,10 +177,13 @@
     }
     const badGem = gemChanges.findIndex((change) => !normalizeGemChange(change));
     if (badGem >= 0) {
-      return `Gem change ${badGem + 1} is not valid. Use action ${GEM_ACTIONS.join(', ')} with gemName; a swap also needs replaceGemName (the gem to take out), a toggle without gemName needs skillGroupIndex, and level and quality have to be numbers.`;
+      const swap = gemChanges[badGem]?.action === 'swap';
+      const reason = swap ? 'A swap needs both the gem to remove and the gem to put in its place.'
+        : 'Name the gem to change, or choose a skill group to switch on or off.';
+      return `Gem change ${badGem + 1} is not valid. ${reason} Use numbers for level and quality.`;
     }
     const badTarget = (req.selectedSkillGroups || []).findIndex((entry) => !isMissing(entry) && normalizeGroupIndex(entry) === null && (!text(entry) || Number.isFinite(Number(entry))));
-    if (badTarget >= 0) return `Entry ${badTarget + 1} of "selectedSkillGroups" is neither the number of a skill group nor the name of a skill.`;
+    if (badTarget >= 0) return `Selected skill ${badTarget + 1} is neither the number of a skill group nor the name of a skill.`;
     const badItem = (req.items || []).findIndex((entry) => !isValidItemEntry(entry));
     if (badItem >= 0) return `Item ${badItem + 1} has no item text.`;
     const hasBadNode = [...(req.addNodeNames || []), ...(req.removeNodeNames || [])].some((name) => typeof name !== 'string');

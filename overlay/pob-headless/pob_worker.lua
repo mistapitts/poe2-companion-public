@@ -650,13 +650,28 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
   local leftOut = {}
   local named = {}
   local seen = {}
-  local dormant, limit = {}, MAX_TARGET_GROUPS
+  -- A gem edit can activate, remove or merge targets. Apply the limit
+  -- to the resolved sources in simulateWhatIf, after those edits.
+  local deferLimit = type(allowDisabled) == "table" and allowDisabled.editing
   local sgList = build.skillsTab.socketGroupList
   if #sgList == 0 then return list, leftOut end
 
   if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 then
     for _, rawEntry in ipairs(selectedSkillGroups) do
       local gIdx = tonumber(rawEntry) or findSocketGroupByName(rawEntry)
+      local pending
+      if not tonumber(rawEntry) and deferLimit then
+        local name, tag = requestedSkillName(rawEntry)
+        local incoming = allowDisabled.incoming[name]
+        if incoming and (not tag or matchesTrigger(triggerOf(sgList[incoming.index], true), tag)) then
+          local current = gIdx and sgList[gIdx]
+          local active = false
+          for _, gem in ipairs(current and current.gemList or {}) do
+            if current.enabled ~= false and gem.enabled ~= false and gem.gemData == incoming.gemData then active = true end
+          end
+          if not active then gIdx, pending = incoming.index, incoming end
+        end
+      end
       local grp = gIdx and sgList[gIdx]
       if not grp or not grp.gemList or not grp.gemList[1] then
         table.insert(leftOut, (tonumber(rawEntry) and "Skill group " or "") .. tostring(rawEntry) .. " is not in this build")
@@ -670,6 +685,9 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
             end
           end
         end
+        -- A pending selection has a zero baseline. Bind it to the actual
+        -- enabled instance only after the batch has finished.
+        selected = selected or pending
         if isTriggerGem(selected) and (selected.enabled ~= false or type(allowDisabled) == "table" and allowDisabled[selected]) then selected = nil end
         -- Resolve a container to the actual measured gem before applying the
         -- selection limit, so its named child cannot get a second vote.
@@ -684,12 +702,6 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           restoreSkillSelectionState(saved)
         end
         local key = selected or gIdx
-        -- Only a dormant container paired with a named spell can free a
-        -- comparison slot after the edits. Keep one spare per such group.
-        local deferred = type(allowDisabled) == "table" and allowDisabled[gIdx]
-          and (grp.enabled == false or not hasActiveGem(grp))
-        local kind = selected and "spell" or "group"
-        local pair = deferred and dormant[gIdx] and dormant[gIdx] ~= "paired" and dormant[gIdx] ~= kind
         if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
           table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
         elseif grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
@@ -698,15 +710,9 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           table.insert(leftOut, "Path of Building 2 cannot calculate " .. describeSkillGroup(gIdx) .. ". Check that an active gem is switched on and recognised")
         elseif seen[key] then
           -- Already measured this gem. Other children still have their own keys.
-        elseif #list >= limit and not pair then
+        elseif not deferLimit and #list >= MAX_TARGET_GROUPS then
           table.insert(leftOut, string.format("%s, because at most %d skills are calculated at once", describeSkillGroup(gIdx), MAX_TARGET_GROUPS))
         else
-          if pair then
-            limit = limit + 1
-            dormant[gIdx] = "paired"
-          elseif deferred then
-            dormant[gIdx] = dormant[gIdx] or kind
-          end
           seen[key] = true
           table.insert(list, gIdx)
           named[#list] = selected
@@ -3367,7 +3373,7 @@ local function simulateWhatIf(req)
     wantedGroups = req.skillGroupIndex and { req.skillGroupIndex } or trimmed(req.skillGroupName) ~= "" and { req.skillGroupName } or nil
   end
   -- What was asked for but is not in the numbers.
-  local enable = {}
+  local enable = { incoming = {}, editing = type(req.gemChanges) == "table" and #req.gemChanges > 0 }
   for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
     -- A change that names no skill is for the one the request names.
     if ch.skillGroupIndex == nil and trimmed(ch.skillGroupName) == "" then
@@ -3383,8 +3389,12 @@ local function simulateWhatIf(req)
         local data = findGemByName(trimmed(ch.gemName))
         if data and not isSupportGem(data) then
           if not hasActiveGem(grp) then enable[target] = true end
-          for _, gem in ipairs(grp.gemList) do
-            if gem.enabled == false and gemInstanceName(gem) == data.name then enable[gem] = true end
+          local pending = { enabled = false, gemData = data, nameSpec = data.name, index = target }
+          enable.incoming[data.name:lower()] = pending
+          enable[pending] = true
+          local outgoing = action == "swap" and findGemInGroup(grp, trimmed(ch.replaceGemName), false)
+          for index, gem in ipairs(grp.gemList) do
+            if gem.enabled == false and (index == outgoing or gemInstanceName(gem) == data.name) then enable[gem] = true end
           end
         end
       end
@@ -3591,9 +3601,13 @@ local function simulateWhatIf(req)
       end
     end
   end
-  -- A dormant container and a named child may now point to the same
-  -- spell. Remove only duplicate zero baselines and keep snapshots aligned.
+  -- Resolve aliases before truncating. A real baseline always wins over
+  -- a dormant alias of the same final spell, in either selection order.
   local seen, keep = {}, 0
+  for _, p in ipairs(pinned) do
+    local source = p.selected or p.source
+    if source and not p.wasOff then seen[source] = p end
+  end
   for i, p in ipairs(pinned) do
     local source = p.selected or p.source
     -- An enabled child of a disabled container still has a valid zero
@@ -3601,11 +3615,11 @@ local function simulateWhatIf(req)
     if p.wasOff and (not hasActiveGem(p.group)
       or p.selected and (p.selected.enabled == false or not isValueInTable(p.group.gemList, p.selected))) then
       leaveOut((p.selected and gemInstanceName(p.selected) or p.skillName) .. " is switched off in this build")
-    elseif not (p.wasOff and source and seen[source]) then
+    elseif not source or not seen[source] or seen[source] == p then
       if keep < MAX_TARGET_GROUPS then
         keep = keep + 1
         pinned[keep], before.snaps[keep] = p, before.snaps[i]
-        if source then seen[source] = true end
+        if source then seen[source] = p end
       else
         leaveOut(string.format("%s, because at most %d skills are calculated at once", p.skillName, MAX_TARGET_GROUPS))
       end

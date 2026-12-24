@@ -1027,7 +1027,7 @@ test('Party correction across restart separates repeated Farrow dialogue from in
 test('Auto-Start respects repeated Windows disables, updates an open tutorial on retry and guards source launches', { skip: process.platform !== 'win32' }, async t => {
   let config = { autoStartWithPoe2: true };
   for (let n = 0; n < 3; n++) {
-    const app = await startMainApp(t, { config, loginItem: { path: process.execPath, openAtLogin: n !== 1, enabled: false } });
+    const app = await startMainApp(t, { config, loginItem: { path: process.execPath, args: n === 1 ? ['--autostart'] : [], openAtLogin: n !== 1, enabled: false } });
     assert.deepEqual(app.loginSettings, []);
     config = app.readConfig();
     assert.ok(!config.autoStartPending);
@@ -1056,4 +1056,93 @@ test('Price Check ignores a closed Trade load but reports a real opening error',
   page.answer('overlay:open-trade-url', { ok: false, error: 'Unavailable' });
   await open();
   assert.deepEqual(page.toasts.at(-1), ['Trade Did Not Open', 'Unavailable']);
+});
+
+test('Trade compares the first byte of each whisper across partial lines and rotation after opening', async t => {
+  for (const rotate of ['before', 'after', 'never']) {
+    const page = await openPage(t, { clientLog: playing, config: { tradeBrowser: 'in-overlay' } });
+    const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
+    const file = page.app.logPath;
+    if (rotate === 'before') {
+      fs.renameSync(file, file + '.old');
+      fs.writeFileSync(file, logText(login()));
+    }
+    if (rotate !== 'after') fs.appendFileSync(file, whisper);
+    await page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/new');
+    const win = page.app.windows.at(-1);
+    if (rotate === 'after') {
+      fs.renameSync(file, file + '.old');
+      fs.writeFileSync(file, logText(login()));
+    } else {
+      await refresh(page);
+      fs.appendFileSync(file, '\r\n');
+      await refresh(page);
+      assert.equal(win.isDestroyed(), false);
+    }
+    await refresh(page, whisper);
+    assert.equal(win.isDestroyed(), true);
+  }
+});
+
+test('Buffered retirement preserves books, pickups and expeditions at startup and live', async t => {
+  const at = (minute, ...lines) => logText(...lines).replaceAll('10:00:00', '10:0' + minute + ':00');
+  const old = at(1, login(), enter('Clearfell'), levelUp('Hero', 85));
+  const middle = at(2, login(), enter('Hunting Grounds'), levelUp('Hero', 44),
+    logLine(': You have received 2 Weapon Set Passive Skill Points.'), enter('Volcanic Warrens'), matiki,
+    enter('Deserted Post'), logLine('Farrow: Best we get a move on soon, eh?'));
+  const fresh = at(3, login(), enter('The Riverbank'), levelUp('Hero', 5));
+  for (const startup of [true, false]) {
+    const config = { characterLevels: { hero: { level: 85, at: '2026/12/22 10:00:00' } } };
+    const page = await openPage(t, { config, clientLog: startup ? old + middle + fresh : old });
+    if (!startup) {
+      fs.appendFileSync(page.app.logPath, middle + fresh);
+      await refresh(page);
+    }
+    const archives = page.app.readConfig().archivedProgress;
+    assert.deepEqual(archives.map(entry => entry.level), [85, 44]);
+    const retired = archives[1];
+    assert.deepEqual(retired.progress.checkedRewards, ['a1_crowbell_sp']);
+    assert.equal(retired.progress.rewardSources.a1_crowbell_sp, 'clientlog');
+    assert.deepEqual(retired.progress.pieceOrder, [pieceId]);
+    assert.equal(retired.verisium['conquerors_of_wraeclast|hero'].v_a4_vault.status, 'expedition');
+    assert.deepEqual(progress(page).visitedZones, ['The Riverbank']);
+    assert.ok(!progress(page).checkedRewards?.length);
+  }
+});
+
+test('A level-up followed by character select updates the visible level in the same poll', async t => {
+  const page = await openPage(t, { clientLog: playing });
+  await refresh(page, levelUp('Hero', 45), login());
+  assert.equal(page.app.readConfig().characterLevels.hero.level, 45);
+  assert.equal(page.evaluate('state.autoCharacter.level'), 45);
+});
+
+test('Queued island corrections render and save in click order, including party reassignment', async t => {
+  const page = await openPage(t, { config: configAt(31.5), clientLog: playing });
+  await refresh(page, login(), enter('Volcanic Warrens'));
+  await next(page);
+  await uncheckPiece(page);
+  assert.ok(page.evaluate('getActiveCharProgress().uncheckedRewards.includes("' + pieceId + '")'));
+  await refresh(page, levelUp('Friend', 47));
+  await refresh(page, levelUp('Hero', 45));
+  assert.ok(progress(page).uncheckedRewards.includes(pieceId));
+  assert.ok(!Object.hasOwn(page.app.readConfig().characterProgress.friend?.pickupCorrections || {}, pieceId));
+
+  const shrike = 'pickup_weapon_piece_shrike_island';
+  const config = configAt(34.4);
+  Object.assign(config.characterProgress.hero, { completedDialogueZones: ['Solitary Confinement', 'Volcanic Warrens'],
+    checkedRewards: [shrike], pieceOrder: [shrike], arrivedAfterIslands: true, visitedZones: ['Arastas'] });
+  const pending = await openPage(t, { config, clientLog: playing });
+  await refresh(pending, login(), enter('Arastas'));
+  await back(pending);
+  await pending.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
+  await next(pending);
+  assert.ok(!pending.evaluate('getActiveCharProgress().uncheckedRewards.includes("' + shrike + '")'));
+  await refresh(pending, levelUp('Hero', 45));
+  assert.ok(!progress(pending).uncheckedRewards.includes(shrike));
+  assert.equal(progress(pending).arrivedAfterIslands, true);
+  await refresh(pending, enter('Kingsmarch'));
+  await pending.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
+  await tick(pending, shrike);
+  assert.equal(progress(pending).arrivedAfterIslands, true);
 });

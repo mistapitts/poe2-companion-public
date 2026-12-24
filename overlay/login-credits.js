@@ -57,6 +57,7 @@ function progressWithoutCredits(now, before) {
     ...(before?.pickupCorrections && { pickupCorrections: { ...before.pickupCorrections, ...now.pickupCorrections } }),
     pieceOrder: before?.pieceOrder,
     arrivedAfterIslands: before?.arrivedAfterIslands,
+    arrivalBeforeCorrection: before?.arrivalBeforeCorrection,
     rewardSources: Object.fromEntries(Object.entries(now.rewardSources || {}).filter(([id]) => checkedRewards.includes(id))),
     visitedZones: before?.visitedZones || [],
     completedDialogueZones: before?.completedDialogueZones || [],
@@ -87,6 +88,10 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
           progress[key] = (progress[key] || []).filter((value) => value !== id);
           if (prior?.[key]?.includes(id)) progress[key].push(id);
         }
+        progress.pickupCorrections = { ...progress.pickupCorrections };
+        if (Object.hasOwn(prior?.pickupCorrections || {}, id)) progress.pickupCorrections[id] = prior.pickupCorrections[id];
+        else delete progress.pickupCorrections[id];
+        if (!Object.keys(progress.pickupCorrections).length) delete progress.pickupCorrections;
         progress.rewardSources = { ...progress.rewardSources };
         if (prior?.rewardSources?.[id]) progress.rewardSources[id] = prior.rewardSources[id];
         else delete progress.rewardSources[id];

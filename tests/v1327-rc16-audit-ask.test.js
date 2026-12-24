@@ -147,7 +147,9 @@ test('Campaign answers respect Atlas, named zones and all requested rewards', ()
 
 test('A singular reward source must cover all rewards, including within an act', () => {
   const kb = openBundledKb();
-  for (const question of [...['gives', 'drops', 'awards', 'provides', 'grants'].map(verb =>
+  for (const question of ['Which boss rewards both fire and cold resistance?', 'Which boss rewards fire resistance and spirit?',
+    'Which boss drops lightning resistance charms?',
+    ...['gives', 'drops', 'awards', 'provides', 'grants', 'rewards', 'do you kill for'].map(verb =>
     'Which boss ' + verb + ' both cold resistance and maximum Life in Act 1?'),
     'Which boss or quest grants both fire and cold resistance?', 'Which quest or boss gives passive points and spirit?']) {
     assert.equal(instant(kb, question), null, question);

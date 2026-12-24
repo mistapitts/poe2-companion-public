@@ -232,7 +232,7 @@ function lineageConflict(build, id, target, phase) {
   return null;
 }
 
-function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', reserved = new Set()) {
+function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
   const out = {
     ...(existing && typeof existing === 'object' ? existing : {}),
     passives: Array.isArray(existing?.passives) ? [...existing.passives] : [],
@@ -368,6 +368,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
     }
     return { activeSupports, supportPhase };
   };
+  const reserved = new Set();
   const claims = new Map();
   targets.forEach((target, position) => {
     const children = added.supportChildren?.[position];
@@ -474,7 +475,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
     edit.skip('Lineage support limit reached at level ' + conflict + ' in this file.');
     const supports = added.supports.slice();
     supports[edit.position] = null;
-    const retry = mergeAdditionsIntoBuildJson(existing, { ...added, supports }, mainSkillId, reserved);
+    const retry = mergeAdditionsIntoBuildJson(existing, { ...added, supports }, mainSkillId);
     retry.counts.skippedSupports++;
     retry.skippedSupportDetails.unshift(skippedSupportDetails.at(-1));
     return retry;

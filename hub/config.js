@@ -495,6 +495,9 @@ function applyConfigPatch(current, patch) {
     for (const [i, slot] of next.modelCouncil.slots.entries()) {
       const chosen = explicit.seats?.includes?.(i) || (models && patch.modelCouncil?.slots?.[i]?.model
         && ollamaModelKey(slot.model) !== ollamaModelKey(current.modelCouncil?.slots?.[i]?.model));
+      // A seat edit can come with a partial catalog. Only a server move
+      // or an explicit refresh reconciles every saved seat.
+      if (!moved && explicit.seats?.length && !chosen) continue;
       if (slot.provider === 'ollama' && (missing(slot.model) || (moved && !chosen))) {
         slot.model = availableDefault;
       }

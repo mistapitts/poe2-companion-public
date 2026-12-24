@@ -807,3 +807,62 @@ test('Council effort edits preserve missing models through partial and empty dis
   assert.equal(other.evaluate('state.hubSettings.modelCouncil.slots[0].effort'), 'low');
   assert.equal(other.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
 });
+
+test('Shopper counts payable amounts separately from savings, requirements and existing work', () => {
+  const cases = [
+    ...['plus 15 ex anoint, saves 30 ex', '+ 15 ex to anoint yourself, saves 40 ex',
+      '15 ex anoint on top, saves 20 ex over pre-anointed', 'anoint it yourself for 15 ex to save 20 ex']
+      .map(note => ['25 ex (' + note + ')', '25 ex + 15 ex crafting']),
+    ['40 ex (needs 10 ex catalysts, saves 15 ex on the anoint)', '40 ex + 10 ex crafting'],
+    ['40 ex, saves 15 ex on the anoint', '40 ex'],
+    ['40 ex, 20% quality from catalysts', '40 ex'],
+    ...['pre-anointed, requires level 65', 'anointed, needs 100 Int', 'needs no catalysts',
+      'already has 20% quality from catalysts', 'with 20% quality from catalysts',
+      '20% quality from Flesh Catalysts', 'runes already socketed'].map(note => ['40 ex (' + note + ')', '40 ex']),
+    ['10 ex base + 2 omens, 30 ex', '10 ex + 30 ex crafting'],
+    ['20 ex base + 3 essences, 30 ex', '20 ex + 30 ex crafting'],
+    ['10 ex base + 2 omens, 30 ex each', '10 ex + 60 ex crafting'],
+    ['10 ex base + 2 omens, 30 ex per omen', '10 ex + 60 ex crafting'],
+  ];
+  for (const material of ['anoint', 'catalysts', 'crafting', 'runes', 'essences']) {
+    for (const note of ['not included', "isn't included", 'isn’t included', 'excluded']) {
+      cases.push(['40 ex (15 ex ' + material + ' ' + note + ')', '40 ex + 15 ex crafting']);
+    }
+  }
+  for (const [text, expected] of cases) for (const budget of [30, 40, 44, 54, 59, 64, 74]) {
+    assert.deepEqual(fit(text, budget), fit(expected, budget), text + ' at ' + budget);
+  }
+});
+
+test('A seat edit and global effort do not reconcile other Ollama seats against incomplete catalogs', async t => {
+  for (const mode of ['partial', 'empty', 'effort']) {
+    const models = mode === 'effort' ? [] : ['llama3.2', 'mistral'];
+    const page = await localModelsPage(t, models, 'llama3.2');
+    await page.click('ai-fetch-models-btn');
+    if (models.length) await page.choose('ai-council-slot-0-model', 'mistral');
+    if (mode === 'empty') {
+      models.length = 0;
+      await page.click('ai-fetch-models-btn');
+    }
+    await page.choose('ai-default-effort', 'low');
+    await page.click('ai-save-btn');
+    const saved = page.evaluate('state.hubSettings');
+    assert.equal(saved.aiDefaultEffort, 'low');
+    assert.equal(saved.modelCouncil.slots[0].model, mode === 'effort' ? 'llama3.2' : 'mistral');
+    assert.equal(saved.aiFeatureOverrides.upgradeShopper.model, 'qwen3');
+    assert.equal(saved.modelCouncil.slots[1].model, 'qwen3');
+  }
+});
+
+test('Feedback redacts names known only to level history before preview and opening a draft', async t => {
+  const page = await openPage(t, { config: { characterLevels: { oldranger: { level: 22 } } } });
+  await page.evaluate("window.POE2_OPEN_FEEDBACK_REVIEW({ title: 'OldRanger missing', detail: 'Check OldRanger' })");
+  for (const field of ['title', 'body']) {
+    const input = 'feedback-review-' + field + '-input';
+    assert.doesNotMatch(page.el(input).value, /oldranger/i);
+    await page.type(input, 'OldRanger missing');
+  }
+  await page.click('feedback-review-confirm-btn');
+  assert.doesNotMatch(decodeURIComponent(page.app.opened.at(-1)), /oldranger/i);
+  assert.match(page.app.opened.at(-1), /missing/);
+});

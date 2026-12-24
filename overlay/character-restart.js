@@ -2,7 +2,7 @@
 // name of an earlier one, and the progress saved under that name is not its own.
 
 const { isVerisiumScopeOf } = require('./login-credits');
-const { getVerisiumScopeKey } = require('./verisium-tracker');
+const { getVerisiumScopeKey, mergeEntryStatus, VERISIUM_CATALOG } = require('./verisium-tracker');
 
 const MAX_LEVELS = 60;
 const MAX_ARCHIVED = 5;
@@ -24,13 +24,13 @@ function readLastLevels({ characterLevels = {}, autoCharacter, creditsBefore }) 
  * when the log mentioned that one last, or ''. `levels` are all level-ups the log has shown since the last call: a new
  * character that was played while the app was closed can be past the level of the earlier one by now.
  */
-function noteCharacterLevel(config, { name, level, initial = false, levels: seen = [], takeRetiredCredits }, now = '') {
+function noteCharacterLevel(config, { name, level, initial = false, levels: seen = [], takeRetiredCredits, currentLeague }, now = '') {
   const key = keyOf(name);
   if (!key || !(level > 0)) return { startedOver: false, patch: {} };
   const levels = readLastLevels(config);
   const last = entryOf(levels, key);
   // Without a time, only what happens right now is certain to be later.
-  const isLater = !last || (last.at && now ? now > last.at : !initial);
+  const isLater = !last || (last.at && now ? now > last.at || (!initial && now === last.at && level > last.level) : !initial);
   // Its level is kept all the same, because another one is on screen from now on.
   if (!isLater) return { startedOver: false, patch: levels === config.characterLevels ? {} : { characterLevels: levels } };
   const others = Object.entries(levels).filter(([other]) => other !== key);
@@ -52,13 +52,42 @@ function noteCharacterLevel(config, { name, level, initial = false, levels: seen
   const archived = { name: key, level: last.level, until: now, progress: entryOf(config.characterProgress, key) || null, verisium: Object.fromEntries(scopes.filter(isOld)) };
   if (legacyOwner && legacyVault) archived.legacyVault = legacyVault;
   const retired = takeRetiredCredits?.(restart || sinceLast.find(entry => entry.level < last.level));
-  if (retired?.visits.length || retired?.events.some(event => event.completedZone)) {
+  if (retired?.visits.length || retired?.events.length) {
     const progress = archived.progress || {};
-    const dialogue = retired.events.map(event => event.completedZone).filter(Boolean);
+    const checked = new Set(progress.checkedRewards);
+    const sources = { ...progress.rewardSources };
+    const pieces = new Set(progress.pieceOrder);
+    const dialogue = new Set(progress.completedDialogueZones);
+    const { zones } = require('../kb/campaign_zones.json');
+    for (const event of retired.events) {
+      if (event.rewardId && !checked.has(event.rewardId) && !progress.uncheckedRewards?.includes(event.rewardId)) {
+        checked.add(event.rewardId);
+        sources[event.rewardId] = 'clientlog';
+      }
+      if (event.completedZone) {
+        dialogue.add(event.completedZone);
+        const zone = zones.find(z => z.name === event.completedZone);
+        for (const drop of zone?.questDrops || []) {
+          if (drop.completedByZone !== zone.name || !drop.checkId?.startsWith('pickup_weapon_piece_')) continue;
+          pieces.delete(drop.checkId);
+          pieces.add(drop.checkId);
+        }
+      }
+      if (event.id && event.status) {
+        const scope = getVerisiumScopeKey(currentLeague?.() || 'Conquerors of Wraeclast', key);
+        const records = archived.verisium[scope] = { ...archived.verisium[scope] };
+        const ids = event.regionComplete ? VERISIUM_CATALOG.filter(row => row.act === event.act && row.kind === 'runestone')
+          .map(row => row.id) : [event.id];
+        for (const id of ids) mergeEntryStatus(records, id, { status: event.status, source: 'clientlog', evidence: event.evidence });
+      }
+    }
     archived.progress = {
       ...progress,
       visitedZones: [...new Set([...(progress.visitedZones || []), ...retired.visits].reverse())].reverse(),
-      ...(dialogue.length && { completedDialogueZones: [...new Set([...(progress.completedDialogueZones || []), ...dialogue])] }),
+      completedDialogueZones: [...dialogue],
+      checkedRewards: [...checked],
+      rewardSources: sources,
+      ...(pieces.size && { pieceOrder: [...pieces] }),
     };
   }
   return {

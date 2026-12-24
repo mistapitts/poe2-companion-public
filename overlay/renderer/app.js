@@ -1077,6 +1077,8 @@ function correctFurthestAct() {
 
 // Only replay explicit choices made since this login. Older anonymous data might belong to another character.
 const unnamedActions = new Map();
+const guideActionId = () => Date.now() + '-' + Math.random().toString(36).slice(2);
+const queuedMoves = () => [...unnamedActions.values()].flatMap(action => action.moves || []);
 let loginGeneration = 0;
 // The last known character is a read-only starting point until this login is identified.
 // Offline builds without a game session still own their manual edits immediately.
@@ -1085,7 +1087,7 @@ function pendingLogin() {
   return state.autoCharacterUnverified && Boolean(state.clientConfig?.guideSession);
 }
 
-async function persistUnnamedActions(click) {
+async function persistUnnamedActions(click, toggle) {
   const session = state.clientConfig.guideSession;
   try {
     if (click && !click.waiting) click.visitOffset = (await api.guideClickOffset()) ?? click.visitOffset;
@@ -1096,6 +1098,7 @@ async function persistUnnamedActions(click) {
     if (click && !actions.some((action) => action.moves?.some((move) => move.id === click.id))) {
       actions.push({ moves: [click] });
     }
+    if (toggle && !actions.some(action => action.id === toggle.id)) actions.push(toggle);
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
@@ -1111,9 +1114,7 @@ function restoreUnnamedActions() {
   const edits = state.clientConfig?.guideEdits;
   if (!edits || edits.session !== state.clientConfig.guideSession) return;
   for (const action of edits.actions) {
-    const key = action.moves ? 'quest' : action.patch ? 'reward:' + action.patch.manualToggle.rewardId : Symbol();
-    const earlier = action.moves && unnamedActions.get(key);
-    unnamedActions.set(key, earlier ? { ...action, moves: [...earlier.moves, ...action.moves] } : action);
+    unnamedActions.set(Symbol(), action);
   }
 }
 
@@ -1176,35 +1177,40 @@ async function assignUnnamedActions(name, zonesSinceLogin = []) {
   const saved = baseline?.session === state.clientConfig.guideSession && baseline.key === key
     && !state.clientConfig.guideAssignment?.actions?.some((action) => action.moves)
     ? baseline.progress : state.clientConfig?.characterProgress?.[key];
-  const questPatch = {};
+  const questPatches = [];
   const visits = state.clientConfig?.guideVisits || zonesSinceLogin.map((zone) => ({ zone }));
-  const moves = unnamedActions.get('quest')?.moves || [];
+  let progress = progressWithPendingRewards(saved, []);
   let cursor = 0;
-  const advance = (end) => {
-    const next = replayVisits({ ...saved, ...questPatch }, visits, cursor, end);
-    for (const field of ['visitedZones', 'manualStepOrder', 'questProgressOrder']) {
-      if (next[field] !== undefined) questPatch[field] = next[field];
-    }
-  };
-  for (const click of moves) {
-    const { delta, zone, owner, checkedRewards, rewards } = click;
-    const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
-    const end = visitBoundary(visits, click);
-    for (const offset of click.settledOffsets || []) settledVisits.add(offset);
-    // The saved progress already includes the last confirmed visit before
-    // a file lock. Replaying it here would undo a manual Back.
-    if (!click.afterKnownVisit) advance(end);
+  const advance = end => {
+    progress = replayVisits(progress, visits, cursor, end);
     cursor = Math.max(cursor, end);
-    const base = progressWithPendingRewards(saved, rewards);
-    if (owner === key && checkedRewards) base.checkedRewards = checkedRewards;
-    const progress = { ...base, ...questPatch };
-    mergeQuestMove(questPatch, progress, questMove(delta, progress, guide)?.patch);
+    return { visitedZones: progress.visitedZones, manualStepOrder: progress.manualStepOrder, questProgressOrder: progress.questProgressOrder };
+  };
+  // Keep each move at its original position among checkbox corrections.
+  // Recompute against the identified character, including intervening visits.
+  for (const action of unnamedActions.values()) {
+    if (!action.moves) {
+      progress = progressWithPendingRewards(progress, [action]);
+      continue;
+    }
+    for (const click of action.moves) {
+      const { delta, zone, owner, checkedRewards } = click;
+      const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
+      const end = visitBoundary(visits, click);
+      for (const offset of click.settledOffsets || []) settledVisits.add(offset);
+      const patch = click.afterKnownVisit ? {} : advance(end);
+      cursor = Math.max(cursor, end);
+      if (owner === key && checkedRewards) progress.checkedRewards = checkedRewards;
+      mergeQuestMove(patch, progress, questMove(delta, progress, guide)?.patch);
+      questPatches.push(patch);
+      progress = { ...progress, ...patch };
+    }
   }
-  if (moves.length) advance(visits.length);
+  if (questPatches.length) Object.assign(questPatches.at(-1), advance(visits.length));
   unnamedActions.clear();
   try {
     const session = state.clientConfig.guideSession;
-    const cfg = await api.claimGuideEdits({ session, name, questPatch });
+    const cfg = await api.claimGuideEdits({ session, name, questPatches });
     if (session !== state.clientConfig.guideSession) return;
     adoptClientConfig(cfg);
     renderGuideTabIfOpen();
@@ -1280,7 +1286,7 @@ function applyCharacterUpdate(update) {
     buildAdvisor?.onCharacterChanged?.(null);
   }
   if (!state.autoCharacterUnverified) {
-    const moves = unnamedActions.get('quest')?.moves;
+    const moves = queuedMoves();
     if (wasUnverified) {
       const key = ch.name.trim().toLowerCase();
       state.guideBaseline = { key, session: state.clientConfig.guideSession, progress: state.clientConfig.characterProgress?.[key] };
@@ -1355,11 +1361,9 @@ function getActiveCharProgress() {
   const map = state.clientConfig?.characterProgress || {};
   const base = pendingLogin() ? (key === 'default' ? null : map[key]) : getUnnamedProgressFor(key) || map[key];
   let progress = progressWithPendingRewards(base, pendingLogin() ? unnamedActions.values() : []);
-  const quest = pendingLogin() && unnamedActions.get('quest');
-  if (quest) Object.assign(progress, quest.patch);
   if (pendingLogin() && state.currentZoneUnconfirmed) {
     const visits = state.pendingVisits || [];
-    const click = quest?.moves.at(-1);
+    const click = queuedMoves().at(-1);
     progress = replayVisits(progress, visits, click ? visitBoundary(visits, click) : 0);
   }
   return progress;
@@ -1369,7 +1373,8 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
   const progress = { ...base, checkedRewards: [...(base?.checkedRewards || [])], visitedZones: base?.visitedZones || [],
     manualStepOrder: window.POE2_GUIDE?.campaignPin(base?.manualStepOrder, state.allCampaignZones || []) ?? base?.manualStepOrder ?? null };
   if (base?.questProgressOrder === 45) progress.questProgressOrder = window.POE2_GUIDE.campaignPin(45, state.allCampaignZones || []);
-  for (const { patch } of actions) {
+  for (const { patch, moves } of actions) {
+    if (moves && patch) Object.assign(progress, patch);
     if (patch?.manualToggle) {
       const { rewardId, checked } = patch.manualToggle;
       progress.checkedRewards = progress.checkedRewards.filter((id) => id !== rewardId);
@@ -1377,6 +1382,8 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
       if (checked) progress.checkedRewards.push(rewardId);
       else progress.uncheckedRewards.push(rewardId);
       if (rewardId.startsWith('pickup_')) {
+        progress.confirmedPickups = (progress.confirmedPickups || []).filter(id => id !== rewardId);
+        progress.restorePickups = (progress.restorePickups || []).filter(id => id !== rewardId);
         progress.pickupCorrections = { ...progress.pickupCorrections };
         if (checked) delete progress.pickupCorrections[rewardId];
         else progress.pickupCorrections[rewardId] = patch.manualToggle.boundary || null;
@@ -1389,12 +1396,15 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
 async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
   if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
+    // Reserve the click's position before waiting for its byte offset.
+    const session = state.clientConfig.guideSession;
+    const toggle = { id: guideActionId(), patch, waiting: state.clientConfig.guideLogPending };
+    unnamedActions.set(Symbol(), toggle);
     if (!patch.manualToggle.checked) {
-      const session = state.clientConfig.guideSession;
       patch.manualToggle.boundary = { session, offset: await api.guideClickOffset() };
+      if (session !== state.clientConfig.guideSession) return getActiveCharProgress();
     }
-    unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch, waiting: state.clientConfig.guideLogPending });
-    await persistUnnamedActions();
+    await persistUnnamedActions(null, toggle);
     return getActiveCharProgress();
   }
   const unnamed = getUnnamedProgressFor(safeKey);
@@ -1518,7 +1528,7 @@ async function nudgeQuestStep(delta) {
   const move = questMove(delta, progress, guide);
   if (!move) return;
   const click = {
-    id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
+    id: guideActionId(), delta,
     zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
     visitOffset: state.guideVisitOffset ?? state.clientConfig.guideVisits?.at(-1)?.offset,
     afterKnownVisit: state.clientConfig.guideLogPending && !state.currentZoneUnconfirmed && Boolean(state.clientConfig.guideVisits?.length),
@@ -1526,15 +1536,11 @@ async function nudgeQuestStep(delta) {
     // Replay on the actual character with only the reward choices in effect at this click.
     owner: getManualCharKey(),
     checkedRewards: progress.checkedRewards,
-    rewards: [...(state.clientConfig.guideAssignment?.actions || []), ...unnamedActions.values()]
-      .filter((action) => action.patch?.manualToggle),
     waiting: state.clientConfig.guideLogPending,
   };
   if (pendingLogin()) {
-    const previous = unnamedActions.get('quest');
-    const moves = [...(previous?.moves || []), click];
-    const patch = { ...previous?.patch, visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder };
-    unnamedActions.set('quest', { moves, patch: mergeQuestMove(patch, progress, move.patch) });
+    const patch = { visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder };
+    unnamedActions.set(Symbol(), { moves: [click], patch: mergeQuestMove(patch, progress, move.patch) });
     await persistUnnamedActions(click);
   } else {
     await saveActiveCharProgress({ ...move.patch, guideMove: click }, { charKey: getActiveCharKey() || getManualCharKey() });
@@ -3883,6 +3889,8 @@ function scrubFeedbackTextLocally(raw) {
     cfg.autoCharacter?.name,
     cfg.characterBefore?.name,
     ...Object.keys(cfg.characterProgress || {}),
+    ...Object.keys(cfg.characterLevels || {}),
+    ...(cfg.archivedProgress || []).map(entry => entry?.name),
     ...Object.keys(cfg.verisiumProgressByScope || {}).map((scope) => scope.split('|').pop()).filter((name) => name !== 'all'),
     ...savedCharacterNames,
   ];
@@ -5106,10 +5114,14 @@ function collectModelCouncilFromEditor() {
     const modelVal = mEl
       ? (mEl.value === '__custom__' ? (mCust?.value.trim() || base.model) : mEl.value.trim())
       : base.model;
+    const saved = prev.slots?.[i];
+    let model = modelVal;
+    if (base.provider === 'ollama') {
+      model = !editedLocalSeats.has(i) && saved?.provider === 'ollama' ? saved.model : base.model || modelVal;
+    }
     slots.push({
       provider: $(`ai-council-slot-${i}-provider`)?.value || base.provider,
-      model: !modelVal && base.provider === 'ollama' && !editedLocalSeats.has(i) && prev.slots?.[i]?.provider === 'ollama'
-        ? prev.slots[i].model : modelVal,
+      model,
       effort: $(`ai-council-slot-${i}-effort`) ? $(`ai-council-slot-${i}-effort`).value : base.effort,
     });
   }
@@ -5136,9 +5148,11 @@ async function saveAiSettings() {
   // An empty test server must not prevent unrelated cloud changes.
   const isEditedAddress = isEdited('ai-ollama-url');
   const usableAddress = isEditedAddress && !pending && state.modelServer === server && state.providerModelsCache.ollama?.length > 0;
-  const councilOnly = isCouncilEdited && !selectedSeats.length && !isEditedAddress
+  const preferencesOnly = (isCouncilEdited || isEdited('ai-default-effort') || AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-effort')))
+    && selectedSeats.every(i => savedCouncil?.slots?.[i]?.provider === 'ollama' && activeSeats[i].model)
+    && !isEditedAddress
     && !['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
-  const localSetup = !councilOnly && (chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress);
+  const localSetup = !preferencesOnly && (chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress);
   const serverEdited = localSetup && isEditedAddress;
   let catalog = localSetup ? state.providerModelsCache.ollama : null;
   const pickedDefault = isEdited('ai-model-select');
@@ -5174,7 +5188,7 @@ async function saveAiSettings() {
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
     ...(isCouncilEdited ? { modelCouncil: council } : {}),
   };
-  if (catalog || selectedSeats.length || (localSetup && pending) || (serverEdited && server !== savedServer)) {
+  if (localSetup && (catalog || selectedSeats.length || pending || (serverEdited && server !== savedServer))) {
     const wanted = [
       chosenProvider === 'ollama' ? selectedAiModel() : state.hubSettings?.keyStatus?.ollama?.model,
       ...AI_FEATURES.map(key => {

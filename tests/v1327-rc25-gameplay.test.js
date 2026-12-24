@@ -174,9 +174,9 @@ test('RC25 portable refresh does not confuse another Run command for this execut
   process.env.PORTABLE_EXECUTABLE_FILE = path.join(root, 'Companion.exe');
   const app = await startMainApp(t);
   await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
-  for (const args of [[], ['--other'], ['--autostart', '--other']]) {
+  for (const enabled of [true, false]) for (const args of [[], ['--other'], ['--autostart', '--other']]) {
     const before = app.loginSettings.length;
-    app.electronApp.getLoginItemSettings = ({ path }) => ({ openAtLogin: false, launchItems: [{ executablePath: path, args, enabled: true }] });
+    app.electronApp.getLoginItemSettings = ({ path }) => ({ openAtLogin: false, launchItems: [{ executablePath: path, args, enabled }] });
     await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
     assert.equal(app.loginSettings.length, before + 1);
     assert.deepEqual(app.loginSettings.at(-1).args, ['--autostart']);
@@ -996,4 +996,61 @@ test('Fallback respects prior material reserves, currency conversions and exhaus
     assert.equal(queries[1]?.filters.trade_filters.filters.price.max ?? null, expected);
     assert.equal(result.listings.length, Number(expected !== null));
   }
+});
+
+test('Rare and unique fallback reserve the recipe on both price bounds and retry the failed page', async () => {
+  for (const uniqueName of ['', 'Astramentis']) {
+    const rows = [25, 39, 25].map((amount, i) => {
+      const row = uniqueRow(i, { frameType: uniqueName ? 3 : 2, corrupted: i === 2 });
+      row.listing.price.amount = amount;
+      return row;
+    });
+    const { client, queries } = uniqueMarket([[], rows]);
+    const fetch = client._fetchJson;
+    client._fetchJson = async (url, options) => {
+      if (url.includes('/fetch/')) throw Object.assign(new Error('unavailable'), { status: 503 });
+      return fetch(url, options);
+    };
+    const first = await client.searchUpgradeListing({ uniqueName, category: 'accessory.amulet', targetStats: [anoints[0]],
+      maxPrice: 40, minPrice: 32, anointmentPrices: new Map([[names[0].toLowerCase(), 15]]) });
+    assert.equal(first.incomplete, true);
+    assert.equal(first.queryId, 'query2');
+    assert.deepEqual(first.extraListingIds, rows.map(row => row.id));
+    assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
+    assert.deepEqual(queries[1].filters.trade_filters.filters.price, { option: 'exalted', min: 17, max: 25 });
+    client._fetchJson = fetch;
+    const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
+    assert.deepEqual(more.listings.map(row => row.id), [rows[0].id]);
+    assert.equal(queries.length, 2);
+  }
+});
+
+test('Strugglescream reserves only missing recipes on each page, including unequal prices', async () => {
+  const rows = Array.from({ length: 13 }, (_, i) => {
+    const row = uniqueRow(i, { enchantMods: i % 3 === 0 ? [] : [anoints[i % 3 - 1]] });
+    row.listing.price.amount = 25;
+    return row;
+  });
+  rows[0].listing.price.amount = 5;
+  const { client } = uniqueMarket([[], rows]);
+  const first = await client.searchUpgradeListing({ uniqueName: 'Strugglescream', targetStats: anoints,
+    maxPrice: 40, anointmentPrices: new Map([[names[0].toLowerCase(), 15], [names[1].toLowerCase(), 20]]) });
+  const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
+  assert.deepEqual([...first.listings, ...more.listings].map(row => row.id), [0, 2, 5, 8, 11].map(i => rows[i].id));
+});
+
+test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t => {
+  const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
+  const { app } = page;
+  await page.receive('overlay:open-drawer', { tab: 'guide' });
+  assert.equal(app.windows[0].isVisible(), true);
+  await app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Test');
+  const future = Date.now() + 5000;
+  t.mock.method(Date, 'now', () => future);
+  app.helper.foreground = 'Trade - Path of Exile';
+  await app.pollFocus();
+  assert.equal(app.windows[0].isVisible(), true);
+  app.helper.foreground = 'Notepad';
+  await app.pollFocus();
+  assert.equal(app.windows[0].isVisible(), false);
 });

@@ -669,7 +669,12 @@ class ClientLogWatcher extends EventEmitter {
     this._isTailMissing = false;
     this._resetStreamBuffer();
     const click = this._tradeBoundary;
-    this._tradeStart = click && !this._isDifferentFileIdentity(click, stat, head) ? click.offset : Infinity;
+    const rotated = reason === 'replaced' || reason === 'truncated';
+    // A click can already refer to this file even though the previous
+    // poll was on the old one. Keep its boundary for split lines too.
+    const same = click && !this._isDifferentFileIdentity(click, stat, head) && stat.size >= click.offset;
+    this._tradeLineStart = same ? click.offset : 0;
+    this._tradeStart = same || (click && rotated) ? this._tradeLineStart : Infinity;
     this._feedBuffer(tail, true, reason);
     this._tradeStart = Infinity;
   }
@@ -908,12 +913,12 @@ class ClientLogWatcher extends EventEmitter {
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
         // Finish each identified login in order, even if the poll ends at
         // character select. Only the final party identity owns this login.
-        if (!initial && player) {
+        if (player) {
           const history = levelHistory(player);
           const last = history.levels.at(-1);
-          if (last) this.emit('level-ended', { ...last, className: previousPlayer.className }, history);
+          if (last) this.emit('level-ended', { ...last, initial, className: previousPlayer.className }, history);
         }
-        if (!initial && player && this._visits.length) {
+        if (player && this._visits.length) {
           const batch = this._visits.filter(v => loggedOut || v.offset >= (previousVisit ?? 0));
           if (batch.length) endedVisits.push({ player, batch, endedAt: Date.parse(this._lastTime) || 0 });
         }
@@ -926,7 +931,6 @@ class ClientLogWatcher extends EventEmitter {
         zone = '';
         this.currentZone = '';
         this._forgetLogin();
-        if (initial) earned.length = 0;
         earnedBeforeLogin = earned.length;
         continue;
       }
@@ -961,12 +965,18 @@ class ClientLogWatcher extends EventEmitter {
       }
       const here = zone || this.currentZone;
       const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
-      if (!initial || byteOffset + end > this._tradeStart) {
+      if (byteOffset + start >= (initial ? this._tradeStart : this._tradeLineStart || 0)) {
         const tradeAction = parseOutgoingTradeActionLine(line);
-        if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId });
+        if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + start, session: this.guideSession, streamId: this.streamId });
       }
       if (initial) {
-        // Keep the startup flag through delayed identification. Only the current login is replayed.
+        // Preserve expedition evidence for retired logins without replaying
+        // old Farrow dialogue as a fresh unlock on the current character.
+        const field = parseVerisiumLine(line, here);
+        if (field) {
+          this._rewards.push({ type: 'archive', event: field });
+          if (this.character) earned.push({ type: 'archive', event: { ...field, characterName: this.character.name } });
+        }
         if (questEvent?.kind === 'quest-complete' || (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message))) {
           const event = { ...questEvent, initial: true };
           this._rewards.push({ type: 'quest-progress', event });
@@ -995,6 +1005,7 @@ class ClientLogWatcher extends EventEmitter {
     const login = { otherPlayers: this._player.notPlaying, strangers: this._player.strangers, since: this._loginSince };
     const sameOwner = name => now && name.toLowerCase() === now.name.toLowerCase();
     const sendVisits = afterReset => {
+      if (initial) return;
       for (const [i, visit] of endedVisits.entries()) {
         if (i < retired.get(visit.player.toLowerCase())?.visits) continue;
         const defer = sameOwner(visit.player) || retired.has(visit.player.toLowerCase());
@@ -1026,6 +1037,7 @@ class ClientLogWatcher extends EventEmitter {
       this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
     for (const [i, { type, event }] of earned.entries()) {
+      if (type === 'archive' || (initial && i < earnedBeforeLogin)) continue;
       if (i < retired.get(event.characterName?.toLowerCase())?.earned) continue;
       if (event.kind === 'quest-complete' && event.logOffset != null) {
         const after = visit => visit.zone === 'Arastas' && visit.offset > event.logOffset;

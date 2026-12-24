@@ -213,7 +213,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     getAppPath: () => ROOT,
     getLoginItemSettings() {
       const item = app.loginSettings.at(-1) || loginItem;
-      return { openAtLogin: Boolean(item?.openAtLogin), launchItems: item ? [{ ...item, args: [] }] : [] };
+      return { openAtLogin: Boolean(item?.openAtLogin), launchItems: item ? [{ ...item, args: item === loginItem && item.args || [] }] : [] };
     },
     setLoginItemSettings(settings) { app.loginSettings.push(settings); },
     quit() { app.quits += 1; },

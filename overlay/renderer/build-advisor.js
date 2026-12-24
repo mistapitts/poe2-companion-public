@@ -1603,7 +1603,7 @@
       const owner = (live?.name || bState.build?.characterName || '').trim().toLowerCase();
       const actNum = resistanceAct(live || bState.build, state.clientConfig?.characterProgress?.[owner], actRaw);
       if (actNum === 7) return { inCampaign: false, actNum: 7, actLabel: '' };
-      if (/\bhideout\b/i.test(zoneName)) return { inCampaign: false, actNum, actLabel: '' };
+      if (!actNum && /\bhideout\b/i.test(zoneName)) return { inCampaign: false, actNum, actLabel: '' };
       if (/\b(?:atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
         return { inCampaign: false, actNum: 0, actLabel: '' };
       }
