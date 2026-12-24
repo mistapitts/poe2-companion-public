@@ -106,7 +106,7 @@ function findTargetSkill(skills, { skillId, childId, label, group, occurrence })
   let same = candidates.filter((entry) => !skillId || entry.id === skillId);
   if (childId?.[0] === '__no_active_spells__') {
     same = same.filter(({ index }) => !activeSockets(skills[index]).some((socket) =>
-      socket?.enabled !== false && /(?:^|\/)SkillGem/.test(normalizeSupportId(socket))));
+      socket?.enabled !== false && /(?:^|\/)SkillGem/.test(normalizeSupportId(socket)))).map(entry => ({ ...entry, exact: true }));
   } else if (childId) {
     // The worker numbers occurrences within a trigger and its complete set of
     // spells. Prefer that set, then a unique closest match in an edited plan.

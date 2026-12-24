@@ -716,6 +716,10 @@ class CurrencyRatesClient {
           });
           if (voices && exactMatches.length) {
             hit = exactMatches.find(it => isFoilRow(it) === wantsFoilBase && isNonFoilSpecialRow(it) === wantsNonFoilSpecial);
+            if (!hit && !wantsSpecialBase) {
+              const ordinary = matches.filter(it => !String(it.baseType || '').trim() && !isSpecialRow(it));
+              if (ordinary.length === 1) hit = ordinary[0];
+            }
           } else if (exactMatches.length) {
             const scoped = wantsSpecialBase
               ? (wantsFoilBase

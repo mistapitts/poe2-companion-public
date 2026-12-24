@@ -2150,6 +2150,10 @@ function resolveTradeStatFilter(entry, statsIndex = null, context = {}) {
   const rawInputText = typeof entry === 'object' ? String(entry?.template || entry?.text || '').trim() : String(entry || '').trim();
   const parsed = parseTargetModEntry(entry);
   if (!parsed) return null;
+  const socketCount = cleanAllocationText(rawInputText).match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?$/i);
+  if (socketCount && (typeof entry !== 'object' || (parsed.min == null && parsed.max == null))) {
+    parsed.min = parsed.max = Number(socketCount[1]);
+  }
   const allocation = cleanAllocationText(parsed.template);
   const allocationType = /jewel/i.test(context.category || context.baseType) ? 'explicit' : 'enchant';
   if (/\.stat_2954116742\|/.test(parsed.id) && !parsed.id.startsWith(allocationType + '.')) return null;
@@ -2367,12 +2371,21 @@ function buildUpgradeTradeQuery({
       const lbl = labelOf(m);
       if (!lbl) continue;
       if (lbl.toLowerCase() === uName.toLowerCase()) continue;
-      if (/^Allocates\s+/i.test(cleanAllocationText(lbl)) || /\.stat_2954116742\|/.test(m?.id)) {
+      if (/^Allocates\s+/i.test(cleanAllocationText(lbl)) || /\.stat_2954116742\|/.test(m?.id) || m?.id === 'explicit.stat_3929993388') {
         requestedModCount += 1;
         const filter = resolveTradeStatFilter(m, statsIndex, { category: /^Megalomaniac$/i.test(uName) ? 'jewel' : category, baseType });
         const filters = query.stats[0].filters;
-        if (filter && filters.length < MAX_TRADE_STAT_FILTERS) {
-          if (!filters.some(f => f.id === filter.id)) filters.push(filter);
+        const prior = filter && filters.find(f => f.id === filter.id);
+        if (prior) {
+          const min = Math.max(prior.value?.min ?? -Infinity, filter.value?.min ?? -Infinity);
+          const max = Math.min(prior.value?.max ?? Infinity, filter.value?.max ?? Infinity);
+          if (min > max) { recordUnresolved(lbl); continue; }
+          if (Number.isFinite(min) || Number.isFinite(max)) {
+            prior.value = { ...(Number.isFinite(min) && { min }), ...(Number.isFinite(max) && { max }) };
+          }
+          resolvedModCount += 1;
+        } else if (filter && filters.length < MAX_TRADE_STAT_FILTERS) {
+          filters.push(filter);
           resolvedModCount += 1;
         } else recordUnresolved(lbl);
         continue;
@@ -3442,8 +3455,9 @@ function readCostParts(raw) {
     // A second price such as "11 ex each, 22 ex total" is already extended.
     const quotes = pricesInText(part, COST_CURRENCIES);
     const unitCount = units ? pricesInText(units[0], COST_CURRENCIES).length : quotes.length;
-    const prices = quotes.map((price, i) => ({ ...price, amount: price.amount * (i < unitCount ? times : 1) }));
-    if (single) prices.push({ amount: single.amount * times, currency: single.currency });
+    const unitStart = units ? pricesInText(part.slice(0, units.index), COST_CURRENCIES).length : 0;
+    const prices = quotes.map((price, i) => ({ ...price, amount: price.amount * (i >= unitStart && i < unitStart + unitCount ? times : 1) }));
+    if (single && !unitStart) prices.push({ amount: single.amount * times, currency: single.currency });
     const positivePrices = prices.filter(({ amount }) => amount > 0);
     if (positivePrices.length) {
       const isRange = /\d\D{0,12}(?:[-\u2010-\u2015\u2212]|\bto\b)\s*[\d.]/i.test(part);
@@ -3486,6 +3500,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const before = plainNumbers(all.slice(0, start));
     const adjacent = [...before.matchAll(priceRe(PROSE_CURRENCIES))].at(-1);
     if (!adjacent || !/^(?:\s+orbs?)?(?:\s+[a-z-]+){0,3}\s*$/i.test(before.slice(adjacent.index + adjacent[0].length))) return whole;
+    // A different component can cost the same as the purchase.
+    if (/\b(?:and|plus|with|for)\s+(?:craft\w*|runes?|omens?|essences?)\s*$/i.test(before)) return whole;
     const first = pricesInText(adjacent[0])[0];
     if (first?.currency === second?.currency) return whole;
     if (!first || !second || others.length || !/^\W*(?:(?:about|approx\w*|roughly|around|or|currently)\W+)?\d[\d.,]*k?[\s-]*[a-z]+(?: orbs?)?\W*$/i.test(inner)) return whole;
@@ -3509,6 +3525,16 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     // The purchase itself has to be the finished item, not an ingredient used to finish it.
     if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\s+(?:(?:a|an|the|it|already|fully|pre)[- ]+)*(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
     const label = all.slice(0, start);
+    // "10 ex (2 runes at 5 ex each)" explains a material subtotal, not the base.
+    if (first && /[+&]|\b(?:and|plus)\b/i.test(label) && materialUnits.test(inner)) {
+      const unitParts = readCostParts(inner);
+      if (unitParts.length === 1 && unitParts[0].prices && inBudgetCurrency(dearest(unitParts[0].prices)) === inBudgetCurrency(first)) return '';
+    }
+    if (first && /^\s*total(?:\s+cost)?\s*,?\s+incl(?:\.|uding)?\s+/i.test(inner)) {
+      const amount = pricesInText(inner, COST_CURRENCIES)[0];
+      if (amount && inBudgetCurrency(amount) <= inBudgetCurrency(first)) return '';
+      if (amount) return ' (total ' + priceText(amount.amount, amount.currency) + ')';
+    }
     const parts = readCostParts(inner.replace(/,\s*(?=[a-z ]+[\d.])/gi, ' + '));
     if (!first || !parts.every((part) => part.prices)) return whole;
     const describesPurchase = parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)
@@ -3536,8 +3562,11 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       });
     // A trailing total includes the purchase and all listed materials. Reserve only
     // the difference for crafting costs that were not individually priced.
-    const suffix = raw.match(/(?:[(=,]\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|~)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
-    const beforeTotal = suffix && raw.slice(0, suffix.index).trim().replace(/\s*\+$/, '').trim();
+    const normalized = raw.replace(/\ball[- ]in\b/gi, 'total')
+      .replace(/\btotal\s*,?\s+incl(?:\.|uding)?\s+[^()\d]*?(?=\)|$)/gi, 'total')
+      .replace(/(\btotal)\s*,\s*~?\s*[\d.]+\s*(?:div(?:ines?)?|ex(?:alted)?)\s*\)$/i, '$1)');
+    const suffix = normalized.match(/(?:[(=,→]\s*|->\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|~)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
+    const beforeTotal = suffix && normalized.slice(0, suffix.index).trim().replace(/\s*\+$/, '').trim();
     const prior = beforeTotal ? readCostParts(beforeTotal) : [];
     const last = prior.at(-1);
     const materialSubtotal = last && /\b(?:runes?|omens?|essences?)\b/i.test(last.text)
@@ -3545,14 +3574,18 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const priced = prior.filter(part => part.prices).map(part => dearest(part.prices));
     const stated = suffix && !materialSubtotal && priced.length ? pricesInText(suffix[0], COST_CURRENCIES).at(-1) : null;
     const difference = stated ? inBudgetCurrency(stated) - knownSum(priced) : NaN;
-    const repeatsSum = stated && priced.length > 1 && /[(=,~]/.test(suffix[0])
-      && Math.abs(inBudgetCurrency(stated) - sumOf(priced)) < 1e-9;
+    // A converted total can be rounded to half the last written decimal place.
+    const digits = stated && [...suffix[0].matchAll(priceRe(COST_CURRENCIES))].at(-1)?.[1].split('.')[1]?.length;
+    const precision = digits && priced.some(p => p.currency !== stated.currency)
+      ? inBudgetCurrency({ ...stated, amount: 0.5 * 10 ** -digits }) : 0;
+    const repeatsSum = stated && priced.length > 1 && /[(=,~→]|->|\btotal\b/i.test(suffix[0])
+      && Math.abs(inBudgetCurrency(stated) - sumOf(priced)) <= precision + 1e-9;
     const total = stated && (repeatsSum || (/\btotal\b/i.test(suffix[0]) && !(difference < -1e-9))) ? stated : null;
     const text = total ? beforeTotal : raw;
     const allParts = readCostParts(text);
     if (total) {
       const listed = sumOf(allParts.filter((part) => part.prices).map((part) => dearest(part.prices)));
-      const extra = inBudgetCurrency(total) - listed;
+      const extra = repeatsSum ? 0 : inBudgetCurrency(total) - listed;
       if (Number.isFinite(extra)) {
         for (let i = allParts.length - 1; i > 0; i--) {
           if (!allParts[i].prices && /\b(?:craft\w*|omens?|runes?|essences?)\b/i.test(allParts[i].text)) allParts.splice(i, 1);

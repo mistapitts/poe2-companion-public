@@ -81,7 +81,7 @@
     return `${fmtPrice(n)} ex`;
   }
 
-  function createBuildAdvisor({ api, state, hubFetch, showToast, copyText, renderCleanMarkdown, renderGroundingHtml = () => "", onSavedBuildLoaded = () => {} }) {
+  function createBuildAdvisor({ api, state, hubFetch, showToast, copyText, addMessageCopyButtons, renderCleanMarkdown, renderGroundingHtml = () => "", onSavedBuildLoaded = () => {} }) {
     const $ = (id) => document.getElementById(id);
 
     function createDefaultPlaystyle() {
@@ -4098,6 +4098,7 @@
         })
         .join('');
 
+      addMessageCopyButtons?.(thread, msgs);
       thread.scrollTop = thread.scrollHeight;
 
       thread.querySelectorAll('.coach-fix-skills-btn').forEach((btn) => {
@@ -5296,7 +5297,8 @@
       const warn = hasSimProblems(res)
         ? ` · ⚠ ${[...(res.warnings || []), unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
         : '';
-      return `${damage(res.dpsMetricLabel, res)}${per} · EHP ${fmtDelta(res.ehpDeltaPct)}${warn}`;
+      const gain = res.perSkill?.length === 1 && res.perSkill[0].fromZero ? res.perSkill[0] : null;
+      return `${damage(gain?.metricLabel || res.dpsMetricLabel, gain || res)}${per} · EHP ${fmtDelta(res.ehpDeltaPct)}${warn}`;
     }
 
     /** The number of the skill group a calculation is about: the one asked for, else the group with that name, a selected one first. */

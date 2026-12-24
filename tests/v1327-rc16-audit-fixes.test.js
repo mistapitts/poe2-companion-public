@@ -200,7 +200,7 @@ test('RC16 leaving town counts from the moment the game has written it to its lo
   fs.appendFileSync(app.logPath, logText(enter('Clearfell'))); // the watcher would look again in about a second
   await press(app, 'CommandOrControl+D');
   assert.deepEqual([lastPriceCheck(app), app.helper.sent('PAUSE').length], [[false, false, 'pause-dispatched-unconfirmed'], 1], 'RC15 neither paused nor warned');
-  assert.deepEqual(app.sentTo('overlay:zone-changed').at(-1), { zone: 'Clearfell', initial: false, inSafeZone: false });
+  assert.deepEqual(app.sentTo('overlay:zone-changed').at(-1), { zone: 'Clearfell', initial: false, inSafeZone: false, visitOffset: app.logWatcher.guideVisitOffset, batch: app.logWatcher.guideVisits.slice(-2) });
 
   app.logWatcher.refreshNow = () => new Promise(() => {});
   app.logWatcher.currentZone = 'Clearfell Encampment';

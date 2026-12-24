@@ -6,7 +6,8 @@ const ENGINE_LINE_RE = /^(?:\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d+(?:\
 // Global, trade, party, guild and whisper text. Players can type anything there, so it proves nothing.
 const PLAYER_CHAT_RE = /^[#$%&@]/;
 
-const LOADING_SCREEN_RE = /^\[LOADING SCREEN\]\s*\(([^)\r\n]+)\)\s*Duration/i;
+// A zone label may itself end in parentheses, e.g. Ziggurat Encampment (Past).
+const LOADING_SCREEN_RE = /^\[LOADING SCREEN\]\s*\(([^()\r\n]+(?:\([^()\r\n]+\))?)\)\s*Duration/i;
 const SCENE_RE = /^\[SCENE\]\s*Set Source\s*\[([^\]\r\n]+)\]/i;
 const ENTERED_RE = /^:\s*You have entered ([^.\r\n]+)\./i;
 const LEVEL_UP_RE = /^:\s*([^\s:(\r\n]+)\s*\(([^)\r\n]+)\)\s+is now level\s+(\d+)/i;
@@ -63,6 +64,7 @@ function readScene(message) {
  */
 function readZone(message) {
   const scene = readScene(message);
+  if (/^(?:Past Ziggurat Encampment|Ziggurat Encampment (?:- Past|\(The Past\)))$/i.test(scene)) return 'Ziggurat Encampment (Past)';
   return SCENES_WITHOUT_ZONE.has(scene.toLowerCase()) ? '' : scene;
 }
 

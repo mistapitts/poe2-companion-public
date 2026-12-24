@@ -767,12 +767,12 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   }
   if (projected.uncertainProjection || projected.qualityAssumedZero || projected.upgrades.some(upgrade => upgrade.estimatedQuantity)) {
     if (level === 'green') level = 'amber';
-    reasons.push('Prospective quality, socket or local-stat normalization contains a disclosed estimate or unknown');
+    reasons.push('Some quality, rune or item stat changes are estimates');
   }
   if (unknownRates || unmatchedFinish || trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) {
     if (level === 'green') level = 'amber';
     if (unknownRates) reasons.push('Some listing currencies lacked verified conversion');
-    if (unmatchedFinish) reasons.push('Some upgrade parity or upgrade costs were unverified');
+    if (unmatchedFinish) reasons.push('Some listings were excluded because their upgrades or material costs were unknown');
     if (trimmed.some(row => !row.account || row.ageLabel === 'Age unknown')) reasons.push('Some seller or age metadata was unavailable');
   }
   if (costlyFinish) {
@@ -829,7 +829,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
     // How many conversions this price had to do without. With 0 it cannot get any better from other rates.
     missingRates: unknownRates + (conversion === null ? 1 : 0) + (projected.upgradeCostKnown ? 0 : 1),
     queryMeta: {
-      unconvertedListings: unknownRates > 0,
+      unconvertedListings: unknownRates > 0, unmatchedUpgrades: unmatchedFinish > 0,
       statCatalogUnavailable: Boolean(queryMeta.statCatalogUnavailable),
       probesUsed: Math.max(0, Math.min(2, Number(queryMeta.probesUsed) || 0)), usedOnlineFallback: Boolean(queryMeta.usedOnlineFallback),
       usedRelaxedFallback: Boolean(queryMeta.usedRelaxedFallback), usedCoreFallback: Boolean(queryMeta.usedCoreFallback),

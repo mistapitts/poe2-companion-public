@@ -374,7 +374,7 @@ test('RC26 resetting an uncheck removes it from disk, and offline Verisium uses 
 test('RC26 HUD shows the Blind Beast reward and refreshes a book immediately', async t => {
   const page = await openPage(t, { clientLog: logText(login(), enter('Isle of Kin'), levelUp('Hero', 44)) });
   page.evaluate('state.clientConfig.zoneGuideOptions = { showBossTips: false, showRewardsAdvisor: true }; renderZoneGuideWidget()');
-  assert.match(page.text('zone-widget-body'), /Sulphite Potion and Uncut Skill Gem/);
+  assert.match(page.text('zone-widget-body'), /Blank Greater Rune/);
   await refresh(page, enter('Hunting Grounds'));
   await page.receive('overlay:quest-progress', { kind: 'reward', characterName: 'Hero', rewardId: 'a1_crowbell_sp' });
   assert.match(page.text('zone-widget-body'), /Done ·/);
@@ -409,4 +409,30 @@ test('RC27 Back during a lock stays after visits already credited in the same lo
   await refresh(page);
   await page.advance(31000);
   assert.equal(progress(page).manualStepOrder, 5);
+});
+
+test('A same-zone return in one poll gets a fresh dwell after Back', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+  await refresh(page, enter(cemetery));
+  await page.advance(31000);
+  await page.evaluate('nudgeQuestStep(-1)');
+  assert.equal(progress(page).manualStepOrder, 6);
+  await refresh(page, enter('Clearfell'), enter(cemetery));
+  assert.equal(progress(page).manualStepOrder, 6);
+  await page.advance(31000);
+  assert.equal(progress(page).manualStepOrder, null);
+  assert.equal(progress(page).questProgressOrder, 7);
+});
+
+test('Completed visits survive poll and login boundaries for the correct player', async t => {
+  for (const logout of [false, true]) {
+    const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+    const later = zone => enter(zone).map(l => l.replace('10:00:00', '10:00:48'));
+    if (!logout) await refresh(page, enter(cemetery));
+    if (logout) await refresh(page, enter(cemetery), later('Clearfell Encampment'), login(), enter('Clearfell'), levelUp('Next', 12));
+    else await refresh(page, later('Clearfell Encampment'), later('Clearfell'));
+    assert.equal(progress(page).questProgressOrder, 7);
+    assert.ok(progress(page).visitedZones.includes(cemetery));
+    assert.ok(!page.app.readConfig().characterProgress.next?.visitedZones?.includes(cemetery));
+  }
 });

@@ -1748,8 +1748,8 @@ class Poe2TradeClient {
     let totalFound = initial.totalFound;
     let tradeUrl = initial.tradeUrl;
     let listings = initial.listings;
-    const anointedRare = matchedItem.rarity === 'Rare' && matchedItem.mods.some(mod => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text));
-    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound: anointedRare && !listings.length ? 0 : totalFound });
+    const requiresAnoint = primary.query.stats.some(group => group.filters?.some(filter => /^enchant\.stat_2954116742\|/.test(filter.id)));
+    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound: requiresAnoint ? listings.length : totalFound });
     if (fallback && probesUsed < 2) {
       try {
         const next = await probe(fallback);
@@ -1803,9 +1803,33 @@ class Poe2TradeClient {
     };
   }
 
+  // Recheck the fetched affixes, including continuation pages. A seller may
+  // have changed an item since Trade indexed it.
+  _requiredAllocations(query) {
+    const filters = (query?.stats || []).filter(group => group.type === 'and')
+      .flatMap(group => group.filters || []).filter(f => !f.disabled && /^(?:enchant|explicit)\.stat_2954116742\|/.test(f.id));
+    if (!filters.length) return [];
+    const names = new Map();
+    for (const rows of this.statsIndex?.values() || []) {
+      for (const row of rows) if (/\.stat_2954116742\|/.test(row.id)) names.set(row.id, cleanAllocationText(row.text));
+    }
+    return filters.map(f => ({ enchant: f.id.startsWith('enchant.'), name: names.get(f.id) || f.id }));
+  }
+
   _mapFetchedUpgradeEntries(entries = [], { actualSearchUrl = '', baseQuery = null, buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], league = 'Conquerors of Wraeclast' } = {}) {
     const cleanUnresolved = Array.isArray(unresolvedTargetMods) ? unresolvedTargetMods.filter(Boolean) : [];
-    return (entries || []).filter(Boolean).map((entry) => {
+    const allocations = this._requiredAllocations(baseQuery);
+    const sockets = baseQuery?.stats?.flatMap(g => g.filters || []).find(f => f.id === 'explicit.stat_3929993388')?.value;
+    return (entries || []).filter(Boolean).filter(({ item }) => {
+      if (!allocations.length && !sockets) return true;
+      const explicit = extractTradeItemModLines(item?.explicitMods).map(cleanAllocationText);
+      const enchants = extractTradeItemModLines(item?.enchantMods).map(cleanAllocationText);
+      if (sockets) {
+        const count = explicit.map(line => line.match(/^Allocates (\d+) Sinister (?:Jewel )?sockets?$/i)?.[1]).find(Boolean);
+        if (!count || Number(count) < sockets.min || Number(count) > sockets.max) return false;
+      }
+      return allocations.every(({ enchant, name }) => (enchant ? enchants : explicit).some(line => line.toLowerCase() === name.toLowerCase()));
+    }).map((entry) => {
       const price = entry?.listing?.price || null;
       const fee = Number(entry?.listing?.fee || 0);
       // A search for Instant Buyout returns nothing else, so its listings need no further proof.
@@ -2155,33 +2179,52 @@ class Poe2TradeClient {
       }
     }
 
-    const queryId = searchRes?.id || '';
-    const total = searchRes?.total || 0;
-    const allIds = Array.isArray(searchRes?.result) ? searchRes.result : [];
-    // Fetch up to 10 in one single /fetch/ call (zero extra rate-limit cost!) for accurate price-fix clustering + "next listings" dropdown!
-    const fetchCount = Math.max(1, Math.min(10, Math.max(Number(limit || 10), 10)));
-    const ids = allIds.slice(0, fetchCount);
-    let extraListingIds = allIds.slice(fetchCount, fetchCount + 20);
-    const actualSearchUrl = queryId
-      ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
-      : fullFilterUrl;
-    const tradeUrl = queryId && !usedStatlessFallback ? actualSearchUrl : fullFilterUrl;
+    const fetchPage = async () => {
+      const queryId = searchRes?.id || '';
+      const total = searchRes?.total || 0;
+      const allIds = Array.isArray(searchRes?.result) ? searchRes.result : [];
+      // Fetch up to 10 in one single /fetch/ call (zero extra rate-limit cost!) for accurate price-fix clustering + "next listings" dropdown!
+      const fetchCount = Math.max(1, Math.min(10, Math.max(Number(limit || 10), 10)));
+      const ids = allIds.slice(0, fetchCount);
+      const extraListingIds = allIds.slice(fetchCount, fetchCount + 20);
+      const actualSearchUrl = queryId
+        ? `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
+        : fullFilterUrl;
+      const tradeUrl = queryId && !usedStatlessFallback ? actualSearchUrl : fullFilterUrl;
 
-    if (!ids.length) {
-      return { league, queryId, total: 0, tradeUrl: fullFilterUrl, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, unresolvedTargetMods, listings: [], extraListingIds: [] };
+      if (!ids.length) return { queryId, total: 0, tradeUrl: omittedAnointments.length
+        ? buildTradeSearchUrl({ league, prebuiltQuery: { query: usedQuery, sort: primaryPayload.sort } }) : fullFilterUrl,
+        listings: [], extraListingIds: [] };
+
+      const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
+      const fetchRes = await this._fetchJson(fetchUrl, { signal });
+      const listings = this._mapFetchedUpgradeEntries(Array.isArray(fetchRes?.result) ? fetchRes.result : [], {
+        actualSearchUrl,
+        baseQuery: usedQuery,
+        buyoutOnly,
+        usedRelaxedSearch,
+        usedStatlessFallback,
+        unresolvedTargetMods,
+        league,
+      });
+      return { queryId, total, tradeUrl, listings, extraListingIds };
+    };
+    const required = this._requiredAllocations(usedQuery);
+    const requiredNotables = required.filter(f => !f.enchant).map(f => f.name);
+    let omittedAnointments = [];
+    let page = await fetchPage();
+    if (uniqueName && !page.listings.length && required.some(f => f.enchant) && !requiredNotables.length) {
+      omittedAnointments = required.map(f => f.name);
+      usedQuery = structuredClone(usedQuery);
+      for (const group of usedQuery.stats) {
+        group.filters = group.filters.filter(f => !/^enchant\.stat_2954116742\|/.test(f.id));
+      }
+      usedRelaxedSearch = true;
+      searchRes = await runSearch({ query: usedQuery, sort: primaryPayload.sort });
+      page = await fetchPage();
     }
-
-    const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
-    const fetchRes = await this._fetchJson(fetchUrl, { signal });
-    let listings = this._mapFetchedUpgradeEntries(Array.isArray(fetchRes?.result) ? fetchRes.result : [], {
-      actualSearchUrl,
-      baseQuery: usedQuery,
-      buyoutOnly,
-      usedRelaxedSearch,
-      usedStatlessFallback,
-      unresolvedTargetMods,
-      league,
-    });
+    const { queryId, total, tradeUrl } = page;
+    let { listings, extraListingIds } = page;
     if (!uniqueName) {
       // Rare / non-unique upgrade searches must never return Unique items!
       listings = listings.filter((l) => String(l?.rarity || '').toLowerCase() !== 'unique');
@@ -2232,6 +2275,7 @@ class Poe2TradeClient {
       league,
       queryId,
       continuationToken,
+      requiredNotables, omittedAnointments,
       total,
       tradeUrl,
       relaxed: usedRelaxedSearch,

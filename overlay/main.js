@@ -156,6 +156,7 @@ let lastPoe2Running = null;
 let lastRunningCheckAt = 0;
 let returnFocusToPoe2OnClose = false;
 let trayOpenedOutsideGame = false;
+let contextMenuOpen = false;
 let overlayPausedGame = false; // for the open window: true, false, or 'maybe' once the pause key was sent or the game was in front again
 let isGameInAnotherLanguage = false; // as far as the log or a copied item has shown
 let isFlushingFrame = false;
@@ -617,6 +618,20 @@ async function captureGameFrameWithNotice(identity) {
   return captureGameFrame(identity);
 }
 
+function buildSpellcheckMenuTemplate(contents, params) {
+  const items = [];
+  if (params.isEditable && params.misspelledWord) {
+    for (const word of params.dictionarySuggestions || []) {
+      items.push({ label: word, click: () => contents.replaceMisspelling(word) });
+    }
+    if (items.length) items.push({ type: 'separator' });
+  }
+  if (params.isEditable && params.selectionText) items.push({ role: 'cut' });
+  if (params.selectionText) items.push({ role: 'copy' });
+  if (params.isEditable) items.push({ role: 'paste' }, { role: 'selectAll' });
+  return items;
+}
+
 function flushOverlayWindowFrame() {
   if (!mainWindow || mainWindow.isDestroyed() || isFlushingFrame || modalOrEditInteractive) return;
   const cfg = loadClientConfig();
@@ -1074,7 +1089,9 @@ async function openDrawerByHotkey() {
   // The player left the game while its picture was read, so this window must not take the keyboard from another program.
   if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
   if (shutdownInProgress || request !== newestOpenRequest) return;
-  if (identity) trayOpenedOutsideGame = false;
+  const inGame = identity || isPoe2GameTitle(await winInput.getActiveWindowTitle().catch(() => ''));
+  if (shutdownInProgress || request !== newestOpenRequest) return;
+  if (inGame) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-drawer', { tab: 'kb', gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
 }
 
@@ -1576,6 +1593,13 @@ function createWindow() {
     });
   }
   mainWindow.setMenu(null);
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const items = buildSpellcheckMenuTemplate(mainWindow.webContents, params);
+    if (!items.length) return;
+    const menu = Menu.buildFromTemplate(items);
+    contextMenuOpen = true;
+    menu.popup({ window: mainWindow, callback: () => { contextMenuOpen = false; } });
+  });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
@@ -1583,7 +1607,7 @@ function createWindow() {
   // Guard against Windows 11 DWM white caption bar on blur, AND auto-close overlay cleanly if user Alt+Tabs to another app!
   mainWindow.on('blur', () => {
     if (legalWelcomeActive || !acceptedServicesStarted) return;
-    if (isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
+    if (contextMenuOpen || isFlushingFrame || !mainWindow || mainWindow.isDestroyed()) return;
     if (!modalOrEditInteractive) {
       try {
         mainWindow.setFocusable(false);
@@ -1784,8 +1808,9 @@ function updateTrayStatusMenu() {
   const fromTray = action => async () => {
     const generation = focusCheckGen;
     const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
+    const gameBehindMenu = owner === String(process.pid) && isPoe2GameTitle(await winInput.getActiveWindowTitle().catch(() => ''));
     if (generation !== focusCheckGen) return;
-    trayOpenedOutsideGame = owner !== 'game';
+    trayOpenedOutsideGame = owner !== 'game' && !gameBehindMenu;
     return action();
   };
   const drawer = tab => fromTray(() => dispatchToRenderer('overlay:open-drawer', { tab }));
@@ -1907,12 +1932,15 @@ async function initializeAcceptedServices(cfg) {
     const patch = returnCredits(loadClientConfig(), login);
     if (patch) saveCredits(patch);
   });
+  logWatcher.on('visits-ended', ({ player, batch, endedAt }) => {
+    dispatchToRenderer('overlay:zone-changed', { player, batch, endedAt });
+  });
   logWatcher.on('zone', ({ zone, initial, batch }) => {
     const cfg = loadClientConfig();
     if (logWatcher.guideSession && (!cfg.guideSession || cfg.guideLogPending)) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial, ...(batch && { batch }), inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
-      ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset, visits: logWatcher.guideVisits }) });
+      visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
   });
   logWatcher.on('game-language', ({ english }) => {
     const title = 'Path of Exile 2 Is Not Set to English';
@@ -2100,7 +2128,7 @@ function registerAcceptedRuntimeIpc() {
     sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
       sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId),
-        ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset, visits: logWatcher.guideVisits }) });
+        visitOffset: logWatcher.guideVisitOffset, ...(!logWatcher.character && { visits: logWatcher.guideVisits }) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));

@@ -185,6 +185,7 @@ class TradeBrowserManager {
       return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
     }
 
+    const session = this.winInput?.focusSession || 0;
     const info = resolveTradeBrowserInfo(preference, this.getDetectedBrowsers());
 
     // If switching away from an existing in-overlay window, close it instead of reusing it!
@@ -199,6 +200,7 @@ class TradeBrowserManager {
       win.show();
       win.focus();
       this.activePopup.openedAt = Date.now();
+      this.activePopup.session = session;
       return this._loadTradePage(win, url, info.label);
     }
 
@@ -250,7 +252,7 @@ class TradeBrowserManager {
           this.activePopup = null;
         }
       });
-      this.activePopup = { mode: 'in-overlay', win, openedAt: Date.now() };
+      this.activePopup = { mode: 'in-overlay', win, session, openedAt: Date.now() };
       return this._loadTradePage(win, url, info.label);
     }
 
@@ -291,7 +293,7 @@ class TradeBrowserManager {
 
         const popupRecord = {
           mode: 'external',
-          session: this.winInput?.focusSession || 0,
+          session,
           hwnd: null,
           pid: Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null,
           ownershipVerified: false,
@@ -356,7 +358,7 @@ class TradeBrowserManager {
     this.activePopup = null;
 
     if (popup.mode === 'in-overlay' && popup.win && !popup.win.isDestroyed()) {
-      await this._returnToGame(popup.win.isFocused());
+      await this._returnToGame(popup.win.isFocused(), popup.session);
       try {
         popup.win.close();
         return true;
@@ -378,7 +380,7 @@ class TradeBrowserManager {
           if (session === (this.winInput.focusSession || 0) && (onTrade || front === String(process.pid))) {
             await this.winInput.focusPoe2(session, Number(front), front === String(popup.pid) ? popup.hwnd : null).catch(() => {});
           }
-        } else await this._returnToGame(false);
+        } else await this._returnToGame(false, popup.session);
       }
       return this.winInput.closeBrowserWindowHandle(`${popup.hwnd};${popup.pid}`).catch(() => false);
     }
@@ -389,10 +391,12 @@ class TradeBrowserManager {
    * Brings the game to the front if the Trade page or the overlay is there now. A player who has gone on to another
    * program is left alone. It happens before the window closes, because then Windows picks the next one by itself.
    */
-  async _returnToGame(isTradePageInFront) {
+  async _returnToGame(isTradePageInFront, openedSession) {
+    const session = this.winInput?.focusSession || 0;
+    if ((openedSession ?? session) < (this.winInput?.lastOpenedSession ?? session)) return;
     const title = String(await this.winInput?.getActiveWindowTitle().catch(() => '') || '').trim();
     if (isTradePageInFront || TRADE_TITLE_RE.test(title) || /poe2 trade/i.test(title) || OVERLAY_TITLE_RE.test(title)) {
-      await this.winInput?.focusPoe2().catch(() => {});
+      if (session === (this.winInput?.focusSession || 0)) await this.winInput?.focusPoe2(session).catch(() => {});
     }
   }
 

@@ -377,8 +377,7 @@ const goalOf = (view) => view.stageOverride?.nextZone || view.activeCampaignStep
 const ACT2_START = ['The Ardura Caravan', 'Mawdun Quarry', 'Mawdun Mine', "Traitor's Passage", 'The Halani Gates'];
 const ACT2_BRANCHES = [['Mastodon Badlands', 'The Bone Pits'], ['Keth', 'The Lost City', 'Buried Shrines'], ['Valley of the Titans', 'The Titan Grotto']];
 const ACT4_BRANCHES = [
-  ['Isle of Kin', 'Volcanic Warrens'], ['Whakapanu Island', 'Singing Caverns', 'Eye of Hinekora', 'Halls of the Dead', 'Trial of the Ancestors'],
-  ['Kedge Bay', "Journey's End"], ['Shrike Island', 'Abandoned Prison', 'Solitary Confinement'],
+  ['Isle of Kin', 'Volcanic Warrens'], ['Shrike Island'], ['Abandoned Prison', 'Solitary Confinement'],
 ];
 const DREAMS = ["Asala's Dream", "Doryani's Dream", "Tavakai's Dream"];
 const ordersOf = (list) => (list.length < 2 ? [list] : list.flatMap((item, i) => ordersOf(list.filter((_, j) => j !== i)).map((rest) => [item, ...rest])));
@@ -405,7 +404,7 @@ test('RC16 Eye of Hinekora comes before Halls of the Dead', () => {
   const visited = ['Kingsmarch', 'Whakapanu Island', 'Singing Caverns', 'Eye of Hinekora'];
   const view = viewIn('Halls of the Dead', visited);
   assert.ok(showsOwnObjective(view));
-  assert.equal(view.activeCampaignStep.name, 'Halls of the Dead');
+  assert.equal(view.activeCampaignStep.name, 'Isle of Kin', 'The optional detour keeps the main quest intact');
   assert.equal(goalOf(viewIn('Kingsmarch', [...visited, 'Halls of the Dead', 'Trial of the Ancestors'], { completed: ['Trial of the Ancestors'] })), 'Isle of Kin');
 });
 
@@ -431,7 +430,7 @@ test('RC16 the Act 2 town sends to The Halani Gates by Traitor\'s Passage, and t
 test('RC16 a step the player marks as done leads to the next open branch, never past one', () => {
   const branches = [
     ['The Ardura Caravan', 'The Halani Gates', 'Deshar', [['Valley of the Titans', 'The Titan Grotto'], ['Keth', 'The Lost City', 'Buried Shrines'], ['Mastodon Badlands', 'The Bone Pits']]],
-    ['Kingsmarch', 'The Black Chambers', 'Arastas', [['Shrike Island', 'Abandoned Prison', 'Solitary Confinement'], ['Isle of Kin', 'Volcanic Warrens'], ['Kedge Bay', "Journey's End"], ['Whakapanu Island', 'Singing Caverns', 'Eye of Hinekora', 'Halls of the Dead', 'Trial of the Ancestors']]],
+    ['Kingsmarch', 'The Black Chambers', 'Arastas', [['Shrike Island'], ['Abandoned Prison', 'Solitary Confinement'], ['Isle of Kin', 'Volcanic Warrens']]],
   ];
   for (const [town, before, after, order] of branches) {
     const visited = [before];
@@ -543,7 +542,7 @@ test('RC16 campaign missions are campaign zones, and the trial and arenas are kn
 test('RC16 permanent rewards are the ones the game has', () => {
   assert.equal(zoneOf('Isle of Kin').rewards.some(({ permanent }) => permanent), false);
   const boons = zoneOf('Ruins of Kingsmarch').rewards.map(({ id, reward, permanent }) => [id, reward.replace(' (Permanent)', ''), permanent]);
-  assert.deepEqual(boons.slice(0, 3), [['eg_olroth_boon', '+1 Passive Skill Point', true], ['eg_vorana_boon', '+5% to all Elemental Resistances', true], ['eg_uhtred_boon', '+10 Spirit', true]]);
+  assert.deepEqual(boons.slice(0, 3), [['eg_olroth_boon', '+1 Weapon Set Passive Skill Point', true], ['eg_vorana_boon', '+5% to all Elemental Resistances', true], ['eg_uhtred_boon', '+10 Spirit', true]]);
   assert.equal(boons[3][0], 'eg_medved_boon');
   const notes = fs.readFileSync(path.join(REPO, 'kb', 'poe2_campaign_buffs.md'), 'utf8');
   const section = (act) => notes.split(/^## /m).find((part) => part.startsWith(`Act ${act} `));
@@ -568,12 +567,16 @@ test('RC16 zone texts agree with each other', () => {
 
 test('RC16 the trials and rune tables show the numbers of the game', async (t) => {
   const trials = await guideText(t, 'trials');
-  assert.match(trials, /10-Room Inscribed Ultimatum \(Lv 75\+\)/);
-  assert.doesNotMatch(trials, /7-Room/);
+  assert.match(trials, /10-Room Inscribed Ultimatum \(Area Lv 65\+ or 75\+\)/);
+  assert.match(trials, /7-room run only awards points 3–4/);
+  assert.match(trials, /continue twice.*different Fate fragment/);
   const effects = Object.fromEntries(GUIDE.FULL_RUNES_SOUL_CORES_CATALOG.flatMap(({ items }) => items.map(({ name, effect }) => [name, effect])));
   assert.match(effects['Iron Rune'], /16% increased Physical/);
   assert.match(effects['Desert / Glacial / Storm Rune'], /\+14% Fire/);
-  assert.match(effects['Body / Mind Rune'], /\+60 Maximum Life · Mind: \+30/);
+  assert.match(effects['Body / Mind Rune'], /\+30\/60\/75\/90 Maximum Life · Mind: \+20\/30\/40\/50/);
+  assert.match(effects['Vision / Inspiration Rune'], /60\/90\/120\/150.*8\/12\/16\/20%/);
+  assert.match(effects['Iron Rune'], /14%.*18%.*20%/);
+  assert.match(effects['Desert / Glacial / Storm Rune'], /10%.*18%.*22%/);
 });
 
 test('RC16 the Regex Creator filters find what their labels say', () => {
@@ -596,4 +599,145 @@ test('RC16 rare endgame boons do not count as missing campaign buffs', async (t)
   const buffs = await guideText(t, 'buffs');
   const count = (isCounted) => ALL_ZONES.filter(({ act }) => isCounted(typeof act === 'number')).flatMap(({ rewards = [] }) => rewards).filter(({ permanent }) => permanent).length;
   assert.ok(buffs.includes(`Permanent Campaign Buffs Collected: 0 / ${count((isCampaign) => isCampaign)} · Endgame: 0 / ${count((isCampaign) => !isCampaign)}`), buffs.slice(0, 200));
+});
+
+test('The Search counts three independent boss rewards and recognizes later story progress', () => {
+  const detours = ['Whakapanu Island', 'Singing Caverns', 'Kedge Bay', "Journey's End", 'Eye of Hinekora', 'Halls of the Dead', 'Trial of the Ancestors'];
+  for (const name of detours) assert.ok(GUIDE.OPTIONAL_BRANCH_ZONES.has(name.toLowerCase()), name);
+  const two = [...detours, 'Shrike Island', 'Abandoned Prison', 'Solitary Confinement'];
+  const marked = ['Singing Caverns', 'Shrike Island', 'Solitary Confinement'];
+  const town = viewIn('Kingsmarch', two, { marked });
+  assert.match(town.weaponProgress, /2\/3/);
+  assert.equal(goalOf(town), 'Isle of Kin');
+  assert.match(viewIn('Kingsmarch', two, { marked: ['Shrike Island'] }).weaponProgress, /1\/3/);
+  assert.match(viewIn('Arastas', two, { marked }).weaponProgress, /2\/3/);
+  assert.ok(showsOwnObjective(viewIn('Arastas', two, { marked })));
+  const all = [...two, 'Isle of Kin', 'Volcanic Warrens'];
+  const ready = viewIn('Kingsmarch', all, { completed: ['Volcanic Warrens'], marked });
+  assert.match(ready.weaponProgress, /3\/3.*Hooded One/);
+  assert.equal(goalOf(ready), 'Arastas');
+  assert.match(viewIn('Kingsmarch', all).weaponProgress, /Visited.*tick/);
+  for (const gate of ['Arastas', 'The Excavation', 'Ngakanu', 'Heart of the Tribe']) {
+    const after = viewIn('Kingsmarch', [...all, gate]);
+    assert.match(after.weaponProgress, /Completed/);
+    assert.equal(goalOf(after), gate);
+    for (const branch of ACT4_BRANCHES) assert.match(GUIDE.renderQuestDrops(zoneOf(branch.at(-1)), { visitedZones: [...all, gate] }), /Done · Weapon Piece/);
+  }
+  const advanced = viewIn('Kingsmarch', ['Shrike Island'], { marked: ['Arastas'] });
+  assert.match(advanced.weaponProgress, /Completed/);
+  assert.equal(goalOf(advanced), 'The Excavation');
+  assert.equal(goalOf(viewIn('The Ardura Caravan', [...ACT2_START, 'The Bone Pits', 'Deshar'])), 'The Spires of Deshar');
+  assert.equal(goalOf(viewIn('All That Remains', [...DREAMS, 'Domain of the Beast'])), 'Domain of the Beast');
+  assert.equal(goalOf(viewIn('Clearfell Encampment', ['Cemetery of the Eternals', 'Hunting Grounds'])), 'Hunting Grounds');
+});
+
+test('Each campaign reminder can close, and inferred checks respect manual corrections', () => {
+  const drops = ALL_ZONES.flatMap(z => z.questDrops || []);
+  for (const drop of drops) {
+    const show = (progress, vault) => GUIDE.renderQuestDrops({ questDrops: [drop] }, progress, vault, true);
+    const id = drop.rewardId || drop.checkId;
+    if (drop.verisiumId) {
+      assert.match(show({}, { [drop.verisiumId]: { status: 'manual' } }), /✓/);
+      assert.doesNotMatch(show({}, { [drop.verisiumId]: { status: 'visited' } }), /✓/);
+    } else {
+      assert.ok(id, drop.item);
+      assert.match(show({ checkedRewards: [id] }), /✓/, drop.item);
+    }
+    if (drop.checkId) assert.match(show({}), /data-pickup=/);
+    for (const name of drop.completedByVisit || []) {
+      zoneOf(name);
+      assert.match(show({ visitedZones: [name] }), /✓/);
+      assert.doesNotMatch(show({ visitedZones: [name], uncheckedRewards: [id] }), /✓/);
+    }
+    if (drop.completedByZone) assert.match(show({ completedDialogueZones: [drop.completedByZone] }), /✓/);
+  }
+  assert.equal(new Set(drops.map(d => d.checkId).filter(Boolean)).size, drops.filter(d => d.checkId).length);
+  const pieces = drops.filter(d => d.item.startsWith('Weapon Piece'));
+  assert.equal(pieces.length, 3);
+  const view = GUIDE.resolveSmartZoneView({ guide: zoneOf('Kingsmarch'), allZones: ALL_ZONES,
+    charProgress: { visitedZones: ['Kingsmarch'], checkedRewards: pieces.map(d => d.checkId) } });
+  assert.equal(goalOf(view), 'Arastas');
+  assert.equal(drops.filter(d => d.verisiumId?.startsWith('v_a4_') && d.verisiumId !== 'v_a4_vault').length, 4);
+});
+
+test('Campaign references agree on penalties, reward amounts, recovery and route prerequisites', async (t) => {
+  const text = (name) => JSON.stringify(zoneOf(name));
+  const catalog = fs.readFileSync(path.join(REPO, 'kb', 'campaign_zones.json'), 'utf8');
+  assert.doesNotMatch(catalog, /verisiumGuide|fragment interaction|Oswald's Hammer|Count's Gate Key|Orok Campfire|\+2 (?:Passive|Skill Points)/i);
+  assert.match(text('The Venom Crypts'), /25% Stun.*30% Elemental Ailment.*25% Mana.*Refund Passives.*Campaign Character Bonus.*Check in game/);
+  assert.match(text('Whakapanu Island'), /30% increased Armour.*15% of Armour.*12% of Evasion.*12% faster/);
+  assert.equal(zoneOf('Whakapanu Island').nextZone, 'Shrike Island');
+  assert.match(text('Arastas'), /peaceful.*Servitor Marius.*Missionary Lorandis.*Ctrl-click/);
+  assert.match(text('Halls of the Dead'), /\+5 Dexterity.*\+5% Lightning.*\+5% Cold.*\+5% Fire/);
+  assert.match(text('Abandoned Prison'), /30% increased Life or Mana Recovery/);
+  assert.match(text('The Molten Vault'), /Hammer of Kamasa.*Forgemaster's Bench/);
+  assert.match(text('The Ziggurat Refuge'), /−60%.*135%/);
+  assert.match(text('Temple of Kopec'), /Temple Door Idol/);
+  assert.match(text('Ngakanu'), /Benedictus/);
+  assert.match(text('The Azak Bog'), /Soul Core/i);
+  assert.match(text("Plunder's Point"), /Dannig.*Makoru/);
+  const headers = await guideText(t, 'zones');
+  for (const rate of ['0', '−10', '−20', '−30', '−40', '−50', '−60']) assert.ok(headers.includes('Elemental resistances ' + rate + '%'), rate);
+  const entries = ['v_a4_isle_of_kin', 'v_a4_whakapanu', 'v_a4_kedge_bay', 'v_a4_shrike_island'];
+  for (const status of ['visited', 'manual']) {
+    const section = await guideText(t, 'verisium', { verisiumProgress: Object.fromEntries(entries.map(id => [id, { status }])) });
+    assert.match(section, status === 'visited' ? /Next Step to Unlock:\s*Isle of Kin/ : /Next Step to Unlock:\s*🏛️ Plunder's Point.*Dannig.*Makoru/);
+  }
+});
+
+test('Vault evidence is final, Act 4 only, and manual Verisium corrections work both ways', () => {
+  const { parseVerisiumLine, mergeEntryStatus } = require('../overlay/verisium-tracker');
+  const line = (speech, zone = 'Deserted Post') => parseVerisiumLine('2026/12/01 10:01:00 [INFO Client 1] Farrow: ' + speech, zone);
+  assert.equal(line('Best we get a move on soon, eh?').id, 'v_a4_vault');
+  assert.equal(line('Best we get a move on soon, eh?', 'Skull of the Titan'), null);
+  for (const speech of ["I'd say we shouldn't linger too long here...", 'I suppose... we could get moving now.', 'Best we get a move on soon, eh? More to come.']) assert.equal(line(speech), null);
+  const map = {};
+  for (const status of ['manual', 'manual_off', 'manual']) assert.equal(mergeEntryStatus(map, 'v_a4_vault', { status }).status, status);
+  assert.equal(mergeEntryStatus(map, 'v_a4_vault', { status: 'visited' }).status, 'manual');
+});
+
+test('Pinned zones route through the actual unlock, including map checks before the hand-in', () => {
+  const pin = (name, rewards = [], verisiumProgress, visitedZones = []) => GUIDE.resolveSmartZoneView({
+    guide: zoneOf(zoneOf(name).act === 4 ? 'Kingsmarch' : 'Ziggurat Encampment'), allZones: ALL_ZONES,
+    charProgress: { manualStepOrder: zoneOf(name).stepOrder, checkedRewards: rewards, visitedZones }, verisiumProgress,
+  });
+  for (const [name, next, reward] of [
+    ['The Azak Bog', "Jiquani's Sanctum", 'pickup_large_soul_core'], ['Temple of Kopec', 'Apex of Filth', 'pickup_temple_door_idol'],
+    ['Eye of Hinekora', 'Kingsmarch', 'pickup_matiki_rescue'], ['Ngakanu', 'The Excavation'],
+  ]) {
+    assert.equal(pin(name).stageOverride?.nextZone, next, name);
+    if (reward) assert.equal(pin(name, [reward]).stageOverride, null);
+  }
+  const ids = ['v_a4_isle_of_kin', 'v_a4_whakapanu', 'v_a4_kedge_bay', 'v_a4_shrike_island'];
+  const checked = Object.fromEntries(ids.map(id => [id, { status: 'manual' }]));
+  const vault = "Plunder's Point";
+  assert.equal(pin(vault, [], {}, ['Isle of Kin', 'Whakapanu Island', 'Kedge Bay', 'Shrike Island']).stageOverride.nextZone, 'Isle of Kin');
+  assert.equal(pin(vault, [], checked).stageOverride.nextZone, 'Kingsmarch');
+  assert.equal(pin(vault, ['pickup_dannig_hand_in'], checked).stageOverride, null);
+  const past = GUIDE.findCampaignZone('Past Ziggurat Encampment', ALL_ZONES);
+  assert.equal(past.name, 'Ziggurat Encampment (Past)');
+  assert.deepEqual([...GUIDE.findZoneRoute({ fromZone: 'Utzaal', toZone: 'Ziggurat Encampment', allZones: ALL_ZONES }).path], ['Utzaal', past.name, 'Ziggurat Encampment']);
+});
+
+test('Past and present Ziggurat labels stay distinct through the log reader and guide', () => {
+  const { readZone } = require('../overlay/client-log-lines');
+  for (const scene of ['[SCENE] Set Source [Past Ziggurat Encampment]', '[LOADING SCREEN] (Ziggurat Encampment (Past)) Duration = 1.1s', ': You have entered Ziggurat Encampment - Past.']) {
+    assert.equal(GUIDE.findCampaignZone(readZone(scene), ALL_ZONES)?.name, 'Ziggurat Encampment (Past)');
+  }
+  assert.equal(readZone('[LOADING SCREEN] (Ziggurat Encampment) Duration = 0.2s'), 'Ziggurat Encampment');
+});
+
+test('Weapon Piece clicks and corrections survive a fresh render without counting twice', async t => {
+  const opened = await openPage(t, { clientLog: logText(login(), enter('Kingsmarch'), levelUp('Hero', 50)) });
+  await opened.receive('overlay:open-drawer', { tab: 'guide' });
+  await opened.click('.guide-subtab-btn[data-guide-sub="zones"]');
+  const id = 'pickup_weapon_piece_shrike_island';
+  for (const checked of [true, false, true]) {
+    const box = opened.all('#guide-accordion input').find(input => input.dataset.pickup === id);
+    box.checked = checked;
+    box.dispatch('change');
+    await opened.idle();
+    assert.equal(opened.app.readConfig().characterProgress.hero.checkedRewards.includes(id), checked);
+    assert.ok(opened.text('zone-widget-body').includes((checked ? '1' : '0') + '/3 Weapon Pieces'));
+  }
 });

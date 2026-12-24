@@ -436,7 +436,7 @@ test('RC27 corrupted items without comparable listings do not blame conversion',
 test('RC27 Ancient Vows is one permanent reward and the guide uses player wording', async t => {
   const page = await openPage(t);
   const html = page.evaluate("(() => { const el = document.createElement('div'); POE2_GUIDE.renderPoE2GuideTab({ containerEl: el, allZones: state.allCampaignZones, subTab: 'buffs', charProgress: { checkedRewards: ['a2_titan_altar', 'a2_sun_relic', 'a2_kabala_relic'] } }); return el.textContent; })()");
-  assert.match(html, /Collected: 1 \/ 32/);
+  assert.match(html, /Collected: 1 \/ 30/);
   assert.doesNotMatch(html, /Sun Clan Relic \(Drop\)|Kabala Clan Relic \(Random Drop\)/);
   const copy = fs.readFileSync(path.join(__dirname, '../kb/poe2_campaign_buffs.md'), 'utf8');
   assert.doesNotMatch(copy + JSON.stringify(zones), /tileset|should be verified in-game|Path of Building 2 does not count/i);
@@ -497,4 +497,96 @@ test('RC27 Trade survives drawer close, verifies the current title and supports 
     if (onTrade) assert.deepEqual(sent.at(-1).arg.split('|').slice(1), ['8', '4242']);
     else assert.equal(sent.length, 0);
   }
+});
+
+test('Voices socket text and split bounds constrain queries and fetched listings', async () => {
+  const { buildUpgradeTradeQuery } = require('../hub/pob-parser');
+  const { client } = market(amulet('Rare', anoints));
+  const statsIndex = await client._ensureStatsIndex({});
+  const template = 'Allocates # Sinister Jewel sockets';
+  for (const [targetMods, targetStats] of [[[{ text: template.replace('#', 4) }], []], [[{ template, max: 4 }], [{ template, min: 4 }]]]) {
+    const { query } = buildUpgradeTradeQuery({ uniqueName: 'Voices', statsIndex, targetMods, targetStats });
+    assert.deepEqual(query.stats[0].filters, [{ id: sockets, value: { min: 4, max: 4 }, disabled: false }]);
+    const entries = [3, 4, 5].map(n => ({ id: String(n), item: { explicitMods: [template.replace('#', n)] } }));
+    assert.deepEqual(client._mapFetchedUpgradeEntries(entries, { baseQuery: query }).map(r => r.id), ['4']);
+  }
+});
+
+test('A foil row cannot hide an ordinary Voices quote without a base', async () => {
+  const client = new (require('../hub/currency').CurrencyRatesClient)(root);
+  const row = { name: 'Voices', variant: '3 Sinister Sockets', divineValue: 2 };
+  client.getCategory = async () => ({ rates: [{ ...row, baseType: 'Diamond', foil: true, variant: 'Foil 3 Sinister Sockets', divineValue: 9 }, row] });
+  assert.equal((await client.lookupItem('Standard', 'Voices', 'Jewels', null, 'Unique', 'Diamond', { sinisterSockets: 3 })).divineValue, 2);
+});
+
+test('Price Check retries when only one of ten fetched anointments survives', async () => {
+  const { searches, entries, price } = market(amulet('Rare', [anoints[0], '+100 to maximum Life']));
+  entries.slice(1).forEach(row => { row.item.enchantMods = []; });
+  await price();
+  assert.equal(searches.length, 2);
+  assert.deepEqual(searches[0].stats, searches[1].stats);
+});
+
+test('Price Check distinguishes unknown upgrade prices from a state mismatch', async t => {
+  const page = await openPage(t);
+  const { debiasAndPriceComparables } = require('../hub/rare-auto-pricer');
+  const item = { rarity: 'Rare', itemClass: 'Body Armours', baseType: 'Corvus Mantle', quality: 0, mods: [] };
+  const listings = [{ id: 'one', item: { ...item, quality: 20 }, amount: 10, currency: 'exalted', isInstantBuyout: true }];
+  const result = debiasAndPriceComparables(item, listings, { currencyRates: { exaltedConversionVerified: true }, queryMeta: { totalFound: 1 } });
+  assert.doesNotMatch(result.confidence.reason, /normalization|parity/);
+  page.evaluate('renderAutoPriceResult(' + JSON.stringify(result) + ', {}, "Standard")');
+  assert.match(page.el('price-auto-disclosure').textContent, /quality or runes/);
+});
+
+test('Connected Zones shows both Ancient Vows pickups', async t => {
+  const page = await openPage(t);
+  for (const [name, relic] of [['Mastodon Badlands', 'Sun Clan Relic'], ['The Lost City', 'Kabala Clan Relic']]) {
+    await page.receive('overlay:zone-changed', { zone: name });
+    page.evaluate('state.showConnectedZones = true; renderZoneGuideWidget()');
+    assert.ok(page.text('zone-widget-body').includes(relic));
+  }
+});
+
+test('Title-only hotkeys and a game behind the tray menu allow focus return', async t => {
+  for (const hotkey of [true, false]) {
+    const page = await openPage(t);
+    const { app } = page;
+    app.helper.foreground = hotkey ? 'Notepad' : 'Path of Exile 2';
+    app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+    await app.trayMenu.find(row => row.label === 'Settings').click();
+    await page.idle();
+    if (hotkey) {
+      app.helper.foreground = 'Path of Exile 2';
+      app.helper.replies.POE_FOREGROUND_ID = '';
+      await app.hotkeys.get('Alt+H')();
+      await page.idle();
+    }
+    app.helper.foreground = 'PoE2 Companion';
+    await page.click('close-btn');
+    await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'return to game');
+  }
+});
+
+test('Embedded and slow external Trade close without focusing over a newer drawer', async () => {
+  const { TradeBrowserManager } = require('../overlay/trade-browser');
+  const { EventEmitter } = require('node:events');
+  let focus = 0;
+  const winInput = { focusSession: 1, lastOpenedSession: 1, focusPoe2: async () => { focus++; },
+    getActiveWindowTitle: async () => 'PoE2 Companion', closeBrowserWindowHandle: async () => true,
+    listBrowserWindowHandles: async () => { throw new Error('not available'); } };
+  const child = Object.assign(new EventEmitter(), { pid: 123, unref() {} });
+  const manager = new TradeBrowserManager({ winInput, spawnBrowser: () => child });
+  manager.activePopup = { mode: 'in-overlay', openedAt: Date.now(), session: 1, win: { isDestroyed: () => false, isFocused: () => true, close() {} } };
+  winInput.focusSession = winInput.lastOpenedSession = 2;
+  assert.equal(await manager.handleTradeActionDetected(), true);
+  manager.getDetectedBrowsers = () => ({ defaultPopupBrowser: { exePath: 'mock', supportsAppPopup: true } });
+  const opening = manager.openTradeUrl('https://www.pathofexile.com/trade2/search/poe2/Test', { preference: 'auto-popup' });
+  await new Promise(resolve => setImmediate(resolve));
+  winInput.focusSession = winInput.lastOpenedSession = 3;
+  child.emit('spawn');
+  await opening;
+  assert.equal(manager.activePopup.session, 2);
+  Object.assign(manager.activePopup, { ownershipVerified: true, hwnd: '456' });
+  assert.equal(await manager.handleTradeActionDetected(), true);
+  assert.equal(focus, 0);
 });

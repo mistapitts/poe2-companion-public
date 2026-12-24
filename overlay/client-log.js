@@ -185,13 +185,13 @@ const QUEST_DIALOGUE_RULES = [
   dialogueRule('Matiki', /\bmy thanks to you\b/i, ['Volcanic Warrens'], 'Volcanic Warrens', 'Kingsmarch',
     ['Isle of Kin'], 'complete', 'https://poe2db.tw/us/Matiki — Matiki_Wild_Krutog_Thanks'),
   dialogueRule('Diamora, the Song of Death', /\bAnother weak suitor\b/i, ['Singing Caverns'], 'Whakapanu Island', 'Singing Caverns',
-    [], 'encounter', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Standalone_Emerge_Random'),
+    [], 'encounter', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Standalone_Emerge_Random', true),
   dialogueRule('Diamora, the Song of Death', /\bso much more\b/i, ['Singing Caverns'], 'Singing Caverns', 'Kingsmarch',
-    ['Whakapanu Island'], 'complete', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Death_01'),
+    ['Whakapanu Island'], 'complete', 'https://poe2db.tw/us/Diamora%2C_the_Song_of_Death — SirenBoss_Death_01', true),
   dialogueRule('The Prisoner', /^You traitor[.…\s]+Where are you[?!]*$/i, ['Solitary Confinement'], 'Abandoned Prison', 'Solitary Confinement',
-    ['Shrike Island'], 'encounter', 'https://poe2db.tw/us/The_Prisoner — PrisonerBoss_Emerge_Random'),
+    [], 'encounter', 'https://poe2db.tw/us/The_Prisoner — PrisonerBoss_Emerge_Random'),
   dialogueRule('Matiki', /\bkilled the unkillable\b/i, ['Solitary Confinement'], 'Solitary Confinement', 'Kingsmarch',
-    ['Shrike Island', 'Abandoned Prison'], 'complete', 'https://poe2db.tw/us/Matiki — Matiki_Wild_Prison_OpenCage_Random'),
+    ['Abandoned Prison'], 'complete', 'https://poe2db.tw/us/Matiki — Matiki_Wild_Prison_OpenCage_Random'),
   dialogueRule('Benedictus, First Herald of Utopia', /\b(?:way of Hope|Utopia awaits)\b/i, ['The Excavation'], 'Arastas', 'The Excavation',
     [], 'encounter', 'https://poe2db.tw/us/Benedictus%2C_First_Herald_of_Utopia — TwilightOverlordBoss_PillarSlam_Random / _5'),
   dialogueRule('Tavakai', /\breforge this Weapon\b/i, ['The Excavation'], 'The Excavation', 'Ngakanu',
@@ -261,13 +261,13 @@ function parseQuestAndBuffEventLine(line, currentZone = '') {
         kind: 'reward',
         rewardId,
         zone: currentZone || '',
-        label: '+2 Passive Skill Points',
+        label: '+2 Weapon Set Passive Skill Points',
       };
     }
     return {
       kind: 'reward-prompt',
       zone: currentZone || '',
-      label: '+2 Passive Skill Points',
+      label: '+2 Weapon Set Passive Skill Points',
     };
   }
 
@@ -870,6 +870,10 @@ class ClientLogWatcher extends EventEmitter {
       if (change === 'logged-out') {
         // Said now, because what comes next belongs to another login.
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
+        if (!initial && player && this._visits.length) {
+          const batch = this._visits.filter(v => loggedOut || v.offset >= (previousVisit ?? 0));
+          if (batch.length) this.emit('visits-ended', { player, batch, endedAt: Date.parse(this._lastTime) || 0 });
+        }
         if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
         this._boundary = this._lineBoundary(bytes.subarray(start, end), byteOffset + end, message);
         this._connectedBoundary = null;
@@ -958,7 +962,7 @@ class ClientLogWatcher extends EventEmitter {
       // A delayed poll can contain an entire trip. Forward the intervening
       // visits once, even if the last line returns to the starting town.
       const batch = now && !resumed && !newlyNamed && !initial
-        ? this._visits.filter(v => v.offset > (previousVisit ?? 0)) : [];
+        ? this._visits.filter(v => v.offset >= (previousVisit ?? 0)) : [];
       this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
     for (const { type, event } of earned) this.emit(initial ? 'startup-book' : type, event);

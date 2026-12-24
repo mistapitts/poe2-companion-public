@@ -472,7 +472,8 @@ function applyConfigPatch(current, patch) {
   // Reconcile after merging so an echoed form or a stale draft cannot restore old server models.
   const moved = localServerKey(next.ollamaBaseUrl) !== localServerKey(current.ollamaBaseUrl);
   const models = Array.isArray(patch.ollamaModels) && localServerKey(patch.ollamaModelsUrl) === localServerKey(next.ollamaBaseUrl)
-    ? patch.ollamaModels.filter(id => localChatModel(id)) : null;
+    ? patch.ollamaModels.filter(row => typeof row === 'string' ? localChatModel(row) : localChatModel(row?.id, row || {}))
+      .map(row => typeof row === 'string' ? row : row.id) : null;
   if (moved || models) {
     const available = new Set(models?.map(ollamaModelKey));
     const missing = model => models && !available.has(ollamaModelKey(model));

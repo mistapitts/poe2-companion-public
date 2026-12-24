@@ -32,8 +32,8 @@ function localChatModel(id, metadata = {}) {
   if (Array.isArray(metadata.capabilities) && metadata.capabilities.length) {
     return metadata.capabilities.some(c => /^(?:chat|completion)$/i.test(c));
   }
-  return !/(?:^|[-_/:. ])(?:embedd?ings?|embed|rerank(?:er)?|bge|e5)(?:$|[-_/:. ])/i.test(
-    [id, metadata.type, metadata.details?.family].join(' '));
+  return !/(?:^|[-_/:. ])(?:embed(?:d?ings?(?:gemma)?|[0-9]+)?|rerank(?:er)?|bge|e5|bert|all[-_]minilm|paraphrase[-_]multilingual)(?:$|[-_/:. ])/i.test(
+    [id, metadata.type, metadata.family, metadata.details?.family, ...(Array.isArray(metadata.details?.families) ? metadata.details.families : [])].join(' '));
 }
 
 if (typeof module !== 'undefined') module.exports = { localServerBaseUrl, localServerKey, ollamaModelKey, localChatModel };

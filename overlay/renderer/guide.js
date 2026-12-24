@@ -18,7 +18,7 @@
   const DEFAULT_SOURCE_DIRECTORY = {
     poe2db: { name: 'PoE2DB', url: 'https://poe2db.tw/', note: 'Zones, bosses, skills, runes and quest rewards' },
     poe2wiki: { name: 'PoE2 Wiki', url: 'https://www.poe2wiki.net/', note: 'Community-maintained PoE 2 mechanics & quest wiki' },
-    pathofexilegg: { name: 'PathOfExile.gg', url: 'https://pathofexile.gg/', note: 'PoE 2 1.0 launch campaign & permanent buff database' },
+    pathofexilegg: { name: 'PathOfExile.gg', url: 'https://pathofexile.gg/', note: 'PoE 2 1.0 campaign & permanent buff database' },
     maxroll: { name: 'Maxroll PoE2', url: 'https://maxroll.gg/poe2', note: 'Campaign walkthroughs, boss mechanics & endgame guides' },
     mobalytics: { name: 'Mobalytics PoE2', url: 'https://mobalytics.gg/poe-2', note: 'Campaign routes, boss tips & build mechanics guides' },
     poevault: { name: 'PoE-Vault', url: 'https://www.poe-vault.com/poe2', note: 'Campaign permanent bonuses & boss reference guides' },
@@ -137,8 +137,8 @@
       items: [
         { name: 'Iron Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: 16% increased Physical Damage · Armour: 16% increased Armour, Evasion & Energy Shield (Lesser 14% · Greater 18% · Perfect 20%)', source: 'Core Drop (Act 1+)', bestFor: 'Physical weapons & high-defense Body Armours/Shields' },
         { name: 'Desert / Glacial / Storm Rune', slot: 'Martial Weapon / Armour', effect: 'Weapon: Adds Flat Fire / Cold / Lightning Attack Damage · Armour: +14% Fire / Cold / Lightning Resistance (Lesser 10% · Greater 18% · Perfect 22%)', source: 'Core Drop (Act 1+)', bestFor: 'Fast resistance capping in Armour or early flat elemental weapon damage' },
-        { name: 'Body / Mind Rune', slot: 'Armour', effect: 'Body: +60 Maximum Life · Mind: +30 Maximum Mana (Weapon: Leeches 6% of Physical Damage as Life / Mana)', source: 'Core Drop (Act 1+)', bestFor: 'Early campaign Life / Mana pool upgrades once resists are comfortable' },
-        { name: 'Vision / Inspiration Rune', slot: 'Weapon / Armour', effect: 'Vision: +90 Accuracy (Weapon) / 12% increased Life & Mana Recovery from Flasks (Armour) · Inspiration: 15% increased Mana Regeneration (Armour)', source: 'Core Drop (Act 1+)', bestFor: 'Fixing Accuracy on Attack builds or Mana sustain on Casters' },
+        { name: 'Body / Mind Rune', slot: 'Armour', effect: 'Lesser / Normal / Greater / Perfect · Body: +30/60/75/90 Maximum Life · Mind: +20/30/40/50 Maximum Mana (Weapon: Leeches 6% of Physical Damage as Life / Mana)', source: 'Core Drop (Act 1+)', bestFor: 'Early campaign Life / Mana pool upgrades once resists are comfortable' },
+        { name: 'Vision / Inspiration Rune', slot: 'Weapon / Armour', effect: 'Vision (check availability in game), Lesser / Normal / Greater / Perfect: +60/90/120/150 Accuracy (Weapon) or 8/12/16/20% increased Life & Mana Recovery from Flasks (Armour) · Inspiration: 15% increased Mana Regeneration (Armour)', source: 'Core Drop (Act 1+)', bestFor: 'Fixing Accuracy on Attack builds or Mana sustain on Casters' },
         { name: 'Azmerian Spirit Idols (Bear, Owl, Fox, Stag, Rabbit, Boar)', slot: 'Armour / Weapons', effect: 'Specialized endgame socketables from Azmerian Wisps granting niche offensive, Spirit, Charm, or defensive bonuses.', source: 'Azmerian Wisps (Campaign & Atlas Maps)', bestFor: 'Endgame min-maxing once core resists & damage sockets are solved' },
       ],
     },
@@ -182,6 +182,8 @@
     'the venom crypts',
     'the azak bog',
     'the molten vault',
+    'whakapanu island', 'singing caverns', 'kedge bay', "journey's end",
+    'eye of hinekora', 'halls of the dead', 'trial of the ancestors',
     'the grand arena',
     'blighted crypt',
     'den of pleasure',
@@ -247,14 +249,12 @@
       ],
     },
     {
-      opensAt: 'Isle of Kin',
+      opensAt: 'Kingsmarch',
+      weaponPieces: true,
       branches: [
         ['Isle of Kin', 'Volcanic Warrens'],
-        ['Whakapanu Island', 'Singing Caverns', 'Eye of Hinekora', 'Halls of the Dead', 'Trial of the Ancestors'],
-        ['Kedge Bay', "Journey's End"],
-        ['Shrike Island', 'Abandoned Prison', 'Solitary Confinement'],
-        ['Arastas', 'The Excavation'],
-        ['Ngakanu', 'Heart of the Tribe'],
+        ['Shrike Island'],
+        ['Abandoned Prison', 'Solitary Confinement'],
       ],
     },
     {
@@ -269,17 +269,32 @@
   ]);
 
   /** The step to play now where branches can be played in any order (`isOpen`: it is in one of them), or null anywhere else. */
+  const weaponEnds = PARALLEL_BRANCHES.find(group => group.weaponPieces).branches.map(branch => branch.at(-1));
+  function passedWeaponGate(visited, completed) {
+    const route = [...visited];
+    const at = route.indexOf('arastas');
+    return completed.has('arastas') || ['the excavation', 'ngakanu', 'heart of the tribe', 'oriath harbour'].some(name => visited.has(name) || completed.has(name))
+      || (at >= 0 && weaponEnds.every(name => route.slice(0, at).includes(norm(name))));
+  }
+
   function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder }) {
     const stepOf = (name) => steps.find((z) => norm(z.name) === norm(name));
     const isReached = (z) => effectiveOrder >= z.stepOrder || visited.has(norm(z.name)) || completed.has(norm(z.name));
-    for (const { opensAt, branches: names, endsOnVisit } of PARALLEL_BRANCHES) {
+    for (const { opensAt, branches: names, endsOnVisit, weaponPieces } of PARALLEL_BRANCHES) {
       const branches = names.map((branch) => branch.map(stepOf).filter(Boolean)).filter((branch) => branch.length);
       const members = branches.flat();
       const firstOrder = stepOf(opensAt)?.stepOrder;
-      if (!members.length || !(effectiveOrder >= firstOrder)) continue;
+      if (!members.length || !(effectiveOrder >= firstOrder || (weaponPieces && visited.has('kingsmarch')))) continue;
       const lastOrder = Math.max(...members.map((z) => z.stepOrder));
       const later = steps.filter((z) => z.stepOrder >= lastOrder && !members.includes(z));
-      if (later.some(isReached)) continue;
+      if (weaponPieces) {
+        // Arastas can be entered while it is still peaceful. Progress beyond
+        // it, or entry from all three boss areas, confirms the story gate.
+        if (later.some(z => z.name !== 'Arastas' && isReached(z))) continue;
+        if (passedWeaponGate(visited, completed)) {
+          return { step: stepOf(completed.has('arastas') ? 'The Excavation' : 'Arastas'), isOpen: false };
+        }
+      } else if (later.some(isReached)) continue;
 
       const branchOf = (key) => branches.find((branch) => branch.some((z) => norm(z.name) === key));
       const standing = branchOf(norm(guide?.name));
@@ -288,6 +303,7 @@
       const isPlayed = (branch) => {
         const end = norm(branch[branch.length - 1].name);
         if (completed.has(end)) return true;
+        if (weaponPieces) return false;
         if (branch === standing || !visited.has(end) || (isReporting && REPORTED_ENDS.has(end))) return false;
         return Boolean(endsOnVisit) || branch !== latest;
       };
@@ -468,7 +484,37 @@
     return order === 45 ? zones.find((z) => z.name === 'Blighted Crypt')?.stepOrder ?? order : order;
   }
 
-  function resolveSmartZoneView({ guide, allZones = [], charProgress = null }) {
+  // A pin names the destination. Route to its prerequisite first when the
+  // character has neither visited the destination nor proved the unlock.
+  function routePrerequisite(target, visited, completed, progress, verisium) {
+    if (!target || visited.has(norm(target.name)) || completed.has(norm(target.name))) return null;
+    const checked = id => progress?.checkedRewards?.includes(id);
+    const done = name => completed.has(norm(name)) || visited.has(norm(name));
+    if (['The Matlan Waterways', 'The Azak Bog'].includes(target.name) && !done('The Matlan Waterways')
+        && !checked('pickup_large_soul_core') && !checked('pickup_large_soul_core_altar') && !completed.has("jiquani's sanctum")) {
+      return { nextZone: "Jiquani's Sanctum", objective: 'Get the Large Soul Core from Zicoatl. Use it at the Jungle Ruins altar to enter The Matlan Waterways.' };
+    }
+    if (target.name === 'Temple of Kopec' && !checked('pickup_temple_door_idol') && !completed.has('apex of filth') && !done('Utzaal')) {
+      return { nextZone: 'Apex of Filth', objective: 'Take the Temple Door Idol from the Queen of Filth to open Temple of Kopec.' };
+    }
+    if (target.name === 'Ngakanu' && !completed.has('the excavation') && !done('Heart of the Tribe')) {
+      return { nextZone: 'The Excavation', objective: 'Defeat Benedictus in The Excavation before sailing to Ngakanu.' };
+    }
+    if (target.name === 'Eye of Hinekora' && !checked('pickup_matiki_rescue') && !done('Halls of the Dead')) {
+      return { nextZone: 'Kingsmarch', objective: 'Free Matiki from his cage after the island boss. Speak to Matiki and Makoru in Kingsmarch to unlock the voyage.' };
+    }
+    if (target.name === "Plunder's Point" && !['auto', 'verified', 'manual'].includes(verisium?.v_a4_vault?.status)) {
+      const missing = MAP_PIECES.find(([id]) => !['auto', 'verified', 'manual'].includes(verisium?.[id]?.status));
+      if (missing) return { nextZone: missing[1], objective: 'Collect the four Map Pieces and tick them in Verisium Runes. Visiting an island alone does not count.' };
+      if (!checked('pickup_dannig_hand_in')) return { nextZone: 'Kingsmarch', objective: 'Give all four Map Pieces to Dannig in Kingsmarch, then sail with Makoru.' };
+    }
+    return null;
+  }
+
+  const MAP_PIECES = [['v_a4_isle_of_kin', 'Isle of Kin'], ['v_a4_whakapanu', 'Whakapanu Island'],
+    ['v_a4_kedge_bay', 'Kedge Bay'], ['v_a4_shrike_island', 'Shrike Island']];
+
+  function resolveSmartZoneView({ guide, allZones = [], charProgress = null, verisiumProgress = null }) {
     const visited = new Set((charProgress?.visitedZones || []).map(norm));
     const campaignSteps = (allZones || [])
       .filter((z) => typeof z.stepOrder === 'number' && !z.isTown)
@@ -490,6 +536,12 @@
     const reported = new Set((charProgress?.completedDialogueZones || []).map(norm)); // by the log
     const completed = new Set([...reported, ...(charProgress?.stepsMarkedDone || []).map(norm)]); // or by the player
 
+    for (const zone of campaignSteps) {
+      if (zone.questDrops?.some(d => d.completedByZone && charProgress?.checkedRewards?.includes(d.checkId))) {
+        completed.add(norm(zone.name));
+      }
+    }
+
     const allOrderedSteps = (allZones || [])
       .filter((z) => typeof z.stepOrder === 'number')
       .sort((a, b) => a.stepOrder - b.stepOrder);
@@ -509,6 +561,15 @@
       null;
     const parallel = hasManualOverride ? null : findParallelStep({ guide, steps: requiredSteps, visited, completed, reported, effectiveOrder });
     const parallelStep = parallel?.step;
+    const weaponCount = weaponEnds.filter(name => completed.has(norm(name))).length;
+    const weaponProgress = guide?.act === 4 && ['Kingsmarch', 'Arastas'].includes(guide.name)
+      ? passedWeaponGate(visited, completed) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
+        ? 'The Search · Completed'
+        : 'The Search · ' + weaponCount + '/3 Weapon Pieces · ' + (weaponCount === 3
+          ? 'Speak to The Hooded One in Kingsmarch, then sail to Arastas.'
+          : 'Shrike Island, Abandoned Prison and Isle of Kin. Speak to The Hooded One after each boss. Whakapanu is optional.'
+            + (weaponEnds.some(name => visited.has(norm(name)) && !completed.has(norm(name))) ? ' Visited — tick each Weapon Piece when done.' : ''))
+      : '';
     if (parallelStep) {
       activeCampaignStep = parallelStep;
     } else if (!hasManualOverride && completed.has(norm(activeCampaignStep?.name))) {
@@ -560,6 +621,11 @@
       }
     }
 
+    if (hasManualOverride && !stageOverride) {
+      const gate = routePrerequisite(activeCampaignStep, visited, completed, charProgress, verisiumProgress);
+      if (gate) stageOverride = { ...gate, label: activeCampaignStep.questName || activeCampaignStep.name };
+    }
+
     // 2. Keep Current Quest sticky whenever visiting Town or ANY earlier zone (or while manual step differs),
     // EXCEPT:
     // - Endgame characters (effectiveOrder >= 59) backtracking to an earlier campaign zone for a missed buff/Runestone
@@ -574,10 +640,11 @@
       !guide.isEndgameBossMap &&
       !isEndgameBacktrack &&
       !isInsideOptionalBranch &&
+      !(guide.name === 'Arastas' && weaponProgress) &&
       effectiveOrder > 0 &&
       zoneOrder > 0 &&
       (parallelStep
-        ? effectiveOrder >= zoneOrder && norm(parallelStep.name) !== norm(guide.name)
+        ? (effectiveOrder >= zoneOrder || guide.isTown) && norm(parallelStep.name) !== norm(guide.name)
         : hasManualOverride ? effectiveOrder !== zoneOrder : effectiveOrder > zoneOrder);
 
     const routeTargetName = stageOverride?.nextZone
@@ -606,6 +673,7 @@
       // Set where branches can be played in any order. There the next number may skip a branch, so the check mark must
       // add this name to `stepsMarkedDone` instead of choosing a number.
       openBranchStep: parallel?.isOpen ? parallelStep.name : null,
+      weaponProgress,
       isRevisitingEarlier,
       routeToQuest,
       infoPendingBanner,
@@ -788,19 +856,29 @@
 
   // Cross-zone pickups reference the destination reward. Never add a second
   // permanent bonus to the checklist for the same turn-in.
-  function renderQuestDrops(zone, progress, verisium) {
+  function isCampaignBuff(reward) {
+    return Boolean(reward.permanent && !reward.pickup && reward.id);
+  }
+
+  function renderQuestDrops(zone, progress, verisium, interactive = false) {
     if (!Array.isArray(zone?.questDrops) || !zone.questDrops.length) return '';
     const checked = new Set(progress?.checkedRewards || []);
     const unlocked = (id) => ['auto', 'manual', 'verified'].includes(verisium?.[id]?.status);
-    const rows = zone.questDrops.map(({ item, instructions, rewardId, pickupId, verisiumId }) => {
-      const done = checked.has(rewardId) || (verisiumId && (unlocked(verisiumId)
+    const completed = new Set([...(progress?.completedDialogueZones || []), ...(progress?.stepsMarkedDone || [])].map(norm));
+    const visited = new Set((progress?.visitedZones || []).map(norm));
+    const weaponGate = passedWeaponGate(visited, completed);
+    const rows = zone.questDrops.map(({ item, instructions, rewardId, pickupId, verisiumId, checkId, completedByVisit, completedByZone }) => {
+      const inferred = (weaponGate && weaponEnds.includes(completedByZone)) || completed.has(norm(completedByZone)) || completedByVisit?.some(name => visited.has(norm(name)) || completed.has(norm(name)));
+      const collected = checkId && (checked.has(checkId) || (inferred && !progress?.uncheckedRewards?.includes(checkId)));
+      const done = collected || checked.has(rewardId) || (verisiumId && (unlocked(verisiumId)
         || (unlocked('v_a4_vault') && verisium?.[verisiumId]?.status !== 'manual_off')));
       const marker = verisiumId
         ? done ? '✓ Verisium Unlocked Here · ' : verisium?.[verisiumId]?.status === 'nearby'
           ? 'Farrow Sensed Runestone Nearby — Click It! · ' : 'NOT FOUND YET · '
         : done ? '✓ Done · ' : checked.has(pickupId) ? 'Collected · ' : rewardId ? '★ ' : '• ';
+      const check = interactive && checkId ? '<input type="checkbox" data-pickup="' + esc(checkId) + '" aria-label="' + esc(item) + '"' + (done ? ' checked' : '') + '> ' : '';
       return '<div class="quest-drop' + (done ? ' done' : rewardId ? ' permanent' : '') + '"><strong>'
-        + marker + esc(item) + '</strong> ' + esc(instructions) + '</div>';
+        + check + marker + esc(item) + '</strong> ' + esc(instructions) + '</div>';
     });
     return '<div class="zone-section quest-drops"><div class="zone-section-label">In this area</div>' + rows.join('') + '</div>';
   }
@@ -833,13 +911,13 @@
     // SUB-TAB 1: ZONES & QUESTS (Organized by Act, closed by default, auto-open on search!)
     if (subTab === 'zones') {
       const actBuckets = [
-        { key: '1', icon: '🌲', label: 'Act 1 — Ogham & Clearfell' },
-        { key: '2', icon: '🏜️', label: 'Act 2 — Vastiri Desert' },
-        { key: '3', icon: '🌿', label: 'Act 3 — Vaal Jungle & Utzaal' },
-        { key: '4', icon: '⛵', label: 'Act 4 — Karui Archipelago' },
-        { key: '5', icon: '🏛️', label: 'Act 5 — Oriath' },
-        { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus' },
-        { key: 'Endgame Hub', icon: '⚓', label: 'Endgame Hubs & Towns' },
+        { key: '1', icon: '🌲', label: 'Act 1 — Ogham & Clearfell · Elemental resistances 0%' },
+        { key: '2', icon: '🏜️', label: 'Act 2 — Vastiri Desert · Elemental resistances −10%' },
+        { key: '3', icon: '🌿', label: 'Act 3 — Vaal Jungle & Utzaal · Elemental resistances −20%' },
+        { key: '4', icon: '⛵', label: 'Act 4 — Karui Archipelago · Elemental resistances −30%' },
+        { key: '5', icon: '🏛️', label: 'Act 5 — Oriath · Elemental resistances −40%' },
+        { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus · Elemental resistances −50%' },
+        { key: 'Endgame Hub', icon: '⚓', label: 'Endgame Hubs & Towns · Elemental resistances −60%' },
         { key: 'Endgame Expedition', icon: '🧭', label: 'Endgame Expedition Bosses (Vorana, Medved, Uhtred, Olroth)' },
         { key: 'Endgame Pinnacle', icon: '👑', label: 'Endgame Pinnacle Boss Arenas' },
         { key: 'Endgame Conqueror', icon: '⚔️', label: 'Conquerors of Wraeclast 1.0 Castles & Sanctuary' },
@@ -847,10 +925,11 @@
         { key: 'Endgame Citadel', icon: '🏰', label: 'Endgame Citadels (Pinnacle Keys)' },
         { key: 'Endgame Map', icon: '🗺️', label: 'Endgame Atlas Maps (Boss Tips)' },
       ];
+      const bucketFor = z => z.name === 'The Ziggurat Refuge' ? 'Endgame Hub' : z.act === 'Endgame' ? 'Endgame Map' : String(z.act ?? '');
       // Include any extra act categories dynamically so no zone is ever hidden
       const knownBucketKeys = new Set(actBuckets.map((b) => b.key));
       for (const z of allZones || []) {
-        const ak = z.act === 'Endgame' ? 'Endgame Map' : String(z.act ?? '');
+        const ak = bucketFor(z);
         if (ak && !knownBucketKeys.has(ak)) {
           knownBucketKeys.add(ak);
           actBuckets.push({ key: ak, icon: '🗺️', label: ak });
@@ -859,7 +938,7 @@
 
       let anyShown = false;
       for (const bucket of actBuckets) {
-        const zonesInAct = (allZones || []).filter((z) => (z.act === 'Endgame' ? 'Endgame Map' : String(z.act)) === bucket.key);
+        const zonesInAct = (allZones || []).filter((z) => bucketFor(z) === bucket.key);
         const matching = zonesInAct.filter((z) => {
           if (!q) return true;
           const hay = [
@@ -896,7 +975,7 @@
           zDet.className = 'rx-subcat';
           zDet.open = Boolean(q);
           const isVisited = visited.has(norm(z.name));
-          const permCount = (z.rewards || []).filter((r) => r.permanent).length;
+          const permCount = (z.rewards || []).filter(isCampaignBuff).length;
           const badges = [
             z.areaLevel ? `Lv ${z.areaLevel}` : '',
             z.questName ? z.questName : '',
@@ -917,7 +996,7 @@
               '<div class="guide-pending-banner">Check your quest log for the next objective and any outstanding rewards.</div>'
             );
           }
-          parts.push(renderQuestDrops(z, charProgress, verisiumProgress));
+          parts.push(renderQuestDrops(z, charProgress, verisiumProgress, Boolean(onToggleReward)));
           if (z.questName) {
             parts.push(`<div class="small"><span class="muted">Quest:</span> <strong>${esc(z.questName)}</strong></div>`);
           }
@@ -935,14 +1014,17 @@
           }
           body.innerHTML = parts.join('');
 
-          // Rewards with checkboxes for permanent buffs!
+          for (const box of body.querySelectorAll('[data-pickup]')) {
+            box.onchange = () => onToggleReward(box.dataset.pickup, box.checked);
+          }
+          // Track pickups separately from permanent campaign bonuses.
           if ((z.rewards || []).length) {
             const rewWrap = document.createElement('div');
             rewWrap.className = 'guide-rewards-wrap';
             for (const r of z.rewards) {
               const row = document.createElement('label');
               row.className = `guide-reward-row ${r.permanent ? 'permanent' : ''}`;
-              if ((r.permanent || r.pickup) && r.id && onToggleReward) {
+              if ((isCampaignBuff(r) || r.pickup) && r.id && onToggleReward) {
                 const cb = document.createElement('input');
                 cb.type = 'checkbox';
                 cb.checked = checked.has(r.id);
@@ -1081,7 +1163,7 @@
       const perms = [];
       for (const z of allZones || []) {
         for (const r of z.rewards || []) {
-          if (!r.permanent) continue;
+          if (!isCampaignBuff(r)) continue;
           const hay = `${z.act} ${z.name} ${z.questName || ''} ${r.target} ${r.reward}`.toLowerCase();
           perms.push({ z, r, hay });
         }
@@ -1098,7 +1180,7 @@
       summary.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span><strong>Permanent Campaign Buffs Collected:</strong> ${countDone(campaignPerms)}${endgamePerms.length ? ` · <strong>Endgame:</strong> ${countDone(endgamePerms)}` : ''} (saved per character)</span>
-          <span class="muted small">Stat buffs auto-sync from Path of Building 2 · +2 Passive books auto-check live from Client.txt</span>
+          <span class="muted small">Stat buffs auto-sync from Path of Building 2 · +2 Weapon Set Passive Skill Point books auto-check live from Client.txt</span>
         </div>
         ${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'pathofexilegg', 'poevault', 'maxroll'], sourceDirectory)}
       `;
@@ -1207,7 +1289,7 @@
               lines: [
                 '<strong>1st Set (2 pts):</strong> Act 2 <em>Traitor\'s Passage</em> → kill Balbala for green Djinn Barya → clear <strong>1-Floor Trial of the Sekhemas</strong> (Lv 22).',
                 '<strong>2nd Set (4 pts):</strong> Act 3 <em>Chimeral Wetlands</em> → kill Xyclucian for green Inscribed Ultimatum → clear <strong>4-Room Trial of Chaos</strong> (Lv 38) <em>OR</em> a 2-Floor Sekhemas.',
-                '<strong>3rd Set (6 pts):</strong> Drop &amp; clear a <strong>3-Floor Djinn Barya (Area Lv 60+)</strong> <em>OR</em> a <strong>10-Room Inscribed Ultimatum (Lv 75+)</strong>.',
+                '<strong>3rd Set (6 pts):</strong> Drop &amp; clear a <strong>3-Floor Djinn Barya (Area Lv 60+)</strong> <em>OR</em> a <strong>10-Room Inscribed Ultimatum (Area Lv 65+ or 75+)</strong>. A 7-room run only awards points 3–4.',
                 '<strong>4th Set (8 pts):</strong> Clear a <strong>4-Floor Djinn Barya (Lv 75+, defeat Zarokh)</strong> <em>OR</em> a <strong>10-Room Ultimatum (Lv 75+) + defeat Trialmaster</strong> using 3 Fate fragments.',
               ],
             },
@@ -1278,6 +1360,7 @@
               heading: '👑 Trialmaster (4th Ascendancy Unlock)',
               lines: [
                 'Complete Room 10 of a Lv 75+ Ultimatum to drop 1 of the 3 Fate pieces (<em>Cowardly, Deadly, Victorious Fate</em> — tradeable on Currency Exchange / PoE Ninja!).',
+                'After 10 trials you can continue twice. Each further success gives a different Fate fragment.',
                 'Slot all 3 Fates into the locked door behind Room 10 to challenge the <strong>Trialmaster</strong> for your 7th &amp; 8th Ascendancy points.',
               ],
             },
@@ -1319,10 +1402,10 @@
           title: "Act 4 — The Runeseeker (4 Map Pieces, Plunder's Point & Verisium Anvil)",
           reward: 'Unlocks the Verisium Anvil (+300 Verisium), Armor & Weapon Runeforging, and the 16 Ancient Runes in your Runeshape Tome.',
           items: [
-            { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Torn Map Piece 1/4)', detail: 'Search the Flayed Sailor by the wreck on Isle of Kin, then hand it to Dannig in Kingsmarch.' },
-            { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Frayed Map Piece 2/4)', detail: 'Search the Petrified Pirate on Whakapanu Island, then hand it to Dannig in Kingsmarch.' },
-            { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Ripped Map Piece 3/4)', detail: "Open Dead Man's Chest at Smuggler's Stash in Kedge Bay, then hand it to Dannig in Kingsmarch." },
-            { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Ragged Map Piece 4/4)', detail: 'Click the Impaled Karui at the Corpse Nest on Shrike Island, then hand it to Dannig in Kingsmarch.' },
+            { id: 'v_a4_isle_of_kin', kind: 'map_piece', zone: 'Isle of Kin', label: 'Isle of Kin (Torn Map Piece 1/4)', detail: 'Search the Flayed Sailor by the wreck on Isle of Kin. Give all four pieces to Dannig in Kingsmarch before sailing with Makoru.' },
+            { id: 'v_a4_whakapanu', kind: 'map_piece', zone: 'Whakapanu Island', label: 'Whakapanu Island (Frayed Map Piece 2/4)', detail: 'Search the Petrified Pirate on Whakapanu Island. Give all four pieces to Dannig in Kingsmarch before sailing with Makoru.' },
+            { id: 'v_a4_kedge_bay', kind: 'map_piece', zone: 'Kedge Bay', label: 'Kedge Bay (Ripped Map Piece 3/4)', detail: "Open Dead Man's Chest at Smuggler's Stash in Kedge Bay. Give all four pieces to Dannig in Kingsmarch before sailing with Makoru." },
+            { id: 'v_a4_shrike_island', kind: 'map_piece', zone: 'Shrike Island', label: 'Shrike Island (Ragged Map Piece 4/4)', detail: 'Click the Impaled Karui at the Corpse Nest on Shrike Island. Give all four pieces to Dannig in Kingsmarch before sailing with Makoru.' },
             { id: 'v_a4_vault', kind: 'vault', zone: "Plunder's Point", label: "🏛️ Plunder's Point / Deserted Post → Kingsmarch Verisium Anvil", detail: "Turn in all 4 Map Pieces to Dannig in Kingsmarch, sail with Makoru to Plunder's Point, clear the Expedition, enter Deserted Post & summon Farrow, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!" },
           ],
         },
@@ -1371,9 +1454,11 @@
       const campaignDone = campaignItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
       const ancientItems = stages[1].items;
       const ancientDone = ancientItems.filter((it) => isDoneStatus(getItemState(it).status)).length;
-      // Whoever has been to Plunder's Point has no more use for the way there.
-      const wasAtVault = !['missing', 'manual_off'].includes(getItemState(campaignItems.find((it) => it.kind === 'vault')).status);
-      const nextMissing = campaignItems.find((it) => !isDoneStatus(getItemState(it).status) && !(wasAtVault && it.kind === 'map_piece')) || null;
+      const vault = campaignItems.find(it => it.kind === 'vault');
+      const atVault = ['visited', 'nearby'].includes(getItemState(vault).status);
+      const nextMissing = atVault
+        ? { ...vault, detail: 'Complete the Expedition, summon Farrow in Deserted Post and return to Kingsmarch.' }
+        : campaignItems.find(it => !isDoneStatus(getItemState(it).status)) || null;
       const pct = Math.round((campaignDone / Math.max(1, campaignItems.length)) * 100);
 
       // Determine player's live read-only Runeshape Tome keybind from poe2_production_Config.ini
@@ -1390,7 +1475,7 @@
       // Plain-English explanation banner (PoE 2 1.0 Conquerors of Wraeclast — Runes of Aldur went core in Act 4!)
       const warn = document.createElement('div');
       warn.className = 'verisium-banner';
-      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work in PoE 2 1.0:</strong> In <strong>1.0 (Conquerors of Wraeclast)</strong>, Farrow and the Verisium Anvil moved to <strong>Act 4 (Kingsmarch)</strong> — <strong>the old 0.5 Act 1–3 Runestones &amp; Vaults no longer spawn</strong>, so you don't need to hunt Runestones in Acts 1–3! Talk to <strong>Farrow in Kingsmarch (Act 4)</strong>, collect the <strong>4 Treasure Map Pieces</strong> across the islands, turn them in to <strong>Dannig</strong>, and clear <strong>Plunder's Point / Deserted Post</strong> to unlock the <strong>Verisium Anvil (+300 Verisium)</strong> and your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong>. In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'ggg', 'reddit'], sourceDirectory)}`;
+      warn.innerHTML = `<strong>🔮 How Verisium Runes &amp; Crafting Work in PoE 2 1.0:</strong> In <strong>1.0 (Conquerors of Wraeclast)</strong>, Farrow and the Verisium Anvil moved to <strong>Act 4 (Kingsmarch)</strong> — <strong>the old 0.5 Act 1–3 Runestones &amp; Vaults no longer spawn</strong>, so you don't need to hunt Runestones in Acts 1–3! Talk to <strong>Farrow in Kingsmarch (Act 4)</strong>, collect the <strong>4 Treasure Map Pieces</strong> across the islands, give all four to <strong>Dannig in Kingsmarch</strong>, then sail with <strong>Makoru</strong> and clear <strong>Plunder's Point / Deserted Post</strong> to unlock the <strong>Verisium Anvil (+300 Verisium)</strong> and your <strong>Runeshape Tome ${esc(tomeKeyTag)}</strong>. After the unlock you can place Farrow in your hideout. In Endgame maps, use <strong>Expedition explosives</strong> on underground caves to uncover any remaining hidden recipes.${renderSourcesDropdownHtml(['poe2db', 'poe2wiki', 'ggg', 'reddit'], sourceDirectory)}`;
       containerEl.appendChild(warn);
 
       // PoE 2 "Output Dialogue to Chat" strictly read-only status banner (never modifies PoE 2 files!)
@@ -1534,6 +1619,7 @@
 
   globalObj.POE2_GUIDE = {
     renderQuestDrops,
+    OPTIONAL_BRANCH_ZONES,
     findZoneRoute,
     findCampaignZone,
     applyPrerequisiteQuestCompletions,

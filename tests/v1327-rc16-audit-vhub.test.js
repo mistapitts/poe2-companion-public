@@ -49,7 +49,7 @@ test('RC16 a question about bonuses in all Acts gets no note about another chara
   const titles = (characterName) => kb.selectAutoAnswerHits('Which permanent bonuses give armour?', { characterName }).map(({ heading }) => heading);
   assert.deepEqual(titles('Ranger').filter((title) => !/Act 4|Endgame/.test(title)), []);
   assert.ok(titles('Ranger').length);
-  assert.deepEqual(titles('Mage'), ['Act 3 permanent armour bonuses']);
+  assert.deepEqual(titles('Mage'), ['Act 3 permanent armour bonuses', 'Act 4 - Karui Archipelago Permanent Buffs & Tattoos']);
 });
 
 test('RC16 build advice that an older version saved without its character answers nobody', () => {

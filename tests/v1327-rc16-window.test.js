@@ -84,17 +84,17 @@ test('RC16 a map and a campaign zone with nearly the same name are told apart', 
   assert.match(zoneText(page), /Gulzal/);
   assert.equal(furthestAct(page), 'Endgame');
   await logs(page, enter('The Molten Vault'));
-  assert.deepEqual(zone(page), ['Act 3', 'The Molten Vault']);
+  assert.deepEqual(zone(page), ['Act 3 · −20% res', 'The Molten Vault']);
   assert.match(zoneText(page), /Mektul/);
   // Names that differ only by the article still lead to the zone.
   await logs(page, enter('Grelwood'));
-  assert.deepEqual(zone(page), ['Act 1', 'The Grelwood']);
+  assert.deepEqual(zone(page), ['Act 1 · 0% res', 'The Grelwood']);
   assert.deepEqual(progressOf(page, 'hero').visitedZones, ['Kingsmarch', 'Molten Vault', 'The Molten Vault', 'The Grelwood']);
 });
 
 test('RC16 a mission in Act 1 does not mark a character as endgame, and an old wrong mark is corrected', async (t) => {
   const page = await openPage(t, inZones('Hero', 6, 'Clearfell', 'Forest Outpost'));
-  assert.deepEqual(zone(page), ['Act 1', 'Forest Outpost']);
+  assert.deepEqual(zone(page), ['Act 1 · 0% res', 'Forest Outpost']);
   assert.equal(furthestAct(page), 'Act 1');
 
   const saved = (visitedZones) => ({ autoCharacter: { name: 'Hero', className: 'Sorceress', level: 20, furthestAct: 'Endgame' }, characterProgress: { hero: { visitedZones, checkedRewards: [] } } });
@@ -116,7 +116,7 @@ test('RC16 a new character with the name of a deleted one starts from the beginn
   const later = (line) => line.replace('10:00:00', '11:30:00');
   await logs(page, [login(), enter('The Riverbank'), levelUp('Hero', 2)].flat().map(later));
   assert.equal(reward(page, COLD).checked, false, 'RC15 took over the rewards of the old one');
-  assert.deepEqual(zone(page), ['Act 1', 'The Riverbank']);
+  assert.deepEqual(zone(page), ['Act 1 · 0% res', 'The Riverbank']);
   assert.doesNotMatch(zoneText(page), /Current Quest/);
   assert.equal(furthestAct(page), 'Act 1');
   const { visitedZones, checkedRewards, questProgressOrder, manualStepOrder } = progressOf(page, 'hero');
@@ -221,7 +221,7 @@ test('RC16 a zone whose guide could not be loaded replaces the last zone at once
   const notes = () => page.sent('GET /api/kb/zone').length;
   page.answer('GET /api/kb/zone', httpStatus(500, { error: 'busy' }));
   await logs(page, enter('The Grelwood'));
-  assert.deepEqual(zone(page), ['Act 1', 'The Grelwood'], 'RC15 stayed with Clearfell');
+  assert.deepEqual(zone(page), ['Act 1 · 0% res', 'The Grelwood'], 'RC15 stayed with Clearfell');
   assert.deepEqual(progressOf(page, 'hero').visitedZones, ['Clearfell', 'The Grelwood']);
   const asked = notes();
   await page.advance(5000);

@@ -27,7 +27,7 @@ test('RC16 Knowledge Base: a question for permanent bonuses is not answered with
     ['What permanent maximum life bonuses are there?', ['Act 1', 'Act 5', 'Endga']],
     ['Which permanent bonuses give spirit?', ['Act 1', 'Act 3', 'Act 5', 'Endga']],
     ['which permanent bonuses give maximum mana', ['Act 4', 'Endga']],
-    ['permanent elemental resistance', ['Act 1', 'Act 2', 'Act 3', 'Endga']],
+    ['permanent elemental resistance', ['Act 1', 'Act 2', 'Act 3', 'Act 4', 'Endga']],
   ]) assert.deepEqual(parts(question), expected, question);
   assert.deepEqual(parts('Which expedition boon gives spirit?'), ['Endga']);
   assert.deepEqual(parts('permanent spirit bonus in the endgame'), ['Endga']);

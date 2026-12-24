@@ -296,3 +296,71 @@ test('RC27 equipped Lineage rolls survive notes and legacy files', { skip }, asy
   Object.assign(slot, { lineage_bonus: 2, additional_text: 'Upgrade after maps' });
   assert.equal(merge(plan.fullBuildObj, plan.addedEntries).counts.addedSupports, 1);
 });
+
+test('What-If follows enabled damage once through support and disabled swaps', { skip }, async () => {
+  const pair = buildXml({ groups: [group(coc, 'Spark', 'Comet')] });
+  const opts = { selectedSkillGroups: ['Spark', 'Comet'] };
+  const swap = gemName => ({ ...edit('swap', gemName), replaceGemName: 'Spark' });
+  const result = await simulate(pair, [swap('Pierce I')], opts);
+  const equivalent = await simulate(pair, [edit('remove', 'Spark'), edit('add', 'Pierce I')], opts);
+  assert.deepEqual(result.perSkill, equivalent.perSkill);
+  assert.equal(result.perSkill[0].after, 0);
+  const solo = buildXml({ groups: [group(coc, 'Spark')] });
+  const comet = { ...edit('add', 'Comet'), level: 18 };
+  const disabled = await simulate(solo, [{ ...swap('Arc'), enabled: false }, comet]);
+  assert.ok(disabled.perSkill[0].after > 0);
+  assert.match(disabled.perSkill[0].skillName, /Comet/);
+  const enabled = await simulate(buildXml({ groups: [group(coc, ['Spark', 18, false])] }), [edit('toggle', 'Spark', 1, true)]);
+  assert.equal(enabled.perSkill[0].before, 0);
+  assert.ok(enabled.perSkill[0].after > 0, JSON.stringify(enabled.perSkill));
+  assert.doesNotMatch(enabled.warnings.join(), /Spark itself is not calculated/);
+});
+
+test('What-If resolves new spell names in order even with a disabled duplicate', { skip }, async () => {
+  for (const trigger of [false, true]) {
+    const groups = trigger ? [group(coc, 'Spark'), { ...group(coc, 'Comet'), enabled: false }] : [group('Spark')];
+    const skillGroupName = trigger ? coc + ' → Comet' : 'Comet';
+    const gemName = trigger ? 'Energy Retention' : 'Rapid Casting I';
+    const result = await simulate(buildXml({ groups }), [
+      { ...edit('swap', 'Comet'), replaceGemName: 'Spark', level: 10 },
+      { action: 'setlevel', gemName: 'Comet', level: 20, skillGroupName },
+      { action: 'add', gemName, skillGroupName },
+    ]);
+    assert.deepEqual(result.unapplied, [], result.error);
+    const first = result.exportedXml.split('</Skill>')[0];
+    assert.match(first, /<Gem\b(?=[^>]*Comet)(?=[^>]*level="20")/);
+    assert.ok(first.includes(gemName), first);
+  }
+});
+
+test('What-If deduplicates standalone aliases and describes only final trigger damage', { skip }, async () => {
+  const xml = buildXml({ groups: [group('Spark'), group('Comet')] });
+  const changes = [{ ...edit('setlevel', 'Spark'), level: 20 }];
+  const one = await simulate(xml, changes, { selectedSkillGroups: [1, 2] });
+  const twice = await simulate(xml, changes, { selectedSkillGroups: [1, 'Spark', 2] });
+  assert.deepEqual(twice.perSkill, one.perSkill);
+  const toggle = await simulate(buildXml({ groups: [{ ...group(coc, 'Spark', 'Comet'), enabled: false }] }), [edit('toggle', '', 1, true)]);
+  assert.match(toggle.warnings.join(), /Spark itself is not calculated.*Comet/);
+  const active = await simulate(buildXml({ groups: [group(coc, 'Spark', ['Arc', 18, false])] }),
+    [edit('remove', 'Spark'), { ...edit('add', 'Comet'), level: 18 }, edit('toggle', 'Arc', 1, true)]);
+  assert.match(active.warnings.join(), /Arc itself is not calculated.*Comet/);
+  // A low-level spell on a slow trigger has measurable hits but less than one DPS.
+  const hit = await simulate(buildXml({ groups: [{ ...group('Cast on Dodge', ['Spark', 1]), enabled: false }] }),
+    [edit('toggle', '', 1, true)], { selectedSkillGroups: ['Spark'] });
+  assert.equal(hit.fromZero, true, JSON.stringify(hit.perSkill));
+  assert.equal(hit.perSkill[0].metricLabel, 'Avg Hit');
+  assert.equal(hit.dpsMetricLabel, 'Avg Hit');
+});
+
+test('Planner reserves a trigger with no enabled spells in either edit order', { skip }, async () => {
+  const empty = group(coc, ['Comet', 18, false]);
+  const src = buildXml({ groups: [group(coc, 'Spark'), empty] });
+  const dest = await exportPlan(buildXml({ groups: [empty] }), []);
+  const picks = [{ name: 'Boundless Energy I', socketGroupIndex: 1 }, { name: 'Energy Retention', socketGroupIndex: 2 }];
+  for (const order of [picks, [...picks].reverse()]) {
+    const { addedEntries } = await exportPlan(src, order);
+    const result = merge(dest.fullBuildObj, addedEntries);
+    assert.equal(result.counts.addedSupports, 1);
+    assert.ok(JSON.stringify(result.merged.skills).includes(addedEntries.supports.find(s => s.name === 'Energy Retention').id));
+  }
+});

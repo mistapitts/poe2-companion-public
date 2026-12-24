@@ -667,7 +667,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         if isTriggerGem(selected) and (selected.enabled ~= false or type(allowDisabled) == "table" and allowDisabled[selected]) then selected = nil end
         -- Resolve a container to the actual measured gem before applying the
         -- selection limit, so its named child cannot get a second vote.
-        if not selected and triggerOf(grp) and grp.enabled ~= false and #selectedSkillGroups > 1 then
+        if not selected and triggerOf(grp, true) and grp.enabled ~= false and hasActiveGem(grp) and #selectedSkillGroups > 1 then
           local saved = saveSkillSelectionState()
           local _, idx = activateBestSubSkillForGroup(gIdx)
           local active = (grp.displaySkillList or {})[idx]
@@ -675,7 +675,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           if source and not isTriggerGem(source) then selected = source end
           restoreSkillSelectionState(saved)
         end
-        local key = selected or gIdx
+        local key = triggerOf(grp, true) and selected or gIdx
         if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
           table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
         elseif grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
@@ -1011,6 +1011,10 @@ local function compareMultiSkillSnaps(beforeSnaps, afterSnaps)
     headlinePct = nil
     headlineFromZero = true
     headlineMetric = "DPS"
+  elseif sumAfterAvg > 1e-6 and sumBeforeAvg <= 1e-6 then
+    headlinePct = nil
+    headlineFromZero = true
+    headlineMetric = "Avg Hit"
   elseif #perSkill == 1 and perSkill[1].dpsDeltaPct ~= nil then
     headlinePct = perSkill[1].dpsDeltaPct
     headlineMetric = perSkill[1].metricLabel
@@ -2504,7 +2508,7 @@ local function whyNotWorn(entry, weaponSets, taken)
   if itemObj.type == "Charm" then return itemObj.name .. " needs a charm slot, and your belt has none" end
   if itemObj.type == "Jewel" then return itemObj.name .. " needs an allocated jewel socket that fits it" end
   if itemObj.type == "Quiver" then return itemObj.name .. " can only be worn with a bow" end
-  if itemObj.type == "Shield" or itemObj.type == "Focus" then
+  if itemObj.type == "Shield" or tostring(itemObj.type):match(" Shield$") or itemObj.type == "Buckler" or itemObj.type == "Focus" then
     for weaponSet in pairs(weaponSets) do
       local mainHand = itemsTab.items[itemsTab.slots[weaponSetSlotName("Weapon 1", weaponSet)].selItemId]
       if mainHand then return itemObj.name .. " cannot be worn together with " .. mainHand.name end
@@ -3223,7 +3227,7 @@ local function applyGemChange(ch, gIdx, notes, leaveOut, takenOut, activations, 
     end
     local first = replaced[1]
     if first then
-      if not isSupport then removed[first] = gem end
+      removed[first] = isSupport or gem
       grp.gemList[isValueInTable(grp.gemList, first)] = gem
       for i = #grp.gemList, 1, -1 do
         if isValueInTable(replaced, grp.gemList[i]) then table.remove(grp.gemList, i) end
@@ -3408,14 +3412,18 @@ local function simulateWhatIf(req)
   end
   -- Only advance independent support disables. Repeated edits of the same
   -- gem must retain their order, including edits addressed by an alias.
-  -- Resolve every label against the original sockets, before any edit changes it.
-  local ordered, touched, destinations = {}, {}, {}
+  -- Preserve original labels for repeated edits, but allow a later edit to
+  -- name a skill created earlier in this batch.
+  local ordered, touched, destinations, introduced = {}, {}, {}, {}
   for _, ch in ipairs(gemChanges) do
     destinations[ch] = gemChangeGroupIndex(ch, targetGroups)
     local grp = build.skillsTab.socketGroupList[destinations[ch]]
     local at = grp and findGemInGroup(grp, trimmed(ch.gemName), ch.supportsOnly)
     local gem = at and grp.gemList[at]
-    if gem and not touched[gem] and tostring(ch.action):lower() == "toggle" and ch.enabled == false and isSupportGem(gem.gemData) then
+    local action = tostring(ch.action or "add"):lower()
+    local child = requestedSkillName(ch.skillGroupName)
+    if action == "add" or action == "swap" then introduced[trimmed(ch.gemName):lower()] = true end
+    if gem and not introduced[child] and not touched[gem] and action == "toggle" and ch.enabled == false and isSupportGem(gem.gemData) then
       ordered[ch] = true
       table.insert(ordered, ch)
     end
@@ -3423,8 +3431,29 @@ local function simulateWhatIf(req)
   end
   for _, ch in ipairs(gemChanges) do if not ordered[ch] then table.insert(ordered, ch) end end
   for _, ch in ipairs(ordered) do
-    local grp, gem = applyGemChange(ch, destinations[ch], notes, leaveOut, takenOut, activations, removed)
+    local destination = destinations[ch]
+    if not ch.skillGroupIndex and trimmed(ch.skillGroupName) ~= "" then
+      local child, tag = requestedSkillName(ch.skillGroupName)
+      for i = #changedGems, 1, -1 do
+        local edit = changedGems[i]
+        if edit.activated and not isSupportGem(edit.gem.gemData) and gemInstanceName(edit.gem):lower() == child
+          and isValueInTable(edit.group.gemList, edit.gem) and (not tag or matchesTrigger(triggerOf(edit.group, true), tag)) then
+          destination = socketGroupIndexOf(edit.group)
+          break
+        end
+      end
+      destination = destination or gemChangeGroupIndex(ch, targetGroups)
+    end
+    local wasOff = destination and build.skillsTab.socketGroupList[destination] and build.skillsTab.socketGroupList[destination].enabled == false
+    local grp, gem = applyGemChange(ch, destination, notes, leaveOut, takenOut, activations, removed)
     if grp then changedGroups[grp] = true end
+    if grp and wasOff and grp.enabled ~= false then
+      for _, child in ipairs(grp.gemList) do
+        if child.enabled ~= false and damageSkillOf({ child }) then
+          table.insert(changedGems, { group = grp, gem = child, activated = true })
+        end
+      end
+    end
     if gem then table.insert(changedGems, { group = grp, gem = gem, activated = tostring(ch.action):lower() ~= "setlevel" }) end
   end
   for grp in pairs(changedGroups) do build.skillsTab:ProcessSocketGroup(grp) end
@@ -3477,15 +3506,16 @@ local function simulateWhatIf(req)
   end
   for _, p in ipairs(pinned) do
     local source = p.selected or p.source
-    if p.wasOff and not p.selected and p.group.enabled ~= false and hasActiveGem(p.group) then
+    if (p.wasOff or not source or isTriggerGem(source)) and not p.selected and p.group.enabled ~= false and hasActiveGem(p.group) then
       local _, idx = activateBestSubSkillForGroup(socketGroupIndexOf(p.group))
       local skill = (p.group.displaySkillList or {})[idx]
       source = skill and skill.activeEffect.srcInstance
       if source then follow(p, p.group, source) end
     end
+    if source and isValueInTable(p.group.gemList, source) then removed[source] = nil end
     local replacement = removed[source]
     while type(replacement) == "table" and removed[replacement] do replacement = removed[replacement] end
-    if type(replacement) == "table" then
+    if type(replacement) == "table" and replacement.enabled ~= false then
       follow(p, p.group, replacement)
     elseif not replacement and source then
       claimed[source] = true
@@ -3521,24 +3551,6 @@ local function simulateWhatIf(req)
     end
   end
 
-  -- Numbers for one skill say nothing about the damage of another.
-  local isMeasured, measuredNames = {}, {}
-  for i, p in ipairs(pinned) do
-    isMeasured[p.group] = true
-    measuredNames[i] = p.skillName
-  end
-  local function warnNotCalculated(name)
-    if name and measuredNames[1] then
-      table.insert(test.warnings, string.format("The damage of %s itself is not calculated here, only that of %s", name, table.concat(measuredNames, " and ")))
-    end
-  end
-  for grp in pairs(changedGroups) do
-    if not isMeasured[grp] and grp.enabled ~= false and damageSkillOf(grp.gemList) then warnNotCalculated(describeSkillGroup(socketGroupIndexOf(grp))) end
-  end
-  for _, changed in ipairs(changedGems) do
-    if changed.activated and changed.group.enabled ~= false and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
-  end
-
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end
   for _, left in ipairs(test.leftOut) do leaveOut((left.slot ~= "" and left.slot or "item " .. left.index) .. " (" .. left.reason .. ")") end
   if trimmed(req.anointNotable) ~= "" then
@@ -3556,6 +3568,27 @@ local function simulateWhatIf(req)
   end
 
   local after = measurePinnedGroups(pinned)
+
+  -- Numbers for one skill say nothing about the damage of another.
+  local isMeasured, measuredNames = {}, {}
+  for i, p in ipairs(pinned) do
+    isMeasured[p.group] = true
+    local snap = after.snaps[i]
+    if not snap.lost then table.insert(measuredNames, snap.becomes or snap.skillName) end
+  end
+  local warned = {}
+  local function warnNotCalculated(name)
+    if name and measuredNames[1] and not warned[name] then
+      warned[name] = true
+      table.insert(test.warnings, string.format("The damage of %s itself is not calculated here, only that of %s", name, table.concat(measuredNames, " and ")))
+    end
+  end
+  for grp in pairs(changedGroups) do
+    if not isMeasured[grp] and grp.enabled ~= false and damageSkillOf(grp.gemList) then warnNotCalculated(describeSkillGroup(socketGroupIndexOf(grp))) end
+  end
+  for _, changed in ipairs(changedGems) do
+    if changed.activated and changed.group.enabled ~= false and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
+  end
 
   local charLvl = requestCharacterLevel()
   for _, grp in ipairs(build.skillsTab.socketGroupList) do

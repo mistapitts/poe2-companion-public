@@ -565,6 +565,26 @@ async function copyText(text) {
   return copied;
 }
 
+// Copy the message itself, without timestamps, controls or simulation receipts.
+function addMessageCopyButtons(thread, messages) {
+  thread.querySelectorAll('.coach-msg-meta').forEach((header, i) => {
+    const text = messages[i]?.text;
+    if (!text) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chat-copy';
+    button.setAttribute('aria-label', 'Copy message');
+    button.dataset.label = 'Copy';
+    button.title = 'Copy message';
+    button.addEventListener('click', async () => {
+      if (!await copyText(text)) return;
+      button.dataset.label = 'Copied';
+      setTimeout(() => { button.dataset.label = 'Copy'; }, 1400);
+    });
+    header.appendChild(button);
+  });
+}
+
 // Returns whether the browser took the link.
 async function openExternalLink(url) {
   let isOpened = false;
@@ -1104,7 +1124,7 @@ function replayVisits(base, visits, start = 0, end = visits.length) {
     progress.visitedZones = [...progress.visitedZones.filter((z) => z !== name), name];
     if (!guide?.stepOrder || guide.isTown || OPTIONAL_BRANCH_ZONE_KEYS.has(name.toLowerCase())) continue;
     const saved = progress.manualStepOrder || progress.questProgressOrder || 0;
-    const elapsed = i + 1 < end ? visits[i + 1].at - visit.at : 0;
+    const elapsed = (i + 1 < end ? visits[i + 1].at : visit.endedAt || 0) - visit.at;
     if (saved && !settledVisits.has(visit.offset) && !(visit.at && elapsed >= QUEST_DWELL_MS)) continue;
     if (guide.stepOrder > saved) {
       progress.manualStepOrder = null;
@@ -1270,19 +1290,19 @@ function applyCharacterUpdate(update) {
 }
 
 // The log names a character late, often after the player has gone through several zones.
-function recordZonesSinceLogin(names, includeProgress, recovery) {
+function recordZonesSinceLogin(names, includeProgress, recovery, owner = getActiveCharKey()) {
   const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
   if (!zones.length) return;
   for (const zone of zones) noteReachedAct(zone.act);
   const patch = { visitedZones: zones.map((zone) => zone.name) };
   if (includeProgress) {
-    const saved = getActiveCharProgress();
+    const saved = owner === getActiveCharKey() ? getActiveCharProgress() : state.clientConfig.characterProgress?.[owner] || {};
     const reached = replayVisits(saved, recovery || state.clientConfig.guideVisits || state.pendingVisits || []);
     if (reached.questProgressOrder && (reached.questProgressOrder !== saved.questProgressOrder || reached.manualStepOrder !== saved.manualStepOrder)) {
       Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: reached.manualStepOrder });
     }
   }
-  patchCharProgressAtomic(getActiveCharKey(), patch).then(() => {
+  patchCharProgressAtomic(owner, patch).then(() => {
     renderZoneGuideWidget();
     renderGuideTabIfOpen();
   }, () => {});
@@ -1364,24 +1384,7 @@ async function saveActiveCharProgress(patch, { charKey = null } = {}) {
 }
 
 const QUEST_DWELL_MS = 30_000;
-const OPTIONAL_BRANCH_ZONE_KEYS = new Set([
-  'mud burrow',
-  'freythorn',
-  'trial of the sekhemas',
-  'lightless passage',
-  'the well of souls',
-  'the temple of chaos',
-  'the venom crypts',
-  'the azak bog',
-  'the molten vault',
-  'the grand arena',
-  'blighted crypt',
-  'den of pleasure',
-  "plunder's point",
-  'lost catacombs',
-  'skull of the titan',
-  'mystic refuge',
-]);
+const OPTIONAL_BRANCH_ZONE_KEYS = window.POE2_GUIDE?.OPTIONAL_BRANCH_ZONES || new Set();
 
 function cancelPendingQuestDwell() {
   state.questDwellGen = (state.questDwellGen || 0) + 1;
@@ -1801,7 +1804,7 @@ function renderZoneGuideWidget() {
   const isHideoutZone = !g && /\bhideout\b/i.test(zoneName || '');
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
-  const actLabel = g ? (typeof g.act === 'number' ? `Act ${g.act}` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
+  const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${g.act === 1 ? 0 : "−" + (g.act - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
 
@@ -1810,6 +1813,7 @@ function renderZoneGuideWidget() {
         guide: g,
         allZones: state.allCampaignZones,
         charProgress: preview ? null : getActiveCharProgress(),
+        verisiumProgress: preview ? null : getVerisiumProgress(),
       })
     : { stageOverride: null, activeCampaignStep: null, isRevisitingEarlier: false, routeToQuest: null, infoPendingBanner: null };
 
@@ -1849,6 +1853,7 @@ function renderZoneGuideWidget() {
   }
 
   if (g && opts.showCampaignGuide !== false) {
+    if (smart.weaponProgress) parts.push('<div class="zone-section"><strong>' + escapeHtml(smart.weaponProgress) + '</strong></div>');
     if (smart.stageOverride) {
       parts.push(`<div class="guide-active-quest-banner">
         <div class="zone-section-label" style="color:#f5d48e;">Active Quest · ${escapeHtml(smart.stageOverride.label || smart.stageOverride.questName || '')}</div>
@@ -1935,9 +1940,9 @@ function renderZoneGuideWidget() {
   if (g && state.showConnectedZones && Array.isArray(g.connectedDetails) && g.connectedDetails.length) {
     const connHtml = g.connectedDetails
       .map((c) => {
-        const perm = (c.rewards || []).filter((r) => r.permanent);
+        const perm = (c.rewards || []).filter((r) => r.permanent || r.pickup);
         const summary = perm.length
-          ? perm.map((p) => `★ ${p.target}: ${p.reward}`).join(' | ')
+          ? perm.map((p) => `${p.pickup ? "Pick up" : "★"} ${p.target}: ${p.reward}`).join(' | ')
           : c.nextZone ? `Leads → ${c.nextZone}` : 'No permanent buffs';
         return `<div class="reward-item ${perm.length ? 'permanent' : ''}"><strong>${escapeHtml(c.name)}:</strong> ${escapeHtml(summary)}</div>`;
       })
@@ -2108,7 +2113,7 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       state.currentZoneGuide = data.campaignGuide || null;
       state.currentZoneKbEntries = data.entries || [];
     }
-    const visitKey = `${ownerCharKey}|${withoutZoneNote(zoneName)}`;
+    const visitKey = `${ownerCharKey}|${withoutZoneNote(zoneName)}|${state.guideVisitOffset ?? ""}`;
     if (isOwnerPlaying() && state.lastRecordedZoneKey !== visitKey) {
       state.lastRecordedZoneKey = visitKey;
       const repeatedClick = state.confirmedClickZone === withoutZoneNote(zoneName);
@@ -3708,6 +3713,7 @@ function renderAskChatThread() {
     blocks.push('<div class="ask-chat-unsaved">⚠ The app could not save this chat. It stays here until you close PoE2 Companion.</div>');
   }
   el.innerHTML = blocks.join('');
+  addMessageCopyButtons(el, store.active.filter(m => m.role !== 'transfer'));
   el.querySelector('#ask-archive-jump-btn')?.addEventListener('click', () => switchTab('kb'));
   el.querySelectorAll('.ask-coach-qr-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4811,6 +4817,8 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     if (pSel && mSel) {
       pSel.addEventListener('change', () => {
         const nextProv = pSel.value;
+        if (nextProv === 'ollama') editedLocalSeats.add(i);
+        else editedLocalSeats.delete(i);
         const nextModel = defaultModelForProvider(nextProv);
         const nextModels = getSelectableModelsForProvider(nextProv, nextModel);
         mSel.innerHTML = [
@@ -4822,7 +4830,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         syncSlotModel(nextModel);
       });
       mSel.addEventListener('change', () => {
-        editedLocalSeats.add(i);
+        if (pSel.value === 'ollama') editedLocalSeats.add(i);
         if (mSel.value === '__custom__') {
           if (mCust) { mCust.classList.remove('hidden'); mCust.focus(); }
           syncSlotModel(mCust?.value.trim() || '');
@@ -4832,7 +4840,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         }
       });
       mCust?.addEventListener('input', () => {
-        editedLocalSeats.add(i);
+        if (pSel.value === 'ollama') editedLocalSeats.add(i);
         syncSlotModel(mCust.value.trim());
       });
       eSel?.addEventListener('change', () => {
@@ -4944,10 +4952,12 @@ function collectModelCouncilFromEditor() {
 }
 
 async function saveAiSettings() {
+  const isLatestSave = takeTicket('ai-direct-save');
+  const address = ollamaUrl();
   const chosenProvider = $('ai-provider-select').value;
   const serverEdited = isEdited('ai-ollama-url');
   const localSetup = chosenProvider === 'ollama' || serverEdited || editedLocalSeats.size > 0;
-  let catalog = localSetup && state.providerModelsCache.ollama?.map(m => m.id);
+  let catalog = localSetup && state.providerModelsCache.ollama;
   const pickedDefault = isEdited('ai-model-select');
   const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
   const localDefaultWasActive = state.hubSettings?.aiProvider === 'ollama';
@@ -4988,24 +4998,30 @@ async function saveAiSettings() {
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
     ...(isCouncilEdited ? { modelCouncil: council } : {}),
   };
-  if (catalog) {
-    const wanted = [...(chosenProvider === 'ollama' ? [selectedAiModel(), ...AI_FEATURES.map(key => $('ai-ov-' + key + '-model').value)] : []),
-      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model)];
-    const known = new Set(catalog.map(ollamaModelKey));
-    if (wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
-      // A failed refresh says nothing about which models are still installed.
+  if (catalog || (selectedSeats.length && !serverEdited)) {
+    const wanted = [
+      chosenProvider === 'ollama' ? selectedAiModel() : state.hubSettings?.keyStatus?.ollama?.model,
+      ...AI_FEATURES.map(key => {
+        const override = state.hubSettings?.aiFeatureOverrides?.[key];
+        return chosenProvider === 'ollama' ? $('ai-ov-' + key + '-model').value
+          : (override?.provider || state.hubSettings.aiProvider) === 'ollama' ? override?.model : '';
+      }),
+      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model),
+    ];
+    const known = new Set(catalog?.map(m => ollamaModelKey(m.id)));
+    if (!catalog || wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
+      // Keep the clicked form snapshot even if the user moves to another provider.
       const result = await localFetch('/api/providers/models', {
-        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: ollamaUrl(), apiKey: '__KEEP__' }),
+        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: address, apiKey: '__KEEP__' }),
       }).catch(() => null);
-      if (server !== localServerKey(ollamaUrl()) || chosenProvider !== $('ai-provider-select').value) return;
-      if (Array.isArray(result?.models)) {
-        state.providerModelsCache.ollama = result.models;
-        catalog = result.models.map(m => m.id);
-      } else catalog = null;
+      if (!isLatestSave()) return;
+      catalog = Array.isArray(result?.models) ? result.models : null;
+      if (catalog && server === localServerKey(ollamaUrl())) state.providerModelsCache.ollama = catalog;
     }
-    if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: ollamaUrl() });
+    if (catalog) Object.assign(patch, { ollamaModels: catalog, ollamaModelsUrl: address });
   }
   await saveHubSettings(patch);
+  if (!isLatestSave()) return;
   savedKeyRevision++;
   endSentEdits();
   if (!isEdited('ai-council-settings-details')) editedLocalSeats.clear();
@@ -5025,7 +5041,7 @@ async function saveAiSettings() {
   fillAiSetup({ reloadModels: false });
   const { aiProvider, aiModel } = state.hubSettings;
   const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
-    && !catalog.some(id => ollamaModelKey(id) === ollamaModelKey(previousDefault));
+    && !catalog.some(m => ollamaModelKey(m.id) === ollamaModelKey(previousDefault));
   $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
     + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
   $('ai-setup-status').classList.remove('hidden');
@@ -5318,7 +5334,8 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   const disclosure = $('price-auto-disclosure');
   if (!available || autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
     const warning = !available ? (meta.totalFound > 0
-      ? meta.unconvertedListings ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
+      ? meta.unmatchedUpgrades ? 'Listings matched, but their quality or runes could not be compared at a known cost.'
+        : meta.unconvertedListings ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
         : 'No comparable listings matched the item’s base, rarity and modification state.'
       : 'No matching listings found.')
       : autoPrice.baseOnlyFallback ? 'Base price only. No item modifiers were checked.'
@@ -6560,7 +6577,7 @@ async function init() {
       state,
       hubFetch: localFetch,
       showToast,
-      copyText,
+      copyText, addMessageCopyButtons,
       renderCleanMarkdown,
       renderGroundingHtml,
       onSavedBuildLoaded: () => {
@@ -7000,6 +7017,18 @@ async function init() {
       if (btn) { btn.disabled = false; btn.textContent = '✂️ Snip'; }
     }
   });
+  // A transparent window has no application Edit menu. Snapshot the selection
+  // before focus can move and use the same asynchronous clipboard path as Copy.
+  document.addEventListener('keydown', (e) => {
+    if (!state.modalOpen || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key?.toLowerCase() !== 'c') return;
+    if (e.target?.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.target?.tagName)) return;
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.anchorNode?.parentElement?.closest('.coach-msg')) return;
+    const text = selection.toString();
+    if (!text) return;
+    e.preventDefault();
+    if (!e.repeat) void copyText(text);
+  }, true);
   $('ask-paste-img-btn')?.addEventListener('click', () => attachImageFromNativeClipboard({ silentIfEmpty: false }));
   document.addEventListener('keydown', (e) => {
     if (!state.modalOpen || state.activeTab !== 'ask') return;
@@ -7797,8 +7826,15 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits, batch }) => {
-    if (batch?.length && getActiveCharKey()) recordZonesSinceLogin(batch.map(v => v.zone), true, batch);
+  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits, batch, player, endedAt }) => {
+    const owner = player ? player.trim().toLowerCase() : getActiveCharKey();
+    if (batch?.length && owner) {
+      // Include the visit spanning two reads unless Back cancelled that exact visit.
+      const travel = batch.filter(v => !state.visitDwell?.cancelled || v.offset !== state.visitDwell.offset);
+      if (player && travel.length) travel.at(-1).endedAt = endedAt;
+      recordZonesSinceLogin(travel.map(v => v.zone), true, travel, owner);
+    }
+    if (player) return;
     state.pendingVisits = visits || [];
     state.guideVisitOffset = visitOffset;
     if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;
@@ -7896,7 +7932,7 @@ async function init() {
     const cur = curMap[evCharKey] || { visitedZones: [], manualStepOrder: null, checkedRewards: [], uncheckedRewards: [], rewardSources: {} };
 
     if (ev.kind === 'reward-prompt') {
-      showToast('★ +2 Passive Skill Points Used', `Check off which quest book you used in PoE2 Guide → Permanent Buffs${ev.zone ? ` (used in ${ev.zone})` : ''}.`);
+      showToast('★ +2 Weapon Set Passive Skill Points Used', `Check off which quest book you used in PoE2 Guide → Permanent Buffs${ev.zone ? ` (used in ${ev.zone})` : ''}.`);
       return;
     }
     if (ev.kind === 'reward' && ev.rewardId) {

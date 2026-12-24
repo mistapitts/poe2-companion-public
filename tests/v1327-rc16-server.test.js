@@ -1147,3 +1147,35 @@ test('RC27 Upgrade Shopper and Open Trade use the same scoped notable filters', 
     assert.deepEqual(item.unresolvedTargetMods, []);
   }
 });
+
+test('Agent null limits retain suggested Life rolls', async t => {
+  const { net, call } = await startHub(t);
+  const text = '+92 to maximum Life';
+  for (const bounds of [{ min: null }, { min: null, max: null }]) {
+    await call('/api/agent/trade/search', { itemText: itemText('Rings', 'Ruby Ring', [text]), selectedMods: [{ text, ...bounds }] });
+    assert.equal(net.searches().at(-1).body.query.stats[0].filters[0].value.min, 73);
+  }
+});
+
+test('Shopper checks stale notable listings and only relaxes replaceable anointments', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const text = 'Allocates Shattering Daze';
+  const result = ['explicit', 'enchant'].map(id => ({ id, entries: [{ id: id + '.stat_2954116742|64415', text }] }));
+  for (const uniqueName of ['Megalomaniac', 'Astramentis']) {
+    const jewel = uniqueName === 'Megalomaniac';
+    net.log.length = 0;
+    net.trade = url => url.endsWith('/stats') ? json({ result }) : url.includes('/search/') ? json({ id: 'query', total: 1, result: ['id'] })
+      : json({ result: [{ id: 'id', item: { frameType: 3, name: uniqueName, explicitMods: ['Allocates Echoing Thunder'] },
+        listing: { price: { amount: 15, currency: 'exalted' }, fee: 1 } }] });
+    net.ai = aiJson(planWith([{ kind: 'Unique', uniqueName, slot: jewel ? 'Jewel' : 'Amulet', estimatedCost: '20 ex', targetStats: [text] }]));
+    const [item] = (await instantPlan(call, { budget: '50 ex' })).shoppingOptions.A.items;
+    assert.equal(net.searches().length, jewel ? 1 : 2);
+    assert.equal(item.liveListings.length, jewel ? 0 : 1);
+    assert.equal(item.relaxedSearch, !jewel);
+    assert.match(item.tradeSearchNote, /Shattering Daze/);
+    if (!jewel) {
+      assert.match(item.tradeSearchNote, /anointment/);
+      assert.deepEqual(net.searches()[1].body.query.stats[0].filters, []);
+    }
+  }
+});

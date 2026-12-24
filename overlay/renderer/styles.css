@@ -1175,7 +1175,11 @@ kbd {
 .build-coach-topbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .build-history-panel { background: rgba(13, 14, 18, 0.88); border: 1px solid rgba(212, 162, 76, 0.4); border-radius: 7px; padding: 8px 10px; max-height: 220px; overflow-y: auto; }
 .build-coach-thread { display: flex; flex: 1 1 auto; flex-direction: column; gap: 8px; min-height: 320px; overflow-y: auto; padding: 8px; background: rgba(10, 11, 14, 0.72); border: 1px solid var(--border); border-radius: 7px; }
-.coach-msg { padding: 9px 11px; border-radius: 7px; font-size: 12px; line-height: 1.52; overflow-wrap: break-word; }
+.chat-copy { background: transparent; color: inherit; font: inherit; border: 1px solid transparent; border-radius: 4px; cursor: pointer; opacity: .78; padding: 2px 5px; }
+.chat-copy::before { content: attr(data-label); }
+.chat-copy:hover, .chat-copy:focus-visible { opacity: 1; border-color: currentColor; }
+.coach-msg-meta { user-select: none; }
+.coach-msg { user-select: text; padding: 9px 11px; border-radius: 7px; font-size: 12px; line-height: 1.52; overflow-wrap: break-word; }
 .md-p { margin: 0 0 8px 0; }
 .md-p:last-child, .md-list:last-child { margin-bottom: 0; }
 .md-heading { font-size: 12.5px; font-weight: 700; color: var(--gold-bright); margin: 10px 0 4px 0; padding-bottom: 2px; border-bottom: 1px solid rgba(212, 162, 76, 0.22); }

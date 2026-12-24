@@ -573,7 +573,9 @@ class KnowledgeBase {
       const topicalScore = hit.topicalScore ?? hit.score;
       const topicalHits = hit.topicalHits ?? 0;
       if (topicalScore < 3 || topicalHits < 2) return false;
-      const coverage = topicalHits / nonActTokens.length;
+      // A named reward can answer “which quest” without repeating “quest”.
+      const impliedQuest = nonActTokens.includes('quest') && !/\bquest\b/i.test(hit.body);
+      const coverage = Math.min(1, topicalHits / Math.max(1, nonActTokens.length - Number(impliedQuest)));
       if (coverage < 0.45) return false;
       if (hit.score < 6 && !(topicalHits >= 3 && coverage >= 0.75 && topicalScore >= 3)) return false;
       const secTokens = tokenize(`${hit.heading} ${hit.body} ${(hit.tags || []).join(' ')}`);
@@ -645,8 +647,17 @@ class KnowledgeBase {
       const all = [...perAct, ...qualified.filter(isEndgameNote)];
       return all.filter((hit, i) => all.findIndex((other) => other.id === hit.id) === i);
     }
-    const [best] = qualified;
-    if (queryActs.size || !isEndgameNote(best) || /\bendgame\b/i.test(effectiveQuery)) return [best];
+    // A tattoo offering Cold and another reward mentioning resistance can
+    // match the same keywords as the guaranteed +10% Cold Resistance bonus.
+    const element = effectiveQuery.match(/\b(cold|fire|lightning) resistance\b/i)?.[0].toLowerCase();
+    const best = element && !queryActs.size && !qualified.some(hit => hit.sourceFile === 'personal_notes.md')
+      ? qualified.find(hit => hit.body.toLowerCase().includes(element)) || qualified[0]
+      : qualified[0];
+    if (queryActs.size || /\bendgame\b/i.test(effectiveQuery)) return [best];
+    if (!isEndgameNote(best)) {
+      const boon = qualified.find(hit => hit.sourceFile === best.sourceFile && isEndgameNote(hit));
+      return boon && /\bpermanent bonuses\b/i.test(effectiveQuery) ? [best, boon] : [best];
+    }
     // "Which permanent bonuses give Life?" asks for the campaign too: what the endgame adds is only the last part of the answer.
     // Its Acts give Fire, Cold and Lightning Resistance one by one.
     const campaignFacts = facts.map((fact) => (fact.includes('resistance') ? fact.filter((word) => word !== 'elemental') : fact));

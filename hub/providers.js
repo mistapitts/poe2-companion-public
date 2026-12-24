@@ -353,7 +353,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
         if (Array.isArray(rows)) {
           return rows.filter(m => localChatModel(m?.id || m?.name || m?.model, m)).map((m) => {
             const id = m.id || m.name || m.model;
-            return { id, label: id, description: 'Local Server' };
+            return { id, label: id, description: 'Local Server', ...(Array.isArray(m.capabilities) && { capabilities: m.capabilities }) };
           });
         }
       }
@@ -370,6 +370,7 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
       id: m.name || m.model,
       label: m.name || m.model,
       description: 'Ollama Local',
+      ...(Array.isArray(m.capabilities) && { capabilities: m.capabilities }),
     }));
   }
 

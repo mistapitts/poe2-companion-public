@@ -1067,3 +1067,36 @@ test('RC17 Slim Mode describes manual refresh and older imports show the date', 
   assert.match(page.text('build-lab-content'), /Slim Mode pauses automatic Lab runs/);
   assert.match(page.el('.build-char-title-row').textContent, /2022/);
 });
+
+test('Copy takes just the question or answer in both chats, including selected text', async t => {
+  const page = await openHero(t, { subTab: 'coach', answers: { 'POST /api/build/chat': () => ({ ...COACH_ANSWERS, answer: 'Answer **one**' }) } });
+  await ask(page, 'Question <one>');
+  for (const thread of ['build-coach-thread', 'ask-chat-thread']) {
+    if (thread === 'ask-chat-thread') {
+      await page.receive('overlay:open-drawer', { tab: 'ask' });
+      page.evaluate("saveAskChatStore({ active: [{ role: 'user', text: 'Question <one>' }, { role: 'assistant', text: 'Answer **one**' }], archived: [] }); renderAskChatThread()");
+    }
+    for (const [role, text] of [['user', 'Question <one>'], ['assistant', 'Answer **one**']]) {
+      await page.click('#' + thread + ' .coach-msg.' + role + ' .chat-copy');
+      assert.equal(await page.app.clipboard.api.readText(), text);
+    }
+  }
+  page.evaluate("window.getSelection = () => ({ anchorNode: { parentElement: document.querySelector('#ask-chat-thread .coach-msg') }, toString: () => 'selected words' })");
+  await page.press('ask-chat-thread', 'c', { ctrlKey: true });
+  assert.equal(await page.app.clipboard.api.readText(), 'selected words');
+  assert.equal(page.evaluate('state.modalOpen'), true);
+  for (const isEditable of [false, true]) {
+    page.app.windows[0].webContents.emit('context-menu', {}, { isEditable, selectionText: 'words' });
+    assert.ok(page.app.contextMenu.some(entry => entry.role === 'copy'));
+  }
+});
+
+test('Coach shows a single average hit gained from zero even with an older DPS headline', async (t) => {
+  const replies = [{ ...COACH_ANSWERS, simFollowupToken: 'x', simRequests: [{ label: 'Enable trigger', kind: 'whatif', addSupportName: 'Pierce' }] }, COACH_ANSWERS];
+  const page = await openHero(t, { answers: { 'POST /api/build/chat': () => replies.shift(), 'pob:engine-simulate-whatif': {
+    ok: true, dpsDeltaPct: 0, dpsMetricLabel: 'DPS', ehpDeltaPct: 0,
+    perSkill: [{ skillName: 'Spark', fromZero: true, metricLabel: 'Avg Hit', before: 0, after: 55.3 }],
+  } } });
+  await ask(page, 'Enable the trigger?');
+  assert.match(page.el('.coach-sim-receipt').textContent, /Average hit from zero/);
+});

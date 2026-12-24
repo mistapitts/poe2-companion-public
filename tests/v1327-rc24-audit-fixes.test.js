@@ -76,7 +76,8 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
     assert.ok(!(await slots('my mace ' + phrase)).includes('Weapon 1'), phrase);
     assert.ok((await slots('my mace ' + phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
   }
-  for (const phrase of ["dont swap my main hand", "I won't upgrade my main hand", "no need to upgrade my main hand",
+  for (const phrase of ["I am not going to replace my main hand", "I don't plan to replace my main hand",
+    "Do not replace or upgrade my main hand", "dont swap my main hand", "I won't upgrade my main hand", "no need to upgrade my main hand",
     "I don't want to replace my main hand", "can't change my main hand", 'don’t replace my main hand', 'can’t change my main hand']) {
     assert.ok(!(await slots(phrase)).includes('Weapon 1'), phrase);
   }
@@ -414,4 +415,68 @@ test('RC27 a new local council selection survives saving with a cloud default', 
   await page.click('ai-save-btn');
   assert.equal(page.evaluate('state.hubSettings.aiProvider'), 'openrouter');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'new-specialist');
+});
+
+test('Shopper distinguishes explanations, rounded totals and separate costs', () => {
+  for (const phrase of ['(30 ex total incl. runes)', '(total including crafting 30 ex)', '(30 ex total, including crafting)',
+    '(~0.1 div)', '(0.1 div total)', '(30 ex total, ~0.1 div)', '(30 ex all-in)', '→ 30 ex']) {
+    assert.deepEqual(fit('20 ex + 10 ex crafting ' + phrase, 34, 287), [20, 'up to 34 ex', 'A'], phrase);
+  }
+  for (const text of ['30 ex (total incl. 10 ex crafting)', '30 ex (total cost including 10 ex runes)']) {
+    assert.deepEqual(fit(text, 34), [30, 'up to 34 ex', 'A'], text);
+  }
+  for (const text of ['10 ex for 2 runes at 5 ex each', '10 ex (2 runes at 5 ex each)']) {
+    assert.deepEqual(fit('20 ex base + ' + text, 35), [20, 'up to 34 ex', 'A'], text);
+  }
+  assert.equal(fit('100 ex + 50 ex crafting (~0.5 div)', 160, 287)[0], 100);
+  assert.deepEqual(fit('0.2 div base and crafting (60 ex)', 100), fit('0.2 div base + 60 ex crafting', 100));
+});
+
+test('Local discovery and saving agree on capabilities, including misleading model names', async t => {
+  const { fetchAvailableModels } = require('../hub/providers');
+  const post = await localHub(t, async () => { throw new Error('unexpected request'); });
+  const id = 'local/rerank-lab:chat';
+  const data = ['embeddinggemma:latest', 'snowflake-arctic-embed2', 'all-minilm', 'paraphrase-multilingual'].map(id => ({ id }));
+  data.push({ id: 'unknown', details: { family: 'bert' } }, { id, capabilities: ['completion'] }, { id: 'qwen3:8b' });
+  const models = await fetchAvailableModels({ provider: 'ollama', fetchImpl: async () => Response.json({ data }) });
+  assert.deepEqual(models.map(m => m.id), [id, 'qwen3:8b']);
+  const local = { provider: 'ollama', model: id };
+  const { settings } = await post('settings', { aiProvider: 'ollama', aiModel: id, aiFeatureOverrides: { askAi: local },
+    modelCouncil: { slots: [local, local] }, ollamaModels: models, ollamaModelsUrl: 'http://127.0.0.1:11434/v1' });
+  assert.deepEqual([settings.aiModel, settings.aiFeatureOverrides.askAi.model, settings.modelCouncil.slots[0].model], [id, id, id]);
+});
+
+test('Late model refresh respects save order and preserves subsequent provider edits', async t => {
+  for (const second of [true, false]) {
+    const page = await localModelsPage(t, ['shared', 'llama3.2', 'qwen3']);
+    const waiting = page.hold('POST /api/providers/models');
+    await page.type('ai-ov-askAi-model', 'first');
+    await page.click('ai-save-btn');
+    if (second) {
+      await page.type('ai-ov-askAi-model', 'qwen3');
+      await page.click('ai-save-btn');
+    } else await page.choose('ai-provider-select', 'openrouter');
+    await waiting[0].answer({ models: [{ id: 'first' }, { id: 'shared' }, { id: 'qwen3' }] });
+    assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), second ? 'qwen3' : 'first');
+    if (!second) assert.equal(page.el('ai-provider-select').value, 'openrouter');
+  }
+});
+
+test('Cloud-only edits preserve local overrides and a new local seat reconciles the saved default', async t => {
+  const local = { provider: 'ollama', model: 'ask-local:14b' };
+  const cloud = { provider: 'openrouter', model: 'test' };
+  const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'openrouter', aiModels: { ollama: 'nomic-embed-text:latest' },
+    aiFeatureOverrides: { askAi: local }, modelCouncil: { slotCount: 2, slots: [cloud, cloud] } },
+    answers: { 'POST /api/providers/models': () => ({ models: [{ id: 'qwen3:8b' }, { id: local.model }] }) } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  page.el('ai-council-settings-details').open = true;
+  page.evaluate("state.providerModelsCache.ollama = [{ id: 'qwen3:8b' }]");
+  await page.choose('ai-council-slot-0-model', '__custom__');
+  await page.type('ai-council-slot-0-model-custom', 'cloud-test');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), local.model);
+  await page.choose('ai-council-slot-1-provider', 'ollama');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3:8b');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), local.model);
 });

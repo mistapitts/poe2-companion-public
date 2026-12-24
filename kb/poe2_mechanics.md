@@ -11,7 +11,7 @@
 
 ## Uncut Gems & Skill Scaling
 - Uncut Skill/Support/Spirit Gems can be carved into any eligible gem of that level or lower.
-- Attribute requirements come from all equipped gems and gear combined; you can freely reallocate small travel nodes between Str/Dex/Int at the Hooded One using Gold.
+- Each item and active gem checks its own attribute requirement. Each socketed support adds 5 to the requirement for its colour (red Strength, green Dexterity, blue Intelligence). Reallocate travel nodes with Gold at the Hooded One.
 
 ## Dodge Roll & Boss Telegraphs
 - Spacebar Dodge Roll grants brief invulnerability against standard strikes/projectiles, **NOT** red-flash/unblockable boss slams or ground DoTs.
@@ -25,3 +25,12 @@
 ## Waystones & Atlas Endgame
 - PoE2 maps are called **Waystones** (Tiers 1–16) and are inserted into nodes on the infinite Atlas map.
 - Watch Waystone modifiers carefully—dying in a map can lose the map mechanics/node depending on current patch portals.
+
+## Campaign resistances and rewards
+- Elemental resistance penalties for Acts 1–6 are 0%, −10%, −20%, −30%, −40% and −50%. Endgame applies −60%, so you need 135% total per element to reach the normal 75% cap.
+- Most multi-choice bonuses can be changed for Gold via Passive Tree → Refund Passives → Campaign Character Bonus. Check Venom Draught in game before relying on a refund.
+- For the third Ascendancy use a 10-room Trial of Chaos (area level 65+ or 75+). A 7-room run only grants points 3–4. After ten trials you can continue twice, earning a different Fate fragment for each further success.
+
+## The Runeseeker and other optional quests
+- In Act 4, find the Map Pieces on Isle of Kin, Whakapanu Island, Kedge Bay and Shrike Island. Give all four to Dannig in Kingsmarch, then sail with Makoru to Plunder’s Point. Complete the Expedition and summon Farrow. Return to Kingsmarch for the Verisium Anvil and 300 Verisium. You can then place Farrow in your hideout.
+- Activate 6 Ancient Beacons for Energised Crystals and access to the Temple of Atziri. For Hostile Takeover, speak to Ange in any of your hideouts.

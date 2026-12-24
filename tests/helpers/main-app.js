@@ -258,7 +258,10 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     app: electronApp,
     BrowserWindow,
     Tray,
-    Menu: { buildFromTemplate: (items) => items },
+    Menu: { buildFromTemplate: (items) => {
+      Object.defineProperty(items, 'popup', { value: options => { app.contextMenu = items; options.callback?.(); } });
+      return items;
+    } },
     clipboard: clipboard.api,
     nativeImage: fakeNativeImage,
     ipcMain: {

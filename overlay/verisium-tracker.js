@@ -168,10 +168,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (2/4) — Whakapanu Island',
+    name: 'Act 4 Frayed Map Piece (2/4) — Whakapanu Island',
     zone: 'Whakapanu Island',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from the Petrified Pirate on Whakapanu Island.',
+    detail: 'Loot the Frayed Map Piece from the Petrified Pirate on Whakapanu Island.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -179,10 +179,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (3/4) — Kedge Bay',
+    name: 'Act 4 Ripped Map Piece (3/4) — Kedge Bay',
     zone: 'Kedge Bay',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from Dead Man\'s Chest in Kedge Bay.',
+    detail: 'Loot the Ripped Map Piece from Dead Man\'s Chest in Kedge Bay.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -190,10 +190,10 @@ const VERISIUM_CATALOG = [
     kind: 'map_piece',
     act: 4,
     region: 'Act 4',
-    name: 'Act 4 Torn Map Piece (4/4) — Shrike Island',
+    name: 'Act 4 Ragged Map Piece (4/4) — Shrike Island',
     zone: 'Shrike Island',
     aliases: [],
-    detail: 'Loot the Torn Map Piece from the Corpse Nest on Shrike Island.',
+    detail: 'Loot the Ragged Map Piece from the Corpse Nest on Shrike Island.',
     vaultId: 'v_a4_vault',
   },
   {
@@ -204,7 +204,7 @@ const VERISIUM_CATALOG = [
     name: 'Act 4 Vault — Plunder\'s Point / Deserted Post',
     zone: "Plunder's Point",
     aliases: ['Deserted Post', 'Plunders Point'],
-    detail: 'Turn in all 4 Map Pieces in Kingsmarch and sail to Plunder\'s Point (Deserted Post). Unlocks Weapon Runeforging & Ancient Runes.',
+    detail: 'Give all 4 Map Pieces to Dannig in Kingsmarch, then sail with Makoru to Plunder\'s Point (Deserted Post). Unlocks Weapon Runeforging & Ancient Runes.',
     prerequisiteIds: ['v_a4_isle_of_kin', 'v_a4_whakapanu', 'v_a4_kedge_bay', 'v_a4_shrike_island'],
   },
 
@@ -266,8 +266,8 @@ const FARROW_ACTIVATED_RE =
 
 const FARROW_REGION_COMPLETE_RE = /that's it!\s*the last one!/i;
 
-const FARROW_VAULT_COMPLETE_RE =
-  /(?:and this\.\.\.\s*liquid verisium|good\.\s*now i'll be able to get that out of here|best we get a move on soon|well well\.\.\.\s*none of this is maraketh|i'd say we shouldn't linger too long here|the jungle holds many secrets|so\.\.\.\s*are we done here\?|buried knowledge\.\.\.\s*heh!|so all this just\.\.\.\s*explodes\?|i suppose\.\.\.\s*we could get moving now)/i;
+// Farrow_A4_VerisiumSequence_B2_Wild. Earlier lines occur before the end.
+const FARROW_VAULT_COMPLETE_RE = /^Best we get a move on soon,?\s*eh\??$/i;
 
 const isCharacterSelectOrLoginBoundary = (line) => isLoggedOut(readLogMessage(line));
 
@@ -298,7 +298,7 @@ function parseVerisiumLine(line, currentZone = '') {
   if (!entry) return null;
 
   if (entry.kind === 'vault') {
-    if (FARROW_VAULT_COMPLETE_RE.test(speech)) {
+    if (entry.act === 4 && FARROW_VAULT_COMPLETE_RE.test(speech)) {
       return {
         id: entry.id,
         kind: 'vault',
@@ -359,8 +359,9 @@ function mergeEntryStatus(map, id, nextRec) {
   const prev = map[id];
   const prevRank = STATUS_RANK[prev?.status || 'missing'] ?? 0;
   const nextRank = STATUS_RANK[nextRec?.status || 'missing'] ?? 0;
-  // Never downgrade manual or verified states!
-  if (prev && prevRank > nextRank) return map[id];
+  // A new click can reverse either manual choice. Scans cannot.
+  const manualPair = prevRank >= STATUS_RANK.manual && nextRank >= STATUS_RANK.manual;
+  if (manualPair ? Date.parse(nextRec.updatedAt) < Date.parse(prev.updatedAt) : prevRank > nextRank) return prev;
   map[id] = {
     ...(prev || {}),
     ...nextRec,

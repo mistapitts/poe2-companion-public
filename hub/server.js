@@ -238,7 +238,7 @@ function isKeptSlot(build, playstyle, slot) {
     // dual-wield builds where both weapons have the same class.
     const handName = (off ? 'off' : 'main') + '[- ]?hand';
     kept = kept.replace(/[‘’]/g, "'")
-      .replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to) (?:want to )?(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g, 'keep')
+      .replace(/\b(?:(?:do|can|will|should|would|could|must) not|(?:do|wo|ca|should|would|could|must)n'?t|cannot|never|no need to|not to|not going to) (?:(?:want|plan|intend) to )?(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?:\s+(?:or|and|nor)\s+(?:replace|change|upgrade|improve|swap|switch|trade|sell))*\b/g, 'keep')
       .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
     const released = new RegExp('\\b(?:not|(?:while (?:i |you )?)?(?:replace|change|upgrade|improve|swap|switch|trade|sell)(?: out)?) (?:the |my )?' + handName
       + '\\b|\\b' + handName + ' can (?:go|change)\\b');
@@ -591,7 +591,7 @@ function createLocalHubServer({
     if (Array.isArray(requested)) {
       wanted = requested.filter((mod) => mod && mod.enabled !== false).map((mod) => {
         const text = cleanAllocationText(labelOf(mod));
-        if (mod.tradeStatId && !/^Allocates\s+/i.test(text)) return { ...mod, text };
+        if (mod.tradeStatId && !/^Allocates\s+/i.test(text) && (mod.min != null || mod.max != null || !mod.text)) return { ...mod, text };
         const own = item.mods.find((line) => line.tradeStatId && [line.text, line.template].some((known) => keyOf(known) === keyOf(text)));
         if (/^Allocates\s+(?![\d#]+\s+.*\bsockets?\b)/i.test(text)) {
           const type = own?.type || (/jewel/i.test(item.itemClass) || /^Megalomaniac$/i.test(item.name) ? 'explicit' : 'enchant');
@@ -599,10 +599,10 @@ function createLocalHubServer({
           return { text, tradeStatId: stat?.id };
         }
         const known = resolveTradeStatFilter(mod, trade.statsIndex || null, { category: toTradeCategory(item.itemClass, item.baseType), baseType: item.baseType });
-        if (mod.min !== undefined || mod.max !== undefined) {
+        if (mod.min != null || mod.max != null) {
           return { text, tradeStatId: own?.tradeStatId || known?.id, min: mod.min, max: mod.max };
         }
-        return { text, tradeStatId: own?.tradeStatId || known?.id || null, min: known?.value?.min ?? own?.suggestedMin, max: known?.value?.max ?? own?.suggestedMax };
+        return { text, tradeStatId: mod.tradeStatId || own?.tradeStatId || known?.id || null, min: known?.value?.min ?? own?.suggestedMin, max: known?.value?.max ?? own?.suggestedMax };
       });
     } else if (String(item.rarity).toLowerCase() !== 'unique' && !item.isWaystone) {
       const valued = new Set(evaluateItemCraftAndValue(item).highValueMods.map(({ modIndex }) => modIndex));
@@ -1887,11 +1887,16 @@ function createLocalHubServer({
             item.statlessFallback = Boolean(res?.statlessFallback);
             item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : preUnresolved;
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
-            if (!item.liveListings.length) {
+            if (res?.omittedAnointments?.length) {
+              const prefix = item.liveListings.length ? 'Showing listings' : 'No listings found even';
+              item.tradeSearchNote = prefix + ' without requiring the requested anointment (' + res.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
+              if (item.unresolvedTargetMods.length) item.tradeSearchNote += ' Also check ' + item.unresolvedTargetMods.join(', ') + '.';
+            } else if (!item.liveListings.length) {
               const unresSuffix = item.unresolvedTargetMods.length
                 ? ` Also note: requested mod(s) could not be auto-filtered (${item.unresolvedTargetMods.join('; ')}).`
                 : '';
-              item.tradeSearchNote = `No exact live listings matched right now — click Open Trade Listing ↗ to view or adjust filters.${unresSuffix}`;
+              const missing = res?.requiredNotables?.length ? ' with ' + res.requiredNotables.join(', ') : '';
+              item.tradeSearchNote = `No exact live listings matched${missing} right now — click Open Trade Listing ↗ to view or adjust filters.${unresSuffix}`;
             } else if (item.statlessFallback) {
               item.tradeSearchNote = item.unresolvedTargetMods.length
                 ? `Requested mod(s) could not be filtered on Trade (${item.unresolvedTargetMods.join('; ')}) — showing unfiltered category/price results; verify rolls carefully.`
