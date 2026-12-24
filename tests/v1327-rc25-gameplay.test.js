@@ -836,3 +836,86 @@ test('A drawer reopened during an external Trade handoff stays interactive and o
   assert.equal(look(app.windows[0]).ignoresMouse, false);
   assert.equal(look(app.windows[0]).onTop, true);
 });
+
+test('Auto Price checks later exact sellers before relaxing anointments', async () => {
+  const { entries, searches, price } = market(amulet('Rare', [anoints[1], '+100 to maximum Life']));
+  for (const [i, row] of entries.slice(0, 5).entries()) {
+    const valid = structuredClone(row);
+    valid.id = 'later' + i;
+    valid.listing.price.amount = 100;
+    entries.push(valid);
+  }
+  for (const row of entries.slice(0, 10)) row.item.enchantMods = [];
+  const result = await price();
+  assert.equal(searches.length, 1);
+  assert.equal(result.comparables.length, 5);
+  assert.ok(result.comparables.every(row => row.priceEx === 100));
+});
+
+test('Shopper rejects repriced offers and continues exact Whisper past thirty', async () => {
+  const rows = Array.from({ length: 31 }, (_, i) => uniqueRow(i, { enchantMods: anoints }, i > 0 && i < 30 ? 1 : 0));
+  rows[0].listing.price.amount = 100;
+  const { client, queries } = uniqueMarket([rows]);
+  const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], tradeMode: 'whisper', maxPrice: 25 });
+  assert.deepEqual(result.listings.map(row => row.id), [rows[30].id]);
+  assert.equal(queries.length, 1);
+});
+
+test('Failed later Trade fetches retain the exact query, partial rows and retry IDs', async () => {
+  for (const status of [429, 500]) {
+    const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { enchantMods: anoints }));
+    for (const row of rows.slice(0, 10)) delete row.listing.price;
+    const { client } = uniqueMarket([rows]);
+    const fetchPage = client._fetchJson;
+    let fail = true;
+    client._fetchJson = async (url, ...args) => {
+      if (fail && url.includes('/fetch/' + rows[10].id)) throw Object.assign(new Error('unavailable'), { status });
+      return fetchPage(url, ...args);
+    };
+    const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]] });
+    assert.equal(result.total, 11);
+    assert.deepEqual(result.extraListingIds, [rows[10].id]);
+    assert.match(result.tradeUrl, /query1/);
+    fail = false;
+    const more = await client.fetchMoreUpgradeListings({ ...result, ids: result.extraListingIds });
+    assert.deepEqual(more.listings.map(row => row.id), [rows[10].id]);
+    const item = amulet('Rare', [anoints[1]]);
+    const manual = market(item).client;
+    const parsedItem = await manual.matchItemMods(item);
+    fail = true;
+    manual._fetchJson = async url => url.includes('/fetch/') ? client._fetchJson(url)
+      : { id: 'manual', total: 11, result: rows.map(row => row.id) };
+    for (const row of rows) row.item.frameType = 2;
+    const partial = await manual.search({ parsedItem, selectedMods: parsedItem.mods });
+    assert.equal(partial.total, 11);
+    assert.match(partial.tradeUrl, /manual/);
+    assert.equal(partial.listings.length, 10);
+  }
+});
+
+test('Manual Voices price checks continue past stale socket variants', async () => {
+  const { client } = market(amulet('Rare', []));
+  const line = n => 'Allocates ' + n + ' Sinister Jewel sockets';
+  const parsedItem = await client.matchItemMods({ rarity: 'Unique', name: 'Voices', baseType: 'Diamond', itemClass: 'Jewels',
+    mods: [{ type: 'explicit', text: line(3), template: line('#'), tradeStatId: sockets, values: [3] }] });
+  const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { name: 'Voices', baseType: 'Diamond', explicitMods: [line(i === 10 ? 3 : 5)] }));
+  client._fetchJson = async url => url.includes('/fetch/') ? { result: rows.filter(row => url.includes(row.id)) }
+    : { id: 'voices', total: 11, result: rows.map(row => row.id) };
+  const result = await client.search({ parsedItem, selectedMods: [{ ...parsedItem.mods[0], min: 3, max: 3 }] });
+  assert.deepEqual(result.listings.map(row => row.id), [rows[10].id]);
+});
+
+test('A late non-abort failure cannot close a newer embedded Trade page', async t => {
+  const app = await startMainApp(t, { config: { tradeBrowser: 'in-overlay' } });
+  const open = id => app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/' + id);
+  await open('initial');
+  const win = app.windows.at(-1);
+  let reject;
+  win.loadURL = () => new Promise((resolve, fail) => { reject = fail; });
+  const old = open('old');
+  win.loadURL = async () => {};
+  assert.ok((await open('new')).ok);
+  reject(Object.assign(new Error('reset'), { code: 'ERR_CONNECTION_RESET' }));
+  assert.equal((await old).superseded, true);
+  assert.equal(win.isDestroyed(), false);
+});

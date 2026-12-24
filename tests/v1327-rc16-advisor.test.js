@@ -1100,3 +1100,49 @@ test('Coach shows a single average hit gained from zero even with an older DPS h
   await ask(page, 'Enable the trigger?');
   assert.match(page.el('.coach-sim-receipt').textContent, /Average hit from zero/);
 });
+
+test('Lab and HUD agree near the final act and after returning to town', async t => {
+  for (const [level, zones, act] of [[66, ["Asala's Dream"], 6], [65, ['The Ziggurat Refuge', 'Clearfell'], 7], [92, ['Kingsmarch', 'Clearfell'], 7]]) {
+    const page = await openHero(t, { builds: [savedBuild('Hero', { level })], answers: withLab(), clientLog: '' });
+    await page.receive('overlay:character-updated', { name: 'Hero', level, className: 'Sorceress', identityConfirmed: true });
+    for (const zone of zones) await page.receive('overlay:zone-changed', { zone, initial: false, inSafeZone: true });
+    await refreshLab(page);
+    assert.equal(page.sent('pob:engine-lab-report').at(-1).campaignAct, act);
+    assert.match(page.text('zone-widget-act'), new RegExp('−' + (act - 1) * 10 + '% res'));
+  }
+});
+
+test('Coach uses only the saved local catalog for choices and requests', async t => {
+  const seat = { provider: 'ollama', model: 'qwen3' };
+  const page = await openHero(t, { subTab: 'coach', settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'qwen3',
+    modelCouncil: { enabled: true, slotCount: 2, slots: [seat, seat] } },
+    answers: { 'POST /api/providers/models': { models: [{ id: 'qwen3' }] }, 'POST /api/build/chat': COACH_ANSWERS } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  await page.click('ai-fetch-models-btn');
+  const models = () => page.evaluate("getInlineAvailableCouncilOptions().filter(c => c.provider === 'ollama').map(c => c.model).join()");
+  assert.equal(models(), 'qwen3');
+  await page.type('ai-ollama-url', 'localhost:3333');
+  page.answer('POST /api/providers/models', { models: [] });
+  await page.click('ai-fetch-models-btn');
+  assert.equal(models(), 'qwen3');
+  await page.receive('overlay:open-drawer', { tab: 'build' });
+  await tab(page, 'coach');
+  page.el('build-council-enabled-chk').checked = true;
+  await ask(page, 'Keep Spark?');
+  assert.equal(lastAsked(page)?.useCouncil, true);
+  assert.equal(lastAsked(page).councilSlots[0].model, 'qwen3');
+  await page.evaluate("state._inlineCouncilSlots[0].model = 'missing'; syncInlineBuildCouncilControls()");
+  await ask(page, 'Try a missing model?');
+  assert.equal(page.sent('POST /api/build/chat').length, 1);
+});
+
+test('Superseded Shopper launches restore the listing button', async t => {
+  const page = await openHero(t, { subTab: 'shopper', answers: { 'POST /api/build/advise': oneCrown(),
+    'overlay:open-trade-url': { superseded: true } } });
+  await page.click('build-generate-btn');
+  const button = page.all('.build-trade-btn')[0];
+  const label = button.textContent;
+  await page.click(button);
+  assert.equal(button.textContent, label);
+  assert.equal(button.disabled, false);
+});

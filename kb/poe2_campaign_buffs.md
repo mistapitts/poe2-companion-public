@@ -12,7 +12,7 @@ Tags: act 1, spirit, cold resistance, life, passive points, salvage bench, refor
 - **Candlemass, the Living Rite (Ogham Manor):** +20 Flat Maximum Life (Permanent).
 
 ## Act 2 - Vastiri Desert Permanent Buffs & Ancient Vows
-Zone: Traitor's Passage, Keth, Valley of the Titans, Deshar, The Spires of Deshar
+Zone: Traitor's Passage, Keth, Valley of the Titans, Deshar, The Spires of Deshar, The Ardura Caravan
 Tags: act 2, charm, lightning resistance, passive points, ancient vows, respec
 - **Balbala, the Traitor (Traitor's Passage):** Drops starter Djinn Barya to unlock Trial of the Sekhemas (Ascendancy).
 - **Kabala, Constrictor Queen (Keth):** +2 Weapon Set Passive Skill Points.
@@ -26,7 +26,7 @@ Tags: act 3, permanent buffs, venom draught, stun threshold, ailment threshold, 
 - **Servi's Venom Draught (The Venom Crypts → turn in to Servi):** Stone gives **25% Stun Threshold**, Veil gives **30% Elemental Ailment Threshold** and Clarity gives **25% Mana Regeneration Rate**. Most campaign choices can be changed for Gold via Passive Tree → Refund Passives → Campaign Character Bonus. Check in game whether Venom Draught appears there.
 
 ## Act 3 - Azak Bog, Machinarium, Molten Vault & Aggorat Buffs
-Zone: Jungle Ruins, The Azak Bog, Jiquani's Machinarium, The Molten Vault, Aggorat
+Zone: Jungle Ruins, The Azak Bog, Jiquani's Machinarium, The Molten Vault, Utzaal, Aggorat
 Tags: act 3, spirit, gemrot skull, fire resistance, forgemaster’s bench, passive points
 - **Mighty Silverfist (Jungle Ruins):** +2 Weapon Set Passive Skill Points.
 - **Ignagduk, the Bog Witch (The Azak Bog):** **Gemrot Skull** → **+30 Permanent Maximum Spirit**.
@@ -35,7 +35,7 @@ Tags: act 3, spirit, gemrot skull, fire resistance, forgemaster’s bench, passi
 - **Sacrificial Heart (Utzaal / Aggorat Altar):** +2 Weapon Set Passive Skill Points.
 
 ## Act 4 - Karui Archipelago Permanent Buffs & Tattoos
-Zone: Isle of Kin, Whakapanu Island, Halls of the Dead, Trial of the Ancestors, Eye of Hinekora, Abandoned Prison, Journey's End
+Zone: Isle of Kin, Whakapanu Island, Halls of the Dead, Trial of the Ancestors, Eye of Hinekora, Abandoned Prison, Journey's End, Kingsmarch, Shrike Island, Solitary Confinement, Volcanic Warrens, Arastas
 Tags: act 4, tattoos, mana, flask recovery, passive points, respec
 - **Blind Beast (Isle of Kin):** Optional. Defeat the Blind Beast and exchange its Blank Greater Rune with Dannig for a Greater Rune of your choice. This gives no permanent character bonus.
 - **Shark Fin / Whakapanu Lesson (Whakapanu Island):** Give the fin to Kaimana. **Kaom's Lesson** grants 30% increased Armour, Evasion and Energy Shield. **Rakiata's Lesson** applies 15% of Armour to elemental damage, grants Deflection equal to 12% of Evasion and makes Energy Shield recharge start 12% faster. Change your choice for Gold via Passive Tree → Refund Passives → Campaign Character Bonus.

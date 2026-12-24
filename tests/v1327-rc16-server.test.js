@@ -1187,3 +1187,28 @@ test('Shopper checks stale notable listings and only relaxes replaceable anointm
     }
   }
 });
+
+test('A transient later page limit preserves the exact Shopper card and the next upgrade', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const text = 'Allocates Shattering Daze';
+  const ids = Array.from({ length: 11 }, (_, i) => 'listing00' + i);
+  net.trade = (url, init) => {
+    if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
+    if (url.includes('/search/')) return JSON.parse(init.body).query.name === 'Astramentis'
+      ? json({ id: 'amulet', total: 11, result: ids }) : json({ id: 'boots', total: 1, result: ['boots0001'] });
+    if (url.includes('/fetch/' + ids[10])) throw Object.assign(new Error('rate limit'), { status: 429 });
+    if (url.includes('/fetch/boots')) return json({ result: [{ id: 'boots0001', item: { frameType: 3, name: 'Wanderlust' },
+      listing: { price: { amount: 4, currency: 'exalted' }, fee: 1 } }] });
+    return json({ result: [] });
+  };
+  net.ai = aiJson(planWith([
+    { kind: 'Unique', uniqueName: 'Astramentis', slot: 'Amulet', estimatedCost: '20 ex', targetStats: [text] },
+    { kind: 'Unique', uniqueName: 'Wanderlust', slot: 'Boots', estimatedCost: '5 ex' },
+  ]));
+  const [amulet, boots] = (await instantPlan(call, { budget: '50 ex' })).shoppingOptions.A.items;
+  assert.equal(amulet.tradeSearchStatus, 'partial');
+  assert.match(amulet.tradeSearchNote, /11 matches.*Retry/);
+  assert.ok(amulet.continuationToken);
+  assert.deepEqual(amulet.extraListingIds, [ids[10]]);
+  assert.equal(boots.liveListings[0].id, 'boots0001');
+});

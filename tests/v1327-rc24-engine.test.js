@@ -455,3 +455,51 @@ test('Planner reserves exact matches through Lineage rejection and counts only c
   assert.equal(compatible.counts.addedSupports, 1, JSON.stringify(compatible.skippedSupportDetails));
   assert.match(compatible.skippedSupportDetails[0].reason, /does not work/);
 });
+
+test('Dormant triggers measure the final spell with or without a comparison', { skip }, async () => {
+  for (const installed of [true, false]) {
+    const trigger = { ...group(coc, 'Spark', ...(installed ? ['Comet'] : [])), enabled: false };
+    const xml = buildXml({ groups: [trigger, group('Arc')] });
+    const changes = [edit('toggle', '', 1, true), ...(installed
+      ? [edit('toggle', 'Comet', 1, false), edit('toggle', 'Comet', 1, true)]
+      : [{ ...edit('add', 'Comet'), level: 18 }])];
+    const one = await simulate(xml, changes, { selectedSkillGroups: [1] });
+    const both = await simulate(xml, changes, { selectedSkillGroups: [1, 2] });
+    assert.match(one.perSkill[0].skillName, /Comet/);
+    assert.deepEqual(both.perSkill[0], one.perSkill[0]);
+  }
+});
+
+test('Named activation and preceding edits target the selected duplicate', { skip }, async () => {
+  const xml = buildXml({ groups: [group(coc, 'Spark'), group([coc, 18, false], 'Spark')] });
+  const opts = { selectedSkillGroups: [2] };
+  const on = edit('toggle', coc, 2, true);
+  const named = await simulate(xml, [{ ...on, skillGroupIndex: undefined, skillGroupName: coc + ' → Spark' }], opts);
+  assert.deepEqual(named.perSkill, (await simulate(xml, [on], opts)).perSkill);
+  const pair = buildXml({ groups: [group('Fireball'), { ...group('Fireball'), enabled: false }] });
+  for (const change of [{ action: 'add', gemName: penetration }, { action: 'setlevel', gemName: 'Fireball', level: 25 }]) {
+    const enable = edit('toggle', '', 2, true);
+    const result = await simulate(pair, [{ ...change, skillGroupName: 'Fireball' }, enable], opts);
+    const expected = await simulate(pair, [enable, { ...change, skillGroupIndex: 2 }], opts);
+    assert.ok(expected.perSkill[0].after > 0);
+    assert.deepEqual(result.perSkill, expected.perSkill);
+  }
+});
+
+test('An installed support does not compete for a trigger transfer', { skip }, async () => {
+  const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet')] });
+  const dest = await exportPlan(buildXml({ groups: [group(coc, 'Arc', ['Boundless Energy I', 1])] }), []);
+  const picks = [{ name: 'Boundless Energy I', socketGroupIndex: 1 }, { name: 'Energy Retention', socketGroupIndex: 2 }];
+  for (const order of [picks, [...picks].reverse()]) {
+    const result = merge(dest.fullBuildObj, (await exportPlan(src, order)).addedEntries);
+    assert.equal(result.counts.addedSupports, 1, JSON.stringify(result.skippedSupportDetails));
+    assert.match(result.skippedSupportDetails[0].reason, /already has/);
+  }
+});
+
+test('Recorded endgame applies the final resistance penalty below level 66', { skip }, async () => {
+  const xml = buildXml({ level: 65, groups: [group('Spark')] });
+  const campaign = await engine.simulateItem(xml, { ...ring, waystoneTier: 'campaign', campaignAct: 6 });
+  const endgame = await engine.simulateItem(xml, { ...ring, waystoneTier: 'auto', campaignAct: 7 });
+  assert.equal(endgame.before.fireRes, campaign.before.fireRes - 10);
+});

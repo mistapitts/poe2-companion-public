@@ -253,7 +253,9 @@ function readVerisiumScope(config, scopeKey) {
   const scoped = byScope[scopeKey] || byScope[scopeKey.replace(/[^a-z0-9_|-]+/g, '_')];
   if (scoped && typeof scoped === 'object') return { ...scoped };
   const legacy = config.verisiumProgress;
-  return Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  if (config.legacyVaultOwner !== scopeKey.split('|').pop() && !scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  return records;
 }
 
 // Authentic NPC Farrow lines directly verified in live PoE 2 1.0 Client.txt (matched strictly against extracted envelope payload!)
@@ -369,6 +371,10 @@ function fieldEvidence(id, record) {
 function mergeEntryStatus(map, id, nextRec) {
   nextRec = fieldEvidence(id, nextRec);
   const prev = fieldEvidence(id, map[id]);
+  if (id === 'v_a4_vault' && nextRec?.status === 'expedition') {
+    if (prev?.status === 'manual_off') return (map[id] = nextRec);
+    if (prev?.status === 'manual') return (map[id] = { ...prev, expedition: nextRec });
+  }
   if (prev !== map[id]) map[id] = prev;
   const prevRank = STATUS_RANK[prev?.status || 'missing'] ?? 0;
   const nextRank = STATUS_RANK[nextRec?.status || 'missing'] ?? 0;

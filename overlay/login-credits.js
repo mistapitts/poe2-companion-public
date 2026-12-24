@@ -40,6 +40,11 @@ function progressWithoutCredits(now, before) {
   const next = {
     ...now,
     checkedRewards,
+    uncheckedRewards: [...new Set([...(now.uncheckedRewards || []),
+      ...(before?.uncheckedRewards || []).filter(id => !checkedRewards.includes(id))])],
+    ...(before?.pickupCorrections && { pickupCorrections: { ...before.pickupCorrections, ...now.pickupCorrections } }),
+    pieceOrder: before?.pieceOrder,
+    arrivedAfterIslands: before?.arrivedAfterIslands,
     rewardSources: Object.fromEntries(Object.entries(now.rewardSources || {}).filter(([id]) => checkedRewards.includes(id))),
     visitedZones: before?.visitedZones || [],
     completedDialogueZones: before?.completedDialogueZones || [],
@@ -63,7 +68,7 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
     const progress = { ...config.characterProgress[owner] };
     for (const { patch, moves } of pending.actions) {
       if (moves) {
-        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone', 'optionalDetour']) progress[key] = prior?.[key];
+        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone', 'optionalDetour', 'detourOrder']) progress[key] = prior?.[key];
       } else if (patch?.manualToggle) {
         const id = patch.manualToggle.rewardId;
         for (const key of ['checkedRewards', 'uncheckedRewards']) {

@@ -170,18 +170,19 @@ class TradeBrowserManager {
     try {
       await win.loadURL(url);
     } catch (err) {
-      // An aborted page is only fine when another one was opened in its place (a sign-in, or the next search).
+      if (myLoad !== this._lastLoad) return { superseded: true };
+      // An in-page navigation such as sign-in can abort the original load.
       const isReplaced = win.isDestroyed() ||
-        (err?.code === 'ERR_ABORTED' && (myLoad !== this._lastLoad || this._pagesStarted > startedBefore + 1));
+        (err?.code === 'ERR_ABORTED' && this._pagesStarted > startedBefore + 1);
       if (!isReplaced) {
         win.close();
         return { ok: false, error: `The Trade page could not be loaded (${err?.code || err?.message || 'unknown error'}). Check your internet connection and try again.` };
       }
     }
-    return { ok: true, mode: 'in-overlay', label };
+    return myLoad === this._lastLoad ? { ok: true, mode: 'in-overlay', label } : { superseded: true };
   }
 
-  async openTradeUrl(url, { preference = 'system', bounds = null } = {}) {
+  async openTradeUrl(url, { preference = 'system', bounds = null, logBoundary = null } = {}) {
     if (typeof url !== 'string' || !ALLOWED_TRADE_URL_RE.test(url)) {
       return { ok: false, error: 'Blocked URL: trade links must point to official pathofexile.com/trade2.' };
     }
@@ -203,6 +204,7 @@ class TradeBrowserManager {
       win.focus();
       this.activePopup.openedAt = Date.now();
       this.activePopup.session = session;
+      this.activePopup.logBoundary = logBoundary;
       return this._loadTradePage(win, url, info.label);
     }
 
@@ -254,7 +256,7 @@ class TradeBrowserManager {
           this.activePopup = null;
         }
       });
-      this.activePopup = { mode: 'in-overlay', win, session, openedAt: Date.now() };
+      this.activePopup = { mode: 'in-overlay', win, session, logBoundary, openedAt: Date.now() };
       return this._loadTradePage(win, url, info.label);
     }
 
@@ -297,7 +299,7 @@ class TradeBrowserManager {
 
         const popupRecord = {
           mode: 'external',
-          session,
+          session, logBoundary,
           hwnd: null,
           pid: Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null,
           ownershipVerified: false,
@@ -354,8 +356,10 @@ class TradeBrowserManager {
     }
   }
 
-  async handleTradeActionDetected({ autoClose = true } = {}) {
+  async handleTradeActionDetected({ autoClose = true, action } = {}) {
     const popup = this.activePopup;
+    const boundary = popup?.logBoundary;
+    if (boundary && action?.session === boundary.session && action.logOffset <= boundary.offset) return false;
     const sequence = this._openSequence;
     // A window that has been open for longer is not about this trade any more. It stays open, and stays ours.
     if (!autoClose || !popup || Date.now() - (popup.openedAt || 0) > AUTO_CLOSE_MS) return false;

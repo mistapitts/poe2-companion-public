@@ -212,7 +212,9 @@ function savedVerisiumProgress(scopeKey) {
   const scoped = byScope[scopeKey] || byScope[scopeKey.replace(/[^a-z0-9_|-]+/g, '_')];
   if (scoped && typeof scoped === 'object') return { ...scoped };
   const legacy = state.clientConfig?.verisiumProgress;
-  return Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
+  if (state.clientConfig?.legacyVaultOwner !== scopeKey.split('|').pop() && !scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  return records;
 }
 
 function getVerisiumProgress(scopeKey = getActiveVerisiumScopeKey()) {
@@ -1042,6 +1044,13 @@ function saveAutoCharacter(patch) {
   renderAutoCharacterStrip();
 }
 
+// Near the campaign boundary, use actual progress. A high-level character
+// can already be mapping when the companion first starts recording visits.
+function resistanceAct(character, progress, zoneAct) {
+  if (progress?.visitedZones?.includes('The Ziggurat Refuge') || Number(character?.level) >= 80) return 7;
+  return Math.min(7, Math.max(actRank(zoneAct), actRank(character?.furthestAct)));
+}
+
 function noteReachedAct(act) {
   const cur = state.autoCharacter;
   const rank = actRank(act);
@@ -1373,6 +1382,10 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
 async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {}) {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
   if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
+    if (!patch.manualToggle.checked) {
+      const session = state.clientConfig.guideSession;
+      patch.manualToggle.boundary = { session, offset: await api.guideClickOffset() };
+    }
     unnamedActions.set('reward:' + patch.manualToggle.rewardId, { patch, waiting: state.clientConfig.guideLogPending });
     await persistUnnamedActions();
     return getActiveCharProgress();
@@ -1522,7 +1535,9 @@ function questMove(delta, progress, guide) {
   // On a detour the HUD shows the local objective, even when a different
   // island is still the active main quest. Never award that island's piece.
   const optional = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name));
-  if (delta < 0 && optional && marked.at(-1) === guide.name && (!progress.manualStepOrder || progress.optionalDetour === guide.name)) {
+  const backAtDetour = progress.optionalDetour === guide?.name
+    && (!progress.detourOrder || progress.detourOrder === progress.manualStepOrder);
+  if (delta < 0 && optional && marked.at(-1) === guide.name && (!progress.manualStepOrder || backAtDetour)) {
     const patch = { stepsMarkedDone: marked.slice(0, -1) };
     return { patch, step: guide };
   }
@@ -1543,7 +1558,17 @@ function questMove(delta, progress, guide) {
     : { stepsMarkedDone: marked.slice(0, -1) };
   const shownZone = orderedZones.find(zone => zone.name === shownStep);
   const pickup = shownZone?.questDrops?.find(drop => drop.completedByZone === shownStep)?.checkId;
-  if (delta > 0 && pickup) markChange.confirmedPickups = [...(progress.confirmedPickups || []), pickup];
+  if (delta > 0 && pickup) {
+    markChange.confirmedPickups = [...(progress.confirmedPickups || []), pickup];
+  } else if (delta < 0 && marked.length) {
+    const prior = orderedZones.find(zone => zone.name === marked.at(-1));
+    const id = prior?.questDrops?.find(drop => drop.completedByZone === prior.name)?.checkId;
+    if (id && Object.hasOwn(progress.pickupCorrections || {}, id)) {
+      markChange.restorePickups = [id];
+      markChange.uncheckedRewards = [...(progress.uncheckedRewards || []), id];
+      markChange.confirmedPickups = (progress.confirmedPickups || []).filter(value => value !== id);
+    }
+  }
   const automatic = viewWith({ manualStepOrder: null });
   const isAmongBranches = delta > 0
     ? automatic.openBranchStep && automatic.openBranchStep === shownStep
@@ -1553,12 +1578,16 @@ function questMove(delta, progress, guide) {
   if (delta < 0 && shownStep === 'Arastas') {
     const pieces = orderedZones.filter(zone => zone.act === 4 && zone.questDrops?.some(d => d.completedByZone === zone.name));
     const markedPiece = pieces.find(zone => zone.name === marked.at(-1));
-    const lastPiece = (progress.checkedRewards || []).findLast(id => pieces.some(zone => zone.questDrops.some(d => d.checkId === id)));
-    const prior = markedPiece || pieces.find(zone => lastPiece && zone.questDrops.some(d => d.checkId === lastPiece))
-      || pieces.findLast(zone => progress.completedDialogueZones?.includes(zone.name));
+    const lastPiece = [...(progress.checkedRewards || []), ...(progress.pieceOrder || [])].findLast(id => pieces.some(zone => zone.questDrops.some(d => d.checkId === id)));
+    const lastBoss = progress.completedDialogueZones?.findLast(name => pieces.some(zone => zone.name === name));
+    const checkedPiece = pieces.find(zone => lastPiece && zone.questDrops.some(d => d.checkId === lastPiece));
+    const prior = (progress.pieceOrder?.length && checkedPiece) || markedPiece || checkedPiece || pieces.find(zone => zone.name === lastBoss);
     if (prior) {
-      return { patch: { ...(markedPiece && markChange), manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
+      return { patch: { ...(prior === markedPiece && markChange), manualStepOrder: prior.stepOrder, questProgressOrder: prior.stepOrder, allowQuestRewind: true }, step: prior };
     }
+  }
+  if (delta > 0 && pickup?.startsWith('pickup_weapon_piece_') && automatic.activeCampaignStep?.name === 'Arastas') {
+    return { patch: markChange, step: automatic.activeCampaignStep };
   }
   if (isAmongBranches) return { patch: markChange, step: viewWith(markChange).activeCampaignStep };
 
@@ -1860,8 +1889,8 @@ function renderZoneGuideWidget() {
   const charLvl = Number(state.autoCharacter?.level || 0);
   const isLikelyEndgameFallback = !g && !isHideoutZone && charLvl >= 65;
   const progress = preview ? null : getActiveCharProgress();
-  const reached = progress?.visitedZones?.includes('The Ziggurat Refuge') ? 7 : actRank(state.autoCharacter?.furthestAct);
-  const penaltyAct = Math.min(7, Math.max(Number(g?.act) || 1, preview || state.currentZoneUnconfirmed ? 0 : reached));
+  const penaltyAct = preview || state.currentZoneUnconfirmed ? Number(g?.act) || 1
+    : resistanceAct(state.autoCharacter, progress, g?.act) || 1;
   const actLabel = g?.name === 'The Ziggurat Refuge' ? 'Endgame · −60% res' : g ? (typeof g.act === 'number' ? `Act ${g.act} · ${penaltyAct === 1 ? 0 : "−" + (penaltyAct - 1) * 10}% res` : String(g.act)) : (isHideoutZone ? 'Hideout' : isLikelyEndgameFallback ? 'Endgame Map' : 'Zone');
   $('zone-widget-act').textContent = preview ? `Preview · ${actLabel}` : g?.isEndgameBossMap ? '🔥 CHASE BOSS' : actLabel;
   $('zone-widget-name').textContent = g?.name || zoneName || 'Unknown Zone';
@@ -4494,11 +4523,29 @@ const ollamaUrl = (value = $('ai-ollama-url').value) => String(value || '').trim
 let savedKeyRevision = 0;
 const noLocalChat = 'No local chat models available. Install a chat model and fetch models again.';
 let localDiscovery;
+let savedLocalModels;
+function savedLocalCatalog() {
+  return savedLocalModels?.server === localServerKey(state.hubSettings?.ollamaBaseUrl) ? savedLocalModels.models : null;
+}
+function localModelAvailable(model) {
+  const models = savedLocalCatalog();
+  return !models || models.some(row => ollamaModelKey(row.id) === ollamaModelKey(model));
+}
 function discoverModels(provider, baseUrl, apiKey) {
   const request = localFetch('/api/providers/models', {
     method: 'POST', body: JSON.stringify({ provider, baseUrl, apiKey }),
   });
-  if (provider === 'ollama') localDiscovery = { request, server: localServerKey(baseUrl) };
+  if (provider === 'ollama') {
+    const discovery = { request, server: localServerKey(baseUrl), pending: true };
+    localDiscovery = discovery;
+    const finish = result => {
+      discovery.pending = false;
+      if (discovery === localDiscovery && discovery.server === localServerKey(state.hubSettings?.ollamaBaseUrl)) {
+        savedLocalModels = { server: discovery.server, models: result?.models };
+      }
+    };
+    request.then(finish, () => finish(null));
+  }
   return request;
 }
 function selectedAiModel() {
@@ -4713,8 +4760,11 @@ const CURATED_COUNCIL_MODELS = {
   ollama: ['llama3.2', 'qwen2.5:14b'],
 };
 
-function getSelectableModelsForProvider(providerId, currentModel = '') {
-  if (providerId === 'ollama' && state.providerModelsCache.ollama?.length === 0) return [];
+function getSelectableModelsForProvider(providerId, currentModel = '', inline = false) {
+  const catalog = inline ? savedLocalCatalog() : state.providerModelsCache.ollama;
+  if (providerId === 'ollama' && catalog) {
+    return catalog.map(({ id }) => ollamaModelKey(id) === ollamaModelKey(currentModel) ? currentModel : id);
+  }
   const out = [];
   const seen = new Set();
   const add = (id) => {
@@ -4752,7 +4802,7 @@ function getInlineAvailableCouncilOptions(currentSlot = null) {
   const pushOpt = (provider, model) => {
     const cleanProv = String(provider || '').trim();
     const cleanModel = String(model || '').trim();
-    if (!cleanProv || !cleanModel || (cleanProv === 'ollama' && state.providerModelsCache.ollama?.length === 0)) return;
+    if (!cleanProv || !cleanModel || (cleanProv === 'ollama' && !localModelAvailable(cleanModel))) return;
     const key = `${cleanProv}::${cleanModel}`;
     const identity = cleanProv === 'ollama' ? ollamaModelKey(key) : key;
     if (seen.has(identity)) return;
@@ -4767,7 +4817,7 @@ function getInlineAvailableCouncilOptions(currentSlot = null) {
     const st = state.hubSettings?.keyStatus?.[p.id];
     const hasAccess = p.id === 'ollama' || Boolean(st?.hasKey);
     if (hasAccess || p.id === state.hubSettings?.aiProvider) {
-      for (const m of getSelectableModelsForProvider(p.id, st?.model || p.defaultModel).slice(0, 6)) {
+      for (const m of getSelectableModelsForProvider(p.id, st?.model || p.defaultModel, true).slice(0, 6)) {
         pushOpt(p.id, m);
       }
     }
@@ -4836,7 +4886,9 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
-    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) slotObj.model = '';
+    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) {
+      slotObj.model = editedLocalSeats.has(i) ? draft.model : '';
+    }
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
   }
@@ -4891,8 +4943,9 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         const nextProv = pSel.value;
         if (nextProv === 'ollama') editedLocalSeats.add(i);
         else editedLocalSeats.delete(i);
-        const nextModel = defaultModelForProvider(nextProv);
-        const nextModels = getSelectableModelsForProvider(nextProv, nextModel);
+        const preferred = defaultModelForProvider(nextProv);
+        const nextModels = getSelectableModelsForProvider(nextProv, preferred);
+        const nextModel = nextModels.includes(preferred) ? preferred : nextModels[0] || '';
         mSel.innerHTML = [
           ...nextModels.map((m) => `<option value="${escapeHtml(m)}"${m === nextModel ? ' selected' : ''}>${escapeHtml(m)}</option>`),
           `<option value="__custom__">Custom model ID…</option>`,
@@ -4955,8 +5008,8 @@ function syncInlineBuildCouncilControls({ resetFromSettings = false } = {}) {
       const curVal = `${s.provider}::${s.model}`;
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;';
-      const unavailable = s.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0;
-      const modelOptionsHtml = (unavailable ? '<option value="" selected disabled>No local chat models available</option>' : '') + choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+      const unavailable = s.provider === 'ollama' && !localModelAvailable(s.model);
+      const modelOptionsHtml = (unavailable ? '<option value="" selected disabled>Local model unavailable</option>' : '') + choices.map((c) => `<option value="${escapeHtml(c.value)}"${c.value === curVal ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
       row.innerHTML = `
         <span class="small muted" style="min-width:44px;">Slot ${i + 1}:</span>
         <select id="build-council-slot-${i}-model" style="width:auto;max-width:240px;padding:2px 6px;font-size:11px;">${modelOptionsHtml}</select>
@@ -5029,19 +5082,32 @@ async function saveAiSettings() {
   const isLatestSave = takeTicket('ai-direct-save');
   const address = ollamaUrl();
   const chosenProvider = $('ai-provider-select').value;
-  const localSetup = chosenProvider === 'ollama' || editedLocalSeats.size > 0;
-  const serverEdited = localSetup && isEdited('ai-ollama-url');
+  const isCouncilEdited = isEdited('ai-council-settings-details');
+  const savedCouncil = state.hubSettings?.modelCouncil;
+  const council = isCouncilEdited ? collectModelCouncilFromEditor() : savedCouncil;
+  const activeSeats = council?.slots?.slice(0, council.slotCount) || [];
+  const selectedSeats = [...editedLocalSeats].filter(i => activeSeats[i]?.provider === 'ollama');
+  if (isCouncilEdited) {
+    for (const i of editedLocalSeats) {
+      if (i >= council.slotCount && savedCouncil?.slots?.[i]) council.slots[i] = savedCouncil.slots[i];
+    }
+  }
+  const server = localServerKey(address);
+  const savedServer = localServerKey(state.hubSettings?.ollamaBaseUrl);
+  const pending = localDiscovery?.pending && localDiscovery.server === server;
+  // An empty test server must not prevent unrelated cloud changes.
+  const isEditedAddress = isEdited('ai-ollama-url');
+  const usableAddress = isEditedAddress && (pending || state.providerModelsCache.ollama?.length !== 0);
+  const localSetup = chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress;
+  const serverEdited = localSetup && isEditedAddress;
   let catalog = localSetup && state.providerModelsCache.ollama;
   const pickedDefault = isEdited('ai-model-select');
   const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
   const localDefaultWasActive = state.hubSettings?.aiProvider === 'ollama';
-  const server = localServerKey(ollamaUrl());
-  const savedServer = localServerKey(state.hubSettings?.ollamaBaseUrl);
   // Editing only the spelling of the address is a no-op for model choices.
   if (serverEdited && server === savedServer && !isEdited('ai-model-select') && !isEdited('ai-council-settings-details')
       && !AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-model'))) catalog = null;
   const isPlatformEdited = (serverEdited && chosenProvider === 'ollama') || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
-  const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
   for (const fk of AI_FEATURES) {
     const override = {};
@@ -5053,10 +5119,7 @@ async function saveAiSettings() {
     if (Object.keys(override).length) aiFeatureOverrides[fk] = override;
   }
 
-  const savedCouncil = state.hubSettings?.modelCouncil;
-  const council = isCouncilEdited ? collectModelCouncilFromEditor() : savedCouncil;
-  const selectedFeatures = AI_FEATURES.filter(key => aiFeatureOverrides[key]?.model);
-  const selectedSeats = [...editedLocalSeats];
+  const selectedFeatures = AI_FEATURES.filter(key => aiFeatureOverrides[key]?.provider === 'ollama');
   const endSentEdits = noteSentEdits('ai-direct-panel');
   // Only what the player changed: the rest of the form can show something older than what is saved.
   const patch = {
@@ -5071,7 +5134,7 @@ async function saveAiSettings() {
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
     ...(isCouncilEdited ? { modelCouncil: council } : {}),
   };
-  if (catalog || selectedSeats.length || (serverEdited && server !== savedServer)) {
+  if (catalog || selectedSeats.length || (localSetup && pending) || (serverEdited && server !== savedServer)) {
     const wanted = [
       chosenProvider === 'ollama' ? selectedAiModel() : state.hubSettings?.keyStatus?.ollama?.model,
       ...AI_FEATURES.map(key => {
@@ -5079,16 +5142,17 @@ async function saveAiSettings() {
         return chosenProvider === 'ollama' ? $('ai-ov-' + key + '-model').value
           : (override?.provider || state.hubSettings.aiProvider) === 'ollama' ? override?.model : '';
       }),
-      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model),
+      ...activeSeats.filter(slot => slot.provider === 'ollama').map(slot => slot.model),
     ];
     const known = new Set(catalog?.map(m => ollamaModelKey(m.id)));
-    if (!catalog || (catalog.length && wanted.some(model => model && !known.has(ollamaModelKey(model))))) {
+    const needsDiscovery = !catalog || (catalog.length && wanted.some(model => model && !known.has(ollamaModelKey(model))));
+    if (pending || needsDiscovery) {
       // A later Fetch Models supersedes this discovery, even at the same address.
       if (chosenProvider === 'ollama') {
         state._modelFetchSeq = (state._modelFetchSeq || 0) + 1;
         $('ai-fetch-models-btn').disabled = false;
       }
-      let request = discoverModels('ollama', address, '__KEEP__');
+      let request = pending && catalog ? localDiscovery.request : discoverModels('ollama', address, '__KEEP__');
       while (true) {
         const result = await request.catch(() => null);
         if (!isLatestSave()) return;
@@ -5117,6 +5181,7 @@ async function saveAiSettings() {
   }
   await saveHubSettings(patch);
   if (!isLatestSave()) return;
+  if (catalog || (serverEdited && server !== savedServer)) savedLocalModels = { server, models: catalog || null };
   savedKeyRevision++;
   endSentEdits();
   if (!isEdited('ai-council-settings-details')) editedLocalSeats.clear();
@@ -5136,9 +5201,11 @@ async function saveAiSettings() {
   }
   fillAiSetup({ reloadModels: false });
   const { aiProvider, aiModel } = state.hubSettings;
+  const skippedAddress = !serverEdited && server !== savedServer && isEditedAddress;
   const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
     && !catalog.some(m => ollamaModelKey(m.id) === ollamaModelKey(previousDefault));
   $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
+    + (skippedAddress ? '. The local server had no chat models. Its address was left unchanged.' : '')
     + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
   $('ai-setup-status').classList.remove('hidden');
   showToast('AI Settings Saved', `${aiProvider} · ${aiModel}`);
@@ -6672,6 +6739,7 @@ async function init() {
       api,
       state,
       hubFetch: localFetch,
+      resistanceAct, localModelAvailable, savedLocalCatalog,
       showToast,
       copyText, addMessageCopyButtons,
       renderCleanMarkdown,
@@ -6828,7 +6896,7 @@ async function init() {
   }
 
   function fillTutorialChoices() {
-    $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2);
+    $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2) !== Boolean(state.clientConfig?.autoStartPending);
     fillSlimMode('tut');
     syncTutorialAiMode();
   }
@@ -6836,7 +6904,8 @@ async function init() {
   // Every choice on page 1 is saved at once, so turning the page cannot lose it.
   async function saveTutorialChoice(patch) {
     try {
-      await saveClientConfig(patch);
+      const saved = await saveClientConfig(patch);
+      if (saved.autoStartFailed) showToast('Auto-Start Pending', 'Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.');
     } catch (err) {
       showToast('Setting Not Saved', err.message);
     }
@@ -8065,8 +8134,12 @@ async function init() {
         allZ, cur, doneZ.name, isOptional ? [] : (ev.completedPrerequisites || []),
       );
       if (!questPatch) return;
-      if (!ev.initial) questPatch.confirmedPickups = (doneZ.questDrops || [])
-        .filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
+      if (!ev.initial) {
+        questPatch.logOffset = ev.logOffset;
+        questPatch.logSession = ev.session;
+        questPatch.confirmedPickups = (doneZ.questDrops || [])
+          .filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
+      }
 
       let targetZ = isOptional ? null : findCampaignZoneByName(ev.nextZone, allZ);
       if (targetZ && (typeof targetZ.stepOrder !== 'number' || OPTIONAL_BRANCH_ZONE_KEYS.has(targetZ.name.toLowerCase()))) targetZ = null;

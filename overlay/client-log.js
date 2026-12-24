@@ -845,6 +845,7 @@ class ClientLogWatcher extends EventEmitter {
     let loggedOut = false;
     let zone = '';
     const earned = [];
+    const endedVisits = [];
     let earnedBeforeLogin = 0;
     let isEnglish = null; // as far as the latest line tells
 
@@ -872,7 +873,7 @@ class ClientLogWatcher extends EventEmitter {
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
         if (!initial && player && this._visits.length) {
           const batch = this._visits.filter(v => loggedOut || v.offset >= (previousVisit ?? 0));
-          if (batch.length) this.emit('visits-ended', { player, batch, endedAt: Date.parse(this._lastTime) || 0 });
+          if (batch.length) endedVisits.push({ player, batch, endedAt: Date.parse(this._lastTime) || 0 });
         }
         if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
         this._boundary = this._lineBoundary(bytes.subarray(start, end), byteOffset + end, message);
@@ -927,13 +928,15 @@ class ClientLogWatcher extends EventEmitter {
       const whisper = parseWhisperLine(line);
       if (whisper) this.emit('whisper', whisper);
       const tradeAction = parseOutgoingTradeActionLine(line);
-      if (tradeAction) this.emit('trade-action', tradeAction);
+      if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + end, session: this.guideSession });
 
       const characterName = this.character?.name || '';
       for (const [type, event] of [['verisium', parseVerisiumLine(line, here)], ['quest-progress', questEvent]]) {
         if (!event) continue;
-        earned.push({ type, event: { ...event, characterName, unverifiedCharacter: !characterName } });
-        this._rewards.push({ type, event });
+        const credit = event.kind === 'quest-complete'
+          ? { ...event, logOffset: byteOffset + end, session: this.guideSession } : event;
+        earned.push({ type, event: { ...credit, characterName, unverifiedCharacter: !characterName } });
+        this._rewards.push({ type, event: credit });
       }
     }
 
@@ -943,6 +946,11 @@ class ClientLogWatcher extends EventEmitter {
     const resumed = this._interrupted;
     this._interrupted = false;
     const login = { otherPlayers: this._player.notPlaying, strangers: this._player.strangers, since: this._loginSince };
+    // Only a returning name can retire a prior character in this read.
+    // Send everyone else's visits before the login reset, as usual.
+    const sameOwner = name => now && name?.toLowerCase() === now.name.toLowerCase();
+    for (const visit of endedVisits) if (!sameOwner(visit.player)) this.emit('visits-ended', visit);
+    let retired = false;
     if (!now && (resumed || before || unnamedReason || (loggedOut && !initial))) {
       this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
@@ -951,8 +959,10 @@ class ClientLogWatcher extends EventEmitter {
       const levels = this._levelsSeen.filter(({ name }) => name === now.name);
       this._levelsSeen = this._levelsSeen.filter(({ name }) => name !== now.name);
       this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: [...this._zones],
+        discardRetiredCredits: () => { retired = true; },
         ...(resumed && !newlyNamed && { resumedFrom: previousVisit ?? 0 }), ...login });
     }
+    for (const visit of endedVisits) if (!retired && sameOwner(visit.player)) this.emit('visits-ended', visit);
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
@@ -965,7 +975,10 @@ class ClientLogWatcher extends EventEmitter {
         ? this._visits.filter(v => v.offset >= (previousVisit ?? 0)) : [];
       this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
-    for (const { type, event } of earned) this.emit(initial ? 'startup-book' : type, event);
+    for (const [i, { type, event }] of earned.entries()) {
+      if (retired && i < earnedBeforeLogin && sameOwner(event.characterName)) continue;
+      this.emit(initial ? 'startup-book' : type, event);
+    }
     // An English game is only worth a word after another language.
     if (isEnglish !== null && isEnglish !== this._isToldEnglish) {
       this._isToldEnglish = isEnglish;

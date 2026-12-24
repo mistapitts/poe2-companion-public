@@ -607,8 +607,9 @@ class KnowledgeBase {
         const notes = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md' && !isEndgameNote(note));
         const places = notes.flatMap(note => (note.zone || '').toLowerCase().split(/,\s*/))
           .filter(place => place && effectiveQuery.toLowerCase().includes(place));
+        const singleSource = /\b(?:boss|quest|encounter)\b/i.test(effectiveQuery) && !/\b(?:or|either)\b/i.test(effectiveQuery);
         const sources = notes.map(note => ({ ...note, body: note.body.split('\n').filter(line =>
-          (!places.length || places.some(place => line.toLowerCase().includes(place))) && rewards.some(re => re.test(line))).join('\n') }))
+          (!places.length || places.some(place => line.toLowerCase().includes(place))) && (singleSource ? rewards.every(re => re.test(line)) : rewards.some(re => re.test(line)))).join('\n') }))
           .filter(note => note.body);
         if (sources.length && holdsAnswer(sources) && rewards.every(re => sources.some(note => re.test(note.body)))) return sources;
         if (places.length || rewards.length > 1) return [];

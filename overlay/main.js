@@ -326,6 +326,8 @@ function completeClientConfig(saved) {
       : defaults.dangerFilters,
     characterProgress: { ...(saved.characterProgress || {}) },
     verisiumProgress: mergeVerisiumMaps(saved.verisiumProgress),
+    ...(saved.verisiumProgress?.v_a4_vault && saved.autoCharacter?.name && !saved.legacyVaultOwner
+      ? { legacyVaultOwner: getVerisiumScopeKey('', saved.autoCharacter.name).split('|').pop() } : {}),
     verisiumProgressByScope: Object.fromEntries(Object.entries(saved.verisiumProgressByScope || {})
       .map(([key, records]) => [key, mergeVerisiumMaps(records)])),
     hudLayout: {
@@ -1722,6 +1724,11 @@ function recoverPage(reason) {
   mainWindow.webContents.reload();
 }
 
+function logClickBoundary() {
+  try { return { session: logWatcher.guideSession, offset: fs.statSync(logWatcher.filePath).size }; }
+  catch { return null; }
+}
+
 let appliedAutoStart;
 let portableRefreshPending = false;
 function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
@@ -1773,7 +1780,6 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
       if (enabled && Array.isArray(launchItems)) {
         const item = registeredItem({ launchItems, openAtLogin });
         if (!item || item.enabled === false) {
-          if (item) appliedAutoStart = true;
           return false;
         }
       }
@@ -1834,12 +1840,14 @@ function updateTrayStatusMenu() {
     { label: 'Settings', click: drawer('settings') },
     { type: 'separator' },
     {
-      label: 'Auto-Start With Windows (Idle Until PoE 2 Opens)',
+      label: cfg.autoStartPending ? 'Auto-Start With Windows (Pending)' : 'Auto-Start With Windows (Idle Until PoE 2 Opens)',
       type: 'checkbox',
-      checked: Boolean(cfg.autoStartWithPoe2),
+      checked: Boolean(cfg.autoStartWithPoe2) !== Boolean(cfg.autoStartPending),
       click: (item) => {
         const next = saveClientConfig({ autoStartWithPoe2: Boolean(item.checked) });
-        syncSavedSettings(next, true);
+        if (syncSavedSettings(next, true) === false) {
+          tellWhenVisible({ title: 'Auto-Start Pending', detail: 'Windows could not apply Auto-Start. Check Startup Apps and permissions. The app will retry.' });
+        }
         updateTrayStatusMenu();
       },
     },
@@ -1912,7 +1920,7 @@ async function initializeAcceptedServices(cfg) {
     });
   }
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
-  appliedAutoStart = Boolean(cfg.autoStartWithPoe2);
+  appliedAutoStart = !cfg.autoStartPending && Boolean(cfg.autoStartWithPoe2);
   syncSavedSettings(cfg, true);
   await startEmbeddedLocalApi();
   winInput.cancelShutdown();
@@ -2005,7 +2013,7 @@ async function initializeAcceptedServices(cfg) {
       ...(!logWatcher.currentZone && (initial || reason === 'source-lost' || reason === 'character-select') && { clearZone: true }) };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
-  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [], resumedFrom }) => {
+  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [], resumedFrom, discardRetiredCredits }) => {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
     otherPlayersOfLogin.clear();
     noteOtherPlayers({ otherPlayers, since });
@@ -2015,6 +2023,7 @@ async function initializeAcceptedServices(cfg) {
       pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
       const { guideEdits, guideAssignment } = loadClientConfig();
       const owner = ch.name.toLowerCase();
+      discardRetiredCredits?.();
       // Queued credits from the retired character predate this new login.
       pendingRendererEvents = pendingRendererEvents.filter(({ channel, payload }) => {
         const player = channel === 'overlay:zone-changed' ? payload?.player
@@ -2056,11 +2065,11 @@ async function initializeAcceptedServices(cfg) {
     diagLog?.record('log', 'quest:progress', { kind: ev?.kind, zone: ev?.completedZone || ev?.zone, rewardId: ev?.rewardId || null });
     dispatchToRenderer('overlay:quest-progress', ev);
   });
-  logWatcher.on('trade-action', () => {
+  logWatcher.on('trade-action', (action) => {
     diagLog?.record('log', 'trade:action-detected');
     const cur = loadClientConfig();
     if (cur.autoCloseTradePopup !== false) {
-      tradeBrowser.handleTradeActionDetected({ autoClose: true }).catch(() => {});
+      tradeBrowser.handleTradeActionDetected({ autoClose: true, action }).catch(() => {});
     }
   });
   await logWatcher.start();
@@ -2260,6 +2269,7 @@ function registerAcceptedRuntimeIpc() {
 
     const checkedSet = new Set(Array.isArray(prev.checkedRewards) ? prev.checkedRewards : []);
     const uncheckedSet = new Set(Array.isArray(prev.uncheckedRewards) ? prev.uncheckedRewards : []);
+    const corrections = { ...prev.pickupCorrections };
     const sources = { ...(prev.rewardSources && typeof prev.rewardSources === 'object' ? prev.rewardSources : {}) };
 
     // Explicit manual toggle (always wins)
@@ -2268,16 +2278,24 @@ function registerAcceptedRuntimeIpc() {
       if (patch.manualToggle.checked) {
         checkedSet.add(rid);
         uncheckedSet.delete(rid);
+        delete corrections[rid];
         sources[rid] = 'manual';
       } else {
         checkedSet.delete(rid);
         uncheckedSet.add(rid);
+        if (rid.startsWith('pickup_')) corrections[rid] = patch.manualToggle.boundary || null;
         delete sources[rid];
       }
     }
 
     // Only fresh evidence for this branch can supersede an earlier correction.
-    for (const id of patch.confirmedPickups || []) uncheckedSet.delete(id);
+    for (const id of patch.restorePickups || []) uncheckedSet.add(id);
+    for (const id of patch.confirmedPickups || []) {
+      const click = corrections[id];
+      if (click && patch.logSession === click.session && patch.logOffset <= click.offset) continue;
+      if (uncheckedSet.delete(id) && patch.guideMove) corrections[id] ??= null;
+      if (patch.logOffset != null) delete corrections[id];
+    }
 
     // Auto-check rewards from PoB2 or Client.txt (never overrides explicit manual uncheck or re-labels existing sourceless manual checks!)
     if (Array.isArray(patch.autoAddRewards)) {
@@ -2317,8 +2335,34 @@ function registerAcceptedRuntimeIpc() {
       rewardSources: sources,
     };
 
-    if (patch.optionalDetour) nextEntry.optionalDetour = patch.optionalDetour;
-    else if (patch.manualStepOrder !== undefined || patch.stepsMarkedDone) delete nextEntry.optionalDetour;
+    // Latest visits are reordered on every detour. Keep the route into Arastas
+    // separately so a return to an island cannot undo the hand-in.
+    const route = nextEntry.visitedZones;
+    const arrival = route.indexOf('Arastas');
+    if (arrival >= 0) {
+      const prior = prev.visitedZones || [];
+      const first = prior.indexOf('Arastas');
+      const islands = ['Volcanic Warrens', 'Solitary Confinement', 'Shrike Island'];
+      const afterPieces = (list, at) => islands.every(name => list.indexOf(name) >= 0 && list.indexOf(name) < at);
+      if (afterPieces(route, arrival) || afterPieces(prior, first)) nextEntry.arrivedAfterIslands = true;
+    }
+    const pickup = patch.manualToggle?.rewardId;
+    const pieces = new Set(prev.pieceOrder || []);
+    for (const id of [pickup, ...(patch.confirmedPickups || [])]) {
+      if (!id?.startsWith('pickup_weapon_piece_')) continue;
+      pieces.delete(id);
+      if (!uncheckedSet.has(id)) pieces.add(id);
+    }
+    if (pieces.size || prev.pieceOrder) nextEntry.pieceOrder = [...pieces];
+    if (Object.keys(corrections).length) nextEntry.pickupCorrections = corrections;
+    else delete nextEntry.pickupCorrections;
+    if (patch.optionalDetour) {
+      nextEntry.optionalDetour = patch.optionalDetour;
+      nextEntry.detourOrder = prev.manualStepOrder;
+    } else if (patch.stepsMarkedDone && !patch.stepsMarkedDone.includes(prev.optionalDetour)) {
+      delete nextEntry.optionalDetour;
+      delete nextEntry.detourOrder;
+    }
     if (typeof patch.questProgressOrder === 'number') {
       nextEntry.questProgressOrder = patch.allowQuestRewind
         ? patch.questProgressOrder
@@ -2347,30 +2391,32 @@ function registerAcceptedRuntimeIpc() {
     const isFromPlayerOrPob = patch.manualToggle || patch.allowQuestRewind || patch.autoAddSource === 'pob2';
     if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
 
-    const nextEntry = applyProgressPatch(prev, patch);
+    if (patch.manualToggle && !patch.manualToggle.checked) patch.manualToggle.boundary ??= logClickBoundary();
     const session = logWatcher?.guideSession;
     const action = patch.guideMove ? { moves: [patch.guideMove], patch } : { patch };
     const assignment = session && (patch.manualToggle || patch.guideMove)
       && assignGuideEdits(curCfg, { session, actions: [action] }, safeKey, patch, session);
+    const nextEntry = assignment?.characterProgress?.[safeKey] || applyProgressPatch(prev, patch);
     const saved = saveClientConfig(assignment ? { ...assignment, guideEdits: curCfg.guideEdits }
       : { characterProgress: { [safeKey]: nextEntry } });
     return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
   });
   function toggleRecord(cur, entryId, checked, reset) {
-    if (reset || checked === null) {
+    const field = entryId === 'v_a4_vault' && (cur[entryId]?.status === 'expedition' ? cur[entryId] : cur[entryId]?.expedition);
+    if (field && !checked) {
+      cur[entryId] = field;
+    } else if (reset || checked === null) {
       delete cur[entryId];
     } else {
       cur[entryId] = checked
-        ? { status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
+        ? { ...(field && { expedition: field }), status: 'manual', source: 'user', evidence: 'Marked unlocked by you', updatedAt: new Date().toISOString() }
         : { status: 'manual_off', source: 'user', evidence: "Unchecked by you (won't auto-recheck)", updatedAt: new Date().toISOString() };
     }
   }
 
   // Capture bytes already written when the player clicks, independently
   // of how far the asynchronous poll or the settings save has got.
-  ipcMain.handle('guide:click-offset', () => {
-    try { return fs.statSync(logWatcher.filePath).size; } catch { return null; }
-  });
+  ipcMain.handle('guide:click-offset', () => logClickBoundary()?.offset ?? null);
   // Assign the entire queue and its undo information in one settings write.
   // A second level-up or an old renderer cannot apply the same relative move twice.
   ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatch }) => {
@@ -2469,7 +2515,7 @@ function registerAcceptedRuntimeIpc() {
     const pref = cur.tradeBrowser || 'system';
     suppressBlurCloseUntil = Date.now() + 2500;
     const generation = focusCheckGen;
-    const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea });
+    const res = await tradeBrowser.openTradeUrl(url, { preference: pref, bounds: overlayArea, logBoundary: logClickBoundary() });
     if (generation === focusCheckGen && res?.ok && res.mode !== 'in-overlay' && mainWindow && !mainWindow.isDestroyed()) {
       externalTradeHandoff = true;
       suppressBlurCloseUntil = Date.now() + 2500;

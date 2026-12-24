@@ -557,6 +557,8 @@ test('Weapon checkboxes retain the Kingsmarch hand-in and Back follows the last 
   assert.equal(view(page), 'Arastas');
   await page.evaluate('nudgeQuestStep(-1)');
   assert.equal(view(page), 'Solitary Confinement');
+  await next(page);
+  assert.equal(view(page), 'Arastas');
 });
 
 test('Resistance follows recorded acts through character changes and level 66', async t => {
@@ -621,4 +623,134 @@ test('An Act 6 step confirmation can correct an unchecked cocoon', async t => {
   await next(page);
   assert.equal(view(page), "Doryani's Dream");
   assert.ok(!progress(page).uncheckedRewards.includes('pickup_asala_s_cocoon'));
+});
+
+const pieceId = 'pickup_weapon_piece_isle_of_kin';
+const matiki = logLine('Matiki: My thanks to you.');
+const uncheckPiece = page => page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_isle_of_kin', checked: false } })");
+const back = page => page.evaluate('nudgeQuestStep(-1)');
+
+test('A final boss line in a live poll stays off a recreated character', async t => {
+  const page = await openPage(t, { clientLog: logText(login(), enter('Volcanic Warrens'), levelUp('Hero', 44)) });
+  const fresh = logText(login(), enter('The Riverbank'), levelUp('Hero', 2)).replaceAll('10:00:00', '10:02:00');
+  fs.appendFileSync(page.app.logPath, logText(matiki) + fresh);
+  await refresh(page);
+  assert.equal(page.app.readConfig().archivedProgress.at(-1).level, 44);
+  assert.deepEqual(progress(page).visitedZones, ['The Riverbank']);
+  assert.ok(!progress(page).completedDialogueZones?.length);
+  assert.equal(view(page), 'The Riverbank');
+});
+
+test('A buffered boss line cannot reverse a newer correction, and Back restores a re-confirmed pickup', async t => {
+  const page = await openPage(t, { config: configAt(31.5), clientLog: logText(login(), enter('Volcanic Warrens'), levelUp('Hero', 47)) });
+  fs.appendFileSync(page.app.logPath, logText(matiki));
+  await uncheckPiece(page);
+  await refresh(page);
+  assert.ok(progress(page).uncheckedRewards.includes(pieceId));
+  assert.equal(view(page), 'Volcanic Warrens');
+  await next(page);
+  assert.equal(view(page), 'Shrike Island');
+  await back(page);
+  assert.ok(progress(page).uncheckedRewards.includes(pieceId));
+  assert.equal(view(page), 'Volcanic Warrens');
+  await refresh(page, matiki);
+  assert.equal(view(page), 'Shrike Island');
+});
+
+test('A provisional party credit restores the prior manual correction', async t => {
+  const config = { characterProgress: { friend: { uncheckedRewards: [pieceId] } } };
+  const page = await openPage(t, { config, clientLog: playing });
+  await refresh(page, login(), enter('Volcanic Warrens'), levelUp('Friend', 47), matiki);
+  assert.ok(!page.app.readConfig().characterProgress.friend.uncheckedRewards.includes(pieceId));
+  await refresh(page, levelUp('Hero', 45));
+  assert.ok(page.app.readConfig().characterProgress.friend.uncheckedRewards.includes(pieceId));
+  assert.ok(progress(page).completedDialogueZones.includes('Volcanic Warrens'));
+});
+
+test('Back after advancing past a pinned detour undoes only the detour', async t => {
+  const config = configAt(26);
+  config.characterProgress.hero.manualStepOrder = 26;
+  const page = await openPage(t, { config, clientLog: logText(login(), enter('The Azak Bog'), levelUp('Hero', 44)) });
+  const before = view(page);
+  await next(page);
+  await next(page);
+  await back(page);
+  assert.equal(view(page), before);
+  await back(page);
+  assert.equal(view(page), before);
+  assert.ok(!progress(page).stepsMarkedDone.includes('The Azak Bog'));
+});
+
+test('Act 4 remembers island order, manual Shrike credit and the return to Arastas', async t => {
+  for (const manual of [true, false]) {
+    const config = configAt(34.4);
+    config.characterProgress.hero.completedDialogueZones = ['Solitary Confinement', 'Volcanic Warrens'];
+    const page = await openPage(t, { config, clientLog: logText(login(), enter('Solitary Confinement'), enter('Volcanic Warrens'),
+      enter('Shrike Island'), levelUp('Hero', 47)) });
+    if (manual) await tick(page, 'pickup_weapon_piece_shrike_island');
+    else await next(page);
+    await refresh(page, enter('Kingsmarch'), enter('Arastas'));
+    assert.match(page.text('zone-widget-body'), /The Search · Completed/);
+    await refresh(page, enter('Shrike Island'), enter('Kingsmarch'));
+    assert.match(page.text('zone-widget-body'), /The Search · Completed/);
+    await back(page);
+    assert.equal(view(page), 'Shrike Island');
+    await next(page);
+    assert.equal(view(page), 'Arastas');
+  }
+  const config = configAt(34.4);
+  config.characterProgress.hero.completedDialogueZones = ['Solitary Confinement', 'Shrike Island', 'Volcanic Warrens'];
+  const page = await openPage(t, { config, clientLog: logText(login(), enter('Arastas'), levelUp('Hero', 47)) });
+  await back(page);
+  assert.equal(view(page), 'Volcanic Warrens');
+});
+
+test('Correcting the Anvil hand-in preserves Farrow, and an alt does not inherit a legacy voyage', async t => {
+  const config = { verisiumProgress: { v_a4_vault: { status: 'visited', source: 'clientlog' } } };
+  const page = await openPage(t, { config, clientLog: logText(login(), enter("Plunder's Point"), levelUp('Hero', 50)) });
+  await page.receive('overlay:open-drawer', { tab: 'guide' });
+  await page.click('.guide-subtab-btn[data-guide-sub="verisium"]');
+  await refresh(page, login(), enter('Clearfell'), levelUp('Alt', 6));
+  await page.evaluate('renderPoE2GuideView()');
+  assert.match(page.text('guide-accordion'), /0 \/ 5/);
+  await refresh(page, login(), enter('Deserted Post'), levelUp('Hero', 51), logLine('Farrow: Best we get a move on soon, eh?'));
+  for (const checked of [true, false]) await page.evaluate("toggleVerisiumEntryAtomic('v_a4_vault', " + checked + ")");
+  await page.evaluate('renderPoE2GuideView()');
+  assert.match(page.text('guide-accordion'), /Next Step to Unlock:.*Return to Farrow in Kingsmarch/);
+});
+
+test('Auto-Start retries a refused registration and reports pending changes in the tray and tutorial', { skip: process.platform !== 'win32' }, async t => {
+  const page = await openPage(t);
+  const { app } = page;
+  let enabled = false;
+  app.electronApp.getLoginItemSettings = command => ({ openAtLogin: true, launchItems: [{ ...command, enabled }] });
+  const menu = () => app.trayMenu.find(item => /^Auto-Start/.test(item.label));
+  menu().click({ checked: true });
+  assert.match(menu().label, /Pending/);
+  assert.equal(menu().checked, false);
+  const attempts = app.loginSettings.length;
+  enabled = true;
+  await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
+  assert.ok(app.loginSettings.length > attempts);
+  assert.equal(app.readConfig().autoStartPending, false);
+  const setup = await openPage(t);
+  setup.app.electronApp.setLoginItemSettings = () => { throw new Error('denied'); };
+  await setup.receive('overlay:open-tutorial');
+  await setup.click('tut-autostart-poe2');
+  assert.match(setup.toasts.at(-1).join(' '), /Auto-Start Pending/);
+  assert.equal(setup.el('tut-autostart-poe2').checked, false);
+});
+
+test('Delayed outgoing whispers cannot close a later Trade search', async t => {
+  const page = await openPage(t, { clientLog: playing, config: { tradeBrowser: 'in-overlay' } });
+  const open = id => page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/' + id);
+  await open('first');
+  const win = page.app.windows.at(-1);
+  const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
+  fs.appendFileSync(page.app.logPath, logText(whisper));
+  await open('second');
+  await refresh(page);
+  assert.equal(win.isDestroyed(), false);
+  await refresh(page, whisper);
+  assert.equal(win.isDestroyed(), true);
 });

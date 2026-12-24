@@ -129,6 +129,10 @@ test('Campaign reward sources and the spoken Reforging Bench answer match the qu
 
 test('Campaign answers respect Atlas, named zones and all requested rewards', () => {
   const kb = openBundledKb();
+  assert.equal(instant(kb, 'Which boss gives both cold resistance and maximum Life?'), null);
+  const handIn = instant(kb, 'Which quest gives passive points in Kingsmarch?');
+  assert.match(handIn.tldr, /Journey's End|Dark Mists/);
+  assert.doesNotMatch(handIn.answer, /Crowbell/);
   assert.equal(instant(kb, 'Which quests give atlas passive points?'), null);
   const answer = instant(kb, 'Which boss gives passive skill points in the Jungle Ruins?').answer;
   assert.match(answer, /Mighty Silverfist/);

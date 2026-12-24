@@ -232,32 +232,47 @@ function isKeptSlot(build, playstyle, slot) {
   // coordinated verbs ("don't replace, change or sell"), until a new clause.
   const action = /\b(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g;
   const exceptions = [];
-  kept = kept.replace(/[‘’]/g, "'").split(/[.;!?]|\b(?:but|while|except|instead)\b/).map(clause => {
-    let negated = false;
-    return clause.replace(action, (verb, at) => {
-      const prefix = clause.slice(0, at).split(action).at(-1);
-      if (verb === 'change' && /\bcan\s+$/.test(prefix)) return verb;
-      if (/\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix)) negated = true;
-      else if (/\w[^,]*,\s*$/.test(prefix)) negated = false;
-      return negated ? 'keep' : 'replace';
-    }).replace(/\breplace\b(.*?)(?=\b(?:keep|retain|preserve|replace|not|never)\b|$)/g, (_, list) => {
-      exceptions.push(list);
-      return ' ';
-    });
-  }).join(' ; ');
-  const released = name => new RegExp('\\bnot (?:the |my )?' + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept)
-    || exceptions.some(list => new RegExp('\\b' + name + '\\b').test(list));
+  kept = kept.replace(/[‘’]/g, "'")
+    .replace(/\b(everything|all(?: my)? (?:gear|items|equipment)|both hands)\s*,?\s+(?:except|but)\s+(?:for\s+)?(?!keep\b|do not\b|don't\b)/g, '$1 ; replace ')
+    .split(/[.;!?]|\b(?:but|while|except|instead)\b/).map(clause => {
+      let negated = false;
+      let lastVerb = '';
+      return clause.replace(action, (verb, at) => {
+        const prefix = clause.slice(0, at).split(action).at(-1);
+        const tail = clause.slice(at + verb.length);
+        // Nouns in descriptions ("weapon swap", "from trade") do not start a new list.
+        if (/\b(?:weapon|from|through|via|best|an?|the|my|this|that|last|first|great|big)\s+$/.test(prefix)) return ' ';
+        if (verb === 'change' && /\bcan\s+$/.test(prefix) && /^\s*(?:[,)]|$)/.test(tail)) return verb;
+        if (/\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix)) negated = true;
+        else if (/\b(?:keep|retain|preserve|can|please)\b/.test(prefix)
+            || (/\w[^,]*,\s*$/.test(prefix) && lastVerb === verb)) negated = false;
+        lastVerb = verb;
+        return negated ? 'keep' : 'replace';
+      }).replace(/\breplace\b(.*?)(?=\b(?:keep|retain|preserve|replace|not|never)\b|$)/g, (_, list) => {
+        exceptions.push(list);
+        return ' ';
+      });
+    }).join(' ; ');
+  const released = (name, lists = exceptions) => new RegExp('\\bnot (?:the |my )?' + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept)
+    || lists.some(list => new RegExp('\\b' + name + '\\b').test(list));
+  const keepAll = /\b(?:everything|all(?: my)? (?:gear|items|equipment))\b/.test(kept);
+  const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
+  const itemName = wornName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hand = slot.match(/^Weapon ([12])/);
   if (hand) {
     const off = hand[1] === '2';
     const item = build.equipped?.[slot] || build.equipped?.[off ? 'Off Hand' : 'Main Hand'];
     const type = weaponClassOf(item)?.[0];
-    if (/\b(?:both hands|main\s*(?:and|or|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
     // An explicit exception belongs to the hand it names, including on
     // dual-wield builds where both weapons have the same class.
     const handName = (off ? 'off' : 'main') + '[- ]?hand';
     kept = kept.replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
     if (released(handName) || released('weapon ' + hand[1])) return false;
+    const otherHand = off ? /\b(?:main[- ]?hand|weapon 1)\b/ : /\b(?:off[- ]?hand|weapon 2)\b/;
+    const lists = exceptions.flatMap(list => list.split(/[,;&+]|\b(?:and|or)\b/)).filter(part => !otherHand.test(part));
+    if ((itemName && released(itemName, lists)) || (type && released(type + 's?', lists))
+        || (released('weapons?', lists) && !['shield', 'buckler', 'quiver'].includes(type))) return false;
+    if (keepAll || /\b(?:both hands|main\s*(?:and|or|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
     // The other hand's qualifier scopes its whole item, up to the next list separator.
@@ -277,10 +292,9 @@ function isKeptSlot(build, playstyle, slot) {
     'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
     Amulet: /\bamulet\b/, 'Ring 1': /\brings?\b/, Belt: /\bbelt\b/,
   };
-  const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
+  if (!hand && itemName && released(itemName)) return false;
   if (words[slot] && released(words[slot].source)) return false;
-  if (wornName && released(wornName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))) return false;
-  return words[slot]?.test(kept) || (wornName.length >= 4 && kept.includes(wornName));
+  return keepAll || words[slot]?.test(kept) || (wornName.length >= 4 && kept.includes(wornName));
 }
 
 /**
@@ -1908,7 +1922,10 @@ function createLocalHubServer({
             item.statlessFallback = Boolean(res?.statlessFallback);
             item.unresolvedTargetMods = Array.isArray(res?.unresolvedTargetMods) ? res.unresolvedTargetMods : preUnresolved;
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
-            if (res?.omittedAnointments?.length) {
+            if (res?.incomplete) {
+              item.tradeSearchStatus = 'partial';
+              item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. A later page could not load. Retry from Next Listings or open Trade.';
+            } else if (res?.omittedAnointments?.length) {
               const prefix = item.liveListings.length ? 'Showing listings' : 'No listings found even';
               item.tradeSearchNote = prefix + ' without requiring the requested anointment (' + res.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
               if (item.unresolvedTargetMods.length) item.tradeSearchNote += ' Also check ' + item.unresolvedTargetMods.join(', ') + '.';

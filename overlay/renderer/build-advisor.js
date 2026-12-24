@@ -81,7 +81,9 @@
     return `${fmtPrice(n)} ex`;
   }
 
-  function createBuildAdvisor({ api, state, hubFetch, showToast, copyText, addMessageCopyButtons, renderCleanMarkdown, renderGroundingHtml = () => "", onSavedBuildLoaded = () => {} }) {
+  function createBuildAdvisor({ api, state, hubFetch, showToast, copyText, addMessageCopyButtons, renderCleanMarkdown,
+    renderGroundingHtml = () => "", onSavedBuildLoaded = () => {}, resistanceAct = () => 0,
+    localModelAvailable = () => true, savedLocalCatalog = () => null }) {
     const $ = (id) => document.getElementById(id);
 
     function createDefaultPlaystyle() {
@@ -1027,12 +1029,12 @@
       try {
         if (api.openTradeUrl) {
           const res = await api.openTradeUrl(url);
-          if (res && typeof res === 'object' && res.ok === false) return res;
+          if (res?.superseded || res?.ok === false) return res;
           return { ok: true };
         }
         if (api.openExternal) {
           const res = await api.openExternal(url);
-          if (res && typeof res === 'object' && res.ok === false) return res;
+          if (res?.superseded || res?.ok === false) return res;
           return { ok: true };
         }
         return { ok: false, error: 'Browser opener unavailable' };
@@ -1592,21 +1594,19 @@
       // when it was entered before the log confirmed who is playing.
       const zoneApplies = !state.autoCharacter?.name || (Boolean(live) && !state.currentZoneUnconfirmed);
       const zoneName = zoneApplies ? String(state.currentZone || state.currentZoneGuide?.name || '').trim() : '';
-      const furthest = String(live?.furthestAct || '').trim();
       const lvl = Number(live?.level || bState.build?.level || 0);
       // Endgame hubs (Ziggurat Refuge, Hideout, Atlas maps) must NEVER be misclassified as Campaign for endgame characters!
       if (/\b(?:hideout|atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
         return { inCampaign: false, actNum: 0, actLabel: '' };
       }
-      if (/ziggurat refuge/i.test(zoneName) && (/endgame/i.test(furthest) || lvl >= 65)) {
-        return { inCampaign: false, actNum: 0, actLabel: '' };
+      if (/ziggurat refuge/i.test(zoneName)) {
+        return { inCampaign: false, actNum: 7, actLabel: '' };
       }
       const actRaw = zoneApplies ? state.currentZoneGuide?.act : undefined;
       // The resistance penalty of an act stays, so going back to an earlier act changes nothing.
-      const actNum = Math.max(actRaw >= 1 && actRaw <= 6 ? actRaw : 0, Number(furthest.match(/^Act\s*([1-6])$/i)?.[1] || 0));
-      if (/endgame/i.test(furthest) || /endgame/i.test(actRaw) || (actNum && lvl > 65)) {
-        return { inCampaign: false, actNum: 0, actLabel: '' };
-      }
+      const owner = (live?.name || bState.build?.characterName || '').trim().toLowerCase();
+      const actNum = resistanceAct(live || bState.build, state.clientConfig?.characterProgress?.[owner], actRaw);
+      if (actNum === 7) return { inCampaign: false, actNum: 7, actLabel: '' };
       if (actNum) return { inCampaign: true, actNum, actLabel: `Act ${actNum}` };
       if (lvl > 0 && lvl <= 65) {
         return { inCampaign: true, actNum: 0, actLabel: '' };
@@ -1622,8 +1622,8 @@
 
     function getScenarioKey() {
       const tier = getEffectiveWaystoneTier();
-      if (tier !== 'campaign') return tier;
       const { inCampaign, actNum } = detectCampaignContext();
+      if (tier !== 'campaign') return tier === 'auto' && actNum === 7 ? 'auto|7' : tier;
       return `campaign|${(inCampaign && actNum) || 'by level'}`;
     }
 
@@ -1636,7 +1636,7 @@
       const tier = getEffectiveWaystoneTier(ps);
       const { inCampaign, actNum } = detectCampaignContext();
       const actByLevel = ACT_START_LEVELS.filter((start) => level >= start).length + 1;
-      const act = FIXED_ENEMY_LEVELS[tier] ? 7 : tier === 'campaign' && inCampaign && actNum ? actNum : actByLevel;
+      const act = FIXED_ENEMY_LEVELS[tier] || actNum === 7 ? 7 : tier === 'campaign' && inCampaign && actNum ? actNum : actByLevel;
       return { act: act <= 6 ? act : 0, penalty: act > 1 ? -10 * (act - 1) : 0, target: [25, 40, 55][act - 1] || 75 };
     }
 
@@ -1897,7 +1897,7 @@
             characterName: runChar,
             rawXml: runXml,
             waystoneTier: getEffectiveWaystoneTier(),
-            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            campaignAct: campCtx.actNum || undefined,
             liveCharLevel,
             farmingGoal: bState.playstyle.farmingGoal,
           });
@@ -1925,7 +1925,7 @@
             doesLevelChangeAffectPob(cachedAnointsLevel, runCharLevel, bState.playstyle)
           )
         );
-        const campAct = campCtx.inCampaign ? campCtx.actNum : undefined;
+        const campAct = campCtx.actNum || undefined;
         const effWaystone = getEffectiveWaystoneTier();
         const focusTick = getEffectiveFocusTick();
         // Everything besides the level that decides which anoints come out best.
@@ -3628,6 +3628,10 @@
             });
             itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
             itemObj.extraListingIds = itemObj.extraListingIds.slice(batchIds.length);
+            if (itemObj.tradeSearchStatus === 'partial') {
+              itemObj.tradeSearchStatus = itemObj.liveListings.length ? 'ok' : 'zero_matches';
+              itemObj.tradeSearchNote = '';
+            }
             itemObj._moreListingsOpen = true;
             itemObj._expanded = true;
             if (bState.aiPlan?.shoppingOptions?.[optKey]) bState.aiPlan.shoppingOptions[optKey]._expanded = true;
@@ -3799,7 +3803,9 @@
           btn.textContent = '⏳ Opening...';
           try {
             const res = await openTradeListing(btn.dataset.url);
-            if (res?.ok === false) {
+            if (res?.superseded) {
+              btn.textContent = btn.dataset.origLabel;
+            } else if (res?.ok === false) {
               flashBtn(btn, 'Open Failed', true);
               showToast('Could Not Open Trade', res.error || 'Failed to open Trade listing.');
             } else {
@@ -4548,7 +4554,7 @@
               slot: itemObj.slot || '',
               itemText: l.rawItemText,
               waystoneTier: getEffectiveWaystoneTier(ps),
-              campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+              campaignAct: campCtx.actNum || undefined,
               liveCharLevel: getLiveCharLevel(),
               farmingGoal: ps.farmingGoal || 'balanced',
               focusTick: getEffectiveFocusTick(ps),
@@ -4656,7 +4662,7 @@
             slot,
             itemText,
             waystoneTier: getEffectiveWaystoneTier(ps),
-            campaignAct: shopCampCtx.inCampaign ? shopCampCtx.actNum : undefined,
+            campaignAct: shopCampCtx.actNum || undefined,
             liveCharLevel: getLiveCharLevel(),
             farmingGoal: ps.farmingGoal || 'balanced',
             focusTick: getEffectiveFocusTick(ps),
@@ -4715,7 +4721,7 @@
               rawXml,
               items: optionBItemsForBundle,
               waystoneTier: getEffectiveWaystoneTier(ps),
-              campaignAct: shopCampCtx.inCampaign ? shopCampCtx.actNum : undefined,
+              campaignAct: shopCampCtx.actNum || undefined,
               liveCharLevel: shopLiveLvl,
               farmingGoal: ps.farmingGoal || 'balanced',
               focusTick: getEffectiveFocusTick(ps),
@@ -5481,8 +5487,9 @@
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
         const councilSlotsNow = useCouncilNow ? getLiveCouncilSlots() : null;
-        if (state.providerModelsCache?.ollama?.length === 0 && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama')) {
-          throw new Error('No local chat models available. Choose another Council model or refresh models in AI Setup.');
+        if (councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
+          throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
+            + ' Choose another Council model or refresh models in AI Setup.');
         }
 
         const basePayload = {
@@ -5562,7 +5569,7 @@
                   allocatedOnly: Boolean(sr.allocatedOnly),
                   unallocatedOnly: Boolean(sr.unallocatedOnly),
                   waystoneTier: turnPlaystyle.waystoneTier,
-                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  campaignAct: campCtx.actNum || undefined,
                   liveCharLevel: liveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                 });
@@ -5573,7 +5580,7 @@
                   rawXml: turnBuild.rawXml,
                   items,
                   waystoneTier: turnPlaystyle.waystoneTier,
-                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  campaignAct: campCtx.actNum || undefined,
                   liveCharLevel: liveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                   focusTick: turnPlaystyle.focusTick,
@@ -5587,7 +5594,7 @@
                   slot: single.slot,
                   itemText: single.itemText,
                   waystoneTier: turnPlaystyle.waystoneTier,
-                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  campaignAct: campCtx.actNum || undefined,
                   liveCharLevel: liveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                   focusTick: turnPlaystyle.focusTick,
@@ -5613,7 +5620,7 @@
                   selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
                   exportCode: Boolean(sr.exportCode),
                   waystoneTier: turnPlaystyle.waystoneTier,
-                  campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+                  campaignAct: campCtx.actNum || undefined,
                   liveCharLevel: liveLevel,
                   farmingGoal: turnPlaystyle.farmingGoal,
                   focusTick: turnPlaystyle.focusTick,
@@ -6800,7 +6807,7 @@
             rawXml: bState.build.rawXml,
             itemText: text,
             waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
-            campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+            campaignAct: campCtx.actNum || undefined,
             liveCharLevel: clipLiveLvl,
             farmingGoal: bState.playstyle.farmingGoal,
             focusTick: getEffectiveFocusTick(),
@@ -7028,7 +7035,7 @@
               rawXml: bState.build.rawXml,
               itemText: text,
               waystoneTier: getEffectiveWaystoneTier(bState.playstyle),
-              campaignAct: campCtx.inCampaign ? campCtx.actNum : undefined,
+              campaignAct: campCtx.actNum || undefined,
               liveCharLevel: bridgeLiveLvl,
               farmingGoal: bState.playstyle.farmingGoal,
               focusTick: getEffectiveFocusTick(),

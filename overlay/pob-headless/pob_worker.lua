@@ -429,6 +429,8 @@ local function applyScenario(scenario, opts)
     resPen = -60
   elseif opts.resistancePenalty ~= nil then
     resPen = num(opts.resistancePenalty, autoResPen)
+  elseif campAct == 7 then
+    resPen = -60
   elseif wt == "campaign" and campAct >= 1 and campAct <= 6 then
     resPen = -10 * (campAct - 1)
   end
@@ -556,7 +558,7 @@ local function matchesTrigger(trigger, tag)
 end
 
 -- Find a 1-based socketGroupList index by active skill name or group label. An exact name beats part of a name.
-local function findSocketGroupByName(skillName, measuredGroups, activating)
+local function findSocketGroupByName(skillName, measuredGroups, activating, enabling)
   local target = tostring(skillName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if target == "" then return nil end
   local measured = {}
@@ -610,11 +612,12 @@ local function findSocketGroupByName(skillName, measuredGroups, activating)
           compareGem(g)
         end
       end
-      -- Prefer a working copy for edits. An explicit activation can instead
-      -- be aimed at the selected group precisely because it is switched off.
+      -- An explicitly selected copy being switched on owns the whole batch,
+      -- including edits that precede its activation. Otherwise prefer a working copy.
       local active = enabledMatch == match and grp.enabled ~= false and hasActiveGem(grp)
-      local rank = match * 4 + (measured[i] and (activating and 2 or 1) or 0)
-        + (active and (activating and 1 or 2) or 0)
+      local targeted = measured[i] and (activating or enabling and enabling[i])
+      if targeted and tag and match == 3 then match = 4 end
+      local rank = match * 8 + (targeted and 4 or 0) + (active and 2 or 0) + (measured[i] and 1 or 0)
       local legacyLabel = tag and tag:match("^co[fsi]$") and tostring(grp.label):lower() == target
         and matchesTrigger(triggerOf(grp, true), "coea")
       if match > 0 and (not tag or match >= 3 or legacyLabel) and rank > bestRank then
@@ -657,7 +660,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
       if not grp or not grp.gemList or not grp.gemList[1] then
         table.insert(leftOut, (tonumber(rawEntry) and "Skill group " or "") .. tostring(rawEntry) .. " is not in this build")
       else
-        local selected
+        local selected, previewKey
         if not tonumber(rawEntry) then
           for _, gem in ipairs(grp.gemList) do
             if gem.gemData and not isSupportGem(gem.gemData) and (gem.gemData.name or gem.nameSpec):lower() == requestedSkillName(rawEntry) then
@@ -688,7 +691,11 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           local _, idx = activateBestSubSkillForGroup(gIdx)
           local active = (grp.displaySkillList or {})[idx]
           local source = active and active.activeEffect.srcInstance
-          if source and not isTriggerGem(source) then selected = source end
+          if source and not isTriggerGem(source) then
+            -- A dormant container has no baseline to pin. Its best spell can
+            -- change when the batch adds a gem, so preview only for deduplication.
+            if dormant then previewKey = source else selected = source end
+          end
           if enabling and dormant then
             grp.enabled = wasEnabled
             for _, entry in ipairs(preview) do entry.gem.enabled = entry.enabled end
@@ -696,7 +703,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
           end
           restoreSkillSelectionState(saved)
         end
-        local key = selected or gIdx
+        local key = selected or previewKey or gIdx
         if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
           table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
         elseif grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
@@ -3147,10 +3154,10 @@ local function damageSkillOf(gems)
   return nil
 end
 
-local function gemChangeGroupIndex(ch, targetGroups)
+local function gemChangeGroupIndex(ch, targetGroups, enabling)
   if ch.skillGroupIndex ~= nil then return tonumber(ch.skillGroupIndex) end
   if trimmed(ch.skillGroupName) ~= "" then
-    return findSocketGroupByName(ch.skillGroupName, targetGroups, ch.action == "toggle" and ch.enabled ~= false)
+    return findSocketGroupByName(ch.skillGroupName, targetGroups, ch.action == "toggle" and ch.enabled ~= false, enabling)
   end
   local first = targetGroups and targetGroups[1]
   return tonumber(first) or (first and findSocketGroupByName(first))
@@ -3384,7 +3391,7 @@ local function simulateWhatIf(req)
         enable[gem] = false
       elseif grp and name == "" and ch.enabled ~= false and grp.enabled == false and hasActiveGem(grp) then
         enable[target] = enable[target] or true
-      elseif gem and gem.enabled == false and gem.gemData and not isSupportGem(gem.gemData) then
+      elseif gem and (gem.enabled == false or enable[gem] == false) and gem.gemData and not isSupportGem(gem.gemData) then
         enable[gem] = true
         enable[target] = enable[target] or true
       end
@@ -3444,7 +3451,7 @@ local function simulateWhatIf(req)
   -- name a skill created earlier in this batch.
   local ordered, touched, destinations, introduced = {}, {}, {}, {}
   for _, ch in ipairs(gemChanges) do
-    destinations[ch] = gemChangeGroupIndex(ch, targetGroups)
+    destinations[ch] = gemChangeGroupIndex(ch, targetGroups, enable)
     local grp = build.skillsTab.socketGroupList[destinations[ch]]
     local at = grp and findGemInGroup(grp, trimmed(ch.gemName), ch.supportsOnly)
     local gem = at and grp.gemList[at]
@@ -3470,7 +3477,7 @@ local function simulateWhatIf(req)
           break
         end
       end
-      destination = destination or gemChangeGroupIndex(ch, targetGroups)
+      destination = destination or gemChangeGroupIndex(ch, targetGroups, enable)
     end
     local wasOff = destination and build.skillsTab.socketGroupList[destination] and build.skillsTab.socketGroupList[destination].enabled == false
     local grp, gem = applyGemChange(ch, destination, notes, leaveOut, takenOut, activations, removed)

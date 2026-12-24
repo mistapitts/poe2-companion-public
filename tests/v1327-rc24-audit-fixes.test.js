@@ -64,10 +64,25 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
   const slots = async (mustKeep, off = 'Buckler', skill = 'Glacial Hammer') => {
     const build = { characterName: 'Hero', level: 85, mainSkillName: skill, mainSocketGroup: 1, stats: { life: 1800 },
       skills: [{ index: 1, enabled: true, activeSkill: { name: skill }, supports: [] }],
-      equipped: { 'Weapon 1': { baseType: 'Warpick' }, 'Weapon 2': { baseType: off } } };
+      equipped: { 'Weapon 1': { baseType: 'Warpick' }, 'Weapon 2': { baseType: off }, Belt: { name: 'Headhunter' } } };
     const { plan } = await post('build/advise', { build, budget: '50 ex', playstyle: { mustKeep } });
     return Object.values(plan.shoppingOptions).flatMap((option) => (option.items || []).map((item) => item.slot));
   };
+  for (const keep of ['Keep my weapon swap, boots and Headhunter', 'Keep Headhunter (best upgrade so far), boots and gloves',
+    'Keep my boots I got from trade, gloves and belt']) {
+    const choices = await slots(keep);
+    assert.ok(!choices.includes('Boots') && !choices.includes('Belt'), keep);
+  }
+  for (const keep of ['Keep everything except my boots', 'Keep everything but my boots']) {
+    assert.deepEqual([...new Set(await slots(keep))], ['Boots']);
+  }
+  assert.ok(!(await slots('Keep both hands, but replace my off-hand mace', 'Crown Mace')).includes('Weapon 1'));
+  const protectedSlots = await slots('Do not replace my boots, change my gloves, or sell my amulet');
+  assert.ok(!protectedSlots.some(slot => ['Boots', 'Gloves', 'Amulet'].includes(slot)));
+  assert.ok((await slots('Keep both hands, but replace my off hand', 'Buckler', 'Shield Charge')).includes('Weapon 2'));
+  for (const keep of ['You can change my boots', 'You can change boots, keep the belt', 'Keep my belt, but you can change my boots and helmet']) {
+    assert.ok((await slots(keep)).includes('Boots'), keep);
+  }
   for (const keep of ['do not replace my main or off hand', 'my main and off hand', 'main/off hand weapons', 'both hands']) {
     assert.ok(!(await slots(keep, 'Crown Mace')).includes('Weapon 1'), keep);
     assert.ok(!(await slots(keep, 'Buckler', 'Shield Charge')).includes('Weapon 2'), keep);
@@ -629,4 +644,68 @@ test('Failed refresh releases an obsolete empty catalog for manual offline edits
   await page.click('ai-save-btn');
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'manual');
   assert.equal(page.evaluate('state.hubSettings.aiDefaultEffort'), 'low');
+});
+
+test('Shopper distinguishes reversed components, subtotals and per-unit purchases', () => {
+  for (const [cost, extra] of [
+    ['15 ex craft, 20 ex base', 15], ['10 ex crafting with 20 ex base', 10],
+    ['20 ex base and 10 ex crafting, including 5 ex omens', 15],
+    ['35 ex total: 15 ex crafting + 20 ex base', 15], ['30 ex total: 10 ex craft + 20 ex base', 10],
+    ['20 ex base (20 catalysts at 0.5 ex each)', 10], ['20 ex + 20 catalysts (5 ex)', 5],
+    ['20 ex + 20 Flesh Catalysts (10 ex)', 10], ['20 ex + 20 catalysts at 10 ex', 10],
+    ['20 ex, 20 catalysts (10 ex)', 10], ['20 ex + 20 catalysts @ 0.5 ex', 10],
+    ['20 ex + 2 runes at 5 ex', 10], ['20 ex + 2 omens (5 ex)', 10], ['20 ex base + 3 Distilled Paranoia at 5 ex each', 15],
+  ]) {
+    for (const budget of [25, 30, 50]) assert.deepEqual(fit(cost, budget), fit('20 ex base + ' + extra + ' ex crafting', budget), cost);
+  }
+});
+
+test('Cloud default saves a tested local address and ignores a hidden local seat', async t => {
+  const page = await localModelsPage(t, ['qwen3'], 'qwen3');
+  await page.type('ai-ollama-url', 'localhost:3333');
+  await page.click('ai-fetch-models-btn');
+  await page.choose('ai-provider-select', 'openrouter');
+  await page.type('ai-api-key-input', 'fixture');
+  await page.click('ai-save-btn');
+  assert.match(page.evaluate('state.hubSettings.ollamaBaseUrl'), /3333/);
+  assert.equal(page.evaluate('state.hubSettings.aiProvider'), 'openrouter');
+
+  const cloud = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'openrouter' },
+    answers: { 'POST /api/providers/models': { models: [] } } });
+  await cloud.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  cloud.el('ai-council-settings-details').open = true;
+  await cloud.choose('ai-council-slot-count', '3');
+  await cloud.choose('ai-council-slot-2-provider', 'ollama');
+  await cloud.choose('ai-council-slot-count', '2');
+  await cloud.type('ai-api-key-input', 'fixture');
+  await cloud.choose('ai-default-effort', 'low');
+  await cloud.click('ai-save-btn');
+  assert.match(cloud.text('ai-setup-status'), /Saved!/);
+  assert.equal(cloud.evaluate('state.hubSettings.aiDefaultEffort'), 'low');
+  assert.notEqual(cloud.evaluate('state.hubSettings.modelCouncil.slots[2].provider'), 'ollama');
+});
+
+test('A matching cached default still waits for an outstanding refresh', async t => {
+  const page = await localModelsPage(t, ['qwen3', 'llama3.2'], 'qwen3');
+  await page.choose('ai-model-select', 'qwen3');
+  const held = page.hold('POST /api/providers/models');
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-save-btn');
+  assert.doesNotMatch(page.text('ai-setup-status'), /Saved!/);
+  assert.equal(held.length, 1);
+  await held[0].answer({ models: [{ id: 'llama3.2' }] });
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'llama3.2');
+});
+
+test('An empty refresh does not discard a draft Council choice', async t => {
+  const models = ['llama3.2', 'qwen3'];
+  const page = await localModelsPage(t, models);
+  await page.choose('ai-council-slot-0-model', 'qwen3');
+  models.length = 0;
+  await page.click('ai-fetch-models-btn');
+  models.push('llama3.2', 'qwen3');
+  await page.click('ai-fetch-models-btn');
+  assert.equal(page.el('ai-council-slot-0-model').value, 'qwen3');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'qwen3');
 });

@@ -270,21 +270,19 @@
 
   /** The step to play now where branches can be played in any order (`isOpen`: it is in one of them), or null anywhere else. */
   const weaponEnds = PARALLEL_BRANCHES.find(group => group.weaponPieces).branches.map(branch => branch.at(-1));
-  function passedWeaponGate(visited, completed, reported) {
+  function passedWeaponGate(visited, completed, arrivedAfterIslands) {
     if (completed.has('arastas') || ['the excavation', 'ngakanu', 'heart of the tribe', 'oriath harbour']
       .some(name => visited.has(name) || completed.has(name))) return true;
     // A peaceful visit before the bosses cannot prove the Kingsmarch hand-in.
-    // Manual pickup checks have no visit timestamp, so keep the hand-in visible.
     const route = [...visited];
     const arrival = route.indexOf('arastas');
     return arrival >= 0 && weaponEnds.every(name => {
-      const key = norm(name);
-      const visit = route.indexOf(key);
-      return visit >= 0 && visit < arrival && reported.has(key) && completed.has(key);
+      const visit = route.indexOf(norm(name));
+      return completed.has(norm(name)) && (arrivedAfterIslands || (visit >= 0 && visit < arrival));
     });
   }
 
-  function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder }) {
+  function findParallelStep({ guide, steps, visited, completed, reported, effectiveOrder, arrivedAfterIslands }) {
     const stepOf = (name) => steps.find((z) => norm(z.name) === norm(name));
     const isReached = (z) => effectiveOrder >= z.stepOrder || visited.has(norm(z.name)) || completed.has(norm(z.name));
     for (const { opensAt, branches: names, endsOnVisit, weaponPieces } of PARALLEL_BRANCHES) {
@@ -297,7 +295,7 @@
       if (weaponPieces) {
         // Once all pieces are collected, the next required step is Arastas.
         if (later.some(z => z.name !== 'Arastas' && isReached(z))) continue;
-        if (passedWeaponGate(visited, completed, reported)) {
+        if (passedWeaponGate(visited, completed, arrivedAfterIslands)) {
           return { step: stepOf(completed.has('arastas') ? 'The Excavation' : 'Arastas'), isOpen: false };
         }
       } else if (later.some(isReached)) continue;
@@ -573,11 +571,11 @@
       allOrderedSteps.find((z) => z.stepOrder === effectiveOrder) ||
       campaignSteps.filter((z) => z.stepOrder <= effectiveOrder).pop() ||
       null;
-    const parallel = hasManualOverride ? null : findParallelStep({ guide, steps: requiredSteps, visited, completed, reported, effectiveOrder });
+    const parallel = hasManualOverride ? null : findParallelStep({ guide, steps: requiredSteps, visited, completed, reported, effectiveOrder, arrivedAfterIslands: charProgress?.arrivedAfterIslands });
     const parallelStep = parallel?.step;
     const weaponCount = weaponEnds.filter(name => completed.has(norm(name))).length;
     const weaponProgress = guide?.act === 4 && effectiveOrder >= 29 && ['Kingsmarch', 'Arastas'].includes(guide.name)
-      ? passedWeaponGate(visited, completed, reported) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
+      ? passedWeaponGate(visited, completed, charProgress?.arrivedAfterIslands) || effectiveOrder >= allOrderedSteps.find(z => z.name === 'The Excavation')?.stepOrder
         ? 'The Search · Completed'
         : 'The Search · ' + weaponCount + '/3 Weapon Pieces · ' + (weaponCount === 3
           ? 'Speak to The Hooded One in Kingsmarch, then sail to Arastas.'
@@ -885,7 +883,7 @@
     const unlocked = (id) => ['auto', 'manual', 'verified'].includes(verisium?.[id]?.status);
     const completed = new Set([...(progress?.completedDialogueZones || []), ...(progress?.stepsMarkedDone || [])].map(norm));
     const visited = new Set((progress?.visitedZones || []).map(norm));
-    const weaponGate = passedWeaponGate(visited, completed, new Set((progress?.completedDialogueZones || []).map(norm)));
+    const weaponGate = passedWeaponGate(visited, completed, progress?.arrivedAfterIslands);
     const hasMap = handedInMap(visited, checked, verisium);
     const rows = zone.questDrops.map(({ item, instructions, rewardId, pickupId, verisiumId, checkId, completedByVisit, completedByZone }) => {
       if (verisiumId === 'v_a4_vault' && verisium?.v_a4_vault?.status === 'expedition') {
