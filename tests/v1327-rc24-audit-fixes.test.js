@@ -815,6 +815,19 @@ test('Shopper counts payable amounts separately from savings, requirements and e
       .map(note => ['25 ex (' + note + ')', '25 ex + 15 ex crafting']),
     ['40 ex (needs 10 ex catalysts, saves 15 ex on the anoint)', '40 ex + 10 ex crafting'],
     ['40 ex, saves 15 ex on the anoint', '40 ex'],
+    ['40 ex (you save 15 ex on the anoint)', '40 ex'],
+    ['40 ex (already anointed, which saves 15 ex)', '40 ex'],
+    ['25 ex (saving you 10 ex in catalyst costs and 15 ex in anoint costs)', '25 ex'],
+    ['40 ex (15 ex anoint included, 10 ex catalysts extra)', '25 ex + 25 ex crafting'],
+    ['40 ex (3 runes socketed, 5 ex each)', '40 ex + 15 ex crafting'],
+    ['40 ex (runes socketed, 10 ex)', '40 ex + 10 ex crafting'],
+    ['40 ex (includes 15 ex anoint; 10 ex catalysts extra)', '25 ex + 25 ex crafting'],
+    ['40 ex (15 ex anoint included, needs 3 runes, 5 ex each)', '25 ex + 30 ex crafting'],
+    ['40 ex (20% quality from catalysts: 10 ex)', '40 ex + 10 ex crafting'],
+    ['40 ex (runes socketed for 10 ex)', '40 ex + 10 ex crafting'],
+    ['40 ex + needs 3 Dex runes, 5 ex each', '40 ex + 15 ex crafting'],
+    ...['40 ex (anoint not included: 15 ex)', '40 ex, anoint not included (15 ex)',
+      '40 ex (does not include 15 ex anoint)', '40 ex excluding 15 ex anoint'].map(text => [text, '40 ex + 15 ex crafting']),
     ['40 ex, 20% quality from catalysts', '40 ex'],
     ...['pre-anointed, requires level 65', 'anointed, needs 100 Int', 'needs no catalysts',
       'already has 20% quality from catalysts', 'with 20% quality from catalysts',
@@ -865,4 +878,33 @@ test('Feedback redacts names known only to level history before preview and open
   await page.click('feedback-review-confirm-btn');
   assert.doesNotMatch(decodeURIComponent(page.app.opened.at(-1)), /oldranger/i);
   assert.match(page.app.opened.at(-1), /missing/);
+});
+
+test('Partial local catalogs preserve unedited seats and Shopper through provider edits and repeat Save', async t => {
+  const page = await localModelsPage(t, ['llama3.2', 'mistral'], 'llama3.2');
+  await page.click('ai-fetch-models-btn');
+  await page.choose('ai-council-slot-0-provider', 'openrouter');
+  await page.click('ai-save-btn');
+  await page.choose('ai-council-slot-0-provider', 'ollama');
+  await page.choose('ai-council-slot-0-model', 'mistral');
+  for (let i = 0; i < 2; i++) {
+    await page.click('ai-save-btn');
+    const saved = page.evaluate('state.hubSettings');
+    assert.equal(saved.modelCouncil.slots[0].model, 'mistral');
+    assert.equal(saved.modelCouncil.slots[1].model, 'qwen3');
+    assert.equal(saved.aiFeatureOverrides.upgradeShopper.model, 'qwen3');
+  }
+});
+
+test('Feedback keeps whole emoji and removes OneDrive organizations from preview and issue link', async t => {
+  const page = await openPage(t);
+  const detail = 'C:\\Users\\TestUser\\OneDrive - Example Group\\PoB2\\Settings.xml';
+  const title = 'a'.repeat(179 - '[Bug] (shopper) '.length) + '😀 after';
+  await page.evaluate('window.POE2_OPEN_FEEDBACK_REVIEW(' + JSON.stringify({ title, kind: 'bug', detail }) + ')');
+  assert.doesNotMatch(page.el('feedback-review-body-input').value, /Example Group|TestUser/);
+  assert.ok(page.el('feedback-review-title-input').value.endsWith('😀'));
+  await page.click('feedback-review-confirm-btn');
+  const url = decodeURIComponent(page.app.opened.at(-1));
+  assert.match(url, /😀/);
+  assert.doesNotMatch(url, /Example Group|TestUser/);
 });

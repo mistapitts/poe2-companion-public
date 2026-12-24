@@ -662,14 +662,16 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
       local pending
       if not tonumber(rawEntry) and deferLimit then
         local name, tag = requestedSkillName(rawEntry)
-        local incoming = allowDisabled.incoming[name]
-        if incoming and (not tag or matchesTrigger(triggerOf(sgList[incoming.index], true), tag)) then
-          local current = gIdx and sgList[gIdx]
-          local active = false
-          for _, gem in ipairs(current and current.gemList or {}) do
-            if current.enabled ~= false and gem.enabled ~= false and gem.gemData == incoming.gemData then active = true end
+        for _, incoming in ipairs(allowDisabled.incoming[name] or {}) do
+          if not tag or matchesTrigger(triggerOf(sgList[incoming.index], true), tag) then
+            local current = gIdx and sgList[gIdx]
+            local active = false
+            for _, gem in ipairs(current and current.gemList or {}) do
+              if current.enabled ~= false and gem.enabled ~= false and gem.gemData == incoming.gemData then active = true end
+            end
+            if not active then gIdx, pending = incoming.index, incoming end
+            break
           end
-          if not active then gIdx, pending = incoming.index, incoming end
         end
       end
       local grp = gIdx and sgList[gIdx]
@@ -3128,16 +3130,17 @@ local function readConfigOverrides(overrides, notes, leaveOut)
         local toggleKey = chargeToggleMap[k]
         if toggleKey and overrides[toggleKey] == nil then change(toggleKey, nVal > 0) end
       else
-        leaveOut("Config " .. k .. " needs a number")
+        leaveOut("The " .. k:gsub("(%u)", " %1"):lower() .. " setting needs a number")
       end
     elseif k == "enemyIsBoss" then
       if v == "None" or v == "Boss" or v == "Pinnacle" or v == "Uber" then
         change(k, v)
       else
-        leaveOut("Ignored unsupported enemyIsBoss=" .. tostring(v))
+        leaveOut("PoB2 does not recognise the requested boss type")
       end
     else
-      leaveOut("Ignored unsupported PoB2 config key: " .. tostring(rawK))
+      leaveOut(rawK == "conditionEnemyCursed" and "PoB2 cannot apply the cursed enemy setting here"
+        or "PoB2 cannot apply one of the requested settings here")
     end
   end
   return changes
@@ -3390,7 +3393,10 @@ local function simulateWhatIf(req)
         if data and not isSupportGem(data) then
           if not hasActiveGem(grp) then enable[target] = true end
           local pending = { enabled = false, gemData = data, nameSpec = data.name, index = target }
-          enable.incoming[data.name:lower()] = pending
+          local key = data.name:lower()
+          enable.incoming[key] = enable.incoming[key] or {}
+          table.insert(enable.incoming[key], pending)
+          enable[ch] = pending
           enable[pending] = true
           local outgoing = action == "swap" and findGemInGroup(grp, trimmed(ch.replaceGemName), false)
           for index, gem in ipairs(grp.gemList) do
@@ -3498,6 +3504,9 @@ local function simulateWhatIf(req)
     end
     local wasOff = destination and build.skillsTab.socketGroupList[destination] and build.skillsTab.socketGroupList[destination].enabled == false
     local grp, gem = applyGemChange(ch, destination, notes, leaveOut, takenOut, activations, removed)
+    -- Bind the provisional target to this edit's actual instance. Further
+    -- swaps can then follow the same replacement chain as existing gems.
+    if gem and enable[ch] then removed[enable[ch]] = gem end
     if grp then changedGroups[grp] = true end
     if grp and wasOff and grp.enabled ~= false then
       for _, child in ipairs(grp.gemList) do
@@ -3603,23 +3612,26 @@ local function simulateWhatIf(req)
   end
   -- Resolve aliases before truncating. A real baseline always wins over
   -- a dormant alias of the same final spell, in either selection order.
-  local seen, keep = {}, 0
-  for _, p in ipairs(pinned) do
-    local source = p.selected or p.source
-    if source and not p.wasOff then seen[source] = p end
-  end
+  local first, rows, snaps = {}, {}, {}
   for i, p in ipairs(pinned) do
-    local source = p.selected or p.source
+    local source = p.selected or p.source or p
+    local pos = first[source] or (#rows + 1)
+    first[source] = pos
+    if not rows[pos] or (rows[pos].wasOff and not p.wasOff) then
+      rows[pos], snaps[pos] = p, before.snaps[i]
+    end
+  end
+  local keep = 0
+  for i, p in ipairs(rows) do
     -- An enabled child of a disabled container still has a valid zero
     -- result (whyLost). A group with no enabled spell has no result at all.
     if p.wasOff and (not hasActiveGem(p.group)
       or p.selected and (p.selected.enabled == false or not isValueInTable(p.group.gemList, p.selected))) then
       leaveOut((p.selected and gemInstanceName(p.selected) or p.skillName) .. " is switched off in this build")
-    elseif not source or not seen[source] or seen[source] == p then
+    else
       if keep < MAX_TARGET_GROUPS then
         keep = keep + 1
-        pinned[keep], before.snaps[keep] = p, before.snaps[i]
-        if source then seen[source] = p end
+        pinned[keep], before.snaps[keep] = p, snaps[i]
       else
         leaveOut(string.format("%s, because at most %d skills are calculated at once", p.skillName, MAX_TARGET_GROUPS))
       end

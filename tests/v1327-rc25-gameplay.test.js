@@ -1021,6 +1021,7 @@ test('Rare and unique fallback reserve the recipe on both price bounds and retry
     client._fetchJson = fetch;
     const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
     assert.deepEqual(more.listings.map(row => row.id), [rows[0].id]);
+    assert.deepEqual(more.omittedAnointments, [anoints[0]]);
     assert.equal(queries.length, 2);
   }
 });
@@ -1053,4 +1054,80 @@ test('Only Show in PoE 2 hides the drawer after leaving external Trade', async t
   app.helper.foreground = 'Notepad';
   await app.pollFocus();
   assert.equal(app.windows[0].isVisible(), false);
+});
+
+test('Strugglescream applies both finished bounds on every page and reserves incomplete quotes', async () => {
+  for (const count of [0, 1, 2]) {
+    const rows = Array.from({ length: 20 }, (_, i) => {
+      const row = uniqueRow(i, { enchantMods: i % 5 < 2 ? [anoints[1]] : [] });
+      row.listing.price.amount = [5, 25, 5, 20, 40][i % 5];
+      return row;
+    });
+    const { client, queries } = uniqueMarket([[], rows]);
+    const first = await client.searchUpgradeListing({ uniqueName: 'Strugglescream', targetStats: anoints,
+      minPrice: 32, maxPrice: 40, recipeReserve: 35,
+      anointmentPrices: new Map(names.slice(0, count).map((n, i) => [n.toLowerCase(), [15, 20][i]])) });
+    const more = await client.fetchMoreUpgradeListings({ ...first, ids: first.extraListingIds });
+    assert.equal(queries[1].filters.trade_filters.filters.price.max, count === 2 ? 25 : 5);
+    const expected = count === 2 ? [1, 2] : [0, 2];
+    assert.deepEqual([...first.listings, ...more.listings].map(l => l.id), rows.filter((_, i) => expected.includes(i % 5)).map(l => l.id));
+  }
+});
+
+test('A missing anointment in the Trade catalog still requires a modifiable base and a warning', async () => {
+  for (const uniqueName of ['Astramentis', '']) {
+    const frameType = uniqueName ? 3 : 2;
+    const { client, queries } = uniqueMarket([[uniqueRow(1, { frameType }), uniqueRow(2, { frameType, corrupted: true })]], true);
+    const result = await client.searchUpgradeListing({ uniqueName, category: 'accessory.amulet', maxPrice: 40,
+      recipeReserve: 30, targetStats: [anoints[0]] });
+    assert.equal(queries[0].filters.trade_filters.filters.price.max, 10);
+    assert.equal(queries[0].filters.misc_filters.filters.corrupted.option, 'false');
+    assert.deepEqual(result.listings.map(l => l.id), ['listing001']);
+    assert.deepEqual(result.omittedAnointments, [anoints[0]]);
+  }
+});
+
+test('Rare partial matches still require a modifiable amulet and leave room for the recipe', async () => {
+  const rows = [25, 26, 20].map((amount, i) => {
+    const row = uniqueRow(i, { frameType: 2, corrupted: i === 2 });
+    row.listing.price.amount = amount;
+    return row;
+  });
+  const { client, queries } = uniqueMarket([[], [], [], rows]);
+  const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
+    targetStats: [anoints[0], '+# to maximum Life', '#% increased Rarity of Items found'] });
+  assert.deepEqual(result.listings.map(l => l.id), [rows[0].id]);
+  assert.deepEqual(queries[1].stats.map(g => g.type), ['and', 'count']);
+  assert.equal(queries[1].filters.trade_filters.filters.price.max, 40);
+  const query = queries.at(-1);
+  assert.equal(query.stats[0].type, 'count');
+  assert.equal(query.filters.misc_filters.filters.corrupted.option, 'false');
+  assert.equal(query.filters.trade_filters.filters.price.max, 25);
+  assert.deepEqual(result.omittedAnointments, [anoints[0]]);
+});
+
+test('Trade handoff survives loading but releases unrelated tabs and browser shortcuts immediately', async t => {
+  const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
+  const { app } = page;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const quick of [true, false]) {
+    await page.receive('overlay:open-drawer', { tab: 'guide' });
+    await app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Test');
+    for (const title of [...(quick ? [] : ['Video', 'Just a moment...', 'Path of Exile - Login', 'www.pathofexile.com/trade2/search']), 'Trade - Path of Exile', 'Other tab']) {
+      now += quick || title === 'Video' ? 150 : 3000;
+      app.helper.foreground = title + ' - Google Chrome';
+      await app.pollFocus();
+      assert.equal(app.windows[0].isVisible(), title !== 'Other tab', title);
+      assert.ok(!app.hotkeys.has('Alt+L'), title);
+    }
+  }
+});
+
+test('Auto-Start finds the enabled Run command behind another disabled empty-args row', { skip: process.platform !== 'win32' }, async t => {
+  const app = await startMainApp(t);
+  app.electronApp.getLoginItemSettings = ({ path }) => ({ openAtLogin: true,
+    launchItems: [false, true].map(enabled => ({ executablePath: path, args: [], enabled })) });
+  await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
+  assert.equal(app.readConfig().autoStartPending, false);
 });

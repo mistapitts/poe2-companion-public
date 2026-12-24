@@ -590,8 +590,9 @@ class KnowledgeBase {
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
     // Compare the actual reward lines across acts. Broad questions often
     // score incidental words in an unrelated section higher than the source.
-    const sourceQuestion = effectiveQuery.replace(/\b(?:boss|quest|encounter)\s+or\s+(?:boss|quest|encounter)\b/gi, 'encounter');
-    const requiresOneSource = (/\bwhich (?:boss|quest|encounter)\b/i.test(sourceQuestion)
+    const rewardQuery = effectiveQuery.replace(/\bwithout (?:using |wearing )?(?:a |any )?charms?\b/gi, '');
+    const sourceQuestion = rewardQuery.replace(/\b(?:boss|quest|encounter)\s+or\s+(?:boss|quest|encounter)\b/gi, 'encounter');
+    const requiresOneSource = (/\bwhich (?:boss|encounter)\b/i.test(sourceQuestion)
       || /\b(?:boss|quest|encounter)\b(?!\s+rewards\b)/i.test(sourceQuestion))
       && !/\b(?:or|either|(?:every|all|each)\s+quest rewards?)\b/i.test(sourceQuestion);
     if ((!queryActs.size || requiresOneSource) && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
@@ -601,7 +602,7 @@ class KnowledgeBase {
       const rewards = [];
       if (passives) rewards.push(/\+2 Weapon Set Passive Skill Points/i);
       if (/\bresistances?\b/i.test(effectiveQuery) && /\b(?:quest\w*|permanent|bonuses|gives?|grants?|drops?|awards?|provides?|yields?|offers?|rewards?|kill for)\b/i.test(effectiveQuery)) {
-        if (/\bcharms?\b/i.test(effectiveQuery)) return [];
+        if (/\bcharms?\b/i.test(rewardQuery)) return [];
         for (const [element] of effectiveQuery.matchAll(/\b(?:cold|fire|lightning)\b/gi)) {
           rewards.push(new RegExp('\\+10% ' + element + ' Resistance', 'i'));
         }
@@ -613,11 +614,13 @@ class KnowledgeBase {
           && (!queryActs.size || [...queryActs].some(act => extractActNumbers(note.heading).has(act))));
         const places = notes.flatMap(note => (note.zone || '').toLowerCase().split(/,\s*/))
           .filter(place => place && effectiveQuery.toLowerCase().includes(place));
+        const rewardFacts = readAskedFacts(rewardQuery);
+        const coversLine = line => !findMissingFacts(rewardFacts, [{ heading: '', body: line }]).length;
         const sources = notes.map(note => ({ ...note, body: note.body.split('\n').filter(line =>
-          (!places.length || places.some(place => line.toLowerCase().includes(place))) && (requiresOneSource ? rewards.every(re => re.test(line)) : rewards.some(re => re.test(line)))).join('\n') }))
+          (!places.length || places.some(place => line.toLowerCase().includes(place))) && (requiresOneSource ? rewards.every(re => re.test(line)) && coversLine(line) : rewards.some(re => re.test(line)))).join('\n') }))
           .filter(note => note.body);
-        if (sources.length && holdsAnswer(sources) && rewards.every(re => sources.some(note => re.test(note.body)))) return sources;
-        if (places.length || rewards.length > 1) return [];
+        if (sources.length && !findMissingFacts(rewardFacts, sources).length && rewards.every(re => sources.some(note => re.test(note.body)))) return sources;
+        if (requiresOneSource || places.length || rewards.length > 1) return [];
       }
     }
     // Life recovery from flasks isn't a bonus to maximum Life.

@@ -597,3 +597,27 @@ test('What-If resolves new and replaced spells before deduplication and the comp
   assert.deepEqual(result.perSkill.map(s => s.skillName), active);
   assert.ok(result.perSkill[3].after > result.perSkill[3].before);
 });
+
+test('What-If follows distinct trigger additions and same-batch replacements in selection order', { skip }, async () => {
+  const xml = buildXml({ groups: [group(coc, 'Spark'), group('Cast on Elemental Ailment', 'Arc')] });
+  const adds = [1, 2].map(i => ({ ...edit('add', 'Comet', i), level: 18 }));
+  for (const changes of [adds, [...adds].reverse()]) {
+    const both = await simulate(xml, changes, { selectedSkillGroups: ['Comet (CoC)', 'Comet (CoEA)'] });
+    assert.deepEqual(both.perSkill.map(s => s.socketGroupIndex), [1, 2]);
+    assert.ok(both.perSkill.every(s => s.before === 0 && s.after > 0));
+  }
+  const swapped = await simulate(xml, [adds[0], { ...edit('swap', 'Frost Wall'), replaceGemName: 'Comet', level: 18 }],
+    { selectedSkillGroups: ['Comet (CoC)', 'Arc'] });
+  const replay = await simulate(swapped.exportedXml, [], { selectedSkillGroups: ['Frost Wall (CoC)'] });
+  assert.equal(swapped.perSkill[0].before, 0);
+  assert.ok(swapped.perSkill[0].after > 0);
+  assert.equal(swapped.perSkill[0].after, replay.perSkill[0].before);
+  const full = buildXml({ groups: ['Spark', 'Arc', 'Ice Nova', 'Flameblast', 'Fireball'].map(n => group(n)) });
+  const change = [{ ...edit('swap', 'Comet'), replaceGemName: 'Spark', level: 18 }];
+  const result = await simulate(full, change, { selectedSkillGroups: ['Comet', 'Arc', 'Ice Nova', 'Flameblast', 'Fireball', 'Spark'] });
+  assert.deepEqual(result.perSkill.map(s => s.socketGroupIndex), [1, 2, 3, 4]);
+  assert.ok(result.perSkill[0].before > 0 && result.perSkill[0].after > 0);
+  const unsupported = await simulate(full, [], { configOverrides: { conditionEnemyCursed: true } });
+  assert.match(unsupported.error, /cursed enemy/i);
+  assert.doesNotMatch(unsupported.error, /conditionEnemyCursed/);
+});

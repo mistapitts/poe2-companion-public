@@ -217,6 +217,8 @@
     s = s.replace(/(?:\bfile:|(?<![\\/:]))[\\/]{2,}[^\\/\s:"'<>]+[\\/]+(?:[^:\r\n",}\]]*[\\/])?[^\\/:\r\n"',}\]]*/gi, () => '<NETWORK_PATH>');
     s = s.replace(/(\/Users\/|\/home\/)(?:[^/:\r\n",}\]]+(?=\/)|[^/:\r\n"',}\]]+)/g, (_m, p) => `${p}<USER>`);
 
+    s = s.replace(/([\\/]OneDrive[ \t]+-[ \t])[^\\/\r\n"]+/gim, '$1<ORGANIZATION>');
+
     // 5. Files that are named after a character: saved builds, character memory, PoB2 builds and exported .build files
     s = s.replace(/((?:^|[\\/])(?:builds|build-memory|character-memory|memory)[\\/]+)(?!<BUILD_FILE>)[^:\r\n"',}\]]{1,300}?\.(?:json|xml|build|bak|tmp)(?![\p{L}\p{N}])/giu, (_m, p) => `${p}<BUILD_FILE>`);
     s = dropBuildFileNames(s);

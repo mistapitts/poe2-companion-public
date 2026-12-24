@@ -1077,7 +1077,10 @@ function correctFurthestAct() {
 
 // Only replay explicit choices made since this login. Older anonymous data might belong to another character.
 const unnamedActions = new Map();
-const guideActionId = () => Date.now() + '-' + Math.random().toString(36).slice(2);
+const guideActionPrefix = Date.now() + '-' + Math.random().toString(36).slice(2);
+let guideActionSequence = 0;
+const guideActionId = () => guideActionPrefix + '-' + (++guideActionSequence);
+const pendingGuideSaves = new Map();
 const queuedMoves = () => [...unnamedActions.values()].flatMap(action => action.moves || []);
 let loginGeneration = 0;
 // The last known character is a read-only starting point until this login is identified.
@@ -1090,15 +1093,26 @@ function pendingLogin() {
 async function persistUnnamedActions(click, toggle) {
   const session = state.clientConfig.guideSession;
   try {
-    if (click && !click.waiting) click.visitOffset = (await api.guideClickOffset()) ?? click.visitOffset;
-    if (session !== state.clientConfig.guideSession) return;
-    // The offset round trip can finish after a newer reward edit, or after
-    // confirmation reloaded the queue from disk before this click was saved.
-    const actions = [...unnamedActions.values()];
-    if (click && !actions.some((action) => action.moves?.some((move) => move.id === click.id))) {
-      actions.push({ moves: [click] });
+    // Snapshot the newest queue before any round trip. Each offset belongs
+    // to its original object. Publish only once every earlier click is ready.
+    const batch = pendingGuideSaves.get(session) || { pending: 0 };
+    pendingGuideSaves.set(session, batch);
+    batch.actions = [...unnamedActions.values()];
+    const manual = toggle?.patch.manualToggle;
+    if ((click && !click.waiting) || (manual && !manual.checked)) {
+      batch.pending++;
+      try {
+        const offset = await api.guideClickOffset();
+        if (click) click.visitOffset = offset ?? click.visitOffset;
+        else manual.boundary = { session, offset };
+      } finally {
+        batch.pending--;
+      }
     }
-    if (toggle && !actions.some(action => action.id === toggle.id)) actions.push(toggle);
+    if (batch.pending) return;
+    pendingGuideSaves.delete(session);
+    if (session !== state.clientConfig.guideSession) return;
+    const actions = batch.actions;
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
@@ -1207,11 +1221,17 @@ async function assignUnnamedActions(name, zonesSinceLogin = []) {
     }
   }
   if (questPatches.length) Object.assign(questPatches.at(-1), advance(visits.length));
+  const actionIds = [...unnamedActions.values()].map(action => action.moves ? action.moves.map(move => move.id) : action.id || null);
   unnamedActions.clear();
   try {
     const session = state.clientConfig.guideSession;
-    const cfg = await api.claimGuideEdits({ session, name, questPatches });
+    const cfg = await api.claimGuideEdits({ session, name, questPatches, actionIds });
     if (session !== state.clientConfig.guideSession) return;
+    if (cfg.retryGuideClaim) {
+      adoptClientConfig(cfg.clientConfig);
+      restoreUnnamedActions();
+      return assignUnnamedActions(name, zonesSinceLogin);
+    }
     adoptClientConfig(cfg);
     renderGuideTabIfOpen();
     renderZoneGuideWidget();
@@ -1381,6 +1401,10 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
       progress.uncheckedRewards = (progress.uncheckedRewards || []).filter(id => id !== rewardId);
       if (checked) progress.checkedRewards.push(rewardId);
       else progress.uncheckedRewards.push(rewardId);
+      if (rewardId.startsWith('pickup_weapon_piece_')) {
+        progress.pieceOrder = (progress.pieceOrder || []).filter(id => id !== rewardId);
+        if (checked) progress.pieceOrder.push(rewardId);
+      }
       if (rewardId.startsWith('pickup_')) {
         progress.confirmedPickups = (progress.confirmedPickups || []).filter(id => id !== rewardId);
         progress.restorePickups = (progress.restorePickups || []).filter(id => id !== rewardId);
@@ -1397,13 +1421,8 @@ async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {
   const safeKey = String(charKey || getActiveCharKey()).trim().toLowerCase() || 'default';
   if (patch.manualToggle && !confirmed && pendingLogin() && safeKey === getManualCharKey()) {
     // Reserve the click's position before waiting for its byte offset.
-    const session = state.clientConfig.guideSession;
     const toggle = { id: guideActionId(), patch, waiting: state.clientConfig.guideLogPending };
     unnamedActions.set(Symbol(), toggle);
-    if (!patch.manualToggle.checked) {
-      patch.manualToggle.boundary = { session, offset: await api.guideClickOffset() };
-      if (session !== state.clientConfig.guideSession) return getActiveCharProgress();
-    }
     await persistUnnamedActions(null, toggle);
     return getActiveCharProgress();
   }
@@ -1506,6 +1525,15 @@ function mergeQuestMove(patch, progress, move) {
   if (move.confirmedPickups || move.restorePickups) {
     const confirmed = new Set(move.confirmedPickups || []);
     const restored = [...new Set([...(progress.restorePickups || []), ...(move.restorePickups || [])])];
+    const pieces = new Set(progress.pieceOrder || []);
+    for (const id of restored) pieces.delete(id);
+    for (const id of confirmed) {
+      if (id.startsWith('pickup_weapon_piece_')) {
+        pieces.delete(id);
+        pieces.add(id);
+      }
+    }
+    patch.pieceOrder = [...pieces];
     patch.restorePickups = restored.filter(id => !confirmed.has(id));
     patch.uncheckedRewards = [...new Set([...(progress.uncheckedRewards || []), ...patch.restorePickups])].filter(id => !confirmed.has(id));
   }
@@ -3894,7 +3922,7 @@ function scrubFeedbackTextLocally(raw) {
     ...Object.keys(cfg.verisiumProgressByScope || {}).map((scope) => scope.split('|').pop()).filter((name) => name !== 'all'),
     ...savedCharacterNames,
   ];
-  return window.POE2_PRIVACY.redactText(String(raw || '').trim(), { names, style: 'feedback' });
+  return window.POE2_PRIVACY.redactText(String(raw || '').trim(), { names, style: 'feedback' }).toWellFormed();
 }
 
 async function openPublicFeedbackReviewModal(fb) {
@@ -3907,7 +3935,7 @@ async function openPublicFeedbackReviewModal(fb) {
   const titleInp = $('feedback-review-title-input');
   const bodyInp = $('feedback-review-body-input');
   const prefix = fb.kind === 'bug' ? '[Bug]' : '[Suggestion]';
-  const defaultTitle = scrubFeedbackTextLocally(`${prefix} (${fb.area || 'shopper'}) ${fb.title}`).slice(0, 180);
+  const defaultTitle = Array.from(scrubFeedbackTextLocally(`${prefix} (${fb.area || 'shopper'}) ${fb.title}`)).slice(0, 180).join('');
   const defaultBody = scrubFeedbackTextLocally([
     `### Build Coach Self-Audit (${fb.kind === 'bug' ? 'Bug Report' : 'Improvement Suggestion'})`,
     `- **Area:** ${fb.area || 'shopper'}`,
@@ -3931,7 +3959,7 @@ async function openPublicFeedbackReviewModal(fb) {
 }
 
 async function submitFeedbackReview() {
-  const title = scrubFeedbackTextLocally($('feedback-review-title-input').value);
+  const title = Array.from(scrubFeedbackTextLocally($('feedback-review-title-input').value)).slice(0, 180).join('');
   const body = scrubFeedbackTextLocally($('feedback-review-body-input').value);
   if (!title) {
     showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
@@ -8182,22 +8210,23 @@ async function init() {
       return;
     }
     if (ev.kind === 'quest-complete' && ev.completedZone) {
-      if (ev.initial && cur.completedDialogueZones?.includes(ev.completedZone)) return;
+      const recorded = ev.initial && cur.completedDialogueZones?.includes(ev.completedZone);
       const allZ = state.allCampaignZones || [];
       const doneZ = findCampaignZoneByName(ev.completedZone, allZ);
       if (!doneZ || typeof doneZ.stepOrder !== 'number') return;
+      const pickups = (doneZ.questDrops || []).filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
+      if (recorded && !pickups.some(id => cur.pickupCorrections?.[id] && cur.uncheckedRewards?.includes(id))) return;
       const isOptional = ev.optional === true || OPTIONAL_BRANCH_ZONE_KEYS.has(doneZ.name.toLowerCase());
       const questPatch = window.POE2_GUIDE?.applyPrerequisiteQuestCompletions?.(
         allZ, cur, doneZ.name, isOptional ? [] : (ev.completedPrerequisites || []),
       );
       if (!questPatch) return;
-      if (!ev.initial) {
+      if (!ev.initial || ev.logOffset != null) {
         questPatch.logOffset = ev.logOffset;
         questPatch.arrivedLater = ev.arrivedLater;
         questPatch.logSession = ev.session;
         questPatch.streamId = ev.streamId;
-        questPatch.confirmedPickups = (doneZ.questDrops || [])
-          .filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
+        questPatch.confirmedPickups = pickups;
       }
 
       let targetZ = isOptional ? null : findCampaignZoneByName(ev.nextZone, allZ);

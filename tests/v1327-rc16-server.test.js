@@ -1365,6 +1365,17 @@ test('Must Keep resolves permissions and exceptions across lists, conditions, na
     assert.deepEqual(cardsOf(plan).map(card => card.slot), slots.filter(slot => !locked.includes(slot)), mustKeep);
   };
   const exceptBoots = gear.slice(1);
+  for (const phrase of ['Keep everything, but my boots can change', "Don't change anything, but my boots can be replaced",
+    'Only my boots can change', 'I only want to change my boots']) await check(phrase, exceptBoots);
+  for (const phrase of ['Change everything, but my belt stays', 'Do not touch my belt', 'Keep my Headhunter, nothing else',
+    "Headhunter, that's all", "Keep Headhunter, I don't care about the rest", 'Just my belt, nothing else matters',
+    'My belt, that is all', 'My gear is bad, keep my belt', 'Keep my belt, open to anything']) await check(phrase, ['Belt']);
+  for (const phrase of ['Nothing', 'Keep nothing', 'Nothing to keep', 'Nothing, change whatever you want',
+    "I don't mind changing anything", 'No preference, change anything', 'Replace anything, I want to stay CI',
+    'Replace my boots, I want to stay evasion based', 'Swap my boots, stay under 50 ex',
+    'Change my boots and belt and stay with energy shield']) await check(phrase, []);
+  await check('Keep my main hand and off hand in set 2', ['Weapon 1 Swap', 'Weapon 2 Swap'],
+    ['Weapon 1', 'Weapon 2', 'Weapon 1 Swap', 'Weapon 2 Swap']);
   for (const phrase of ['Only change my boots', 'Change only my boots', 'Keep all but my boots',
     'Nothing except my boots can change', 'Keep the rest, change my boots', 'Keep everything but my boots',
     'Boots can change if cheap, but keep everything else', 'Boots can go, keep the rest']) await check(phrase, exceptBoots);
@@ -1411,6 +1422,19 @@ test('Must Keep resolves permissions and exceptions across lists, conditions, na
   for (const name of ["Kaom's Heart", 'Kaom’s Heart']) {
     await check('Keep ' + name + ' and Megalomaniac', ['Body Armour', 'Jewel'], ['Body Armour', 'Jewel', 'Boots']);
   }
+  build.jewels.push({ name: 'Storm Eye', slot: 'Tree Jewel 456' });
+  for (const phrase of ['Keep Megalomaniac', 'Keep Megalomaniac, replace Storm Eye']) {
+    await check(phrase, ['Tree Jewel 123'], ['Tree Jewel 123', 'Tree Jewel 456']);
+    await check(phrase, ['Jewel (Megalomaniac)'], ['Jewel (Megalomaniac)', 'Jewel (Storm Eye)']);
+  }
+  delete build.equipped['Life Flask'];
+  delete build.equipped['Mana Flask'];
+  build.flasks = [{ slot: 'Flask 1', name: 'Olroth’s Resolve', baseType: 'Ultimate Life Flask' },
+    { slot: 'Flask 2', name: "Lavianga's Spirits", baseType: 'Ultimate Mana Flask' }];
+  build.charms = [{ slot: 'Charm 1', name: 'Nascent Hope' }];
+  const slots = ['Life Flask', 'Mana Flask', 'Charm', 'Belt'];
+  await check("Olroth's Resolve + Headhunter", ['Life Flask', 'Belt'], slots);
+  await check("Keep Lavianga’s Spirits and Nascent Hope", ['Mana Flask', 'Charm'], slots);
   assert.equal(net.searches().length, 0);
 });
 
@@ -1431,5 +1455,32 @@ test('An inclusive anointment quote can buy the finished amulet, while an exclud
     net.ai = aiJson(planWith([{ kind: 'Unique', uniqueName: 'Astramentis', slot: 'Amulet', estimatedCost: '40 ex (15 ex anoint ' + note + ')', targetStats: [text] }]));
     const [item] = cardsOf(await instantPlan(call, { budget, pobLab: { anointments: [{ name: 'Shattering Daze', totalEx: 15 }] } }));
     assert.equal(item.liveListings[0]?.id, 'finished1', item.tradeSearchNote);
+  }
+});
+
+test('Finished amulet caps include the recipe once in either currency and Save Up', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const text = 'Allocates Shattering Daze';
+  net.trade = (url, init) => {
+    if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
+    if (url.includes('/search/')) return json({ id: 'exact', total: 1, result: ['finished1'] });
+    const { option, max } = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
+    return json({ result: [{ id: 'finished1', item: { frameType: 2, enchantMods: [text] },
+      listing: { price: { currency: option, amount: max * 0.9 } } }] });
+  };
+  for (const [estimatedCost, budget, max, key = 'A'] of [
+    ['40 ex (30 ex anoint included)', '20 ex', 20], ['2 div (1 div anoint included)', '2 div', 2],
+    ['25 ex + 15 ex for anoint', '40 ex', 40], ['75 ex (30 ex anoint included)', '40 ex', 75, 'C'],
+    ['40 ex (15 ex anoint included, 10 ex catalysts extra)', '45 ex', 35],
+  ]) for (const kind of ['Rare', 'Unique']) {
+    const item = { slot: 'Amulet', kind, estimatedCost, targetStats: [text], ...(kind === 'Unique' && { uniqueName: 'Astramentis' }) };
+    net.ai = aiJson(planWith([], { shoppingOptions: { [key]: { items: [item] } } }));
+    const plan = await instantPlan(call, { budget });
+    const card = plan.shoppingOptions[key].items[0];
+    assert.equal(card.liveListings[0]?.id, 'finished1', estimatedCost + ' ' + card.tradeSearchNote);
+    const price = net.searches().at(-1).body.query.filters.trade_filters.filters.price;
+    assert.equal(price.max, max, estimatedCost);
+    assert.equal(price.option, budget.includes('div') ? 'divine' : 'exalted');
+    if (key === 'C') assert.equal(price.min, 50);
   }
 });

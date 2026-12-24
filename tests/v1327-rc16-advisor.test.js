@@ -1246,3 +1246,33 @@ test('A malformed swap explains the missing gem in both the answer and receipt',
     assert.doesNotMatch(text, /gemName|replaceGemName|skillGroupIndex/);
   }
 });
+
+test('A bare amulet retry retains its anointment warning and remaining pages', async t => {
+  const item = upgrade('Amulet', 'Astramentis', [], { extraListingIds: Array.from({ length: 11 }, (_, i) => String(i)),
+    liveQueryId: 'bare', continuationToken: 'retry', tradeSearchStatus: 'partial', relaxedSearch: true, tradeSearchNote: 'Retry from Next Listings' });
+  const page = await openHero(t, { subTab: 'shopper', answers: {
+    'POST /api/build/advise': planOf({ A: { title: 'Amulets', items: [item] } }),
+    'POST /api/trade/fetch-more': { listings: [listing('Amulet')], omittedAnointments: ['Shattering Daze'] },
+  } });
+  await page.click('build-generate-btn');
+  for (let i = 0; i < 2; i++) {
+    page.el('.more-listings-details').open = true;
+    await page.click('.build-load-more-listings-btn');
+    assert.match(page.el('.build-trade-note-row').textContent, /Showing listings without requiring.*Shattering Daze/);
+    assert.equal(page.sent('POST /api/trade/fetch-more').at(-1).continuationToken, 'retry');
+  }
+});
+
+test('Coach translates unsupported settings in failed calculations and warnings', async t => {
+  for (const ok of [true, false]) {
+    const error = 'Ignored unsupported PoB2 config key: conditionEnemyCursed';
+    const replies = [{ ...COACH_ANSWERS, simFollowupToken: 'x', simRequests: [
+      { label: 'Cursed enemy', kind: 'whatif', configOverrides: { conditionEnemyCursed: true } }] }, COACH_ANSWERS];
+    const page = await openHero(t, { answers: { 'POST /api/build/chat': () => replies.shift(),
+      'pob:engine-simulate-whatif': ok ? { ok, warnings: [error], dpsDeltaPct: 0, ehpDeltaPct: 0 } : { ok, error } } });
+    await ask(page, 'What if the enemy is cursed?');
+    const text = page.el('.coach-sim-receipt').textContent;
+    assert.match(text, /cannot apply the cursed enemy setting/);
+    assert.doesNotMatch(text, /config key|conditionEnemyCursed/);
+  }
+});

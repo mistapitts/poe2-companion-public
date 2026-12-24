@@ -130,6 +130,11 @@ test('Campaign reward sources and the spoken Reforging Bench answer match the qu
 test('Campaign answers respect Atlas, named zones and all requested rewards', () => {
   const kb = openBundledKb();
   assert.equal(instant(kb, 'Which boss gives both cold resistance and maximum Life?'), null);
+  assert.equal(instant(kb, 'Which quest gives both cold resistance and the salvage bench?'), null);
+  assert.match(instant(kb, 'Which boss gives permanent cold resistance without a charm?').answer, /Beira/);
+  const combined = instant(kb, 'Which quest rewards give fire and cold resistance?').answer;
+  assert.match(combined, /Blackjaw/);
+  assert.match(combined, /Beira/);
   const handIn = instant(kb, 'Which quest gives passive points in Kingsmarch?');
   assert.match(handIn.tldr, /Journey's End|Dark Mists/);
   assert.doesNotMatch(handIn.answer, /Crowbell/);

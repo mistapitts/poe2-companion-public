@@ -517,10 +517,11 @@ class ClientLogWatcher extends EventEmitter {
    * All +2 books log the same words. A book that is used in the zone of another one, while an earlier one may still be
    * in the bags, could be either.
    */
-  _checkBook(event) {
+  _checkBook(event, initial) {
     if (event?.kind !== 'reward') return event;
     const { rewardId, ...rest } = event;
-    const collected = this._collectedRewards(this.character?.name || '') || [];
+    const name = this.character?.name || '';
+    const collected = this._collectedRewards(name, this._levelsSeen.filter(level => level.name === name), initial) || [];
     const mayBeEarlier = [...this._leftBooks].some((id) => id !== rewardId && !collected.includes(id));
     if (mayBeEarlier || collected.includes(rewardId) || this._usedBooks.has(rewardId)) return { ...rest, kind: 'reward-prompt' };
     this._usedBooks.add(rewardId);
@@ -607,7 +608,7 @@ class ClientLogWatcher extends EventEmitter {
   // A listing may open between file rotation and the first poll of the new file.
   markTradeBoundary() {
     const stat = fs.statSync(this.filePath);
-    this._tradeBoundary = { ino: stat.ino, dev: stat.dev, birthtimeMs: stat.birthtimeMs,
+    this._tradeBoundary = { path: this.filePath, ino: stat.ino, dev: stat.dev, birthtimeMs: stat.birthtimeMs,
       head: this._readFileHeaderFingerprint(this.filePath, stat.size), offset: stat.size };
     return { session: this.guideSession, streamId: this.streamId, offset: stat.size };
   }
@@ -669,7 +670,8 @@ class ClientLogWatcher extends EventEmitter {
     this._isTailMissing = false;
     this._resetStreamBuffer();
     const click = this._tradeBoundary;
-    const rotated = reason === 'replaced' || reason === 'truncated';
+    const rotated = reason === 'replaced' || reason === 'truncated'
+      || (reason === 'discovered-unverified' && click?.path === this.filePath);
     // A click can already refer to this file even though the previous
     // poll was on the old one. Keep its boundary for split lines too.
     const same = click && !this._isDifferentFileIdentity(click, stat, head) && stat.size >= click.offset;
@@ -865,7 +867,7 @@ class ClientLogWatcher extends EventEmitter {
     let zone = '';
     const earned = [];
     const endedVisits = [];
-    let earnedBeforeLogin = 0;
+    let earnedBeforeLogin = 0, previousLoginStart = 0;
     const loginStarts = new Map();
     const retired = new Map();
     const levelHistory = name => {
@@ -931,6 +933,7 @@ class ClientLogWatcher extends EventEmitter {
         zone = '';
         this.currentZone = '';
         this._forgetLogin();
+        previousLoginStart = earnedBeforeLogin;
         earnedBeforeLogin = earned.length;
         continue;
       }
@@ -964,7 +967,7 @@ class ClientLogWatcher extends EventEmitter {
         zone = entered;
       }
       const here = zone || this.currentZone;
-      const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here));
+      const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here), initial);
       if (byteOffset + start >= (initial ? this._tradeStart : this._tradeLineStart || 0)) {
         const tradeAction = parseOutgoingTradeActionLine(line);
         if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + start, session: this.guideSession, streamId: this.streamId });
@@ -978,7 +981,7 @@ class ClientLogWatcher extends EventEmitter {
           if (this.character) earned.push({ type: 'archive', event: { ...field, characterName: this.character.name } });
         }
         if (questEvent?.kind === 'quest-complete' || (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message))) {
-          const event = { ...questEvent, initial: true };
+          const event = { ...questEvent, initial: true, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId };
           this._rewards.push({ type: 'quest-progress', event });
           if (this.character) earned.push({ type: 'quest-progress', event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }
@@ -1037,7 +1040,11 @@ class ClientLogWatcher extends EventEmitter {
       this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
     for (const [i, { type, event }] of earned.entries()) {
-      if (type === 'archive' || (initial && i < earnedBeforeLogin)) continue;
+      if (type === 'archive') continue;
+      // A book used just before character select still belongs to that
+      // player. Do not replay older history or a different player's login.
+      if (initial && i < earnedBeforeLogin && (event.kind !== 'reward' || i < previousLoginStart
+          || (now && !sameOwner(event.characterName)))) continue;
       if (i < retired.get(event.characterName?.toLowerCase())?.earned) continue;
       if (event.kind === 'quest-complete' && event.logOffset != null) {
         const after = visit => visit.zone === 'Arastas' && visit.offset > event.logOffset;

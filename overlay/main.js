@@ -1429,7 +1429,8 @@ async function checkFrontWindow() {
   // An untitled tray menu interrupts game hotkeys but preserves its focus history.
   gameBehindTray = inPoe2 || (gameBehindTray && answer !== null && !title
     && await winInput.getForegroundOwner().catch(() => 'unknown') === String(process.pid));
-  frontWindow = inPoe2 ? 'game' : inOverlay || inTradeWin ? 'overlay' : 'other';
+  // External Trade affects visibility only. Browser shortcuts belong to the browser.
+  frontWindow = inPoe2 ? 'game' : inOverlay || tradeBrowser.isTradeWindowFocused() ? 'overlay' : 'other';
   lastPoe2Focused = inPoe2;
   if (inOverlay) hasOverlayBeenInFront = true;
   // The player went back into the game while the window stayed open, so nobody knows any more whether it is paused.
@@ -1528,10 +1529,11 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
       // The default browser may still show the previous tab while loading.
       // Once Trade opens, leaving it follows the normal visibility setting.
       if (inTradeWin) {
-        openingBrowserTitle = '';
+        openingBrowserTitle = null; // Trade was reached, even during the initial grace period.
         return;
       }
-      if (Date.now() < suppressBlurCloseUntil) {
+      if (/\b(?:just a moment|checking your browser|path of exile(?: 2)?\s*[-–—]\s*(?:login|sign in)|(?:login|sign in)\s*[-–—]\s*path of exile|pathofexile\.com\/(?:trade2?|login|oauth))\b/i.test(title)) return;
+      if (openingBrowserTitle !== null && Date.now() < suppressBlurCloseUntil) {
         if (!openingBrowserTitle && /\b(?:firefox|chrome|edge|brave|opera|vivaldi)\b/i.test(title)) openingBrowserTitle = title;
         return;
       }
@@ -1545,7 +1547,7 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
       !inPoe2 &&
       !inTradeWin &&
       !inTransientShell &&
-      Date.now() >= suppressBlurCloseUntil
+      ((externalTradeHandoff && openingBrowserTitle === null) || Date.now() >= suppressBlurCloseUntil)
     ) {
       returnFocusToPoe2OnClose = false;
       lastPoe2Focused = false;
@@ -1780,14 +1782,21 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     // Chromium omits switches from launchItems.args. Windows can also
     // disable the registered command independently in Task Manager.
-    const registeredItem = ({ launchItems, openAtLogin }) => launchItems?.find(item => {
-      const registered = item.executablePath || item.path;
-      if (registered?.toLowerCase() !== exePath.toLowerCase()) return false;
-      if (item.args?.length) return item.args.length === 1 && item.args[0].toLowerCase() === '--autostart';
-      // Electron compares the entire command case-sensitively, even though
-      // Windows accepts either spelling of the path. Check the stored spelling.
-      return openAtLogin || (registered !== exePath && app.getLoginItemSettings({ path: registered, args: ['--autostart'] }).openAtLogin);
-    });
+    const registeredItem = ({ launchItems, openAtLogin }) => {
+      const matches = (launchItems || []).filter(item => {
+        const registered = item.executablePath || item.path;
+        if (registered?.toLowerCase() !== exePath.toLowerCase()) return false;
+        if (item.args?.length) return item.args.length === 1 && item.args[0].toLowerCase() === '--autostart';
+        // Electron compares the entire command case-sensitively, even though
+        // Windows accepts either spelling of the path. Check the stored spelling.
+        return openAtLogin || (registered !== exePath && app.getLoginItemSettings({ path: registered, args: ['--autostart'] }).openAtLogin);
+      });
+      // Prefer an explicit command, otherwise consider all indistinguishable
+      // empty-argument rows before reporting a disabled registration.
+      const explicit = matches.filter(item => item.args?.length);
+      const candidates = explicit.length ? explicit : matches;
+      return candidates.find(item => item.enabled !== false) || candidates[0];
+    };
     if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
       const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }));
       // A registered command disabled in Task Manager is a Windows choice.
@@ -1960,7 +1969,14 @@ async function initializeAcceptedServices(cfg) {
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
     isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
-    collectedRewards: (name) => new Map(Object.entries(loadClientConfig().characterProgress)).get(name.toLowerCase())?.checkedRewards || [],
+    collectedRewards: (name, levels, initial) => {
+      const cfg = loadClientConfig();
+      const last = levels.at(-1);
+      // Level events are committed at the end of a login or poll. Use the
+      // same recreation decision while attributing books inside that batch.
+      if (last && noteCharacterLevel(cfg, { ...last, levels, initial }, last.at).startedOver) return [];
+      return new Map(Object.entries(cfg.characterProgress)).get(name.toLowerCase())?.checkedRewards || [];
+    },
   });
   const saveCredits = (patch) => {
     const saved = saveClientConfig(patch);
@@ -2337,7 +2353,7 @@ function registerAcceptedRuntimeIpc() {
     for (const id of patch.restorePickups || []) uncheckedSet.add(id);
     for (const id of patch.confirmedPickups || []) {
       const click = corrections[id];
-      if (click && (click.streamId ? patch.streamId === click.streamId : patch.logSession === click.session) && patch.logOffset <= click.offset) continue;
+      if (click && (patch.logSession === click.session || (click.streamId && patch.streamId === click.streamId)) && patch.logOffset <= click.offset) continue;
       if (uncheckedSet.delete(id) && patch.guideMove) corrections[id] ??= null;
       if (patch.logOffset != null) delete corrections[id];
     }
@@ -2390,16 +2406,16 @@ function registerAcceptedRuntimeIpc() {
       && logWatcher.guideVisits.some(visit => visit.zone === 'Arastas' && visit.offset > patch.logOffset));
     const visiting = !patch.completedDialogueZones && !patch.guideMove
       && (patch.visitedZones?.includes('Arastas') || patch.addVisitedZones?.includes('Arastas'));
+    const islands = [['Volcanic Warrens', 'isle_of_kin'], ['Solitary Confinement', 'abandoned_prison'], ['Shrike Island', 'shrike_island']];
     const isPiece = id => id?.startsWith('pickup_weapon_piece_');
     const changedPiece = isPiece(patch.manualToggle?.rewardId) || patch.confirmedPickups?.some(isPiece);
     const confirmedHere = changedPiece && patch.logOffset == null && route.at(-1) === 'Arastas';
     if ((changedPiece || patch.restorePickups?.some(isPiece)) && [...uncheckedSet].some(isPiece)) {
       if (prev.arrivedAfterIslands) nextEntry.arrivalBeforeCorrection = true;
       nextEntry.arrivedAfterIslands = false;
-    } else if (changedPiece && prev.arrivalBeforeCorrection && patch.manualToggle?.checked) {
+    } else if (changedPiece && prev.arrivalBeforeCorrection && (patch.manualToggle?.checked || patch.guideMove)) {
       nextEntry.arrivedAfterIslands = true;
     } else if (!prev.arrivedAfterIslands && arrival >= 0 && (visiting || arrivedLater || confirmedHere)) {
-      const islands = [['Volcanic Warrens', 'isle_of_kin'], ['Solitary Confinement', 'abandoned_prison'], ['Shrike Island', 'shrike_island']];
       nextEntry.arrivedAfterIslands = islands.every(([name, suffix]) => {
         const id = 'pickup_weapon_piece_' + suffix;
         return (arrivedLater || route.indexOf(name) < arrival) && !uncheckedSet.has(id)
@@ -2407,10 +2423,10 @@ function registerAcceptedRuntimeIpc() {
           || (patch.stepsMarkedDone || prev.stepsMarkedDone)?.includes(name));
       });
     }
-    // A new trip to an island after an uncheck is fresh evidence.
-    // A second click in town simply undoes the correction.
-    if (nextEntry.arrivedAfterIslands || (patch.addVisitedZones || patch.visitedZones || [])
-      .slice(-1).some(name => ['Volcanic Warrens', 'Solitary Confinement', 'Shrike Island'].includes(name))) {
+    // Revisiting the corrected island can mean a new pickup. Travel to
+    // another island says nothing about an established hand-in.
+    const visit = !patch.guideMove && !patch.completedDialogueZones && (patch.addVisitedZones || patch.visitedZones)?.at(-1);
+    if (nextEntry.arrivedAfterIslands || islands.some(([name, suffix]) => visit === name && uncheckedSet.has('pickup_weapon_piece_' + suffix))) {
       delete nextEntry.arrivalBeforeCorrection;
     }
     const pickup = patch.manualToggle?.rewardId;
@@ -2488,8 +2504,18 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('guide:click-offset', () => logClickBoundary()?.offset ?? null);
   // Assign the entire queue and its undo information in one settings write.
   // A second level-up or an old renderer cannot apply the same relative move twice.
-  ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatches }) => {
+  ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatches, actionIds }) => {
     const cfg = loadClientConfig();
+    const edits = cfg.guideEdits;
+    if (!edits || edits.session !== session || session !== logWatcher.guideSession
+        || name.toLowerCase() !== logWatcher.character?.name.toLowerCase()) return cfg;
+    // Never apply relative moves to a different snapshot. Recalculate the
+    // whole queue against the saved baseline if a newer click overtook IPC.
+    const ids = edits.actions.map(action => action.moves ? action.moves.map(move => move.id) : action.id || null);
+    if (JSON.stringify(ids) !== JSON.stringify(actionIds)
+        || questPatches.length !== edits.actions.reduce((count, action) => count + (action.moves?.length || 0), 0)) {
+      return { retryGuideClaim: true, clientConfig: toPageConfig(cfg, activeKeys || workOutHotkeys(cfg)) };
+    }
     const assignment = assignGuideEdits(cfg, cfg.guideEdits, name, questPatches, session);
     return assignment ? saveClientConfig(assignment) : cfg;
   });

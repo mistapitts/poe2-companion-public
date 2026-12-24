@@ -1059,7 +1059,7 @@ test('Price Check ignores a closed Trade load but reports a real opening error',
 });
 
 test('Trade compares the first byte of each whisper across partial lines and rotation after opening', async t => {
-  for (const rotate of ['before', 'after', 'never']) {
+  for (const rotate of ['before', 'after', 'never', 'rediscover']) {
     const page = await openPage(t, { clientLog: playing, config: { tradeBrowser: 'in-overlay' } });
     const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
     const file = page.app.logPath;
@@ -1067,11 +1067,12 @@ test('Trade compares the first byte of each whisper across partial lines and rot
       fs.renameSync(file, file + '.old');
       fs.writeFileSync(file, logText(login()));
     }
-    if (rotate !== 'after') fs.appendFileSync(file, whisper);
+    if (rotate !== 'after' && rotate !== 'rediscover') fs.appendFileSync(file, whisper);
     await page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/new');
     const win = page.app.windows.at(-1);
-    if (rotate === 'after') {
+    if (rotate === 'after' || rotate === 'rediscover') {
       fs.renameSync(file, file + '.old');
+      if (rotate === 'rediscover') await refresh(page);
       fs.writeFileSync(file, logText(login()));
     } else {
       await refresh(page);
@@ -1092,7 +1093,8 @@ test('Buffered retirement preserves books, pickups and expeditions at startup an
     enter('Deserted Post'), logLine('Farrow: Best we get a move on soon, eh?'));
   const fresh = at(3, login(), enter('The Riverbank'), levelUp('Hero', 5));
   for (const startup of [true, false]) {
-    const config = { characterLevels: { hero: { level: 85, at: '2026/12/22 10:00:00' } } };
+    const config = { characterLevels: { hero: { level: 85, at: '2026/12/22 10:00:00' } },
+      characterProgress: { hero: { checkedRewards: ['a1_crowbell_sp'] } } };
     const page = await openPage(t, { config, clientLog: startup ? old + middle + fresh : old });
     if (!startup) {
       fs.appendFileSync(page.app.logPath, middle + fresh);
@@ -1145,4 +1147,97 @@ test('Queued island corrections render and save in click order, including party 
   await pending.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
   await tick(pending, shrike);
   assert.equal(progress(pending).arrivedAfterIslands, true);
+});
+
+test('A stale confirmation recalculates the full Guide queue before claiming either move', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+  await refresh(page, login(), enter('The Red Vale'));
+  await next(page);
+  await next(page);
+  assert.equal(view(page), 'Cemetery of the Eternals');
+  let first = true;
+  page.answer('guide:claim-edits', body => {
+    const request = first ? { ...body, actionIds: body.actionIds.slice(0, 1), questPatches: body.questPatches.slice(0, 1) } : body;
+    first = false;
+    return page.app.invoke('guide:claim-edits', request);
+  });
+  await refresh(page, levelUp('Hero', 45));
+  assert.equal(view(page), 'Cemetery of the Eternals');
+  assert.equal(progress(page).manualStepOrder, 7);
+  assert.equal(page.app.readConfig().guideAssignment.actions.length, 2);
+  assert.equal(page.app.readConfig().guideEdits, null);
+});
+
+test('A second click cannot publish an uncheck without its pending byte offset', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(31.5) });
+  await refresh(page, login(), enter('Volcanic Warrens'));
+  fs.appendFileSync(page.app.logPath, logText(matiki));
+  const held = page.hold('guide:click-offset');
+  const pending = uncheckPiece(page);
+  await tick(page);
+  await held[0].go();
+  await pending;
+  await refresh(page, levelUp('Hero', 45));
+  assert.ok(progress(page).uncheckedRewards.includes(pieceId));
+  assert.ok(progress(page).checkedRewards.includes('a1_crowbell_sp'));
+  assert.equal(view(page), 'Volcanic Warrens');
+});
+
+test('Before identification Back retraces whichever Weapon Piece was confirmed last', async t => {
+  const islands = [['Volcanic Warrens', 'isle_of_kin'], ['Solitary Confinement', 'abandoned_prison'], ['Shrike Island', 'shrike_island']];
+  for (const [last] of islands) {
+    const config = configAt(34.4);
+    const prior = islands.filter(([zone]) => zone !== last);
+    Object.assign(config.characterProgress.hero, { completedDialogueZones: prior.map(([name]) => name),
+      pieceOrder: prior.map(([, suffix]) => 'pickup_weapon_piece_' + suffix) });
+    const page = await openPage(t, { config, clientLog: playing });
+    await refresh(page, login(), enter(last));
+    await next(page);
+    assert.equal(view(page), 'Arastas');
+    await back(page);
+    assert.equal(view(page), last);
+    await refresh(page, levelUp('Hero', 45));
+    assert.equal(view(page), last);
+  }
+});
+
+test('Correcting a piece in town restores an established arrival with Next or a check', async t => {
+  const shrike = 'pickup_weapon_piece_shrike_island';
+  for (const confirm of ['next', 'check']) {
+    const config = configAt(34.4);
+    Object.assign(config.characterProgress.hero, { completedDialogueZones: ['Solitary Confinement', 'Volcanic Warrens'],
+      checkedRewards: [shrike], arrivedAfterIslands: true, visitedZones: ['Shrike Island', 'Arastas'] });
+    const page = await openPage(t, { config, clientLog: logText(login(), enter('Kingsmarch'), levelUp('Hero', 47)) });
+    await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
+    await refresh(page, enter('Volcanic Warrens'), enter('Kingsmarch'));
+    assert.equal(view(page), 'Shrike Island');
+    if (confirm === 'next') await next(page);
+    else await tick(page, shrike);
+    assert.equal(progress(page).arrivedAfterIslands, true);
+    page.evaluate('renderZoneGuideWidget()');
+    assert.match(page.text('zone-widget-body'), /The Search · Completed/);
+  }
+});
+
+test('Startup credits books across recreation and character select, and only fresh dialogue reverses a correction', async t => {
+  const book = logLine(': You have received 2 Weapon Set Passive Skill Points.');
+  for (const logout of [false, true]) {
+    const config = { characterLevels: { hero: { level: 85, at: '2026/12/22 09:00:00' } },
+      characterProgress: { hero: { checkedRewards: ['a1_crowbell_sp'] } } };
+    const page = await openPage(t, { config, clientLog: logText(login(), enter('Hunting Grounds'), levelUp('Hero', 44), book, ...(logout ? [login()] : [])) });
+    assert.equal(progress(page)?.rewardSources?.a1_crowbell_sp, 'clientlog');
+    if (logout) {
+      await refresh(page, enter('Kingsmarch'), levelUp('Hero', 45));
+      assert.ok(progress(page).checkedRewards.includes('a1_crowbell_sp'));
+    }
+  }
+  for (const fresh of [true, false]) {
+    const page = await openPage(t, { config: configAt(31.5), clientLog: logText(login(), enter('Volcanic Warrens'), levelUp('Hero', 47)) });
+    if (!fresh) fs.appendFileSync(page.app.logPath, logText(matiki));
+    await uncheckPiece(page);
+    if (fresh) fs.appendFileSync(page.app.logPath, logText(matiki));
+    const restart = await openPage(t, { config: page.app.readConfig() });
+    assert.equal(progress(restart).uncheckedRewards.includes(pieceId), !fresh);
+    assert.equal(view(restart), fresh ? 'Shrike Island' : 'Volcanic Warrens');
+  }
 });

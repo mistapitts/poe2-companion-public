@@ -3629,12 +3629,13 @@
             itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
             itemObj.extraListingIds = itemObj.extraListingIds.slice(batchIds.length);
             const baseWarning = itemObj.baseTypeWarning || itemObj.tradeSearchNote?.match(/The search does not ask for the base type .+$/)?.[0];
-            if (resp.omittedAnointments?.length) {
-              Object.assign(itemObj, { liveQueryId: resp.queryId, tradeUrl: resp.tradeUrl, liveTotalMatches: resp.total,
+            if (resp.omittedAnointments?.length) itemObj.omittedAnointments = resp.omittedAnointments;
+            if (itemObj.omittedAnointments?.length) {
+              if (resp.queryId) Object.assign(itemObj, { liveQueryId: resp.queryId, tradeUrl: resp.tradeUrl, liveTotalMatches: resp.total,
                 extraListingIds: resp.extraListingIds, continuationToken: resp.continuationToken, relaxedSearch: true });
-              itemObj.tradeSearchStatus = fetched.length ? 'ok' : 'zero_matches';
-              itemObj.tradeSearchNote = (fetched.length ? 'Showing listings' : 'No listings found even')
-                + ' without requiring the requested anointment (' + resp.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
+              itemObj.tradeSearchStatus = itemObj.liveListings.length ? 'ok' : 'zero_matches';
+              itemObj.tradeSearchNote = (itemObj.liveListings.length ? 'Showing listings' : 'No listings found even')
+                + ' without requiring the requested anointment (' + itemObj.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
             } else if (itemObj.relaxedSearch && itemObj.liveListings.length && itemObj.tradeSearchStatus === 'zero_matches') {
               itemObj.tradeSearchStatus = 'ok';
               itemObj.tradeSearchNote = itemObj.tradeSearchNote?.replace('No listings found even without requiring', 'Showing listings without requiring');
@@ -5298,7 +5299,11 @@
     const hasSimProblems = (sim) => Boolean(sim?.warnings?.length || sim?.unrecognizedMods?.length);
 
     function summarizeSimForReceipt(sr, res) {
-      if (!res?.ok) return res?.error || 'Calculation failed';
+      // Older workers may still return internal configuration keys.
+      const playerText = text => String(text).replace(/Ignored unsupported PoB2 config key:\s*(\w+)/gi,
+        (_, key) => key === 'conditionEnemyCursed' ? 'PoB2 cannot apply the cursed enemy setting here'
+          : 'PoB2 cannot apply one of the requested settings here');
+      if (!res?.ok) return playerText(res?.error || 'Calculation failed');
       if (res.kind === 'history') {
         const n = Array.isArray(res.matches) ? res.matches.length : 0;
         return `Found ${n} archived match${n === 1 ? '' : 'es'} for "${sr.query || ''}"`;
@@ -5315,7 +5320,7 @@
         ? ` [${res.perSkill.slice(0, 3).map((p) => `${p.skillName}: ${damage(p.metricLabel, p)}`).join(', ')}]`
         : '';
       const warn = hasSimProblems(res)
-        ? ` · ⚠ ${[...(res.warnings || []), unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
+        ? ` · ⚠ ${[...(res.warnings || []).map(playerText), unreadModsOf(res).length ? `PoB2 did not understand: ${unreadModsOf(res).join('; ')}` : ''].filter(Boolean).join(' · ')}`
         : '';
       const gain = res.perSkill?.length === 1 && res.perSkill[0].fromZero ? res.perSkill[0] : null;
       return `${damage(gain?.metricLabel || res.dpsMetricLabel, gain || res)}${per} · EHP ${fmtDelta(res.ehpDeltaPct)}${warn}`;

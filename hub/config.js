@@ -483,11 +483,15 @@ function applyConfigPatch(current, patch) {
     // A full form can echo the old server's IDs. Mark deliberate selections
     // even when the two servers share the same name for a model.
     const explicit = patch.ollamaSelections || {};
+    // Editor saves carry selection lists, even on Save with no edits.
+    // Only a server move or a full catalog refresh reconciles every model.
+    const scoped = !moved && Boolean(patch.ollamaSelections);
     next.aiFeatureOverrides = { ...next.aiFeatureOverrides };
     for (const [key, override] of Object.entries(next.aiFeatureOverrides)) {
       if ((override.provider || current.aiProvider) !== 'ollama' || !override.model) continue;
       const chosen = explicit.features?.includes?.(key) || (models && patch.aiFeatureOverrides?.[key]?.model
         && ollamaModelKey(override.model) !== ollamaModelKey(current.aiFeatureOverrides?.[key]?.model));
+      if (scoped && !chosen) continue;
       if (missing(override.model) || (moved && !chosen)) {
         next.aiFeatureOverrides[key] = { model: '', effort: override.effort || '' };
       }
@@ -495,9 +499,7 @@ function applyConfigPatch(current, patch) {
     for (const [i, slot] of next.modelCouncil.slots.entries()) {
       const chosen = explicit.seats?.includes?.(i) || (models && patch.modelCouncil?.slots?.[i]?.model
         && ollamaModelKey(slot.model) !== ollamaModelKey(current.modelCouncil?.slots?.[i]?.model));
-      // A seat edit can come with a partial catalog. Only a server move
-      // or an explicit refresh reconciles every saved seat.
-      if (!moved && explicit.seats?.length && !chosen) continue;
+      if (scoped && !chosen) continue;
       if (slot.provider === 'ollama' && (missing(slot.model) || (moved && !chosen))) {
         slot.model = availableDefault;
       }
