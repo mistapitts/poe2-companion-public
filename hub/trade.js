@@ -135,6 +135,11 @@ function buildSellerListingTradeUrl({
   return `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${token}`;
 }
 
+function namedAllocation(index, text, type) {
+  const key = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return index?.get(normalizeKey(text))?.find(stat => stat.type === type && key(stat.text) === key(text));
+}
+
 function normalizeKey(text) {
   return String(text || '')
     .toLowerCase()
@@ -1021,14 +1026,9 @@ class Poe2TradeClient {
     const category = equipmentCategory(parsedItem.itemClass) || '';
 
     const matchedMods = parsedItem.mods.map((mod) => {
-      if (mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text)) {
-        const name = mod.text.replace(/^Allocates\s+/i, '').trim().toLowerCase();
-        for (const stat of index.get('allocates #') || []) {
-          if (stat.type !== 'enchant') continue;
-          const option = stat.option?.options?.find((o) => String(o.text).replace(/^Allocates\s+/i, '').trim().toLowerCase() === name);
-          if (option?.id != null) return { ...mod, tradeStatId: stat.id, tradeStatText: stat.text, tradeStatOption: option.id };
-        }
-        return { ...mod, tradeStatId: null, tradeStatOption: null };
+      if (/^Allocates\s+(?!\d+\b.*\bsockets?\b)/i.test(String(mod.text || '').trim())) {
+        const stat = namedAllocation(index, mod.text, mod.type);
+        return { ...mod, tradeStatId: stat?.id || null, tradeStatText: stat?.text || null };
       }
       const ownKey = normalizeKey(mod.template);
       const remarked = isUnique && index.has(ownKey) ? null : findRemarked(index, mod, ownKey, parsedItem.itemClass);
@@ -1190,6 +1190,10 @@ class Poe2TradeClient {
     for (const [id, rolls] of selectedById) {
       const mod = { ...rolls[0] };
       const own = (parsedItem.mods || []).filter((row) => row.tradeStatId === id);
+      if (own.length === 1 && own[0].suggestedMax != null && mod.min === undefined && mod.max === undefined) {
+        mod.min = own[0].suggestedMin;
+        mod.max = own[0].suggestedMax;
+      }
       const allSelected = own.length <= rolls.length && !selectedMods.some((row) => row.tradeStatId === id && row.enabled === false);
       if (rolls.length > 1 || !allSelected) {
         for (const key of ['min', 'max']) {
@@ -1712,7 +1716,7 @@ class Poe2TradeClient {
     let usedOnlineFallback = false;
     let usedRelaxedFallback = false;
     let pricedQuery = primary;
-    const statCatalogUnavailable = !index.size && matchedItem.mods.some((m) => m.type !== 'implicit' && m.type !== 'rune');
+    const statCatalogUnavailable = !index.size;
     let rateLimitNote = '';
     let cacheable = !statCatalogUnavailable;
     const searchUrl = `${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`;
@@ -1743,7 +1747,8 @@ class Poe2TradeClient {
     let totalFound = initial.totalFound;
     let tradeUrl = initial.tradeUrl;
     let listings = initial.listings;
-    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound });
+    const anointedRare = matchedItem.rarity === 'Rare' && matchedItem.mods.some(mod => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text));
+    const fallback = buildFallbackAutoPriceQuery(primary, { totalFound, anointedRare });
     if (fallback && probesUsed < 2) {
       try {
         const next = await probe(fallback);
@@ -1759,17 +1764,22 @@ class Poe2TradeClient {
           }
         }
         listings = [...byId.values()];
+        const relaxed = fallback.query.status?.option === 'securable';
+        if (relaxed) {
+          const droppedAnoints = primary.query.stats.some(group => group.filters.some(f => /^enchant\.stat_2954116742\|/.test(f.id)));
+          const otherBases = primary.query.type && !fallback.query.type;
+          if (droppedAnoints) {
+            rateLimitNote = 'Few or no listings matched the anointments. Searched again without them'
+              + (otherBases ? ', with lower minimums and other bases of the same class' : '') + '.';
+          } else {
+            rateLimitNote = 'Searched again with lower stat minimums' + (otherBases ? ' and other bases of the same class' : '') + '.';
+          }
+        }
         if (additionalListings > 0) {
           pricedQuery = fallback;
           tradeUrl = next.tradeUrl;
           usedOnlineFallback = fallback.query.status?.option === 'onlineleague';
-          usedRelaxedFallback = initial.totalFound === 0 && fallback.query.status?.option === 'securable';
-          if (usedRelaxedFallback) {
-            const droppedAnoints = primary.query.stats.some((group) => group.filters.some((f) => f.value?.option != null));
-            const alsoOtherBases = primary.query.type && !fallback.query.type ? ' and other bases of the same class' : '';
-            rateLimitNote = droppedAnoints ? 'No listings matched the anointments. Searched again without them.'
-              : [rateLimitNote, `No close securable match; searched again with lower stat minimums${alsoOtherBases}.`].filter(Boolean).join(' ');
-          }
+          usedRelaxedFallback = relaxed;
         } else {
           rateLimitNote = [rateLimitNote, 'Fallback returned no additional usable listings; showing the available primary sample.'].filter(Boolean).join(' ');
         }
@@ -2232,4 +2242,4 @@ class Poe2TradeClient {
   }
 }
 
-module.exports = { Poe2TradeClient, TRADE_CATEGORY_IDS, normalizeKey, toExaltedEquivalent, toTradeCategory, scoreWhisperPriceFixRisk, buildSellerListingTradeUrl };
+module.exports = { namedAllocation, Poe2TradeClient, TRADE_CATEGORY_IDS, normalizeKey, toExaltedEquivalent, toTradeCategory, scoreWhisperPriceFixRisk, buildSellerListingTradeUrl };

@@ -320,7 +320,7 @@
         "boss": "The Brambleghast",
         "damageType": "Chaos / Physical",
         "watchOut": "Optional treant boss! Dodge his screech-triggered cascading ground vines, heavy root hammer slam, and purple projectile orb fan — kill spawned root turrets!",
-        "special": "Optional Act 1 boss in The Grelwood (same archetype as Endgame Rootgrasp).",
+        "special": "Optional fight in The Grelwood.",
         "attacks": [
           {
             "id": "vine-cascade",
@@ -1316,7 +1316,7 @@
           },
           {
             "id": "coin-rune-trap",
-            "name": "Glowing Coin Rune Trap (NOT the reveal!)",
+            "name": "Glowing Coin Rune Trap",
             "risk": "danger",
             "cue": "Golden coin runes glow on the floor during the fight.",
             "response": "Stepping on a coin rune triggers a delayed slam & burning ground; leaving it can spawn a spirit — trigger and roll OUT immediately if clearing it.",
@@ -1632,7 +1632,7 @@
       "questDrops": [
         {
           "item": "Sun Clan Relic",
-          "instructions": "Monsters here can drop it. Place it with the Kabala Clan Relic from Keth in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration (formerly +15% Mana Recovery from Flasks).",
+          "instructions": "Monsters here can drop it. Place it with the Kabala Clan Relic from Keth in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration.",
           "pickupId": "a2_sun_relic",
           "rewardId": "a2_titan_altar"
         },
@@ -1718,7 +1718,7 @@
       "questDrops": [
         {
           "item": "Kabala Clan Relic",
-          "instructions": "Monsters here can drop it. Place it with the Sun Clan Relic from The Bone Pits in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration (formerly +15% Mana Recovery from Flasks).",
+          "instructions": "Monsters here can drop it. Place it with the Sun Clan Relic from The Bone Pits in the medallion altar in Valley of the Titans. Ancient Vows grants +1 Charm Slot and +30% Charm Charges Gained or +30% Charm Effect Duration.",
           "pickupId": "a2_kabala_relic",
           "rewardId": "a2_titan_altar"
         },
@@ -2214,7 +2214,7 @@
         ],
         "id": "rootdredge-act3",
         "boss": "Rootdredge",
-        "special": "Act 3 optional boss in Sandswept Marsh (drops early Act 3 loot; same family as Endgame Grudgelash)."
+        "special": "Optional fight in Sandswept Marsh for early Act 3 loot."
       },
       "bossName": "Rootdredge",
       "sources": [
@@ -2327,7 +2327,7 @@
         {
           "id": "a3_venom_draught",
           "target": "Servi's Venom Draught (Corpse Vial turn-in)",
-          "reward": "Choice of +25% Stun Threshold, +30% Elemental Ailment Threshold, OR +25% Mana Regen (verify respec availability in-game before locking your choice)",
+          "reward": "Choice of +25% Stun Threshold, +30% Elemental Ailment Threshold, OR +25% Mana Regen. Check your options in game before choosing.",
           "permanent": true,
           "priority": "must-grab"
         }
@@ -2873,7 +2873,7 @@
       "questDrops": [
         {
           "item": "Hammer of Kamasa",
-          "instructions": "Defeat Mektul. Take the hammer to Oswald in Ziggurat Encampment for the Forgemaster's Bench (formerly Reforging Bench). Varric unlocks the 1.0 Reforging Bench in Act 1.",
+          "instructions": "Defeat Mektul. Take the hammer to Oswald in Ziggurat Encampment for the Forgemaster's Bench. Varric unlocks the 1.0 Reforging Bench in Act 1.",
           "rewardId": "a3_molten_reforge"
         }
       ]
@@ -3262,7 +3262,7 @@
       "rewards": [
         {
           "target": "The Blind Beast (optional)",
-          "reward": "Sulphite Potion and Uncut Skill Gem (Level 12). Path of Building 2 does not count it as a permanent bonus.",
+          "reward": "Sulphite Potion and Uncut Skill Gem (Level 12).",
           "permanent": false,
           "priority": "optional"
         }
@@ -5060,7 +5060,7 @@
             "name": "Phase 2 (Aerial) — Fast Sweeping Laser Grids",
             "risk": "lethal_risk",
             "cue": "Takes flight at full HP and sweeps rapid Fire/Lightning lasers across the square.",
-            "response": "Watch the floor glow and DODGE-ROLL DIRECTLY THROUGH the sweeping beam with i-frames (fixed in 1.0 hotfix!).",
+            "response": "Watch for the floor to glow, then time your dodge roll to pass through the sweeping beam.",
             "effect": "High Fire/Lightning beam burst.",
             "phase": "Phase 2 (Aerial)"
           },
@@ -5380,7 +5380,7 @@
         "boss": "The Beast (Act 6 Final Campaign Boss)",
         "damageType": "Physical + Fire / Cold / Lightning (Cap 75% All Res!)",
         "watchOut": "3-PHASE CAMPAIGN FINALE! P1: sweeping 180° Fire/Cold breaths (circle to its rear flanks!) + falling embers. P2 (Aperture): lightning grids & sweeping elemental lines (roll THROUGH with i-frames!). P3 (Dread Abomination): tracking Death Beam (dash behind its turning radius!) & Cataclysm Wave.",
-        "special": "Final boss of the 6-Act PoE2 1.0 campaign! Speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Skill Points + Endgame Atlas unlock! Note: Patch 1.0.0c increased The Beast's difficulty — bring strong Physical mitigation, capped elemental resists, and Corrupted Blood/Bleed mitigation!",
+        "special": "Final boss of the 6-Act PoE2 1.0 campaign! Speak to Doryani here and at Ziggurat Refuge for the final ★ +2 Skill Points + Endgame Atlas unlock! Bring strong Physical mitigation, capped elemental resists, and Corrupted Blood/Bleed mitigation!",
         "id": "the-beast-act6",
         "familyId": "the-beast",
         "attacks": [
@@ -5792,7 +5792,7 @@
       "requiredObjective": "After defeating The Arbiter of Ash and unlocking the Precursor Fortress, traverse to Site of the Chosen (behind the Origin Tower), climb the stairs, and click the floating Mote of the Martyr's Power for a free permanent +1 global Passive Skill Point (once the league's first Level 100 player makes the Martyr sacrifice).",
       "summary": "Special 1.0 Endgame Atlas node behind the Origin Tower in the Precursor Fortress granting a free permanent +1 global Passive Skill Point via the Mote of the Martyr's Power.",
       "nextZone": "Atlas Map",
-      "exitTip": "Click the floating Mote of the Martyr's Power up the stairs (NOT the empty sacrifice chamber itself, which throws an error). Grants +1 regular global Passive Skill Point (not a Weapon Set point).",
+      "exitTip": "Go up the stairs and click the floating Mote of the Martyr’s Power for +1 regular Passive Skill Point. Skip the empty sacrifice chamber.",
       "rewards": [
         {
           "id": "eg_site_of_the_chosen_sp",
@@ -5818,7 +5818,7 @@
       "bossTips": {
         "boss": "Zar Wali, the Bone Tyrant",
         "damageType": "Fire / Physical (High Fire Res)",
-        "watchOut": "Tor Gul-style bone wall & sweeping fire breath — roll behind him when he rears up for the wide bone slam or burning corridor cone.",
+        "watchOut": "Watch for the bone wall and sweeping fire breath. Roll behind him when he rears up for a wide slam or a cone of fire.",
         "special": "High Fire Resistance — bring Fire Exposure/Penetration if playing Fire. Watch for ground fire pools in narrow cave corridors."
       },
       "requiredObjective": "Defeat Zar Wali, the Bone Tyrant.",
@@ -5842,7 +5842,7 @@
         "boss": "The Fungus Behemoth",
         "damageType": "Chaos / Physical / Poison",
         "watchOut": "Spore ground clouds & leaping slam — avoid standing in glowing fungal patches and roll perpendicular to his charged slam.",
-        "special": "Similar kit to Act 1 Rotten Druid; Chaos Resistance & Poison immunity charm help hugely."
+        "special": "Bring Chaos Resistance and a charm that protects against poison."
       },
       "requiredObjective": "Defeat The Fungus Behemoth.",
       "nextZone": "Atlas Map",
@@ -5864,7 +5864,7 @@
       "bossTips": {
         "boss": "The Black Crow",
         "damageType": "Physical / Bleed",
-        "watchOut": "Crowbell-style multi-hit bell slam & charging rush — roll THROUGH his windup rather than straight backward.",
+        "watchOut": "Watch for a series of bell slams and a charging rush. Roll through the windup.",
         "special": "High physical burst; save dodge roll for the final heavy overhead strike."
       },
       "requiredObjective": "Defeat The Black Crow.",
@@ -6072,7 +6072,7 @@
         "boss": "Brakka, the Withered Crone",
         "damageType": "Fire / Physical",
         "watchOut": "Stack Fire Resistance! Early broom dashes drop bone hazards; once dismounted she unleashes splitting fire corridors, tracking hand-flamethrowers, and bone walls.",
-        "special": "Ignagduk Fire Witch archetype (Fire/Physical first, NOT Chaos-first!) — cap 75% Fire Res and dodge broom rushes, fire waves, and bone/fire walls!",
+        "special": "Aim for 75% Fire Resistance and prepare for physical hits. Dodge broom rushes and fire waves, and stay clear of bone and fire walls.",
         "familyId": "ignagduk",
         "attacks": [
           {
@@ -6173,9 +6173,9 @@
       "act": 1,
       "areaLevel": 12,
       "questName": "The Runeseeker — Act 1 Runic Vault",
-      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 1 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Farrow & the Verisium Anvil unlock moved to Act 4 (Kingsmarch → 4 Island Map Pieces → Plunder's Point).",
+      "requiredObjective": "Skip this vault. Start The Runeseeker in Kingsmarch in Act 4 and collect the four island Map Pieces to reach Plunder's Point.",
       "nextZone": "The Grelwood",
-      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "exitTip": "Continue the campaign. Look for Farrow in Kingsmarch.",
       "rewards": [],
       "connectedZones": [
         "The Grelwood"
@@ -6199,9 +6199,9 @@
       "act": 2,
       "areaLevel": 28,
       "questName": "The Runeseeker — Act 2 Runic Vault",
-      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 2 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Verisium & Runeforging unlock in Act 4 Kingsmarch / Plunder's Point.",
+      "requiredObjective": "Skip this vault. Start The Runeseeker in Kingsmarch in Act 4 and collect the four island Map Pieces to reach Plunder's Point.",
       "nextZone": "The Ardura Caravan",
-      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "exitTip": "Continue the campaign. Look for Farrow in Kingsmarch.",
       "rewards": [],
       "connectedZones": [
         "Valley of the Titans"
@@ -6224,9 +6224,9 @@
       "act": 3,
       "areaLevel": 35,
       "questName": "The Runeseeker — Act 3 Runic Vault",
-      "requiredObjective": "Retired 0.5 (Runes of Aldur) Act 3 Runic Vault — no longer spawns in PoE 2 1.0 (Conquerors of Wraeclast). Verisium & Runeforging unlock in Act 4 Kingsmarch / Plunder's Point.",
+      "requiredObjective": "Skip this vault. Start The Runeseeker in Kingsmarch in Act 4 and collect the four island Map Pieces to reach Plunder's Point.",
       "nextZone": "Infested Barrens",
-      "exitTip": "Skip in PoE 2 1.0 — Farrow & Verisium Anvil now start in Act 4 Kingsmarch via The Runeseeker.",
+      "exitTip": "Continue the campaign. Look for Farrow in Kingsmarch.",
       "rewards": [],
       "connectedZones": [
         "Infested Barrens"
@@ -6862,7 +6862,7 @@
         "boss": "Sevira, Sovereign of Silas",
         "damageType": "Heavy Physical / Blood / Elemental",
         "watchOut": "2-PHASE PINNACLE! P1 (Rooftop): massive unblockable physical auto-attacks + sweeping left/right bat swarms (kite backward!). P2 (Narrowed Cross Arena): horizontal/vertical bat sweeps + red-tiled debuff floor zones. POST-FIGHT TRAP: Walk PAST the exit portal to click the Crown before leaving!",
-        "special": "Unlocked via Sevira’s 3 Warlord Seals (Laukoto, Rithva, Eldra). Drops Cradle of Blood, Pale Sovereign’s Demand Diamond Jewel, Bloodvial of Sevira & Sanguine Treasury Key (reopen Sanctuary from Hideout to open Treasury!). Patch 1.0.0c fixed \"The Reaper\" challenge credit (if already cleared, talk to Doryani or type /recheck_achievements).",
+        "special": "Unlocked via Sevira’s 3 Warlord Seals (Laukoto, Rithva, Eldra). Drops Cradle of Blood, Pale Sovereign’s Demand Diamond Jewel, Bloodvial of Sevira & Sanguine Treasury Key (reopen Sanctuary from Hideout to open Treasury!). If you still need credit for The Reaper after clearing it, talk to Doryani or type /recheck_achievements.",
         "id": "sevira-sovereign-of-silas",
         "attacks": [
           {
@@ -7267,7 +7267,7 @@
       "bossTips": {
         "boss": "Morwyn, the Kinslayer",
         "damageType": "Chaos / Poison / Fire / Lightning",
-        "watchOut": "Azmerian Viper Napuatzi variant (NOT wolf/bleed!) — dodge her poison spray, lightning spears, Fire/Chaos rain, whirling slashes, tornado & 3 wisp summons!",
+        "watchOut": "Dodge the poison spray, lightning spears and whirling slashes. Move out of the fire and chaos rain, avoid the tornado and watch for three wisps.",
         "special": "Atlas Map Boss — cap Chaos & Lightning Res and watch overlapping rain + tornado zones.",
         "familyId": "viper-napuatzi",
         "attacks": [
@@ -7434,7 +7434,7 @@
         "boss": "Grudgelash, Vile Thorn",
         "damageType": "Physical / Fire / Chaos",
         "watchOut": "DEADLY CORPSE EXPLOSIONS! Keep moving away from dead zombies when he raises his staff for Detonate Dead, dodge homing Volatile Corpse Missiles at the last second, and walk out of Quicksand.",
-        "special": "Rootdredge archetype Atlas Map boss — stay far away from dead zombie piles before his chain Detonate Dead slam!",
+        "special": "Move away from piles of dead zombies before the slam sets off a chain of corpse explosions.",
         "familyId": "rootdredge",
         "attacks": [
           {
@@ -7484,7 +7484,7 @@
       "bossTips": {
         "boss": "The Ravenous Fang",
         "damageType": "Physical / Lightning",
-        "watchOut": "Blind Beast archetype (Physical & Lightning, NOT Fire!) — dodge electrified ground fissures before they detonate, empowered leaps, and sulfur gas!",
+        "watchOut": "Prepare for physical and lightning damage. Move off electrified fissures before they burst, dodge the powered-up leaps and avoid the gas.",
         "special": "Atlas Map Boss — cap Lightning Res and stay off glowing ground cracks.",
         "id": "ravenous-fang-caldera",
         "familyId": "blind-beast",
@@ -7574,7 +7574,7 @@
         "boss": "Hask, The Fallen Son",
         "damageType": "Fire / Physical",
         "watchOut": "KEEP HIM AWAY FROM INTACT BRAZIERS! Breaking corner braziers floods the floor with permanent burning ground. Dodge his tracking fire spin and Infernal Sunder.",
-        "special": "Azarian archetype Atlas Map boss — keep him away from intact braziers and watch double club slams + pincer fire waves!",
+        "special": "Keep the boss away from intact braziers. Watch for two club slams and fire waves closing in from both sides.",
         "familyId": "azarian",
         "attacks": [
           {
@@ -7647,7 +7647,7 @@
       "bossTips": {
         "boss": "Manassa, the Serpent Queen",
         "damageType": "Chaos / Poison / Physical",
-        "watchOut": "Kabala-style bone wall prisons + underground burrow lunges — roll OUT of the bone circle before it finishes closing!",
+        "watchOut": "Roll out of the bone circle before it closes. Watch for lunges from underground.",
         "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
       },
       "requiredObjective": "Defeat Manassa, the Serpent Queen.",
@@ -7670,7 +7670,7 @@
       "bossTips": {
         "boss": "Tierney, the Hateful",
         "damageType": "Physical / Chaos",
-        "watchOut": "Bloated Miller-style heavy club sweeps & summoned adds — dodge behind his back and clear adds.",
+        "watchOut": "Dodge behind the boss to avoid heavy club sweeps and clear the summoned enemies.",
         "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
       },
       "requiredObjective": "Defeat Tierney, the Hateful.",
@@ -7716,7 +7716,7 @@
       "bossTips": {
         "boss": "Morwyn, the Kinslayer",
         "damageType": "Chaos / Poison / Fire / Lightning",
-        "watchOut": "Azmerian Viper Napuatzi variant — dodge poison spray, lightning spears, Fire/Chaos rain, whirling slash, tornado & wisp summons!",
+        "watchOut": "Dodge the poison spray, lightning spears and whirling slashes. Avoid the rain and tornado and watch for summoned wisps.",
         "special": "Atlas Map Boss — keep moving out of Fire/Chaos rain circles and tornados.",
         "familyId": "viper-napuatzi",
         "attacks": [
@@ -7813,7 +7813,7 @@
       "bossTips": {
         "boss": "Saphira, the Dread Consort",
         "damageType": "Physical / Bone / Cold",
-        "watchOut": "Asinia-style bone prisons & falling bone meteors — roll OUT before the bone cage closes around you!",
+        "watchOut": "Roll out before the bone cage closes and avoid the falling bone meteors.",
         "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
       },
       "requiredObjective": "Defeat Saphira, the Dread Consort.",
@@ -7859,7 +7859,7 @@
       "bossTips": {
         "boss": "Vastweld, the Colossal Guardian",
         "damageType": "Physical / Fire / Lightning",
-        "watchOut": "Zalmarath Titan archetype (Phys/Fire/Lightning) — do NOT blindly roll through sweeping lasers; read safe cover/lanes, watch multi-stab angles, rockfall & Flame Walk!",
+        "watchOut": "Prepare for physical, fire and lightning damage. Find a safe lane before the lasers sweep across the arena. Watch for repeated stabs, falling rocks and Flame Walk.",
         "special": "Atlas Map Boss — cap Fire & Lightning Res.",
         "familyId": "zalmarath",
         "attacks": [
@@ -7911,7 +7911,7 @@
         "boss": "Pirasha, the Forgotten Prisoner",
         "damageType": "Chaos / Poison / Fire",
         "watchOut": "During Mists of Sulamit, gas spreads from the center — search the OUTER perimeter to reveal her and immediately dodge her reveal slam! Do NOT step on glowing Coin Runes unless baiting them intentionally.",
-        "special": "Balbala archetype Atlas Map boss — search the perimeter during gas & dodge her immediate reveal slam; Coin Runes are traps!",
+        "special": "Search the edge of the arena when the gas spreads. Dodge the slam as soon as she appears and avoid the Coin Rune traps.",
         "familyId": "balbala",
         "attacks": [
           {
@@ -7924,7 +7924,7 @@
           },
           {
             "id": "coin-rune-trap",
-            "name": "Glowing Coin Rune Trap (NOT the reveal!)",
+            "name": "Glowing Coin Rune Trap",
             "risk": "danger",
             "cue": "Golden coin runes glow on the floor during the fight.",
             "response": "Stepping on a coin rune triggers a delayed slam & burning ground; leaving it can spawn a spirit — trigger and roll OUT immediately if clearing it.",
@@ -8031,7 +8031,7 @@
         "boss": "Hask, The Fallen Son",
         "damageType": "Fire / Physical",
         "watchOut": "KEEP HIM AWAY FROM INTACT BRAZIERS! Breaking corner braziers floods the floor with permanent burning ground. Dodge his tracking fire spin and Infernal Sunder.",
-        "special": "Azarian archetype Atlas Map boss — keep him away from intact braziers and dodge rubble/burning lanes!",
+        "special": "Keep the boss away from intact braziers and stay out of the burning lanes and falling rubble.",
         "familyId": "azarian",
         "attacks": [
           {
@@ -8128,7 +8128,7 @@
         "boss": "Oloton, the Remorseless",
         "damageType": "Fire / Physical",
         "watchOut": "His triple-slam tracks between hits and leaves molten ground cracks — wait for the 3rd slam before committing! Watch his leaping smash and flame-coated sweeping frenzy.",
-        "special": "Blackjaw archetype Atlas Map boss — stage a fresh dodge for the 3rd delayed slam and watch floor fissures!",
+        "special": "Save a dodge for the delayed third slam and stay clear of cracks in the floor.",
         "familyId": "blackjaw",
         "attacks": [
           {
@@ -8179,7 +8179,7 @@
         "boss": "Vorrik, The Infernal Engineer",
         "damageType": "Fire / Physical (plus Chaos Gas)",
         "watchOut": "Grenade-loaded spinning chase can one-shot! Make space immediately when she arms her weapon and rushes, stay off oil puddles, and circle away from the tracking flamethrower.",
-        "special": "Dread Engineer Atlas Map boss (Mineshaft belongs to Vorrik, NOT Veynar! Watch tight mine walls during his loaded rush & rotating flamethrower!).",
+        "special": "Stay away from the mine walls so you have room to dodge the rush and rotating flamethrower.",
         "familyId": "dread-engineer",
         "attacks": [
           {
@@ -8248,7 +8248,7 @@
       "bossTips": {
         "boss": "Riona, Winter's Cackle",
         "damageType": "Cold / Physical",
-        "watchOut": "Beira Ice-Hag archetype (NOT Bog Witch!) — dodge delayed marked ice-spike eruptions, ice-spear fans, wolf revivals & corpse detonations!",
+        "watchOut": "Step off the ice-spike markers before they erupt. Dodge the fans of ice spears and watch for revived wolves and exploding corpses.",
         "special": "Atlas Map Boss — bring 75% Cold Res & Thawing Charm; stay off dead wolf corpses!",
         "id": "riona-mire",
         "familyId": "beira",
@@ -8283,7 +8283,7 @@
       "bossTips": {
         "boss": "Tycho, The Black Praetor",
         "damageType": "Physical / Cold",
-        "watchOut": "Draven-style spectral knights & wide sword sweeps — roll through his swings instead of backing into dead ends.",
+        "watchOut": "Roll through the wide sword swings. Avoid getting trapped by spectral knights in dead ends.",
         "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
       },
       "requiredObjective": "Defeat Tycho, The Black Praetor.",
@@ -8329,7 +8329,7 @@
       "bossTips": {
         "boss": "Incarnation of Death",
         "damageType": "Physical / Fire",
-        "watchOut": "Executioner archetype (NOT Chaos scythe!) — dodge his red-flash called-down Execution strike (\"Guilty!\"), 2H overhead fire slams, and leap → reverse-slam combo!",
+        "watchOut": "When you hear “Guilty!” and see the red flash, dodge the Execution strike. Watch for overhead fire slams and a reverse slam after the leap.",
         "special": "Atlas Map Boss — also clear mercenary/archer adds so they don't box you in during the red-flash execution.",
         "id": "incarnation-of-death-penitentiary",
         "familyId": "executioner",
@@ -8338,7 +8338,7 @@
             "id": "guilty-execution",
             "name": "Red-Flash Execution Strike (\"Guilty!\")",
             "risk": "lethal_risk",
-            "cue": "Red warning flash and marked impact zone (Executioner guillotine variant).",
+            "cue": "Look for the red flash and the mark on the ground where the blade will land.",
             "response": "Dodge-roll SIDEWAYS immediately out of the marked strike!",
             "effect": "Extreme Physical/Fire hit."
           },
@@ -8396,7 +8396,7 @@
         "boss": "Brughor, the Insatiable",
         "damageType": "Physical / Lightning",
         "watchOut": "Physical & Lightning bruiser! Dodge sideways out of his Stomping March shockwaves, watch his ranged limb throws, and step off sulphite pools when he feeds to power up.",
-        "special": "Krutog sulphite-giant archetype — watch his bend-to-feed empowerment cue, limb throws, and sulphite vomit pools!",
+        "special": "Watch for the boss bending down to feed and power up. Dodge thrown limbs and stay out of sulphite pools.",
         "familyId": "krutog",
         "attacks": [
           {
@@ -8447,7 +8447,7 @@
         "boss": "Zekoa, the Headcrusher",
         "damageType": "Physical",
         "watchOut": "ALWAYS dodge-roll SIDEWAYS (perpendicular) on his heavy pillar slams and forward body roll — rolling straight backward gets flattened by the shockwave!",
-        "special": "Mighty Silverfist archetype Atlas Map boss — ALWAYS roll SIDEWAYS on pillar slams and forward rolls!",
+        "special": "Roll sideways to avoid pillar slams and forward rolls.",
         "familyId": "silverfist",
         "attacks": [
           {
@@ -8498,7 +8498,7 @@
         "boss": "Pirasha, the Forgotten Prisoner",
         "damageType": "Chaos / Poison / Fire",
         "watchOut": "During Mists of Sulamit, gas spreads from the center — search the OUTER perimeter to reveal her and immediately dodge her reveal slam! Do NOT step on glowing Coin Runes unless baiting them intentionally.",
-        "special": "Balbala archetype Atlas Map boss — search the perimeter during gas & dodge her immediate reveal slam; Coin Runes are traps!",
+        "special": "Search the edge of the arena when the gas spreads. Dodge the slam as soon as she appears and avoid the Coin Rune traps.",
         "familyId": "balbala",
         "attacks": [
           {
@@ -8511,7 +8511,7 @@
           },
           {
             "id": "coin-rune-trap",
-            "name": "Glowing Coin Rune Trap (NOT the reveal!)",
+            "name": "Glowing Coin Rune Trap",
             "risk": "danger",
             "cue": "Golden coin runes glow on the floor during the fight.",
             "response": "Stepping on a coin rune triggers a delayed slam & burning ground; leaving it can spawn a spirit — trigger and roll OUT immediately if clearing it.",
@@ -8595,7 +8595,7 @@
         "boss": "Vorrik, The Infernal Engineer",
         "damageType": "Fire / Physical (plus Chaos Gas)",
         "watchOut": "Grenade-loaded spinning chase can one-shot! Make space immediately when she arms her weapon and rushes, stay off oil puddles, and circle away from the tracking flamethrower.",
-        "special": "Dread Engineer Atlas Map twin (same core loaded-rush & oil-spin kit as Act 2 Rudja — verify map mods!).",
+        "special": "Check your Waystone modifiers and leave room to dodge the rush and spinning oil attack.",
         "familyId": "dread-engineer",
         "attacks": [
           {
@@ -8753,7 +8753,7 @@
       "bossTips": {
         "boss": "Tonqui, Seer of the Sun",
         "damageType": "Fire (High Burst)",
-        "watchOut": "Ketzuli-style giant solar orb laser & fire dashes — stack 75% Fire Res and circle tightly around him during the beam!",
+        "watchOut": "Aim for 75% Fire Resistance. Dodge the fire dashes and circle close to the boss during the solar orb beam.",
         "special": "Atlas Map Boss — prioritize survival on high-tier Waystones (losing all portals fails the map!)."
       },
       "requiredObjective": "Defeat Tonqui, Seer of the Sun.",
@@ -8823,7 +8823,7 @@
         "boss": "Gulzal, the Living Furnace",
         "damageType": "Fire / Physical",
         "watchOut": "DPS race against the advancing molten gold wall! Pull Gulzal OUT of the lava toward dry ground, dodge his fiery wave slams, and watch his delayed explosive mark.",
-        "special": "Mektul archetype Atlas Map boss — pull him out of advancing molten gold and cap 75% Fire Res!",
+        "special": "Pull the boss away from the advancing molten gold. Aim for 75% Fire Resistance.",
         "familyId": "mektul",
         "attacks": [
           {
@@ -9082,7 +9082,7 @@
         "boss": "Elvara and Rael",
         "damageType": "Fire / Physical",
         "watchOut": "Stack Fire Resistance! Early broom dashes drop bone hazards; once dismounted she unleashes splitting fire corridors, tracking hand-flamethrowers, and bone walls.",
-        "special": "Ignagduk Bog Witch Fire archetype (resolved from placeholder) — cap 75% Fire Res and watch splitting fire corridors & bone walls!",
+        "special": "Aim for 75% Fire Resistance. Watch for splitting lanes of fire and bone walls.",
         "familyId": "ignagduk",
         "attacks": [
           {
@@ -9134,7 +9134,7 @@
         "boss": "Thariel, the Umbral Wraith",
         "damageType": "Lightning / Physical / Chaos",
         "watchOut": "Watch his fast teleports into dual strikes, dash impacts, and cyclone lightning beams — track each blink before casting slow skills!",
-        "special": "Atlas Map Boss (resolved from placeholder) — cap Lightning Res.",
+        "special": "Cap your Lightning Resistance before the fight.",
         "id": "thariel-riverhold",
         "familyId": "thariel",
         "attacks": [
@@ -9176,8 +9176,8 @@
       "bossTips": {
         "boss": "Syvora, Daughter of the Deep",
         "damageType": "Cold / Physical",
-        "watchOut": "Diamora Siren archetype! Break line of sight on her petrifying gaze, NEVER stand inside water orbs/chasing geysers, and weave through wave-smash chains!",
-        "special": "Atlas Map Boss (resolved from placeholder) — bring Cold Res & mobility.",
+        "watchOut": "Break line of sight to avoid petrification. Keep moving past the water orbs and chasing geysers, and weave between the waves.",
+        "special": "Bring Cold Resistance and keep room to move.",
         "id": "syvora-rugosa",
         "familyId": "diamora",
         "attacks": [
@@ -9236,7 +9236,7 @@
         "boss": "Yama The White",
         "damageType": "Physical / Chaos",
         "watchOut": "Physical & Chaos spirit boss! Watch for him leaping onto his staff to fire his 5-projectile Soulrend Chaos fan, and clear his Ancestral Spirit summons promptly.",
-        "special": "Atlas Map variant of Act 4 Yama (Physical / Chaos Soulrend fan + Ancestral Spirit summons).",
+        "special": "Prepare for physical and chaos damage. Dodge the fan of Soulrend projectiles and watch for summoned Ancestral Spirits.",
         "familyId": "yama",
         "attacks": [
           {
@@ -9287,7 +9287,7 @@
         "boss": "Brughor, the Insatiable",
         "damageType": "Physical / Lightning",
         "watchOut": "Physical & Lightning bruiser! Dodge sideways out of his Stomping March shockwaves, watch his ranged limb throws, and step off sulphite pools when he feeds to power up.",
-        "special": "Krutog sulphite-giant archetype (resolved from placeholder) — watch his sulphite feed empowerment, limb throws, and delayed slam chains!",
+        "special": "The boss powers up when he feeds on sulphite. Dodge thrown limbs and wait for each delayed slam before moving back in.",
         "familyId": "krutog",
         "attacks": [
           {
@@ -9337,8 +9337,8 @@
       "bossTips": {
         "boss": "The Black Crow",
         "damageType": "Physical / Bleed",
-        "watchOut": "Crowbell archetype! Dodge perpendicular to his rushing charges, wait out repeated slams, and avoid his final bell shockwave & double forward sweep.",
-        "special": "Atlas Map Boss (resolved from placeholder) — keep a Staunching Charm handy.",
+        "watchOut": "Dodge sideways when the boss charges. Wait out the repeated slams, then avoid the bell shockwave and two forward sweeps.",
+        "special": "Keep a Staunching Charm handy.",
         "id": "black-crow-slash",
         "familyId": "crowbell",
         "attacks": [
@@ -9405,7 +9405,7 @@
         "boss": "Tetzcatl, the Blazing Guardian",
         "damageType": "Lightning / Physical",
         "watchOut": "Step clear of glowing triangle EDGES before they detonate, sidestep his snake-beam cascade, and watch crisscrossing lightning walls/grids!",
-        "special": "Renamed Vaal Factory map! Physical & Lightning (Shock) Zicoatl statue kit — cap 75% Lightning Res and stay clear of glowing triangle edges!",
+        "special": "Prepare for physical hits and Shock. Aim for 75% Lightning Resistance and stay clear of the glowing triangle edges.",
         "familyId": "zicoatl",
         "attacks": [
           {
@@ -9458,7 +9458,7 @@
       "bossTips": {
         "boss": "Incarnation of Death",
         "damageType": "Physical / Fire",
-        "watchOut": "Executioner archetype (NOT Chaos scythe!) — dodge his red-flash called-down Execution strike (\"Guilty!\"), 2H overhead fire slams, and leap → reverse-slam combo!",
+        "watchOut": "When you hear “Guilty!” and see the red flash, dodge the Execution strike. Watch for overhead fire slams and a reverse slam after the leap.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-amphitheatre",
         "attacks": [
@@ -9466,7 +9466,7 @@
             "id": "guilty-execution",
             "name": "Red-Flash Execution Strike (\"Guilty!\")",
             "risk": "lethal_risk",
-            "cue": "Red warning flash and marked impact zone (Executioner guillotine variant).",
+            "cue": "Look for the red flash and the mark on the ground where the blade will land.",
             "response": "Dodge-roll SIDEWAYS immediately out of the marked strike!",
             "effect": "Extreme Physical/Fire hit."
           },
@@ -9497,8 +9497,8 @@
       "bossName": "Acheron, Priest of the Damned",
       "bossTips": {
         "boss": "Acheron, Priest of the Damned",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-archives",
         "attacks": []
@@ -9567,8 +9567,8 @@
       "bossName": "Margot, the Castrator",
       "bossTips": {
         "boss": "Margot, the Castrator",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-asylum",
         "attacks": []
@@ -9589,8 +9589,8 @@
       "bossName": "Core of the Blight",
       "bossTips": {
         "boss": "Core of the Blight",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-catacombs",
         "attacks": []
@@ -9651,8 +9651,8 @@
       "bossName": "Netor, the Gem-Crusted",
       "bossTips": {
         "boss": "Netor, the Gem-Crusted",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-circuit",
         "attacks": []
@@ -9673,8 +9673,8 @@
       "bossName": "Chetza, the Feathered Plague",
       "bossTips": {
         "boss": "Chetza, the Feathered Plague",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-colony",
         "attacks": []
@@ -9695,8 +9695,8 @@
       "bossName": "Remius, Auria's Chosen Son",
       "bossTips": {
         "boss": "Remius, Auria's Chosen Son",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-crossing",
         "attacks": []
@@ -9717,8 +9717,8 @@
       "bossName": "Ultor, Reckoning's Hammer",
       "bossTips": {
         "boss": "Ultor, Reckoning's Hammer",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-docks",
         "attacks": []
@@ -9739,8 +9739,8 @@
       "bossName": "Trividon, the One-Eyed",
       "bossTips": {
         "boss": "Trividon, the One-Eyed",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-domes",
         "attacks": []
@@ -9761,8 +9761,8 @@
       "bossName": "Chetza, the Feathered Plague",
       "bossTips": {
         "boss": "Chetza, the Feathered Plague",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-lost-towers",
         "attacks": []
@@ -9784,7 +9784,7 @@
       "bossTips": {
         "boss": "Zar Wali, the Bone Tyrant",
         "damageType": "Fire / Physical (High Fire Res)",
-        "watchOut": "Tor Gul-style bone wall & sweeping fire breath — roll behind him when he rears up for the wide bone slam or burning corridor cone.",
+        "watchOut": "Watch for the bone wall and sweeping fire breath. Roll behind him when he rears up for a wide slam or a cone of fire.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-marrow",
         "attacks": []
@@ -9805,8 +9805,8 @@
       "bossName": "Karash, The Dune Dweller",
       "bossTips": {
         "boss": "Karash, The Dune Dweller",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mesa",
         "attacks": []
@@ -9827,8 +9827,8 @@
       "bossName": "Micata, the Remade",
       "bossTips": {
         "boss": "Micata, the Remade",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mortuary",
         "attacks": []
@@ -9919,8 +9919,8 @@
       "bossName": "Varloch, the Ashen Lord",
       "bossTips": {
         "boss": "Varloch, the Ashen Lord",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-plantation",
         "attacks": []
@@ -10116,13 +10116,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Ghetto Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath slums tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Margot, the Castrator",
       "bossTips": {
         "boss": "Margot, the Castrator",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-ghetto",
         "attacks": []
@@ -10138,13 +10138,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Mezzanine Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Acheron, Priest of the Damned",
       "bossTips": {
         "boss": "Acheron, Priest of the Damned",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mezzanine",
         "attacks": []
@@ -10160,13 +10160,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Septic Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cistern/sewer tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "The Rabid King",
       "bossTips": {
         "boss": "The Rabid King",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-septic",
         "attacks": []
@@ -10182,13 +10182,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Cabaret Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath entertainment-district tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Valentino, the Bohemian",
       "bossTips": {
         "boss": "Valentino, the Bohemian",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-cabaret",
         "attacks": []
@@ -10204,13 +10204,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Cloister Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath cathedral/cloister tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Remius, Auria's Chosen Son",
       "bossTips": {
         "boss": "Remius, Auria's Chosen Son",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-cloister",
         "attacks": []
@@ -10226,13 +10226,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Domicile Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath estates tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Netor, the Gem-Crusted",
       "bossTips": {
         "boss": "Netor, the Gem-Crusted",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-domicile",
         "attacks": []
@@ -10248,13 +10248,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Mausoleum Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath tombs tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Core of the Blight",
       "bossTips": {
         "boss": "Core of the Blight",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-mausoleum",
         "attacks": []
@@ -10270,13 +10270,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Wharf Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath harbour/wharf tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "Raynor, the Subjugator",
       "bossTips": {
         "boss": "Raynor, the Subjugator",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-wharf",
         "attacks": []
@@ -10292,13 +10292,13 @@
       "mapCategory": "regular",
       "areaLevel": 65,
       "requiredObjective": "Clear Plaza Waystone objectives and defeat the map boss.",
-      "summary": "PoE 2 1.0.0c Atlas Map (Act 5 Oriath plaza tileset re-enabled in Patch 1.0.0c.) — clear rare monsters/objectives and check Waystone modifiers before the encounter.",
-      "exitTip": "Patch 1.0.0c Act 5 Endgame Atlas Map — check Waystone danger mods before entering the boss arena.",
+      "summary": "Defeat rare monsters and complete the objectives on your Waystone.",
+      "exitTip": "Check your Waystone modifiers before entering the boss arena.",
       "bossName": "The Heinous Violation",
       "bossTips": {
         "boss": "The Heinous Violation",
-        "damageType": "Boss-specific damage not yet verified",
-        "watchOut": "Check Waystone modifiers and observe the boss carefully; individual attack cues are not yet verified.",
+        "damageType": "Check your resistances before entering.",
+        "watchOut": "Leave room to dodge while you learn the boss’s attacks.",
         "special": "1.0 Atlas Map encounter (damage scales with Waystone Tier & modifiers).",
         "id": "map-plaza",
         "attacks": []
@@ -10736,7 +10736,7 @@
       "id": "poe2db",
       "name": "PoE2DB",
       "url": "https://poe2db.tw/",
-      "note": "Datamined zones, bosses, skills, runes & quest rewards"
+      "note": "Zones, bosses, skills, runes and quest rewards"
     },
     "poe2wiki": {
       "id": "poe2wiki",
@@ -10772,7 +10772,7 @@
       "id": "reddit",
       "name": "r/PathOfExile2 Community",
       "url": "https://www.reddit.com/r/PathOfExile2/",
-      "note": "Live 1.0 player verifications & bug reports"
+      "note": "Player tips and bug reports"
     },
     "ggg": {
       "id": "ggg",

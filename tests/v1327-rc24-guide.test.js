@@ -273,3 +273,109 @@ test('RC25 delayed Next survives an intervening level-up or a faster reward save
     if (!lateOffset) assert.deepEqual(progress(page).checkedRewards, ['a1_crowbell_sp']);
   }
 });
+
+const cemetery = 'Cemetery of the Eternals';
+function lockLog(t, page) {
+  const open = fs.promises.open;
+  return t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (file === page.app.logPath) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return open(file, ...args);
+  });
+}
+
+test('RC26 identification and a brief log lock both retain the first 25 seconds of a visit', async t => {
+  for (const late of [true, false]) {
+    const page = await openPage(t, { clientLog: playing, config: configAt(5) });
+    await refresh(page, login(), enter(cemetery), ...(late ? [] : [levelUp('Hero', 45)]));
+    await page.advance(25000);
+    if (late) await refresh(page, levelUp('Hero', 45));
+    else {
+      const lock = lockLog(t, page);
+      await refresh(page);
+      lock.mock.restore();
+      await refresh(page);
+    }
+    assert.equal(progress(page).questProgressOrder, 5);
+    await page.advance(6000);
+    assert.equal(progress(page).questProgressOrder, 7);
+    assert.equal(page.evaluate('getShownCharacterName()'), 'Hero');
+  }
+});
+
+test('RC26 a lock keeps an unnamed HUD and recovers an entire completed visit before town', async t => {
+  const page = await openPage(t, { clientLog: logText(login(), enter('Clearfell')), config: configAt(6) });
+  const first = lockLog(t, page);
+  await refresh(page);
+  assert.equal(page.evaluate('state.currentZone'), 'Clearfell');
+  first.mock.restore();
+  await refresh(page);
+  assert.equal(page.evaluate('state.currentZone'), 'Clearfell');
+  await refresh(page, levelUp('Hero', 44));
+  const lock = lockLog(t, page);
+  await refresh(page, enter(cemetery), enter('Clearfell Encampment').map(l => l.replace('10:00:00', '10:00:46')));
+  lock.mock.restore();
+  await refresh(page);
+  assert.ok(progress(page).visitedZones.includes(cemetery));
+  assert.equal(progress(page).questProgressOrder, 7);
+});
+
+test('RC26 settled clicks survive restart and Back applies to only the original visit', async t => {
+  for (const restart of [true, false]) {
+    let page = await openPage(t, { clientLog: playing, config: configAt(5) });
+    await refresh(page, login(), enter(cemetery));
+    await page.advance(31000);
+    if (restart) {
+      await next(page);
+      page = await openPage(t, { config: page.app.readConfig() });
+    } else {
+      await page.evaluate('nudgeQuestStep(-1)');
+      await refresh(page, enter('Clearfell'));
+      await refresh(page, enter(cemetery));
+    }
+    await refresh(page, levelUp('Hero', 45));
+    await page.advance(31000);
+    assert.equal(progress(page).questProgressOrder, restart ? 8 : 7);
+  }
+});
+
+test('RC26 a higher saved step survives a lower manual pin, and older saves use visited zones', async t => {
+  for (const late of [true, false]) {
+    const page = await openPage(t, { clientLog: playing, config: { characterProgress: { hero: { questProgressOrder: 12, manualStepOrder: 5 } } } });
+    await refresh(page, login(), enter(cemetery), ...(late ? [] : [levelUp('Hero', 45)]));
+    await page.advance(31000);
+    await next(page);
+    if (late) await refresh(page, levelUp('Hero', 45));
+    assert.equal(progress(page).questProgressOrder, 13);
+  }
+  const page = await openPage(t, { clientLog: logText(login(), enter('The Grim Tangle')),
+    config: { characterProgress: { hero: { visitedZones: ['Ogham Manor'] } } } });
+  await refresh(page, levelUp('Hero', 45));
+  assert.equal(progress(page).questProgressOrder, 13);
+});
+
+test('RC26 resetting an uncheck removes it from disk, and offline Verisium uses the open build', async t => {
+  const id = 'v_a4_isle_of_kin';
+  const page = await openPage(t, { clientLog: logText(login(), enter('Isle of Kin')) });
+  await page.evaluate("toggleVerisiumEntryAtomic('v_a4_isle_of_kin', false)");
+  assert.ok(page.app.readConfig().guideEdits.actions.some(a => a.entryId === id));
+  await page.evaluate("toggleVerisiumEntryAtomic('v_a4_isle_of_kin', null, { reset: true })");
+  assert.ok(!page.app.readConfig().guideEdits?.actions.some(a => a.entryId === id));
+  await refresh(page, levelUp('Alpha', 44));
+  fs.renameSync(page.app.logPath, page.app.logPath + '.old');
+  const offline = await openPage(t, { config: page.app.readConfig(), builds: [savedBuild('Beta')] });
+  await offline.receive('overlay:open-drawer', { tab: 'build' });
+  if (!offline.evaluate('getLoadedBuildCharacterName()')) await offline.click('build-open-saved-btn');
+  assert.equal(offline.evaluate('getLoadedBuildCharacterName()'), 'Beta');
+  await offline.evaluate("toggleVerisiumEntryAtomic('v_a4_isle_of_kin', true)");
+  const map = offline.app.readConfig().verisiumProgressByScope;
+  assert.ok(Object.entries(map).some(([key, values]) => key.endsWith('|beta') && values[id]?.status === 'manual'));
+});
+
+test('RC26 HUD shows the Blind Beast reward and refreshes a book immediately', async t => {
+  const page = await openPage(t, { clientLog: logText(login(), enter('Isle of Kin'), levelUp('Hero', 44)) });
+  page.evaluate('state.clientConfig.zoneGuideOptions = { showBossTips: false, showRewardsAdvisor: true }; renderZoneGuideWidget()');
+  assert.match(page.text('zone-widget-body'), /Sulphite Potion and Uncut Skill Gem/);
+  await refresh(page, enter('Hunting Grounds'));
+  await page.receive('overlay:quest-progress', { kind: 'reward', characterName: 'Hero', rewardId: 'a1_crowbell_sp' });
+  assert.match(page.text('zone-widget-body'), /Done ·/);
+});

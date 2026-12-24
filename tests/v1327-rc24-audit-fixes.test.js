@@ -76,7 +76,15 @@ test('RC24 Must Keep distinguishes shared hands, separate clauses and modifiers'
     assert.ok(!(await slots('my mace ' + phrase)).includes('Weapon 1'), phrase);
     assert.ok((await slots('my mace ' + phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
   }
-  for (const phrase of ['mace (off hand)', 'mace - off hand', 'weapon (off hand)']) {
+  for (const phrase of ["I don't want to replace my main hand", "can't change my main hand", 'don’t replace my main hand', 'can’t change my main hand']) {
+    assert.ok(!(await slots(phrase)).includes('Weapon 1'), phrase);
+  }
+  for (const verb of ['replace', 'upgrade', 'improve', 'swap', 'switch']) {
+    const phrase = 'keep the main hand, ' + verb + ' the off hand';
+    assert.ok((await slots(phrase, 'Buckler', 'Shield Charge')).includes('Weapon 2'), phrase);
+    assert.ok(!(await slots(phrase)).includes('Weapon 1'), phrase);
+  }
+  for (const phrase of ['my off hand mace', 'mace (off hand)', 'mace - off hand', 'weapon (off hand)']) {
     assert.ok((await slots(phrase, 'Crown Mace')).includes('Weapon 1'), phrase);
   }
   assert.ok((await slots('keep my mace, replace the off hand', 'Buckler', 'Shield Charge')).includes('Weapon 2'));
@@ -179,8 +187,37 @@ test('RC24 URL-only saves preserve the selected model and stale connection repli
   assert.doesNotMatch(page.text('ai-setup-status'), /Connected|Testing/);
 });
 
-test('RC25 Shopper reserves material quantities, ranges and subtotals once', () => {
+test('RC26 Shopper reserves material quantities, ranges and subtotals once', () => {
+  // Each plan also contains 4 ex boots. Compare the remaining Trade cap and
+  // the entire recommendation with the same costs stated without shorthand.
+  for (const [text, base, extras, budget] of [
+    ['10 ex base with 1 omen at 5 ex', 10, 5, 16],
+    ['5 ex base with 1 Greater Essence at 20 ex', 5, 20, 14],
+    ['10 ex base + 2 runes for 6 ex total', 10, 6, 16],
+    ['20 ex base + 3 omens for 15 ex total', 20, 15, 29],
+    ['36 ex base + 3x 5-6 ex omens', 36, 18, 44],
+    ['36 ex base + 3x 6 ex omens', 36, 18, 44],
+    ['30 ex base + 4x 4-5 ex runes', 30, 20, 44],
+    ['10 ex base + 2 x 4-5 ex', 10, 10, 20],
+    ['10 ex base (20 ex total)', 10, 10, 40],
+    ['20 ex + 3 omens for 15 ex', 20, 15, 54],
+    ['30 ex + 5 essences for 10 ex', 30, 10, 54],
+    ['10 ex base with 2 runes for 12 ex total', 10, 12, 20],
+    ['10 ex base + 2 omens at 4 ex to 8 ex apiece', 10, 16, 22],
+    ['20 ex base + 2 runes, 8 ex total', 20, 8, 26],
+    ['20 ex base + 2 runes (8 ex total)', 20, 8, 26],
+    ['20 ex base + 2 omens of whittling (8 ex total)', 20, 8, 26],
+    ['20 ex base + crafting (8 ex total)', 20, 8, 26],
+    ['20 ex base + Omen of Whittling (18 ex)', 20, 18, 26],
+  ]) {
+    assert.deepEqual(fit(text, budget), fit(base + ' ex base + ' + extras + ' ex crafting', budget), text);
+  }
   for (const [part, amount] of [
+    ['+ 3 omens for 15 ex', 15], ['+ 5 essences for 10 ex', 10], ['with 2 runes for 12 ex total', 12],
+    ['+ 2 runes (8 ex total)', 8], ['+ 2 runes, 8 ex total', 8], ['+ 2 omens of whittling (8 ex total)', 8],
+    ['+ crafting (8 ex total)', 8], ['+ Omen of Whittling (18 ex)', 18], ['+ Omen of Whittling 18 ex', 18],
+    ['+ 2 omens at 4 ex to 8 ex apiece', 16], ['+ 2 omens at 4 to 8 ex apiece', 16],
+    ['+ 4x 4-5 ex runes', 20], ['+ 3x 6 ex omens', 18], ['+ 3 Omens of Whittling at 4 ex each', 12],
     ['with 1 omen at 5 ex', 5], ['with 1 Greater Essence at 20 ex', 20],
     ['+ 2 runes for 6 ex total', 6], ['+ 3 omens for 15 ex total', 15],
     ['+ 3x 5-6 ex omens', 18], ['+ 2 x 4–5 ex', 10], ['+ 2x 4 to 5 ex', 10],
@@ -235,4 +272,70 @@ test('RC25 model discovery keeps the saved default and discards missing draft an
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), '');
   assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.upgradeShopper.model'), '');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'shared');
+});
+
+test('RC26 a separate material is not a conversion and a full custom chest has no spare prefix', () => {
+  assert.deepEqual(fit('1 div base + Omen of Whittling (300 ex)', 700), fit('1 div base + 300 ex crafting', 700));
+  assert.deepEqual(fit('20 ex (~0.07 div)', 50), fit('20 ex', 50));
+  for (const price of [14, 15, 18, 20, 26, 27]) {
+    assert.deepEqual(fit('20 ex base + Omen of Whittling (' + price + ' ex)', 34), fit('20 ex base + ' + price + ' ex crafting', 34));
+  }
+  const chest = ['Rarity: RARE', 'Storm Shell', 'Corvus Mantle', 'Quality: 20', 'Implicits: 0', ...['+75 to Armour',
+    '20% increased Armour', '+16 to maximum Life', '+31% to Fire Resistance', '+25% to Cold Resistance',
+    '+20 to Strength'].map(line => '{custom}' + line)].join('\n');
+  const build = parsePobXml(buildXml({ items: { 'Body Armour': chest } }));
+  assert.equal(build.equipped['Body Armour'].openSlots, 0);
+  assert.ok(!analyzeBuild(build).easyCrafts.some(item => item.slot === 'Body Armour'));
+});
+
+async function localModelsPage(t, models, defaultModel = 'shared') {
+  const local = model => ({ provider: 'ollama', model, effort: 'high' });
+  const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: defaultModel,
+    aiFeatureOverrides: { upgradeShopper: local('qwen3') }, modelCouncil: { slotCount: 2, slots: [local('llama3.2'), local('qwen3')] } },
+    answers: { 'POST /api/providers/models': () => ({ models: models.map(id => ({ id })) }) } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  page.el('ai-council-settings-details').open = true;
+  page.el('ai-ov-askAi-model').closest('details').open = true;
+  return page;
+}
+
+test('RC26 undoing a server edit restores council seats and overrides including latest aliases', async t => {
+  const page = await localModelsPage(t, ['shared:latest', 'llama3.2:latest', 'qwen3:latest']);
+  const saved = page.el('ai-ollama-url').value;
+  await page.type('ai-ollama-url', saved.slice(0, -1));
+  await page.type('ai-ollama-url', saved);
+  await page.click('ai-fetch-models-btn');
+  await page.choose('ai-council-slot-0-effort', 'low');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.upgradeShopper.model'), 'qwen3');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots.slice(0,2).map(s => s.model).join()'), 'llama3.2,qwen3');
+});
+
+test('RC26 explicit models survive a server change with and without discovery and the inline council follows', async t => {
+  const page = await localModelsPage(t, ['fresh', 'qwen3']);
+  await page.type('ai-ollama-url', 'localhost:2244');
+  await page.click('ai-fetch-models-btn');
+  await page.type('ai-ov-upgradeShopper-model', 'qwen3');
+  await page.choose('ai-council-slot-1-model', 'qwen3');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.upgradeShopper.model'), 'qwen3');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
+  assert.equal(page.evaluate('state._inlineCouncilSlots[0].model'), 'fresh');
+  await page.type('ai-ollama-url', 'localhost:2255');
+  await page.type('ai-ov-askAi-model', 'new-ask:14b');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'new-ask:14b');
+  assert.equal(page.evaluate('state._inlineCouncilSlots[1].model'), page.evaluate('state.hubSettings.modelCouncil.slots[1].model'));
+});
+
+test('RC26 saving refreshes stale discovery and explains a missing default', async t => {
+  const models = ['new-installed'];
+  const page = await localModelsPage(t, models, 'removed');
+  await page.click('ai-fetch-models-btn');
+  models.push('new-local:14b');
+  await page.type('ai-ov-askAi-model', 'new-local:14b');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.aiFeatureOverrides.askAi.model'), 'new-local:14b');
+  assert.equal(page.evaluate('state.hubSettings.aiModel'), 'new-installed');
+  assert.match(page.el('ai-setup-status').textContent, /removed.*no longer installed.*new-installed/);
 });

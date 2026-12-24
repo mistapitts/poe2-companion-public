@@ -131,7 +131,10 @@ function findTargetSkill(skills, { skillId, childId, label, group, occurrence })
       if (same.length > 1 && (best !== wanted.length || fewest) && !same.some((entry) => entry.group && entry.group === group)) {
         return { reason: `It is unclear which ${label} skill in this file is meant.` };
       }
-    } else same = [];
+    } else if (!skillId || same.length !== 1) {
+      // With no shared spells, only an unambiguous trigger can be retargeted.
+      same = same.filter(entry => group && entry.group === group);
+    }
   }
   if (!same.length) return { reason: `This file has no ${label} skill.` };
   const nth = skillId && occurrence ? same[occurrence - 1] : null;
@@ -215,7 +218,9 @@ function lineageConflict(build, id, target, phase) {
     const id = slot.item_id || slot.item?.id || slot.id;
     if (!/^Solus Ipse(?:,|$)/i.test(name || (!id && text.split(/\r?\n/)[0].trim()))
       && !/(?:^|\/)SolusIpse$/i.test(id)) continue;
-    const bonus = slot.lineage_bonus ?? (/an additional copy of each Lineage Support Gem/i.test(text) ? 1 : 2);
+    // Older files may have only a note. Both versions grant one extra copy,
+    // but only the current item's explicit modifier establishes a second.
+    const bonus = /\b2 additional copies of each Lineage Support Gem/i.test(text) ? 2 : 1;
     interval(start(slot), end(slot), -bonus);
   }
   let usedMinusBonus = 0;
@@ -240,6 +245,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }) : [],
     inventory_slots: Array.isArray(existing?.inventory_slots) ? existing.inventory_slots.map((s) => (s && typeof s === 'object' ? { ...s } : s)) : [],
   };
+  for (const slot of out.inventory_slots) if (slot && typeof slot === 'object') delete slot.lineage_bonus;
   const wrongAscendancy = added.treeAscendancy && out.ascendancy && added.treeAscendancy !== out.ascendancy;
   if (added.ascendancy && !out.ascendancy) out.ascendancy = added.ascendancy;
 

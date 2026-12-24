@@ -202,7 +202,7 @@ function getRendererDiagState() {
 function getActiveVerisiumScopeKey(characterName = '') {
   const toKey = (value) => String(value || '').trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_');
   const lg = toKey(state.hubSettings?.poe2League || 'Conquerors of Wraeclast') || 'default';
-  const chName = characterName || getShownCharacterName() || 'all';
+  const chName = characterName || (state.clientConfig?.guideOffline && getLoadedBuildCharacterName()) || getShownCharacterName() || 'all';
   return `${lg}|${toKey(chName) || 'all'}`;
 }
 
@@ -1062,7 +1062,6 @@ async function persistUnnamedActions(click) {
     if (click && !actions.some((action) => action.moves?.some((move) => move.id === click.id))) {
       actions.push({ moves: [click] });
     }
-    if (!actions.length) return;
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
@@ -1087,8 +1086,17 @@ function restoreUnnamedActions() {
 // Replay visits in log order, including towns and optional branches. They
 // affect routing even when they cannot advance the main campaign step.
 const settledVisits = new Set();
+function savedQuestOrder(progress) {
+  if (progress?.questProgressOrder) return progress.questProgressOrder;
+  return (progress?.visitedZones || []).reduce((order, name) => {
+    const zone = findCampaignZoneByName(name);
+    return zone?.stepOrder && !zone.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(zone.name.toLowerCase())
+      ? Math.max(order, zone.stepOrder) : order;
+  }, 0);
+}
 function replayVisits(base, visits, start = 0, end = visits.length) {
   const progress = { ...base, visitedZones: [...(base?.visitedZones || [])] };
+  progress.questProgressOrder = savedQuestOrder(progress);
   for (let i = start; i < end; i++) {
     const visit = visits[i];
     const guide = findCampaignZoneByName(visit.zone);
@@ -1100,7 +1108,7 @@ function replayVisits(base, visits, start = 0, end = visits.length) {
     if (saved && !settledVisits.has(visit.offset) && !(visit.at && elapsed >= QUEST_DWELL_MS)) continue;
     if (guide.stepOrder > saved) {
       progress.manualStepOrder = null;
-      progress.questProgressOrder = guide.stepOrder;
+      progress.questProgressOrder = Math.max(progress.questProgressOrder, guide.stepOrder);
     }
   }
   return progress;
@@ -1140,6 +1148,7 @@ async function assignUnnamedActions(name, zonesSinceLogin = []) {
     const { delta, zone, owner, checkedRewards, rewards } = click;
     const guide = findCampaignZoneByName(zone === '' ? visits[0]?.zone : zone);
     const end = visitBoundary(visits, click);
+    for (const offset of click.settledOffsets || []) settledVisits.add(offset);
     advance(end);
     cursor = Math.max(cursor, end);
     const base = progressWithPendingRewards(saved, rewards);
@@ -1174,10 +1183,14 @@ async function adoptFirstBuildVerisium(name) {
 }
 
 function applyCharacterUpdate(update) {
-  const { startedOver = false, zonesSinceLogin = [], newLogin = false, clearZone = false, ...ch } = update || {};
+  const { startedOver = false, zonesSinceLogin = [], resumedFrom, newLogin = false, clearZone = false, ...ch } = update || {};
+  if (ch.reason === 'read-interrupted' && !ch.name) return;
   if (newLogin || !ch.name || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
     loginGeneration++;
-    if (newLogin || ch.reason === 'character-select') settledVisits.clear();
+    if (newLogin || ['character-select', 'path-changed', 'replaced', 'truncated'].includes(ch.reason)) {
+      settledVisits.clear();
+      state.visitDwell = null;
+    }
     state.currentZoneUnconfirmed = false;
   }
   restoreUnnamedActions();
@@ -1227,10 +1240,18 @@ function applyCharacterUpdate(update) {
       // Confirmation repeats the current zone. A manual Back there has
       // already cancelled its automatic advance for this visit.
       cancelPendingQuestDwell();
-      state.confirmedClickZone = withoutZoneNote(moves.at(-1).zone);
+      const visits = state.clientConfig.guideVisits || [];
+      const last = moves.at(-1);
+      state.confirmedClickZone = visitBoundary(visits, last) === visits.length ? withoutZoneNote(last.zone) : null;
     }
     void assignUnnamedActions(ch.name, zonesSinceLogin);
-    recordZonesSinceLogin(zonesSinceLogin, wasUnverified && !moves?.length);
+    const recovery = resumedFrom == null ? null : state.clientConfig.guideVisits?.filter(v =>
+      v.offset > resumedFrom || (v.offset === resumedFrom && !state.visitDwell?.cancelled));
+    if (recovery?.some(visit => visit.offset > resumedFrom)) {
+      state.visitDwell = null;
+      state.lastRecordedZoneKey = null;
+    }
+    recordZonesSinceLogin(recovery ? recovery.map(v => v.zone) : zonesSinceLogin, wasUnverified && !moves?.length, recovery);
   }
   correctFurthestAct();
   renderAutoCharacterStrip();
@@ -1243,15 +1264,15 @@ function applyCharacterUpdate(update) {
 }
 
 // The log names a character late, often after the player has gone through several zones.
-function recordZonesSinceLogin(names, includeProgress) {
+function recordZonesSinceLogin(names, includeProgress, recovery) {
   const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
   if (!zones.length) return;
   for (const zone of zones) noteReachedAct(zone.act);
   const patch = { visitedZones: zones.map((zone) => zone.name) };
   if (includeProgress) {
     const saved = getActiveCharProgress();
-    const reached = replayVisits(saved, state.clientConfig.guideVisits || state.pendingVisits || []);
-    if (reached.questProgressOrder && reached.questProgressOrder !== saved.questProgressOrder) {
+    const reached = replayVisits(saved, recovery || state.clientConfig.guideVisits || state.pendingVisits || []);
+    if (reached.questProgressOrder && (reached.questProgressOrder !== saved.questProgressOrder || reached.manualStepOrder !== saved.manualStepOrder)) {
       Object.assign(patch, { questProgressOrder: reached.questProgressOrder, manualStepOrder: reached.manualStepOrder });
     }
   }
@@ -1374,15 +1395,7 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
   const latestVisit = (cur.visitedZones || []).at(-1);
   const isOptionalBranch = Boolean(zoneObj && OPTIONAL_BRANCH_ZONE_KEYS.has(zoneObj.name.toLowerCase()));
 
-  let currentQuestOrder = typeof cur.questProgressOrder === 'number' ? cur.questProgressOrder : 0;
-  if (currentQuestOrder === 0 && (cur.visitedZones || []).length > 0) {
-    for (const vName of cur.visitedZones) {
-      const z = findCampaignZoneByName(vName);
-      if (z && typeof z.stepOrder === 'number' && !z.isTown && !OPTIONAL_BRANCH_ZONE_KEYS.has(z.name.toLowerCase()) && z.stepOrder > currentQuestOrder) {
-        currentQuestOrder = z.stepOrder;
-      }
-    }
-  }
+  const currentQuestOrder = savedQuestOrder(cur);
 
   // The main process adds the zone to the saved ones. The list itself is not sent back: it may be outdated here.
   const patch = { visitedZones: [zoneName] };
@@ -1404,8 +1417,7 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
   if (isNewForwardZone && (currentQuestOrder > 0 || reachedPin) && state.questDwellGen === dwellGen && getActiveCharKey() === ownerCharKey) {
     const targetZoneName = zoneObj.name;
     const targetOrder = zoneObj.stepOrder;
-    state.questAdvanceTimer = setTimeout(async () => {
-      state.questAdvanceTimer = null;
+    const advance = async () => {
       if (state.questDwellGen !== dwellGen) return;
       if (getActiveCharKey() !== ownerCharKey) return;
       if (String(state.currentZone || '').toLowerCase() !== targetZoneName.toLowerCase()) return;
@@ -1417,7 +1429,12 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
       }
       await saveActiveCharProgress(nextPatch, { charKey: ownerCharKey });
       renderZoneGuideWidget();
-    }, QUEST_DWELL_MS);
+    };
+    const dwell = state.visitDwell;
+    if (!dwell) state.questAdvanceTimer = setTimeout(advance, QUEST_DWELL_MS);
+    else if (dwell.cancelled) return;
+    else if (dwell.settled) await advance();
+    else dwell.advance = advance;
   }
 }
 
@@ -1431,6 +1448,7 @@ async function nudgeQuestStep(delta) {
     return;
   }
   cancelPendingQuestDwell();
+  if (state.visitDwell) state.visitDwell.cancelled = true;
   const guide = state.currentZoneGuide;
   const progress = getActiveCharProgress();
   const move = questMove(delta, progress, guide);
@@ -1439,6 +1457,7 @@ async function nudgeQuestStep(delta) {
     id: Date.now() + '-' + Math.random().toString(36).slice(2), delta,
     zone: pendingLogin() && !state.currentZoneUnconfirmed ? '' : guide?.name || state.currentZone || null,
     visitOffset: state.currentZoneUnconfirmed ? state.guideVisitOffset : undefined,
+    settledOffsets: [...settledVisits],
     // Replay on the actual character with only the reward choices in effect at this click.
     owner: getManualCharKey(),
     checkedRewards: progress.checkedRewards,
@@ -1881,7 +1900,7 @@ function renderZoneGuideWidget() {
   }
 
   const visibleRewards = (g?.rewards || []).filter((r) => {
-    if (g.questDrops?.some((drop) => drop.rewardId === r.id || drop.pickupId === r.id)) return false;
+    if (r.id && g.questDrops?.some((drop) => drop.rewardId === r.id || drop.pickupId === r.id)) return false;
     if (smart.isRevisitingEarlier && !r.permanent) return false;
     return true;
   });
@@ -4392,6 +4411,7 @@ function noteSentEdits(formId) {
 // AI SETUP TAB (MULTI-PROVIDER + LIVE MODELS!)
 // ==========================================
 // The features that can have an agent folder and a model of their own.
+const editedLocalSeats = new Set();
 const AI_FEATURES = ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach'];
 // What the player enters here belongs to the AI platform that was chosen at that moment.
 const AI_PLATFORM_FIELDS = ['ai-api-key-input', 'ai-model-select', ...AI_FEATURES.map((fk) => `ai-ov-${fk}-model`)];
@@ -4414,10 +4434,12 @@ function renderModelDropdown() {
       || state.providers.find((p) => p.id === providerId)?.defaultModel || '';
   const desired = (isEdited('ai-model-select') && select.value) || savedModel;
   const available = state.providerModelsCache.ollama;
-  const currentModel = providerId === 'ollama' && newServer && !available?.some((m) => m.id === desired)
+  const currentModel = providerId === 'ollama' && newServer && !available?.some(m => ollamaModelKey(m.id) === ollamaModelKey(desired))
     ? available?.[0]?.id || '' : desired;
 
-  const list = (state.providerModelsCache[providerId] || []).filter((m) => {
+  const list = (state.providerModelsCache[providerId] || []).map(m =>
+    providerId === 'ollama' && currentModel && ollamaModelKey(m.id) === ollamaModelKey(currentModel)
+      ? { ...m, id: currentModel } : m).filter((m) => {
     if (!filter) return true;
     return `${m.id} ${m.label} ${m.description || ''}`.toLowerCase().includes(filter);
   });
@@ -4463,13 +4485,6 @@ async function fetchModelsForSelectedProvider({ silent = false } = {}) {
     });
     if (reqSeq !== state._modelFetchSeq || $('ai-provider-select')?.value !== provider) return;
     state.providerModelsCache[provider] = Array.isArray(res.models) ? res.models : [];
-    if (provider === 'ollama') {
-      const ids = new Set(state.providerModelsCache.ollama.map((m) => m.id));
-      for (const fk of AI_FEATURES) {
-        const field = $('ai-ov-' + fk + '-model');
-        if (field.value && !ids.has(field.value.trim())) field.value = '';
-      }
-    }
     renderModelDropdown();
     renderPublicCouncilSettingsEditor();
     syncInlineBuildCouncilControls();
@@ -4620,8 +4635,9 @@ function getSelectableModelsForProvider(providerId, currentModel = '') {
   const seen = new Set();
   const add = (id) => {
     const clean = String(id || '').trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
+    const key = providerId === 'ollama' ? ollamaModelKey(clean) : clean;
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
     out.push(clean);
   };
   if (currentModel) add(currentModel);
@@ -4654,8 +4670,9 @@ function getInlineAvailableCouncilOptions(currentSlot = null) {
     const cleanModel = String(model || '').trim();
     if (!cleanProv || !cleanModel) return;
     const key = `${cleanProv}::${cleanModel}`;
-    if (seen.has(key)) return;
-    seen.add(key);
+    const identity = cleanProv === 'ollama' ? ollamaModelKey(key) : key;
+    if (seen.has(identity)) return;
+    seen.add(identity);
     const badge = providersList.find((p) => p.id === cleanProv)?.badge || cleanProv;
     opts.push({ value: key, provider: cleanProv, model: cleanModel, label: `${badge} · ${cleanModel}` });
   };
@@ -4735,12 +4752,6 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
-    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama
-        && !state.providerModelsCache.ollama.some((m) => m.id === slotObj.model)) {
-      const preferred = $('ai-provider-select').value === 'ollama' ? selectedAiModel() : defaultModelForProvider('ollama');
-      const available = state.providerModelsCache.ollama;
-      slotObj.model = available.some((m) => m.id === preferred) ? preferred : available[0]?.id || '';
-    }
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
   }
@@ -4804,6 +4815,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         syncSlotModel(nextModel);
       });
       mSel.addEventListener('change', () => {
+        editedLocalSeats.add(i);
         if (mSel.value === '__custom__') {
           if (mCust) { mCust.classList.remove('hidden'); mCust.focus(); }
           syncSlotModel(mCust?.value.trim() || '');
@@ -4813,6 +4825,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
         }
       });
       mCust?.addEventListener('input', () => {
+        editedLocalSeats.add(i);
         syncSlotModel(mCust.value.trim());
       });
       eSel?.addEventListener('change', () => {
@@ -4926,7 +4939,13 @@ function collectModelCouncilFromEditor() {
 async function saveAiSettings() {
   const chosenProvider = $('ai-provider-select').value;
   const serverEdited = chosenProvider === 'ollama' && isEdited('ai-ollama-url');
-  const catalog = chosenProvider === 'ollama' && state.providerModelsCache.ollama?.map((m) => m.id);
+  let catalog = chosenProvider === 'ollama' && state.providerModelsCache.ollama?.map(m => m.id);
+  const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
+  const server = localServerKey(ollamaUrl());
+  const savedServer = localServerKey(state.hubSettings?.ollamaBaseUrl);
+  // Editing only the spelling of the address is a no-op for model choices.
+  if (serverEdited && server === savedServer && !isEdited('ai-model-select') && !isEdited('ai-council-settings-details')
+      && !AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-model'))) catalog = null;
   const isPlatformEdited = serverEdited || ['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
   const isCouncilEdited = isEdited('ai-council-settings-details');
   const aiFeatureOverrides = {};
@@ -4934,13 +4953,31 @@ async function saveAiSettings() {
     const override = {};
     if (isEdited(`ai-ov-${fk}-model`)) {
       override.model = $(`ai-ov-${fk}-model`).value.trim();
-      if (catalog && !catalog.includes(override.model)) override.model = '';
       if (override.model) override.provider = chosenProvider;
     }
     if (isEdited(`ai-ov-${fk}-effort`)) override.effort = $(`ai-ov-${fk}-effort`).value;
     if (Object.keys(override).length) aiFeatureOverrides[fk] = override;
   }
 
+  const council = isCouncilEdited ? collectModelCouncilFromEditor() : state.hubSettings?.modelCouncil;
+  const selectedFeatures = AI_FEATURES.filter(key => aiFeatureOverrides[key]?.model);
+  const selectedSeats = [...editedLocalSeats];
+  if (catalog) {
+    const wanted = [selectedAiModel(), ...AI_FEATURES.map(key => $('ai-ov-' + key + '-model').value),
+      ...(council?.slots || []).filter(slot => slot.provider === 'ollama').map(slot => slot.model)];
+    const known = new Set(catalog.map(ollamaModelKey));
+    if (wanted.some(model => model && !known.has(ollamaModelKey(model)))) {
+      // A model may have been installed since discovery. A failed refresh
+      // must not authorize clearing a choice using the stale list.
+      const result = await localFetch('/api/providers/models', {
+        method: 'POST', body: JSON.stringify({ provider: 'ollama', baseUrl: ollamaUrl(), apiKey: '__KEEP__' }),
+      });
+      if (server !== localServerKey(ollamaUrl()) || chosenProvider !== $('ai-provider-select').value) return;
+      if (!Array.isArray(result.models)) throw new Error('Could not refresh local models.');
+      state.providerModelsCache.ollama = result.models;
+      catalog = result.models.map(m => m.id);
+    }
+  }
   const endSentEdits = noteSentEdits('ai-direct-panel');
   // Only what the player changed: the rest of the form can show something older than what is saved.
   await saveHubSettings({
@@ -4949,23 +4986,28 @@ async function saveAiSettings() {
     ...(isPlatformEdited && (!serverEdited || $('ai-model-select').value) ? { aiModel: selectedAiModel() } : {}),
     apiKey: $('ai-api-key-input').value.trim() || '__KEEP__',
     aiFeatureOverrides,
+    ...(chosenProvider === 'ollama' ? { ollamaSelections: { features: selectedFeatures, seats: selectedSeats } } : {}),
     ...(catalog ? { ollamaModels: catalog, ollamaModelsUrl: ollamaUrl() } : {}),
     ...(isEdited('ai-ollama-url') ? { ollamaBaseUrl: ollamaUrl() } : {}),
     ...(isEdited('ai-gemini-search') ? { geminiSearchGrounding: $('ai-gemini-search').checked } : {}),
     ...(isEdited('ai-default-effort') ? { aiDefaultEffort: $('ai-default-effort').value } : {}),
     ...(isEdited('ai-goal-triage-mode') ? { goalTriageMode: $('ai-goal-triage-mode').value } : {}),
-    ...(isCouncilEdited ? { modelCouncil: collectModelCouncilFromEditor() } : {}),
+    ...(isCouncilEdited ? { modelCouncil: council } : {}),
   });
   savedKeyRevision++;
   endSentEdits();
-  if (isCouncilEdited) {
+  editedLocalSeats.clear();
+  if (isCouncilEdited || serverEdited || catalog) {
     $('build-council-count-select').dataset.inlineEdited = '0';
     $('build-council-arbiter-select').dataset.inlineEdited = '0';
     syncInlineBuildCouncilControls({ resetFromSettings: true });
   }
   fillAiSetup({ reloadModels: false });
   const { aiProvider, aiModel } = state.hubSettings;
-  $('ai-setup-status').textContent = `✓ Saved! Active AI: ${aiProvider} (${aiModel})`;
+  const changedDefault = catalog?.length && server === savedServer && previousDefault
+    && !catalog.some(id => ollamaModelKey(id) === ollamaModelKey(previousDefault));
+  $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
+    + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
   $('ai-setup-status').classList.remove('hidden');
   showToast('AI Settings Saved', `${aiProvider} · ${aiModel}`);
 }
@@ -5255,7 +5297,9 @@ function renderAutoPriceResult(autoPrice, rateLimit, league) {
   showAutoPriceStatus(level, parts.filter(Boolean).join(' · '));
   const disclosure = $('price-auto-disclosure');
   if (autoPrice.noExactModMatches || autoPrice.baseOnlyFallback) {
-    const warning = !available ? 'No matching listings found.'
+    const warning = !available ? (meta.totalFound > 0
+      ? 'Listings matched, but no comparable price was available. Check currency conversion rates.'
+      : 'No matching listings found.')
       : autoPrice.baseOnlyFallback ? 'Base price only. No item modifiers were checked.'
       : 'No exact matches. This estimate uses a broader search.';
     appendPriceAutoText(disclosure, 'strong', meta.statCatalogUnavailable
@@ -5675,17 +5719,16 @@ function renderItemMods(item, craftEval) {
     const hvTag = highValueMap.get(idx) || null;
     row.className = `mod-row ${matched ? '' : 'unmatched'}`;
     row.dataset.tag = mod.type === 'implicit' ? 'IMP' : mod.type === 'rune' ? 'RUNE' : mod.type === 'enchant' ? 'ENC' : 'EXP';
-    const autoCheck =
-      !isUnique &&
-      !item.isWaystone &&
-      (mod.tradeStatOption != null || (eligibleMod(mod) &&
-      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3)));
+    const exactSockets = matched && mod.suggestedMax != null && mod.suggestedMin === mod.suggestedMax;
+    const autoCheck = exactSockets || (!isUnique && !item.isWaystone &&
+      (/^enchant\.stat_2954116742\|/.test(mod.tradeStatId) || (eligibleMod(mod) &&
+      (hasAnyMatchedHighValue ? Boolean(hvTag) : eligibleIndex++ < 3))));
     row.innerHTML = `
       <input type="checkbox" data-mod-idx="${idx}" ${autoCheck ? 'checked' : ''} ${matched ? '' : 'disabled'} />
       <span class="mod-tag ${mod.type}">${row.dataset.tag}</span>
       <span title="${escapeHtml(mod.tradeStatId || 'Stat cannot be filtered on Trade')}">${escapeHtml(mod.text)}${hvTag ? ` <span class="mod-hv-badge">★ ${escapeHtml(hvTag)}</span>` : ''}</span>
       <input type="number" class="mod-min" data-mod-idx="${idx}" placeholder="min" value="${mod.suggestedMin ?? ''}" ${matched ? '' : 'disabled'} />
-      <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" ${matched ? '' : 'disabled'} />
+      <input type="number" class="mod-max" data-mod-idx="${idx}" placeholder="max" value="${mod.suggestedMax ?? ''}" ${matched ? '' : 'disabled'} />
     `;
     modsEl.appendChild(row);
   });
@@ -7180,17 +7223,21 @@ async function init() {
     $('ai-models-status').textContent = '';
     $('ai-setup-status').textContent = '';
     delete state.providerModelsCache.ollama;
+    const restored = localServerKey(ollamaUrl()) === localServerKey(state.hubSettings?.ollamaBaseUrl);
+    editedLocalSeats.clear();
     for (const fk of AI_FEATURES) {
       const field = $('ai-ov-' + fk + '-model');
-      field.value = '';
+      const saved = state.hubSettings?.aiFeatureOverrides?.[fk];
+      field.value = restored && (saved?.provider || state.hubSettings.aiProvider) === 'ollama' ? saved?.model || '' : '';
       clearEdits($('ai-direct-panel'), [field]);
     }
     for (const [i, slot] of (state._draftCouncilSlots || []).entries()) {
       if (slot.provider !== 'ollama') continue;
-      slot.model = '';
+      const saved = state.hubSettings?.modelCouncil?.slots?.[i];
+      slot.model = restored && saved?.provider === 'ollama' ? saved.model : '';
       for (const suffix of ['model', 'model-custom']) {
         const field = $('ai-council-slot-' + i + '-' + suffix);
-        if (field) field.value = '';
+        if (field) field.value = slot.model;
       }
     }
     clearEdits($('ai-direct-panel'), [$('ai-model-select')]);
@@ -7207,7 +7254,8 @@ async function init() {
     const rawKey = $('ai-api-key-input').value.trim();
     const model = selectedAiModel();
     const revision = savedKeyRevision;
-    const current = () => revision === savedKeyRevision && model === selectedAiModel()
+    const current = () => revision === savedKeyRevision
+      && (provider === 'ollama' ? ollamaModelKey(model) === ollamaModelKey(selectedAiModel()) : model === selectedAiModel())
       && provider === $('ai-provider-select').value && rawKey === $('ai-api-key-input').value.trim()
       && (provider !== 'ollama' || baseUrl === ollamaUrl());
     try {
@@ -7735,15 +7783,19 @@ async function init() {
     state.lastZoneSafety = { zone, inSafeZone };
     // A window that was opened in town did not pause the game. By now the player can be outside.
     if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
-    loadZoneGuide(zone);
-    if (visitOffset != null && pendingLogin()) {
-      const generation = state.questDwellGen;
-      state.questAdvanceTimer = setTimeout(() => {
-        if (generation !== state.questDwellGen || visitOffset !== state.guideVisitOffset) return;
-        settledVisits.add(visitOffset);
+    // A visit owns its clock. Losing or learning the character changes who
+    // can receive credit, without starting another thirty seconds.
+    if (state.visitDwell?.zone !== zone || (visitOffset != null && state.visitDwell.offset !== visitOffset)) {
+      const dwell = state.visitDwell = { zone, offset: visitOffset };
+      setTimeout(async () => {
+        if (state.visitDwell !== dwell) return;
+        dwell.settled = true;
+        if (visitOffset != null && !dwell.cancelled) settledVisits.add(visitOffset);
+        if (dwell.advance && !dwell.cancelled) await dwell.advance();
         renderZoneGuideWidget();
       }, QUEST_DWELL_MS);
     }
+    loadZoneGuide(zone);
   });
   if (api.onPanelState) {
     api.onPanelState(({ open }) => {
@@ -7835,6 +7887,7 @@ async function init() {
       if (state.activeTab === 'guide' && (state.guideSubTab === 'buffs' || state.guideSubTab === 'zones')) {
         renderPoE2GuideView();
       }
+      renderZoneGuideWidget();
       if (!ev.initial) showToast('★ Permanent Buff Auto-Checked!', `${ev.label || 'Permanent Buff'} recorded from PoE 2 log (${ev.zone || 'Campaign'}).`);
       return;
     }

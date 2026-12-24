@@ -1134,7 +1134,7 @@ const defenceLifeTiers = [
   [27, 32, 26, 32], [33, 38, 33, 41], [39, 42, 42, 49],
 ];
 
-function countHybridLines(lines) {
+function countHybridLines(lines, hasRecords) {
   let extra = 0;
   for (let i = 0; i < lines.length; i++) {
     const choices = customAffixesByFirstLine.get(lines[i]?.text);
@@ -1153,8 +1153,8 @@ function countHybridLines(lines) {
         const separateResists = /^to maximum \w+ resistance$/.test(flat) && /^to \w+ resistance$/.test(second);
         const weaponRolls = flat === 'increased physical damage' && second === 'to accuracy rating';
         const separateLife = /^increased (?:armour|evasion(?: rating)?|energy shield)(?: and (?:evasion(?: rating)?|energy shield))?$/.test(flat) && second === 'to maximum life'
-          && !defenceLifeTiers.some(([lo, hi, minLife, maxLife]) => lines[i].roll >= lo && lines[i].roll <= hi
-            && lines[i + 1]?.roll >= minLife && lines[i + 1]?.roll <= maxLife);
+          && (!hasRecords || !defenceLifeTiers.some(([lo, hi, minLife, maxLife]) => lines[i].roll >= lo && lines[i].roll <= hi
+            && lines[i + 1]?.roll >= minLife && lines[i + 1]?.roll <= maxLife));
         if (resourcePair || sameDefence || separateDefences || separateResists || weaponRolls || separateLife) continue;
       }
       if (signature.length > length && signature.every((text, j) =>
@@ -1301,7 +1301,7 @@ function parsePobItemBlock(rawBody = '') {
   const occupiedRuneSockets = runeSocketNames.length || (runes.length ? Math.min(socketCount || runes.length, runes.length) : 0);
   // Count ONLY explicit non-implicit, non-rune mods toward the 6-affix Rare cap (0 if nothing can be added any more)!
   // A hybrid affix has multiple display lines, but only one PoB affix record.
-  const hybridLines = countHybridLines(customLines);
+  const hybridLines = countHybridLines(customLines, prefixes + suffixes > 0);
   const explicitModCount = prefixes + suffixes ? prefixes + suffixes + customAffixes - hybridLines : Math.max(0, mods.length - implicits.length - hybridLines);
   const openSlots = rarity.toUpperCase() === 'RARE' && !corrupted && !mirrored && !sanctified && !unmodifiable ? Math.max(0, 6 - explicitModCount) : 0;
 
@@ -3373,10 +3373,13 @@ const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|
 
 // A quantity requires a currency price. Material names can extend either
 // side of "Omen"/"Rune", but never across digits or other price clauses.
-const unitPrice = String.raw`~?[\d.]+k?(?:\s*(?:[-–—]|to)\s*[\d.]+k?)?\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
-const namedUnits = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?)\b(?:\s+[a-z'-]+){0,5}\s*(?:(?:at|for|@)\s*|\(\s*)${unitPrice}(?:\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence))\b|(?=\s*(?:[),;+]|$)))`;
+const unitCurrency = String.raw`\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
+const unitPrice = String.raw`~?[\d.]+k?(?:(?:${unitCurrency})?\s*(?:[-–—]|to)\s*[\d.]+k?)?${unitCurrency}`;
+const materialName = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?)\b(?:\s+(?!at\b|for\b)[a-z'-]+){0,5}`;
+const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence))\b`;
+const namedUnits = String.raw`${materialName}\s*(?:for\s+${unitPrice}${perUnit}|(?:(?:at|@)\s*|\(\s*)${unitPrice}(?:${perUnit}|(?=\s*(?:[),;+]|$))))`;
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
-const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${namedUnits}|${directUnits})`, 'gi');
+const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${materialName}\s*(?:for|at|@|\(|,)|${directUnits})`, 'gi');
 const materialUnits = new RegExp(String.raw`\b(?:${namedUnits}|${directUnits})`, 'i');
 
 /**
@@ -3440,7 +3443,11 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   /** "20 ex (~0.07 div)" names one price twice. The second one is rounded, so it says nothing about the budget. */
   const withoutConversions = (text) => String(text || '').replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
     const [second, ...others] = pricesInText(inner);
-    const first = pricesInText(all.slice(0, start)).at(-1);
+    const before = plainNumbers(all.slice(0, start));
+    const adjacent = [...before.matchAll(priceRe(PROSE_CURRENCIES))].at(-1);
+    if (!adjacent || !/^(?:\s+orbs?)?\s*$/i.test(before.slice(adjacent.index + adjacent[0].length))) return whole;
+    const first = pricesInText(adjacent[0])[0];
+    if (first?.currency === second?.currency) return whole;
     if (!first || !second || others.length || !/^\W*(?:(?:about|approx\w*|roughly|around|or|currently)\W+)?\d[\d.,]*k?[\s-]*[a-z]+(?: orbs?)?\W*$/i.test(inner)) return whole;
     const ratio = worth(second) / worth(first);
     return ratio < 0.75 || ratio > 1.34 ? whole : ''; // without a rate nothing speaks against it
@@ -3491,9 +3498,13 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     // the difference for crafting costs that were not individually priced.
     const suffix = raw.match(/(?:[(=,]\s*|\s+)(?:total(?:\s+(?:of|cost))?\s*:?\s*)?(?:(?:about|around|approx\.?|roughly)\s+|~)?(?:[\d.]+k?\s*[-–—]\s*)?[\d.]+k?\s*[a-z]+(?: orbs?)?(?:\s+(?:in\s+)?total(?:\s+(?:cost|spend|investment|budget|for (?:both|everything|the item)))?)?(?:\s+(?:with|including)\s+[^()\d]*)?\s*\)?\s*$/i);
     const beforeTotal = suffix && raw.slice(0, suffix.index).trim().replace(/\s*\+$/, '').trim();
-    const materialSubtotal = /\b(?:runes?|omens?|essences?)\b[^+(),]*\b(?:for|at)\s*$/i.test(beforeTotal);
-    const total = suffix && !materialSubtotal && /\btotal\b/i.test(suffix[0]) && pricesInText(raw.slice(0, suffix.index), COST_CURRENCIES).length
+    const prior = beforeTotal ? readCostParts(beforeTotal) : [];
+    const last = prior.at(-1);
+    const materialSubtotal = last && /\b(?:runes?|omens?|essences?)\b/i.test(last.text)
+      && (!last.prices || /\b(?:for|at)\s*$/i.test(last.text)) && !/\btotal for (?:both|everything|the item)\b/i.test(suffix[0]);
+    const stated = suffix && !materialSubtotal && /\btotal\b/i.test(suffix[0]) && prior.some(part => part.prices)
       ? pricesInText(suffix[0], COST_CURRENCIES).at(-1) : null;
+    const total = stated && !(inBudgetCurrency(stated) < knownSum(prior.filter(p => p.prices).map(p => dearest(p.prices)))) ? stated : null;
     const text = withoutBreakdown(total ? beforeTotal : raw).trim();
     const allParts = readCostParts(text);
     if (total) {

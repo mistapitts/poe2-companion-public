@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { localServerKey } = require('./local-server-url');
+const { localServerKey, ollamaModelKey } = require('./local-server-url');
 const { PROVIDERS } = require('./providers');
 const { getDefaultInboxDir, unsupportedFolderReason } = require('./inbox-folders');
 
@@ -472,19 +472,28 @@ function applyConfigPatch(current, patch) {
   // Reconcile after merging so an echoed form or a stale draft cannot restore old server models.
   const moved = localServerKey(next.ollamaBaseUrl) !== localServerKey(current.ollamaBaseUrl);
   const models = Array.isArray(patch.ollamaModels) && localServerKey(patch.ollamaModelsUrl) === localServerKey(next.ollamaBaseUrl)
-    ? new Set(patch.ollamaModels.filter((id) => typeof id === 'string' && id)) : null;
+    ? patch.ollamaModels.filter(id => typeof id === 'string' && id) : null;
   if (moved || models) {
-    const availableDefault = models?.size && !models.has(next.aiModels.ollama) ? models.values().next().value : next.aiModels.ollama;
-    if (moved) next.aiModels.ollama = availableDefault;
+    const available = new Set(models?.map(ollamaModelKey));
+    const missing = model => models && !available.has(ollamaModelKey(model));
+    const availableDefault = models?.length && missing(next.aiModels.ollama) ? models[0] : next.aiModels.ollama;
+    next.aiModels.ollama = availableDefault;
+    // A full form can echo the old server's IDs. Mark deliberate selections
+    // even when the two servers share the same name for a model.
+    const explicit = patch.ollamaSelections || {};
     next.aiFeatureOverrides = { ...next.aiFeatureOverrides };
     for (const [key, override] of Object.entries(next.aiFeatureOverrides)) {
       if ((override.provider || current.aiProvider) !== 'ollama' || !override.model) continue;
-      if (!models?.has(override.model) || (moved && override.model === current.aiFeatureOverrides?.[key]?.model)) {
+      const chosen = explicit.features?.includes?.(key) || (models && patch.aiFeatureOverrides?.[key]?.model
+        && ollamaModelKey(override.model) !== ollamaModelKey(current.aiFeatureOverrides?.[key]?.model));
+      if (missing(override.model) || (moved && !chosen)) {
         next.aiFeatureOverrides[key] = { model: '', effort: override.effort || '' };
       }
     }
     for (const [i, slot] of next.modelCouncil.slots.entries()) {
-      if (slot.provider === 'ollama' && (!models?.has(slot.model) || (moved && slot.model === current.modelCouncil?.slots?.[i]?.model))) {
+      const chosen = explicit.seats?.includes?.(i) || (models && patch.modelCouncil?.slots?.[i]?.model
+        && ollamaModelKey(slot.model) !== ollamaModelKey(current.modelCouncil?.slots?.[i]?.model));
+      if (slot.provider === 'ollama' && (missing(slot.model) || (moved && !chosen))) {
         slot.model = availableDefault;
       }
     }

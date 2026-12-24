@@ -1077,3 +1077,32 @@ test('RC21 Shopper passes the price remaining after mandatory materials to Trade
     assert.equal(queryOf(ring.tradeUrl).filters.trade_filters.filters.price.max, cap, estimatedCost);
   }
 });
+
+test('RC26 agent reports only exact named allocations sent to Trade', async t => {
+  const { net, call } = await startHub(t);
+  const entries = [{ id: 'enchant.stat_2954116742|64415', text: 'Allocates Shattering Daze' },
+    { id: 'enchant.stat_2954116742|5703', text: 'Allocates Echoing Thunder' }];
+  const original = net.trade;
+  const sockets = { id: 'explicit.stat_3929993388', text: 'Allocates # Sinister Jewel sockets' };
+  net.trade = url => url.endsWith('/stats') ? json({ result: [{ id: 'enchant', entries }, { id: 'explicit', entries: [sockets] }] }) : original(url);
+  const selectedMods = [...entries.map(e => e.text), 'Allocates Echoing'];
+  const res = await call('/api/agent/trade/search', { itemText: itemText('Amulets', 'Gold Amulet', selectedMods.slice(0, 2)), selectedMods });
+  assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters.map(f => f.id), entries.map(e => e.id));
+  assert.deepEqual(res.body.filteredMods.map(m => m.text), selectedMods.slice(0, 2));
+  assert.deepEqual(res.body.unfilteredMods, selectedMods.slice(2));
+  const voices = 'Item Class: Jewels\nRarity: Unique\nVoices\nDiamond\n--------\nItem Level: 82\n--------\nAllocates 4 Sinister Jewel sockets';
+  await call('/api/agent/trade/search', { itemText: voices });
+  assert.deepEqual(net.searches().at(-1).body.query.stats[0].filters, [{ id: sockets.id, disabled: false, value: { min: 4, max: 4 } }]);
+});
+
+test('RC26 no empty recommendation after removing a locked weapon set', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  net.ai = aiJson({ recommendedOption: 'A', recommendedReason: 'Third set', shoppingOptions: {
+    A: { items: [rare('Weapon 1 (Set 3)')] }, B: { items: [rare('Helmet')] },
+  } });
+  for (const tradeMode of ['trade', 'ssf']) {
+    const { plan } = (await call('/api/build/advise', { build: BUILD, playstyle: { economyMode: tradeMode }, budget: '50 ex' })).body;
+    assert.equal(plan.recommendedOption, 'B');
+    assert.doesNotMatch(plan.recommendedReason, /Third set/);
+  }
+});

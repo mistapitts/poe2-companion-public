@@ -151,7 +151,19 @@ test('RC25 over-cap copies cannot move and legacy or foil helmet notes preserve 
       const item = helmet.replace('UNIQUE', rarity).replace('2 additional copies', legacy ? 'an additional copy' : '2 additional copies');
       const xml = buildXml({ groups, items: { Helmet: item } }).replace('<Slot name="Helmet"', '<Slot name="Helmet" note="After maps"');
       const plan = await exportPlan(xml, [{ name: lineage, socketGroupIndex: 3 }], { destinationTree: { passives: [] } });
-      const merged = merge(plan.fullBuildObj, plan.addedEntries);
+      const obj = plan.fullBuildObj;
+      const keys = (entry, allowed) => assert.deepEqual(Object.keys(entry).filter(k => !allowed.includes(k)), []);
+      keys(obj, ['name', 'author', 'description', 'ascendancy', 'inventory_slots', 'passives', 'skills']);
+      for (const slot of obj.inventory_slots) keys(slot, ['inventory_id', 'slot_x', 'unique_name', 'additional_text']);
+      for (const node of obj.passives) if (typeof node === 'object') keys(node, ['id', 'additional_text', 'weapon_set']);
+      for (const skill of obj.skills) {
+        keys(skill, ['id', 'support_skills', 'additional_text']);
+        for (const gem of skill.support_skills || []) if (typeof gem === 'object') keys(gem, ['id', 'additional_text']);
+      }
+      const old = structuredClone(obj);
+      old.inventory_slots[0].additional_text = 'After maps';
+      assert.equal(merge(old, plan.addedEntries).counts.addedSupports, 0);
+      const merged = merge(obj, plan.addedEntries);
       assert.equal(merged.counts.addedSupports, legacy ? 0 : 1, rarity + ' ' + legacy);
     }
   }
@@ -176,4 +188,48 @@ test('RC25 Planner checks destination-only spells, repeated children, rejected s
   const phased = merge({ skills: [{ id: 'Spark', support_skills: [{ id: 'I', level_interval: [31, 90] }, later] }] },
     { supports: [{ id: 'II', replaces_ids: ['I'], target_skill_id: 'Spark' }] });
   assert.deepEqual(phased.merged.skills[0].support_skills, [{ id: 'II', level_interval: [31, 90] }, later]);
+});
+
+test('RC26 Coach group names resolve from real active gems and effects', { skip }, async () => {
+  for (const [names, label] of [
+    [['Skeletal Sniper'], 'Skeletal Sniper → Skeletal Sniper Minion'],
+    [[coc, 'Comet', 'Spark'], 'Cast on Critical → Comet, Spark'],
+    [['Blasphemy', 'Enfeeble', 'Temporal Chains'], 'Blasphemy → Enfeeble, Temporal Chains'],
+    [['Arc', 'Comet'], 'Arc → Comet'],
+  ]) {
+    const result = await engine.simulateItem(buildXml({ groups: [group(...names)] }), { ...ring, selectedSkillGroups: [label] });
+    assert.equal(result.perSkill?.[0].socketGroupIndex, 1, label + ' ' + result.error);
+  }
+});
+
+test('RC26 explicit edit order, enabled replacements and cross-group moves survive export', { skip }, async () => {
+  const toggle = on => edit('toggle', 'Rapid Casting II', 1, on);
+  const toggled = await simulate(buildXml({ groups: [group('Spark', ['Rapid Casting II', 1, false])] }), [toggle(true), toggle(false)]);
+  assert.match(toggled.exportedXml, /<Gem\b(?=[^>]*Rapid Casting II)(?=[^>]*enabled="false")/);
+  assert.equal(toggled.perSkill[0].after, toggled.perSkill[0].before);
+  const remove = edit('remove', 'Spark');
+  const results = [];
+  for (const socketed of [false, true]) {
+    const xml = buildXml({ groups: [socketed ? group('Spark', ['Comet', 18, false]) : group('Spark')] });
+    const changes = [remove, edit('add', 'Arc', 1, false), { ...edit(socketed ? 'toggle' : 'add', 'Comet', 1, true), level: 18 }];
+    const result = await simulate(xml, changes);
+    assert.ok(result.perSkill[0].after > 0);
+    assert.doesNotMatch(result.warnings.join(), /Comet itself is not calculated/);
+    results.push(result.perSkill[0].after);
+  }
+  assert.equal(results[0], results[1]);
+  const move = await simulate(buildXml({ groups: [group('Spark'), group('Arc')] }),
+    [remove, { ...edit('add', 'Spark', 2), level: 18 }], { selectedSkillGroups: ['Spark'] });
+  assert.ok(move.perSkill[0].after > 0, JSON.stringify(move.perSkill));
+  assert.doesNotMatch(move.warnings.join(), /Spark is removed/);
+});
+
+test('RC26 merge checks the current spell on the only matching trigger', { skip }, async () => {
+  const source = await exportPlan(buildXml({ groups: [group(coc, 'Spark')] }), [{ name: 'Pierce I', socketGroupIndex: 1 }]);
+  for (const [spell, count] of [['Fireball', 1], ['Comet', 0]]) {
+    const dest = await exportPlan(buildXml({ groups: [group(coc, spell)] }), []);
+    const result = merge(dest.fullBuildObj, source.addedEntries);
+    assert.equal(result.counts.addedSupports, count);
+    if (!count) assert.match(result.skippedSupportDetails[0].reason, /spells/);
+  }
 });

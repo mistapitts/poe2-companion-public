@@ -353,8 +353,8 @@ function buildAutoPriceQuery(item, { category, currencyRates, resolvedStatIds, w
   const resolved = new Map();
   const anointments = features.filter((feature) => feature.key.startsWith('anoint:'))
     .flatMap((feature) => feature.mods.map(({ mod }) => mod))
-    .filter((mod) => mod.tradeStatId && mod.tradeStatOption != null)
-    .map((mod) => ({ id: mod.tradeStatId, value: { option: mod.tradeStatOption } }));
+    .filter((mod) => mod.tradeStatId)
+    .map((mod) => ({ id: mod.tradeStatId }));
   const priority = features.filter((feature) => !feature.key.startsWith('anoint:')).sort((a, b) => b.weight - a.weight).slice(0, 12);
   for (const feature of priority) {
     const pseudo = livePseudo(feature, resolvedStatIds);
@@ -416,12 +416,12 @@ function describePriceSearch(item, query, index, primaryTotal) {
   for (const feature of extractEconomicFeatures(withoutRunes(item), { prospective: false })) {
     const pseudo = livePseudo(feature, index);
     for (const { mod } of feature.mods) {
-      const match = filters.find(({ id, value }) => id === pseudo ||
-        (id === mod.tradeStatId && value.option === mod.tradeStatOption));
+      const match = filters.find(({ id }) => id === pseudo || id === mod.tradeStatId);
       if (!match) continue;
       covered.add(mod);
-      const { min, max } = match.value;
-      const title = match.id === pseudo ? feature.label : textOf(mod);
+      const { min, max } = match.value || {};
+      const combined = feature.mods.filter(entry => match.id === pseudo || entry.mod.tradeStatId === match.id).length > 1;
+      const title = combined ? feature.label + ' (combined)' : match.id === pseudo ? feature.label : textOf(mod);
       includedCriteria.push(title + (min != null ? ' (minimum ' + min + ')' : max != null ? ' (maximum ' + max + ')' : ''));
     }
   }
@@ -434,7 +434,7 @@ function describePriceSearch(item, query, index, primaryTotal) {
     return (/armour/i.test(line) && equipment.ar) || (/evasion/i.test(line) && equipment.ev)
       || (/energy shield/i.test(line) && equipment.es) || (/spirit/i.test(line) && equipment.spirit) || (/block/i.test(line) && equipment.block);
   }
-  const mods = listMods(withoutRunes(item)).filter((mod) => mod.type !== 'implicit' && textOf(mod));
+  const mods = listMods(withoutRunes(item)).filter((mod) => (item.corrupted || mod.type !== 'implicit') && textOf(mod));
   const excludedModifiers = mods.filter((mod) => !covered.has(mod) && !inEquipment(textOf(mod))).map(textOf);
   const baseOnlyFallback = mods.length > 0 && !includedCriteria.length;
   const noExactModMatches = baseOnlyFallback || excludedModifiers.some((line) => /^Allocates\s+/i.test(line))
@@ -445,24 +445,17 @@ function describePriceSearch(item, query, index, primaryTotal) {
   return { includedCriteria: [...new Set(includedCriteria)], excludedModifiers, baseOnlyFallback, noExactModMatches };
 }
 
-function buildFallbackAutoPriceQuery(primary, { totalFound } = {}) {
+function buildFallbackAutoPriceQuery(primary, { totalFound, anointedRare = false } = {}) {
   if (!primary?.query || !Number.isFinite(totalFound) || totalFound >= 5 || totalFound < 0) return null;
   const fallback = JSON.parse(JSON.stringify(primary));
-  if (totalFound > 0) {
+  if (totalFound > 0 && !anointedRare) {
     fallback.query.status.option = 'onlineleague';
     return fallback;
   }
-  // A second probe can price the same base without the exact anointments.
-  // Keep every other filter intact so the difference is clear.
-  let dropped = false;
+  // Spend the one remaining probe on both a broader roll range and other anointments.
   for (const group of fallback.query.stats) {
-    group.filters = group.filters.filter((filter) => {
-      if (filter.value?.option == null) return true;
-      dropped = true;
-      return false;
-    });
+    group.filters = group.filters.filter(filter => !/^enchant\.stat_2954116742\|/.test(filter.id));
   }
-  if (dropped) return fallback;
   // Keep actual rarity and modification states. Relax numeric comparison
   // thresholds (and broaden strict rare base lock to one equipment class like
   // accessory.ring when available) so exactly one follow-up probe can locate
@@ -641,18 +634,18 @@ function sameRarityAndState(target, candidate) {
 // the price of a rare item when it has all of the item's most valuable properties at a similar strength. The relaxed
 // search asks for about two thirds of each value, so 0.6 leaves room for rounding.
 function comparableAcrossBases(target, features, candidate) {
-  const core = [...features].sort((a, b) => b.weight - a.weight).slice(0, 4);
+  const core = features.filter(feature => !feature.key.startsWith('anoint:')).sort((a, b) => b.weight - a.weight).slice(0, 4);
   if (lower(target.rarity) !== 'rare' || slotOf(target) === 'jewel' || !core.length) return false;
   const actual = new Map(extractEconomicFeatures(withoutRunes(candidate), { prospective: false }).map(feature => [feature.key, feature.value]));
   return core.every(feature => (actual.get(feature.key) || 0) >= feature.value * 0.6);
 }
 // Features that add up different modifiers: levels of Spell Skills are no substitute for levels of Projectile Skills.
 const COLLECTIVE_FEATURES = ['gemLevels', 'critChance', 'critBonus', 'jewelDamage'];
-/** What a buyer pays for: the known features and every other modifier that is not minor. The base's own implicits and runes are left out. */
+/** What a buyer pays for: the known features and every other modifier that is not minor. Include corrupted implicits, but leave out ordinary base implicits and runes. */
 function pricedProperties(item) {
   const slot = slotOf(item);
   const own = withoutRunes(item);
-  own.mods = own.mods.filter(mod => lower(mod?.type) !== 'implicit');
+  if (!item.corrupted) own.mods = own.mods.filter(mod => lower(mod?.type) !== 'implicit');
   const features = extractEconomicFeatures(own, { prospective: false }).filter(feature => !COLLECTIVE_FEATURES.includes(feature.key));
   const properties = new Map(features.map(feature => [feature.key, { label: feature.label, value: feature.value }]));
   const counted = new Set(features.flatMap(feature => feature.mods.map(entry => entry.mod)));
@@ -765,7 +758,7 @@ function debiasAndPriceComparables(item, listings = [], { currencyRates, uniqueP
   }
   if (queryMeta.usedRelaxedFallback || queryMeta.usedCoreFallback) {
     if (level === 'green') level = 'amber';
-    reasons.push(queryMeta.usedRelaxedFallback ? 'Nothing close to this item was listed, so weaker rolls were compared and it may be worth more'
+    reasons.push(queryMeta.usedRelaxedFallback ? 'Few close matches were listed, so weaker rolls were compared and this item may be worth more'
       : 'Only core trade filters could be resolved');
   }
   if (trimmed.some(row => row.otherBase)) {

@@ -16,12 +16,14 @@ const sockets = 'explicit.stat_3929993388';
 const names = ['Shattering Daze', 'Echoing Thunder'];
 const anoints = names.map((name) => 'Allocates ' + name);
 const catalog = [
-  { id: 'enchant', entries: [{ id: enchant, text: 'Allocates #', option: { options: names.map((text, id) => ({ text, id })) } }] },
-  { id: 'explicit', entries: [{ id: sockets, text: 'Allocates # Sinister Jewel sockets' }, { id: 'explicit.life', text: '+# to maximum Life' }] },
+  ...['enchant', 'explicit'].map(type => ({ id: type, entries: anoints.map((text, i) =>
+    ({ id: type + '.stat_2954116742|' + [64415, 5703][i], text })) })),
+  { id: 'implicit', entries: [{ id: 'implicit.fire', text: '+#% to Fire Resistance' }] },
+  { id: 'explicit', entries: [{ id: 'explicit.rarity', text: '#% increased Rarity of Items found' }, { id: sockets, text: 'Allocates # Sinister Jewel sockets' }, { id: 'explicit.life', text: '+# to maximum Life' }] },
 ];
 const amulet = (rarity, mods, base = 'Twisted Amulet') => parsePoe2Item(['Item Class: Amulets', 'Rarity: ' + rarity,
   ...(rarity === 'Rare' ? ['Solar Rosary'] : []), base, '--------', 'Item Level: 72', '--------', ...mods].join('\n'));
-function market(item, { outage = false, zero = false } = {}) {
+function market(item, { outage = false, zero = false, sparse = false } = {}) {
   const client = new Poe2TradeClient(fs.mkdtempSync(path.join(root, 'market-')));
   const searches = [];
   const entries = Array.from({ length: 10 }, (_, i) => ({
@@ -40,13 +42,13 @@ function market(item, { outage = false, zero = false } = {}) {
     assert.match(url, /\/search\/poe2\//);
     controls.onAttempt();
     searches.push(JSON.parse(options.body).query);
-    const result = zero && searches.length === 1 ? [] : entries.map((e) => e.id);
+    const result = entries.slice(0, searches.length === 1 && zero ? 0 : searches.length === 1 && sparse ? 1 : entries.length).map((e) => e.id);
     return { id: 'query', total: result.length, result };
   };
-  return { client, searches, price: () => client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } }) };
+  return { client, searches, entries, price: () => client.autoPriceItem(item, { currencyRates: { exaltedConversionVerified: true, divineExaltedRate: 100, rates: [] } }) };
 }
 
-test('RC25 both anointments are independent Trade options on Normal, Magic and Rare items', async () => {
+test('RC25 both anointments are independent named Trade stats on Normal, Magic and Rare items', async () => {
   for (const rarity of ['Normal', 'Magic', 'Rare']) {
     const item = amulet(rarity, [...anoints, '+80 to maximum Life']);
     assert.deepEqual(item.mods.map((m) => m.type), ['enchant', 'enchant', 'explicit']);
@@ -56,8 +58,8 @@ test('RC25 both anointments are independent Trade options on Normal, Magic and R
     const matched = await client.matchItemMods(item);
     const manual = client.buildTradeQuery({ parsedItem: matched, selectedMods: matched.mods }).query;
     for (const query of [manual, searches[0]]) {
-      const options = query.stats.flatMap((g) => g.filters).filter((f) => f.id === enchant);
-      assert.deepEqual(options.map((f) => f.value.option), [0, 1]);
+      const ids = query.stats.flatMap((g) => g.filters).map(f => f.id).filter(id => id.startsWith(enchant));
+      assert.deepEqual(ids, [enchant + '|64415', enchant + '|5703']);
     }
     assert.ok(anoints.every((line) => result.includedCriteria.includes(line)));
     assert.equal(result.baseOnlyFallback, false);
@@ -218,4 +220,153 @@ test('RC25 all campaign drop references resolve, including both Heart zones, bot
   await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'a3_sacrificial_sp', checked: true } })");
   page.evaluate('renderZoneGuideWidget()');
   assert.match(page.el('zone-widget-body').textContent, /Done · Sacrificial Heart/);
+});
+
+test('RC26 named allocations require an exact match in the correct stat group and Voices bounds are editable', async (t) => {
+  const jewel = name => parsePoe2Item(['Item Class: Jewels', 'Rarity: Unique', name, 'Diamond', '--------',
+    'Item Level: 82', '--------', ...(name === 'Voices' ? ['Allocates 4 Sinister Jewel sockets'] :
+      ['Allocates  SHATTERING  Daze', anoints[1], 'Allocates Echoing'])].join('\n'));
+  const { client } = market(jewel('Megalomaniac'));
+  const mega = await client.matchItemMods(jewel('Megalomaniac'));
+  assert.deepEqual(mega.mods.map(m => m.tradeStatId), ['explicit.stat_2954116742|64415', 'explicit.stat_2954116742|5703', null]);
+  const tagged = await client.matchItemMods(amulet('Rare', [anoints[0] + ' (explicit)']));
+  assert.equal(tagged.mods[0].tradeStatId, mega.mods[0].tradeStatId);
+  const voices = await client.matchItemMods(jewel('Voices'));
+  const page = await openPage(t);
+  page.evaluate('renderItemMods(' + JSON.stringify(voices) + ')');
+  const list = page.el('price-mods-list');
+  const exact = client.buildTradeQuery({ parsedItem: voices, selectedMods: voices.mods });
+  assert.deepEqual(exact.query.stats[0].filters[0].value, { min: 4, max: 4 });
+  const bounds = ['min', 'max'].map(key => list.querySelector('.mod-' + key).value);
+  assert.deepEqual(bounds, ['4', '4']);
+  assert.equal(list.querySelector('input[type="checkbox"]').checked, true);
+  for (const [min, max] of [bounds, ['3', '5']]) {
+    const query = client.buildTradeQuery({ parsedItem: voices, selectedMods: [{ ...voices.mods[0], min, max }] });
+    assert.deepEqual(query.query.stats[0].filters[0].value, { min: +min, max: +max });
+  }
+});
+
+test('RC26 anointment fallback accepts other amulet bases with lower matching rolls in two searches', async () => {
+  for (const [line, sparse] of [[anoints[0], false], ['Allocates Unknown Notable', false], [anoints[0], true]]) {
+    const item = amulet('Rare', [line, '+100 to maximum Life', '20% increased Cast Speed']);
+    const { searches, price, entries } = market(item, { zero: !sparse, sparse });
+    for (const e of entries) {
+      Object.assign(e.item, { baseType: 'Gold Amulet', enchantMods: [], explicitMods: ['+72 to maximum Life', '17% increased Cast Speed'] });
+      e.listing.price.amount = 44;
+    }
+    const result = await price();
+    assert.equal(searches.length, 2);
+    assert.equal(searches[1].type, undefined);
+    assert.ok(result.queryMeta.usedRelaxedFallback);
+    assert.ok(!searches[1].stats.flatMap(group => group.filters).some(f => f.id.startsWith(enchant)));
+    assert.ok(searches[1].stats[0].filters[0].value.min < 72);
+    assert.equal(result.comparables[0].priceEx, 44);
+    assert.ok(result.excludedModifiers.includes(line));
+    assert.match(result.queryMeta.rateLimitNote, /lower.*other bases/);
+  }
+});
+
+test('RC26 implicit-only outages retry, corrupted rolls are disclosed and combined minima appear once', async (t) => {
+  const ring = mods => ({ ...amulet('Rare', mods, 'Ruby Ring'), itemClass: 'Rings' });
+  const { price, searches, entries } = market(ring(['+25% to Fire Resistance (implicit)']), { outage: true });
+  for (const entry of entries) entry.listing.price.amount = 20;
+  const degraded = await price();
+  assert.ok(degraded.queryMeta.statCatalogUnavailable);
+  assert.equal(degraded.comparables[0].priceEx, 20);
+  for (const entry of entries) entry.listing.price.amount = 111;
+  const recovered = await price();
+  assert.equal(recovered.queryMeta.fromCache, false);
+  assert.equal(recovered.comparables[0].priceEx, 111);
+  assert.equal(searches.at(-1).stats[0].filters[0].id, 'implicit.fire');
+  const item = { ...ring(['+1 to Maximum Power Charges (implicit)']), corrupted: true };
+  assert.ok((await market(item).price()).excludedModifiers.includes('+1 to Maximum Power Charges'));
+  const result = await market(ring([17, 18].map(n => n + '% increased Rarity of Items found'))).price();
+  assert.equal(result.includedCriteria.filter(c => /combined.*28\.7/i.test(c)).length, 1);
+  assert.equal(result.includedCriteria.filter(c => c.includes('28.7')).length, 1);
+  const page = await openPage(t);
+  const down = market(ring(['+70 to maximum Life']), { outage: true });
+  for (const e of down.entries) e.listing.price.currency = 'divine';
+  const unavailable = await down.client.autoPriceItem(ring(['+70 to maximum Life']), { currencyRates: {} });
+  page.evaluate('renderAutoPriceResult(' + JSON.stringify(unavailable) + ', {}, "Standard")');
+  assert.match(page.el('price-auto-disclosure').textContent, /Listings matched.*conversion/);
+});
+
+test('RC26 a fast Trade action waits for verified ownership and binds foreground to the popup session', async t => {
+  const { TradeBrowserManager } = require('../overlay/trade-browser');
+  const { helper, winInput } = await startMainApp(t);
+  const manager = new TradeBrowserManager({ winInput });
+  helper.replies.CLOSE_BROWSER_HWND = 'closed';
+  for (const [owner, reopened, expected] of [['4242', false, true], [String(process.pid), false, true],
+    ['999999', false, false], [String(process.pid), true, false], ['shell', false, false]]) {
+    helper.replies.FOREGROUND_OWNER = owner;
+    winInput.setInteractiveSession(7);
+    const before = helper.sent('FOCUS_POE').length;
+    const popup = manager.activePopup = { mode: 'external', session: 7, pid: 4242, openedAt: Date.now() };
+    helper.replies.LIST_BROWSER_WINDOWS_DETAILED = '12345:4242:' + Buffer.from('Trade - Path of Exile').toString('base64');
+    popup.capture = manager._captureNewBrowserHwnd(new Set(), popup);
+    const closed = manager.handleTradeActionDetected();
+    if (reopened) winInput.setInteractiveSession(8);
+    assert.equal(await closed, true);
+    assert.equal(helper.sent('CLOSE_BROWSER_HWND').at(-1).arg, '12345;4242');
+    assert.equal(helper.sent('FOCUS_POE').length - before, Number(expected));
+    if (expected) assert.deepEqual(helper.sent('FOCUS_POE').at(-1).arg.split('|').slice(1),
+      owner === '4242' ? ['7', owner, '12345'] : ['7', owner]);
+  }
+});
+
+test('RC26 tray Settings preserves the previous application and older helpers use title fallback', async t => {
+  const page = await openPage(t);
+  const { app } = page;
+  app.helper.foreground = 'Notepad';
+  app.helper.replies.FOREGROUND_OWNER = '999999';
+  await app.trayMenu.find(item => item.label === 'Settings').click();
+  await page.idle();
+  app.helper.replies.FOREGROUND_OWNER = String(process.pid);
+  await page.click('close-btn');
+  await app.sleep(100);
+  assert.equal(app.helper.sent('FOCUS_POE').length, 0);
+  app.helper.foreground = 'PoE2 Companion';
+  app.helper.replies.INTERACTIVE_SESSION = 'unknown';
+  app.helper.replies.FOREGROUND_OWNER = 'unknown';
+  await page.receive('overlay:open-drawer', { tab: 'guide' });
+  await page.click('close-btn');
+  await app.waitFor(() => app.helper.sent('FOCUS_POE').length, 'legacy focus return');
+  assert.match(app.helper.sent('FOCUS_POE')[0].arg, /^\d+$/);
+});
+
+test('RC26 portable registration uses the Run command spelling when Electron omits switches', async t => {
+  const old = process.env.PORTABLE_EXECUTABLE_FILE;
+  t.after(() => { if (old === undefined) delete process.env.PORTABLE_EXECUTABLE_FILE; else process.env.PORTABLE_EXECUTABLE_FILE = old; });
+  const stored = path.join(root, 'Companion.exe');
+  process.env.PORTABLE_EXECUTABLE_FILE = stored.toUpperCase();
+  const app = await startMainApp(t);
+  await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
+  const before = app.loginSettings.length;
+  app.electronApp.getLoginItemSettings = ({ path, args }) => ({
+    openAtLogin: path === stored && args.join() === '--autostart',
+    launchItems: [{ executablePath: stored, args: [], enabled: false }],
+  });
+  await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
+  assert.equal(app.loginSettings.length, before);
+});
+
+test('RC26 Guide data, rendered tabs, tooltips and Zone HUD contain only player copy', async t => {
+  const data = require('../kb/campaign_zones.json');
+  const internal = /needs? confirmation|unconfirmed|unverified|disputed|do not count|resolved from placeholder|check whether the journal|sources disagree|archetype\s*\(|not yet verified|being verified/i;
+  assert.doesNotMatch(JSON.stringify(data), internal);
+  const page = await openPage(t, { clientLog: logText(login(), enter('Kingsmarch'), levelUp('Hero', 44)) });
+  page.evaluate('window.guideFixture = ' + JSON.stringify(data));
+  for (const tab of ['zones', 'bosses', 'buffs', 'runes', 'trials', 'verisium']) {
+    const rendered = page.evaluate('(() => { const el = document.createElement("div"); ' +
+      'POE2_GUIDE.renderPoE2GuideTab({containerEl: el, allZones: guideFixture.zones, extraBosses: guideFixture.extraBosses, ' +
+      'sourceDirectory: guideFixture.sourceDirectory, subTab: "' + tab + '"}); ' +
+      'return el.textContent + Array.from(el.querySelectorAll("[title]"), x => x.title).join(" "); })()');
+    assert.ok(rendered.length > 100, tab);
+    assert.doesNotMatch(rendered, internal);
+  }
+  for (let i = 0; i < zones.length; i++) {
+    const text = page.evaluate('(() => { state.currentZoneGuide = guideFixture.zones[' + i + ']; state.currentZone = state.currentZoneGuide.name; ' +
+      'renderZoneGuideWidget(); return $("zone-widget-body").textContent; })()');
+    assert.doesNotMatch(text, internal, zones[i].name);
+  }
 });

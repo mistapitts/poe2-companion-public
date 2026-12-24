@@ -22,4 +22,8 @@ function localServerKey(value) {
   try { return new URL(endpoint).href.replace(/\/+$/, ''); } catch { return endpoint; }
 }
 
-if (typeof module !== 'undefined') module.exports = { localServerBaseUrl, localServerKey };
+function ollamaModelKey(value) {
+  return String(value || '').trim().replace(/:latest$/, '');
+}
+
+if (typeof module !== 'undefined') module.exports = { localServerBaseUrl, localServerKey, ollamaModelKey };

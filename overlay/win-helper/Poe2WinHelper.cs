@@ -789,9 +789,10 @@ namespace Poe2WinHelper
                 && session == Interlocked.Read(ref _focusSession);
         }
 
-        private static bool CanReturnFocus(long session, uint owner)
+        private static bool CanReturnFocus(long session, uint owner, long popup)
         {
-            return IsFocusHandoffAllowed(ForegroundOwner(), session, owner)
+            return (popup == 0 || Native.GetForegroundWindow().ToInt64() == popup)
+                && IsFocusHandoffAllowed(ForegroundOwner(), session, owner)
                 && !_inputClosed && !IsCurrentCommandStale(FocusBudgetMs);
         }
 
@@ -2380,16 +2381,19 @@ namespace Poe2WinHelper
                             long session;
                             uint owner;
                             val = "stale";
-                            if (ticket.Length != 3 || !long.TryParse(ticket[1], out session) || !uint.TryParse(ticket[2], out owner)
+                            long popup = 0;
+                            if ((ticket.Length != 3 && ticket.Length != 4)
+                                || (ticket.Length == 4 && (!long.TryParse(ticket[3], out popup) || popup <= 0))
+                                || !long.TryParse(ticket[1], out session) || !uint.TryParse(ticket[2], out owner)
                                 || IsCurrentCommandStale(FocusBudgetMs)) break;
                             using (var p = FindPoe2Process())
                             {
                                 if (p == null) { val = "not-found"; break; }
                                 var target = p.MainWindowHandle;
-                                if (target == IntPtr.Zero || Native.IsIconic(target) || !CanReturnFocus(session, owner)) break;
+                                if (target == IntPtr.Zero || Native.IsIconic(target) || !CanReturnFocus(session, owner, popup)) break;
                                 Native.AllowSetForegroundWindow((uint)p.Id);
-                                if (CanReturnFocus(session, owner)) Native.SetForegroundWindow(target);
-                                if (Native.GetForegroundWindow() != target && CanReturnFocus(session, owner))
+                                if (CanReturnFocus(session, owner, popup)) Native.SetForegroundWindow(target);
+                                if (Native.GetForegroundWindow() != target && CanReturnFocus(session, owner, popup))
                                 {
                                     uint pid;
                                     uint tid = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
@@ -2397,7 +2401,7 @@ namespace Poe2WinHelper
                                     bool attached = tid != 0 && tid != current && Native.AttachThreadInput(current, tid, true);
                                     try
                                     {
-                                        if (!Native.IsIconic(target) && CanReturnFocus(session, owner)) Native.SetForegroundWindow(target);
+                                        if (!Native.IsIconic(target) && CanReturnFocus(session, owner, popup)) Native.SetForegroundWindow(target);
                                     }
                                     finally { if (attached) Native.AttachThreadInput(current, tid, false); }
                                 }

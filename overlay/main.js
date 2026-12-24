@@ -155,6 +155,7 @@ let lastPoe2Focused = false;
 let lastPoe2Running = null;
 let lastRunningCheckAt = 0;
 let returnFocusToPoe2OnClose = false;
+let trayOpenedOutsideGame = false;
 let overlayPausedGame = false; // for the open window: true, false, or 'maybe' once the pause key was sent or the game was in front again
 let isGameInAnotherLanguage = false; // as far as the log or a copied item has shown
 let isFlushingFrame = false;
@@ -693,7 +694,8 @@ function setOverlayInteractive(interactive, dismissToGame = false) {
     if (wasExternalSnip) {
       try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
     }
-    const shouldRefocusPoe2 = returnFocusToPoe2OnClose || (wasInteractive && dismissToGame);
+    const shouldRefocusPoe2 = !trayOpenedOutsideGame && (returnFocusToPoe2OnClose || (wasInteractive && dismissToGame));
+    trayOpenedOutsideGame = false;
     returnFocusToPoe2OnClose = false;
     overlayPausedGame = false;
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
@@ -1715,9 +1717,14 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     // Chromium omits switches from launchItems.args. Windows can also
     // disable the registered command independently in Task Manager.
-    const registeredItem = ({ launchItems, openAtLogin }) => launchItems?.find((item) =>
-      (item.executablePath || item.path)?.toLowerCase() === exePath.toLowerCase()
-      && (item.args?.length ? item.args.length === 1 && item.args[0] === '--autostart' : openAtLogin));
+    const registeredItem = ({ launchItems, openAtLogin }) => launchItems?.find(item => {
+      const registered = item.executablePath || item.path;
+      if (registered?.toLowerCase() !== exePath.toLowerCase()) return false;
+      if (item.args?.length) return item.args.length === 1 && item.args[0].toLowerCase() === '--autostart';
+      // Electron compares the entire command case-sensitively, even though
+      // Windows accepts either spelling of the path. Check the stored spelling.
+      return openAtLogin || (registered !== exePath && app.getLoginItemSettings({ path: registered, args: ['--autostart'] }).openAtLogin);
+    });
     if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
       const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }));
       if (existing) return refreshPath || existing.enabled !== false;
@@ -1810,7 +1817,11 @@ function updateTrayStatusMenu() {
     },
     {
       label: 'Settings',
-      click: () => {
+      click: async () => {
+        const generation = focusCheckGen;
+        const owner = await winInput.getForegroundOwner().catch(() => 'unknown');
+        if (generation !== focusCheckGen) return;
+        trayOpenedOutsideGame = owner !== 'game' && owner !== String(process.pid);
         dispatchToRenderer('overlay:open-drawer', { tab: 'settings' });
       },
     },
@@ -1979,11 +1990,12 @@ async function initializeAcceptedServices(cfg) {
       ...(isNewLogin && !initial ? endLogin(loadClientConfig(), strangers) : {}),
     });
     sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
-    latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason,
+    latestCharacterUpdate = !unconfirmed && reason === 'read-interrupted' ? { reason }
+      : unconfirmed && { ...unconfirmed, identityLost: true, reason,
       ...(!logWatcher.currentZone && (initial || reason === 'source-lost' || reason === 'character-select') && { clearZone: true }) };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
-  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [] }) => {
+  logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [], resumedFrom }) => {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
     otherPlayersOfLogin.clear();
     noteOtherPlayers({ otherPlayers, since });
@@ -2013,7 +2025,7 @@ async function initializeAcceptedServices(cfg) {
     });
     // A guided import that is waiting for the player's Copy is meant for the character they are playing.
     pobBridge.currentCharacterHint = latestCharacterUpdate.name;
-    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, clearZone: Boolean(ch.initial && !logWatcher.currentZone && !zonesSinceLogin.length), ...(isNewLogin && !ch.initial ? { newLogin: true } : {}), ...(startedOver ? { startedOver: true } : {}) });
+    dispatchToRenderer('overlay:character-updated', { ...latestCharacterUpdate, zonesSinceLogin, resumedFrom, clearZone: Boolean(ch.initial && !logWatcher.currentZone && !zonesSinceLogin.length), ...(isNewLogin && !ch.initial ? { newLogin: true } : {}), ...(startedOver ? { startedOver: true } : {}) });
   });
   logWatcher.on('whisper', (whisper) => {
     diagLog?.record('log', 'whisper:received', { isTrade: Boolean(whisper?.isTrade) });
@@ -2094,6 +2106,7 @@ function recoveredGuideActions(actions, same) {
       if (!same) {
         delete move.checkedRewards;
         delete move.visitOffset;
+        delete move.settledOffsets;
         move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
       }
       return move;

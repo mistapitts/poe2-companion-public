@@ -946,12 +946,13 @@ class ClientLogWatcher extends EventEmitter {
     if (now && (resumed || newlyNamed || now.className !== before.className || now.level !== before.level)) {
       const levels = this._levelsSeen.filter(({ name }) => name === now.name);
       this._levelsSeen = this._levelsSeen.filter(({ name }) => name !== now.name);
-      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: resumed && !newlyNamed ? [] : [...this._zones], ...login });
+      this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: [...this._zones],
+        ...(resumed && !newlyNamed && { resumedFrom: previousVisit ?? 0 }), ...login });
     }
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
-    if (here && (here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken
+    if (here && (resumed || here !== this.currentZone || previousAreaId !== this.currentAreaId || newlyNamed || wasMistaken
       || (!now && previousVisit !== this.guideVisitOffset))) {
       this.currentZone = here;
       this.emit('zone', { zone: here, initial });

@@ -133,6 +133,7 @@ class WindowsInputBridge {
 
     if (!this.proc) return;
 
+    this.legacyFocus = !this.usingNativeHelper;
     const spawnedProc = this.proc;
     const spawnedAt = Date.now();
     const wasNative = this.usingNativeHelper;
@@ -618,17 +619,27 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   setInteractiveSession(generation) {
     this.focusSession = generation;
-    if (this.usingNativeHelper) void this._send('INTERACTIVE_SESSION', String(generation), 800);
+    if (this.usingNativeHelper && !this.legacyFocus) {
+      const proc = this.proc;
+      void this._send('INTERACTIVE_SESSION', String(generation), 800).then(reply => {
+        if (proc === this.proc && reply.value === 'unknown') this.legacyFocus = true;
+      });
+    }
   }
 
   async getForegroundOwner() {
     const res = await this._send('FOREGROUND_OWNER', '', 500);
+    if (!res.ok && res.value === 'unknown') this.legacyFocus = true;
+    if (this.legacyFocus) {
+      const title = await this.getActiveWindowTitle();
+      if (/^poe2 companion(?: overlay)?$/i.test(title.trim())) return String(process.pid);
+    }
     return res.ok ? res.value : 'unknown';
   }
 
-  async focusPoe2(generation = this.focusSession || 0) {
+  async focusPoe2(generation = this.focusSession || 0, owner = process.pid, popup = null) {
     if (generation !== (this.focusSession || 0)) return false;
-    const ticket = this.usingNativeHelper ? [focusDeadline(), generation, process.pid].join('|') : focusDeadline();
+    const ticket = this.usingNativeHelper && !this.legacyFocus ? [focusDeadline(), generation, owner, ...(popup ? [popup] : [])].join('|') : focusDeadline();
     const res = await this._send('FOCUS_POE', ticket, 800);
     return Boolean(res.ok && res.value === 'focused');
   }

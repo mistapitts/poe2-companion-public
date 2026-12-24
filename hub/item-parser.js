@@ -76,7 +76,7 @@ function normalizeModTemplate(rawLine) {
   // fixed rolls like "+7(7)", omitted ones "(...)" and the "— Unscalable Value" remark.
   const clean = stripInlineRollRanges(rawLine)
     .replace(/(\d)\([+-]?\d+(?:\.\d+)?\)|\(\.\.\.\)/g, '$1')
-    .replace(/\s*\((implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|scourge|unscalable|augmented)\)\s*/gi, ' ')
+    .replace(/\s*\((explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified|scourge|unscalable|augmented)\)\s*/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/\s+[—–-]\s+Unscalable Value$/i, '');
@@ -107,9 +107,14 @@ function suggestedMinimum(value) {
   return Math.max(1, Math.floor(value * 0.8));
 }
 
-function detectModType(rawLine) {
+function detectModType(rawLine, item, meta) {
   const lower = rawLine.toLowerCase();
-  if (/^allocates\s+/.test(lower)) return /^allocates\s+\d+\b.*\bsockets?\b/.test(lower) ? 'explicit' : 'enchant';
+  if (/^allocates\s+/.test(lower)) {
+    if (/\(enchant\)/.test(lower)) return 'enchant';
+    if (/\(explicit\)/.test(lower) || /\bExplicit\b/i.test(meta?.rawHeader) || meta?.affix ||
+        /jewel/i.test(item.itemClass) || /^Megalomaniac$/i.test(item.name) || /^allocates\s+\d+\b.*\bsockets?\b/.test(lower)) return 'explicit';
+    return 'enchant';
+  }
   if (lower.includes('(implicit)')) return 'implicit';
   if (lower.includes('(enchant)')) return 'enchant';
   if (/\((?:rune|bonded|soul core|talisman)\)/i.test(lower)) return 'rune';
@@ -158,7 +163,7 @@ function parseAdvancedModifierHeader(line, craftGroup) {
 const PROPERTY_LINE_RE = /^(?:(?:Quality(?: \([^)]*\))?|Physical Damage|Elemental Damage|Chaos Damage|Fire Damage|Cold Damage|Lightning Damage|Critical Hit Chance|Attacks per Second|Weapon Range|Armour|Evasion Rating|Energy Shield|Ward|Runic Ward|Block Chance|Level|Str|Dex|Int|Sockets|Rune Sockets|Total Augment Sockets|Filled Rune Sockets|Occupied Rune Sockets|Item Level|Maximum Item Level|Stack Size|Waystone Tier|Waystone Drop Chance|Item Rarity|Item Quantity|Monster Pack Size|Pack Size|Monster Level|Monster Rarity|Monster Effectiveness|Magic Monsters|Rare Monsters|Revives Available|Area Level|Number of Trials|Spirit|Reload Time|Charm Slots|Radius|Limited to|Requires|Note):|Requirements:?$|Recovers .{1,60} over .{1,60} Seconds?$|Lasts .+ Seconds?$|Consumes .+ Charges on use$|Currently has .+ Charges?$)/i;
 // Usage hints and Ritual shop lines. None of them is a modifier.
 const HINT_LINE_RE = /^(?:Right[- ]click|Shift[- ]click|Place (?:into|this item|in|one or more)\b|Insert into|Used automatically when\b|Can be used in\b|Can be socketed|Can only be|Travel to this\b|Use this item\b|Apply an?\b|Combine\b|Applies to|Cost:\s*[\d,]+\s*Tribute|Tribute:|Tribute Cost:|Favour:|Favor:|Click to Defer|Defer(?:red|ral)?:|Cannot be traded)/i;
-const ORIGIN_TAG_RE = /\((?:implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified)\)/i;
+const ORIGIN_TAG_RE = /\((?:explicit|implicit|enchant|rune|bonded|soul core|talisman|(?:master )?crafted|fractured|desecrated|sanctified)\)/i;
 
 // Stories are sentences or verse, often with a quoted speaker below them.
 function looksLikeStory(lines) {
@@ -184,7 +189,7 @@ function findModifierSections(sections, item) {
     if (lines.some(line => /^\{.*\}$/.test(line))) {
       detailedCopy = true;
       marked.add(i);
-    } else if (lines.some(line => ORIGIN_TAG_RE.test(line)) || lines.every(line => /^Grants Skill:/i.test(line))) {
+    } else if (lines.some(line => ORIGIN_TAG_RE.test(line)) || lines.every(line => /^(?:Grants Skill:|Allocates\s+)/i.test(line))) {
       marked.add(i);
     } else {
       const isProperty = lines.some((line, at) => PROPERTY_LINE_RE.test(line) && (at === 0 || !/^(?:Note|Requires):/i.test(line)));
@@ -519,7 +524,7 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         continue;
       }
 
-      let modType = pendingMeta?.typeOverride || detectModType(line);
+      let modType = pendingMeta?.typeOverride || detectModType(line, item, pendingMeta);
       // A skill that the base itself grants takes up no affix slot.
       if (modType === 'explicit' && !pendingMeta && /^Grants Skill:/i.test(line)) modType = 'implicit';
       const parsedMod = normalizeModTemplate(line);
@@ -542,7 +547,9 @@ function parsePoe2Item(rawText, { craftDetails = false } = {}) {
         template: parsedMod.template,
         numbers: parsedMod.numbers,
         value: parsedMod.value,
-        suggestedMin: suggestedMinimum(parsedMod.value),
+        ...(/^Allocates \d+ Sinister Jewel sockets?$/i.test(parsedMod.text)
+          ? { suggestedMin: parsedMod.value, suggestedMax: parsedMod.value }
+          : { suggestedMin: suggestedMinimum(parsedMod.value) }),
         tradeStatId: null,
         tradeStatText: null,
         rawHeader: pendingMeta?.rawHeader || null,

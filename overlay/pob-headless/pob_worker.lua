@@ -588,6 +588,18 @@ local function findSocketGroupByName(skillName, measuredGroups)
       local fullLabel, shortLabel = formatGroupSkillLabels(grp, num(grp.mainActiveSkill, 1))
       compare(fullLabel)
       compare(shortLabel)
+      -- Coach lists all enabled active gems, while Lab may name one granted effect.
+      if tag then
+        local names = {}
+        for _, gem in ipairs(grp.gemList) do
+          if gem.enabled ~= false and gem.gemData and not isSupportGem(gem.gemData) then
+            table.insert(names, gem.gemData.name:lower())
+          end
+        end
+        if fullLabel:lower() == target or (#names > 1 and names[1] == tag and table.concat(names, ", ", 2) == child) then
+          match = 4
+        end
+      end
       for _, g in ipairs(grp.gemList) do
         if g.enabled ~= false and not isSupportGem(g.gemData) then
           compareGem(g)
@@ -3168,7 +3180,7 @@ local function applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activ
     if ch.enabled == nil then gem.enabled = gem.enabled == false else gem.enabled = ch.enabled == true end
     table.insert(notes, gemInstanceName(gem) .. (gem.enabled and " switched on" or " switched off") .. " (" .. where .. ")")
     if wasOff and gem.enabled and lineageLimit(gem.gemData) then activated(gem, function() gem.enabled = false end) end
-    return grp
+    return grp, wasOff and gem.enabled and gem or nil
   end
   if act ~= "setlevel" then
     local gemData = findGemByName(gemName, ch.supportsOnly)
@@ -3394,20 +3406,24 @@ local function simulateWhatIf(req)
     local unchanged = limit >= (originalLimits[data.name] or limit)
     return lineageUses(data) > math.max(limit, unchanged and originalUses[data.name] or 0)
   end
-  -- Disable a worn tier before enabling its replacement, in either input order.
-  local ordered = {}
+  -- Only advance independent support disables. Repeated edits of the same
+  -- gem must retain their order, including edits addressed by an alias.
+  local ordered, touched = {}, {}
   for _, ch in ipairs(gemChanges) do
-    if tostring(ch.action):lower() == "toggle" and ch.enabled == false then
-      local grp = build.skillsTab.socketGroupList[gemChangeGroupIndex(ch, targetGroups)]
-      local at = grp and findGemInGroup(grp, trimmed(ch.gemName), true)
-      if at and isSupportGem(grp.gemList[at].gemData) then ordered[ch] = true; table.insert(ordered, ch) end
+    local grp = build.skillsTab.socketGroupList[gemChangeGroupIndex(ch, targetGroups)]
+    local at = grp and findGemInGroup(grp, trimmed(ch.gemName), ch.supportsOnly)
+    local gem = at and grp.gemList[at]
+    if gem and not touched[gem] and tostring(ch.action):lower() == "toggle" and ch.enabled == false and isSupportGem(gem.gemData) then
+      ordered[ch] = true
+      table.insert(ordered, ch)
     end
+    if gem then touched[gem] = true end
   end
   for _, ch in ipairs(gemChanges) do if not ordered[ch] then table.insert(ordered, ch) end end
   for _, ch in ipairs(ordered) do
     local grp, gem = applyGemChange(ch, targetGroups, notes, leaveOut, takenOut, activations, removed)
     if grp then changedGroups[grp] = true end
-    if gem then table.insert(changedGems, { group = grp, gem = gem, isAdded = tostring(ch.action or "add"):lower() == "add" }) end
+    if gem then table.insert(changedGems, { group = grp, gem = gem, isAdded = tostring(ch.action or "add"):lower() == "add", enabledHere = tostring(ch.action):lower() == "toggle" }) end
   end
   for grp in pairs(changedGroups) do build.skillsTab:ProcessSocketGroup(grp) end
   applyPassiveChanges(req, before.weaponSet, notes, leaveOut)
@@ -3447,18 +3463,22 @@ local function simulateWhatIf(req)
     local change = changedGems[i]
     if not isValueInTable(change.group.gemList, change.gem) then table.remove(changedGems, i) end
   end
-  -- Pair only newly added active gems with removed measurements in the same
-  -- group. Prefer exact re-sockets and never substitute a surviving sibling.
+  -- Follow an exact re-socket even across groups. A different replacement
+  -- belongs to the same group and must have become active in this request.
   local claimed = {}
-  for _, exact in ipairs({ true, false }) do
+  for pass = 1, 3 do
     for _, p in ipairs(pinned) do
       local source = p.selected or p.source
       if removed[source] then
         p.removed = true
         for _, change in ipairs(changedGems) do
           local gem = change.gem
-          if change.group == p.group and change.isAdded and not claimed[gem] and not isSupportGem(gem.gemData)
-            and (not exact or gemInstanceName(gem) == gemInstanceName(source)) then
+          local same = change.group == p.group
+          local exact = gemInstanceName(gem) == gemInstanceName(source)
+          if (change.isAdded or change.enabledHere) and not claimed[gem] and not isSupportGem(gem.gemData)
+            and gem.enabled ~= false and change.group.enabled ~= false
+            and ((pass == 1 and same and exact) or (pass == 2 and exact) or (pass == 3 and same)) then
+            p.group = change.group
             p.selected, p.source, p.requestedGem, p.removed = gem, gem, gem, false
             claimed[gem] = true
             break
@@ -3493,7 +3513,7 @@ local function simulateWhatIf(req)
     if not isMeasured[grp] and grp.enabled ~= false and damageSkillOf(grp.gemList) then warnNotCalculated(describeSkillGroup(socketGroupIndexOf(grp))) end
   end
   for _, changed in ipairs(changedGems) do
-    if changed.isAdded and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
+    if changed.isAdded and changed.gem.enabled ~= false and not claimed[changed.gem] and isMeasured[changed.group] then warnNotCalculated(damageSkillOf({ changed.gem })) end
   end
 
   for _, entry in ipairs(test.worn) do table.insert(notes, "Equip " .. slotTitle(entry.slotObj) .. ": " .. entry.item.name) end
@@ -3867,8 +3887,8 @@ local function exportPoe2BuildPayload(req)
     for _, slot in ipairs(baseObj.inventory_slots or {}) do
       if slot.inventory_id == "Helm1" then
         slot.unique_name = helm.title
-        if helm.title == "Solus Ipse" then
-          slot.lineage_bonus = math.max(0, build.calcsTab.mainEnv.modDB:Sum("BASE", nil, "MaxLineageCount") - 1)
+        if helm.title == "Solus Ipse" and helmSlot.note and helmSlot.note ~= "" then
+          slot.additional_text = expMod.ItemAdditionalText(helm) .. "\n" .. helmSlot.note
         end
       end
     end

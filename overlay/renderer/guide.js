@@ -16,13 +16,13 @@
   }
 
   const DEFAULT_SOURCE_DIRECTORY = {
-    poe2db: { name: 'PoE2DB', url: 'https://poe2db.tw/', note: 'Datamined zones, bosses, skills, runes & quest rewards' },
+    poe2db: { name: 'PoE2DB', url: 'https://poe2db.tw/', note: 'Zones, bosses, skills, runes and quest rewards' },
     poe2wiki: { name: 'PoE2 Wiki', url: 'https://www.poe2wiki.net/', note: 'Community-maintained PoE 2 mechanics & quest wiki' },
     pathofexilegg: { name: 'PathOfExile.gg', url: 'https://pathofexile.gg/', note: 'PoE 2 1.0 launch campaign & permanent buff database' },
     maxroll: { name: 'Maxroll PoE2', url: 'https://maxroll.gg/poe2', note: 'Campaign walkthroughs, boss mechanics & endgame guides' },
     mobalytics: { name: 'Mobalytics PoE2', url: 'https://mobalytics.gg/poe-2', note: 'Campaign routes, boss tips & build mechanics guides' },
     poevault: { name: 'PoE-Vault', url: 'https://www.poe-vault.com/poe2', note: 'Campaign permanent bonuses & boss reference guides' },
-    reddit: { name: 'r/PathOfExile2 Community', url: 'https://www.reddit.com/r/PathOfExile2/', note: 'Live 1.0 player verifications & bug reports' },
+    reddit: { name: 'r/PathOfExile2 Community', url: 'https://www.reddit.com/r/PathOfExile2/', note: 'Player tips and bug reports' },
     ggg: { name: 'Official GGG PoE 2 Notes', url: 'https://www.pathofexile.com/forum', note: 'Official Path of Exile 2 1.0 Conquerors of Wraeclast patch notes' },
   };
 
@@ -595,7 +595,7 @@
       : null;
 
     const infoPendingBanner = guide.infoPending
-      ? '🆕 1.0 Launch Zone — Detailed quest steps, permanent buffs & boss tips are being updated ASAP and will appear here automatically with NO reinstall required!'
+      ? 'Check your quest log for the next objective and any outstanding rewards.'
       : null;
 
     return {
@@ -675,7 +675,7 @@
   function buildBossDirectory(allZones = [], extraBosses = []) {
     const groups = [
       { id: 'campaign-1-4', icon: '⚔️', title: 'Campaign Bosses (Acts 1–4)', items: [] },
-      { id: 'campaign-5-6', icon: '🆕', title: 'Campaign Bosses (Acts 5–6 · 1.0 Launch)', items: [] },
+      { id: 'campaign-5-6', icon: '🆕', title: 'Campaign Bosses (Acts 5–6)', items: [] },
       { id: 'expedition', icon: '🧭', title: 'Expedition Logbook / Saga Bosses (Vorana, Medved, Uhtred, Olroth)', items: [] },
       { id: 'conqueror', icon: '⚔️', title: 'Conquerors of Wraeclast 1.0 Castle & Sanctuary Bosses', items: [] },
       { id: 'anomaly', icon: '🔥', title: 'Endgame Chase-Drop Anomaly Bosses', items: [] },
@@ -837,8 +837,8 @@
         { key: '2', icon: '🏜️', label: 'Act 2 — Vastiri Desert' },
         { key: '3', icon: '🌿', label: 'Act 3 — Vaal Jungle & Utzaal' },
         { key: '4', icon: '⛵', label: 'Act 4 — Karui Archipelago' },
-        { key: '5', icon: '🏛️', label: 'Act 5 — Oriath (1.0 Launch · Live Updating)' },
-        { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus (1.0 Launch · Live Updating)' },
+        { key: '5', icon: '🏛️', label: 'Act 5 — Oriath' },
+        { key: '6', icon: '👁️', label: 'Act 6 — The Beast & Nexus' },
         { key: 'Endgame Hub', icon: '⚓', label: 'Endgame Hubs & Towns' },
         { key: 'Endgame Expedition', icon: '🧭', label: 'Endgame Expedition Bosses (Vorana, Medved, Uhtred, Olroth)' },
         { key: 'Endgame Pinnacle', icon: '👑', label: 'Endgame Pinnacle Boss Arenas' },
@@ -901,7 +901,6 @@
             z.areaLevel ? `Lv ${z.areaLevel}` : '',
             z.questName ? z.questName : '',
             permCount ? `★ ${permCount} Perm Buff${permCount > 1 ? 's' : ''}` : '',
-            z.infoPending ? '🆕 Updating Live' : '',
             isVisited ? '✓ Visited' : '',
           ]
             .filter(Boolean)
@@ -915,7 +914,7 @@
           const parts = [];
           if (z.infoPending) {
             parts.push(
-              `<div class="guide-pending-banner">🆕 <strong>1.0 Launch Zone:</strong> Exact side-quests, permanent buffs &amp; boss tips are still being verified and will update here automatically with <strong>no reinstall needed</strong>!</div>`
+              '<div class="guide-pending-banner">Check your quest log for the next objective and any outstanding rewards.</div>'
             );
           }
           parts.push(renderQuestDrops(z, charProgress, verisiumProgress));
@@ -1036,7 +1035,7 @@
           const parts = [];
           if (b.infoPending) {
             parts.push(
-              `<div class="guide-pending-banner">🆕 1.0 Launch Boss info is being verified and will update automatically with <strong>no reinstall needed</strong>!</div>`
+              '<div class="guide-pending-banner">Leave room to dodge while you learn the boss’s attacks.</div>'
             );
           }
           if (b.damageType) {

@@ -290,6 +290,7 @@ class TradeBrowserManager {
 
         const popupRecord = {
           mode: 'external',
+          session: this.winInput?.focusSession || 0,
           hwnd: null,
           pid: Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null,
           ownershipVerified: false,
@@ -301,7 +302,7 @@ class TradeBrowserManager {
         // Track ONLY a newly created popup whose process/window ownership can be positively verified;
         // if Chromium/Firefox delegates to an existing browser process, disable external auto-close rather than risking closing an unrelated user window!
         if (this.winInput && beforeHandles && popupRecord.pid) {
-          this._captureNewBrowserHwnd(beforeHandles, popupRecord).catch(() => {});
+          popupRecord.capture = this._captureNewBrowserHwnd(beforeHandles, popupRecord).catch(() => {});
         }
         return { ok: true, mode: info.mode, label: info.label };
       } catch {
@@ -348,6 +349,9 @@ class TradeBrowserManager {
     const popup = this.activePopup;
     // A window that has been open for longer is not about this trade any more. It stays open, and stays ours.
     if (!autoClose || !popup || Date.now() - (popup.openedAt || 0) > AUTO_CLOSE_MS) return false;
+    // A whisper can arrive before the first window enumeration completes.
+    if (popup.capture) await popup.capture;
+    if (this.activePopup !== popup) return false;
     this.activePopup = null;
 
     if (popup.mode === 'in-overlay' && popup.win && !popup.win.isDestroyed()) {
@@ -360,7 +364,17 @@ class TradeBrowserManager {
       }
     }
     if (popup.mode === 'external' && popup.ownershipVerified && popup.hwnd && popup.pid && this.winInput) {
-      await this._returnToGame(false);
+      const session = popup.session ?? this.winInput.focusSession ?? 0;
+      if (session === (this.winInput.focusSession || 0)) {
+        if (this.winInput.getForegroundOwner) {
+          const front = await this.winInput.getForegroundOwner().catch(() => 'unknown');
+          // Bind the native foreground check to the verified process that is
+          // actually in front. A reopened overlay invalidates the old ticket.
+          if (session === (this.winInput.focusSession || 0) && (front === String(popup.pid) || front === String(process.pid))) {
+            await this.winInput.focusPoe2(session, Number(front), front === String(popup.pid) ? popup.hwnd : null).catch(() => {});
+          }
+        } else await this._returnToGame(false);
+      }
       return this.winInput.closeBrowserWindowHandle(`${popup.hwnd};${popup.pid}`).catch(() => false);
     }
     return false;
