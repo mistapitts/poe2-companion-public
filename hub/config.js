@@ -349,6 +349,10 @@ function loadConfig(settingsPath, file = readSettingsFile(settingsPath)) {
   return defaults;
 }
 
+function normalizeOllamaUrl(value) {
+  return String(value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434/v1';
+}
+
 function applyConfigPatch(current, patch) {
   const next = {
     ...current,
@@ -405,7 +409,7 @@ function applyConfigPatch(current, patch) {
     }
   }
   if (patch.ollamaBaseUrl !== undefined) {
-    next.ollamaBaseUrl = String(patch.ollamaBaseUrl || 'http://127.0.0.1:11434/v1').trim();
+    next.ollamaBaseUrl = normalizeOllamaUrl(patch.ollamaBaseUrl);
   }
   if (patch.geminiSearchGrounding !== undefined) {
     next.geminiSearchGrounding = Boolean(patch.geminiSearchGrounding);
@@ -422,8 +426,17 @@ function applyConfigPatch(current, patch) {
   if (['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(patch.aiDefaultEffort || ''))) {
     next.aiDefaultEffort = patch.aiDefaultEffort;
   }
+  if (normalizeOllamaUrl(next.ollamaBaseUrl) !== normalizeOllamaUrl(current.ollamaBaseUrl)
+      || next.aiModels.ollama !== current.aiModels?.ollama) {
+    next.aiFeatureOverrides = { ...current.aiFeatureOverrides };
+    for (const [key, override] of Object.entries(next.aiFeatureOverrides)) {
+      if ((override.provider || current.aiProvider) === 'ollama') {
+        next.aiFeatureOverrides[key] = { model: '', effort: override.effort || '' };
+      }
+    }
+  }
   if (patch.aiFeatureOverrides && typeof patch.aiFeatureOverrides === 'object') {
-    next.aiFeatureOverrides = { ...(current.aiFeatureOverrides || {}) };
+    next.aiFeatureOverrides = { ...next.aiFeatureOverrides };
     const providerSwitched = Boolean(patch.aiProvider && PROVIDERS[patch.aiProvider] && patch.aiProvider !== current.aiProvider);
     for (const key of ['askAi', 'goalTriage', 'upgradeShopper', 'buildCoach', 'memoryRollover']) {
       if (patch.aiFeatureOverrides[key] && typeof patch.aiFeatureOverrides[key] === 'object') {
@@ -671,6 +684,7 @@ module.exports = {
   loadConfig,
   saveConfig,
   applyConfigPatch,
+  normalizeOllamaUrl,
   isModelCompatibleWithProvider,
   migrateRetiredModelId,
   createConfigStore,

@@ -87,11 +87,11 @@ test('RC23 a missing log queues manual checks until the recovered log names the 
   assert.deepEqual(page.app.readConfig().characterProgress.next.checkedRewards, ['a1_crowbell_sp']);
 });
 
-test('RC23 Windows retries a disabled Auto-Start entry even alongside another enabled command', async (t) => {
+test('RC23 Windows keeps registration pending when disabled and retries a missing entry', async (t) => {
   if (process.platform !== 'win32') return;
   const app = await startMainApp(t);
   app.electronApp.getLoginItemSettings = (command) => ({ openAtLogin: true,
-    launchItems: [{ ...command, enabled: false }, { ...command, args: ['--other'], enabled: true }] });
+    launchItems: [{ ...command, args: [], enabled: false }, { path: 'other.exe', args: [], enabled: true }] });
   await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
   assert.equal(app.readConfig().autoStartPending, true);
   const retry = await startMainApp(t, { config: app.readConfig() });

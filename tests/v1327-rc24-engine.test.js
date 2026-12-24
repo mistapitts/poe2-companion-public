@@ -1,0 +1,123 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+require('./helpers/isolated-env');
+const { PatientPob2Engine } = require('./helpers/patient-engine');
+const { findPobInstallDir } = require('../overlay/pob-engine');
+const { buildXml } = require('./helpers/pob-build-xml');
+const { mergeAdditionsIntoBuildJson: merge } = require('../overlay/build-planner-export');
+
+const skip = findPobInstallDir() ? false : 'Path of Building 2 is not installed';
+const engine = new PatientPob2Engine();
+test.after(() => engine.close());
+const group = (...names) => ({ gems: names.map((g) => Array.isArray(g) ? g : [g, 18]) });
+const coc = 'Cast on Critical';
+const lineage = "Esh's Radiance";
+const penetration = 'Elemental Penetration';
+const supports = [penetration, 'Ballistics', 'Chaos Attunement', 'Rapid Casting I', 'Pierce I'];
+const helmet = 'Rarity: UNIQUE\nSolus Ipse\nGrand Visage\nImplicits: 0\nYou can Socket 2 additional copies of each Lineage Support Gem, in different Skills';
+const ring = { slot: 'Ring 1', itemText: 'Rarity: RARE\nStorm Loop\nRuby Ring\nImplicits: 0\n50% increased Lightning Damage' };
+const edit = (action, gemName, skillGroupIndex = 1, enabled) => ({ action, gemName, skillGroupIndex, enabled });
+const simulate = (xml, gemChanges, opts) => engine.simulateWhatIf(xml, { exportXml: true, gemChanges, ...opts });
+const exportPlan = async (xml, selectedSupports, opts) => {
+  const plan = await engine.exportPoe2Build(xml, { selectedSupports, ...opts });
+  assert.ok(plan.ok, plan.error);
+  return plan;
+};
+
+test('RC24 Lab swaps an active support at five and What-If rejects a sixth or a second tier', { skip }, async () => {
+  const xml = buildXml({ groups: [group('Spark', ...supports.map((s) => [s, 1]), ['Chain I', 1, false])] });
+  const report = await engine.runLabReport(xml, { includeAnoints: false });
+  const picks = report.supportGems.availableNow;
+  assert.ok(picks.length);
+  for (const pick of picks) assert.ok(supports.includes(pick.replaces), JSON.stringify(pick));
+  for (const change of [edit('toggle', 'Chain I', 1, true), { ...edit('swap', 'Controlled Destruction'), replaceGemName: 'Chain I' }]) {
+    const result = await simulate(xml, [change]);
+    assert.match(result.exportErr, /only 5/);
+    assert.ok(!result.exportedXml);
+  }
+  const tier = buildXml({ groups: [group('Spark', ['Rapid Casting I', 1], ['Rapid Casting II', 1, false])] });
+  const conflict = await simulate(tier, [edit('toggle', 'Rapid Casting II', 1, true)]);
+  assert.match(conflict.error, /family/);
+  assert.ok(!conflict.exportedXml);
+});
+
+test('RC24 named triggers prefer enabled containers and lost children contribute zero', { skip }, async () => {
+  const xml = buildXml({ groups: [group([coc, 18, false], 'Spark'), group(coc, 'Spark')] });
+  const result = await engine.simulateItem(xml, { ...ring, selectedSkillGroups: [coc + ' → Spark'] });
+  assert.equal(result.perSkill[0].socketGroupIndex, 2);
+  const pair = buildXml({ groups: [group(coc, 'Comet', 'Spark')] });
+  const removed = await simulate(pair, [edit('remove', 'Spark')], { selectedSkillGroups: ['Spark', 'Comet'] });
+  assert.equal(removed.perSkill[0].after, 0);
+  assert.equal(removed.perSkill[1].after, removed.perSkill[1].before);
+  const disabled = await simulate(pair, [edit('toggle', 'Comet', 1, false)], { selectedSkillGroups: [1] });
+  assert.match(disabled.perSkill[0].skillName, /Comet/);
+  assert.equal(disabled.perSkill[0].after, 0);
+});
+
+test('RC24 existing Lineage copies survive gear and level updates, ordinary possessive names have no cap', { skip }, async () => {
+  const groups = [group('Spark', [lineage, 1]), group('Comet', [lineage, 1])];
+  const duplicate = buildXml({ groups });
+  const level = { ...edit('setLevel', 'Spark'), level: 19 };
+  for (const result of [await simulate(duplicate, [level]), await simulate(duplicate, [], ring)]) {
+    assert.ok(result.exportedXml, result.error || result.exportErr);
+    assert.equal(result.exportedXml.match(/nameSpec="[^"]*Radiance"/g).length, 2);
+  }
+  const name = "Master's Will";
+  const minions = buildXml({ groups: [group('Skeletal Sniper', [name, 1]), group('Skeletal Arsonist')] });
+  const added = await simulate(minions, [edit('add', name, 2)]);
+  assert.ok(added.exportedXml, added.error || added.exportErr);
+  assert.deepEqual(added.unapplied, []);
+  const plan = await exportPlan(minions, [{ name, socketGroupIndex: 2 }]);
+  assert.equal(merge(plan.fullBuildObj, plan.addedEntries).counts.addedSupports, 1);
+});
+
+test('RC24 a rejected swap restores its copy and rolls back the dependent addition only', { skip }, async () => {
+  const other = "Atalui's Bloodletting";
+  const xml = buildXml({ groups: [group('Spark', [lineage, 1]), group('Comet'), group('Arc', [other, 1])] });
+  const swap = { ...edit('swap', other), replaceGemName: lineage };
+  const add = edit('add', lineage, 2);
+  for (const changes of [[swap, add], [add, swap]]) {
+    const result = await simulate(xml, [...changes, { ...edit('setLevel', 'Spark'), level: 19 }]);
+    assert.equal(result.unapplied.length, 2);
+    assert.match(result.exportedXml, /level="19"/);
+    assert.equal(result.exportedXml.match(/nameSpec="[^"]*Radiance"/g).length, 1);
+    assert.equal(result.notes.length, 1);
+  }
+});
+
+test('RC24 Planner checks destination spells and distinguishes triggers with no active children', { skip }, async () => {
+  const groups = [group(coc, 'Spark', 'Comet'), group(coc, 'Comet'), group(coc, ['Comet', 18, false])];
+  const xml = buildXml({ groups });
+  const plan = await exportPlan(xml, [{ name: 'Pierce I', socketGroupIndex: 1 }]);
+  const [both, comet] = plan.fullBuildObj.skills;
+  assert.equal(merge({ skills: [both] }, plan.addedEntries).counts.addedSupports, 1);
+  const incompatible = merge({ skills: [comet] }, plan.addedEntries);
+  assert.equal(incompatible.counts.addedSupports, 0);
+  assert.match(incompatible.skippedSupportDetails[0].reason, /spells/);
+  const empty = await exportPlan(xml, [{ name: 'Energy Retention', socketGroupIndex: 3 }]);
+  const result = merge(empty.fullBuildObj, empty.addedEntries);
+  assert.equal(result.counts.addedSupports, 1);
+  assert.deepEqual(result.merged.skills.slice(0, 2), empty.fullBuildObj.skills.slice(0, 2));
+  assert.equal(result.merged.skills[2].support_skills.length, 1);
+});
+
+test('RC24 Planner reads Solus Ipse through a slot note and Lineage transfers are order independent', { skip }, async () => {
+  const groups = [group('Spark'), group('Comet', [lineage, 1])];
+  const add = { name: lineage, socketGroupIndex: 1 };
+  const xml = buildXml({ groups, items: { Helmet: helmet } }).replace('<Slot name="Helmet"', '<Slot name="Helmet" note="Upgrade after maps"');
+  const plan = await exportPlan(xml, [add]);
+  assert.match(plan.fullBuildObj.inventory_slots[0].additional_text, /Upgrade after maps/);
+  assert.equal(merge(plan.fullBuildObj, plan.addedEntries).counts.addedSupports, 1);
+  const replace = { name: 'Extraction', socketGroupIndex: 2, replaces: lineage };
+  for (const selected of [[add, replace], [replace, add]]) {
+    for (const options of [{}, { destinationTree: { passives: [] } }]) {
+      const transfer = await exportPlan(buildXml({ groups }), selected, options);
+      const result = merge(transfer.fullBuildObj, transfer.addedEntries);
+      assert.equal(result.counts.addedSupports, 2, JSON.stringify(result.skippedSupportDetails));
+      assert.match(JSON.stringify(result.merged.skills[0]), /Radiance/);
+      assert.doesNotMatch(JSON.stringify(result.merged.skills[1]), /Radiance/);
+    }
+  }
+});

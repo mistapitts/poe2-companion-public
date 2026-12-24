@@ -1175,15 +1175,17 @@ class Poe2TradeClient {
     }
     for (const [id, rolls] of selectedById) {
       const mod = { ...rolls[0] };
-      if (rolls.length > 1) {
-        const own = (parsedItem.mods || []).filter((row) => row.tradeStatId === id);
+      const own = (parsedItem.mods || []).filter((row) => row.tradeStatId === id);
+      const allSelected = own.length <= rolls.length && !selectedMods.some((row) => row.tradeStatId === id && row.enabled === false);
+      if (rolls.length > 1 || !allSelected) {
         for (const key of ['min', 'max']) {
           const bounds = rolls.map((row) => row[key]).filter((v) => v !== '' && v != null && Number.isFinite(Number(v)));
-          if (key === 'max' && bounds.length < rolls.length) delete mod.max;
+          if (key === 'max' && (!allSelected || bounds.length < rolls.length)) delete mod.max;
           else if (bounds.length) mod[key] = bounds.reduce((sum, v) => sum + Number(v), 0);
         }
         if (own.length === rolls.length && own.every((row, i) => row.value > 0 && Number(rolls[i].min) === row.suggestedMin)) {
-          mod.min = suggestedMinimum(own.reduce((sum, row) => sum + row.value, 0));
+          const rounded = suggestedMinimum(own.reduce((sum, row) => sum + row.value, 0));
+          mod.min = Math.min(rounded, mod.max ?? Infinity);
         }
       }
       const value = {};

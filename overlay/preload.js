@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   scanVerisiumTomeOcr: () => invoke('verisium:scan-tome-ocr'),
   mergeVerisiumProgress: (payload) => invoke('verisium:merge', payload || {}),
   toggleVerisiumEntry: (payload) => invoke('verisium:toggle', payload || {}),
+  guideClickOffset: () => invoke('guide:click-offset'),
   claimGuideEdits: (request) => invoke('guide:claim-edits', request),
   patchCharProgress: (charKey, patch) => invoke('char-progress:patch', { charKey, patch }),
   getVerisiumDialogueStatus: () => invoke('verisium:dialogue-status'),

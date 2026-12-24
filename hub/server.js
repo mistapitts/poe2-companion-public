@@ -6,7 +6,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { ROOT_DIR, applyConfigPatch, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
+const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase } = require('./kb');
 const { AgentInboxManager } = require('./agent-inbox');
 const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
@@ -46,6 +46,7 @@ const {
   isChaosInoculationBuild,
   detectEquippedWeaponProfile,
   weaponClassOf,
+  hasThirdWeaponSet,
   buildRestrictions,
   adviceSkillGroup,
   getEffectiveActResistances,
@@ -230,10 +231,17 @@ function isKeptSlot(build, playstyle, slot) {
     const off = hand[1] === '2';
     const item = build.equipped?.[slot] || build.equipped?.[off ? 'Off Hand' : 'Main Hand'];
     const type = weaponClassOf(item)?.[0];
+    if (/\b(?:both hands|main\s*(?:and|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
+    // An explicit exception belongs to the hand it names, including on
+    // dual-wield builds where both weapons have the same class.
+    const handName = (off ? 'off' : 'main') + '[- ]?hand';
+    const released = new RegExp('\\b(?:not|while (?:i |you )?(?:replace|change)) (?:the |my )?' + handName
+      + '\\b|\\b' + handName + ' can (?:go|change)\\b');
+    if (released.test(kept)) return false;
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
     // The other hand's qualifier scopes its whole item, up to the next list separator.
-    kept = kept.split(/[.,;!?&+/\n]|\b(?:with|plus|as well as|and|or|also|too)\b/)
+    kept = kept.split(/[.,;!?&+/()\n]|\s+-\s+|\b(?:but|not|while|plus|as well as|and|or|also|too)\b|\bwith\b(?![^.,;!?&+/()\n]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)
       .filter((part) => !/\b(?:(?:off|main)[- ]?hand|weapon [12])\b/.test(part)).join(' ');
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
@@ -891,7 +899,7 @@ function createLocalHubServer({
     const provider = String(req.body?.provider || cfg.aiProvider || 'gemini');
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
-    const baseUrl = req.body?.baseUrl || cfg.ollamaBaseUrl;
+    const baseUrl = normalizeOllamaUrl(req.body?.baseUrl ?? cfg.ollamaBaseUrl);
 
     try {
       const models = await fetchAvailableModels({ provider, apiKey, baseUrl, fetchImpl });
@@ -908,7 +916,7 @@ function createLocalHubServer({
     const rawKey = req.body?.apiKey;
     const apiKey = rawKey && rawKey !== '__KEEP__' ? String(rawKey).trim() : (cfg.apiKeys?.[provider] || '');
     const model = String(req.body?.model || cfg.aiModels?.[provider] || PROVIDERS[provider]?.defaultModel || '');
-    const baseUrl = req.body?.baseUrl || cfg.ollamaBaseUrl;
+    const baseUrl = normalizeOllamaUrl(req.body?.baseUrl ?? cfg.ollamaBaseUrl);
 
     try {
       const out = await callAiProvider({
@@ -1688,6 +1696,7 @@ function createLocalHubServer({
       for (const field of ['easyCrafts', 'skillAndSupportUpgrades']) {
         plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
       }
+      if (!hasThirdWeaponSet(build)) plan.easyCrafts = plan.easyCrafts.filter((row) => !/\bset\s*3\b/i.test(row.slot));
       plan.passiveAndAnoint = normalizePassiveAdvice(plan.passiveAndAnoint);
       plan.recommendedOption = readRecommendedOption(plan.recommendedOption, plan.shoppingOptions);
       if (isCiBuild) filterCiShoppingPlan(plan);

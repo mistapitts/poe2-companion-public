@@ -104,13 +104,16 @@ function findTargetSkill(skills, { skillId, childId, label, group, occurrence })
     .map((skill, index) => ({ index, id: skillIdOf(skill), group: groupNumberOf(skill) }))
     .filter(({ index }) => current.has(skills[index]));
   let same = candidates.filter((entry) => !skillId || entry.id === skillId);
-  if (childId) {
+  if (childId?.[0] === '__no_active_spells__') {
+    same = same.filter(({ index }) => !activeSockets(skills[index]).some((socket) =>
+      socket?.enabled !== false && /(?:^|\/)SkillGem/.test(normalizeSupportId(socket))));
+  } else if (childId) {
     // The worker numbers occurrences within a trigger and its complete set of
     // spells. Prefer that set, then a unique closest match in an edited plan.
     // A bare spell has no evidence that it belongs to this trigger.
     const wanted = new Set([childId].flat());
     const matches = same.map((entry) => {
-      const ids = activeSockets(skills[entry.index]).map(normalizeSupportId);
+      const ids = activeSockets(skills[entry.index]).filter((s) => s?.enabled !== false).map(normalizeSupportId);
       const shared = ids.filter((id) => wanted.has(id)).length;
       const extra = ids.filter((id) => /(?:^|\/)SkillGem/.test(id) && !wanted.has(id)).length;
       return { ...entry, shared, extra };
@@ -202,14 +205,17 @@ function lineageConflict(build, id, target, phase) {
     if (slot?.inventory_id !== 'Helm1' || slot.enabled === false) continue;
     // PoB2 writes a formatted item header. Player-authored plans may use unique_name.
     const text = String(slot.additional_text || '').replace(/<[^>]*>|[{}]/g, '').trim();
-    if (!/^Solus Ipse$/i.test(slot.unique_name || text.split(/\r?\n/)[0].trim())) continue;
+    const name = slot.unique_name || slot.item?.unique_name || slot.item?.name || slot.item_name || slot.name;
+    const id = slot.item_id || slot.item?.id || slot.id;
+    if (!/^Solus Ipse(?:,|$)/i.test(name || (!id && text.split(/\r?\n/)[0].trim()))
+      && !/(?:^|\/)SolusIpse$/i.test(id)) continue;
     const bonus = /an additional copy of each Lineage Support Gem/i.test(text) ? 1 : 2;
     interval(start(slot), end(slot), -bonus);
   }
   let usedMinusBonus = 0;
   for (const level of [...changes.keys()].sort((a, b) => a - b)) {
     usedMinusBonus += changes.get(level);
-    if (usedMinusBonus >= 1) return level;
+    if (usedMinusBonus > 1) return level;
   }
   return null;
 }
@@ -307,6 +313,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
 
   // 2. Add each support to the exact skill it was chosen for, or say why that is not possible
   const skippedSupportDetails = [];
+  const lineageEdits = [];
   const addedToSkill = new Map(); // skill entry -> the names of the supports added to it here, by id
   for (const [position, s] of listOf(added.supports).entries()) {
     if (!s || !s.id) continue;
@@ -332,9 +339,24 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       continue;
     }
     if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
-    const activeSupports = activeSockets(targetSkill);
-    const supportPhase = targetSkill.support_skills.some((support) => support?.level_interval)
-      ? finalPhase(targetSkill.support_skills, targetSkill) : null;
+    const sockets = targetSkill.support_skills;
+    let activeSupports = activeSockets(targetSkill);
+    let supportPhase = sockets.some((support) => support?.level_interval) ? finalPhase(sockets, targetSkill) : null;
+    // For a named swap, use the last actual support phase even if the skill
+    // continues beyond it. A new socket still starts after expired phases.
+    const finalSockets = finalEntries(sockets);
+    if (!activeSupports.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))
+      && finalSockets.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))) {
+      activeSupports = finalSockets;
+      const end = Math.max(...finalSockets.map((socket) => socket?.level_interval?.[1] || 0));
+      supportPhase = finalPhase(sockets, { level_interval: [targetSkill.level_interval?.[0] || 1, end] });
+    }
+    const compatible = added.supportCompatibility?.[position];
+    if (compatible && !compatible[skillId] && !activeSupports.some((socket) =>
+      socket?.enabled !== false && compatible[normalizeSupportId(socket)])) {
+      skip('This support does not work with the spells in this file.');
+      continue;
+    }
     if (activeSupports.some((support) => normalizeSupportId(support) === sid)) {
       skip(`${label} already has it in this file.`);
       continue;
@@ -354,14 +376,9 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       skip(`${label} already has ${MAX_SUPPORTS} supports in this file.`);
       continue;
     }
-    const conflict = s.lineage_limit && lineageConflict(out, sid, targetSkill, supportPhase);
-    if (conflict) {
-      skip(`Lineage support limit reached at level ${conflict} in this file.`);
-      continue;
-    }
+    const index = replacedId ? placeOf(replacedId) : -1;
+    const previous = sockets[index];
     if (replacedId) {
-      const index = placeOf(replacedId);
-      const previous = targetSkill.support_skills[index];
       const start = previous?.level_interval?.[0] || targetSkill.level_interval?.[0] || 1;
       if (supportPhase && start < supportPhase[0]) {
         // Keep the original support for leveling. Only the final phase gets the swap.
@@ -373,8 +390,32 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     } else {
       targetSkill.support_skills.push(entry);
     }
+    if (s.lineage_limit) {
+      // Defer the cap until every successful replacement has released its
+      // original socket. Later picks lose ties, including after a rollback.
+      const retained = sockets[index];
+      lineageEdits.push({ sid, targetSkill, supportPhase, skip, undo() {
+        const at = sockets.indexOf(entry);
+        if (retained === entry) sockets[at] = previous;
+        else {
+          sockets.splice(at, 1);
+          if (previous) sockets[sockets.indexOf(retained)] = previous;
+        }
+      } });
+    }
     addedHere.set(sid, String(s.name || sid));
     addedSupports += 1;
+  }
+
+  for (let i = lineageEdits.length - 1; i >= 0; i--) {
+    const edit = lineageEdits[i];
+    const conflict = lineageConflict(out, edit.sid, edit.targetSkill, edit.supportPhase);
+    if (!conflict) continue;
+    edit.undo();
+    addedSupports--;
+    edit.skip(`Lineage support limit reached at level ${conflict} in this file.`);
+    lineageEdits.splice(i, 1);
+    i = lineageEdits.length;
   }
 
   // 3. Merge gear upgrade and anointment notes into inventory_slots (preserve existing slot metadata!)

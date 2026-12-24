@@ -364,7 +364,7 @@ test('RC14 P2 after a new login everything stays, but nobody is credited until t
 
   await page.app.gameLogs(login());
   await page.idle();
-  assert.deepEqual(shown(), ['Hero', true, 'Clearfell Encampment'], 'A disconnect takes nothing away');
+  assert.deepEqual(shown(), ['Hero', true, ''], 'Character select clears the zone and keeps the last character and plan');
   await page.app.gameLogs(enter('The Grelwood'));
   await page.idle();
   assert.deepEqual(shown(), ['Hero', true, 'The Grelwood'], 'The guide follows whoever is playing');

@@ -406,7 +406,7 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   get waitingForLog() {
-    return Boolean(this._isTailMissing || (!this.filePath && this._lastFilePath));
+    return Boolean(this._isTailMissing || !this.filePath);
   }
 
   get guideVisits() {
@@ -689,6 +689,7 @@ class ClientLogWatcher extends EventEmitter {
     try {
       ({ size } = await fs.promises.stat(filePath));
     } catch {
+      this._logUnavailable(generation, filePath);
       return false;
     }
     // A poll that is already running may have looked at the file before that.
@@ -723,6 +724,13 @@ class ClientLogWatcher extends EventEmitter {
     if (lastWrittenAt(best) <= lastWrittenAt(filePath) + (isPlayed ? 0 : CLEARLY_NEWER_MS)) return;
     this._useFile(best);
     this._readTailAndParse(best, 'discovered-unverified');
+  }
+
+  _logUnavailable(generation, filePath) {
+    if (generation !== this._generation || this.filePath !== filePath || this._isTailMissing) return;
+    this._isTailMissing = true;
+    this._forgetSession();
+    this.emit('character-reset', { path: filePath, reason: 'source-lost' });
   }
 
   async _readNews() {
@@ -813,7 +821,9 @@ class ClientLogWatcher extends EventEmitter {
       this.offset += bytesRead;
       this._feedBuffer(chunkBuf.subarray(0, bytesRead), false);
     } catch {
-      // Leave the position intact for the next poll. A stale town is unsafe for Auto-Pause.
+      // A locked file can conceal a logout. Re-read the tail before
+      // crediting anyone, even if the file size has not changed.
+      this._logUnavailable(myGen, polledPath);
       return false;
     }
   }

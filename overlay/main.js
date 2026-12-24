@@ -170,6 +170,7 @@ const winInput = new WindowsInputBridge();
 const tradeBrowser = new TradeBrowserManager({ winInput, BrowserWindow, shell });
 let pobBridge = null;
 let logWatcher = null;
+let guideRecovery = null;
 let latestCharacterUpdate = null; // sent again whenever the renderer (re)loads
 let zonesOfLatestCharacter = []; // where it was in this login before the log had named it, and since
 let otherPlayersOfLogin = new Set(); // lower-case names the log showed that are not the player's
@@ -1710,11 +1711,13 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
   }
   try {
     const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
-    // Leave a matching entry alone even when the player disabled it in Windows.
-    if (refreshPath) {
-      let registered;
-      try { registered = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).launchItems; } catch {}
-      if (registered?.some((item) => item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart'))) return true;
+    // Chromium omits switches from launchItems.args. Windows can also
+    // disable the registered command independently in Task Manager.
+    const registeredItem = (items) => items?.find((item) =>
+      (item.executablePath || item.path)?.toLowerCase() === exePath.toLowerCase());
+    if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
+      const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }).launchItems);
+      if (existing) return refreshPath || existing.enabled !== false;
     }
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
@@ -1724,9 +1727,14 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     });
     if (process.platform === 'win32') {
       const { openAtLogin, launchItems } = app.getLoginItemSettings({ path: exePath, args: ['--autostart'] });
+      if (enabled && Array.isArray(launchItems)) {
+        const item = registeredItem(launchItems);
+        if (!item || item.enabled === false) {
+          if (item) appliedAutoStart = true;
+          return false;
+        }
+      }
       if (openAtLogin !== Boolean(enabled)) return false;
-      if (enabled && Array.isArray(launchItems) && !launchItems.some((item) =>
-        item.path?.toLowerCase() === exePath.toLowerCase() && item.args?.includes('--autostart') && item.enabled !== false)) return false;
     }
     appliedAutoStart = Boolean(enabled);
     return true;
@@ -1911,10 +1919,11 @@ async function initializeAcceptedServices(cfg) {
     if (patch) saveCredits(patch);
   });
   logWatcher.on('zone', ({ zone, initial }) => {
-    if (logWatcher.guideSession && !loadClientConfig().guideSession) saveCredits(guideSessionPatch());
+    const cfg = loadClientConfig();
+    if (logWatcher.guideSession && (!cfg.guideSession || cfg.guideLogPending)) saveCredits(guideSessionPatch());
     diagLog?.record('log', 'zone:changed', { zone, initial: Boolean(initial) });
     dispatchToRenderer('overlay:zone-changed', { zone, initial, inSafeZone: isSafeTownOrHideout(zone, logWatcher.currentAreaId),
-      ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset }) });
+      ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset, visits: logWatcher.guideVisits }) });
   });
   logWatcher.on('game-language', ({ english }) => {
     const title = 'Path of Exile 2 Is Not Set to English';
@@ -1928,29 +1937,20 @@ async function initializeAcceptedServices(cfg) {
     });
   });
   const guideSessionPatch = () => {
-    const { guideSession: prior, guideEdits, guideAssignment } = loadClientConfig();
+    const { guideSession: prior, guideEdits, guideAssignment, guideLogPending } = loadClientConfig();
     // While the file is locked, keep the old queue intact. New actions are
     // tagged separately until we can tell whether this is still that login.
-    if (logWatcher.waitingForLog) return { guideSession: prior || 'waiting-for-log', guideLogPending: true };
+    if (logWatcher.waitingForLog || (guideLogPending && !logWatcher.guideSession)) return { guideSession: prior || 'waiting-for-log', guideLogPending: true };
     const guideSession = logWatcher.guideSession;
+    if (guideLogPending && guideSession) guideRecovery = { from: prior, to: guideSession };
+    else if (guideRecovery?.to !== guideSession) guideRecovery = null;
     const patch = { guideSession, guideLogPending: false };
     if (!guideSession) return patch;
     if (guideAssignment) patch.guideAssignment = logWatcher.matchesGuideSession(guideAssignment.session)
       ? { ...guideAssignment, session: guideSession } : null;
     if (guideEdits) {
       const same = logWatcher.matchesGuideSession(guideEdits.session);
-      const actions = guideEdits.actions.flatMap(({ waiting, moves, ...action }) => {
-        if (!moves) return same || waiting ? [action] : [];
-        const kept = moves.filter((move) => same || move.waiting).map(({ waiting, ...move }) => {
-          if (!same) {
-            delete move.checkedRewards;
-            delete move.visitOffset;
-            move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
-          }
-          return move;
-        });
-        return kept.length ? [{ ...action, moves: kept }] : [];
-      });
+      const actions = recoveredGuideActions(guideEdits.actions, same);
       patch.guideEdits = actions.length ? { session: guideSession, actions } : null;
     }
     return patch;
@@ -1977,7 +1977,7 @@ async function initializeAcceptedServices(cfg) {
     });
     sendToRenderer('overlay:client-config-updated', toPageConfig(saved, activeKeys || workOutHotkeys(saved)));
     latestCharacterUpdate = unconfirmed && { ...unconfirmed, identityLost: true, reason,
-      ...(!logWatcher.currentZone && (initial || reason === 'source-lost') && { clearZone: true }) };
+      ...(!logWatcher.currentZone && (initial || reason === 'source-lost' || reason === 'character-select') && { clearZone: true }) };
     dispatchToRenderer('overlay:character-updated', latestCharacterUpdate);
   });
   logWatcher.on('character', (ch, { isNewLogin, otherPlayers, strangers, since, now, levels, zonesSinceLogin = [] }) => {
@@ -2082,6 +2082,23 @@ function registerLegalIpc() {
   });
 }
 
+// Both disk recovery and delayed renderer saves cross the same boundary.
+// Keep only actions from the outage when the recovered login is different.
+function recoveredGuideActions(actions, same) {
+  return actions.flatMap(({ waiting, moves, ...action }) => {
+    if (!moves) return same || waiting ? [action] : [];
+    const kept = moves.filter((move) => same || move.waiting).map(({ waiting, ...move }) => {
+      if (!same) {
+        delete move.checkedRewards;
+        delete move.visitOffset;
+        move.rewards = (move.rewards || []).filter((reward) => reward.waiting);
+      }
+      return move;
+    });
+    return kept.length ? [{ ...action, moves: kept }] : [];
+  });
+}
+
 function registerAcceptedRuntimeIpc() {
   ipcMain.on('overlay:renderer-ready', () => {
     if (rendererReady || !acceptedServicesStarted) return;
@@ -2091,7 +2108,7 @@ function registerAcceptedRuntimeIpc() {
     sendToRenderer('overlay:character-updated', latestCharacterUpdate && { ...latestCharacterUpdate, zonesSinceLogin: zonesOfLatestCharacter });
     if (logWatcher?.currentZone) {
       sendToRenderer('overlay:zone-changed', { zone: logWatcher.currentZone, initial: false, inSafeZone: isSafeTownOrHideout(logWatcher.currentZone, logWatcher.currentAreaId),
-        ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset }) });
+        ...(!logWatcher.character && { visitOffset: logWatcher.guideVisitOffset, visits: logWatcher.guideVisits }) });
     }
     const queued = pendingRendererEvents.splice(0, pendingRendererEvents.length);
     const hasPendingUiOpen = queued.some((ev) => /^overlay:open-/.test(ev.channel));
@@ -2311,6 +2328,11 @@ function registerAcceptedRuntimeIpc() {
     }
   }
 
+  // Capture bytes already written when the player clicks, independently
+  // of how far the asynchronous poll or the settings save has got.
+  ipcMain.handle('guide:click-offset', () => {
+    try { return fs.statSync(logWatcher.filePath).size; } catch { return null; }
+  });
   // Assign the entire queue and its undo information in one settings write.
   // A second level-up or an old renderer cannot apply the same relative move twice.
   ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatch }) => {
@@ -2484,6 +2506,14 @@ function registerAcceptedRuntimeIpc() {
     const prevCfg = loadClientConfig();
     if (safePatch.guideEdits) {
       const edits = safePatch.guideEdits;
+      // Only edits explicitly made during this outage can follow it
+      // into the first recovered session. Older login edits stay behind.
+      if (guideRecovery && edits.session === guideRecovery.from && prevCfg.guideSession === guideRecovery.to
+          && edits.session !== prevCfg.guideSession) {
+        edits.session = prevCfg.guideSession;
+        edits.actions = recoveredGuideActions(edits.actions, false);
+        if (prevCfg.guideEdits?.session === edits.session) edits.actions.unshift(...prevCfg.guideEdits.actions);
+      }
       // A delayed renderer save can contain clicks already claimed at level-up.
       const assigned = prevCfg.guideAssignment;
       if (assigned && assigned.session === edits.session) {

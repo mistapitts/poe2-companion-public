@@ -209,7 +209,7 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     getPath: (name) => paths[name] || dir,
     setPath: (name, target) => { paths[name] = target; },
     getAppPath: () => ROOT,
-    getLoginItemSettings() { return { openAtLogin: Boolean(app.loginSettings.at(-1)?.openAtLogin), launchItems: app.loginSettings.slice(-1) }; },
+    getLoginItemSettings() { return { openAtLogin: Boolean(app.loginSettings.at(-1)?.openAtLogin), launchItems: app.loginSettings.slice(-1).map((item) => ({ ...item, args: [] })) }; },
     setLoginItemSettings(settings) { app.loginSettings.push(settings); },
     quit() { app.quits += 1; },
   });
