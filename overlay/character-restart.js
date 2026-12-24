@@ -47,14 +47,19 @@ function noteCharacterLevel(config, { name, level, initial = false, levels: seen
   const kept = scopes.filter((entry) => !isOld(entry));
   // The finds of the oldest versions belong to no name and count as long as nobody has finds of their own.
   if (!kept.length && Object.keys(config.verisiumProgress || {}).length) kept.push([getVerisiumScopeKey('', key), {}]);
+  const legacyOwner = config.legacyVaultOwner === getVerisiumScopeKey('', key).split('|').pop();
+  const { v_a4_vault: legacyVault, ...otherLegacy } = config.verisiumProgress || {};
   const archived = { name: key, level: last.level, until: now, progress: entryOf(config.characterProgress, key) || null, verisium: Object.fromEntries(scopes.filter(isOld)) };
+  if (legacyOwner && legacyVault) archived.legacyVault = legacyVault;
   return {
     startedOver: true,
+    restartLevel: restart || sinceLast.find(entry => entry.level < last.level),
     // Imports after the old level-up can still belong to the old character.
     lastSeen: restart && restart.since > last.at ? restart.since : restart?.at || last.at,
     patch: {
       ...patch,
       characterProgress: { [key]: null },
+      ...(legacyOwner && { legacyVaultOwner: null, verisiumProgress: otherLegacy }),
       verisiumProgressByScope: Object.fromEntries(kept),
       creditsBefore: config.creditsBefore?.name === key ? null : config.creditsBefore,
       creditsTaken: Object.fromEntries(Object.entries(config.creditsTaken || {}).filter(([other]) => other !== key)),

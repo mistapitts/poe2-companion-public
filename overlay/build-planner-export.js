@@ -346,7 +346,6 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
     group: positiveInt(s.target_skill_group_index),
     occurrence: positiveInt(s.target_skill_occurrence),
   }));
-  for (const target of targets) if (target?.exact) reserved.add(target.index);
   const compatibleWith = (position, sockets) => {
     const compatible = added.supportCompatibility?.[position];
     const skillId = String(added.supports[position].target_skill_id || mainSkillId || '');
@@ -356,11 +355,15 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
   const claims = new Map();
   targets.forEach((target, position) => {
     const children = added.supportChildren?.[position];
-    if (!children || !target || target.reason || target.exact) return;
+    if (!children || !target || target.reason) return;
     const support = added.supports[position];
     const sockets = activeSockets(out.skills[target.index]);
     if (!support.id || sockets.some(socket => normalizeSupportId(socket) === String(support.id))
         || !compatibleWith(position, sockets)) return;
+    if (target.exact) {
+      reserved.add(target.index);
+      return;
+    }
     const owners = claims.get(target.index) || new Set();
     // Occurrences are numbered within each resolved spell set, even for name-only picks.
     owners.add(JSON.stringify([support.target_skill_occurrence || support.target_skill_group_index, [children].flat().sort()]));

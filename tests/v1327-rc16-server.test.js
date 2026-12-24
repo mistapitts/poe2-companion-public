@@ -1211,4 +1211,72 @@ test('A transient later page limit preserves the exact Shopper card and the next
   assert.ok(amulet.continuationToken);
   assert.deepEqual(amulet.extraListingIds, [ids[10]]);
   assert.equal(boots.liveListings[0].id, 'boots0001');
+  net.trade = url => {
+    if (url.includes('/search/')) return json({ id: 'anointable', result: ['alternative1'], total: 1 });
+    if (url.includes('/fetch/alternative1')) return json({ result: [{ id: 'alternative1', item: { name: 'Astramentis', frameType: 3 },
+      listing: { price: { amount: 12, currency: 'exalted' } } }] });
+    return json({ result: [] });
+  };
+  const { body } = await call('/api/trade/fetch-more', { queryId: amulet.liveQueryId, ids: amulet.extraListingIds, continuationToken: amulet.continuationToken });
+  assert.equal(body.queryId, 'anointable');
+  assert.deepEqual(body.omittedAnointments, [text]);
+  assert.equal(body.listings[0].id, 'alternative1');
+});
+
+test('Must Keep scopes commands, lists and exceptions to the intended gear on both Shopper paths', async t => {
+  const offline = await startHub(t);
+  const ai = await startHub(t, WITH_AI);
+  const build = { ...BUILD, mainSkillName: 'Glacial Hammer', skills: [skill(1, 'Glacial Hammer')],
+    equipped: { 'Weapon 1': { baseType: 'Warpick' }, 'Weapon 2': { baseType: 'Crown Mace' },
+      Amulet: { name: 'Astramentis' }, Belt: { name: 'Headhunter' } } };
+  const cases = [
+    ['Keep my boots, everything else can change', 'Boots', 'Ring 1'],
+    ['Keep Headhunter, everything else can go', 'Belt', 'Boots'],
+    ['Replace everything except my boots and gloves', 'Boots', 'Ring 1'],
+    ['Replace everything except my boots and gloves', 'Gloves', 'Boots', false],
+    ['You can change everything except my ring', 'Ring 1', 'Boots'],
+    ['Keep my main hand. The off hand mace can change.', 'Weapon 1', 'Boots'],
+    ['Keep my ring. Boots can change if needed.', 'Ring 1', 'Boots'],
+    ['Keep my ring, boots can change if needed.', 'Ring 1', 'Boots'],
+    ['Keep my weapon upgrade ring', 'Weapon 1', 'Ring 1'],
+    ['Keep my amulet but the ring can change if cheap', 'Amulet', 'Ring 1'],
+    ['Keep Headhunter. Boots, gloves and ring can change for more life', 'Belt', 'Ring 1'],
+    ["Don't change my ring, upgrade my boots", 'Ring 1', 'Boots'],
+    ['Do not replace my amulet, change my boots', 'Amulet', 'Boots'],
+    ['Never sell my belt, replace my gloves', 'Belt', 'Gloves'],
+    ["Don't change my boots, swap my ring if it helps", 'Boots', 'Ring 1'],
+    ['First upgrade my ring, keep my boots', 'Boots', 'Ring 1'],
+    ['Keep my boots, first replace the ring', 'Boots', 'Ring 1'],
+    ['Keep my boots. First upgrade my ring, then my gloves.', 'Boots', 'Gloves'],
+    ['Keep my weapon upgrade my ring', 'Weapon 1', 'Ring 1'],
+    ['Keep my Astramentis and never replace my amulet', 'Amulet', 'Boots'],
+    ['Keep everything except my boots', 'Ring 1', 'Boots'],
+    ["Don't replace, change or sell my main hand", 'Weapon 1', 'Ring 1'],
+    ['Do not replace my boots, change my gloves, or sell my amulet', 'Gloves', 'Ring 1'],
+    ['Keep my weapon swap, boots and Headhunter', 'Belt', 'Ring 1'],
+  ];
+  for (const [mustKeep, protectedSlot, other, allowed = true] of cases) {
+    const request = { build, playstyle: { mustKeep }, budget: '50 ex' };
+    // The two bundle slots prefer boots and ring ahead of gloves.
+    const localRequest = other === 'Gloves' ? { ...request, playstyle: { mustKeep: mustKeep + '. Keep boots' } } : request;
+    const local = cardsOf(await instantPlan(offline.call, localRequest)).map(item => item.slot);
+    assert.ok(!local.includes(protectedSlot), mustKeep);
+    assert.equal(local.includes(other), allowed, mustKeep);
+    ai.net.ai = aiJson(planWith([rare(protectedSlot), rare(other)]));
+    const plan = await instantPlan(ai.call, request);
+    assert.deepEqual(cardsOf(plan).map(item => item.slot), allowed ? [other] : [], mustKeep);
+    assert.notEqual(plan.recommendedReason, 'Best');
+  }
+});
+
+test('BYOK filters protected aliases before recommending or pricing an option', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  net.ai = aiJson({ recommendedOption: 'A', recommendedReason: 'Buy the new amulet', shoppingOptions: {
+    A: { items: [rare('amulet'), rare('Ring 2'), rare('Main Hand')] }, B: { items: [rare('Boots')] },
+  } });
+  const plan = await instantPlan(call, { playstyle: { mustKeep: 'Keep Storm Heart, both rings and my wand' } });
+  assert.equal(plan.recommendedOption, 'B');
+  assert.deepEqual(cardsOf(plan).map(card => card.slot), ['Boots']);
+  assert.ok(net.searches().length);
+  for (const search of net.searches()) assert.equal(search.body.query.filters.type_filters.filters.category.option, 'armour.boots');
 });

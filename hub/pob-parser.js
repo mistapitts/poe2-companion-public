@@ -3426,7 +3426,7 @@ const UNCLEAR_COST_RE = /[+?]|\bnot\b|n['\u2019]t\b(?=.*\bfree\b)|\bfree-?ish\b|
 const unitCurrency = String.raw`\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
 const unitPrice = String.raw`~?[\d.]+k?(?:(?:${unitCurrency})?\s*(?:[-–—]|to)\s*[\d.]+k?)?${unitCurrency}`;
 const materialName = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?|catalysts?|distilled\s+[a-z'-]+)\b(?:\s+(?!at\b|for\b)[a-z'-]+){0,5}`;
-const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence|catalyst|emotion))\b`;
+const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence|catalyst|emotion|distilled\s+[a-z'-]+))\b`;
 const namedUnits = String.raw`${materialName}\s*(?:for\s+${unitPrice}${perUnit}|(?:(?:at|@)\s*|\(\s*)${unitPrice}(?:${perUnit}|(?=\s*(?:[),;+]|$))))`;
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
 const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${materialName}\s*(?:for|at|@|\(|,)|${directUnits})`, 'gi');
@@ -3442,18 +3442,22 @@ function readCostParts(raw) {
   const text = plainNumbers(raw).replace(materialSeparator, ' + ')
     .replace(/\((base|craft(?:ing)?|runes?|omens?|essences?|catalysts?)\)/gi, ' $1')
     // Split a labelled component only when the separator leads to another price.
-    .replace(/(?:[,;|/]|\bwith\b)\s*(?:then\s+)?(?=[^,;|/+()]{0,35}\b(?:base|craft\w*|runes?|essences?|omens?|catalysts?|distilled)\b)/gi,
+    .replace(/(?:[,;|/]|\bwith\b)\s*(?:then\s+)?(?=[^,;|/+()]{0,35}\b(?:base|craft\w*|runes?|essences?|omens?|catalysts?|distilled|anoint\w*)\b)/gi,
       (separator, at, value) => {
         // "craft with 15 ex essences" describes one component.
         const component = value.slice(at + separator.length).split(/[,;|/+()]/, 1)[0];
         if (/^with/i.test(separator) && /\b(?:craft\w*|slam|combined)\s+$/i.test(value.slice(0, at)) && !/\bbase\b/i.test(component)) return separator;
-        if (/\bbase\b/i.test(component) && !/\b(?:craft\w*|runes?|essences?|omens?|catalysts?|distilled)\b/i.test(value.slice(0, at))) return separator;
+        if (/\bbase\b/i.test(component) && !/\b(?:craft\w*|runes?|essences?|omens?|catalysts?|distilled|anoint\w*)\b/i.test(value.slice(0, at) + ' ' + component)) return separator;
         return pricesInText(component, COST_CURRENCIES).length ? ' + ' : separator;
       });
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
-  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?|catalysts?|distilled)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?|catalysts?|distilled|anoint\w*)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
     const rest = text.slice(m.index + m[0].length);
+    if (m[0] === '(') {
+      const note = rest.split(')', 1)[0];
+      if (!/\b(?:craft\w*|omens?|essences?|runes?)\b/i.test(note) && !pricesInText(note, COST_CURRENCIES).length) continue;
+    }
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
     const isRangeEnd = /^and$/i.test(m[0]) && /\bbetween\s+[~\d.]+\s*[a-z]*\s*$/i.test(text.slice(0, m.index)); // "between 10 and 15 ex"
@@ -3588,8 +3592,10 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       }
     }
     const included = costText.match(/^([^()+,]+?)\s*[(,]?\s*(?:total(?:\s+cost)?\s*,?\s+)?(?:incl(?:\.|uding)?|of which|with(?=.+\bincluded\b))\s+(.+?)(?:\s+included)?\s*\)?$/i);
-    if (included && pricesInText(included[1], COST_CURRENCIES).length === 1 && /\b(?:craft\w*|omens?|essences?|runes?|catalysts?|distilled)\b/i.test(included[2])) {
-      const [full] = pricesInText(included[1], COST_CURRENCIES);
+    const quotes = included && pricesInText(included[1], COST_CURRENCIES);
+    const range = quotes?.length === 2 && /\d\s*[a-z]+(?: orbs?)?\s*(?:[-–—]|to)\s*[\d.]/i.test(included[1]);
+    if (included && (quotes.length === 1 || range) && /\b(?:craft\w*|omens?|essences?|runes?|catalysts?|distilled|anoint\w*)\b/i.test(included[2])) {
+      const full = dearest(quotes);
       const materials = readCostParts(included[2]);
       if (full && materials.length && materials.every(part => part.prices && !part.isOpen)) {
         const base = inBudgetCurrency(full) - sumOf(materials.map(part => dearest(part.prices)));
@@ -3599,7 +3605,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     // The second alternative describes the finished item, not another purchase.
     costText = costText.replace(/,\s*or\s+[\d.]+\s*[a-z]+\s+with\s+craft\w*$/i, '');
     const raw = withoutBreakdown(costText).trim().replace(
-      /\s*\(([\d.]+k?\s*[a-z]+(?: orbs?)?)\s+total for (runes?|omens?|essences?|crafting)\)$/i,
+      /\s*\(([\d.]+k?\s*[a-z]+(?: orbs?)?)\s+total for (runes?|omens?|essences?|catalysts?|distilled [a-z-]+|anoint\w*|crafting)\)$/i,
       (whole, amount, material, at, source) => {
         const parts = readCostParts(source.slice(0, at)).slice(1);
         const named = parts.filter((part) => part.prices && new RegExp('\\b' + material + '\\b', 'i').test(part.text));
@@ -3655,7 +3661,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const isUnpriced = !asked && (parts.length < allParts.length || parts.some((part) => part.isUnclear)) && parts.every((part) => !part.prices);
     if (isUnpriced) return { isUnpriced, cost: { ...budget, amount: NaN }, prices: [], extras: [], unknown: parts.map((part) => part.text), extrasText: '', openPrices: [] };
     // With a free base the crafting is what the item costs.
-    const base = parts.find(part => part.prices && /\bbase\b/i.test(part.text));
+    const base = parts.find(part => part.prices && /\bbase\b/i.test(part.text)
+      && !/\b(?:craft\w*|runes?|omens?|essences?|catalysts?|distilled|anoint\w*)\b/i.test(part.text));
     const itself = base || (parts[0]?.prices || parts.length < 2 ? parts[0] : parts.find((part) => part.prices));
     const rest = parts.filter((part) => part !== itself);
     const estimate = itself?.prices && !itself.isOpen ? dearest(itself.prices) : null;

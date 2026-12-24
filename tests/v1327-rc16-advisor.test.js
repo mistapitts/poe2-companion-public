@@ -1146,3 +1146,59 @@ test('Superseded Shopper launches restore the listing button', async t => {
   assert.equal(button.textContent, label);
   assert.equal(button.disabled, false);
 });
+
+test('Campaign Lab refreshes on first Refuge entry and retains endgame in a hideout', async t => {
+  const page = await openHero(t, { config: { pobLabAutoMode: 'town' }, builds: [savedBuild('Hero', { level: 65 })], answers: withLab(), clientLog: '' });
+  await page.receive('overlay:character-updated', { name: 'Hero', level: 65, className: 'Sorceress', identityConfirmed: true });
+  const enterZone = zone => page.receive('overlay:zone-changed', { zone, initial: false, inSafeZone: true });
+  await enterZone('Felled Hideout');
+  await page.choose('build-waystone-select', 'campaign');
+  await refreshLab(page);
+  const reports = () => page.sent('pob:engine-lab-report');
+  const count = reports().length;
+  assert.notEqual(reports().at(-1).campaignAct, 7);
+  await enterZone('The Ziggurat Refuge');
+  assert.ok(reports().length > count);
+  assert.equal(reports().at(-1).campaignAct, 7);
+  await enterZone('Felled Hideout');
+  await refreshLab(page);
+  assert.equal(reports().at(-1).campaignAct, 7);
+});
+
+test('Local Agent Inbox ignores unavailable API Council seats', async t => {
+  const seat = { provider: 'ollama', model: 'qwen3' };
+  const page = await openHero(t, { subTab: 'coach', settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'qwen3',
+    modelCouncil: { enabled: true, slotCount: 2, slots: [seat, seat] } },
+    answers: { 'POST /api/providers/models': { models: [{ id: 'llama3.2' }] }, 'POST /api/build/chat': COACH_ANSWERS } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-mode-agent');
+  assert.equal(page.evaluate('state.hubSettings.aiMode'), 'agent-inbox');
+  await page.receive('overlay:open-drawer', { tab: 'build' });
+  await tab(page, 'coach');
+  page.el('build-council-enabled-chk').checked = true;
+  await ask(page, 'Keep Spark?');
+  assert.equal(page.sent('POST /api/build/chat').length, 1);
+});
+
+test('An empty Trade retry explains the missing exact match and follows a relaxed continuation', async t => {
+  const item = upgrade('Amulet', 'Astramentis', [], { extraListingIds: Array.from({ length: 11 }, (_, i) => String(i)),
+    liveQueryId: 'exact', tradeSearchStatus: 'partial', tradeSearchNote: 'Retry from Next Listings' });
+  const page = await openHero(t, { subTab: 'shopper', answers: {
+    'POST /api/build/advise': planOf({ A: { title: 'Amulets', items: [item] } }),
+    'POST /api/trade/fetch-more': { listings: [] },
+  } });
+  await page.click('build-generate-btn');
+  const more = () => {
+    page.el('.more-listings-details').open = true;
+    return page.click('.build-load-more-listings-btn');
+  };
+  await more();
+  assert.match(page.el('.build-trade-note-row').textContent, /No exact listings.*Next Listings/);
+  page.answer('POST /api/trade/fetch-more', { listings: [listing('Amulet')], queryId: 'relaxed', continuationToken: 'new',
+    omittedAnointments: ['Echoing Thunder'], extraListingIds: ['last'], total: 2 });
+  await more();
+  assert.match(page.el('.build-trade-note-row').textContent, /without requiring.*Echoing Thunder/);
+  await more();
+  assert.equal(page.sent('POST /api/trade/fetch-more').at(-1).queryId, 'relaxed');
+});

@@ -1595,10 +1595,6 @@
       const zoneApplies = !state.autoCharacter?.name || (Boolean(live) && !state.currentZoneUnconfirmed);
       const zoneName = zoneApplies ? String(state.currentZone || state.currentZoneGuide?.name || '').trim() : '';
       const lvl = Number(live?.level || bState.build?.level || 0);
-      // Endgame hubs (Ziggurat Refuge, Hideout, Atlas maps) must NEVER be misclassified as Campaign for endgame characters!
-      if (/\b(?:hideout|atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
-        return { inCampaign: false, actNum: 0, actLabel: '' };
-      }
       if (/ziggurat refuge/i.test(zoneName)) {
         return { inCampaign: false, actNum: 7, actLabel: '' };
       }
@@ -1607,6 +1603,9 @@
       const owner = (live?.name || bState.build?.characterName || '').trim().toLowerCase();
       const actNum = resistanceAct(live || bState.build, state.clientConfig?.characterProgress?.[owner], actRaw);
       if (actNum === 7) return { inCampaign: false, actNum: 7, actLabel: '' };
+      if (/\b(?:hideout|atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
+        return { inCampaign: false, actNum: 0, actLabel: '' };
+      }
       if (actNum) return { inCampaign: true, actNum, actLabel: `Act ${actNum}` };
       if (lvl > 0 && lvl <= 65) {
         return { inCampaign: true, actNum: 0, actLabel: '' };
@@ -1622,9 +1621,9 @@
 
     function getScenarioKey() {
       const tier = getEffectiveWaystoneTier();
-      const { inCampaign, actNum } = detectCampaignContext();
+      const { actNum } = detectCampaignContext();
       if (tier !== 'campaign') return tier === 'auto' && actNum === 7 ? 'auto|7' : tier;
-      return `campaign|${(inCampaign && actNum) || 'by level'}`;
+      return `campaign|${actNum || 'by level'}`;
     }
 
     // The three functions below derive the same values from the character level as pob_worker.lua does.
@@ -3628,9 +3627,16 @@
             });
             itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
             itemObj.extraListingIds = itemObj.extraListingIds.slice(batchIds.length);
-            if (itemObj.tradeSearchStatus === 'partial') {
+            if (resp.omittedAnointments?.length) {
+              Object.assign(itemObj, { liveQueryId: resp.queryId, tradeUrl: resp.tradeUrl, liveTotalMatches: resp.total,
+                extraListingIds: resp.extraListingIds, continuationToken: resp.continuationToken, relaxedSearch: true });
+              itemObj.tradeSearchStatus = fetched.length ? 'ok' : 'zero_matches';
+              itemObj.tradeSearchNote = (fetched.length ? 'Showing listings' : 'No listings found even')
+                + ' without requiring the requested anointment (' + resp.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
+            } else if (itemObj.tradeSearchStatus === 'partial' || (itemObj.tradeSearchStatus === 'zero_matches' && !itemObj.relaxedSearch)) {
               itemObj.tradeSearchStatus = itemObj.liveListings.length ? 'ok' : 'zero_matches';
-              itemObj.tradeSearchNote = '';
+              itemObj.tradeSearchNote = itemObj.liveListings.length ? '' : 'No exact listings matched in this batch. '
+                + (itemObj.extraListingIds.length ? 'Check Next Listings for more matches.' : 'Open Trade to check the filters.');
             }
             itemObj._moreListingsOpen = true;
             itemObj._expanded = true;
@@ -5487,7 +5493,7 @@
         const councilSlotCountNow = useCouncilNow ? Number($('build-council-count-select')?.value || state.hubSettings?.modelCouncil?.slotCount || 2) : null;
         const councilArbiterNow = useCouncilNow ? Number($('build-council-arbiter-select')?.value ?? state.hubSettings?.modelCouncil?.arbiterSlotIndex ?? 0) : null;
         const councilSlotsNow = useCouncilNow ? getLiveCouncilSlots() : null;
-        if (councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
+        if (state.hubSettings?.aiMode === 'api' && councilSlotsNow?.slice(0, councilSlotCountNow).some(slot => slot.provider === 'ollama' && !localModelAvailable(slot.model))) {
           throw new Error((savedLocalCatalog()?.length ? 'This local chat model is unavailable.' : 'No local chat models available.')
             + ' Choose another Council model or refresh models in AI Setup.');
         }

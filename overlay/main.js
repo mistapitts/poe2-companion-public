@@ -1725,27 +1725,27 @@ function recoverPage(reason) {
 }
 
 function logClickBoundary() {
-  try { return { session: logWatcher.guideSession, offset: fs.statSync(logWatcher.filePath).size }; }
+  try { return { session: logWatcher.guideSession, streamId: logWatcher.streamId, offset: fs.statSync(logWatcher.filePath).size }; }
   catch { return null; }
 }
 
 let appliedAutoStart;
-let portableRefreshPending = false;
-function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
-  portableRefreshPending ||= checkPortable && Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+let registrationCheckPending = false;
+function syncSavedSettings(cfg, checkRegistration = false, quitting = false) {
+  registrationCheckPending ||= checkRegistration && process.platform === 'win32' && app.isPackaged;
   if (configFile.hasPendingWrite()) return;
   if (!quitting && logWatcher && String(logWatcher.customPath || '').trim() !== String(cfg.clientLogPath || '').trim()) {
     logWatcher.setPath(cfg.clientLogPath);
   }
   const enabled = Boolean(cfg.autoStartWithPoe2);
-  if (enabled !== appliedAutoStart || cfg.autoStartPending) {
-    if (!applyAutoStartSetting(enabled)) return false;
-    if (cfg.autoStartPending && app.isPackaged) saveClientConfig({ autoStartPending: false });
+  const refresh = registrationCheckPending && enabled && appliedAutoStart && !cfg.autoStartPending;
+  if (enabled !== appliedAutoStart || cfg.autoStartPending || refresh) {
+    const pending = !applyAutoStartSetting(enabled, refresh);
+    if (app.isPackaged && Boolean(cfg.autoStartPending) !== pending) saveClientConfig({ autoStartPending: pending });
     if (!quitting) updateTrayStatusMenu();
-  } else if (portableRefreshPending && enabled) {
-    if (!applyAutoStartSetting(true, true)) return false;
+    if (pending) return false;
   }
-  portableRefreshPending = false;
+  registrationCheckPending = false;
 }
 
 function applyAutoStartSetting(enabled, refreshPath = false) {
@@ -1767,7 +1767,10 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
     });
     if (refreshPath || (process.platform === 'win32' && enabled && appliedAutoStart)) {
       const existing = registeredItem(app.getLoginItemSettings({ path: exePath, args: ['--autostart'] }));
-      if (existing) return refreshPath || existing.enabled !== false;
+      if (existing) return existing.enabled !== false;
+      // A missing or moved command needs a fresh registration. Remember
+      // that it was never applied if Windows leaves the new entry disabled.
+      appliedAutoStart = false;
     }
     app.setLoginItemSettings({
       openAtLogin: Boolean(enabled),
@@ -2017,13 +2020,13 @@ async function initializeAcceptedServices(cfg) {
     diagLog?.record('log', 'char:updated', { hasCharacter: Boolean(ch?.name), className: ch?.className || null, level: ch?.level || null });
     otherPlayersOfLogin.clear();
     noteOtherPlayers({ otherPlayers, since });
-    const { startedOver, lastSeen, patch: levelPatch } = noteCharacterLevel(loadClientConfig(), { ...ch, levels }, now);
+    const { startedOver, lastSeen, restartLevel, patch: levelPatch } = noteCharacterLevel(loadClientConfig(), { ...ch, levels }, now);
     if (startedOver) {
       diagLog?.record('log', 'char:started-over', { level: ch.level });
       pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
       const { guideEdits, guideAssignment } = loadClientConfig();
       const owner = ch.name.toLowerCase();
-      discardRetiredCredits?.();
+      discardRetiredCredits?.(restartLevel);
       // Queued credits from the retired character predate this new login.
       pendingRendererEvents = pendingRendererEvents.filter(({ channel, payload }) => {
         const player = channel === 'overlay:zone-changed' ? payload?.player
@@ -2292,7 +2295,7 @@ function registerAcceptedRuntimeIpc() {
     for (const id of patch.restorePickups || []) uncheckedSet.add(id);
     for (const id of patch.confirmedPickups || []) {
       const click = corrections[id];
-      if (click && patch.logSession === click.session && patch.logOffset <= click.offset) continue;
+      if (click && (click.streamId ? patch.streamId === click.streamId : patch.logSession === click.session) && patch.logOffset <= click.offset) continue;
       if (uncheckedSet.delete(id) && patch.guideMove) corrections[id] ??= null;
       if (patch.logOffset != null) delete corrections[id];
     }
@@ -2335,16 +2338,24 @@ function registerAcceptedRuntimeIpc() {
       rewardSources: sources,
     };
 
-    // Latest visits are reordered on every detour. Keep the route into Arastas
-    // separately so a return to an island cannot undo the hand-in.
+    // Record the state at arrival. A later boss kill cannot turn an earlier
+    // peaceful visit into evidence that the hand-in happened.
     const route = nextEntry.visitedZones;
     const arrival = route.indexOf('Arastas');
-    if (arrival >= 0) {
-      const prior = prev.visitedZones || [];
-      const first = prior.indexOf('Arastas');
-      const islands = ['Volcanic Warrens', 'Solitary Confinement', 'Shrike Island'];
-      const afterPieces = (list, at) => islands.every(name => list.indexOf(name) >= 0 && list.indexOf(name) < at);
-      if (afterPieces(route, arrival) || afterPieces(prior, first)) nextEntry.arrivedAfterIslands = true;
+    // Dialogue patches repeat the entire visit history. Only count a delayed
+    // boss line when the log places the arrival after that line.
+    const arrivedLater = patch.logOffset != null && patch.logSession === logWatcher?.guideSession
+      && logWatcher.guideVisits.some(visit => visit.zone === 'Arastas' && visit.offset > patch.logOffset);
+    const visiting = !patch.completedDialogueZones && !patch.guideMove
+      && (patch.visitedZones?.includes('Arastas') || patch.addVisitedZones?.includes('Arastas'));
+    if (!prev.arrivedAfterIslands && arrival >= 0 && (visiting || arrivedLater)) {
+      const islands = [['Volcanic Warrens', 'isle_of_kin'], ['Solitary Confinement', 'abandoned_prison'], ['Shrike Island', 'shrike_island']];
+      nextEntry.arrivedAfterIslands = islands.every(([name, suffix]) => {
+        const id = 'pickup_weapon_piece_' + suffix;
+        return (arrivedLater || route.indexOf(name) < arrival) && !uncheckedSet.has(id)
+          && (completedDialogueZones.has(name) || checkedSet.has(id)
+          || (patch.stepsMarkedDone || prev.stepsMarkedDone)?.includes(name));
+      });
     }
     const pickup = patch.manualToggle?.rewardId;
     const pieces = new Set(prev.pieceOrder || []);
@@ -2356,10 +2367,11 @@ function registerAcceptedRuntimeIpc() {
     if (pieces.size || prev.pieceOrder) nextEntry.pieceOrder = [...pieces];
     if (Object.keys(corrections).length) nextEntry.pickupCorrections = corrections;
     else delete nextEntry.pickupCorrections;
-    if (patch.optionalDetour) {
-      nextEntry.optionalDetour = patch.optionalDetour;
-      nextEntry.detourOrder = prev.manualStepOrder;
-    } else if (patch.stepsMarkedDone && !patch.stepsMarkedDone.includes(prev.optionalDetour)) {
+    if (patch.stepsMarkedDone && (patch.optionalDetour || prev.optionalDetour || prev.detours)) {
+      const detours = { ...prev.detours };
+      if (prev.optionalDetour) detours[prev.optionalDetour] = prev.detourOrder;
+      if (patch.optionalDetour) detours[patch.optionalDetour] = prev.manualStepOrder;
+      nextEntry.detours = Object.fromEntries(Object.entries(detours).filter(([name]) => patch.stepsMarkedDone.includes(name)));
       delete nextEntry.optionalDetour;
       delete nextEntry.detourOrder;
     }
@@ -2630,7 +2642,8 @@ function registerAcceptedRuntimeIpc() {
     }
     const autoStartFailed = syncSavedSettings(next, safePatch.autoStartWithPoe2 !== undefined) === false;
     const hasNewKeys = safePatch.hotkeys !== undefined || safePatch.quickChatHotkeys !== undefined;
-    const { cfg, keys } = hasNewKeys && acceptedServicesStarted ? registerPrimaryHotkeys(next) : syncHotkeys(next);
+    const saved = Boolean(next.autoStartPending) === autoStartFailed ? next : loadClientConfig();
+    const { cfg, keys } = hasNewKeys && acceptedServicesStarted ? registerPrimaryHotkeys(saved) : syncHotkeys(saved);
     return { ...toPageConfig(cfg, keys), autoStartFailed };
   });
   ipcMain.handle('overlay:chat-command', async (_e, cmd) => {

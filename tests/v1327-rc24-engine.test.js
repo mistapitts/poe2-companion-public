@@ -487,10 +487,10 @@ test('Named activation and preceding edits target the selected duplicate', { ski
 });
 
 test('An installed support does not compete for a trigger transfer', { skip }, async () => {
-  const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet')] });
   const dest = await exportPlan(buildXml({ groups: [group(coc, 'Arc', ['Boundless Energy I', 1])] }), []);
   const picks = [{ name: 'Boundless Energy I', socketGroupIndex: 1 }, { name: 'Energy Retention', socketGroupIndex: 2 }];
-  for (const order of [picks, [...picks].reverse()]) {
+  for (const first of ['Spark', 'Arc']) for (const order of [picks, [...picks].reverse()]) {
+    const src = buildXml({ groups: [group(coc, first), group(coc, 'Comet')] });
     const result = merge(dest.fullBuildObj, (await exportPlan(src, order)).addedEntries);
     assert.equal(result.counts.addedSupports, 1, JSON.stringify(result.skippedSupportDetails));
     assert.match(result.skippedSupportDetails[0].reason, /already has/);
@@ -502,4 +502,28 @@ test('Recorded endgame applies the final resistance penalty below level 66', { s
   const campaign = await engine.simulateItem(xml, { ...ring, waystoneTier: 'campaign', campaignAct: 6 });
   const endgame = await engine.simulateItem(xml, { ...ring, waystoneTier: 'auto', campaignAct: 7 });
   assert.equal(endgame.before.fireRes, campaign.before.fireRes - 10);
+});
+
+test('Dormant container and named spell resolve once per final source in either order', { skip }, async () => {
+  for (const add of [true, false]) {
+    const xml = buildXml({ groups: [{ ...group(coc, 'Spark', ...(add ? [] : ['Comet'])), enabled: false }] });
+    const changes = [edit('toggle', '', 1, true), { ...edit(add ? 'add' : 'remove', 'Comet'), level: 18 }];
+    for (const selectedSkillGroups of [[coc, 'Spark'], ['Spark', coc]]) {
+      const result = await simulate(xml, changes, { selectedSkillGroups });
+      assert.ok(result.ok, result.error);
+      assert.deepEqual(result.perSkill.map(s => s.skillName.match(/Spark|Comet/)[0]).sort(), add ? ['Comet', 'Spark'] : ['Spark']);
+      assert.ok(result.perSkill.every(s => s.before === 0 && s.after > 0));
+    }
+  }
+});
+
+test('A new active spell can be measured alongside a disabled gem', { skip }, async () => {
+  const xml = buildXml({ groups: [group(['Spark', 18, false]), group('Arc')] });
+  for (const selectedSkillGroups of [[1], [1, 2]]) {
+    const result = await simulate(xml, [{ ...edit('add', 'Comet'), level: 18 }], { selectedSkillGroups });
+    assert.ok(result.ok, result.error);
+    assert.equal(result.perSkill.length, selectedSkillGroups.length);
+    assert.match(result.perSkill[0].skillName, /Comet/);
+    assert.ok(result.perSkill[0].after > 0);
+  }
 });

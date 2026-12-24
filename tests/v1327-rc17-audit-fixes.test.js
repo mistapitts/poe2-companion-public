@@ -302,7 +302,8 @@ test('RC17 rapid Ask and chat repeats wait for release even after the action fin
 });
 
 test('RC17 launching with remembered auto-start leaves the Windows choice alone', async (t) => {
-  const app = await startMainApp(t, { config: { autoStartWithPoe2: true } });
+  const app = await startMainApp(t, { config: { autoStartWithPoe2: true },
+    loginItem: { path: process.execPath, openAtLogin: true, enabled: true } });
   await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true, buildCard: 'Revised' });
   assert.deepEqual(app.loginSettings, []);
   await app.invoke('overlay:save-client-config', { autoStartWithPoe2: false });

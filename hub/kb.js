@@ -590,7 +590,10 @@ class KnowledgeBase {
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
     // Compare the actual reward lines across acts. Broad questions often
     // score incidental words in an unrelated section higher than the source.
-    if (!queryActs.size && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
+    const sourceQuestion = effectiveQuery.replace(/\b(?:boss|quest|encounter)\s+or\s+(?:boss|quest|encounter)\b/gi, 'encounter');
+    const singleSource = /\b(?:boss|quest|encounter)\b(?!\s+rewards\b)/i.test(sourceQuestion)
+      && !/\b(?:or|either|(?:every|all|each)\s+quest rewards?)\b/i.test(sourceQuestion);
+    if ((!queryActs.size || singleSource) && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
         && !topical.some(hit => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) {
       const passives = /\bpassive (?:skill )?points?\b/i.test(effectiveQuery) && /\b(?:quests?|boss(?:es)?)\b/i.test(effectiveQuery);
       if (passives && /\batlas\b/i.test(effectiveQuery)) return [];
@@ -604,10 +607,10 @@ class KnowledgeBase {
       if (rewards.length && !/\b(?:how many|total)\b/i.test(effectiveQuery)) {
         if (/\bspirit\b/i.test(effectiveQuery)) rewards.push(/Maximum Spirit/i);
         if (/\blife\b/i.test(effectiveQuery)) rewards.push(/Maximum Life/i);
-        const notes = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md' && !isEndgameNote(note));
+        const notes = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md' && !isEndgameNote(note)
+          && (!queryActs.size || [...queryActs].some(act => extractActNumbers(note.heading).has(act))));
         const places = notes.flatMap(note => (note.zone || '').toLowerCase().split(/,\s*/))
           .filter(place => place && effectiveQuery.toLowerCase().includes(place));
-        const singleSource = /\b(?:boss|quest|encounter)\b/i.test(effectiveQuery) && !/\b(?:or|either)\b/i.test(effectiveQuery);
         const sources = notes.map(note => ({ ...note, body: note.body.split('\n').filter(line =>
           (!places.length || places.some(place => line.toLowerCase().includes(place))) && (singleSource ? rewards.every(re => re.test(line)) : rewards.some(re => re.test(line)))).join('\n') }))
           .filter(note => note.body);

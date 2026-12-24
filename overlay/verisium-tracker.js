@@ -254,7 +254,8 @@ function readVerisiumScope(config, scopeKey) {
   if (scoped && typeof scoped === 'object') return { ...scoped };
   const legacy = config.verisiumProgress;
   const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
-  if (config.legacyVaultOwner !== scopeKey.split('|').pop() && !scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  if (config.legacyVaultOwner === scopeKey.split('|').pop() && legacy?.v_a4_vault) records.v_a4_vault = legacy.v_a4_vault;
+  else if (!scopeKey.endsWith('|all')) delete records.v_a4_vault;
   return records;
 }
 

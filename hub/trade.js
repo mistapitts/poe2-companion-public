@@ -656,7 +656,7 @@ function withinSearchCap(entry, query, divineRate, rates) {
   if (tradeCurrencyId(currency) === cap.option) return amount <= cap.max;
   const cost = toExaltedEquivalent(amount, currency, divineRate, rates);
   const limit = toExaltedEquivalent(cap.max, cap.option, divineRate, rates);
-  return cost == null || limit == null || cost <= limit;
+  return cost == null || limit == null || cost <= limit * (1 + 1e-9);
 }
 
 class Poe2TradeClient {
@@ -1901,7 +1901,7 @@ class Poe2TradeClient {
     return (entries || []).filter(entry => {
       const item = entry?.item;
       if (needsAnoint && (!item || item.corrupted || item.twiceCorrupted || item.mirrored || item.duplicated || item.sanctified || item.unmodifiable)) return false;
-      if ((needsAnoint || allocations.length) && !hasListingPrice(entry)) return false;
+      if ((needsAnoint || allocations.length || socketBounds(baseQuery)) && !hasListingPrice(entry)) return false;
       return entry && matches(item) && withinSearchCap(entry, baseQuery, divineExaltedRate, currencyRatesMap);
     }).map((entry) => {
       const price = entry?.listing?.price || null;
@@ -2006,7 +2006,7 @@ class Poe2TradeClient {
     });
   }
 
-  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, variantAnchors = null, baseQuery = null, allocationSpecs = [], buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], continuationToken = '' } = {}) {
+  _registerContinuation(queryId, { allowedIds = [], league = 'Conquerors of Wraeclast', tradeMode = 'both', anchorEx = null, variantAnchors = null, baseQuery = null, allocationSpecs = [], buyoutOnly = false, usedRelaxedSearch = false, usedStatlessFallback = false, unresolvedTargetMods = [], continuationToken = '', retryAnoint = null } = {}) {
     if (!queryId || !allowedIds.length) return false;
     if (!this._continuationCache) this._continuationCache = new Map();
     if (!this._continuationByToken) this._continuationByToken = new Map();
@@ -2022,7 +2022,7 @@ class Poe2TradeClient {
       league,
       tradeMode: String(tradeMode || 'both').toLowerCase(),
       anchorEx: Number.isFinite(Number(anchorEx)) && Number(anchorEx) > 0 ? Number(anchorEx) : null,
-      variantAnchors,
+      variantAnchors, retryAnoint,
       baseQuery, allocationSpecs,
       buyoutOnly: Boolean(buyoutOnly),
       usedRelaxedSearch: Boolean(usedRelaxedSearch),
@@ -2138,6 +2138,19 @@ class Poe2TradeClient {
       else scoreWhisperPriceFixRisk(listings, { ...rateOpt, marketAnchorEx: anchorEx });
       if (effMode === 'instant') listings = listings.filter((l) => l.isInstantBuyout);
       else if (effMode === 'whisper') listings = listings.filter((l) => !l.isInstantBuyout);
+      // Only a previously interrupted exact search may relax, and only
+      // after every remaining exact ID was checked without a usable match.
+      const retry = effMeta.retryAnoint;
+      let fallback;
+      if (retry) {
+        if (listings.length) retry.matched = true;
+        if (!retry.matched && [...retry.remaining].every(id => cleanIds.includes(id))) {
+          fallback = await this._upgradePages({
+            ...retry.options, searchRes: null, signal, divineExaltedRate, currencyRatesMap,
+          });
+        }
+        for (const id of cleanIds) retry.remaining.delete(id);
+      }
       for (const id of cleanIds) {
         if (!useTokenCont && cont.allowedIdQueue instanceof Map) {
           const q = cont.allowedIdQueue.get(id);
@@ -2151,6 +2164,7 @@ class Poe2TradeClient {
           cont.allowedIds.delete(id);
         }
       }
+      if (fallback) return { ok: true, ...fallback };
       return { ok: true, relaxed: usedRelaxedSearch, statlessFallback: usedStatlessFallback, unresolvedTargetMods, listings };
     } finally {
       for (const id of cleanIds) cont.pendingIds.delete(id);
@@ -2252,6 +2266,17 @@ class Poe2TradeClient {
       }
     }
 
+    const allocationSpecs = [targetMods, targetStats].filter(Array.isArray).flat()
+      .filter(m => /\.stat_2954116742\|/.test(m?.id)).map(({ id, text, template }) => ({ id, text, template }));
+    return this._upgradePages({ league, tradeMode, uniqueName, allocationSpecs, usedQuery, sort: primaryPayload.sort,
+      buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
+      searchRes, signal, divineExaltedRate, currencyRatesMap });
+  }
+
+  async _upgradePages({ league, tradeMode, uniqueName, allocationSpecs, usedQuery, sort,
+    buyoutOnly, usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl,
+    searchRes, signal, divineExaltedRate, currencyRatesMap }) {
+    const retrying = searchRes === null;
     const fetchPage = async (remaining) => {
       const queryId = searchRes?.id || '';
       const total = searchRes?.total || 0;
@@ -2265,7 +2290,7 @@ class Poe2TradeClient {
       const tradeUrl = queryId && !usedStatlessFallback ? actualSearchUrl : fullFilterUrl;
 
       if (!ids.length) return { queryId, total: 0, tradeUrl: omittedAnointments.length
-        ? buildTradeSearchUrl({ league, prebuiltQuery: { query: usedQuery, sort: primaryPayload.sort } }) : fullFilterUrl,
+        ? buildTradeSearchUrl({ league, prebuiltQuery: { query: usedQuery, sort } }) : fullFilterUrl,
         listings: [], extraListingIds: [] };
 
       const fetchUrl = `${POE2_TRADE_API}/fetch/${ids.join(',')}?query=${encodeURIComponent(queryId)}&realm=poe2`;
@@ -2282,8 +2307,6 @@ class Poe2TradeClient {
       });
       return { queryId, total, tradeUrl, listings, extraListingIds };
     };
-    const allocationSpecs = [targetMods, targetStats].filter(Array.isArray).flat()
-      .filter(m => /\.stat_2954116742\|/.test(m?.id)).map(({ id, text, template }) => ({ id, text, template }));
     const required = this._requiredAllocations(usedQuery, allocationSpecs);
     const exactVariant = required.length > 0 || Boolean(socketBounds(usedQuery));
     const requiredNotables = required.filter(f => !f.enchant).map(f => f.name);
@@ -2313,10 +2336,13 @@ class Poe2TradeClient {
         const misc = usedQuery.filters.misc_filters ||= { filters: {} };
         misc.filters.corrupted = { option: 'false' };
         usedRelaxedSearch = true;
-        searchRes = await runSearch({ query: usedQuery, sort: primaryPayload.sort });
+        searchRes = await this._fetchJson(`${POE2_TRADE_API}/search/poe2/${encodeURIComponent(league)}`, {
+          method: 'POST', body: JSON.stringify({ query: usedQuery, sort }), signal,
+        });
         page = await fetchPage();
       } catch (error) {
         throwIfAborted(signal);
+        if (retrying) throw error;
         usedQuery = exact;
         usedRelaxedSearch = false;
         omittedAnointments = [];
@@ -2351,6 +2377,11 @@ class Poe2TradeClient {
       continuationToken = `ct_${Date.now().toString(36)}_${this._contTokenSeq}`;
       if (!this._registerContinuation(queryId, {
         allowedIds: extraListingIds,
+        retryAnoint: page.incomplete && canRetry ? {
+          remaining: new Set(extraListingIds),
+          options: { league, tradeMode, uniqueName, allocationSpecs, usedQuery, sort, buyoutOnly,
+            usedRelaxedSearch, usedStatlessFallback, unresolvedTargetMods, fullFilterUrl },
+        } : null,
         league,
         tradeMode,
         anchorEx: page1Anchor,

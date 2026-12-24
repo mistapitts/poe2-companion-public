@@ -709,3 +709,59 @@ test('An empty refresh does not discard a draft Council choice', async t => {
   await page.click('ai-save-btn');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'qwen3');
 });
+
+test('Shopper distinguishes material notes, unit quotes, included ranges and work on a base', () => {
+  for (const [cost, equivalent] of [
+    ['50 ex (catalysts already applied)', '50 ex'], ['50 ex (no catalysts needed)', '50 ex'],
+    ['35 ex + 15 ex anoint (3 Distilled Emotions)', '35 ex + 15 ex crafting'],
+    ['20 ex base + 3 Distilled Paranoia at 5 ex per Distilled Paranoia', '20 ex + 15 ex crafting'],
+    ['20 ex base + 20 Flesh Catalysts at 0.5 ex each (10 ex total for catalysts)', '20 ex + 10 ex crafting'],
+    ['20 ex boots + 5 ex to craft the base', '20 ex + 5 ex crafting'],
+    ['30 ex + 10 ex crafting on the base', '30 ex + 10 ex crafting'],
+    ['30 ex, 10 ex crafting on the base', '30 ex + 10 ex crafting'],
+    ['30 ex ring + 8 ex essences on the base', '30 ex + 8 ex crafting'],
+    ['2 div + 5 ex to rune the base', '2 div + 5 ex crafting'],
+    ['40 ex (15 ex anoint)', '40 ex + 15 ex crafting'], ['40 ex, 15 ex to anoint', '40 ex + 15 ex crafting'],
+    ['20 ex to 30 ex including 5 ex crafting', '25 ex + 5 ex crafting'],
+    ['20 ex - 30 ex including 5 ex anoint', '25 ex + 5 ex crafting'],
+  ]) {
+    for (const budget of [29, 30, 34, 39, 50, 54, 65]) assert.deepEqual(fit(cost, budget), fit(equivalent, budget), cost);
+  }
+});
+
+test('Unconfirmed Ollama drafts stay out of cloud saves and Coach choices', async t => {
+  for (const pending of [true, false]) {
+    const page = await localModelsPage(t, ['draft-only']);
+    await page.type('ai-ollama-url', 'localhost:3333');
+    const held = page.hold('POST /api/providers/models');
+    if (pending) await page.click('ai-fetch-models-btn');
+    await page.choose('ai-provider-select', 'openrouter');
+    await page.type('ai-api-key-input', 'fixture');
+    await page.click('ai-save-btn');
+    assert.equal(held.length, Number(pending));
+    assert.equal(page.evaluate('state.hubSettings.aiProvider'), 'openrouter');
+    assert.doesNotMatch(page.evaluate('state.hubSettings.ollamaBaseUrl'), /3333/);
+    if (pending) await held[0].answer({ models: [] });
+    assert.ok(page.evaluate('state.hubSettings.keyStatus.openrouter.hasKey'));
+  }
+  const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'openrouter' },
+    answers: { 'POST /api/providers/models': () => { throw new Error('offline'); } } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  await page.choose('ai-provider-select', 'ollama');
+  page.answer('POST /api/providers/models', { models: [{ id: 'draft-only' }] });
+  await page.type('ai-ollama-url', 'localhost:3333');
+  await page.click('ai-fetch-models-btn');
+  assert.equal(page.evaluate("getInlineAvailableCouncilOptions().some(c => c.model === 'draft-only')"), false);
+});
+
+test('A partial refresh cannot replace a chosen local Council seat', async t => {
+  const models = ['llama3.2', 'qwen3'];
+  const page = await localModelsPage(t, models);
+  await page.choose('ai-council-slot-0-model', 'qwen3');
+  models.pop();
+  await page.click('ai-fetch-models-btn');
+  models.push('qwen3');
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'qwen3');
+});

@@ -158,7 +158,7 @@ function createFakeHelper(clipboard) {
  * `files` are written into the data folder first, e.g. { 'builds/hero.json': '...' }.
  * With `untilTerms` it resolves as soon as the app can ask the player to accept the terms.
  */
-async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true, untilTerms = false, refusedPorts = {} } = {}) {
+async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true, untilTerms = false, refusedPorts = {}, loginItem = null } = {}) {
   const dir = fs.mkdtempSync(path.join(isolated.root, 'main-app-'));
   const userData = path.join(dir, 'appdata', 'poe2-companion-public');
   const logPath = path.join(dir, 'Client.txt');
@@ -211,7 +211,10 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
     getPath: (name) => paths[name] || dir,
     setPath: (name, target) => { paths[name] = target; },
     getAppPath: () => ROOT,
-    getLoginItemSettings() { return { openAtLogin: Boolean(app.loginSettings.at(-1)?.openAtLogin), launchItems: app.loginSettings.slice(-1).map((item) => ({ ...item, args: [] })) }; },
+    getLoginItemSettings() {
+      const item = app.loginSettings.at(-1) || loginItem;
+      return { openAtLogin: Boolean(item?.openAtLogin), launchItems: item ? [{ ...item, args: [] }] : [] };
+    },
     setLoginItemSettings(settings) { app.loginSettings.push(settings); },
     quit() { app.quits += 1; },
   });

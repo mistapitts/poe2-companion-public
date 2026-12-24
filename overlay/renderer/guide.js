@@ -278,7 +278,7 @@
     const arrival = route.indexOf('arastas');
     return arrival >= 0 && weaponEnds.every(name => {
       const visit = route.indexOf(norm(name));
-      return completed.has(norm(name)) && (arrivedAfterIslands || (visit >= 0 && visit < arrival));
+      return completed.has(norm(name)) && (arrivedAfterIslands ?? (visit >= 0 && visit < arrival));
     });
   }
 

@@ -213,7 +213,8 @@ function savedVerisiumProgress(scopeKey) {
   if (scoped && typeof scoped === 'object') return { ...scoped };
   const legacy = state.clientConfig?.verisiumProgress;
   const records = Object.keys(byScope).length === 0 && legacy && typeof legacy === 'object' ? { ...legacy } : {};
-  if (state.clientConfig?.legacyVaultOwner !== scopeKey.split('|').pop() && !scopeKey.endsWith('|all')) delete records.v_a4_vault;
+  if (state.clientConfig?.legacyVaultOwner === scopeKey.split('|').pop() && legacy?.v_a4_vault) records.v_a4_vault = legacy.v_a4_vault;
+  else if (!scopeKey.endsWith('|all')) delete records.v_a4_vault;
   return records;
 }
 
@@ -1535,8 +1536,8 @@ function questMove(delta, progress, guide) {
   // On a detour the HUD shows the local objective, even when a different
   // island is still the active main quest. Never award that island's piece.
   const optional = guide && OPTIONAL_BRANCH_ZONE_KEYS.has(withoutZoneNote(guide.name));
-  const backAtDetour = progress.optionalDetour === guide?.name
-    && (!progress.detourOrder || progress.detourOrder === progress.manualStepOrder);
+  const backAtDetour = progress.detours?.[guide?.name] === progress.manualStepOrder
+    || (progress.optionalDetour === guide?.name && (!progress.detourOrder || progress.detourOrder === progress.manualStepOrder));
   if (delta < 0 && optional && marked.at(-1) === guide.name && (!progress.manualStepOrder || backAtDetour)) {
     const patch = { stepsMarkedDone: marked.slice(0, -1) };
     return { patch, step: guide };
@@ -1616,8 +1617,7 @@ function questMove(delta, progress, guide) {
   const gate = delta > 0 ? ['Apex of Filth', "Jiquani's Sanctum", 'The Excavation'].includes(shownStep)
     : marked.length && marked.at(-1) === step?.name;
   return {
-    patch: { ...(gate && { stepsMarkedDone: markChange.stepsMarkedDone }),
-      ...(markChange.confirmedPickups && { confirmedPickups: markChange.confirmedPickups, stepsMarkedDone: markChange.stepsMarkedDone }),
+    patch: { ...((gate || (delta > 0 && pickup)) && markChange),
       manualStepOrder: steps[nextIdx], questProgressOrder: steps[nextIdx], allowQuestRewind: true },
     step,
   };
@@ -4779,7 +4779,8 @@ function getSelectableModelsForProvider(providerId, currentModel = '', inline = 
   if (saved) add(saved);
   const metaDef = state.providers.find((p) => p.id === providerId)?.defaultModel;
   if (metaDef) add(metaDef);
-  for (const m of (state.providerModelsCache[providerId] || [])) {
+  const discovered = inline && providerId === 'ollama' ? catalog : state.providerModelsCache[providerId];
+  for (const m of (discovered || [])) {
     add(typeof m === 'string' ? m : m?.id);
   }
   for (const m of (CURATED_COUNCIL_MODELS[providerId] || [])) add(m);
@@ -4886,8 +4887,11 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       model: selectedModel,
       effort: eEl ? eEl.value : draft.effort,
     };
-    if (slotObj.provider === 'ollama' && state.providerModelsCache.ollama?.length === 0) {
-      slotObj.model = editedLocalSeats.has(i) ? draft.model : '';
+    if (slotObj.provider === 'ollama') {
+      // Explicit edits live in the draft. A partial refresh may temporarily
+      // make the select display the first available model instead.
+      if (editedLocalSeats.has(i)) slotObj.model = draft.model;
+      else if (state.providerModelsCache.ollama?.length === 0) slotObj.model = '';
     }
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
@@ -4901,7 +4905,9 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     row.style.cssText = 'display:grid;grid-template-columns:52px 110px 1fr 82px;gap:5px;align-items:center;';
     const provOpts = providersList.map((p) => `<option value="${escapeHtml(p.id)}"${p.id === slot.provider ? ' selected' : ''}>${escapeHtml(p.badge || p.name)}</option>`).join('');
     const modelList = getSelectableModelsForProvider(slot.provider, slot.model);
+    const unavailable = slot.provider === 'ollama' && editedLocalSeats.has(i) && slot.model && !modelList.includes(slot.model);
     const modelOpts = [
+      ...(unavailable ? ['<option selected disabled value="' + escapeHtml(slot.model) + '">' + escapeHtml(slot.model) + ' (unavailable)</option>'] : []),
       ...modelList.map((m) => `<option value="${escapeHtml(m)}"${m === slot.model ? ' selected' : ''}>${escapeHtml(m)}</option>`),
       `<option value="__custom__">Custom model ID…</option>`,
     ].join('');
@@ -5097,7 +5103,7 @@ async function saveAiSettings() {
   const pending = localDiscovery?.pending && localDiscovery.server === server;
   // An empty test server must not prevent unrelated cloud changes.
   const isEditedAddress = isEdited('ai-ollama-url');
-  const usableAddress = isEditedAddress && (pending || state.providerModelsCache.ollama?.length !== 0);
+  const usableAddress = isEditedAddress && !pending && state.modelServer === server && state.providerModelsCache.ollama?.length > 0;
   const localSetup = chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress;
   const serverEdited = localSetup && isEditedAddress;
   let catalog = localSetup && state.providerModelsCache.ollama;
@@ -5205,7 +5211,7 @@ async function saveAiSettings() {
   const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
     && !catalog.some(m => ollamaModelKey(m.id) === ollamaModelKey(previousDefault));
   $('ai-setup-status').textContent = '✓ Saved! Active AI: ' + aiProvider + ' (' + aiModel + ')'
-    + (skippedAddress ? '. The local server had no chat models. Its address was left unchanged.' : '')
+    + (skippedAddress ? '. The local server address was left unchanged because no chat models were confirmed.' : '')
     + (changedDefault ? '. ' + previousDefault + ' is no longer installed. The default is now ' + aiModel + '.' : '');
   $('ai-setup-status').classList.remove('hidden');
   showToast('AI Settings Saved', `${aiProvider} · ${aiModel}`);
@@ -8137,6 +8143,7 @@ async function init() {
       if (!ev.initial) {
         questPatch.logOffset = ev.logOffset;
         questPatch.logSession = ev.session;
+        questPatch.streamId = ev.streamId;
         questPatch.confirmedPickups = (doneZ.questDrops || [])
           .filter(drop => drop.completedByZone === doneZ.name && drop.checkId).map(drop => drop.checkId);
       }

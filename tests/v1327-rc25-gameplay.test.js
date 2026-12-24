@@ -507,8 +507,8 @@ test('Voices socket text and split bounds constrain queries and fetched listings
   for (const [targetMods, targetStats] of [[[{ template, text: template.replace('#', 4), min: null, max: null }], []], [[{ text: template.replace('#', 4) }], []], [[{ template, max: 4 }], [{ template, min: 4 }]]]) {
     const { query } = buildUpgradeTradeQuery({ uniqueName: 'Voices', statsIndex, targetMods, targetStats });
     assert.deepEqual(query.stats[0].filters, [{ id: sockets, value: { min: 4, max: 4 }, disabled: false }]);
-    const entries = [3, 4, 5].map(n => ({ id: String(n), item: { explicitMods: [template.replace('#', n)] } }));
-    assert.deepEqual(client._mapFetchedUpgradeEntries(entries, { baseQuery: query }).map(r => r.id), ['4']);
+    const entries = [3, 4, 5].map(n => uniqueRow(n, { explicitMods: [template.replace('#', n)] }));
+    assert.deepEqual(client._mapFetchedUpgradeEntries(entries, { baseQuery: query }).map(r => r.id), [entries[1].id]);
   }
 });
 
@@ -918,4 +918,62 @@ test('A late non-abort failure cannot close a newer embedded Trade page', async 
   reject(Object.assign(new Error('reset'), { code: 'ERR_CONNECTION_RESET' }));
   assert.equal((await old).superseded, true);
   assert.equal(win.isDestroyed(), false);
+});
+
+test('Shopper continues past unpriced Voices and accepts the converted cap', async () => {
+  const line = n => 'Allocates ' + n + ' Sinister Jewel sockets';
+  const rows = Array.from({ length: 11 }, (_, i) => uniqueRow(i, { explicitMods: [line(i % 10 ? 5 : 3)] }));
+  delete rows[0].listing.price;
+  const voices = await uniqueMarket([rows]).client.searchUpgradeListing({ uniqueName: 'Voices', targetStats: [line(3)] });
+  assert.deepEqual(voices.listings.map(row => row.id), [rows[10].id]);
+  const offers = [0.07, 0.071].map((amount, i) => ({ ...uniqueRow(i, { enchantMods: anoints }), listing: { price: { amount, currency: 'divine' } } }));
+  const { client, queries } = uniqueMarket([offers]);
+  const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], maxPrice: 14, divineExaltedRate: 200 });
+  assert.equal(queries.length, 1);
+  assert.deepEqual(result.listings.map(row => row.id), [offers[0].id]);
+});
+
+test('Only the final empty exact retry can start the anointable search', async () => {
+  for (const matched of [true, false]) {
+    const exact = Array.from({ length: 21 }, (_, i) => uniqueRow(i, { enchantMods: matched && i === 10 ? anoints : [] }));
+    const alternatives = Array.from({ length: 11 }, (_, i) => uniqueRow(i + 30, {}));
+    const { client, queries } = uniqueMarket([exact, alternatives]);
+    const fetchPage = client._fetchJson;
+    client._fetchJson = async (url, ...args) => {
+      if (url.includes('/fetch/' + exact[10].id)) throw new Error('busy');
+      return fetchPage(url, ...args);
+    };
+    const first = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]], maxPrice: 15 });
+    assert.equal(first.incomplete, true);
+    client._fetchJson = fetchPage;
+    const more = ids => client.fetchMoreUpgradeListings({ ...first, ids });
+    const page = await more(first.extraListingIds.slice(0, 10));
+    assert.equal(page.listings.length, Number(matched));
+    assert.equal(queries.length, 1);
+    const last = await more(first.extraListingIds.slice(10));
+    assert.equal(queries.length, matched ? 1 : 2);
+    if (matched) continue;
+    assert.deepEqual(last.omittedAnointments, [anoints[1]]);
+    assert.equal(last.queryId, 'query2');
+    assert.equal(last.listings.length, 10);
+    assert.equal(queries[1].filters.trade_filters.filters.price.max, 15);
+    assert.equal(queries[1].filters.misc_filters.filters.corrupted.option, 'false');
+    const next = await client.fetchMoreUpgradeListings({ ...last, ids: last.extraListingIds });
+    assert.deepEqual(next.listings.map(row => row.id), [alternatives.at(-1).id]);
+  }
+});
+
+test('Switching to a mock external popup supersedes the closed embedded page', async t => {
+  const app = await startMainApp(t, { config: { tradeBrowser: 'in-overlay' } });
+  const open = id => app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/' + id);
+  await open('first');
+  const win = app.windows.at(-1);
+  let finish;
+  win.loadURL = () => new Promise(resolve => { finish = resolve; });
+  const old = open('loading');
+  await app.invoke('overlay:save-client-config', { tradeBrowser: 'auto-popup' });
+  await open('new');
+  assert.ok(win.isDestroyed());
+  finish();
+  assert.equal((await old).ok, false);
 });

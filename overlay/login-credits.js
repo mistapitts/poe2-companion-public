@@ -6,7 +6,7 @@
 // taken back, per name. Nothing says for certain which of two names was the mistake, so a name keeps its entry until
 // the log calls it the player again, even in a later login, or shows that it is somebody else's.
 
-const { STATUS_RANK, getVerisiumScopeKey, readVerisiumScope } = require('./verisium-tracker');
+const { STATUS_RANK, mergeEntryStatus, getVerisiumScopeKey, readVerisiumScope } = require('./verisium-tracker');
 
 const MAX_TAKEN = 12;
 
@@ -14,7 +14,13 @@ const MAX_TAKEN = 12;
 const entryOf = (map, name) => (map && Object.hasOwn(map, name) ? map[name] : undefined);
 const rankOf = (record) => STATUS_RANK[record?.status] ?? 0;
 const isFromLog = (record) => record?.source === 'clientlog';
-const withoutLogRecords = (records) => Object.fromEntries(Object.entries(records || {}).filter(([, record]) => !isFromLog(record)));
+const withoutLogRecords = (records, before = {}) => Object.fromEntries(Object.entries(records || {})
+  .filter(([, record]) => !isFromLog(record)).map(([id, record]) => {
+    if (!isFromLog(record?.expedition)) return [id, record];
+    const { expedition, ...manual } = record;
+    const prior = before[id]?.expedition || (before[id]?.status === 'expedition' && before[id]);
+    return [id, prior ? { ...manual, expedition: prior } : manual];
+  }));
 const verisiumOwner = (scopeKey) => scopeKey.split('|').pop();
 const isVerisiumScopeOf = (scopeKey, name) => verisiumOwner(scopeKey) === verisiumOwner(getVerisiumScopeKey('', name));
 
@@ -68,7 +74,7 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
     const progress = { ...config.characterProgress[owner] };
     for (const { patch, moves } of pending.actions) {
       if (moves) {
-        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone', 'optionalDetour', 'detourOrder']) progress[key] = prior?.[key];
+        for (const key of ['manualStepOrder', 'questProgressOrder', 'stepsMarkedDone', 'optionalDetour', 'detourOrder', 'detours']) progress[key] = prior?.[key];
       } else if (patch?.manualToggle) {
         const id = patch.manualToggle.rewardId;
         for (const key of ['checkedRewards', 'uncheckedRewards']) {
@@ -106,7 +112,7 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
       continue;
     }
     const before = remembered.verisium[scopeKey];
-    const kept = withoutLogRecords(records);
+    const kept = withoutLogRecords(records, before);
     for (const [id, record] of Object.entries(before || {})) if (!kept[id] && isFromLog(records[id])) kept[id] = record;
     if (before || Object.keys(kept).length) verisiumProgressByScope[scopeKey] = kept;
   }
@@ -175,7 +181,11 @@ function creditsForOwner({ before, had }, owner) {
   const checkedRewards = added('checkedRewards').filter((id) => isFromLog({ source: had.progress.rewardSources?.[id] }));
   const verisium = Object.entries(had.verisium).map(([scopeKey, records]) => [
     scopeKeyFor(scopeKey, owner),
-    Object.fromEntries(Object.entries(records).filter(([id, record]) => isFromLog(record) && older.every(({ verisium: known }) => rankOf(record) > rankOf(known[scopeKey]?.[id])))),
+    Object.fromEntries(Object.entries(records).map(([id, record]) => [id, record?.expedition || record])
+      .filter(([id, record]) => isFromLog(record) && older.every(({ verisium: known }) => {
+        const prior = known[scopeKey]?.[id];
+        return record.status === 'expedition' ? !prior?.expedition && prior?.status !== 'expedition' : rankOf(record) > rankOf(prior);
+      }))),
   ]);
   return {
     progress: had.progress && {
@@ -199,7 +209,10 @@ function addCredits(config, key, gains) {
     for (const [scopeKey, records] of Object.entries(gain.verisium)) {
       if (!Object.keys(records).length) continue;
       const merged = readVerisiumScope({ ...config, verisiumProgressByScope }, scopeKey);
-      for (const [id, record] of Object.entries(records)) if (!merged[id] || rankOf(record) > rankOf(merged[id])) merged[id] = record;
+      for (const [id, record] of Object.entries(records)) {
+        if (record.status === 'expedition') mergeEntryStatus(merged, id, record);
+        else if (!merged[id] || rankOf(record) > rankOf(merged[id])) merged[id] = record;
+      }
       verisiumProgressByScope[scopeKey] = merged;
     }
   }

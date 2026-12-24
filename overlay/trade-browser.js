@@ -179,6 +179,7 @@ class TradeBrowserManager {
         return { ok: false, error: `The Trade page could not be loaded (${err?.code || err?.message || 'unknown error'}). Check your internet connection and try again.` };
       }
     }
+    if (win.isDestroyed() || this.activePopup?.win !== win) return { ok: false, superseded: true };
     return myLoad === this._lastLoad ? { ok: true, mode: 'in-overlay', label } : { superseded: true };
   }
 
@@ -359,7 +360,7 @@ class TradeBrowserManager {
   async handleTradeActionDetected({ autoClose = true, action } = {}) {
     const popup = this.activePopup;
     const boundary = popup?.logBoundary;
-    if (boundary && action?.session === boundary.session && action.logOffset <= boundary.offset) return false;
+    if (boundary && (boundary.streamId ? action?.streamId === boundary.streamId : action?.session === boundary.session) && action.logOffset <= boundary.offset) return false;
     const sequence = this._openSequence;
     // A window that has been open for longer is not about this trade any more. It stays open, and stays ours.
     if (!autoClose || !popup || Date.now() - (popup.openedAt || 0) > AUTO_CLOSE_MS) return false;

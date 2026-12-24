@@ -219,65 +219,109 @@ function weaponTargetOf(build, family) {
   return { category: 'weapon.' + (isTwoHanded ? 'two' : 'one') + type, slot };
 }
 
-/** Whether the player's "must keep" text names this slot or the item in it. */
-function isKeptSlot(build, playstyle, slot) {
+/** Read each gear list with the action that governs it. */
+function gearInstructions(build, playstyle) {
   let kept = oneLine(playstyle?.mustKeep).toLowerCase();
+  if (!kept) return [];
   for (const name of [build.mainSkillName, ...(build.skills || []).map((sk) => sk.activeSkill?.name), ...(playstyle?.primarySkills || [])]) {
     if (!name) continue;
     const literal = String(name).toLowerCase().replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
     kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
   }
-  if (!kept) return false;
-  // Scope intent to the action's whole list. A negated action also governs
-  // coordinated verbs ("don't replace, change or sell"), until a new clause.
-  const action = /\b(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/g;
-  const exceptions = [];
-  kept = kept.replace(/[‘’]/g, "'")
-    .replace(/\b(everything|all(?: my)? (?:gear|items|equipment)|both hands)\s*,?\s+(?:except|but)\s+(?:for\s+)?(?!keep\b|do not\b|don't\b)/g, '$1 ; replace ')
-    .split(/[.;!?]|\b(?:but|while|except|instead)\b/).map(clause => {
-      let negated = false;
-      let lastVerb = '';
-      return clause.replace(action, (verb, at) => {
-        const prefix = clause.slice(0, at).split(action).at(-1);
-        const tail = clause.slice(at + verb.length);
-        // Nouns in descriptions ("weapon swap", "from trade") do not start a new list.
-        if (/\b(?:weapon|from|through|via|best|an?|the|my|this|that|last|first|great|big)\s+$/.test(prefix)) return ' ';
-        if (verb === 'change' && /\bcan\s+$/.test(prefix) && /^\s*(?:[,)]|$)/.test(tail)) return verb;
-        if (/\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix)) negated = true;
-        else if (/\b(?:keep|retain|preserve|can|please)\b/.test(prefix)
-            || (/\w[^,]*,\s*$/.test(prefix) && lastVerb === verb)) negated = false;
-        lastVerb = verb;
-        return negated ? 'keep' : 'replace';
-      }).replace(/\breplace\b(.*?)(?=\b(?:keep|retain|preserve|replace|not|never)\b|$)/g, (_, list) => {
-        exceptions.push(list);
-        return ' ';
-      });
-    }).join(' ; ');
-  const released = (name, lists = exceptions) => new RegExp('\\bnot (?:the |my )?' + name + '\\b|\\b' + name + ' can (?:go|change)\\b').test(kept)
-    || lists.some(list => new RegExp('\\b' + name + '\\b').test(list));
-  const keepAll = /\b(?:everything|all(?: my)? (?:gear|items|equipment))\b/.test(kept);
-  const wornName = String(build?.equipped?.[slot]?.name || '').trim().toLowerCase();
-  const itemName = wornName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Parse instructions separately from matching gear. Bare lists default to
+  // protection. An exception reverses the governing action, in either direction.
+  const instructions = [];
+  const add = (list, keep) => {
+    for (const part of list.split(/[,;&+/()]|\b(?:plus|as well as|and|or|also|too)\b|\bwith\b(?![^,]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)) {
+      if (part.trim()) instructions.push({ part, keep });
+    }
+  };
+  const text = kept.replace(/[‘’]/g, "'")
+    .replace(/\bmain\s*(?:and|or|&|\/)\s*off[- ]?hands?\b/g, 'both hands')
+    .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1')
+    .replace(/\bweapon swap(?=\s*(?:[,.;)]|and\b|$))/g, 'weapon')
+    .replace(/\b(?:from|through|via) trade\b|\b(?:best|an?|the|my|this|that|last|first|great|big) upgrade(?=\s*(?:so far|[,.;)]|$))/g, '');
+  for (const clause of text.split(/[.;!?()]|\s+-\s+|\b(?:while|instead)\b/)) {
+    let keep = true, negated = false, start = 0, command = '';
+    const tokens = /\b(?:keep|retain|preserve|except|but|can (?:change|go)|replace|change|upgrade|improve|swap|switch|trade|sell)\b/g;
+    for (const match of clause.matchAll(tokens)) {
+      const verb = match[0];
+      const prefix = clause.slice(start, match.index);
+      const tail = clause.slice(match.index + verb.length);
+      const previous = command;
+      command = verb;
+      start = match.index + verb.length;
+      if (verb.startsWith('can ') && !/\b(?:you|i|we|they)\s+$/.test(prefix) && !/^\s+(?:my|the|your)\b/.test(tail)) {
+        // A postposed permission governs its list, including "if cheap" etc.
+        const rest = prefix.search(/\beverything else\b/);
+        const split = rest >= 0 ? rest : previous && keep ? prefix.indexOf(',') : -1;
+        if (split >= 0) add(prefix.slice(0, split), keep);
+        if (rest < 0) add(prefix.slice(split + 1), false);
+        keep = false;
+        negated = false;
+        continue;
+      }
+      add(prefix, keep);
+      if (verb === 'except' || verb === 'but') {
+        keep = !keep;
+        negated = false;
+      } else if (/^(?:keep|retain|preserve)$/.test(verb)) {
+        keep = true;
+        negated = false;
+      } else {
+        // "Don't replace, change or sell" shares negation. A new command
+        // after an object starts fresh unless the list ends in "or sell ...".
+        const coordinated = !/\w/.test(prefix) || /\bor\s*$/.test(prefix)
+          || /,\s*$/.test(prefix) && /\bor\s+(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b/.test(tail);
+        negated = /\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix) || (negated && coordinated);
+        keep = negated;
+      }
+    }
+    const rest = clause.slice(start);
+    const except = rest.search(/\bnot\s+/);
+    if (except >= 0) add(rest.slice(0, except), keep);
+    add(except >= 0 ? rest.slice(except) : rest, except >= 0 ? false : keep);
+  }
+  return instructions;
+}
+
+// AI cards can use a hand label, a numbered slot or just a Trade category.
+function shopperSlot(row) {
+  const label = String(row.slot || '').trim();
+  const category = toTradeCategory(label, row.tradeCategory, row.baseType, row.title);
+  const weapon = /^(?:weapon\s*([12])?|(main|off)[- ]?hand)\b/i.exec(label);
+  const offHand = /shield|quiver|focus|buckler/.test(category);
+  if (weapon || /^weapon(?:\.|$)/.test(category) || offHand) {
+    const off = weapon?.[2] ? weapon[2].toLowerCase() === 'off' : offHand;
+    const hand = weapon?.[1] || (off ? '2' : '1');
+    const suffix = /\bset\s*3\b/i.test(label) ? ' Set 3' : /\bswap\b/i.test(label) ? ' Swap' : '';
+    return 'Weapon ' + hand + suffix;
+  }
+  if (/^ring\s*2$/i.test(label)) return 'Ring 2';
+  return {
+    'armour.chest': 'Body Armour', 'armour.helmet': 'Helmet', 'armour.boots': 'Boots', 'armour.gloves': 'Gloves',
+    'accessory.amulet': 'Amulet', 'accessory.belt': 'Belt', 'accessory.ring': 'Ring 1',
+  }[category] || label;
+}
+
+function isKeptSlot(build, instructions, slot) {
   const hand = slot.match(/^Weapon ([12])/);
-  if (hand) {
-    const off = hand[1] === '2';
-    const item = build.equipped?.[slot] || build.equipped?.[off ? 'Off Hand' : 'Main Hand'];
-    const type = weaponClassOf(item)?.[0];
-    // An explicit exception belongs to the hand it names, including on
-    // dual-wield builds where both weapons have the same class.
-    const handName = (off ? 'off' : 'main') + '[- ]?hand';
-    kept = kept.replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1');
-    if (released(handName) || released('weapon ' + hand[1])) return false;
-    const otherHand = off ? /\b(?:main[- ]?hand|weapon 1)\b/ : /\b(?:off[- ]?hand|weapon 2)\b/;
-    const lists = exceptions.flatMap(list => list.split(/[,;&+]|\b(?:and|or)\b/)).filter(part => !otherHand.test(part));
-    if ((itemName && released(itemName, lists)) || (type && released(type + 's?', lists))
-        || (released('weapons?', lists) && !['shield', 'buckler', 'quiver'].includes(type))) return false;
-    if (keepAll || /\b(?:both hands|main\s*(?:and|or|&|\/)\s*off[- ]?hands?)\b/.test(kept)) return true;
-    const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
-    if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
-    // The other hand's qualifier scopes its whole item, up to the next list separator.
-    kept = kept.split(/\b(?:replace|change|upgrade|improve|swap|switch|trade|sell)\b|[.,;!?&+/()\n]|\s+-\s+|\b(?:but|not|while|plus|as well as|and|or|also|too)\b|\bwith\b(?![^.,;!?&+/()\n]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)
-      .filter((part) => !/\b(?:(?:off|main)[- ]?hand|weapon [12])\b/.test(part)).join(' ');
+  const off = hand?.[1] === '2';
+  const item = build.equipped?.[slot] || (hand && build.equipped?.[off ? 'Off Hand' : 'Main Hand']);
+  const wornName = String(item?.name || '').trim().toLowerCase();
+  const type = hand && weaponClassOf(item)?.[0];
+  const words = {
+    'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
+    Amulet: /\bamulets?\b/, 'Ring 1': /\brings?\b(?! 2\b)/, 'Ring 2': /\brings?\b(?! 1\b)/, Belt: /\bbelts?\b/,
+  };
+  const matches = (kept) => {
+    if (hand) {
+      if (/\bboth hands\b/.test(kept)) return true;
+      if (/\b(?:main[- ]?hand|weapon 1)\b/.test(kept)) return !off;
+      if (/\b(?:off[- ]?hand|weapon 2)\b/.test(kept)) return off;
+    }
+    if (wornName.length >= 4 && kept.includes(wornName)) return true;
+    if (!hand) return words[slot]?.test(kept);
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
     if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;
@@ -287,14 +331,14 @@ function isKeptSlot(build, playstyle, slot) {
     if (type === 'mace' && /\b\w*(?:mace|hammer|maul)s?\b/.test(kept)) return true;
     if (type?.endsWith('staff') && /\b\w*(?:staffs?|staves)\b/.test(kept)) return true;
     if (!type && !off && /\b(?:\w*bow|\w*staff|wand|sceptre|spear|\w*mace|\w*hammer|\w*sword|(?:great|one-?handed|two-?handed|battle|war)?axe|dagger|claw|flail|talisman)s?\b/.test(kept)) return true;
-  }
-  const words = {
-    'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
-    Amulet: /\bamulet\b/, 'Ring 1': /\brings?\b/, Belt: /\bbelt\b/,
+    return false;
   };
-  if (!hand && itemName && released(itemName)) return false;
-  if (words[slot] && released(words[slot].source)) return false;
-  return keepAll || words[slot]?.test(kept) || (wornName.length >= 4 && kept.includes(wornName));
+  let fallback = false, explicit;
+  for (const { part, keep } of instructions) {
+    if (/\b(?:everything|all(?: my)? (?:gear|items|equipment))\b/.test(part)) fallback = keep;
+    else if (matches(part)) explicit = keep;
+  }
+  return explicit ?? fallback;
 }
 
 /**
@@ -1462,6 +1506,7 @@ function createLocalHubServer({
       if (targetBuildInfo?.kind === 'invalid') {
         return res.status(400).json({ ok: false, error: `Your target guide cannot be used. ${targetBuildInfo.error} To shop without a guide, clear it with ✕ next to Link.` });
       }
+      const protections = gearInstructions(build, playstyle);
       const selfFound = isSelfFound(playstyle);
       const tradeMode = String(playstyle?.tradeMode || 'both').toLowerCase();
       const currencyRatesMap = await loadVerifiedRates(league);
@@ -1546,7 +1591,7 @@ function createLocalHubServer({
         const makeOfflineItem = (slots, { maxPrice, isSaveUp = false }) => {
           const target = slots
             .map((slot) => describeRareTarget(slot, { build, isCi: isCiBuild, skillName, skillGroup, labStats: pobLab?.scenarios?.bossing || pobLab?.stats || null }))
-            .find((item) => item && !usedSlots.has(item.slot) && !isKeptSlot(build, playstyle, item.slot));
+            .find((item) => item && !usedSlots.has(item.slot) && !isKeptSlot(build, protections, item.slot));
           if (!target) return null;
           usedSlots.add(target.slot);
           const card = {
@@ -1758,14 +1803,24 @@ function createLocalHubServer({
         plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
       }
       const changedByLock = new Set();
-      if (!hasThirdWeaponSet(build)) {
-        const unlocked = (row) => !/\bset\s*3\b/i.test(row.slot);
+      const thirdSet = hasThirdWeaponSet(build);
+      if (!thirdSet || protections.length) {
+        const unlocked = (row) => thirdSet || !/\bset\s*3\b/i.test(row.slot);
+        const allowed = (row) => unlocked(row) && (!protections.length || !isKeptSlot(build, protections, shopperSlot(row)));
         plan.easyCrafts = plan.easyCrafts.filter(unlocked);
         for (const [key, option] of Object.entries(plan.shoppingOptions)) {
           if (!option.items.length) continue;
           const count = option.items.length;
-          option.items = option.items.filter(unlocked);
-          if (option.items.length !== count) changedByLock.add(key);
+          option.items = option.items.filter(allowed);
+          if (option.items.length !== count) {
+            changedByLock.add(key);
+            if (protections.length) {
+              // Avoid repeating the blocked recommendation in the card heading or summary.
+              option.title = option.items.map(item => item.slot || item.title).filter(Boolean).join(' + ') || 'No eligible upgrades';
+              option.why = '';
+              plan.summary = 'Upgrades for protected or unavailable slots were removed.';
+            }
+          }
         }
       }
       plan.passiveAndAnoint = normalizePassiveAdvice(plan.passiveAndAnoint);
@@ -2009,7 +2064,10 @@ function createLocalHubServer({
       if (out?.ok === false) {
         return res.status(out.expired ? 410 : 400).json({ error: out.error || 'Could not load more listings' });
       }
-      res.json({ ok: true, listings: out.listings || [] });
+      const { queryId: nextQuery, tradeUrl, total, extraListingIds, continuationToken: nextToken, omittedAnointments } = out;
+      res.json({ ok: true, listings: out.listings || [], ...(omittedAnointments?.length && {
+        queryId: nextQuery, tradeUrl, total, extraListingIds, continuationToken: nextToken, omittedAnointments,
+      }) });
     } catch (err) {
       if (!signal.aborted) res.status(err?.status === 429 ? 429 : 500).json({ error: err.message || 'Could not load more listings' });
     }

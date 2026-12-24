@@ -1,5 +1,5 @@
 const fs = require('fs');
-const { createHash } = require('crypto');
+const { createHash, randomUUID } = require('crypto');
 const path = require('path');
 const EventEmitter = require('events');
 const { CharacterTracker, PLAYER_CHAT_RE, isEnglishClient, isLoggedOut, readLevelUp, readLogMessage, readLogTime, readZone } = require('./client-log-lines');
@@ -653,6 +653,9 @@ class ClientLogWatcher extends EventEmitter {
       this._boundary = boundary;
       this._connectedBoundary = boundary.completion;
     }
+    // Offsets stay comparable across reconnects until the file is reopened,
+    // truncated or replaced, even if the next login was buffered at click time.
+    this.streamId = randomUUID();
     this._fileIdentity = { ino: stat.ino || 0, dev: stat.dev || 0, birthtimeMs: Math.round(stat.birthtimeMs || 0), head };
     this.offset = stat.size;
     this._isTailMissing = false;
@@ -847,6 +850,7 @@ class ClientLogWatcher extends EventEmitter {
     const earned = [];
     const endedVisits = [];
     let earnedBeforeLogin = 0;
+    const loginStarts = new Map();
     let isEnglish = null; // as far as the latest line tells
 
     const bytes = Buffer.isBuffer(text) ? text : Buffer.from(text.endsWith('\n') ? text : text + '\n');
@@ -889,7 +893,11 @@ class ClientLogWatcher extends EventEmitter {
         continue;
       }
       if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
-      if (change === 'named') this._levelsSeen.push({ name: this.character.name, level: this.character.level, since: this._loginSince, at: this._player.characterTime });
+      if (change === 'named') {
+        const level = { name: this.character.name, level: this.character.level, since: this._loginSince, at: this._player.characterTime };
+        this._levelsSeen.push(level);
+        loginStarts.set(level, { earned: earnedBeforeLogin, visits: endedVisits.length });
+      }
       const isAnotherName = change === 'named' && this.character.name !== this._rewardedName;
       if (change === 'mistaken' || isAnotherName) {
         // What this chunk already gave to the name before was not theirs.
@@ -928,13 +936,13 @@ class ClientLogWatcher extends EventEmitter {
       const whisper = parseWhisperLine(line);
       if (whisper) this.emit('whisper', whisper);
       const tradeAction = parseOutgoingTradeActionLine(line);
-      if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + end, session: this.guideSession });
+      if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId });
 
       const characterName = this.character?.name || '';
       for (const [type, event] of [['verisium', parseVerisiumLine(line, here)], ['quest-progress', questEvent]]) {
         if (!event) continue;
         const credit = event.kind === 'quest-complete'
-          ? { ...event, logOffset: byteOffset + end, session: this.guideSession } : event;
+          ? { ...event, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId } : event;
         earned.push({ type, event: { ...credit, characterName, unverifiedCharacter: !characterName } });
         this._rewards.push({ type, event: credit });
       }
@@ -950,7 +958,7 @@ class ClientLogWatcher extends EventEmitter {
     // Send everyone else's visits before the login reset, as usual.
     const sameOwner = name => now && name?.toLowerCase() === now.name.toLowerCase();
     for (const visit of endedVisits) if (!sameOwner(visit.player)) this.emit('visits-ended', visit);
-    let retired = false;
+    let retired;
     if (!now && (resumed || before || unnamedReason || (loggedOut && !initial))) {
       this.emit('character-reset', { path: this.filePath, reason: resetReason, initial, ...login });
     }
@@ -959,10 +967,10 @@ class ClientLogWatcher extends EventEmitter {
       const levels = this._levelsSeen.filter(({ name }) => name === now.name);
       this._levelsSeen = this._levelsSeen.filter(({ name }) => name !== now.name);
       this.emit('character', { ...now, initial }, { isNewLogin: loggedOut || initial, now: this._player.characterTime, levels, zonesSinceLogin: [...this._zones],
-        discardRetiredCredits: () => { retired = true; },
+        discardRetiredCredits: level => { retired = loginStarts.get(level) || { earned: 0, visits: 0 }; },
         ...(resumed && !newlyNamed && { resumedFrom: previousVisit ?? 0 }), ...login });
     }
-    for (const visit of endedVisits) if (!retired && sameOwner(visit.player)) this.emit('visits-ended', visit);
+    for (const visit of endedVisits.slice(retired?.visits || 0)) if (sameOwner(visit.player)) this.emit('visits-ended', visit);
     const here = zone || this.currentZone;
     // The page starts without a zone for every other character, also when a friend was taken for the player before.
     const wasMistaken = Boolean(before && !now && !loggedOut);
@@ -976,7 +984,7 @@ class ClientLogWatcher extends EventEmitter {
       this.emit('zone', { zone: here, initial, ...(batch.length > 1 && { batch }) });
     }
     for (const [i, { type, event }] of earned.entries()) {
-      if (retired && i < earnedBeforeLogin && sameOwner(event.characterName)) continue;
+      if (retired && i < retired.earned && sameOwner(event.characterName)) continue;
       this.emit(initial ? 'startup-book' : type, event);
     }
     // An English game is only worth a word after another language.
