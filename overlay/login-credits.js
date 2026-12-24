@@ -54,7 +54,7 @@ function progressWithoutCredits(now, before) {
  * login is over already: all of it can have been written while the app was closed.
  */
 function takeBackCredits(config, { otherPlayers, player, ...login }) {
-  const edits = config.guideEdits;
+  const edits = config.guideAssignment;
   if (edits?.owner && otherPlayers.includes(edits.owner) && edits.session === config.guideSession) {
     // Undo just the fields assigned from the queue. Other manual records and
     // the friend's own progress must survive both correction and later restarts.
@@ -84,7 +84,9 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
       }
       scopes[scope] = restored;
     }
-    const reverted = { characterProgress: { [owner]: progress }, verisiumProgressByScope: scopes, guideEdits: pending };
+    const waiting = config.guideEdits;
+    if (waiting?.session === pending.session) pending.actions = [...pending.actions, ...waiting.actions];
+    const reverted = { characterProgress: { [owner]: progress }, verisiumProgressByScope: scopes, guideEdits: pending, guideAssignment: null };
     const credits = takeBackCredits({ ...config, ...reverted, characterProgress: { ...config.characterProgress, [owner]: progress } },
       { otherPlayers, player, ...login });
     return { ...reverted, ...credits };

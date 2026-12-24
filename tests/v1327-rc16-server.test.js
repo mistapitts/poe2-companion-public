@@ -1047,3 +1047,33 @@ test('RC20 offline Shopper respects the equipped hand and scales each shield att
     assert.ok(queryOf(card.tradeUrl).filters.equipment_filters.filters.ar.min > 0);
   }
 });
+
+test('RC21 offline Shopper evaluates both hands and compound weapon names independently', async (t) => {
+  const { call } = await startHub(t);
+  for (const [name, baseType, mustKeep] of [
+    ['Spark', 'Dueling Wand', 'my weapon, offhand and amulet'],
+    ['Spark', 'Dueling Wand', 'wand and off-hand'],
+    ['Glacial Hammer', 'Warpick', 'weapon and off-hand'],
+    ['Glacial Hammer', 'Hook Axe', 'my greataxe'],
+    ['Lightning Arrow', 'Dualstring Bow', 'longbow'],
+    ['Raise Zombie', 'Dueling Wand', 'Keep my main hand and my sceptre'],
+  ]) {
+    const equipped = { 'Weapon 1': { baseType }, ...(name === 'Raise Zombie' && { 'Weapon 2': { baseType: 'Rattling Sceptre' } }) };
+    const build = { ...BUILD, mainSkillName: name, skills: [skill(1, name)], equipped };
+    assert.ok(cardsOf(await instantPlan(call, { build })).some((item) => /^Weapon/.test(item.slot)), name);
+    const cards = cardsOf(await instantPlan(call, { build, playstyle: { mustKeep } }));
+    assert.ok(!cards.some((item) => /^Weapon/.test(item.slot)), mustKeep);
+  }
+});
+
+test('RC21 Shopper passes the price remaining after mandatory materials to Trade', async (t) => {
+  const { net, call } = await startHub(t, WITH_AI);
+  for (const [estimatedCost, cap] of [['10 ex base (8 ex for runes)', 8],
+    ['10 ex base (8 ex if you buy the required Omen to get the finished item)', 8],
+    ['15 ex total (10 ex ring + 5 ex omen)', 15]]) {
+    net.ai = aiJson(planWith([rare('Ring 1', { estimatedCost }), rare('Boots', { estimatedCost: '4 ex' })]));
+    const plan = await instantPlan(call, { budget: '20 ex' });
+    const ring = plan.shoppingOptions.A.items.find((item) => item.slot === 'Ring 1');
+    assert.equal(queryOf(ring.tradeUrl).filters.trade_filters.filters.price.max, cap, estimatedCost);
+  }
+});

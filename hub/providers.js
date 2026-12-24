@@ -117,22 +117,35 @@ function localServerBaseUrl(rawUrl) {
   const endpoint = /\/(?:chat\/completions|models)$/i;
   if (endpoint.test(url)) {
     const root = url.replace(endpoint, '');
-    // The standard desktop ports traditionally use /v1. Try the literal root
-    // on a missing route too, since a compatible server can use either port.
-    if (/^https?:\/\/[^/]+:(?:11434|1234)$/i.test(root)) return root + '/v1';
-    return root.replace(/:11434\/api$/i, ':11434/v1');
+    // Preserve explicit proxy paths. Keep the conventional shorthand for desktop installs.
+    if (/^https?:\/\/[^/]+:1234$/i.test(root)) return root + '/v1';
+    if (!/^https?:\/\//i.test(typed) && /^https?:\/\/[^/]+:11434(?:\/api)?$/i.test(root)) return root.replace(/\/api$/i, '') + '/v1';
+    return root;
   }
-  if (/\/api(?:\/(?:chat|generate|tags))?$/i.test(url)) return url.replace(/\/api(?:\/[^/]+)?$/i, '/v1');
-  if (/^https?:\/\/[^/]+$/i.test(url) || /\/ollama$/i.test(url)) return url + '/v1';
+  if (/^https?:\/\/[^/]+\/api$/i.test(url) || /\/api\/(?:chat|generate|tags)$/i.test(url)) return url.replace(/\/api(?:\/[^/]+)?$/i, '/v1');
+  if (/^https?:\/\/[^/]+$/i.test(url)) return url + '/v1';
   return url;
 }
 
 function explicitLocalFallback(raw, base) {
   const literal = String(raw || '').trim().replace(/\/+$/, '');
-  if (!/\/(?:models|chat\/completions)$/i.test(literal)) return '';
+  if (!/\/(?:models|chat\/completions|ollama|api)$/i.test(literal)) return '';
   const root = literal.replace(/\/(?:models|chat\/completions)$/i, '');
   const url = /^https?:\/\//i.test(root) ? root : 'http://' + root;
-  return base === url + '/v1' ? url : '';
+  if (base !== url) return url;
+  if (/\/v1$/i.test(base)) return '';
+  return base.replace(/\/api$/i, '') + '/v1';
+}
+
+function missingLocalRoute(status, detail = '') {
+  if (status !== 404 || /model[_ -]not[_ -]found|\bmodel\b.*\bnot found\b/i.test(detail)) return false;
+  let message = detail.trim();
+  try {
+    const body = JSON.parse(message);
+    message = String(body?.error?.message || body?.error || body?.detail || body?.message || message);
+  } catch {}
+  return !message || /^(?:missing|(?:404[: ]*)?(?:(?:page|route|endpoint|path) )?not found)[.!]?$/i.test(message)
+    || /cannot (?:post|get) \/|(?:unknown|missing|invalid) (?:route|endpoint)|<title>404/i.test(message);
 }
 
 // Node's fetch gives up when a reply takes longer than five minutes. Slow local models and high effort levels need more.
@@ -338,7 +351,13 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
     try {
       let res = await fetchImpl(base + '/models', { headers });
       const alternate = explicitLocalFallback(baseUrl, base);
-      if (res.status === 404 && alternate) res = await fetchImpl(alternate + '/models', { headers });
+      for (const next of [alternate, '']) {
+        if (res.status !== 404) break;
+        const detail = await res.text();
+        if (!missingLocalRoute(res.status, detail)) throw Object.assign(new Error(detail), { localError: true });
+        if (!next) break;
+        res = await fetchImpl(next + '/models', { headers });
+      }
       if (res.ok) {
         const data = await res.json();
         const rows = data.data || data.models || [];
@@ -349,7 +368,8 @@ async function fetchAvailableModels({ provider, apiKey = '', baseUrl = '', fetch
           });
         }
       }
-    } catch {
+    } catch (err) {
+      if (err.localError) throw err;
       // Fall back to Ollama native /api/tags
     }
     const nativeBase = base.replace(/\/v1$/i, '');
@@ -664,7 +684,7 @@ async function callAiProvider({
   try {
     data = await requestReply(meta, request);
   } catch (err) {
-    const alternate = provider === 'ollama' && err.status === 404 && explicitLocalFallback(baseUrl, localServerBaseUrl(baseUrl));
+    const alternate = provider === 'ollama' && missingLocalRoute(err.status, err.detail) && explicitLocalFallback(baseUrl, localServerBaseUrl(baseUrl));
     if (alternate) {
       data = await requestReply(meta, { ...request, url: alternate + '/chat/completions' });
     } else {

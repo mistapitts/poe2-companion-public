@@ -700,7 +700,13 @@
     let drawerRequest = 0;
     let drawerNeedsRefresh = false;
     let drawerResult = null;
-    async function openBuildPlannerExportDrawer() {
+    const selectionKey = () => JSON.stringify(Object.values(bState.exportSelections).map((map) => [...map]));
+    function clearDrawerResult() {
+      drawerResult = null;
+      if ($('build-exp-status')) $('build-exp-status').textContent = '';
+      $('build-exp-skipped')?.classList.add('hidden');
+    }
+    async function openBuildPlannerExportDrawer(afterSave = false) {
       if (bState.exportingBuild) {
         drawerNeedsRefresh = true;
         return;
@@ -717,6 +723,7 @@
       const drawerChar = bState.build.characterName;
       const updating = !drawer.classList.contains('hidden');
       if (!updating || drawerResult?.character !== drawerChar) drawerResult = null;
+      if (drawerResult && !afterSave && drawerResult.selection !== selectionKey()) clearDrawerResult();
       const result = drawerResult;
       const total = getExportSelectionCount();
       const summaryBits = [];
@@ -837,7 +844,7 @@
         <div id="build-exp-skipped" class="shopper-notice-bar hidden"></div>
       `;
 
-      if (result) {
+      if (result && result === drawerResult) {
         $('build-exp-status').textContent = result.status;
         $('build-exp-skipped').innerHTML = result.skipped;
         $('build-exp-skipped').classList.toggle('hidden', !result.skipped);
@@ -846,6 +853,7 @@
 
       drawer.querySelectorAll('.build-exp-sup-target-select').forEach((sel) => {
         sel.addEventListener('change', () => {
+          clearDrawerResult();
           const sup = s.supports.get(sel.dataset.supKey || '');
           if (sup) {
             const rawVal = String(sel.value || '');
@@ -861,8 +869,11 @@
           }
         });
       });
+      $('build-exp-existing-select')?.addEventListener('change', clearDrawerResult);
+      $('build-exp-new-name')?.addEventListener('input', clearDrawerResult);
       drawer.querySelectorAll('input[name="build-exp-mode"]').forEach((r) => {
         r.addEventListener('change', () => {
+          clearDrawerResult();
           const isMerge = r.value === 'merge' && r.checked;
           $('build-exp-new-row')?.classList.toggle('hidden', isMerge);
           $('build-exp-merge-row')?.classList.toggle('hidden', !isMerge);
@@ -900,6 +911,7 @@
         }
         ++drawerRequest; // Invalidate pending file lists so they cannot detach the save result.
         drawerResult = null;
+        const selection = selectionKey();
         bState.exportingBuild = true;
         $('build-exp-save-btn').disabled = true;
         skippedEl?.classList.add('hidden');
@@ -957,11 +969,11 @@
           bState.exportingBuild = false;
           if (!drawer.classList.contains('hidden') && bState.build?.characterName === drawerChar) {
             drawerResult = {
-              character: drawerChar,
+              character: drawerChar, selection,
               status: statusEl?.textContent || '',
               skipped: skippedEl && !skippedEl.classList.contains('hidden') ? skippedEl.innerHTML : '',
             };
-            if (drawerNeedsRefresh) await openBuildPlannerExportDrawer();
+            if (drawerNeedsRefresh) await openBuildPlannerExportDrawer(true);
           }
           if ($('build-exp-save-btn')) $('build-exp-save-btn').disabled = false;
         }
@@ -6158,7 +6170,7 @@
         // Properties read "Name: value" and advanced copies add "{ Prefix Modifier ... }" lines. Neither is a modifier.
         const mods = lines.filter((l) => /[+\d%]/.test(l) && !/^\{|^[A-Z][A-Za-z ]*:/.test(l));
         const explicitCount = mods.filter((l) => !/\((?:implicit|rune|enchant)\)$/i.test(l)).length;
-        const canAddMods = rarity === 'rare' && !/^(?:(?:Twice )?Corrupted|Mirrored|Sanctified|Unidentified)$/im.test(text);
+        const canAddMods = rarity === 'rare' && !/^(?:(?:Twice )?Corrupted|Mirrored|Sanctified|Unmodifiable|Unidentified)$/im.test(text);
         const nextBuild = {
           ...origBuild,
           equipped: {
@@ -6175,6 +6187,7 @@
               runes: [],
               corrupted: /\bCorrupted\b/i.test(text),
               mirrored: /^Mirrored$/im.test(text),
+              unmodifiable: /^Unmodifiable$/im.test(text),
               sanctified: /^Sanctified$/im.test(text),
             },
           },

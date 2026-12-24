@@ -1125,6 +1125,15 @@ function countHybridLines(lines) {
     if (!choices) continue;
     let length = 1;
     for (const signature of choices) {
+      // Two independent flat resources or flat and percentage defence are
+      // indistinguishable from a pair in plain custom text. Only join these
+      // with explicit paired-mod evidence, never promise a spare slot on a guess.
+      if (!lines[i].kind && signature.length === 2) {
+        const [flat, second] = signature;
+        const resourcePair = flat === 'to maximum life' && second === 'to maximum mana';
+        const sameDefence = flat.startsWith('to ') && second === 'increased ' + flat.replace(/^to (?:maximum )?/, '');
+        if (resourcePair || sameDefence) continue;
+      }
       if (signature.length > length && signature.every((text, j) =>
         lines[i + j]?.kind === lines[i].kind && lines[i + j]?.text === text)) length = signature.length;
     }
@@ -1515,14 +1524,14 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const jewels = [];
   const flasks = [];
   const charms = [];
-  const seenJewelItemIds = new Set();
+  const seenJewelSockets = new Set();
   const slotSource = activeXmlSet(itemsNode, 'ItemSet', itemsNode?.attrs.activeItemSet) || itemsNode;
   for (const { attrs: sla } of xmlChildren(slotSource, 'Slot')) {
     if (!sla.name || !sla.itemId || sla.itemId === '0') continue;
     const item = itemsById.get(sla.itemId);
     if (!item) continue;
     if (/jewel/i.test(sla.name)) {
-      seenJewelItemIds.add(sla.itemId);
+      seenJewelSockets.add(sla.name.match(/\d+$/)?.[0]);
       jewels.push({ slot: sla.name, ...item });
     } else if (/flask/i.test(sla.name)) {
       flasks.push({ slot: sla.name, ...item });
@@ -1537,10 +1546,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   for (const sock of jewelSocketMap) {
     if (!sock.itemId || sock.itemId === '0') continue;
     if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId)) continue;
-    if (seenJewelItemIds.has(sock.itemId)) continue;
+    if (seenJewelSockets.has(sock.nodeId)) continue;
     const jItem = itemsById.get(sock.itemId);
     if (jItem) {
-      seenJewelItemIds.add(sock.itemId);
+      seenJewelSockets.add(sock.nodeId);
       jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...jItem });
     }
   }
@@ -1587,10 +1596,19 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const activeWeaponSet = Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1);
   // PoB selects the active set even if both hands are empty, unless the
   // measured group explicitly excludes it. Shopping can infer a weapon separately.
-  const allowedSets = mainSkillGroup?.weaponSets || [];
-  const measuredSet = allowedSets.includes(activeWeaponSet) ? activeWeaponSet : allowedSets[0] || activeWeaponSet;
+  const available = (set) => set !== 3 || passiveSet.has('50042'); // Manifold Master
+  const allowedSets = (mainSkillGroup?.weaponSets || []).filter(available);
+  const selected = available(activeWeaponSet) ? activeWeaponSet : 1;
+  const measuredSet = allowedSets.includes(selected) ? selected : allowedSets[0] || selected;
   const wornMods = [...Object.values(equipped), ...jewels].filter(({ slot }) => !/^Weapon /.test(slot)
     || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet).flatMap((item) => [...item.mods, ...item.runes]);
+  // Unconditional player caps on the 1.0 tree. Anoints and tree allocations
+  // grant the same passive only once. Conditional bonuses require PoB's stats.
+  for (const [id, name, element] of [['9928', 'Embracing Frost', 'Cold'], ['56988', 'Electric Blood', 'Lightning']]) {
+    if (passiveSet.has(id) || wornMods.some((line) => line.toLowerCase() === 'allocates ' + name.toLowerCase())) {
+      wornMods.push('+1% to Maximum ' + element + ' Resistance');
+    }
+  }
   const resistanceCap = (element) => {
     const value = Number(stats[element + 'Resist']);
     if (Number(stats[element + 'ResistOverCap']) > 0) return Math.round(value);
@@ -3330,7 +3348,7 @@ function readCostParts(raw) {
   const text = plainNumbers(raw);
   const cuts = [];
   // Next to the usual signs, a crafting cost is often only set apart: "10 ex, 30 ex crafting" or "10 ex (30 ex craft)".
-  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omens?|essences?|craft)\b)|\((?=[^()]{0,50}\b(?:omens?|essences?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
+  for (const m of text.matchAll(/\+|&|\bplus\b|\band\b|[,;](?=\s*~?[\d.]+\s*[a-z]+\s+(?:for|base|omens?|essences?|runes?|craft)\b)|\((?=[^()]*\b(?:omens?|essences?|runes?)\b)|[,;(](?!\s*(?:no|without)\b)(?=[^,;+()]{0,30}\bcraft)/gi)) {
     const rest = text.slice(m.index + m[0].length);
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
@@ -3396,12 +3414,17 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   /** "15 ex (10 ex base + 5 ex craft)" only explains the first price. */
   const withoutBreakdown = (text) => text.replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
     const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
-    if (/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|crafting)\b/i.test(inner) && !/\d/.test(inner)) return '';
-    if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\b.*\b(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
+    const positive = inner.replace(/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|runes?|crafting)\b(?:\s+(?:needed|required))?\s*[,;]?\s*(?:but\s+)?/i, '');
+    if (positive !== inner) return positive ? ' (' + positive + ')' : '';
+    // The purchase itself has to be the finished item, not an ingredient used to finish it.
+    if (first && /\b(?:if|when)\s+(?:you\s+)?(?:buy|buying|purchas\w*)\s+(?:(?:a|an|the|already|fully|pre)[- ]+)*(?:crafted|finished|upgraded)\b/i.test(inner)) return '';
     const parts = readCostParts(inner);
     if (!first || !parts.every((part) => part.prices)) return whole;
+    const label = all.slice(0, start);
+    const describesPurchase = /\b(?:base|item|purchase)\b/i.test(inner)
+      || (!/\bbase\b/i.test(label) && parts.some((part) => !/\b(?:omens?|essences?|runes?|craft\w*)\b/i.test(part.text)));
     const isPart = /\bincl/i.test(inner) || parts.length > 1
-      && (/\bbase\b/i.test(inner) || !/\b(?:omens?|essences?|craft\w*)\b/i.test(inner))
+      && (describesPurchase || /\btotal\b/i.test(label))
       && Math.abs(sumOf(parts.map((part) => dearest(part.prices))) / inBudgetCurrency(first) - 1) < 0.02;
     return isPart ? '' : whole;
   });

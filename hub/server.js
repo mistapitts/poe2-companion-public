@@ -232,9 +232,13 @@ function isKeptSlot(build, playstyle, slot) {
     const type = weaponClassOf(item)?.[0];
     const namedHand = off ? /\boff[- ]?hand\b/ : /\bmain[- ]?hand\b/;
     if (namedHand.test(kept) || kept.includes('weapon ' + hand[1])) return true;
-    if (/\b(?:off|main)[- ]?hand\b|\bweapon [12]\b/.test(kept)) return false;
+    // Remove the other hand's label without discarding a second item.
+    kept = kept.replace(/\b(?:off|main)[- ]?hand(?:\s+weapon)?\b|\bweapon [12]\b/g, ' ');
     if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
+    if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;
+    if (type === 'axe' && /\b\w*axes?\b/.test(kept)) return true;
+    if (type === 'sword' && /\b\w*swords?\b/.test(kept)) return true;
     if (off && /\b(?:shield|buckler)s?\b/.test(kept) && (!type || type === 'shield')) return true;
     if (type === 'mace' && /\b\w*(?:mace|hammer|maul)s?\b/.test(kept)) return true;
     if (type?.endsWith('staff') && /\b\w*(?:staffs?|staves)\b/.test(kept)) return true;
@@ -1013,6 +1017,7 @@ function createLocalHubServer({
 
     try {
       const characterName = typeof req.body?.characterName === 'string' ? req.body.characterName.trim() : '';
+      const lookupName = characterName || String(req.body?.lookupCharacterName || '').trim();
       const effectiveQuery = String(question || '').trim();
       const { shots: shotList, error: shotError } = readScreenshots(req.body);
       if (shotError) return res.status(400).json({ error: shotError });
@@ -1020,7 +1025,7 @@ function createLocalHubServer({
       // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
       if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
         const hits = typeof kb?.selectAutoAnswerHits === 'function'
-          ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName })
+          ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName: lookupName })
           : [];
         if (hits.length) {
           return res.json({ ok: true, ...kb.formatAutoAnswerResponse(hits, effectiveQuery) });
@@ -1061,7 +1066,7 @@ function createLocalHubServer({
         question,
         zone,
         buildCard,
-        characterName,
+        characterName: lookupName,
         itemText,
         screenshotBase64: primaryShot,
         screenshots: shotList,

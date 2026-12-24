@@ -383,7 +383,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   const targetChar = String(characterName || '').trim().toLowerCase();
   const filterByChar = Boolean(targetChar) && (onlyMatchingCharacter === null || Boolean(onlyMatchingCharacter));
   const detected = {};
-  let history, historyOwner;
+  let history, historyOwner, historyLevel;
   const visitedSet = new Set();
   const player = new CharacterTracker({ lastKnown: characterName, isOwn: (name) => name.toLowerCase() === targetChar });
   let zone = '';
@@ -479,10 +479,10 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
             && named.every((login) => login.playedName.toLowerCase() === owner)) {
           historyOwner = named[0].playedName;
           history = {};
-          let level = 0;
+          historyLevel = 0;
           for (const login of named) {
-            if (login.levels[0] < level) history = {};
-            level = login.levels.at(-1);
+            if (login.levels[0] < historyLevel) history = {};
+            historyLevel = login.levels.at(-1);
             for (const { ids, ...find } of login.finds) {
               for (const id of ids) mergeEntryStatus(history, id, { ...find, source: 'clientlog', character: historyOwner });
             }
@@ -502,7 +502,7 @@ async function scanClientLogForVerisium(filePath, { characterName = '', onlyMatc
   return {
     ok: true,
     detected,
-    ...(history && { history, historyOwner }),
+    ...(history && { history, historyOwner, historyLevel }),
     visitedZones: Array.from(visitedSet),
     scannedLines,
     filteredByCharacter: filterByChar,

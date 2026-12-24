@@ -390,6 +390,8 @@ function applyConfigPatch(current, patch) {
   const next = {
     ...current,
     ...patch,
+    ...(patch.autoStartWithPoe2 !== undefined && Boolean(patch.autoStartWithPoe2) !== Boolean(current.autoStartWithPoe2)
+      ? { autoStartPending: true } : {}),
     hotkeys: { ...current.hotkeys, ...(patch.hotkeys || {}) },
     quickChatHotkeys: patch.quickChatHotkeys !== undefined ? patch.quickChatHotkeys : current.quickChatHotkeys,
     zoneGuideOptions: { ...current.zoneGuideOptions, ...(patch.zoneGuideOptions || {}) },
@@ -1690,8 +1692,9 @@ function syncSavedSettings(cfg, checkPortable = false, quitting = false) {
     logWatcher.setPath(cfg.clientLogPath);
   }
   const enabled = Boolean(cfg.autoStartWithPoe2);
-  if (enabled !== appliedAutoStart) {
+  if (enabled !== appliedAutoStart || cfg.autoStartPending) {
     if (!applyAutoStartSetting(enabled)) return;
+    if (cfg.autoStartPending) saveClientConfig({ autoStartPending: false });
     if (!quitting) updateTrayStatusMenu();
   } else if (portableRefreshPending && enabled) {
     if (!applyAutoStartSetting(true, true)) return;
@@ -1881,7 +1884,6 @@ async function initializeAcceptedServices(cfg) {
   warmPobDiscoveryCache();
 
   logWatcher = new ClientLogWatcher(cfg.clientLogPath, () => winInput.getPoe2ExecutablePath(), {
-    guideEdits: () => loadClientConfig().guideEdits,
     lastCharacter: () => loadClientConfig().autoCharacter?.name || '',
     isOwnCharacter: (name) => pobBridge.hasSavedBuildOf(name),
     collectedRewards: (name) => new Map(Object.entries(loadClientConfig().characterProgress)).get(name.toLowerCase())?.checkedRewards || [],
@@ -1919,8 +1921,12 @@ async function initializeAcceptedServices(cfg) {
   });
   const guideSessionPatch = () => {
     const guideSession = logWatcher.guideSession;
-    const edits = loadClientConfig().guideEdits;
-    return { guideSession, ...(edits && edits.session !== guideSession ? { guideEdits: null } : {}) };
+    const { guideEdits, guideAssignment } = loadClientConfig();
+    // A missing or locked file is not proof of another login.
+    return { guideSession,
+      ...(guideSession && guideEdits && guideEdits.session !== guideSession ? { guideEdits: null } : {}),
+      ...(guideSession && guideAssignment && guideAssignment.session !== guideSession ? { guideAssignment: null } : {}),
+    };
   };
   logWatcher.on('character-reset', ({ path: nextPath, reason, initial = false, otherPlayers = [], strangers = [], since = '' }) => {
     diagLog?.record('log', 'char:reset', { hasLogPath: Boolean(nextPath), reason });
@@ -1954,6 +1960,10 @@ async function initializeAcceptedServices(cfg) {
     if (startedOver) {
       diagLog?.record('log', 'char:started-over', { level: ch.level });
       pobBridge.setAsideEarlierCharacter(ch.name, ch.level, lastSeen);
+      const { guideEdits, guideAssignment } = loadClientConfig();
+      const owner = ch.name.toLowerCase();
+      if (guideEdits) levelPatch.guideEdits = { ...guideEdits, actions: guideEdits.actions.filter((a) => a.onlyOwner !== owner) };
+      if (guideAssignment?.owner === owner) levelPatch.guideAssignment = null;
     }
     const cfgNow = Object.keys(levelPatch).length ? saveClientConfig(levelPatch) : loadClientConfig();
     const { autoCharacter, characterBefore } = cfgNow;
@@ -2142,8 +2152,18 @@ function registerAcceptedRuntimeIpc() {
     saveClientConfig({ verisiumDialogueNoticeDismissed: true });
     return buildDialogueStatusPayload();
   });
-  ipcMain.handle('verisium:merge', (_e, { scopeKey = 'default|all', incoming = {} } = {}) => {
+  ipcMain.handle('verisium:merge', (_e, { scopeKey = 'default|all', incoming = {}, session } = {}) => {
     const curCfg = loadClientConfig();
+    // A Tome belongs to the player even if the log corrects a party name
+    // after OCR has already finished. Keep the same undo data as a pending scan.
+    if (session && session === logWatcher?.guideSession && logWatcher.character
+        && Object.values(incoming).some((record) => record?.source === 'tome-ocr')) {
+      const name = logWatcher.character.name;
+      const key = scopeKey.split('|')[0] + '|' + getVerisiumScopeKey('', name).split('|')[1];
+      const assignment = assignGuideEdits(curCfg, { session, actions: [{ scopeKey: key, incoming }] }, name, null, session);
+      const saved = saveClientConfig({ ...assignment, guideEdits: curCfg.guideEdits });
+      return { ok: true, scopeKey: key, progress: readVerisiumScope(saved, key), clientConfig: saved };
+    }
     const safeKey = String(scopeKey || getVerisiumScopeKey()).slice(0, 96);
     const isOtherPlayers = [...otherPlayersOfLogin].some((name) => isVerisiumScopeOf(safeKey, name));
     const merged = mergeVerisiumMaps(readVerisiumScope(curCfg, safeKey), isOtherPlayers ? withoutLogRecords(incoming) : incoming);
@@ -2244,7 +2264,14 @@ function registerAcceptedRuntimeIpc() {
     if (otherPlayersOfLogin.has(safeKey) && !isFromPlayerOrPob) return { ok: true, charKey: safeKey, entry: prev, clientConfig: curCfg };
 
     const nextEntry = applyProgressPatch(prev, patch);
-    const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry } });
+    const assigned = curCfg.guideAssignment;
+    const id = patch.manualToggle?.rewardId;
+    const update = id && assigned?.owner === safeKey && assigned.session === logWatcher.guideSession
+      && assigned.actions.some((a) => a.patch?.manualToggle?.rewardId === id);
+    const saved = saveClientConfig({ characterProgress: { [safeKey]: nextEntry },
+      ...(update && { guideAssignment: { ...assigned, actions: assigned.actions.map((a) =>
+        a.patch?.manualToggle?.rewardId === id ? { patch } : a) } }),
+    });
     return { ok: true, charKey: safeKey, entry: nextEntry, clientConfig: saved };
   });
   function toggleRecord(cur, entryId, checked, reset) {
@@ -2261,20 +2288,25 @@ function registerAcceptedRuntimeIpc() {
   // A second level-up or an old renderer cannot apply the same relative move twice.
   ipcMain.handle('guide:claim-edits', (_e, { session, name, questPatch }) => {
     const cfg = loadClientConfig();
-    const edits = cfg.guideEdits;
+    const assignment = assignGuideEdits(cfg, cfg.guideEdits, name, questPatch, session);
+    return assignment ? saveClientConfig(assignment) : cfg;
+  });
+
+  function assignGuideEdits(cfg, edits, name, questPatch, session) {
     const owner = String(name).trim().toLowerCase();
-    if (!edits || edits.owner || edits.session !== session || session !== logWatcher.guideSession
-        || owner !== logWatcher.character?.name.toLowerCase()) return cfg;
+    if (!edits || edits.session !== session || session !== logWatcher.guideSession
+        || owner !== logWatcher.character?.name.toLowerCase()) return null;
+    const previous = cfg.guideAssignment?.session === session && cfg.guideAssignment.owner === owner ? cfg.guideAssignment : null;
     const scopes = { ...cfg.verisiumProgressByScope };
     let progress = cfg.characterProgress[owner];
-    const before = { progress: progress || null, scopes: {} };
+    const before = previous?.before || { progress: progress || null, scopes: {} };
     for (const action of edits.actions) {
       if (action.moves || action.patch) {
         progress = applyProgressPatch(progress || {}, action.moves ? questPatch : action.patch);
         continue;
       }
       const scope = action.scopeKey.split('|')[0] + '|' + getVerisiumScopeKey('', owner).split('|')[1];
-      if (action.onlyOwner && action.onlyOwner !== owner) continue;
+      if (action.onlyOwner && (action.onlyOwner !== owner || action.historyLevel > logWatcher.character.level)) continue;
       const records = readVerisiumScope({ ...cfg, verisiumProgressByScope: scopes }, scope);
       before.scopes[scope] ||= {};
       for (const id of action.incoming ? Object.keys(action.incoming) : [action.entryId]) {
@@ -2288,12 +2320,13 @@ function registerAcceptedRuntimeIpc() {
         scopes[scope] = records;
       }
     }
-    return saveClientConfig({
-      guideEdits: { ...edits, owner, before },
+    return {
+      guideEdits: null,
+      guideAssignment: { session, owner, before, actions: [...(previous?.actions || []), ...edits.actions] },
       ...(progress && { characterProgress: { [owner]: progress } }),
       verisiumProgressByScope: scopes,
-    });
-  });
+    };
+  }
   ipcMain.handle('verisium:toggle', (_e, { scopeKey = 'default|all', entryId = '', checked = false, reset = false } = {}) => {
     if (!entryId) return { ok: false, error: 'Missing entryId' };
     const curCfg = loadClientConfig();
@@ -2414,9 +2447,14 @@ function registerAcceptedRuntimeIpc() {
       safePatch.autoCheckUpdatesAndGuides = safePatch.autoCheckUpdatesAndGuides === true;
     }
     const prevCfg = loadClientConfig();
-    if (safePatch.guideEdits && (safePatch.guideEdits.session !== logWatcher?.guideSession
-        || prevCfg.guideEdits?.owner)) delete safePatch.guideEdits;
-    if (safePatch.guideEdits) safePatch.guideEdits.through = logWatcher.completeOffset;
+    if (safePatch.guideEdits) {
+      const edits = safePatch.guideEdits;
+      if (!edits.session || edits.session !== logWatcher?.guideSession) delete safePatch.guideEdits;
+      else if (logWatcher.character && !edits.actions.some((action) => action.moves)) {
+        // The level-up may have overtaken the checkbox IPC. There may never be another.
+        Object.assign(safePatch, assignGuideEdits(prevCfg, edits, logWatcher.character.name, null, edits.session));
+      }
+    }
     if (safePatch.hotkeys) Object.assign(safePatch, readAskHotkeys(safePatch.hotkeys, prevCfg.askHotkeysCustomized));
     const next = saveClientConfig(safePatch);
     if (configFile.hasPendingWrite() || readClientConfig().isUnread) {

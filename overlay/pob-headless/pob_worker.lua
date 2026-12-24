@@ -210,6 +210,14 @@ local function isSupportGem(gemData)
   return gemData ~= nil and gemData.grantedEffect ~= nil and gemData.grantedEffect.support == true
 end
 
+local function triggerOf(grp)
+  for _, gem in ipairs(grp.gemList or {}) do
+    local effect = gem.gemData and gem.gemData.grantedEffect
+    local types = effect and effect.skillTypes or {}
+    if gem.enabled ~= false and effect and not effect.support and (types[SkillType.Meta] or types[SkillType.TriggersOtherSkill]) then return gem end
+  end
+end
+
 local function hasActiveGem(grp)
   for _, gem in ipairs(grp.gemList or {}) do
     if gem.enabled ~= false and gem.gemData and not isSupportGem(gem.gemData) then return true end
@@ -590,6 +598,7 @@ local MAX_TARGET_GROUPS = 4
 local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
   local list = {}
   local leftOut = {}
+  local named = {}
   local seen = {}
   local sgList = build.skillsTab.socketGroupList
   if #sgList == 0 then return list, leftOut end
@@ -602,19 +611,31 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         table.insert(leftOut, (tonumber(rawEntry) and "Skill group " or "") .. tostring(rawEntry) .. " is not in this build")
       elseif not seen[gIdx] then
         seen[gIdx] = true
-        if grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
+        local selected
+        if not tonumber(rawEntry) then
+          for _, gem in ipairs(grp.gemList) do
+            if gem.gemData and not isSupportGem(gem.gemData) and (gem.gemData.name or gem.nameSpec):lower() == tostring(rawEntry):lower() then
+              selected = gem
+              if gem.enabled ~= false then break end
+            end
+          end
+        end
+        if selected and selected.enabled == false and not (type(allowDisabled) == "table" and allowDisabled[selected]) then
+          table.insert(leftOut, tostring(rawEntry) .. " is switched off in this build")
+        elseif grp.enabled == false and not (allowDisabled == true or type(allowDisabled) == "table" and allowDisabled[gIdx]) then
           table.insert(leftOut, describeSkillGroup(gIdx) .. " is switched off in this build")
         elseif not hasActiveGem(grp) and not (type(allowDisabled) == "table" and allowDisabled[gIdx]) then
           table.insert(leftOut, "Path of Building 2 cannot calculate " .. describeSkillGroup(gIdx) .. ". Check that an active gem is switched on and recognised")
         elseif #list >= MAX_TARGET_GROUPS then
           table.insert(leftOut, string.format("%s, because at most %d skills are calculated at once", describeSkillGroup(gIdx), MAX_TARGET_GROUPS))
         else
+          if selected and selected ~= triggerOf(grp) then named[gIdx] = selected end
           table.insert(list, gIdx)
         end
       end
     end
     -- When explicit target groups are provided, never silently fall back to an unrelated group!
-    return list, leftOut
+    return list, leftOut, named
   end
 
   -- Fallback when no explicit selection provided: check current mainSocketGroup first; if 0 dmg, find best damaging enabled group
@@ -721,7 +742,7 @@ local function calculateInactiveGroup(grp, gIdx)
 end
 
 -- Pin the measured effect and its source gem before changing the build.
-local function pinTargetSkillGroups(targetGroups, enabling)
+local function pinTargetSkillGroups(targetGroups, enabling, named)
   local pinned = {}
   local before = { snaps = {}, pobWarnings = {} }
   for _, gIdx in ipairs(targetGroups) do
@@ -735,6 +756,17 @@ local function pinTargetSkillGroups(targetGroups, enabling)
       fullLabel, shortLabel = formatGroupSkillLabels(grp, activeIdx)
     else
       grp, activeIdx, fullLabel, shortLabel = activateBestSubSkillForGroup(gIdx)
+      local selected = named and named[gIdx]
+      if selected and selected.enabled ~= false then
+        for i, skill in ipairs(grp.displaySkillList or {}) do
+          if skill.activeEffect.srcInstance == selected then
+            grp.mainActiveSkill, grp.mainActiveSkillCalcs, activeIdx = i, i, i
+            rebuildCalcs()
+            fullLabel, shortLabel = formatGroupSkillLabels(grp, i)
+            break
+          end
+        end
+      end
     end
     if grp then
       -- A named disabled spell may share an enabled group with another spell.
@@ -813,9 +845,11 @@ local function measurePinnedGroups(pinned)
       elseif p.wasOff or not p.source or not p.measured then
         activateBestSubSkillForGroup(build.mainSocketGroup)
       else
+        local found = false
         for i, skill in ipairs(group.displaySkillList or {}) do
           local effect = skill.activeEffect
           if effect.srcInstance == p.source and effect.grantedEffect.name == p.effectName then
+            found = true
             if i ~= group.mainActiveSkill then
               group.mainActiveSkill, group.mainActiveSkillCalcs = i, i
               rebuildCalcs()
@@ -823,8 +857,9 @@ local function measurePinnedGroups(pinned)
             break
           end
         end
-        local score = extractSkillScore(build.calcsTab.mainOutput)
-        if score.rawDps < 1 and score.rawAvg < 1 and #(group.displaySkillList or {}) > 1 then
+        -- A weapon restriction or a damage prohibition can legitimately take
+        -- this exact effect to zero. Only a removed effect needs a replacement.
+        if not found and #(group.displaySkillList or {}) > 1 then
           activateBestSubSkillForGroup(build.mainSocketGroup)
         end
       end
@@ -1782,6 +1817,16 @@ end
 -- A skill holds five supports at most. How many sockets its gem has so far is not in the PoB2 data.
 local MAX_SUPPORTS = 5
 
+local function occupiedSockets(grp)
+  local trigger = triggerOf(grp)
+  local count = 0
+  for _, gem in ipairs(grp.gemList) do
+    if gem.enabled ~= false and gemInstanceName(gem) ~= "" and gem ~= trigger
+      and (trigger or isSupportGem(gem.gemData) or not gem.gemData) then count = count + 1 end
+  end
+  return count
+end
+
 -- A skill takes only one support of a family, such as the tiers of a gem.
 local function isSameFamily(a, b)
   if a.id == b.id then return true end
@@ -1836,7 +1881,7 @@ local function runSupportGemScan(calcFunc, calcBase, mechanicProfile)
     return cOk and out or nil
   end
 
-  local isFull = #currentSupports >= MAX_SUPPORTS
+  local isFull = occupiedSockets(grp) >= MAX_SUPPORTS
   local weakest, weakestPct = nil, nil
   for _, g in ipairs(isFull and worn or {}) do
     local out = calcSwap(nil, { g })
@@ -2767,14 +2812,14 @@ end
 
 -- Tests items against the loaded build and puts the worn ones back.
 local function simulateItems(entries, req)
-  local targetGroups, unapplied = resolveTargetSkillGroups(req.selectedSkillGroups)
+  local targetGroups, unapplied, named = resolveTargetSkillGroups(req.selectedSkillGroups)
   if #targetGroups == 0 and #unapplied > 0 then
     return { ok = false, error = table.concat(unapplied, "; ") .. "." }
   end
   local stateBefore, selectionBefore = wornState(), saveSkillSelectionState()
   buildChanged = true
   local test = readTestItems(entries)
-  local pinned, before = pinTargetSkillGroups(targetGroups)
+  local pinned, before = pinTargetSkillGroups(targetGroups, nil, named)
   wearTestItems(test, pinned, before, req.focusTick)
   local res = { ok = false, skippedItems = test.leftOut }
   if #test.worn > 0 then
@@ -3010,15 +3055,6 @@ local function readConfigOverrides(overrides, notes, leaveOut)
   return changes
 end
 
--- How many supports a skill holds, counted as in the Lab: those that are switched on, also one PoB2 does not know.
-local function countSupports(grp)
-  local count = 0
-  for _, g in ipairs(grp.gemList) do
-    if g.enabled ~= false and gemInstanceName(g) ~= "" and (isSupportGem(g.gemData) or not g.gemData) then count = count + 1 end
-  end
-  return count
-end
-
 -- The name of a skill in a group that does damage by itself, or nil.
 local function damageSkillOf(gems)
   for _, g in ipairs(gems) do
@@ -3234,16 +3270,17 @@ local function simulateWhatIf(req)
       local at = grp and name ~= "" and findGemInGroup(grp, name, ch.supportsOnly)
       local gem = at and grp.gemList[at]
       if grp and name == "" and grp.enabled == false and hasActiveGem(grp) then
-        enable[target] = true
+        enable[target] = enable[target] or true
       elseif gem and gem.enabled == false and gem.gemData and not isSupportGem(gem.gemData) then
-        enable[target] = true
+        enable[gem] = true
+        enable[target] = enable[target] or true
         for _, selected in ipairs(wantedGroups or {}) do
           if trimmed(selected):lower() == name:lower() and damageSkillOf({ gem }) then enable[target] = gem end
         end
       end
     end
   end
-  local targetGroups, unapplied = resolveTargetSkillGroups(wantedGroups, enable)
+  local targetGroups, unapplied, named = resolveTargetSkillGroups(wantedGroups, enable)
   if #targetGroups == 0 and #unapplied > 0 then
     return { ok = false, error = table.concat(unapplied, "; ") .. "." }
   end
@@ -3254,7 +3291,7 @@ local function simulateWhatIf(req)
     or trimmed(req.itemText) ~= "" and { { slot = req.slot, itemText = req.itemText } } or {}
   buildChanged = true
   local test = readTestItems(entries)
-  local pinned, before = pinTargetSkillGroups(targetGroups, enable)
+  local pinned, before = pinTargetSkillGroups(targetGroups, enable, named)
 
   local configChanges = readConfigOverrides(type(req.configOverrides) == "table" and req.configOverrides or {}, notes, leaveOut)
   for k, v in pairs(configChanges) do build.configTab.input[k] = v end
@@ -3282,10 +3319,11 @@ local function simulateWhatIf(req)
   end
   for grp in pairs(changedGroups) do
     build.skillsTab:ProcessSocketGroup(grp)
-    local supports = countSupports(grp)
+    local supports = occupiedSockets(grp)
     if supports > MAX_SUPPORTS then
       test.tooManySupports = true
-      table.insert(test.warnings, string.format("%s has %d supports now, but a skill can hold only %d", describeSkillGroup(socketGroupIndexOf(grp)), supports, MAX_SUPPORTS))
+      local kind = triggerOf(grp) and "socketed gems" or "supports"
+      table.insert(test.warnings, string.format("%s has %d %s now, but a skill can hold only %d", describeSkillGroup(socketGroupIndexOf(grp)), supports, kind, MAX_SUPPORTS))
     end
   end
 
@@ -3682,20 +3720,19 @@ local function exportPoe2BuildPayload(req)
   end
   -- The .build importer sockets every support_skills entry, including active
   -- spells inside a trigger. The stock exporter emits only support gems there.
+  local function activeGemText(gem)
+    if gem.note and gem.note ~= "" then return gem.note end
+    if num(gem.level, 0) <= 0 then return nil end
+    return "Level " .. gem.level .. (num(gem.quality, 0) > 0 and ", " .. gem.quality .. "% Quality" or "")
+  end
   local function includeTriggeredGems(entry, grp)
-    local trigger
-    for _, gem in ipairs(grp.gemList) do
-      local types = gem.gemData.grantedEffect and gem.gemData.grantedEffect.skillTypes or {}
-      if gem.enabled ~= false and (types[SkillType.Meta] or types[SkillType.TriggersOtherSkill]) then
-        trigger = gem
-        break
-      end
-    end
-    if not trigger or trigger.gemData.gameId ~= entry.id then return end
+    local trigger = triggerOf(grp)
+    if not trigger or not trigger.gemData.gameId then return end
+    entry.id, entry.additional_text = trigger.gemData.gameId, activeGemText(trigger)
     local sockets = {}
     for _, gem in ipairs(grp.gemList) do
       if gem ~= trigger and gem.enabled ~= false and not isSupportGem(gem.gemData) and gem.gemData.gameId then
-        table.insert(sockets, gem.gemData.gameId)
+        table.insert(sockets, { id = gem.gemData.gameId, additional_text = activeGemText(gem) })
       end
     end
     if #sockets > 0 then
@@ -3711,6 +3748,7 @@ local function exportPoe2BuildPayload(req)
       local entry = baseObj.skills[exportedCount]
       if entry and entry.id == gid then
         includeTriggeredGems(entry, grp)
+        gid = entry.id
       end
       entriesPerId[gid] = (entriesPerId[gid] or 0) + 1
       exportedByGroup[grpIdx] = { group = grp, id = gid, occurrence = entriesPerId[gid] }

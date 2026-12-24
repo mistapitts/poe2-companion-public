@@ -123,9 +123,11 @@ function findTargetSkill(skills, { skillId, label, group, occurrence }) {
 // A final addition must start after every earlier phase, and after its last prerequisite starts.
 function finalPhase(list, parent) {
   const entries = listOf(list);
-  const last = Number(parent?.level_interval?.[1]) || entries.reduce((max, p) =>
-    Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
-  if (!last) return null;
+  const limit = Number(parent?.level_interval?.[1]);
+  const finite = entries.reduce((max, p) => Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
+  const open = entries.some((p) => !p?.level_interval?.[1]);
+  if (!limit && !finite && !entries.some((p) => p?.level_interval?.[0] > 1)) return null;
+  const last = limit || (open || parent ? Math.max(100, finite) : finite);
   let first = Number(parent?.level_interval?.[0]) || 1;
   for (const p of entries) {
     const [start, end] = Array.isArray(p?.level_interval) ? p.level_interval : [];
@@ -137,7 +139,10 @@ function finalPhase(list, parent) {
 function finalEntries(list, parent) {
   const entries = listOf(list);
   const endLevel = (p) => Number(p?.level_interval?.[1]) || Infinity;
-  const lastLevel = finalPhase(entries, parent)?.[1] || 0;
+  // Match PoB's import rule for existing entries, independently of the
+  // interval used for additions that must last through the end of play.
+  const lastLevel = Number(parent?.level_interval?.[1]) || entries.reduce((max, p) =>
+    Math.max(max, Number(p?.level_interval?.[1]) || 0), 0);
   return entries.filter((p) => endLevel(p) >= lastLevel);
 }
 

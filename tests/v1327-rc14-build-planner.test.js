@@ -13,6 +13,7 @@ const { PatientPob2Engine } = require('./helpers/patient-engine');
 
 const SPARK = 'Metadata/Items/Gems/SkillGemSpark';
 const COMET = 'Metadata/Items/Gems/SkillGemComet';
+const TRIGGER = 'Metadata/Items/Gems/SkillGemCastOnElementalAilment';
 const FROST_BOMB = 'Metadata/Items/Gems/SkillGemFrostBomb';
 const DESTRUCTION = 'Metadata/Items/Gems/SupportGemControlledDestruction';
 
@@ -48,7 +49,10 @@ const WORKER_ANSWER = {
   mainSkillId: SPARK,
   fullBuildObj: {
     name: 'Hero', author: 'PoE2 Companion', passives: [], inventory_slots: [],
-    skills: [COMET, SPARK, FROST_BOMB, SPARK].map((id) => ({ id, additional_text: 'Level 16' })),
+    skills: [
+      { id: TRIGGER, additional_text: 'Level 16', support_skills: [{ id: COMET, additional_text: 'Level 16' }] },
+      ...[SPARK, FROST_BOMB, SPARK].map((id) => ({ id, additional_text: 'Level 16' })),
+    ],
   },
   skippedSupports: [
     { name: 'Controlled Destruction', targetSkill: 'Spark', reason: 'That skill is switched off or no longer in this build.' },
@@ -58,13 +62,13 @@ const WORKER_ANSWER = {
     passives: [], items: [],
     supports: [
       support({ target_skill_id: SPARK, target_skill_name: 'Spark', target_skill_group_index: 5, target_skill_occurrence: 2 }),
-      support({ target_skill_id: COMET, target_skill_name: 'Comet', target_skill_group_index: 2, target_skill_occurrence: 1 }),
+      support({ target_skill_id: TRIGGER, target_skill_name: 'Comet', target_skill_group_index: 2, target_skill_occurrence: 1 }),
       support({ target_skill_id: FROST_BOMB, target_skill_name: 'Frost Bomb', target_skill_occurrence: 1 }),
     ],
   },
 };
 const readBuild = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
-const supportsOf = (build) => build.skills.map((skill) => [skill.id.split('SkillGem')[1], (skill.support_skills || []).map((s) => (s.id || s).split('SupportGem')[1])]);
+const supportsOf = (build) => build.skills.map((skill) => [skill.id.split('SkillGem')[1], (skill.support_skills || []).map((s) => (s.id || s).split(/(?:Support|Skill)Gem/)[1])]);
 
 async function startExportApp(t, answer = WORKER_ANSWER) {
   const app = await startMainApp(t);
@@ -82,7 +86,7 @@ test('RC14 P1 ticked support gems reach the exported .build file on exactly the 
   assert.ok(res.filePath.startsWith(isolated.root), 'The test writes only to its own folder');
   assert.deepEqual(app.requests[0].selectedSupports, TICKED);
   assert.deepEqual(supportsOf(readBuild(res.filePath)), [
-    ['Comet', ['ControlledDestruction']], ['Spark', []], ['FrostBomb', ['ControlledDestruction']], ['Spark', ['ControlledDestruction']],
+    ['CastOnElementalAilment', ['Comet', 'ControlledDestruction']], ['Spark', []], ['FrostBomb', ['ControlledDestruction']], ['Spark', ['ControlledDestruction']],
   ], 'RC13 dropped every ticked support');
   assert.equal(res.counts.addedSupports, 3);
 });
@@ -101,12 +105,12 @@ test('RC14 adding to an existing file uses its own skills and reports what does 
   const first = await app.exportBuild({ selectedSupports: [] });
   const doc = readBuild(first.filePath);
   // The player removed the second Spark in the game and already uses the support on Comet.
-  doc.skills = [{ id: SPARK, additional_text: 'mine' }, { id: COMET, support_skills: [DESTRUCTION] }, FROST_BOMB];
+  doc.skills = [{ id: SPARK, additional_text: 'mine' }, { id: TRIGGER, support_skills: [COMET, DESTRUCTION] }, FROST_BOMB];
   fs.writeFileSync(first.filePath, JSON.stringify(doc));
 
   const res = await app.exportBuild({ mode: 'merge', targetFileName: first.fileName });
   assert.equal(res.ok, true, res.error);
-  assert.deepEqual(supportsOf(readBuild(res.filePath)), [['Spark', []], ['Comet', ['ControlledDestruction']], ['FrostBomb', ['ControlledDestruction']]]);
+  assert.deepEqual(supportsOf(readBuild(res.filePath)), [['Spark', []], ['CastOnElementalAilment', ['Comet', 'ControlledDestruction']], ['FrostBomb', ['ControlledDestruction']]]);
   assert.equal(readBuild(res.filePath).skills[0].additional_text, 'mine');
   assert.deepEqual(res.skippedSupportDetails.slice(2), [
     { name: 'Controlled Destruction', targetSkill: 'Spark', reason: 'It belongs to Spark number 2, but this file has only 1.' },

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { createHash } = require('crypto');
 const path = require('path');
 const EventEmitter = require('events');
 const { StringDecoder } = require('string_decoder');
@@ -376,14 +377,13 @@ class ClientLogWatcher extends EventEmitter {
    * `lastCharacter()` and `isOwnCharacter(name)` help to tell the player from others; see CharacterTracker.
    * `collectedRewards(name)` lists the ids of the rewards a character is known to have.
    */
-  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false, collectedRewards = () => [], guideEdits = () => null } = {}) {
+  constructor(customPath = '', getRunningExeFn = null, { lastCharacter = () => '', isOwnCharacter = () => false, collectedRewards = () => [] } = {}) {
     super();
     this.customPath = customPath;
     this.getRunningExeFn = getRunningExeFn;
     this._lastCharacter = lastCharacter;
     this._isOwnCharacter = isOwnCharacter;
     this._collectedRewards = collectedRewards;
-    this._guideEdits = guideEdits;
     this.filePath = null;
     this._lastFilePath = null;
     this.offset = 0;
@@ -399,12 +399,20 @@ class ClientLogWatcher extends EventEmitter {
     return this._player.character;
   }
 
-  // Timestamps alone collide on rapid relogs. The file and the byte position
-  // of the last character-select line stay the same across Companion restarts.
   get guideSession() {
     const file = this._fileIdentity;
-    if (!file || !(this._loginOffset || this._zones.length || this.character)) return '';
-    return [file.dev, file.ino, file.birthtimeMs, this._loginOffset].join('/');
+    if (!file || !this._boundary) return '';
+    const { end, hash } = this._boundary;
+    // A short file's header keeps growing. Only include bytes that already
+    // existed at the boundary so ordinary appends cannot change the key.
+    const head = Buffer.from(file.head, 'base64').subarray(0, end);
+    const fingerprint = createHash('sha256').update(head).update(hash).digest('hex');
+    return [file.dev, file.ino, file.birthtimeMs, end, fingerprint].join('/');
+  }
+
+  _lineBoundary(raw, end) {
+    const bytes = Buffer.from(raw + '\n');
+    return { end, length: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') };
   }
 
   get completeOffset() {
@@ -413,35 +421,34 @@ class ClientLogWatcher extends EventEmitter {
     return this.offset - pending - Buffer.byteLength(this._lineRemainder || '');
   }
 
-  // A long session can outgrow the startup tail. Check the gap since the last
-  // edit in bounded chunks, without replaying old quests, chat or notifications.
-  _resumeGuideSession(fd, tailStart) {
-    const edits = this._guideEdits();
-    if (!edits?.session || !tailStart || !Number.isSafeInteger(edits.through) || edits.through > this.offset) return;
-    const { dev, ino, birthtimeMs } = this._fileIdentity;
-    const prefix = [dev, ino, birthtimeMs, ''].join('/');
-    const savedId = String(edits.session);
-    if (!savedId.startsWith(prefix)) return;
-    const boundary = Number(savedId.slice(prefix.length));
-    if (!(boundary > 0 && boundary <= tailStart && boundary <= edits.through)) return;
-    let start = edits.through;
-    let carry = '';
-    const buf = Buffer.alloc(65536);
-    while (start < tailStart) {
-      const size = fs.readSync(fd, buf, 0, Math.min(buf.length, tailStart - start), start);
-      if (!size) return;
-      start += size;
-      const lines = (carry + buf.toString('utf8', 0, size)).split('\n');
-      carry = lines.pop();
-      if (lines.some((line) => isLoggedOut(readLogMessage(line.trimEnd()) || ''))) return;
+  // Recover only the boundary, never old level-ups or rewards. Walk backwards
+  // in blocks, retaining the split line, even when the entire tail is chat.
+  _findBoundary(fd, end) {
+    let suffix = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - 65536);
+      const block = Buffer.alloc(end - start);
+      if (fs.readSync(fd, block, 0, block.length, start) !== block.length) throw new Error('Short log read');
+      const data = Buffer.concat([block, suffix]);
+      let right = data.length;
+      while (right > 0) {
+        const left = right > 1 ? data.lastIndexOf(10, right - 2) + 1 : 0;
+        if (!left && start) break;
+        const raw = data.toString('utf8', left, right - 1);
+        if (!left || isLoggedOut(readLogMessage(raw.trimEnd()) || '')) {
+          return this._lineBoundary(raw, start + right);
+        }
+        right = left;
+      }
+      suffix = data.subarray(0, right);
+      end = start;
     }
-    this._loginOffset = boundary;
   }
 
   _forgetSession() {
     this._player = new CharacterTracker({ lastKnown: this._lastCharacter(), isOwn: this._isOwnCharacter });
     this.currentZone = '';
-    this._loginOffset = 0;
+    this._boundary = null;
     this._loginSince = ''; // when this login began, or how far back it is known
     this._lastTime = '';
     this._levelsSeen = []; // level-ups that listeners have not heard of yet
@@ -512,15 +519,11 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   _readFileHeaderFromFd(fd, size) {
-    try {
-      const len = Math.min(256, Math.max(0, Number(size || 0)));
-      if (!len) return '';
-      const buf = Buffer.alloc(len);
-      const read = fs.readSync(fd, buf, 0, len, 0);
-      return buf.subarray(0, read).toString('base64');
-    } catch {
-      return '';
-    }
+    const len = Math.min(256, Math.max(0, Number(size || 0)));
+    if (!len) return '';
+    const buf = Buffer.alloc(len);
+    if (fs.readSync(fd, buf, 0, len, 0) !== len) throw new Error('Short log read');
+    return buf.toString('base64');
   }
 
   _readFileHeaderFingerprint(filePath, size) {
@@ -580,40 +583,39 @@ class ClientLogWatcher extends EventEmitter {
   }
 
   _readTailAndParse(filePath, unnamedReason = 'startup-unverified') {
-    this._resetStreamBuffer();
-    let tail = Buffer.alloc(0);
+    let fd;
     try {
-      const fd = fs.openSync(filePath, 'r');
-      try {
-        const stat = fs.fstatSync(fd);
-        this._fileIdentity = {
-          ino: stat.ino || 0,
-          dev: stat.dev || 0,
-          birthtimeMs: Math.round(stat.birthtimeMs || 0),
-          head: this._readFileHeaderFromFd(fd, stat.size),
-        };
-        // Read last 512 KB so we still find the active zone & latest character level even after hours of alt-tabbing
-        const startPos = Math.max(0, stat.size - 524288);
-        tail = Buffer.alloc(stat.size - startPos);
-        fs.readSync(fd, tail, 0, tail.length, startPos);
-        this.offset = stat.size;
-        // Discard leading mid-line fragment when starting mid-file
-        if (startPos > 0) {
-          tail = tail.subarray(tail.indexOf(0x0a) + 1);
-          this._resumeGuideSession(fd, this.offset - tail.length);
-        }
-      } finally {
-        fs.closeSync(fd);
-      }
-      this._isTailMissing = false;
+      fd = fs.openSync(filePath, 'r');
+      const stat = fs.fstatSync(fd);
+      this._loadTail(fd, stat, this._readFileHeaderFromFd(fd, stat.size), unnamedReason);
     } catch {
-      tail = Buffer.alloc(0);
-      this.offset = 0;
-      this._fileIdentity = null;
-      // Whatever is in the file now was written before the app looked at it, also when it can only be read later.
       this._isTailMissing = true;
+      if (unnamedReason) this.emit('character-reset', { path: filePath, reason: unnamedReason, initial: true });
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
-    this._feedBuffer(tail, true, unnamedReason);
+  }
+
+  _loadTail(fd, stat, head, reason) {
+    const start = Math.max(0, stat.size - 524288);
+    let boundary;
+    let tail = Buffer.alloc(stat.size - start);
+    if (fs.readSync(fd, tail, 0, tail.length, start) !== tail.length) throw new Error('Short log read');
+    if (start) {
+      const newline = tail.indexOf(10);
+      if (newline >= 0) tail = tail.subarray(newline + 1);
+      if (!tail.toString().split('\n').slice(0, -1).some((line) => isLoggedOut(readLogMessage(line.trimEnd()) || ''))) {
+        boundary = this._findBoundary(fd, stat.size - tail.length);
+      }
+    }
+    // Commit the replacement only after all reads succeeded.
+    if (reason === 'replaced' || reason === 'truncated') this._forgetSession();
+    if (boundary) this._boundary = boundary;
+    this._fileIdentity = { ino: stat.ino || 0, dev: stat.dev || 0, birthtimeMs: Math.round(stat.birthtimeMs || 0), head };
+    this.offset = stat.size;
+    this._isTailMissing = false;
+    this._resetStreamBuffer();
+    this._feedBuffer(tail, true, reason);
   }
 
   async start() {
@@ -715,7 +717,7 @@ class ClientLogWatcher extends EventEmitter {
         return;
       }
       if (this._isTailMissing) {
-        this._readTailAndParse(polledPath, '');
+        this._readTailAndParse(polledPath, 'startup-unverified');
         return;
       }
 
@@ -732,10 +734,19 @@ class ClientLogWatcher extends EventEmitter {
           const hBuf = Buffer.alloc(headLen);
           const hRes = await fh.read(hBuf, 0, headLen, 0);
           if (myGen !== this._generation || this.filePath !== polledPath) return;
-          curHead = hBuf.subarray(0, hRes.bytesRead || 0).toString('base64');
+          if (hRes.bytesRead !== headLen) return false;
+          curHead = hBuf.toString('base64');
         }
-        const fileReplaced = this._isDifferentFileIdentity(this._fileIdentity, stat, curHead);
-        if (!fileReplaced && this._fileIdentity && curHead && curHead.length > String(this._fileIdentity.head || '').length) {
+        let fileReplaced = this._isDifferentFileIdentity(this._fileIdentity, stat, curHead);
+        // An in-place rewrite may retain the file ID, header and byte offsets.
+        const boundary = this._boundary;
+        if (!fileReplaced && boundary && stat.size >= this.offset && boundary.end > 256) {
+          const bytes = Buffer.alloc(boundary.length);
+          const read = await fh.read(bytes, 0, bytes.length, boundary.end - bytes.length);
+          if (myGen !== this._generation || this.filePath !== polledPath || read.bytesRead !== bytes.length) return false;
+          fileReplaced = createHash('sha256').update(bytes).digest('hex') !== boundary.hash;
+        }
+        if (!fileReplaced && this._fileIdentity && curHead && headLen > Buffer.byteLength(this._fileIdentity.head, 'base64')) {
           // Expand verified header fingerprint as an initially empty/short Client.txt grows to 256 bytes!
           this._fileIdentity = {
             ...this._fileIdentity,
@@ -743,36 +754,8 @@ class ClientLogWatcher extends EventEmitter {
           };
         }
         if (stat.size < this.offset || fileReplaced) {
-          const hadPrev = Boolean(this.character || this.currentZone || this.guideSession);
-          this._forgetSession();
-          this._fileIdentity = {
-            ino: stat.ino || 0,
-            dev: stat.dev || 0,
-            birthtimeMs: Math.round(stat.birthtimeMs || 0),
-            head: curHead,
-          };
-          this.offset = 0;
-          this._resetStreamBuffer();
-          if (hadPrev) this.emit('character-reset', { path: polledPath, reason: fileReplaced ? 'replaced' : 'truncated' });
-          if (stat.size > 0) {
-            // Read tail directly from this verified open handle through the shared streaming decoder + line buffer
-            const startPos = Math.max(0, stat.size - 524288);
-            const tBuf = Buffer.alloc(stat.size - startPos);
-            const tRes = await fh.read(tBuf, 0, tBuf.length, startPos);
-            if (myGen !== this._generation || this.filePath !== polledPath) return;
-            const nBytes = tRes.bytesRead || 0;
-            this.offset = startPos + nBytes;
-            const slice = tBuf.subarray(0, nBytes);
-            if (startPos > 0) {
-              const firstNl = slice.indexOf(0x0a);
-              if (firstNl >= 0 && firstNl + 1 < slice.length) {
-                this._feedBuffer(slice.subarray(firstNl + 1), true);
-              }
-            } else {
-              this._feedBuffer(slice, true);
-            }
-            return;
-          }
+          this._loadTail(fh.fd, stat, curHead, fileReplaced ? 'replaced' : 'truncated');
+          return;
         }
         if (stat.size === this.offset) return;
         const MAX_POLL_CHUNK_BYTES = 1024 * 1024;
@@ -810,6 +793,7 @@ class ClientLogWatcher extends EventEmitter {
 
     for (const raw of text.split('\n')) {
       byteOffset += Buffer.byteLength(raw) + 1;
+      if (raw && !this._boundary) this._boundary = this._lineBoundary(raw, byteOffset);
       const line = raw.replace(/\r$/, '');
       const message = readLogMessage(line);
       if (!message) continue;
@@ -822,7 +806,7 @@ class ClientLogWatcher extends EventEmitter {
         // Said now, because what comes next belongs to another login.
         const { notPlayingBefore: otherPlayers, playerBefore: player } = this._player;
         if (otherPlayers.length) this.emit('login-ended', { otherPlayers, strangers: this._player.strangers, player, since: this._loginSince, until: this._lastTime });
-        this._loginOffset = byteOffset;
+        this._boundary = this._lineBoundary(raw, byteOffset);
         this._loginSince = this._lastTime;
         loggedOut = true;
         resetReason = 'character-select';
