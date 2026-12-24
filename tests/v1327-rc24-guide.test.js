@@ -1241,3 +1241,113 @@ test('Startup credits books across recreation and character select, and only fre
     assert.equal(view(restart), fresh ? 'Shrike Island' : 'Volcanic Warrens');
   }
 });
+
+test('A delayed anonymous uncheck cannot reverse a newer identified check', async t => {
+  const page = await openPage(t, { clientLog: playing, config: configAt(31.5) });
+  await refresh(page, login(), enter('Volcanic Warrens'));
+  const held = page.hold('guide:click-offset');
+  const pending = uncheckPiece(page);
+  await refresh(page, levelUp('Hero', 45));
+  await tick(page, pieceId);
+  await held[0].go();
+  await pending;
+  await page.idle();
+  assert.ok(progress(page).checkedRewards.includes(pieceId));
+  assert.ok(!progress(page).uncheckedRewards.includes(pieceId));
+});
+
+test('Checkboxes survive log recovery on either side of an offset reply, including old dialogue', async t => {
+  for (const order of ['before', 'after', 'restart']) {
+    const prior = await openPage(t, { config: configAt(31.5), clientLog: logText(login(), enter('Volcanic Warrens'), levelUp('Hero', 44), matiki) });
+    const file = prior.app.logPath;
+    fs.renameSync(file, file + '.old');
+    await refresh(prior);
+    const held = prior.hold('guide:click-offset');
+    const pending = uncheckPiece(prior);
+    await tick(prior);
+    if (order === 'before') {
+      fs.copyFileSync(file + '.old', file);
+      await refresh(prior);
+    }
+    await held[0].go();
+    await pending;
+    if (order !== 'before') fs.copyFileSync(file + '.old', file);
+    const page = order === 'restart' ? await openPage(t, { config: prior.app.readConfig() }) : prior;
+    await refresh(page);
+    assert.ok(progress(page).uncheckedRewards.includes(pieceId), order);
+    assert.ok(progress(page).checkedRewards.includes('a1_crowbell_sp'), order);
+    await refresh(page, matiki);
+    assert.ok(!progress(page).uncheckedRewards.includes(pieceId), order);
+  }
+});
+
+test('A carried book in the Arena is ambiguous, and repeated handshakes keep the last played login', async t => {
+  const book = logLine(': You have received 2 Weapon Set Passive Skill Points.');
+  const page = await openPage(t, { clientLog: logText(login(), enter('Hunting Grounds'), levelUp('Hero', 44), book, login(), login(), login()) });
+  assert.equal(progress(page)?.rewardSources?.a1_crowbell_sp, 'clientlog');
+  await refresh(page, enter('Keth'), levelUp('Hero', 45), login(), enter('The Grand Arena'), levelUp('Hero', 46), book);
+  assert.ok(!progress(page).checkedRewards.includes('a5_thrax_sp'));
+});
+
+test('Only island visits after a correction invalidate a prior Arastas arrival', async t => {
+  const shrike = 'pickup_weapon_piece_shrike_island';
+  for (const restart of [false, true]) {
+    const config = configAt(34.4);
+    Object.assign(config.characterProgress.hero, { completedDialogueZones: ['Solitary Confinement', 'Volcanic Warrens'],
+      checkedRewards: [shrike], arrivedAfterIslands: true, visitedZones: ['Shrike Island', 'Arastas'] });
+    let page = await openPage(t, { config, clientLog: logText(login(), enter('Kingsmarch'), levelUp('Hero', 47)) });
+    if (restart) await refresh(page, enter('Shrike Island'));
+    await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
+    if (restart) page = await openPage(t, { config: page.app.readConfig() });
+    else await refresh(page, enter('Shrike Island'), enter('Kingsmarch'));
+    if (restart) await refresh(page, enter('Kingsmarch'));
+    await tick(page, shrike);
+    assert.equal(progress(page).arrivedAfterIslands, restart);
+  }
+});
+
+test('Embedded Trade uses the first new whisper during a gap and ignores restored history', async t => {
+  const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
+  for (const duringGap of [true, false]) {
+    const page = await openPage(t, { clientLog: playing + logText(whisper), config: { tradeBrowser: 'in-overlay' } });
+    const open = () => page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/new');
+    if (!duringGap) await open();
+    const file = page.app.logPath;
+    fs.renameSync(file, file + '.old');
+    await refresh(page);
+    if (duringGap) await open();
+    const win = page.app.windows.at(-1);
+    fs.copyFileSync(file + '.old', file);
+    if (duringGap) fs.appendFileSync(file, logText(whisper));
+    await refresh(page);
+    assert.equal(win.isDestroyed(), duringGap);
+    if (!duringGap) {
+      await refresh(page, whisper);
+      assert.ok(win.isDestroyed());
+    }
+  }
+});
+
+test('Pending Auto-Start retries a disabled registration on launch', { skip: process.platform !== 'win32' }, async t => {
+  const app = await startMainApp(t, { config: { autoStartWithPoe2: true, autoStartPending: true },
+    loginItem: { path: process.execPath, args: ['--autostart'], enabled: false, openAtLogin: true } });
+  assert.equal(app.loginSettings.at(-1)?.enabled, true);
+  assert.equal(app.readConfig().autoStartPending, false);
+});
+
+test('Trade opened without a readable log uses whisper time when the restored prefix is unrelated', async t => {
+  const opened = new Date(2026, 11, 22, 10, 1, 0).getTime();
+  t.mock.method(Date, 'now', () => opened);
+  for (const fresh of [false, true]) {
+    const page = await openPage(t, { clientLog: playing, config: { tradeBrowser: 'in-overlay' } });
+    const file = page.app.logPath;
+    fs.renameSync(file, file + '.old');
+    await refresh(page);
+    await page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/new');
+    const win = page.app.windows.at(-1);
+    const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
+    fs.writeFileSync(file, logText(whisper.replace('10:00:00', fresh ? '10:01:01' : '09:45:00')));
+    await refresh(page);
+    assert.equal(win.isDestroyed(), fresh);
+  }
+});

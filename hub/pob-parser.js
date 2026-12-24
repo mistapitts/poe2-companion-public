@@ -3431,6 +3431,7 @@ const namedUnits = String.raw`${materialName}\s*(?:(?:for\s+|,\s*)${unitPrice}${
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
 const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${materialName}\s*(?:for|at|@|\(|,)|${directUnits})`, 'gi');
 const materialUnits = new RegExp(String.raw`\b(?:${namedUnits}|${directUnits})`, 'i');
+const pricedUnits = new RegExp(materialName + '\\s*\\(\\s*' + unitPrice + perUnit + '\\s*\\)', 'gi');
 
 /**
  * Reads what a plan writes as a cost, part by part: "Free base + 50 ex crafting" is a free part and one of 50 ex. Every
@@ -3496,18 +3497,29 @@ function readCostParts(raw) {
 function costClauses(raw) {
   const priced = part => pricesInText(part, COST_CURRENCIES).length > 0;
   if (!priced(raw)) return raw;
+  const material = /\b(?:craft\w*|runes?|omens?|essences?|catalysts?|distilled|anoint\w*)\b/i;
+  const inclusive = /\b(?:(?:(?:this|price) )?includes?|including|included|incl|of which)\b\.?/i;
+  const charge = /\b(?:extra|pay(?:ing)?|needs?|requires?|on top)\b|^(?:it |also )?costs?\b/i;
   const excluded = /\b(?:not included|(?:is|are)n['’]t included|excluded|excluding|does not include|doesn['’]t include)\b/i;
   const existing = /\b(?:\d+%\s+quality from (?:[a-z'-]+\s+){0,2}catalysts?|(?:runes?|catalysts?) (?:already )?(?:socketed|applied)|(?:needs?|requires?)\s+(?:level\s+\d+|\d+\s*(?:int(?:elligence)?|dex(?:terity)?|str(?:ength)?)|no (?:catalysts?|runes?|omens?|essences?)))\b/i;
   const clauses = (text, note = false) => {
     const parts = [];
     let saving = false;
-    const pieces = text.split(/(\s*(?:[,;](?!\d)(?:\s+but\b)?|\b(?:and|but|plus)\b|\+(?=\s+\d))\s*)/i);
+    // A comma and its conjunction are one separator. Do not consume
+    // decimal commas, the plus in "4+ div", or a unit quote's quantity.
+    // A marker between two amounts starts the list even without a comma.
+    const splitAt = !note && !excluded.test(text) && text.match(inclusive);
+    if (splitAt && priced(text.slice(0, splitAt.index)) && priced(text.slice(splitAt.index))
+        && !/[,;]\s*$/.test(text.slice(0, splitAt.index))) {
+      text = text.slice(0, splitAt.index) + ', ' + text.slice(splitAt.index);
+    }
+    const pieces = text.split(/(\s*(?:[,;](?!\d)(?:\s*(?:and|but|plus)\b)?|\b(?:and|but|plus)\b|\+(?=\s+\d))\s*)/i);
     for (let i = 0; i < pieces.length; i += 2) {
       const separator = pieces[i - 1] || '';
       let part = pieces[i].trim();
       if (!part) continue;
-      const save = part.search(/\b(?:(?:you|which|to)\s+)?sav(?:es?|ings?)\b/i);
-      saving = save >= 0 || (saving && /\band\b/i.test(separator) && !/\b(?:extra|pay|needs?|requires?|on top)\b/i.test(part));
+      const save = part.search(/\b(?:(?:you|which|to)\s+)?sav(?:es?|ings?)\b(?!\s+(?:up|goal|for|towards?)\b)/i);
+      saving = save >= 0 || (saving && /\band\b/i.test(separator) && !charge.test(part));
       if (saving) part = save >= 0 ? part.slice(0, save).trim() : '';
       if (!part) continue;
       // A following unlabelled amount completes the material clause.
@@ -3518,24 +3530,44 @@ function costClauses(raw) {
         i += 2;
       }
       if (!priced(part) && existing.test(part)) continue;
+      const extra = excluded.test(part) || charge.test(part);
       if (excluded.test(part) && priced(part)) {
-        part = part.replace(excluded, (word, at) => priced(part.slice(0, at)) && priced(part.slice(at)) ? ' + extra ' : 'extra');
+        part = part.replace(excluded, (word, at) => {
+          // An explicit "base excluding X" states both components.
+          if (priced(part.slice(0, at)) && priced(part.slice(at))) return ' + ';
+          return 'extra';
+        });
       }
-      const inherits = parts.at(-1)?.included && /\band\b/i.test(separator) && !/\b(?:extra|pay|needs?|requires?|on top)\b/i.test(part);
-      const included = priced(part) && (inherits || /\b(?:included|includes?|including)\b/i.test(part)) && !excluded.test(part);
-      parts.push({ separator, part, included });
+      const component = (note || parts.length > 0) && priced(part) && material.test(part) && !extra;
+      const included = component && inclusive.test(part);
+      parts.push({ separator, part, component, included });
     }
-    const subtotal = parts.filter(p => p.included);
-    const extras = parts.filter(p => !p.included);
-    if (note && subtotal.length && extras.some(p => priced(p.part))) {
-      const materials = subtotal.map(p => p.part.replace(/\b(?:included|includes?|including)\b/i, '').trim());
-      return '(' + materials.join(' and ') + ' included) + ' + extras.map(p => p.part).join(' + ');
+    // Inclusion is a property of a contiguous list, whether its marker
+    // precedes or follows the list. An explicit new charge ends the list.
+    for (let i = 0; i < parts.length;) {
+      const start = i++;
+      if (!parts[start].component) continue;
+      while (parts[i]?.component && /,|\+|\b(?:and|plus)\b/i.test(parts[i].separator)
+          && !/^(?:incl\.?|including|includes)\s/i.test(parts[i].part)) i++;
+      if (parts.slice(start, i).some(p => p.included)) {
+        for (let j = start; j < i; j++) parts[j].included = true;
+      }
+    }
+    const first = note ? 0 : 1;
+    if (parts[first]?.included && (note ? !/\btotal\b/i.test(text) : priced(parts[0].part))) {
+      const subtotal = parts.slice(first).filter(p => p.included);
+      const extras = parts.slice(first).filter(p => !p.included);
+      const materials = subtotal.map(p => p.part.replace(inclusive, '').trim());
+      const prefix = note ? '' : parts[0].part + ' ';
+      return prefix + '(including ' + materials.join(' and ') + ')' + extras.map(p => ' + ' + p.part).join('');
     }
     const result = parts.map(({ separator, part }, i) => (i || !note && !pieces[0] ? separator : '') + part).join('');
     return note && result ? '(' + result + ')' : result;
   };
   // Keep parentheticals independent so savings cannot spill into the next charge.
-  return raw.replace(/(\b(?:not included|excluded|(?:is|are)n['’]t included))\s*\(([^()]+)\)/gi,
+  return raw.replace(pricedUnits,
+    unit => unit.replace(/\s*\(\s*/, ' at ').replace(/\)$/, ''))
+    .replace(/(\b(?:not included|excluded|(?:is|are)n['’]t included))\s*\(([^()]+)\)/gi,
     (whole, label, value) => priced(value) ? label + ' ' + value : whole)
     .split(/(\([^()]*\))/).map((part, i) => i % 2 ? clauses(part.slice(1, -1), true)
       : part.replace(/\S(?:.*\S)?/, text => clauses(text))).join('').trim();
@@ -3631,24 +3663,45 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
         const ratio = a && b && worth(b) / worth(a);
         return ratio >= 0.75 && ratio <= 1.34 && a.currency !== b.currency ? '(' + left + ')' : whole;
       });
+    // A choice between buying and making is one purchase. Prefer the
+    // breakdown when supplied, since it also prices the bare fallback.
+    const alternatives = costText.split(/,?\s+or\s+(?=[~\d.])/i);
+    const recipe = /\b(?:distilled|anoint\w*)\b/i;
+    if (alternatives.length === 2 && alternatives.every(part => pricesInText(part, COST_CURRENCIES).length)
+        && alternatives.some(part => recipe.test(part))) {
+      const breakdown = alternatives.find(part => recipe.test(part) && /[+&]|\bplus\b/i.test(part));
+      costText = breakdown || alternatives.join(', ');
+    }
+    const alternative = costText.match(/^([^,()+]+?)[,(]\s*([^,()+]+?\s+(?:already anointed|pre[- ]?anointed|with (?:the )?anoint(?:ment)?))\s*\)?$/i);
+    if (alternative) {
+      const [base, full] = alternative.slice(1).map(part => dearest(pricesInText(part, COST_CURRENCIES)));
+      const delta = base && full && inBudgetCurrency(full) - inBudgetCurrency(base);
+      if (delta > 0) costText = alternative[1] + ' + ' + priceText(delta, budget.currency) + ' anoint';
+    }
     // A quoted all-in price includes the material reserve. Split it back
     // into a purchase and a component before applying the player's cap.
-    const breakdown = costText.match(/^([^()+:]+):\s*(.+\bbase\b.*)$/i);
-    if (breakdown) {
+    const breakdown = costText.match(/^([^()+:]+?)(?:\s*:\s*|\s*\()(.+\b(?:base|amulet|item|purchase)\b[^()]*)\)?$/i);
+    // Ordinary purchase breakdowns describe a finished listing. An
+    // anointment also needs a separate reserve for the bare-item search.
+    if (breakdown && (costText.includes(':') || recipe.test(breakdown[2]))) {
       const [full] = pricesInText(breakdown[1], COST_CURRENCIES);
       const parts = readCostParts(breakdown[2]);
-      if (full && parts.length > 1 && Math.abs(sumOf(parts.map(part => dearest(part.prices || []))) - inBudgetCurrency(full)) < 1e-9) {
+      const purchase = parts.some(part => /\b(?:base|amulet|item|purchase)\b/i.test(part.text)
+        && !/\b(?:runes?|essences?|omens?|catalysts?|distilled|anoint\w*)\b/i.test(part.text));
+      if (full && purchase && parts.length > 1 && Math.abs(sumOf(parts.map(part => dearest(part.prices || []))) - inBudgetCurrency(full)) < 1e-9) {
         costText = breakdown[2];
       }
     }
     // Keep payable clauses outside the inclusive subtotal.
-    const extraAt = costText.search(/\)\s*\+\s*/);
+    const extraAt = costText.search(/\)\s*(?:\+|,?\s*(?:and|plus)\b)/i);
     const payable = extraAt < 0 ? '' : costText.slice(extraAt + 1);
     if (payable) costText = costText.slice(0, extraAt + 1);
+    costText = costText.replace(/\b(all[- ]in|total)\s*\(([^()]+)\)$/i, (whole, label, part) =>
+      recipe.test(part) && !/\b(?:incl\w*|extra)\b/i.test(part) ? 'including ' + part : whole);
     costText = costText.replace(/\s*\(([^()]+?)\s+included\)$/i, (whole, part) =>
       pricesInText(part, COST_CURRENCIES).length ? ' including ' + part : whole);
     let includedAnoint = 0;
-    const included = costText.match(/^([^()+,]+?)\s*[(,]?\s*(?:total(?:\s+cost)?\s*,?\s+)?(?:incl(?:\.|uding)?|of which|with(?=.+\bincluded\b))\s+(.+?)(?:\s+included)?\s*\)?$/i);
+    const included = costText.match(/^([^()+,]+?)\s*[(,]?\s*(?:total(?:\s+cost)?\s*,?\s+)?(?:incl(?:\.|uding)?|(?:(?:this|price) )?includes|of which|with(?=.+\bincluded\b))\s+(.+?)(?:\s+included)?\s*\)?$/i);
     const quotes = included && pricesInText(included[1], COST_CURRENCIES);
     const range = quotes?.length === 2 && /\d\s*[a-z]+(?: orbs?)?\s*(?:[-–—]|to)\s*[\d.]/i.test(included[1]);
     if (included && (quotes.length === 1 || range) && /\b(?:craft\w*|omens?|essences?|runes?|catalysts?|distilled|anoint\w*)\b/i.test(included[2])) {
@@ -3729,14 +3782,14 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     const itself = base || (parts[0]?.prices || parts.length < 2 ? parts[0] : parts.find((part) => part.prices));
     let rest = parts.filter((part) => part !== itself);
     let estimate = itself?.prices && !itself.isOpen ? dearest(itself.prices) : null;
-    const recipes = rest.filter(part => part.prices && /\b(?:distilled|anoint\w*)\b/i.test(part.text));
+    const recipes = rest.filter(part => part.prices && recipe.test(part.text));
     const reserve = knownSum(recipes.map(part => dearest(part.prices)));
     // Price the finished target once, before dividing the budget or applying
     // the Save Up window. Explicit exclusions remain separate base quotes.
     const wantsAnoint = [item.tradeStatFilters, item.targetStats].filter(Array.isArray).flat().some(mod =>
       /^enchant\.stat_2954116742\|/.test(mod?.id) || /^Allocates\s+/i.test(cleanAllocationText(mod?.text || mod?.template || mod)));
     const finished = wantsAnoint && reserve && estimate && Number.isFinite(inBudgetCurrency(estimate))
-      && !recipes.some(part => /\bextra\b/i.test(part.text));
+      && !recipes.some(part => part.isOpen || /\bextra\b/i.test(part.text));
     if (finished) {
       estimate = { ...budget, amount: inBudgetCurrency(estimate) + reserve };
       rest = rest.filter(part => !recipes.includes(part));
@@ -3750,6 +3803,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       extras,
       unknown,
       recipeReserve: finished ? reserve : 0,
+      requireFinished: wantsAnoint && recipes.some(part => part.isOpen),
       anointReserveEx: !finished && countsInExalted ? reserve : 0,
       extrasText: rest.map((part) => ` + ${part.text}`).join(''),
       cost: rest.length ? { ...budget, amount: unknown.length ? NaN : sumOf([own, ...extras]) } : own,
@@ -3824,6 +3878,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       const unit = limit.currency === budget.currency ? 1 : inBudgetCurrency({ amount: 1, currency: limit.currency });
       limits.set(item, { ...limit, isFree: false,
         ...(reserve && unit && { recipeReserve: reserve / unit }),
+        ...(planned[idx].requireFinished && { requireFinished: true }),
         ...(planned[idx].anointReserveEx && { anointReserveEx: planned[idx].anointReserveEx }),
       });
       const most = { amount: limit.maxPrice, currency: limit.currency };

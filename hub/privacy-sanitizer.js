@@ -217,7 +217,21 @@
     s = s.replace(/(?:\bfile:|(?<![\\/:]))[\\/]{2,}[^\\/\s:"'<>]+[\\/]+(?:[^:\r\n",}\]]*[\\/])?[^\\/:\r\n"',}\]]*/gi, () => '<NETWORK_PATH>');
     s = s.replace(/(\/Users\/|\/home\/)(?:[^/:\r\n",}\]]+(?=\/)|[^/:\r\n"',}\]]+)/g, (_m, p) => `${p}<USER>`);
 
-    s = s.replace(/([\\/]OneDrive[ \t]+-[ \t])[^\\/\r\n"]+/gim, '$1<ORGANIZATION>');
+    // OneDrive also appears as a relative folder or a file URL. Match
+    // the directory component only. Unquoted paths can end mid-sentence.
+    s = s.replace(/(\bOneDrive(?:[ \t]|%20)+-(?:[ \t]|%20)+)(?!<ORGANIZATION>)((?:[^\\/\r\n"'<>“”‘’]|['’](?=\p{L}))+?)(?=[\\/]|%2f|%5c|["<>“”‘\r\n]|['’](?!\p{L})|[,;:!?)\]}]|\.(?:\s|$)|$)/giu,
+      (whole, prefix, folder, at, source) => {
+        const rest = source.slice(at + whole.length);
+        const hidden = prefix + '<ORGANIZATION>';
+        if (/^(?:[\\/"'”’]|%2f|%5c)/i.test(rest)) return hidden;
+        // No closing delimiter. Keep the message beginning at its verb.
+        for (const word of folder.matchAll(/\s+([a-z]+(?:['’]t)?)\b/g)) {
+          if (MESSAGE_WORDS.has(word[1]) || /^(?:\w+n['’]t|keeps?|kept|stops?|stopped|crashes|crashed|hangs|froze|freezes|throws|makes|causes|returns|and)$/.test(word[1])) {
+            return hidden + folder.slice(word.index);
+          }
+        }
+        return hidden;
+      });
 
     // 5. Files that are named after a character: saved builds, character memory, PoB2 builds and exported .build files
     s = s.replace(/((?:^|[\\/])(?:builds|build-memory|character-memory|memory)[\\/]+)(?!<BUILD_FILE>)[^:\r\n"',}\]]{1,300}?\.(?:json|xml|build|bak|tmp)(?![\p{L}\p{N}])/giu, (_m, p) => `${p}<BUILD_FILE>`);

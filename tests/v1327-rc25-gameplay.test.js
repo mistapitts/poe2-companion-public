@@ -1131,3 +1131,100 @@ test('Auto-Start finds the enabled Run command behind another disabled empty-arg
   await app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
   assert.equal(app.readConfig().autoStartPending, false);
 });
+
+test('Rare finished searches relax one or more rolls after empty or repriced exact results', async () => {
+  for (const stale of [false, true]) for (const count of [1, 2]) {
+    const [repriced, valid] = [55, 35].map((amount, i) => {
+      const row = uniqueRow(i, { frameType: 2, enchantMods: [anoints[0]] });
+      row.listing.price.amount = amount;
+      return row;
+    });
+    const { client, queries } = uniqueMarket([stale ? [repriced] : [], [valid]]);
+    const rolls = ['+# to maximum Life', '#% increased Rarity of Items found'].slice(0, count);
+    const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
+      targetStats: [anoints[0], ...rolls] });
+    assert.deepEqual(result.listings.map(row => row.id), [valid.id]);
+    assert.equal(queries[1].stats[0].filters[0].id, enchant + '|64415');
+    assert.equal(queries[1].stats.length, count);
+    assert.equal(queries[1].filters.trade_filters.filters.price.max, 40);
+    assert.deepEqual(result.omittedAnointments, []);
+  }
+});
+
+test('A failed final roll search restores the exact anointed query and link together', async () => {
+  const { client, queries } = uniqueMarket([[], [], [], new Error('429')]);
+  const result = await client.searchUpgradeListing({ category: 'accessory.amulet', maxPrice: 40, recipeReserve: 15,
+    targetStats: [anoints[0], '+# to maximum Life', '#% increased Rarity of Items found'] });
+  assert.equal(queries.length, 4);
+  assert.deepEqual(result.omittedAnointments, []);
+  assert.equal(result.relaxed, false);
+  const linked = JSON.parse(require('node:zlib').gunzipSync(Buffer.from(result.tradeUrl.split('/').at(-1), 'base64url')));
+  assert.deepEqual(linked, queries[0]);
+});
+
+test('An unresolved enchant still needs a modifiable listing when another enchant resolved', async () => {
+  for (const partial of [true, false]) {
+    const rows = [{}, { corrupted: true }, { mirrored: true }, { unmodifiable: true }].map((mods, i) =>
+      uniqueRow(i, { ...mods, enchantMods: partial ? [anoints[0]] : [] }));
+    const { client, queries } = uniqueMarket([rows]);
+    const missing = 'Allocates Unlisted Passive';
+    const result = await client.searchUpgradeListing({ uniqueName: partial ? 'Strugglescream' : 'Astramentis',
+      targetStats: partial ? [anoints[0], missing] : [missing], maxPrice: 40, anointReserveEx: 15 });
+    assert.equal(queries[0].filters.misc_filters.filters.corrupted.option, 'false');
+    assert.deepEqual(result.omittedAnointments, [missing]);
+    assert.deepEqual(result.listings.map(l => l.id), [rows[0].id]);
+  }
+});
+
+test('Strugglescream credits existing enchants, imposes no invented floor and revalues subsequent pages', async () => {
+  const opts = { uniqueName: 'Strugglescream', targetStats: anoints, maxPrice: 40 };
+  const priced = (i, amount, enchantMods = []) => {
+    const row = uniqueRow(i, { enchantMods });
+    row.listing.price.amount = amount;
+    return row;
+  };
+  const partial = uniqueMarket([[], [priced(1, 20, [anoints[0]]), priced(2, 20)]]);
+  const first = await partial.client.searchUpgradeListing({ ...opts, recipeReserve: 20,
+    anointmentPrices: new Map([[names[0].toLowerCase(), 30]]) });
+  assert.equal(partial.queries[1].filters.trade_filters.filters.price.max, 20);
+  assert.deepEqual(first.listings.map(l => l.id), ['listing001']);
+  const allowance = uniqueMarket([[], [priced(1, 5), priced(2, 15)]]);
+  const cheap = await allowance.client.searchUpgradeListing({ ...opts, maxPrice: 30, anointReserveEx: 20,
+    anointmentPrices: new Map(names.map(n => [n.toLowerCase(), 5])) });
+  assert.deepEqual(cheap.listings.map(l => l.amount), [5, 15]);
+  const rows = Array.from({ length: 12 }, (_, i) => priced(i, i === 11 ? 140 : 200));
+  const rates = uniqueMarket([[], rows]);
+  const page = await rates.client.searchUpgradeListing({ ...opts, priceCurrency: 'divine', maxPrice: 3, divineExaltedRate: 100,
+    anointmentPrices: new Map(names.map(n => [n.toLowerCase(), 50])) });
+  assert.equal(page.listings.length, 10);
+  const more = await rates.client.fetchMoreUpgradeListings({ ...page, ids: page.extraListingIds, divineExaltedRate: 80 });
+  assert.deepEqual(more.listings.map(l => l.amount), [140]);
+});
+
+test('Opening a second listing tolerates loading titles but leaving Trade ends the handoff', async t => {
+  for (const other of ['Just a moment...', 'Path of Exile 2 Trade Guide - YouTube']) {
+    const page = await openPage(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: true } });
+    const { app } = page;
+    await page.receive('overlay:open-drawer', { tab: 'guide' });
+    const open = id => app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Test/' + id);
+    const focus = async (title, visible) => {
+      app.helper.foreground = title;
+      await app.pollFocus();
+      assert.equal(app.windows[0].isVisible(), visible, title);
+    };
+    await open('first');
+    await focus('Trade - Path of Exile - Google Chrome', true);
+    await open('second');
+    for (const title of ['Trade - Path of Exile', 'Untitled - Google Chrome', 'Mozilla Firefox',
+      'New tab and 3 more pages - Microsoft Edge', 'Trade - Path of Exile']) await focus(title, true);
+    await focus(other + ' - Google Chrome', false);
+  }
+  const app = await startMainApp(t, { config: { tradeBrowser: 'system', onlyShowInPoe2: false, hotkeys: { drawer: 'Ctrl+L' } } });
+  app.helper.foreground = 'Path of Exile 2';
+  await app.pollFocus();
+  assert.ok([...app.hotkeys.keys()].some(key => /\+L$/i.test(key) && /ctrl|control/i.test(key)));
+  await app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Test');
+  app.helper.foreground = 'Trade - Path of Exile - Google Chrome';
+  await app.pollFocus();
+  assert.ok(![...app.hotkeys.keys()].some(key => /\+L$/i.test(key)));
+});

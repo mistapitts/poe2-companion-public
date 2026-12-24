@@ -908,3 +908,93 @@ test('Feedback keeps whole emoji and removes OneDrive organizations from preview
   assert.match(url, /😀/);
   assert.doesNotMatch(url, /Example Group|TestUser/);
 });
+
+test('Coordinated costs retain their base, total, and per-unit scope across punctuation', () => {
+  for (const label of ['runes', 'essences', 'omens', 'catalysts', 'crafting']) {
+    for (const join of [', plus ', ', and ', ' + ', ' and ', ' plus ', ', ']) {
+      for (const base of [10, 25, 40]) for (const extra of [5, 10, 15]) {
+        const quote = base + ' ex' + join + extra + ' ex for ' + label;
+        assert.deepEqual(fit(quote, 100), [base, 'up to ' + (base + extra + 4) + ' ex', 'A'], quote);
+      }
+    }
+    for (const marker of ['including', 'incl.', 'includes', 'this includes', 'price includes']) {
+      for (const link of [' and ', ', ', ', and ', ' + ']) {
+        const list = ['6 ex runes', '4 ex essences', '5 ex ' + label].join(link);
+        for (const text of [marker + ' ' + list, list + ' included']) {
+          assert.deepEqual(fit('40 ex (' + text + ')', 44), [25, 'up to 44 ex', 'A'], text);
+          assert.deepEqual(fit('40 ex, ' + text, 44), [25, 'up to 44 ex', 'A'], text);
+        }
+        const mixed = '40 ex (' + marker + ' 15 ex anoint, 10 ex ' + label + ' extra)';
+        assert.deepEqual(fit(mixed, 60), [25, 'up to 54 ex', 'A'], mixed);
+      }
+    }
+  }
+  for (const [label, verb] of [['runes', 'socketed'], ['catalysts', 'applied']]) {
+    for (const count of [2, 3, 5, 20]) for (const unit of [1, 2, 5]) for (const base of [10, 40]) {
+      const text = base + ' ex + ' + count + ' ' + label + ' ' + verb + ' (' + unit + ' ex each)';
+      assert.deepEqual(fit(text, 200), [base, 'up to ' + (base + count * unit + 4) + ' ex', 'A'], text);
+    }
+  }
+  assert.deepEqual(fit('40 ex (saves 15 ex and costs 10 ex for runes)', 40), fit('40 ex + 10 ex crafting', 40));
+  for (const link of [' plus ', ', and ', ' + ']) {
+    assert.deepEqual(fit('40 ex (incl. 15 ex anoint)' + link + '10 ex catalysts extra', 60), [25, 'up to 54 ex', 'A']);
+  }
+  for (const text of ['Save up 2 div', 'Save up to 2 div', 'Saving goal: 2 div']) assert.deepEqual(fit(text, 1000), fit('2 div', 1000));
+  assert.deepEqual(fit('2 div, plus 1 div for crafting', 1000), fit('2 div + 1 div crafting', 1000));
+});
+
+test('A finished quote covers its recipe once, and a minimum remains uncertain', () => {
+  const quote = (estimatedCost, budget = 100) => {
+    const item = { estimatedCost, targetStats: ['Allocates Shattering Daze'] };
+    const option = { items: [item, { estimatedCost: '5 ex' }] };
+    const plan = { recommendedOption: 'A', shoppingOptions: { A: option } };
+    const rates = { exalted: 1, divine: 300 };
+    const limits = fitPlanToBudget(plan, { budgetCap: parseBudgetToTradeCap(budget + ' ex', 300, rates), currencyRatesMap: rates, divineExaltedRate: 300 });
+    return { ...limits.get(item), total: option.totalEstimatedCost, pick: plan.recommendedOption };
+  };
+  for (const text of ['25 ex + 15 ex anoint, or 40 ex already anointed', '25 ex bare, 40 ex with anoint',
+    '25 ex (40 ex already anointed)', '40 ex, or 25 ex + 15 ex anoint', '40 ex all-in (15 ex anoint)',
+    '40 ex (25 ex base + 15 ex anoint)', '40 ex total (25 ex amulet, 15 ex anoint)',
+    '40 ex (25 ex amulet + 15 ex distilled emotions)', '40 ex (includes 15 ex anoint)', '40 ex includes 15 ex anoint',
+    '40 ex (this includes 15 ex anoint)', '40 ex (price includes 15 ex anoint)', '25 ex excluding 15 ex for the anoint']) {
+    const result = quote(text);
+    assert.deepEqual([result.maxPrice, result.recipeReserve, result.total], [40, 15, 'up to 45 ex'], text);
+  }
+  const minimum = quote('20 ex base + at least 10 ex to anoint', 35);
+  assert.equal(minimum.pick, null);
+  assert.equal(minimum.requireFinished, true);
+  assert.equal(minimum.total, 'Above your budget');
+});
+
+test('Quick Goal Help saves independently of local discovery', async t => {
+  const page = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'qwen3', goalTriageMode: 'api' },
+    answers: { 'POST /api/providers/models': { models: [] } } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  await page.click('ai-fetch-models-btn');
+  await page.choose('ai-goal-triage-mode', 'math');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.goalTriageMode'), 'math');
+});
+
+test('Feedback bounds the encoded fallback title and preserves prose around organization paths', async t => {
+  const page = await openPage(t);
+  const detail = [
+    'OneDrive - Example Group\\PoB2\\Settings.xml',
+    'file:///C:/Users/TestUser/OneDrive%20-%20Example%20Group/PoB2/Settings.xml',
+    "After choosing 'D:\\OneDrive - Example Group', Save Settings stopped responding.",
+    'My plan in D:\\OneDrive - Example Group will not open. It crashes after I click Import.',
+    'D:\\OneDrive - Example Group keeps failing.',
+  ].join('\n');
+  await page.evaluate('window.POE2_OPEN_FEEDBACK_REVIEW(' + JSON.stringify({ title: 'Draft', kind: 'bug', detail }) + ')');
+  const body = page.el('feedback-review-body-input').value;
+  assert.doesNotMatch(body, /Example|Group|TestUser/);
+  assert.match(body, /', Save Settings stopped responding/);
+  assert.match(body, /will not open\. It crashes after I click Import/);
+  assert.match(body, /keeps failing\./);
+  await page.type('feedback-review-title-input', '😀'.repeat(160));
+  await page.click('feedback-review-confirm-btn');
+  const url = page.app.opened.at(-1);
+  assert.ok(url && url.length <= 2000);
+  assert.match(new URL(url).searchParams.get('title'), /^😀+$/u);
+  assert.match(new URL(url).searchParams.get('body'), /Ctrl\+V/);
+});

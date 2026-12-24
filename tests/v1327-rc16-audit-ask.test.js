@@ -152,6 +152,10 @@ test('Campaign answers respect Atlas, named zones and all requested rewards', ()
 
 test('A singular reward source must cover all rewards, including within an act', () => {
   const kb = openBundledKb();
+  assert.equal(instant(kb, 'Which boss gives permanent resistance and Spirit in Act 1?'), null);
+  const passives = instant(kb, 'Which quest rewards give passive skill points in Act 2?').answer;
+  assert.match(passives, /Kabala/);
+  assert.match(passives, /Final Letter/);
   for (const question of ['Which boss rewards both fire and cold resistance?', 'Which boss rewards fire resistance and spirit?',
     'Which boss drops lightning resistance charms?',
     ...['gives', 'drops', 'awards', 'provides', 'grants', 'rewards', 'do you kill for'].map(verb =>

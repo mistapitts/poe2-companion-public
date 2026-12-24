@@ -236,9 +236,12 @@ function weaponTargetOf(build, family) {
 const gearText = value => String(value || '').trim().toLowerCase().replace(/[‘’]/g, "'");
 // Quantifiers are subjects or objects in their own right. Incidental mentions
 // ("my gear is bad", "that's all") cannot set a default for the whole plan.
-const allGear = /^(?:everything(?: else)?|anything(?: else)?|the rest|all(?: of)?(?: my)?(?: gear| items| equipment)?|my (?:gear|equipment))$/;
+const allGear = /^(?:(?:everything|anything)(?: else)?(?: i (?:have|own|wear))?|it all|the rest|all(?: of)?(?: my)?(?: gear| items| equipment)?|my (?:gear|equipment))(?: as (?:is|it is|they are)| alone)?$/;
 const gearSubject = part => part.trim().replace(/^[,\s]+|[,\s]+$/g, '').replace(/^(?:please |just |only )+/, '');
-const gearNoun = /\b(?:gearname\d+|rings?(?: [12])?|amulets?|belts?|boots?|gloves?|gauntlets?|helms?|helmets?|chest|robe|body armou?r|jewels?|charms?|flasks?|weapons?(?: [12])?|hands?|wands?|shields?|quivers?|bows?|swords?|axes?|maces?|staff|staves|sceptres?|focus|bucklers?)(?: in)?(?: set ?[123])?(?: must| should| can)?\s*$/;
+const gearNoun = /\b(?:gearname\d+|rings?(?: [12])?|amulets?|necklaces?|jewel(?:le)?ry|belts?|boots?|gloves?|gauntlets?|helms?|helmets?|chest(?:piece)?|robe|armou?r|jewels?(?: \d+)?|charms?|flasks?|weapons?(?: [12])?|hands?|wands?|shields?|quivers?|bows?|swords?|axes?|maces?|staff|staves|sceptres?|focus|bucklers?|uniques?|gear|items|equipment|everything|anything|nothing|the rest|all)(?: else)?(?: in)?(?: set ?[123])?\s*$/;
+const handLabel = /\b(?:hands?|weapon [12])\b/;
+const gearPredicate = /^(?:can |may |stay)/;
+const gearNegation = /\b(?:no(?! preference)|nothing|not|never|cannot|\w+n'?t)\b/;
 
 /** Bind a command to its list before resolving any individual slot. */
 function gearInstructions(build, playstyle) {
@@ -260,43 +263,57 @@ function gearInstructions(build, playstyle) {
   // Parse instructions separately from matching gear. Bare lists default to
   // protection. An exception reverses the governing action, in either direction.
   const instructions = [];
-  const add = (list, keep, predicate = false) => {
+  const add = (list, keep, action = '') => {
     const parts = list.split(/[,;&+/()]|\b(?:plus|as well as|and|or|also|too)\b|\bwith\b(?![^,]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/);
-    const sets = [...list.matchAll(/\bset\s*([123])\b/g)];
-    for (let part of parts) {
+    // Only a postmodifier on a coordinated run of hands can qualify
+    // earlier hands. A determiner or prefix on the next item is local.
+    const qualified = /\bset\s*[123]\b/.test(list);
+    let sharedSet;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (!parts[i].trim()) continue;
+      if (!handLabel.test(parts[i])) sharedSet = null;
+      else if (/\bset\s*[123]\b/.test(parts[i])) sharedSet = parts[i].match(/\bin (?:the |my )?set\s*([123])\s*$/)?.[1];
+      else if (qualified) parts[i] += ' set ' + (sharedSet || '1');
+    }
+    for (const part of parts) {
       const subject = gearSubject(part);
       if (!subject) continue;
-      if (allGear.test(subject) || (predicate && subject === 'nothing')) {
-        instructions.push({ all: true, keep });
+      if (action && /^nothing(?: else)?$/.test(subject)) {
+        instructions.push({ all: true, keep: !keep });
         continue;
       }
-      // A single set qualifier governs the coordinated hands in this list.
-      if (sets.length === 1 && /\b(?:hands?|weapon [12])\b/.test(part) && !/\bset\s*[123]\b/.test(part)) {
-        part += ' set ' + sets[0][1];
+      if (allGear.test(subject)) {
+        instructions.push({ all: true, keep });
+        continue;
       }
       instructions.push({ part, keep, names: [...part.matchAll(/\bgearname(\d+)\b/g)].map(m => names[m[1]]) });
     }
   };
   const text = kept
+    // In a Trade category the first word is a namespace, not a second slot.
+    .replace(/\barmou?r\.(?=\w)/g, '')
     .replace(/\b(?:i )?(?:do not|don't|dont) mind (?:changing|replacing|swapping|upgrading|touching)\b/g, 'change')
     .replace(/\b(?:open to|(?:i )?(?:do not|don't|dont) care about)\s+(?:anything|everything|the rest)\b/g, '')
     .replace(/\bonly (?:want|wish|need) to\b/g, 'only')
-    .replace(/\bstays?\b[^,;.!?]*(?=[,;.!?]|$)/g, (tail, at, line) =>
-      gearNoun.test(line.slice(0, at)) ? tail : tail.replace(/^stays?\b.*?(?=\b(?:and|but|keep|replace|change)\b|$)/, ''))
+    .replace(/\b(?:(?:must|should|will|can|has to|have to|needs? to) )?stays?\b/g, (verb, at, line) =>
+      gearNoun.test(line.slice(0, at)) ? 'stay' : ' ')
+    .replace(/\b(?:is|are) allowed to change\b/g, 'can change')
+    .replace(/\brings?\s*([12])\s*(?:and|&|\/)\s*([12])\b/g, 'ring $1 and ring $2')
     .replace(/\b(?:first|1st) ring\b/g, 'ring 1').replace(/\b(?:second|2nd) ring\b/g, 'ring 2')
     .replace(/\bnot (?:changing|replacing|upgrading|swapping|selling|touching)\b/g, 'keep')
-    .replace(/\b(?:can|may) be (?:changed|replaced|upgraded|swapped|sold|touched)\b/g, 'can change')
+    .replace(/\b(?:can|may|should|will|must) be (?:changed|replaced|upgraded|swapped|sold|touched)\b/g, 'can change')
     .replace(/\b(?:if|unless|provided that|as long as)\b[^,.;!?]*?(?=[,.;!?]|\b(?:but|and|keep|retain|preserve)\b|$)/g, ' ')
     .replace(/\b(life|mana)\s+(?:and|or|&|\/)\s+(life|mana) flasks?\b/g, '$1 flask and $2 flask')
     .replace(/\bmain\s*(?:and|or|&|\/)\s*off[- ]?hands?\b/g, 'both hands')
     .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1')
     .replace(/\(\s*(set\s*[123]|swap)\s*\)/g, '$1')
     .replace(/\b(weapon [12]|(?:main|off)[- ]?hand) swap\b/g, '$1 set 2')
+    .replace(/\b(keep|retain|preserve|my|the) swap (weapons?)\b/g, '$1 $2 set 2')
     .replace(/\bweapon swap(?=\s*(?:[,.;)]|and\b|$))/g, 'weapon')
     .replace(/\b(?:from|through|via) trade\b|\b(?:best|an?|the|my|this|that|last|first|great|big) upgrade(?=\s*(?:so far|[,.;)]|$))/g, '');
   for (const clause of text.split(/[.;!?()]|\s+-\s+|\b(?:while|instead)\b/)) {
     let keep = true, negated = false, start = 0, command = '';
-    const verbs = /\b(?:keep|retain|preserve|except|but|(?:can|may) (?:change|go)|stays?|replace|change|upgrade|improve|swap|switch|trade|sell|touch)\b/g;
+    const verbs = /\b(?:keep|retain|preserve|leave(?=[^,]*\balone\b)|except|but|(?:can|may) (?:change|go)|stay|replace|change|upgrade|improve|swap|switch|trade|sell|touch)\b/g;
     const actions = [...clause.matchAll(verbs)];
     for (const [index, match] of actions.entries()) {
       if (match.index < start) continue;
@@ -307,22 +324,23 @@ function gearInstructions(build, playstyle) {
       const subject = gearSubject(prefix);
       const quantified = allGear.test(subject) || subject === 'nothing';
       const exception = verb === 'except' || verb === 'but';
-      const postposed = /^(?:can |may |stay)/.test(verb) && !/\b(?:you|i|we|they)\s+$/.test(prefix);
+      const postposed = gearPredicate.test(verb) && !/\b(?:you|i|we|they)\s+$/.test(prefix);
       // "Old but strong" is descriptive. A following predicate binds a
       // new subject even without an article ("but boots can change").
       if (verb === 'but' && !quantified && !/^\s*(?:my|the|not|gearname\d+)\b/.test(tail)
-          && !/^(?:can |may |stay)/.test(next?.[0] || '')) continue;
+          && !gearPredicate.test(next?.[0] || '')) continue;
       start = match.index + verb.length;
       if (exception) {
         // "Anything except X may change" applies the predicate to the
         // quantifier and its inverse to the exception.
-        if (!command && quantified && next && /^(?:can |may |stay)/.test(next[0])) {
-          keep = next[0].startsWith('stay') !== /\bnothing\b/.test(prefix);
-          add(prefix, keep, true);
+        if (!command && quantified && next && gearPredicate.test(next[0])) {
+          keep = next[0] === 'stay';
+          add(prefix, keep, next[0]);
+          if (subject === 'nothing') keep = !keep;
           add(clause.slice(start, next.index), !keep);
           start = next.index + next[0].length;
         } else {
-          add(prefix, keep);
+          add(prefix, keep, command);
           keep = !keep;
         }
         negated = false;
@@ -333,33 +351,39 @@ function gearInstructions(build, playstyle) {
         const priorList = comma >= 0 && /\b(?:and|or)\b/.test(prefix.slice(0, comma));
         const listStart = !priorList && /\b(?:and|or)\b/.test(prefix.slice(comma + 1)) ? prefix.indexOf(',') : comma;
         const boundary = prefix.search(/\b(?:everything else|the rest)\b/);
-        const split = boundary >= 0 ? boundary : (command && keep || priorList)
+        const split = boundary >= 0 ? boundary : (command && !/^(?:except|but)$/.test(command) || priorList)
           ? (listStart >= 0 ? listStart : prefix.lastIndexOf(' and ')) : -1;
-        if (split >= 0) add(prefix.slice(0, split), keep);
-        keep = verb.startsWith('stay') !== /\bnothing\b/.test(prefix);
+        if (split >= 0) add(prefix.slice(0, split), keep, command);
+        keep = verb === 'stay';
         const objects = prefix.slice(Math.max(0, split));
         if (/\bonly\b/.test(objects)) add('everything', !keep);
-        add(objects, keep, true);
+        add(objects, keep, verb);
         negated = false;
       } else {
-        add(prefix, keep);
-        if (/^(?:keep|retain|preserve)$/.test(verb)) {
-          keep = true;
+        add(prefix, keep, command);
+        // Commas can enclose an aside in a command. A previous gear
+        // object, unlike an aside, closes the scope of its negation.
+        const modifiers = prefix.split(',').reverse();
+        const boundary = modifiers.findIndex(part => gearNoun.test(part) || allGear.test(gearSubject(part)));
+        const negative = gearNegation.test(modifiers.slice(0, boundary < 0 ? undefined : boundary).join(' '));
+        if (/^(?:keep|retain|preserve|leave)$/.test(verb)) {
+          keep = !negative;
           negated = false;
         } else {
           const coordinated = !/\w/.test(prefix) || /\bor\s*$/.test(prefix)
             || /,\s*$/.test(prefix) && /\bor\s+(?:replace|change|upgrade|improve|swap|switch|trade|sell|touch)\b/.test(tail);
-          negated = /\b(?:no|nothing|not|never|cannot|\w+n'?t)\b/.test(prefix.split(',').at(-1)) || (negated && coordinated);
+          negated = negative || (negated && coordinated);
           keep = negated;
         }
-        if (/\bonly\s*$/.test(prefix) || /^\s*only\b/.test(tail)) add('everything', !keep);
+        const object = clause.slice(start, next?.index);
+        if (/\b(?:only|just)\s*$/.test(prefix) || /^\s*only\b|\bonly\s*,?\s*$/.test(object)) add('everything', !keep);
       }
       command = verb;
     }
     const rest = clause.slice(start);
     const except = /^(?:except|but)$/.test(command) ? -1 : rest.search(/\bnot\s+/);
     if (except >= 0) add(rest.slice(0, except), keep);
-    add(except >= 0 ? rest.slice(except) : rest, except >= 0 ? !keep : keep);
+    add(except >= 0 ? rest.slice(except) : rest, except >= 0 ? !keep : keep, command);
   }
   return instructions;
 }
@@ -398,7 +422,8 @@ function wornAt(build, slot, row) {
   const label = gearText(row.slot);
   const socket = items.find(item => item.slot && gearText(item.slot) === label);
   if (socket) return [socket];
-  for (const field of [row.replaces, row.currentItem, row.slot, row.title, row.why]) {
+  const replaced = gearText(row.title).match(/\b(?:replace|swap)\s+(.+?)\s+(?:with|for)\b/)?.[1];
+  for (const field of [row.replaces, row.currentItem, row.slot, replaced, row.title, row.why]) {
     const named = items.filter(item => item.name && gearText(field).includes(gearText(item.name)));
     if (named.length === 1) return named;
   }
@@ -413,15 +438,23 @@ function isKeptSlot(build, instructions, slot, row = {}) {
   const hand = slot.match(/^Weapon ([12])/);
   const off = hand?.[1] === '2';
   const item = build.equipped?.[slot] || (hand && slot === hand[0] && build.equipped?.[off ? 'Off Hand' : 'Main Hand']);
-  const wornNames = wornAt(build, slot, row).map(worn => gearText(worn.name));
+  const wornItems = wornAt(build, slot, row);
+  const wornNames = wornItems.map(worn => gearText(worn.name));
   wornNames.push(gearText(item?.name));
   const type = hand && weaponClassOf(item)?.[0];
   const words = {
-    'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
+    'Body Armour': /\b(?:body|chest(?:piece)?|robe|armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
     Jewel: /\bjewels?\b/, Charm: /\bcharms?\b/, Flask: /\bflasks?\b/,
-    Amulet: /\bamulets?\b/, 'Ring 1': /\brings?\b(?! 2\b)/, 'Ring 2': /\brings?\b(?! 1\b)/, Belt: /\bbelts?\b/,
+    Amulet: /\b(?:amulets?|necklaces?)\b/, 'Ring 1': /\brings?\b(?! 2\b)/, 'Ring 2': /\brings?\b(?! 1\b)/, Belt: /\bbelts?\b/,
   };
   const matches = (kept) => {
+    if (/\buniques\b/.test(kept)) return [item, ...wornItems].some(entry => /^unique$/i.test(entry?.rarity));
+    if (/\bjewel(?:le)?ry\b/.test(kept)) return /^(?:Amulet|Ring [12])$/.test(slot);
+    const socket = slot === 'Jewel' && kept.match(/\bjewel\s+(\d+)\b/)?.[1];
+    if (socket) {
+      const target = gearText(row.slot).match(/\bjewel\s+(\d+)\b/)?.[1];
+      return target ? target === socket : wornItems.some(entry => String(entry.nodeId) === socket || gearText(entry.slot) === 'tree jewel ' + socket);
+    }
     if (/^(Life|Mana) Flask$/.test(slot)) {
       return /\bflasks?\b/.test(kept) && !kept.includes(slot === 'Life Flask' ? 'mana flask' : 'life flask');
     }
@@ -2093,10 +2126,23 @@ function createLocalHubServer({
               currencyRatesMap,
               anointReserveEx: priceLimits.get(item)?.anointReserveEx,
               recipeReserve: priceLimits.get(item)?.recipeReserve,
+              requireFinished: priceLimits.get(item)?.requireFinished,
               anointmentPrices,
               limit: 10,
               signal,
             });
+            if (res?.insufficientBudget) {
+              item.estimatedCost = opt.totalEstimatedCost = 'Above your budget';
+              item.maxPrice = 0;
+              const note = 'The anointment leaves no safe item price within your budget (' + budgetCap.label + '), so no live Trade search was run.';
+              skipTradeSearch(item, 'insufficient_budget', note);
+              if (plan.recommendedOption === key) {
+                plan.recommendedOption = null;
+                plan.noEligibleRecommendation = true;
+                plan.recommendedReason = note;
+              }
+              continue;
+            }
             if (res?.tradeUrl) item.tradeUrl = res.tradeUrl;
             item.liveListings = res?.listings || [];
             item.liveTotalMatches = res?.total || 0;

@@ -1332,7 +1332,7 @@ function listShortcuts(cfg, keys) {
     { id: 'screenAsk', name: 'Ask Screen', key: keys.screenAsk, isActive: inOwnWindow, canChange: true, run: ask(false, true, keys.screenAsk) },
     { id: 'bothAsk', name: 'Ask Both', key: keys.bothAsk, isActive: inOwnWindow, canChange: true, run: ask(true, true, keys.bothAsk) },
     { id: 'priceCheck', name: 'Price Check', key: isF2Watched ? '' : keys.priceCheck, isActive: inGame, canChange: true, run: () => triggerPriceCheck({ fromHotkey: true }) },
-    { id: 'drawer', name: 'Open Overlay', key: keys.drawer, isActive: inOwnWindow || cfg.onlyShowInPoe2 === false, run: openDrawerByHotkey },
+    { id: 'drawer', name: 'Open Overlay', key: keys.drawer, isActive: inOwnWindow || (cfg.onlyShowInPoe2 === false && frontWindow !== 'browser'), run: openDrawerByHotkey },
     { id: 'connectedZones', name: 'Connected Zones', key: keys.connectedZones, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-connected-zones') },
     { id: 'toggleZoneMinimize', name: 'Minimize Zone Guide', key: keys.toggleZoneMinimize, isActive: inOwnWindow, run: () => dispatchToRenderer('overlay:toggle-zone-minimize') },
     { id: 'editHud', name: 'Move HUD', key: keys.editHud, isActive: inOwnWindow, run: () => { if (frontWindow === 'game') trayOpenedOutsideGame = false; dispatchToRenderer('overlay:toggle-hud-edit'); } },
@@ -1430,7 +1430,8 @@ async function checkFrontWindow() {
   gameBehindTray = inPoe2 || (gameBehindTray && answer !== null && !title
     && await winInput.getForegroundOwner().catch(() => 'unknown') === String(process.pid));
   // External Trade affects visibility only. Browser shortcuts belong to the browser.
-  frontWindow = inPoe2 ? 'game' : inOverlay || tradeBrowser.isTradeWindowFocused() ? 'overlay' : 'other';
+  const browser = TRADE_TITLE_RE.test(title) || (externalTradeHandoff && /\b(?:firefox|chrome|edge|brave|opera|vivaldi)\b/i.test(title));
+  frontWindow = inPoe2 ? 'game' : inOverlay || tradeBrowser.isTradeWindowFocused() ? 'overlay' : browser ? 'browser' : 'other';
   lastPoe2Focused = inPoe2;
   if (inOverlay) hasOverlayBeenInFront = true;
   // The player went back into the game while the window stayed open, so nobody knows any more whether it is paused.
@@ -1532,7 +1533,10 @@ function showOverlayWhereItBelongs(title, cfg, { inPoe2, inOverlay, inTradeWin }
         openingBrowserTitle = null; // Trade was reached, even during the initial grace period.
         return;
       }
-      if (/\b(?:just a moment|checking your browser|path of exile(?: 2)?\s*[-–—]\s*(?:login|sign in)|(?:login|sign in)\s*[-–—]\s*path of exile|pathofexile\.com\/(?:trade2?|login|oauth))\b/i.test(title)) return;
+      // A second listing can briefly show the previous Trade tab before
+      // its new tab has a title. Only loading titles get this grace.
+      if (Date.now() < suppressBlurCloseUntil && /^(?:untitled\b|new tab\b|(?:mozilla firefox|google chrome|microsoft edge|brave|opera|vivaldi)$)/i.test(title)) return;
+      if (openingBrowserTitle !== null && /\b(?:just a moment|checking your browser|path of exile(?: 2)?\s*[-–—]\s*(?:login|sign in)|(?:login|sign in)\s*[-–—]\s*path of exile|pathofexile\.com\/(?:trade2?|login|oauth))\b/i.test(title)) return;
       if (openingBrowserTitle !== null && Date.now() < suppressBlurCloseUntil) {
         if (!openingBrowserTitle && /\b(?:firefox|chrome|edge|brave|opera|vivaldi)\b/i.test(title)) openingBrowserTitle = title;
         return;
@@ -1744,7 +1748,7 @@ function recoverPage(reason) {
 
 function logClickBoundary() {
   try { return { session: logWatcher.guideSession, streamId: logWatcher.streamId, offset: fs.statSync(logWatcher.filePath).size }; }
-  catch { return null; }
+  catch { return { at: Date.now() }; }
 }
 
 function supportsAutoStart() {
@@ -1959,7 +1963,7 @@ async function initializeAcceptedServices(cfg) {
     });
   }
   if (cfg.pobCustomDir) pobBridge.setCustomDir(cfg.pobCustomDir);
-  appliedAutoStart = Boolean(cfg.autoStartWithPoe2) && (process.platform === 'win32' || !cfg.autoStartPending);
+  appliedAutoStart = Boolean(cfg.autoStartWithPoe2) && !cfg.autoStartPending;
   syncSavedSettings(cfg, true);
   const currentLeague = await startEmbeddedLocalApi();
   winInput.cancelShutdown();
@@ -2353,6 +2357,9 @@ function registerAcceptedRuntimeIpc() {
     for (const id of patch.restorePickups || []) uncheckedSet.add(id);
     for (const id of patch.confirmedPickups || []) {
       const click = corrections[id];
+      // During an outage there was no byte position to sample. Only a
+      // demonstrably later replayed line or a live append can reverse it.
+      if (click?.at && patch.logTime != null && patch.logTime <= click.at) continue;
       if (click && (patch.logSession === click.session || (click.streamId && patch.streamId === click.streamId)) && patch.logOffset <= click.offset) continue;
       if (uncheckedSet.delete(id) && patch.guideMove) corrections[id] ??= null;
       if (patch.logOffset != null) delete corrections[id];
@@ -2425,8 +2432,20 @@ function registerAcceptedRuntimeIpc() {
     }
     // Revisiting the corrected island can mean a new pickup. Travel to
     // another island says nothing about an established hand-in.
-    const visit = !patch.guideMove && !patch.completedDialogueZones && (patch.addVisitedZones || patch.visitedZones)?.at(-1);
-    if (nextEntry.arrivedAfterIslands || islands.some(([name, suffix]) => visit === name && uncheckedSet.has('pickup_weapon_piece_' + suffix))) {
+    const visits = !patch.guideMove && !patch.completedDialogueZones ? patch.addVisitedZones || patch.visitedZones : null;
+    const revisited = ([name, suffix]) => {
+      const id = 'pickup_weapon_piece_' + suffix;
+      if (!visits?.includes(name) || !uncheckedSet.has(id)) return false;
+      const click = corrections[id];
+      if (!click) return true;
+      return logWatcher.guideVisits.some(visit => {
+        if (visit.zone !== name) return false;
+        if (click.at) return visit.at > click.at;
+        const same = logWatcher.matchesGuideSession(click.session) || (click.streamId && click.streamId === logWatcher.streamId);
+        return !same || visit.offset > click.offset;
+      });
+    };
+    if (nextEntry.arrivedAfterIslands || islands.some(revisited)) {
       delete nextEntry.arrivalBeforeCorrection;
     }
     const pickup = patch.manualToggle?.rewardId;

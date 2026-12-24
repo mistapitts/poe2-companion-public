@@ -595,7 +595,7 @@ class KnowledgeBase {
     const requiresOneSource = (/\bwhich (?:boss|encounter)\b/i.test(sourceQuestion)
       || /\b(?:boss|quest|encounter)\b(?!\s+rewards\b)/i.test(sourceQuestion))
       && !/\b(?:or|either|(?:every|all|each)\s+quest rewards?)\b/i.test(sourceQuestion);
-    if ((!queryActs.size || requiresOneSource) && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
+    if ((!queryActs.size || requiresOneSource || /\bquest rewards\b/i.test(sourceQuestion)) && !/\b(?:endgame|tattoos?|boons?|shrine choices?)\b/i.test(effectiveQuery)
         && !topical.some(hit => hit.sourceFile === 'personal_notes.md' && holdsAnswer([hit]))) {
       const passives = /\bpassive (?:skill )?points?\b/i.test(effectiveQuery) && /\b(?:quests?|boss(?:es)?)\b/i.test(effectiveQuery);
       if (passives && /\batlas\b/i.test(effectiveQuery)) return [];
@@ -603,6 +603,7 @@ class KnowledgeBase {
       if (passives) rewards.push(/\+2 Weapon Set Passive Skill Points/i);
       if (/\bresistances?\b/i.test(effectiveQuery) && /\b(?:quest\w*|permanent|bonuses|gives?|grants?|drops?|awards?|provides?|yields?|offers?|rewards?|kill for)\b/i.test(effectiveQuery)) {
         if (/\bcharms?\b/i.test(rewardQuery)) return [];
+        if (!/\b(?:cold|fire|lightning|chaos)\b/i.test(effectiveQuery)) rewards.push(/\+10% (?:Cold|Fire|Lightning) Resistance/i);
         for (const [element] of effectiveQuery.matchAll(/\b(?:cold|fire|lightning)\b/gi)) {
           rewards.push(new RegExp('\\+10% ' + element + ' Resistance', 'i'));
         }

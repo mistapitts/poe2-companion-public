@@ -31,8 +31,6 @@ const PASSIVE_BOOK_COMBAT_ZONE_TO_REWARD = {
   'jungle ruins': 'a3_silverfist_sp',
   'aggorat': 'a3_sacrificial_sp',
   'trial of the ancestors': 'a4_hinekora_sp',
-  'the grand arena': 'a5_thrax_sp',
-  'grand arena': 'a5_thrax_sp',
   'den of pleasure': 'a5_armando_sp',
   "oriana's dream": 'a6_oriana_sp',
   'nexus of nightmare': 'a6_the_beast_sp',
@@ -531,6 +529,7 @@ class ClientLogWatcher extends EventEmitter {
 
   _useFile(filePath) {
     if (filePath !== this.filePath) {
+      if (!filePath && this._fileIdentity) this._lastLog = { ...this._fileIdentity, path: this.filePath, offset: this.offset };
       this._forgetSession();
       this._isToldEnglish = true;
       this.offset = 0;
@@ -607,9 +606,14 @@ class ClientLogWatcher extends EventEmitter {
 
   // A listing may open between file rotation and the first poll of the new file.
   markTradeBoundary() {
-    const stat = fs.statSync(this.filePath);
+    const opened = Date.now();
+    let stat;
+    try { stat = fs.statSync(this.filePath); } catch {
+      this._tradeBoundary = { ...this._lastLog, path: this.filePath || this._lastFilePath, opened, missing: true };
+      return { opened };
+    }
     this._tradeBoundary = { path: this.filePath, ino: stat.ino, dev: stat.dev, birthtimeMs: stat.birthtimeMs,
-      head: this._readFileHeaderFingerprint(this.filePath, stat.size), offset: stat.size };
+      head: this._readFileHeaderFingerprint(this.filePath, stat.size), offset: stat.size, opened };
     return { session: this.guideSession, streamId: this.streamId, offset: stat.size };
   }
 
@@ -675,8 +679,10 @@ class ClientLogWatcher extends EventEmitter {
     // A click can already refer to this file even though the previous
     // poll was on the old one. Keep its boundary for split lines too.
     const same = click && !this._isDifferentFileIdentity(click, stat, head) && stat.size >= click.offset;
-    this._tradeLineStart = same ? click.offset : 0;
-    this._tradeStart = same || (click && rotated) ? this._tradeLineStart : Infinity;
+    const copied = click?.head && click.path === this.filePath && stat.size >= click.offset && !this._headersDiverged(click.head, head);
+    this._tradeLineStart = same || copied ? click.offset : 0;
+    this._tradeStart = same || copied || (click && rotated) || click?.missing ? this._tradeLineStart : Infinity;
+    this._tradeReplaySince = !same && !copied && click?.missing ? Math.floor(click.opened / 1000) * 1000 : 0;
     this._feedBuffer(tail, true, reason);
     this._tradeStart = Infinity;
   }
@@ -932,9 +938,12 @@ class ClientLogWatcher extends EventEmitter {
         resetReason = 'character-select';
         zone = '';
         this.currentZone = '';
+        // Multiple connection attempts at character select are one break.
+        if (player || this._visits.length || earned.length > earnedBeforeLogin) {
+          previousLoginStart = earnedBeforeLogin;
+          earnedBeforeLogin = earned.length;
+        }
         this._forgetLogin();
-        previousLoginStart = earnedBeforeLogin;
-        earnedBeforeLogin = earned.length;
         continue;
       }
       if (change === 'mistaken' && !loggedOut) resetReason = 'other-player';
@@ -970,7 +979,9 @@ class ClientLogWatcher extends EventEmitter {
       const questEvent = this._checkBook(parseQuestAndBuffEventLine(line, here), initial);
       if (byteOffset + start >= (initial ? this._tradeStart : this._tradeLineStart || 0)) {
         const tradeAction = parseOutgoingTradeActionLine(line);
-        if (tradeAction) this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + start, session: this.guideSession, streamId: this.streamId });
+        if (tradeAction && (!initial || !this._tradeReplaySince || Date.parse(readLogTime(line)) >= this._tradeReplaySince)) {
+          this.emit('trade-action', { ...tradeAction, logOffset: byteOffset + start, session: this.guideSession, streamId: this.streamId });
+        }
       }
       if (initial) {
         // Preserve expedition evidence for retired logins without replaying
@@ -981,7 +992,7 @@ class ClientLogWatcher extends EventEmitter {
           if (this.character) earned.push({ type: 'archive', event: { ...field, characterName: this.character.name } });
         }
         if (questEvent?.kind === 'quest-complete' || (questEvent?.kind === 'reward' && PASSIVE_BOOK_GRANT_RE.test(message))) {
-          const event = { ...questEvent, initial: true, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId };
+          const event = { ...questEvent, initial: true, logTime: Date.parse(this._lastTime) || 0, logOffset: byteOffset + end, session: this.guideSession, streamId: this.streamId };
           this._rewards.push({ type: 'quest-progress', event });
           if (this.character) earned.push({ type: 'quest-progress', event: { ...event, characterName: this.character.name, unverifiedCharacter: false } });
         }

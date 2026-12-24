@@ -1100,19 +1100,23 @@ async function persistUnnamedActions(click, toggle) {
     batch.actions = [...unnamedActions.values()];
     const manual = toggle?.patch.manualToggle;
     if ((click && !click.waiting) || (manual && !manual.checked)) {
+      const at = Date.now();
       batch.pending++;
       try {
         const offset = await api.guideClickOffset();
         if (click) click.visitOffset = offset ?? click.visitOffset;
-        else manual.boundary = { session, offset };
+        else manual.boundary = toggle.waiting || offset == null ? { session, at } : { session, offset };
       } finally {
         batch.pending--;
       }
     }
     if (batch.pending) return;
     pendingGuideSaves.delete(session);
-    if (session !== state.clientConfig.guideSession) return;
-    const actions = batch.actions;
+    // Only outage clicks can cross a log recovery. Main verifies the
+    // original session against the recovery before accepting the batch.
+    const actions = session === state.clientConfig.guideSession ? batch.actions
+      : batch.actions.filter(action => action.waiting || action.moves?.some(move => move.waiting));
+    if (!actions.length && batch.actions.length) return;
     const cfg = await saveClientConfig({ guideEdits: { session, actions } });
     if (cfg.guideEdits?.session === cfg.guideSession && cfg.autoCharacter?.identityConfirmed && !pendingLogin()) {
       restoreUnnamedActions();
@@ -1425,6 +1429,15 @@ async function patchCharProgressAtomic(charKey, patch, { confirmed = false } = {
     unnamedActions.set(Symbol(), toggle);
     await persistUnnamedActions(null, toggle);
     return getActiveCharProgress();
+  }
+  if (patch.manualToggle) {
+    // Identification can overtake an uncheck's offset request. A newer
+    // explicit correction supersedes only that reward in the pending list.
+    for (const [session, batch] of pendingGuideSaves) {
+      if (session === state.clientConfig.guideSession || batch.actions.some(action => action.waiting)) {
+        batch.actions = batch.actions.filter(action => action.patch?.manualToggle?.rewardId !== patch.manualToggle.rewardId);
+      }
+    }
   }
   const unnamed = getUnnamedProgressFor(safeKey);
   if (unnamed) await saveClientConfig({ characterProgress: { [safeKey]: unnamed } });
@@ -3965,11 +3978,20 @@ async function submitFeedbackReview() {
     showToast('Missing Title', 'Enter a short title before opening the GitHub Issue draft.');
     return;
   }
-  const page = `https://github.com/mistapitts/poe2-companion-public/issues/new?title=${encodeURIComponent(title)}&body=`;
-  let url = `${page}${encodeURIComponent(body)}`;
+  const draftUrl = (heading, text) => 'https://github.com/mistapitts/poe2-companion-public/issues/new?title='
+    + encodeURIComponent(heading) + '&body=' + encodeURIComponent(text);
+  let url = draftUrl(title, body);
   if (url.length > MAX_LINK_LENGTH) {
     if (!await copyText(body)) return;
-    url = `${page}${encodeURIComponent('Your report was too long for a link, so PoE2 Companion copied it. Delete this line and press Ctrl+V to paste it here.')}`;
+    const hint = 'Your report was too long for a link, so PoE2 Companion copied it. Delete this line and press Ctrl+V to paste it here.';
+    let room = MAX_LINK_LENGTH - draftUrl('', hint).length;
+    let heading = '';
+    for (const character of title) {
+      room -= encodeURIComponent(character).length;
+      if (room < 0) break;
+      heading += character;
+    }
+    url = draftUrl(heading, hint);
   }
   if (!await openExternalLink(url)) return;
   feedbackDraft = null;
@@ -4593,7 +4615,12 @@ function savedLocalCatalog() {
 }
 function localModelAvailable(model) {
   const models = savedLocalCatalog();
-  return !models || models.some(row => ollamaModelKey(row.id) === ollamaModelKey(model));
+  const key = ollamaModelKey(model);
+  // A partial refresh cannot invalidate a saved Council choice. Keep
+  // unconfirmed drafts and a genuinely empty server out of the picker.
+  return !models || models.some(row => ollamaModelKey(row.id) === key)
+    || Boolean(models.length && key && state.hubSettings?.modelCouncil?.slots?.some(slot =>
+      slot?.provider === 'ollama' && ollamaModelKey(slot.model) === key));
 }
 function discoverModels(provider, baseUrl, apiKey) {
   const request = localFetch('/api/providers/models', {
@@ -5176,7 +5203,8 @@ async function saveAiSettings() {
   // An empty test server must not prevent unrelated cloud changes.
   const isEditedAddress = isEdited('ai-ollama-url');
   const usableAddress = isEditedAddress && !pending && state.modelServer === server && state.providerModelsCache.ollama?.length > 0;
-  const preferencesOnly = (isCouncilEdited || isEdited('ai-default-effort') || AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-effort')))
+  const preferencesOnly = (isCouncilEdited || isEdited('ai-default-effort') || isEdited('ai-goal-triage-mode')
+      || isEdited('ai-gemini-search') || AI_FEATURES.some(key => isEdited('ai-ov-' + key + '-effort')))
     && selectedSeats.every(i => savedCouncil?.slots?.[i]?.provider === 'ollama' && activeSeats[i].model)
     && !isEditedAddress
     && !['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
@@ -8223,6 +8251,7 @@ async function init() {
       if (!questPatch) return;
       if (!ev.initial || ev.logOffset != null) {
         questPatch.logOffset = ev.logOffset;
+        questPatch.logTime = ev.logTime;
         questPatch.arrivedLater = ev.arrivedLater;
         questPatch.logSession = ev.session;
         questPatch.streamId = ev.streamId;

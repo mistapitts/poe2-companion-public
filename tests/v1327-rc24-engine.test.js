@@ -621,3 +621,29 @@ test('What-If follows distinct trigger additions and same-batch replacements in 
   assert.match(unsupported.error, /cursed enemy/i);
   assert.doesNotMatch(unsupported.error, /conditionEnemyCursed/);
 });
+
+test('What-If binds a proposed child to the successful edit and final trigger', { skip }, async () => {
+  const coea = 'Cast on Elemental Ailment';
+  const add = i => ({ ...edit('add', 'Comet', i), level: 18 });
+  const swap = (replaceGemName, gemName) => ({ ...edit('swap', gemName), replaceGemName, level: 18 });
+  for (const [groups, changes, target, finalName, index] of [
+    [[group(coc, 'Spark', ['Comet', 18, false])], [add(1), swap('Comet', 'Frost Wall')], 'Comet (CoC)', 'Frost Wall (CoC)', 1],
+    [[group(coc, 'Spark')], [swap(coc, coea), add(1)], 'Comet (CoEA)', 'Comet (CoEA)', 1],
+    [[group(coc, 'Spark'), group(coea, 'Ice Nova')], [swap('Frost Wall', 'Comet'), add(2)], 'Comet', 'Comet (CoEA)', 2],
+  ]) {
+    const result = await simulate(buildXml({ groups: [...groups, group('Arc')] }), changes, { selectedSkillGroups: [target, 'Arc'] });
+    assert.ok(result.ok, result.error);
+    const row = result.perSkill.find(s => s.socketGroupIndex === index);
+    assert.equal(row?.before, 0, JSON.stringify(result.perSkill));
+    assert.ok(row.after > 0);
+    if (result.exportedXml) {
+      const replay = await simulate(result.exportedXml, [], { selectedSkillGroups: [finalName] });
+      assert.equal(row.after, replay.perSkill[0].before);
+    }
+  }
+  const xml = buildXml({ groups: [group(coc, 'Comet'), group(coea, 'Comet')] });
+  const name = 'Comet (' + coea + ')';
+  const result = await simulate(xml, [{ action: 'setlevel', gemName: 'Comet', level: 20, skillGroupName: name }], { selectedSkillGroups: [name] });
+  assert.equal(result.perSkill[0].socketGroupIndex, 2);
+  assert.match(result.exportedXml.split('</Skill>')[1], /<Gem\b(?=[^>]*Comet)(?=[^>]*level="20")/);
+});

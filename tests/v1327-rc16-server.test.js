@@ -1438,6 +1438,84 @@ test('Must Keep resolves permissions and exceptions across lists, conditions, na
   assert.equal(net.searches().length, 0);
 });
 
+test('Must Keep binds whole-gear defaults, local commands and explicit sockets before filtering cards', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const build = { ...BUILD, equipped: {
+    'Weapon 1': { baseType: 'Wand' }, 'Weapon 2': { baseType: 'Shield' },
+    'Weapon 1 Swap': { baseType: 'Staff' }, 'Weapon 2 Swap': { baseType: 'Shield' },
+    Belt: { name: 'Headhunter', rarity: 'UNIQUE' }, Amulet: { name: 'Astramentis', rarity: 'Unique' },
+    Boots: { name: 'Storm Road', rarity: 'Rare' },
+  }, jewels: [{ name: 'Megalomaniac', slot: 'Tree Jewel 123' }, { name: 'Voices', slot: 'Tree Jewel 456' }] };
+  const gear = ['Boots', 'Belt', 'Amulet'];
+  const check = async (mustKeep, locked, slots = gear) => {
+    const items = slots.map(slot => rare(slot, { tradeCategory: '', ...(slot === 'Jewel' && { title: 'Replace Megalomaniac with Voices' }) }));
+    net.ai = aiJson(planWith(items));
+    const plan = await instantPlan(call, { build, playstyle: { mustKeep, economyMode: 'ssf' } });
+    assert.deepEqual(cardsOf(plan).map(card => card.slot), slots.filter(slot => !locked.includes(slot)), mustKeep);
+  };
+  for (const text of ['Keep everything as is', 'Keep everything I have', 'Everything must stay', 'All my gear must stay',
+    "Don't replace anything I have", 'Nothing should be replaced', 'Keep it all', 'Touch nothing', 'Change nothing',
+    'Nothing is allowed to change', 'Keep my belt, touch nothing else']) await check(text, gear);
+  for (const text of ["I don't need to keep anything", "Don't keep anything", 'Keep nothing', 'Nothing to keep']) await check(text, []);
+  for (const text of ['Boots can go, everything else stays', 'Everything stays except my boots',
+    'Upgrade my boots, leave everything else alone', 'Upgrade boots only', 'Just upgrade my boots', 'Keep all my uniques']) {
+    await check(text, ['Belt', 'Amulet']);
+  }
+  for (const action of ['replace', 'change', 'upgrade', 'sell', 'touch']) {
+    for (const negation of ["Don't", 'Never', 'Do not', "Please don't"]) {
+      for (const aside of ['', ', whatever you do,', ', ever', ', under any circumstances,', ', for any reason,']) {
+        for (const [noun, slot] of [['Headhunter', 'Belt'], ['belt', 'Belt'], ['amulet', 'Amulet']]) {
+          await check(negation + aside + ' ' + action + ' my ' + noun, [slot]);
+        }
+      }
+    }
+    for (const phrase of ['only ' + action + ' boots', 'just ' + action + ' my boots', action + ' boots only']) {
+      await check(phrase, ['Belt', 'Amulet']);
+    }
+  }
+  for (const first of ['Boots can change', 'Replace my boots', 'Boots can go']) {
+    for (const predicate of ['has to stay', 'needs to stay', 'must stay', 'will stay', 'stays']) await check(first + ', my belt ' + predicate, ['Belt']);
+  }
+  const hands = ['Weapon 1', 'Weapon 2', 'Weapon 1 Swap', 'Weapon 2 Swap'];
+  for (const phrase of ['Keep swap weapon', 'Keep my swap weapon']) await check(phrase, ['Weapon 1 Swap'], hands);
+  for (const [first, target] of [['my main hand', 'Weapon 1'], ['weapon 1', 'Weapon 1'], ['my off hand', 'Weapon 2'], ['both hands', 'Weapon 2']]) {
+    for (const link of [' and ', ', ', ' plus ']) for (const second of ['my set 2 staff', 'the set 2 shield', 'set 2 weapons']) {
+      await check('Keep ' + first + link + second, [target], [target, 'Belt']);
+    }
+  }
+  await check('Keep main hand and off hand in set 2', hands.slice(2), hands);
+  await check('Keep my main hand and the set 2 shield', ['Weapon 1', 'Weapon 2 Swap'], hands);
+  await check('Keep my off hand and my set 2 staff', ['Weapon 2', 'Weapon 1 Swap'], hands);
+  await check('Keep both hands and my set 2 staff', hands.slice(0, 3), hands);
+  await check('Keep armour.boots', ['Boots'], ['Body Armour', 'Boots', 'Belt']);
+  for (const ring of ['ring', 'rings']) for (const sep of [' and ', ' & ', '/']) {
+    await check('Keep ' + ring + ' 1' + sep + '2', ['Ring 1', 'Ring 2'], ['Ring 1', 'Ring 2', 'Belt']);
+  }
+  for (const word of ['armor', 'armour', 'chestpiece']) await check('Keep my ' + word, ['Body Armour'], ['Body Armour', 'Belt']);
+  await check('Keep necklace', ['Amulet']);
+  await check('Keep jewelry', ['Amulet', 'Ring 1', 'Ring 2'], ['Amulet', 'Ring 1', 'Ring 2', 'Belt']);
+  for (const text of ['Keep Tree Jewel 123', 'Keep Megalomaniac']) await check(text, ['Tree Jewel 123', 'Jewel'], ['Tree Jewel 123', 'Tree Jewel 456', 'Jewel']);
+  await check('Keep Voices', ['Tree Jewel 456'], ['Tree Jewel 123', 'Tree Jewel 456', 'Jewel']);
+  assert.equal(net.searches().length, 0);
+});
+
+test('An unresolved recipe that exhausts the budget clears the preliminary Trade link', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  net.trade = () => json({}, 503);
+  for (const kind of ['Rare', 'Unique']) {
+    net.ai = aiJson(planWith([{ kind, slot: 'Amulet', ...(kind === 'Unique' && { uniqueName: 'Astramentis' }),
+      estimatedCost: '25 ex + 20 ex anoint', targetStats: ['Allocates Shattering Daze'] }]));
+    const plan = await instantPlan(call, { budget: '20 ex' });
+    const [card] = cardsOf(plan);
+    assert.equal(card.tradeSearchStatus, 'insufficient_budget');
+    assert.equal(card.tradeUrl, null);
+    assert.equal(card.estimatedCost, 'Above your budget');
+    assert.match(card.tradeSearchNote, /budget.*no live Trade search/i);
+    assert.notEqual(plan.recommendedOption, 'A');
+  }
+  assert.equal(net.searches().length, 0);
+});
+
 test('An inclusive anointment quote can buy the finished amulet, while an excluded recipe stays extra', async t => {
   const { net, call } = await startHub(t, WITH_AI);
   const text = 'Allocates Shattering Daze';

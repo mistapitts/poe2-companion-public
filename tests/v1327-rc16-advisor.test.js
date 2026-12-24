@@ -1165,6 +1165,22 @@ test('Campaign Lab refreshes on first Refuge entry and retains endgame in a hide
   assert.equal(reports().at(-1).campaignAct, 7);
 });
 
+test('A partial local refresh still lets the saved Council send a Coach turn', async t => {
+  const slots = ['llama3.2', 'qwen3'].map(model => ({ provider: 'ollama', model }));
+  const page = await openHero(t, { subTab: 'coach', settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'llama3.2',
+    modelCouncil: { enabled: true, slotCount: 2, slots } },
+    answers: { 'POST /api/providers/models': { models: [{ id: 'llama3.2' }] }, 'POST /api/build/chat': COACH_ANSWERS } });
+  await page.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-save-btn');
+  await page.receive('overlay:open-drawer', { tab: 'build' });
+  await tab(page, 'coach');
+  page.el('build-council-enabled-chk').checked = true;
+  await ask(page, 'Keep Spark?');
+  assert.equal(page.sent('POST /api/build/chat').length, 1);
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
+});
+
 test('Local Agent Inbox ignores unavailable API Council seats', async t => {
   const seat = { provider: 'ollama', model: 'qwen3' };
   const page = await openHero(t, { subTab: 'coach', settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'qwen3',

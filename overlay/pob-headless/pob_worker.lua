@@ -542,8 +542,9 @@ end
 -- The UI returns both full trigger labels and abbreviated child labels.
 local function requestedSkillName(label)
   local text = tostring(label):lower():gsub("^%s+", ""):gsub("%s+$", "")
-  local child, tag = text:match("^(.-)%s+%((%w+)%)$")
-  if tag and (tag == "meta" or tag:match("^co%w+$")) then return child, tag end
+  local child, tag = text:match("^(.-)%s+%(([^()]+)%)$")
+  if tag and (tag == "meta" or tag:match("^co%w+$") or tag:match("^cast on ")
+    or tag:match("^cast when ") or tag:match("invocation$")) then return child, tag end
   local trigger, spell = text:match("^(.-)%s*→%s*(.+)$")
   if not trigger then trigger, spell = text:match("^(.-)%s*%->%s*(.+)$") end
   return spell or text, trigger
@@ -663,13 +664,22 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
       if not tonumber(rawEntry) and deferLimit then
         local name, tag = requestedSkillName(rawEntry)
         for _, incoming in ipairs(allowDisabled.incoming[name] or {}) do
-          if not tag or matchesTrigger(triggerOf(sgList[incoming.index], true), tag) then
+          if not tag or matchesTrigger(triggerOf(sgList[incoming.index], true), tag)
+            or matchesTrigger(allowDisabled.triggers[incoming.index], tag) then
             local current = gIdx and sgList[gIdx]
             local active = false
             for _, gem in ipairs(current and current.gemList or {}) do
-              if current.enabled ~= false and gem.enabled ~= false and gem.gemData == incoming.gemData then active = true end
+              if current.enabled ~= false and gem.enabled ~= false and gem.gemData == incoming.gemData
+                and (not tag or matchesTrigger(triggerOf(current, true), tag)) then active = true end
             end
-            if not active then gIdx, pending = incoming.index, incoming end
+            -- Reserve a baseline, not ownership. Several edits can propose
+            -- this spell and only the final socket list tells us which worked.
+            if not active then
+              gIdx = incoming.index
+              pending = { enabled = false, gemData = incoming.gemData, nameSpec = incoming.nameSpec,
+                candidates = allowDisabled.incoming[name], tag = tag }
+              allowDisabled[pending] = true
+            end
             break
           end
         end
@@ -689,7 +699,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         end
         -- A pending selection has a zero baseline. Bind it to the actual
         -- enabled instance only after the batch has finished.
-        selected = selected or pending
+        selected = pending or selected
         if isTriggerGem(selected) and (selected.enabled ~= false or type(allowDisabled) == "table" and allowDisabled[selected]) then selected = nil end
         -- Resolve a container to the actual measured gem before applying the
         -- selection limit, so its named child cannot get a second vote.
@@ -3376,7 +3386,7 @@ local function simulateWhatIf(req)
     wantedGroups = req.skillGroupIndex and { req.skillGroupIndex } or trimmed(req.skillGroupName) ~= "" and { req.skillGroupName } or nil
   end
   -- What was asked for but is not in the numbers.
-  local enable = { incoming = {}, editing = type(req.gemChanges) == "table" and #req.gemChanges > 0 }
+  local enable = { incoming = {}, triggers = {}, editing = type(req.gemChanges) == "table" and #req.gemChanges > 0 }
   for _, ch in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
     -- A change that names no skill is for the one the request names.
     if ch.skillGroupIndex == nil and trimmed(ch.skillGroupName) == "" then
@@ -3397,7 +3407,7 @@ local function simulateWhatIf(req)
           enable.incoming[key] = enable.incoming[key] or {}
           table.insert(enable.incoming[key], pending)
           enable[ch] = pending
-          enable[pending] = true
+          if isTriggerGem(pending) then enable.triggers[target] = pending end
           local outgoing = action == "swap" and findGemInGroup(grp, trimmed(ch.replaceGemName), false)
           for index, gem in ipairs(grp.gemList) do
             if gem.enabled == false and (index == outgoing or gemInstanceName(gem) == data.name) then enable[gem] = true end
@@ -3506,7 +3516,10 @@ local function simulateWhatIf(req)
     local grp, gem = applyGemChange(ch, destination, notes, leaveOut, takenOut, activations, removed)
     -- Bind the provisional target to this edit's actual instance. Further
     -- swaps can then follow the same replacement chain as existing gems.
-    if gem and enable[ch] then removed[enable[ch]] = gem end
+    if gem and enable[ch] then
+      enable[ch].group = grp
+      removed[enable[ch]] = gem
+    end
     if grp then changedGroups[grp] = true end
     if grp and wasOff and grp.enabled ~= false then
       for _, child in ipairs(grp.gemList) do
@@ -3565,9 +3578,23 @@ local function simulateWhatIf(req)
     p.selected, p.source, p.requestedGem, p.removed = gem, gem, gem, false
     claimed[gem] = true
   end
-  for _, p in ipairs(pinned) do
+  for position, p in ipairs(pinned) do
     local source = p.selected or p.source
-    if p.wasOff and p.selected and p.selected.enabled == false then
+    if p.selected and p.selected.candidates then
+      for _, candidate in ipairs(p.selected.candidates) do
+        local group, gem = candidate.group, removed[candidate]
+        while type(gem) == "table" and removed[gem] do gem = removed[gem] end
+        if group and group.enabled ~= false and type(gem) == "table" and gem.enabled ~= false
+          and isValueInTable(group.gemList, gem)
+          and (not p.selected.tag or matchesTrigger(triggerOf(group, true), p.selected.tag)) then
+          follow(p, group, gem)
+          p.gIdx = socketGroupIndexOf(group)
+          before.snaps[position].socketGroupIndex = p.gIdx
+          source = gem
+          break
+        end
+      end
+    elseif p.wasOff and p.selected and p.selected.enabled == false then
       for _, gem in ipairs(p.group.gemList) do
         if gem.enabled ~= false and gemInstanceName(gem) == gemInstanceName(p.selected) then
           follow(p, p.group, gem)
