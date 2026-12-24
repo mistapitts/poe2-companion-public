@@ -599,7 +599,7 @@ class KnowledgeBase {
       if (passives && /\batlas\b/i.test(effectiveQuery)) return [];
       const rewards = [];
       if (passives) rewards.push(/\+2 Weapon Set Passive Skill Points/i);
-      if (/\bresistances?\b/i.test(effectiveQuery) && /\b(?:quest\w*|permanent|bonuses|gives?|grants?)\b/i.test(effectiveQuery)) {
+      if (/\bresistances?\b/i.test(effectiveQuery) && /\b(?:quest\w*|permanent|bonuses|gives?|grants?|drops?|awards?|provides?|yields?|offers?|rewards?)\b/i.test(effectiveQuery)) {
         for (const [element] of effectiveQuery.matchAll(/\b(?:cold|fire|lightning)\b/gi)) {
           rewards.push(new RegExp('\\+10% ' + element + ' Resistance', 'i'));
         }

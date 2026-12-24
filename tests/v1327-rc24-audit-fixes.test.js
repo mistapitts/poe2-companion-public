@@ -765,3 +765,45 @@ test('A partial refresh cannot replace a chosen local Council seat', async t => 
   await page.click('ai-save-btn');
   assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[0].model'), 'qwen3');
 });
+
+test('Shopper separates crafting bases, included materials, costs per unit and savings', () => {
+  for (const [phrase, equivalent] of [
+    ['10 ex omens + 20 ex crafting base', '20 ex + 10 ex crafting'],
+    ['10 ex essences + 20 ex crafting base', '20 ex + 10 ex crafting'],
+    ['5 ex runes + 20 ex 2-rune-socket base', '20 ex + 5 ex crafting'],
+    ['50 ex (20% quality from catalysts)', '50 ex'],
+    ['40 ex (15 ex anoint included)', '25 ex + 15 ex crafting'],
+    ['40 ex base (3 Distilled Greed, 5 ex each)', '40 ex + 15 ex crafting'],
+    ['40 ex (pre-anointed, saves 15 ex)', '40 ex'],
+  ]) for (const budget of [29, 40, 50, 54, 60]) assert.deepEqual(fit(phrase, budget), fit(equivalent, budget), phrase);
+  for (const note of ['needs catalysts', 'catalysts not included']) {
+    const item = { estimatedCost: '50 ex (' + note + ')' };
+    fitPlanToBudget({ shoppingOptions: { A: { items: [item, { estimatedCost: '4 ex' }] } } },
+      { budgetCap: parseBudgetToTradeCap('50 ex', 300, { exalted: 1, divine: 300 }) });
+    assert.ok(item.estimatedCost.includes(note), item.estimatedCost);
+  }
+});
+
+test('Council effort edits preserve missing models through partial and empty discovery', async t => {
+  const models = ['llama3.2', 'qwen3'];
+  const page = await localModelsPage(t, models, 'llama3.2');
+  await page.choose('ai-council-slot-1-effort', 'low');
+  models.pop();
+  await page.click('ai-fetch-models-btn');
+  models.push('qwen3');
+  await page.click('ai-fetch-models-btn');
+  await page.click('ai-save-btn');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
+  assert.equal(page.evaluate('state.hubSettings.modelCouncil.slots[1].effort'), 'low');
+  const cloud = { provider: 'openrouter', model: 'fixture', effort: 'high' };
+  const local = { provider: 'ollama', model: 'qwen3', effort: 'high' };
+  const other = await openPage(t, { settings: { aiMode: 'api', aiProvider: 'ollama', aiModel: 'qwen3',
+    modelCouncil: { slotCount: 2, slots: [cloud, local] } }, answers: { 'POST /api/providers/models': { models: [] } } });
+  await other.receive('overlay:open-drawer', { tab: 'aiSetup' });
+  other.el('ai-council-settings-details').open = true;
+  await other.choose('ai-council-slot-0-effort', 'low');
+  await other.click('ai-fetch-models-btn');
+  await other.click('ai-save-btn');
+  assert.equal(other.evaluate('state.hubSettings.modelCouncil.slots[0].effort'), 'low');
+  assert.equal(other.evaluate('state.hubSettings.modelCouncil.slots[1].model'), 'qwen3');
+});

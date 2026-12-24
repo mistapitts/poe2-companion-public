@@ -977,3 +977,23 @@ test('Switching to a mock external popup supersedes the closed embedded page', a
   finish();
   assert.equal((await old).ok, false);
 });
+
+test('Name-only Voices still requires a positive listing price', async () => {
+  const unpriced = uniqueRow(2, {});
+  delete unpriced.listing.price;
+  const { client } = uniqueMarket([[uniqueRow(1, {}), unpriced]]);
+  const result = await client.searchUpgradeListing({ uniqueName: 'Voices', maxPrice: 12 });
+  assert.deepEqual(result.listings.map(row => row.id), ['listing001']);
+});
+
+test('Fallback respects prior material reserves, currency conversions and exhausted budgets', async () => {
+  const anointmentPrices = new Map([[names[1].toLowerCase(), 15]]);
+  for (const [maxPrice, priceCurrency, anointReserveEx, expected] of [[25, 'exalted', 15, 25], [1, 'divine', 0, 0.85], [15, 'exalted', 0, null]]) {
+    const { client, queries } = uniqueMarket([[], [uniqueRow(1, {})]]);
+    const result = await client.searchUpgradeListing({ uniqueName: 'Astramentis', targetStats: [anoints[1]],
+      anointmentPrices, anointReserveEx, maxPrice, priceCurrency, divineExaltedRate: 100 });
+    assert.equal(queries[0].filters.trade_filters.filters.price.max, maxPrice);
+    assert.equal(queries[1]?.filters.trade_filters.filters.price.max ?? null, expected);
+    assert.equal(result.listings.length, Number(expected !== null));
+  }
+});

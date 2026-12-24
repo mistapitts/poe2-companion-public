@@ -3427,7 +3427,7 @@ const unitCurrency = String.raw`\s*(?:${COST_CURRENCIES})\b(?:\s+orbs?\b)?`;
 const unitPrice = String.raw`~?[\d.]+k?(?:(?:${unitCurrency})?\s*(?:[-–—]|to)\s*[\d.]+k?)?${unitCurrency}`;
 const materialName = String.raw`(\d{1,2})(?:\s*[x×])?\s+(?!(?:${COST_CURRENCIES})\b)(?:[a-z'-]+\s+){0,5}(?:runes?|omens?|essences?|catalysts?|distilled\s+[a-z'-]+)\b(?:\s+(?!at\b|for\b)[a-z'-]+){0,5}`;
 const perUnit = String.raw`\s+(?:each|apiece|ea|per\s+(?:omen|rune|essence|catalyst|emotion|distilled\s+[a-z'-]+))\b`;
-const namedUnits = String.raw`${materialName}\s*(?:for\s+${unitPrice}${perUnit}|(?:(?:at|@)\s*|\(\s*)${unitPrice}(?:${perUnit}|(?=\s*(?:[),;+]|$))))`;
+const namedUnits = String.raw`${materialName}\s*(?:for\s+${unitPrice}${perUnit}|(?:(?:at|@|,)\s*|\(\s*)${unitPrice}(?:${perUnit}|(?=\s*(?:[),;+]|$))))`;
 const directUnits = String.raw`(\d{1,2})\s*[x×]\s*${unitPrice}`;
 const materialSeparator = new RegExp(String.raw`(?:[,;]|\b(?:with|using)\b|\s+[-–—])\s*(?=${materialName}\s*(?:for|at|@|\(|,)|${directUnits})`, 'gi');
 const materialUnits = new RegExp(String.raw`\b(?:${namedUnits}|${directUnits})`, 'i');
@@ -3456,7 +3456,7 @@ function readCostParts(raw) {
     const rest = text.slice(m.index + m[0].length);
     if (m[0] === '(') {
       const note = rest.split(')', 1)[0];
-      if (!/\b(?:craft\w*|omens?|essences?|runes?)\b/i.test(note) && !pricesInText(note, COST_CURRENCIES).length) continue;
+      if (!/\b(?:craft\w*|omens?|essences?|runes?|needs?|requires?|not included)\b/i.test(note) && !pricesInText(note, COST_CURRENCIES).length) continue;
     }
     // "4+ div", "20 ex+" and "1 div and up" leave the price open instead of adding something.
     const adds = m[0] === '+' ? /^\W*[a-z\d]/i.test(rest) && !CURRENCY_WORD_RE.test(rest) : !/^[\s(]*(?:up|more|above|over|plus|and)\b/i.test(rest);
@@ -3542,6 +3542,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
   const withoutBreakdown = (text) => text.replace(/\s*\(([^()]*)\)/g, (whole, inner, start, all) => {
     const [first] = pricesInText(all.slice(0, start), COST_CURRENCIES).slice(-1);
     if (/^\s*(?:(?:runes?|essences?|omens?)\s+(?:already\s+)?included|(?:has\s+)?\d+\s+rune sockets?)\s*$/i.test(inner)) return '';
+    if (/\b(?:saves?|saving|savings)\b/i.test(inner) && /anoint/i.test(inner)) return '';
+    if (/^\s*\d+%\s+quality from catalysts?\s*$/i.test(inner)) return '';
     const positive = inner.replace(/^\s*(?:no|without)\s+(?:any\s+)?(?:omens?|essences?|runes?|crafting)\b(?:\s+(?:or|and)\s+(?:omens?|essences?|runes?|crafting)\b)*(?:\s+(?:needed|required))?\s*[,;]?\s*(?:but\s+)?/i, '');
     if (positive !== inner) return positive ? ' (' + positive + ')' : '';
     // The purchase itself has to be the finished item, not an ingredient used to finish it.
@@ -3591,6 +3593,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
         costText = breakdown[2];
       }
     }
+    costText = costText.replace(/\s*\(([^()]+?)\s+included\)$/i, (whole, part) =>
+      pricesInText(part, COST_CURRENCIES).length ? ' including ' + part : whole);
     const included = costText.match(/^([^()+,]+?)\s*[(,]?\s*(?:total(?:\s+cost)?\s*,?\s+)?(?:incl(?:\.|uding)?|of which|with(?=.+\bincluded\b))\s+(.+?)(?:\s+included)?\s*\)?$/i);
     const quotes = included && pricesInText(included[1], COST_CURRENCIES);
     const range = quotes?.length === 2 && /\d\s*[a-z]+(?: orbs?)?\s*(?:[-–—]|to)\s*[\d.]/i.test(included[1]);
@@ -3662,7 +3666,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
     if (isUnpriced) return { isUnpriced, cost: { ...budget, amount: NaN }, prices: [], extras: [], unknown: parts.map((part) => part.text), extrasText: '', openPrices: [] };
     // With a free base the crafting is what the item costs.
     const base = parts.find(part => part.prices && /\bbase\b/i.test(part.text)
-      && !/\b(?:craft\w*|runes?|omens?|essences?|catalysts?|distilled|anoint\w*)\b/i.test(part.text));
+      && !/\b(?:craft\w*|runes?|omens?|essences?|catalysts?|distilled|anoint\w*)\b/i.test(
+        part.text.replace(/\b(?:crafting|\d+[- ]rune[- ]sockets?) base\b/gi, 'base')));
     const itself = base || (parts[0]?.prices || parts.length < 2 ? parts[0] : parts.find((part) => part.prices));
     const rest = parts.filter((part) => part !== itself);
     const estimate = itself?.prices && !itself.isOpen ? dearest(itself.prices) : null;
@@ -3674,6 +3679,8 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
       prices: [own, ...extras].filter(Boolean),
       extras,
       unknown,
+      anointReserveEx: countsInExalted ? knownSum(rest
+        .filter(part => part.prices && /\b(?:distilled|anoint\w*)\b/i.test(part.text)).map(part => dearest(part.prices))) : 0,
       extrasText: rest.map((part) => ` + ${part.text}`).join(''),
       cost: rest.length ? { ...budget, amount: unknown.length ? NaN : sumOf([own, ...extras]) } : own,
       // Room for crafting may only be left if the search does not take all that the plan allows.
@@ -3743,7 +3750,7 @@ function fitPlanToBudget(plan, { budgetCap, divineExaltedRate = null, currencyRa
         budgetCap,
         divineExaltedRate,
       });
-      limits.set(item, { ...limit, isFree: false });
+      limits.set(item, { ...limit, isFree: false, ...(planned[idx].anointReserveEx && { anointReserveEx: planned[idx].anointReserveEx }) });
       const most = { amount: limit.maxPrice, currency: limit.currency };
       const staysUnpriced = isUnpriced && !limit.insufficientBudget;
       const isKept = Boolean(estimate) && isWithin(estimate, most, ROUNDING) && (!limit.minPrice || isWithin({ ...most, amount: limit.minPrice }, estimate));

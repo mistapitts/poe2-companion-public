@@ -3377,9 +3377,16 @@ local function simulateWhatIf(req)
     if (action == "add" or action == "swap") and not ch.supportsOnly then
       local target = gemChangeGroupIndex(ch, wantedGroups or { build.mainSocketGroup })
       local grp = target and build.skillsTab.socketGroupList[target]
-      if grp and grp.enabled ~= false and not hasActiveGem(grp) then
+      if grp then
+        -- Reserve a zero baseline for possible activations. The final socket
+        -- list decides whether the group or a named copy actually came on.
         local data = findGemByName(trimmed(ch.gemName))
-        if data and not isSupportGem(data) then enable[target] = true end
+        if data and not isSupportGem(data) then
+          if not hasActiveGem(grp) then enable[target] = true end
+          for _, gem in ipairs(grp.gemList) do
+            if gem.enabled == false and gemInstanceName(gem) == data.name then enable[gem] = true end
+          end
+        end
       end
     elseif action == "toggle" then
       local target = gemChangeGroupIndex(ch, wantedGroups or { build.mainSocketGroup })
@@ -3389,8 +3396,8 @@ local function simulateWhatIf(req)
       local gem = at and grp.gemList[at]
       if gem and ch.enabled == false then
         enable[gem] = false
-      elseif grp and name == "" and ch.enabled ~= false and grp.enabled == false and hasActiveGem(grp) then
-        enable[target] = enable[target] or true
+      elseif grp and name == "" and ch.enabled ~= false and grp.enabled == false then
+        enable[target] = true
       elseif gem and (gem.enabled == false or enable[gem] == false) and gem.gemData and not isSupportGem(gem.gemData) then
         enable[gem] = true
         enable[target] = enable[target] or true
@@ -3541,6 +3548,15 @@ local function simulateWhatIf(req)
   end
   for _, p in ipairs(pinned) do
     local source = p.selected or p.source
+    if p.wasOff and p.selected and p.selected.enabled == false then
+      for _, gem in ipairs(p.group.gemList) do
+        if gem.enabled ~= false and gemInstanceName(gem) == gemInstanceName(p.selected) then
+          follow(p, p.group, gem)
+          source = gem
+          break
+        end
+      end
+    end
     if (p.wasOff or not source or isTriggerGem(source)) and not p.selected and p.group.enabled ~= false and hasActiveGem(p.group) then
       local _, idx = activateBestSubSkillForGroup(socketGroupIndexOf(p.group))
       local skill = (p.group.displaySkillList or {})[idx]
@@ -3580,7 +3596,12 @@ local function simulateWhatIf(req)
   local seen, keep = {}, 0
   for i, p in ipairs(pinned) do
     local source = p.selected or p.source
-    if not (p.wasOff and source and seen[source]) then
+    -- An enabled child of a disabled container still has a valid zero
+    -- result (whyLost). A group with no enabled spell has no result at all.
+    if p.wasOff and (not hasActiveGem(p.group)
+      or p.selected and (p.selected.enabled == false or not isValueInTable(p.group.gemList, p.selected))) then
+      leaveOut((p.selected and gemInstanceName(p.selected) or p.skillName) .. " is switched off in this build")
+    elseif not (p.wasOff and source and seen[source]) then
       if keep < MAX_TARGET_GROUPS then
         keep = keep + 1
         pinned[keep], before.snaps[keep] = p, before.snaps[i]
@@ -3590,7 +3611,9 @@ local function simulateWhatIf(req)
       end
     end
   end
+  if keep == 0 and #pinned > 0 then return { ok = false, error = table.concat(unapplied, "; ") .. "." } end
   for i = #pinned, keep + 1, -1 do pinned[i], before.snaps[i] = nil, nil end
+  if before.snaps[1] then before.rawOut = before.snaps[1].rawOut end
   for grp in pairs(changedGroups) do
     local supports = occupiedSockets(grp)
     local active = occupiedSockets(grp, true)

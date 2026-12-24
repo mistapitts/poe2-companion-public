@@ -1202,3 +1202,33 @@ test('An empty Trade retry explains the missing exact match and follows a relaxe
   await more();
   assert.equal(page.sent('POST /api/trade/fetch-more').at(-1).queryId, 'relaxed');
 });
+
+test('The Campaign preset keeps Act 4 resistance progress in a hideout at level 40', async t => {
+  const page = await openHero(t, { builds: [savedBuild('Hero', { level: 40 })], answers: withLab(), clientLog: '' });
+  await page.receive('overlay:character-updated', { name: 'Hero', level: 40, className: 'Sorceress', identityConfirmed: true });
+  await page.choose('build-waystone-select', 'campaign');
+  for (const zone of ['Kingsmarch', 'Felled Hideout']) {
+    await page.receive('overlay:zone-changed', { zone, initial: false, inSafeZone: true });
+    await refreshLab(page);
+    assert.equal(page.sent('pob:engine-lab-report').at(-1).campaignAct, 4);
+  }
+});
+
+test('Next Listings keeps base warnings and retires an empty anointment status', async t => {
+  for (const relaxedSearch of [true, false]) {
+    const tradeSearchNote = relaxedSearch ? 'No listings found even without requiring the requested anointment (Echoing Thunder).'
+      : 'No exact live listings matched. The search does not ask for the base type "Moonglow Band".';
+    const item = upgrade('Amulet', 'Astramentis', [], { extraListingIds: ['next'], liveQueryId: 'query',
+      tradeSearchStatus: 'zero_matches', tradeSearchNote, relaxedSearch });
+    const page = await openHero(t, { subTab: 'shopper', answers: {
+      'POST /api/build/advise': planOf({ A: { title: 'Amulets', items: [item] } }),
+      'POST /api/trade/fetch-more': { listings: [listing('Amulet')] },
+    } });
+    await page.click('build-generate-btn');
+    page.el('.more-listings-details').open = true;
+    await page.click('.build-load-more-listings-btn');
+    const note = page.el('.build-trade-note-row').textContent;
+    assert.match(note, relaxedSearch ? /Showing listings without requiring.*Echoing Thunder/ : /base type.*Moonglow Band/);
+    assert.doesNotMatch(note, /No listings found|No exact live/);
+  }
+});

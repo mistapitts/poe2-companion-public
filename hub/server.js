@@ -155,6 +155,20 @@ const describePassive = (row) => `${row.name} (${[
   row.forSkill && `for ${row.forSkill}`,
   ...textList(row.warnings),
 ].filter(Boolean).join('; ')})`;
+function validAnointPrice(a, league) {
+  const currentLeagueNorm = String(league || '').trim().toLowerCase();
+  if (!a || typeof a !== 'object') return false;
+  if (a.priceStale === true || a.priceVerified === false || a.exaltedConversionVerified === false) return false;
+  const pLeague = String(a.pricedLeague || a.league || '').trim().toLowerCase();
+  if (pLeague && currentLeagueNorm && pLeague !== currentLeagueNorm) return false;
+  const tsRaw = a.pricedAt ?? a.quotedAtMs ?? a.pricedAtMs;
+  if (tsRaw !== undefined && tsRaw !== null && tsRaw !== '') {
+    const ts = Number(tsRaw);
+    if (!Number.isFinite(ts) || ts <= 0 || (Date.now() - ts) >= 15 * 60 * 1000) return false;
+  }
+  return true;
+}
+
 const describeAnoint = (row) => `${row.name} (${[
   `${signedPct(row.dpsDeltaPct)} DPS / ${signedPct(row.ehpDeltaPct)} EHP`,
   row.replaces && `replaces ${row.replaces}`,
@@ -223,9 +237,17 @@ function weaponTargetOf(build, family) {
 function gearInstructions(build, playstyle) {
   let kept = oneLine(playstyle?.mustKeep).toLowerCase();
   if (!kept) return [];
+  // Match complete worn names before looking for commands, conjunctions
+  // or skills. Their words must never govern other slots.
+  const names = [...new Set(Object.values(build.equipped || {}).map(item => String(item?.name || '').trim().toLowerCase())
+    .filter(name => name.length >= 4))].sort((a, b) => b.length - a.length);
+  const escape = value => value.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
+  for (const [i, name] of names.entries()) {
+    kept = kept.replace(new RegExp('\\b' + escape(name) + '\\b', 'g'), 'gearname' + i);
+  }
   for (const name of [build.mainSkillName, ...(build.skills || []).map((sk) => sk.activeSkill?.name), ...(playstyle?.primarySkills || [])]) {
     if (!name) continue;
-    const literal = String(name).toLowerCase().replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
+    const literal = escape(String(name).toLowerCase());
     kept = kept.replace(new RegExp('\\b' + literal + '\\b', 'g'), ' ');
   }
   // Parse instructions separately from matching gear. Bare lists default to
@@ -233,10 +255,15 @@ function gearInstructions(build, playstyle) {
   const instructions = [];
   const add = (list, keep) => {
     for (const part of list.split(/[,;&+/()]|\b(?:plus|as well as|and|or|also|too)\b|\bwith\b(?![^,]*\bin (?:the |my )?(?:off|main)[- ]?hand\b)/)) {
-      if (part.trim()) instructions.push({ part, keep });
+      if (part.trim()) instructions.push({ part, keep, names: [...part.matchAll(/\bgearname(\d+)\b/g)].map(m => names[m[1]]) });
     }
   };
   const text = kept.replace(/[‘’]/g, "'")
+    .replace(/\b(?:first|1st) ring\b/g, 'ring 1').replace(/\b(?:second|2nd) ring\b/g, 'ring 2')
+    .replace(/\bnot (?:changing|replacing|upgrading|swapping|selling)\b/g, 'keep')
+    .replace(/\bcan be (?:changed|replaced|upgraded|swapped|sold)\b/g, 'can change')
+    .replace(/\b(everything|all(?: my)? (?:gear|items|equipment)) (?:except|but) ([^.;!?]*?) can (?:change|go)\b/g, 'change $1 except $2')
+    .replace(/\b(?:if|unless|provided that|as long as)\b[^.;!?]*/g, '')
     .replace(/\bmain\s*(?:and|or|&|\/)\s*off[- ]?hands?\b/g, 'both hands')
     .replace(/(?:\(\s*|\s+-\s+)((?:main|off)[- ]?hand)\b(?! can)\)?/g, ' $1')
     .replace(/\bweapon swap(?=\s*(?:[,.;)]|and\b|$))/g, 'weapon')
@@ -248,13 +275,18 @@ function gearInstructions(build, playstyle) {
       const verb = match[0];
       const prefix = clause.slice(start, match.index);
       const tail = clause.slice(match.index + verb.length);
+      // Descriptive asides ("old but strong") do not end a list.
+      if (verb === 'but' && !/\b(?:everything|anything|all(?: my)? (?:gear|items|equipment))\b/.test(prefix)
+          && !/^\s*(?:my|the|not|gearname\d+)\b/.test(tail)) continue;
       const previous = command;
       command = verb;
       start = match.index + verb.length;
       if (verb.startsWith('can ') && !/\b(?:you|i|we|they)\s+$/.test(prefix) && !/^\s+(?:my|the|your)\b/.test(tail)) {
         // A postposed permission governs its list, including "if cheap" etc.
         const rest = prefix.search(/\beverything else\b/);
-        const split = rest >= 0 ? rest : previous && keep ? prefix.indexOf(',') : -1;
+        const comma = prefix.lastIndexOf(',');
+        const split = rest >= 0 ? rest : comma >= 0 ? comma
+          : previous && keep ? prefix.lastIndexOf(' and ') : -1;
         if (split >= 0) add(prefix.slice(0, split), keep);
         if (rest < 0) add(prefix.slice(split + 1), false);
         keep = false;
@@ -294,10 +326,13 @@ function shopperSlot(row) {
   if (weapon || /^weapon(?:\.|$)/.test(category) || offHand) {
     const off = weapon?.[2] ? weapon[2].toLowerCase() === 'off' : offHand;
     const hand = weapon?.[1] || (off ? '2' : '1');
-    const suffix = /\bset\s*3\b/i.test(label) ? ' Set 3' : /\bswap\b/i.test(label) ? ' Swap' : '';
+    const suffix = /\bset\s*3\b/i.test(label) ? ' Set 3' : /\b(?:swap|set\s*2)\b/i.test(label) ? ' Swap' : '';
     return 'Weapon ' + hand + suffix;
   }
-  if (/^ring\s*2$/i.test(label)) return 'Ring 2';
+  if (/^(?:ring\s*2|(?:second|2nd) ring)$/i.test(label)) return 'Ring 2';
+  if (/\bcharms?\b/i.test(label) || category === 'flask.charm') return 'Charm';
+  if (/\bflasks?\b/i.test(label) || category.startsWith('flask')) return 'Flask';
+  if (/\bjewels?\b/i.test(label) || category === 'jewel') return 'Jewel';
   return {
     'armour.chest': 'Body Armour', 'armour.helmet': 'Helmet', 'armour.boots': 'Boots', 'armour.gloves': 'Gloves',
     'accessory.amulet': 'Amulet', 'accessory.belt': 'Belt', 'accessory.ring': 'Ring 1',
@@ -307,11 +342,12 @@ function shopperSlot(row) {
 function isKeptSlot(build, instructions, slot) {
   const hand = slot.match(/^Weapon ([12])/);
   const off = hand?.[1] === '2';
-  const item = build.equipped?.[slot] || (hand && build.equipped?.[off ? 'Off Hand' : 'Main Hand']);
+  const item = build.equipped?.[slot] || (hand && slot === hand[0] && build.equipped?.[off ? 'Off Hand' : 'Main Hand']);
   const wornName = String(item?.name || '').trim().toLowerCase();
   const type = hand && weaponClassOf(item)?.[0];
   const words = {
     'Body Armour': /\b(?:body|chest|robe|body armou?r)\b/, Boots: /\bboots?\b/, Gloves: /\b(?:gloves?|gauntlets?)\b/, Helmet: /\b(?:helm|helmet)\b/,
+    Jewel: /\bjewels?\b/, Charm: /\bcharms?\b/, Flask: /\bflasks?\b/,
     Amulet: /\bamulets?\b/, 'Ring 1': /\brings?\b(?! 2\b)/, 'Ring 2': /\brings?\b(?! 1\b)/, Belt: /\bbelts?\b/,
   };
   const matches = (kept) => {
@@ -320,9 +356,8 @@ function isKeptSlot(build, instructions, slot) {
       if (/\b(?:main[- ]?hand|weapon 1)\b/.test(kept)) return !off;
       if (/\b(?:off[- ]?hand|weapon 2)\b/.test(kept)) return off;
     }
-    if (wornName.length >= 4 && kept.includes(wornName)) return true;
     if (!hand) return words[slot]?.test(kept);
-    if (/\bweapons?\b/.test(kept) && !['shield', 'buckler', 'quiver'].includes(type)) return true;
+    if (/\bweapons?\b/.test(kept) && (!off || type) && !['shield', 'focus', 'buckler', 'quiver'].includes(type)) return true;
     if (type && new RegExp('\\b' + type + 's?\\b').test(kept)) return true;
     if (type === 'bow' && /\b(?:long|short|great|war|recurve)bows?\b/.test(kept)) return true;
     if (type === 'axe' && /\b(?:great|one-?handed|two-?handed|battle|war)?axes?\b/.test(kept)) return true;
@@ -334,9 +369,9 @@ function isKeptSlot(build, instructions, slot) {
     return false;
   };
   let fallback = false, explicit;
-  for (const { part, keep } of instructions) {
-    if (/\b(?:everything|all(?: my)? (?:gear|items|equipment))\b/.test(part)) fallback = keep;
-    else if (matches(part)) explicit = keep;
+  for (const { part, keep, names } of instructions) {
+    if (/\b(?:everything|anything|all(?: my)? (?:gear|items|equipment))\b/.test(part)) fallback = keep;
+    else if (names.includes(wornName) || matches(part)) explicit = keep;
   }
   return explicit ?? fallback;
 }
@@ -1803,10 +1838,16 @@ function createLocalHubServer({
         plan[field] = (Array.isArray(plan[field]) ? plan[field] : []).filter((row) => row && typeof row === 'object');
       }
       const changedByLock = new Set();
+      let removedByKeep = false;
       const thirdSet = hasThirdWeaponSet(build);
       if (!thirdSet || protections.length) {
         const unlocked = (row) => thirdSet || !/\bset\s*3\b/i.test(row.slot);
-        const allowed = (row) => unlocked(row) && (!protections.length || !isKeptSlot(build, protections, shopperSlot(row)));
+        const allowed = (row) => {
+          if (!unlocked(row)) return false;
+          if (!protections.length || !isKeptSlot(build, protections, shopperSlot(row))) return true;
+          removedByKeep = true;
+          return false;
+        };
         plan.easyCrafts = plan.easyCrafts.filter(unlocked);
         for (const [key, option] of Object.entries(plan.shoppingOptions)) {
           if (!option.items.length) continue;
@@ -1833,7 +1874,8 @@ function createLocalHubServer({
         plan.recommendedReason = '';
       }
       if (!plan.parseWarning && !Object.values(plan.shoppingOptions).some((option) => option.items.length > 0)) {
-        plan.parseWarning = raw.truncated ? cutOffWarning : `The AI's reply has no upgrade cards that can be used. ${retryHint}`;
+        if (removedByKeep) plan.summary = 'Must Keep protects all suggested slots. Edit Must Keep to allow replacements.';
+        else plan.parseWarning = raw.truncated ? cutOffWarning : `The AI's reply has no upgrade cards that can be used. ${retryHint}`;
       }
       plan.league = league;
       const priceLimits = selfFound ? new Map() : fitPlanToBudget(plan, { budgetCap, divineExaltedRate, currencyRatesMap });
@@ -1842,6 +1884,15 @@ function createLocalHubServer({
       });
 
       // Enrich Options A, B, C, D with LIVE PoE 2 Trade listings (shared normalized prices + polite stagger + fail-fast 429 cooldown!)
+      const anointmentPrices = new Map();
+      for (const row of labRows(pobLab?.anointments)) {
+        const label = row.costLabel || row.costText;
+        const price = Number(row.totalEx ?? row.costExalted ?? (label && /[a-z]/i.test(label)
+          ? parseBudgetToTradeCap(label, divineExaltedRate, currencyRatesMap).maxExalted : 0));
+        if (price > 0 && Number.isFinite(price) && validAnointPrice(row, league)) {
+          anointmentPrices.set(String(row.name).trim().toLowerCase(), price);
+        }
+      }
       let tradeCalls = 0;
       let rateLimited = false;
       for (const key of ['A', 'B', 'C', 'D']) {
@@ -1964,6 +2015,8 @@ function createLocalHubServer({
               tradeMode,
               divineExaltedRate,
               currencyRatesMap,
+              anointReserveEx: priceLimits.get(item)?.anointReserveEx,
+              anointmentPrices,
               limit: 10,
               signal,
             });
@@ -1979,7 +2032,7 @@ function createLocalHubServer({
             item.tradeSearchStatus = item.liveListings.length ? 'ok' : 'zero_matches';
             if (res?.incomplete) {
               item.tradeSearchStatus = 'partial';
-              item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. A later page could not load. Retry from Next Listings or open Trade.';
+              item.tradeSearchNote = 'Trade returned ' + item.liveTotalMatches + ' matches. A page could not load. Retry from Next Listings or open Trade.';
             } else if (res?.omittedAnointments?.length) {
               const prefix = item.liveListings.length ? 'Showing listings' : 'No listings found even';
               item.tradeSearchNote = prefix + ' without requiring the requested anointment (' + res.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
@@ -2011,7 +2064,10 @@ function createLocalHubServer({
               ? `PoE 2 Trade temporarily rate-limited live preview — click Open Trade Listing ↗ to view directly.${unresSuffix}`
               : `Live preview unavailable — click Open Trade Listing ↗ to view directly.${unresSuffix}`;
           }
-          if (baseNote) item.tradeSearchNote = [item.tradeSearchNote, baseNote].filter(Boolean).join(' ');
+          if (baseNote) {
+            item.baseTypeWarning = baseNote;
+            item.tradeSearchNote = [item.tradeSearchNote, baseNote].filter(Boolean).join(' ');
+          }
         }
       }
 
@@ -2413,7 +2469,6 @@ function createLocalHubServer({
         }
         return false;
       };
-      const currentLeagueNorm = String(league || '').trim().toLowerCase();
       const isStaleShopperPlan = Boolean(shopperPlan?.staleAfterBuildUpdate) || isPlanFromAnotherLeague(shopperPlan, league);
       const normEquipSlot = (raw) => {
         const s = String(raw || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
@@ -2560,18 +2615,7 @@ function createLocalHubServer({
       const rawBlockedSupportNames = [];
       const eligibleAnointNames = new Set();
       const eligibleSupportNames = new Set();
-      const isAnointPriceValid = (a) => {
-        if (!a || typeof a !== 'object') return false;
-        if (a.priceStale === true || a.priceVerified === false || a.exaltedConversionVerified === false) return false;
-        const pLeague = String(a.pricedLeague || a.league || '').trim().toLowerCase();
-        if (pLeague && currentLeagueNorm && pLeague !== currentLeagueNorm) return false;
-        const tsRaw = a.pricedAt ?? a.quotedAtMs ?? a.pricedAtMs;
-        if (tsRaw !== undefined && tsRaw !== null && tsRaw !== '') {
-          const ts = Number(tsRaw);
-          if (!Number.isFinite(ts) || ts <= 0 || (Date.now() - ts) >= 15 * 60 * 1000) return false;
-        }
-        return true;
-      };
+      const isAnointPriceValid = a => validAnointPrice(a, league);
       if (Array.isArray(pobLab?.anointments)) {
         for (const a of pobLab.anointments) {
           const nm = String(a?.name || '').trim().toLowerCase();

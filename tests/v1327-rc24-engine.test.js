@@ -527,3 +527,42 @@ test('A new active spell can be measured alongside a disabled gem', { skip }, as
     assert.ok(result.perSkill[0].after > 0);
   }
 });
+
+test('What-If binds dormant targets to the final enabled gem after the whole batch', { skip }, async () => {
+  for (const off of [true, false]) {
+    const xml = buildXml({ groups: [{ ...group(['Spark', 18, false]), enabled: !off }, group('Arc')] });
+    const on = off ? [edit('toggle', '', 1, true)] : [];
+    for (const name of ['Comet', 'Spark']) {
+      const change = { ...edit('add', name), level: 18 };
+      const byIndex = await simulate(xml, [...on, change], { selectedSkillGroups: [1] });
+      assert.ok(byIndex.ok, byIndex.error);
+      assert.equal(byIndex.perSkill[0].before, 0);
+      assert.ok(byIndex.perSkill[0].after > 0);
+      assert.match(byIndex.perSkill[0].skillName, new RegExp(name));
+      const pair = await simulate(xml, [change, ...on], { selectedSkillGroups: [name === 'Spark' ? name : 1, 2] });
+      assert.equal(pair.perSkill.length, 2, pair.error);
+      assert.deepEqual(pair.perSkill[0], byIndex.perSkill[0]);
+      const reopened = await engine.simulateItem(pair.exportedXml, { ...ring, selectedSkillGroups: [1] });
+      assert.equal(pair.perSkill[0].after, reopened.perSkill[0].before);
+    }
+    const disabled = [...on, edit('add', 'Comet', 1, false)];
+    const one = await simulate(xml, disabled, { selectedSkillGroups: [1] });
+    assert.equal(one.ok, false);
+    const mixed = await simulate(xml, disabled, { selectedSkillGroups: [1, 2] });
+    assert.deepEqual(mixed.perSkill.map(s => s.skillName), ['Arc']);
+    const enabled = await simulate(xml, [...disabled, edit('toggle', 'Comet', 1, true)], { selectedSkillGroups: [1] });
+    assert.ok(enabled.perSkill[0].after > 0);
+  }
+});
+
+test('An impossible exact trigger addition leaves the full group available for a valid swap', { skip }, async () => {
+  const dest = await exportPlan(buildXml({ groups: [group(coc, 'Spark', ...supports.slice(0, 4).map(name => [name, 1]))] }), []);
+  const src = buildXml({ groups: [group(coc, 'Spark'), group(coc, 'Comet', ['Rapid Casting I', 1])] });
+  const picks = [{ name: 'Energy Retention', socketGroupIndex: 1 }, { name: 'Rapid Casting II', replaces: 'Rapid Casting I', socketGroupIndex: 2 }];
+  for (const order of [picks, [...picks].reverse()]) {
+    const result = merge(dest.fullBuildObj, (await exportPlan(src, order)).addedEntries);
+    assert.equal(result.counts.addedSupports, 1, JSON.stringify(result.skippedSupportDetails));
+    assert.equal(result.skippedSupportDetails[0].name, 'Energy Retention');
+    assert.match(result.skippedSupportDetails[0].reason, /already has 5/);
+  }
+});

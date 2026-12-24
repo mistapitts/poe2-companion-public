@@ -1280,3 +1280,73 @@ test('BYOK filters protected aliases before recommending or pricing an option', 
   assert.ok(net.searches().length);
   for (const search of net.searches()) assert.equal(search.body.query.filters.type_filters.filters.category.option, 'armour.boots');
 });
+
+test('Must Keep protects complete names, lists and individual rings before searching Trade', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const build = { ...BUILD, equipped: { ...BUILD.equipped, Belt: { name: 'Headhunter' }, Amulet: { name: 'Astramentis' },
+    Gloves: { name: 'Hand of Wisdom and Action' }, 'Body Armour': { name: 'Kraken Keep' },
+    'Ring 2': { name: 'The Eternal Spark' }, 'Weapon 1 Swap': { name: 'Second Wind', baseType: 'Wand' } } };
+  for (const [mustKeep, locked, allowed = 'Boots'] of [
+    ['Keep my amulet, ring and belt, boots can change', ['Amulet', 'Ring 1', 'Belt']],
+    ['Keep Headhunter, Astramentis and my ring, boots can be replaced', ['Amulet', 'Ring 1', 'Belt']],
+    ['Headhunter and Astramentis, my boots can go', ['Amulet', 'Belt']],
+    ['Keep my ring and boots can change', ['Ring 1', 'Ring 2']],
+    ['Keep Headhunter, boots can be upgraded', ['Belt']],
+    ['Everything except my ring can change', ['Ring 1', 'Ring 2']],
+    ['All my gear except Headhunter can change', ['Belt']],
+    ["Don't change anything except my boots", ['Belt', 'Amulet', 'Ring 1']],
+    ['Keep my amulet, it is old but strong, and my ring', ['Amulet', 'Ring 1']],
+    ["I'm not changing my amulet", ['Amulet']],
+    ['Keep Hand of Wisdom and Action, my Kraken Keep and The Eternal Spark', ['Gloves', 'Body Armour', 'Ring 2']],
+    ['Keep my boots. Only replace the amulet if it works with my boots', ['Boots'], 'Amulet'],
+    ['Keep my second ring. Replace my first ring', ['Ring 2'], 'Ring 1'],
+    ['Keep Second Wind', ['Main Hand Set 2', 'Main Hand (Set 2)', 'Weapon 1 Swap'], 'Main Hand'],
+    ...['Jewel', 'Charm', 'Flask'].flatMap(slot => [
+      ['Keep my ' + slot + 's', [slot]], ['Keep everything except my ' + slot + 's', ['Boots'], slot],
+    ]),
+  ]) {
+    net.ai = aiJson(planWith([...locked, allowed].map(slot => rare(slot))));
+    const plan = await instantPlan(call, { build, playstyle: { mustKeep } });
+    assert.deepEqual(cardsOf(plan).map(item => item.slot), [allowed], mustKeep);
+  }
+  net.ai = aiJson(planWith([rare('Boots')]));
+  const plan = await instantPlan(call, { build, playstyle: { mustKeep: 'Keep boots' } });
+  assert.match(plan.summary, /Must Keep protects all suggested slots/);
+  assert.ok(!plan.parseWarning);
+});
+
+test('Keeping a weapon does not lock empty or non-weapon off hands', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  for (const slot of ['Focus', 'Shield', 'Buckler', 'Quiver']) for (const worn of [true, false]) {
+    const equipped = { ...BUILD.equipped, ...(worn && { 'Weapon 2': { baseType: slot } }) };
+    net.ai = aiJson(planWith([rare('Main Hand'), rare(slot, { tradeCategory: 'armour.' + slot.toLowerCase() })]));
+    const plan = await instantPlan(call, { build: { ...BUILD, equipped }, playstyle: { mustKeep: 'Keep my weapon' } });
+    assert.deepEqual(cardsOf(plan).map(item => item.slot), [slot], slot);
+  }
+});
+
+test('An exact first-page failure retries every ID before reserving the Lab recipe on fallback', async t => {
+  const { net, call } = await startHub(t, WITH_AI);
+  const text = 'Allocates Shattering Daze';
+  const ids = Array.from({ length: 11 }, (_, i) => 'listing00' + i);
+  let failed = false;
+  net.trade = (url, init) => {
+    if (url.endsWith('/stats')) return json({ result: [{ id: 'enchant', entries: [{ id: 'enchant.stat_2954116742|64415', text }] }] });
+    if (url.includes('/search/')) return JSON.parse(init.body).query.stats[0].filters.length
+      ? json({ id: 'exact', total: ids.length, result: ids }) : json({ id: 'relaxed', total: 2, result: ['cheap0001', 'costly001'] });
+    if (!failed) { failed = true; throw new Error('transient fetch failure'); }
+    if (url.includes('cheap0001')) return json({ result: [25, 40].map(amount => ({ id: 'listing' + amount, item: { name: 'Astramentis', frameType: 3 },
+      listing: { price: { amount, currency: 'exalted' } } })) });
+    return json({ result: [] });
+  };
+  net.ai = aiJson(planWith([{ kind: 'Unique', uniqueName: 'Astramentis', slot: 'Amulet', estimatedCost: '40 ex', targetStats: [text] }]));
+  const [item] = cardsOf(await instantPlan(call, { budget: '40 ex', pobLab: { anointments: [{ name: 'Shattering Daze', totalEx: 15 }] } }));
+  assert.equal(item.tradeSearchStatus, 'partial');
+  assert.deepEqual(item.extraListingIds, ids);
+  const more = async ids => (await call('/api/trade/fetch-more', { queryId: item.liveQueryId, ids, continuationToken: item.continuationToken })).body;
+  await more(ids.slice(0, 10));
+  assert.equal(net.searches().length, 1);
+  const fallback = await more(ids.slice(10));
+  assert.deepEqual(net.searches().map(s => s.body.query.filters.trade_filters.filters.price.max), [40, 25]);
+  assert.deepEqual(fallback.listings.map(row => row.amount), [25]);
+});

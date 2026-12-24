@@ -1603,7 +1603,8 @@
       const owner = (live?.name || bState.build?.characterName || '').trim().toLowerCase();
       const actNum = resistanceAct(live || bState.build, state.clientConfig?.characterProgress?.[owner], actRaw);
       if (actNum === 7) return { inCampaign: false, actNum: 7, actLabel: '' };
-      if (/\b(?:hideout|atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
+      if (/\bhideout\b/i.test(zoneName)) return { inCampaign: false, actNum, actLabel: '' };
+      if (/\b(?:atlas|waystone|reliquary vault|citadel|crux of nothingness)\b/i.test(zoneName)) {
         return { inCampaign: false, actNum: 0, actLabel: '' };
       }
       if (actNum) return { inCampaign: true, actNum, actLabel: `Act ${actNum}` };
@@ -1633,9 +1634,9 @@
     /** The campaign act PoB2 calculates for (0 = endgame), its resistance penalty, and the resistance to aim for. */
     function getResistanceContext(level, ps = bState.playstyle) {
       const tier = getEffectiveWaystoneTier(ps);
-      const { inCampaign, actNum } = detectCampaignContext();
+      const { actNum } = detectCampaignContext();
       const actByLevel = ACT_START_LEVELS.filter((start) => level >= start).length + 1;
-      const act = FIXED_ENEMY_LEVELS[tier] || actNum === 7 ? 7 : tier === 'campaign' && inCampaign && actNum ? actNum : actByLevel;
+      const act = FIXED_ENEMY_LEVELS[tier] || actNum === 7 ? 7 : tier === 'campaign' && actNum ? actNum : actByLevel;
       return { act: act <= 6 ? act : 0, penalty: act > 1 ? -10 * (act - 1) : 0, target: [25, 40, 55][act - 1] || 75 };
     }
 
@@ -3627,16 +3628,23 @@
             });
             itemObj.liveListings = [...(itemObj.liveListings || []), ...dedupedNew];
             itemObj.extraListingIds = itemObj.extraListingIds.slice(batchIds.length);
+            const baseWarning = itemObj.baseTypeWarning || itemObj.tradeSearchNote?.match(/The search does not ask for the base type .+$/)?.[0];
             if (resp.omittedAnointments?.length) {
               Object.assign(itemObj, { liveQueryId: resp.queryId, tradeUrl: resp.tradeUrl, liveTotalMatches: resp.total,
                 extraListingIds: resp.extraListingIds, continuationToken: resp.continuationToken, relaxedSearch: true });
               itemObj.tradeSearchStatus = fetched.length ? 'ok' : 'zero_matches';
               itemObj.tradeSearchNote = (fetched.length ? 'Showing listings' : 'No listings found even')
                 + ' without requiring the requested anointment (' + resp.omittedAnointments.join(', ') + '). Check the cost of adding it yourself.';
+            } else if (itemObj.relaxedSearch && itemObj.liveListings.length && itemObj.tradeSearchStatus === 'zero_matches') {
+              itemObj.tradeSearchStatus = 'ok';
+              itemObj.tradeSearchNote = itemObj.tradeSearchNote?.replace('No listings found even without requiring', 'Showing listings without requiring');
             } else if (itemObj.tradeSearchStatus === 'partial' || (itemObj.tradeSearchStatus === 'zero_matches' && !itemObj.relaxedSearch)) {
               itemObj.tradeSearchStatus = itemObj.liveListings.length ? 'ok' : 'zero_matches';
               itemObj.tradeSearchNote = itemObj.liveListings.length ? '' : 'No exact listings matched in this batch. '
                 + (itemObj.extraListingIds.length ? 'Check Next Listings for more matches.' : 'Open Trade to check the filters.');
+            }
+            if (baseWarning && !itemObj.tradeSearchNote?.includes(baseWarning)) {
+              itemObj.tradeSearchNote = [itemObj.tradeSearchNote, baseWarning].filter(Boolean).join(' ');
             }
             itemObj._moreListingsOpen = true;
             itemObj._expanded = true;

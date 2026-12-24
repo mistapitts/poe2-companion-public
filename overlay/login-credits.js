@@ -35,7 +35,13 @@ function rememberProgress(config, name, at) {
     const records = readVerisiumScope(config, scopeKey); // older versions may have stored them under another key
     if (byScope[scopeKey] || Object.keys(records).length) verisium[scopeKey] = records;
   }
-  return { name: key, at, progress: entryOf(config.characterProgress, key) || null, verisium };
+  // The first scoped write can copy legacy progress into a new league.
+  const scope = getVerisiumScopeKey('', name);
+  const inherited = !Object.keys(byScope).length ? readVerisiumScope(config, scope)
+    : config.legacyVaultOwner === verisiumOwner(scope) && config.verisiumProgress?.v_a4_vault
+      ? { v_a4_vault: config.verisiumProgress.v_a4_vault } : {};
+  return { name: key, at, progress: entryOf(config.characterProgress, key) || null, verisium,
+    ...(Object.keys(inherited).length && { inherited }) };
 }
 
 const isFromLogin = (remembered, { since, until = '\uffff' }) => remembered?.at >= since && remembered.at <= until;
@@ -111,7 +117,7 @@ function takeBackCredits(config, { otherPlayers, player, ...login }) {
       verisiumProgressByScope[scopeKey] = records;
       continue;
     }
-    const before = remembered.verisium[scopeKey];
+    const before = remembered.verisium[scopeKey] || remembered.inherited;
     const kept = withoutLogRecords(records, before);
     for (const [id, record] of Object.entries(before || {})) if (!kept[id] && isFromLog(records[id])) kept[id] = record;
     if (before || Object.keys(kept).length) verisiumProgressByScope[scopeKey] = kept;
@@ -182,9 +188,11 @@ function creditsForOwner({ before, had }, owner) {
   const verisium = Object.entries(had.verisium).map(([scopeKey, records]) => [
     scopeKeyFor(scopeKey, owner),
     Object.fromEntries(Object.entries(records).map(([id, record]) => [id, record?.expedition || record])
-      .filter(([id, record]) => isFromLog(record) && older.every(({ verisium: known }) => {
-        const prior = known[scopeKey]?.[id];
-        return record.status === 'expedition' ? !prior?.expedition && prior?.status !== 'expedition' : rankOf(record) > rankOf(prior);
+      .filter(([id, record]) => isFromLog(record) && older.every(({ verisium: known, inherited }) => {
+        const prior = (known[scopeKey] || inherited)?.[id];
+        if (record.status !== 'expedition') return rankOf(record) > rankOf(prior);
+        const expedition = prior?.expedition || (prior?.status === 'expedition' && prior);
+        return !expedition || record.updatedAt !== expedition.updatedAt;
       }))),
   ]);
   return {

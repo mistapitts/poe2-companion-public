@@ -24,7 +24,7 @@ function readLastLevels({ characterLevels = {}, autoCharacter, creditsBefore }) 
  * when the log mentioned that one last, or ''. `levels` are all level-ups the log has shown since the last call: a new
  * character that was played while the app was closed can be past the level of the earlier one by now.
  */
-function noteCharacterLevel(config, { name, level, initial = false, levels: seen = [] }, now = '') {
+function noteCharacterLevel(config, { name, level, initial = false, levels: seen = [], takeRetiredCredits }, now = '') {
   const key = keyOf(name);
   if (!key || !(level > 0)) return { startedOver: false, patch: {} };
   const levels = readLastLevels(config);
@@ -51,9 +51,18 @@ function noteCharacterLevel(config, { name, level, initial = false, levels: seen
   const { v_a4_vault: legacyVault, ...otherLegacy } = config.verisiumProgress || {};
   const archived = { name: key, level: last.level, until: now, progress: entryOf(config.characterProgress, key) || null, verisium: Object.fromEntries(scopes.filter(isOld)) };
   if (legacyOwner && legacyVault) archived.legacyVault = legacyVault;
+  const retired = takeRetiredCredits?.(restart || sinceLast.find(entry => entry.level < last.level));
+  if (retired?.visits.length || retired?.events.some(event => event.completedZone)) {
+    const progress = archived.progress || {};
+    const dialogue = retired.events.map(event => event.completedZone).filter(Boolean);
+    archived.progress = {
+      ...progress,
+      visitedZones: [...new Set([...(progress.visitedZones || []), ...retired.visits].reverse())].reverse(),
+      ...(dialogue.length && { completedDialogueZones: [...new Set([...(progress.completedDialogueZones || []), ...dialogue])] }),
+    };
+  }
   return {
     startedOver: true,
-    restartLevel: restart || sinceLast.find(entry => entry.level < last.level),
     // Imports after the old level-up can still belong to the old character.
     lastSeen: restart && restart.since > last.at ? restart.since : restart?.at || last.at,
     patch: {

@@ -352,13 +352,31 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
     return !compatible || compatible[skillId] || sockets.some(socket =>
       socket?.enabled !== false && compatible[normalizeSupportId(socket)]);
   };
+  const supportWindow = (targetSkill, s) => {
+    const sockets = listOf(targetSkill.support_skills);
+    let activeSupports = activeSockets(targetSkill);
+    let supportPhase = sockets.some((support) => support?.level_interval) ? finalPhase(sockets, targetSkill) : null;
+    // For a named swap, use the last actual support phase even if the skill
+    // continues beyond it. A new socket still starts after expired phases.
+    const finalSockets = finalEntries(sockets);
+    if (!activeSupports.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))
+      && finalSockets.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))) {
+      const end = Math.max(...finalSockets.map((socket) => socket?.level_interval?.[1] || 0));
+      const throughEnd = sockets.filter((socket) => (socket?.level_interval?.[0] || 1) <= end);
+      activeSupports = finalSockets.filter((socket) => throughEnd.includes(socket));
+      supportPhase = finalPhase(throughEnd, { level_interval: [targetSkill.level_interval?.[0] || 1, end] });
+    }
+    return { activeSupports, supportPhase };
+  };
   const claims = new Map();
   targets.forEach((target, position) => {
     const children = added.supportChildren?.[position];
     if (!children || !target || target.reason) return;
     const support = added.supports[position];
-    const sockets = activeSockets(out.skills[target.index]);
-    if (!support.id || sockets.some(socket => normalizeSupportId(socket) === String(support.id))
+    const { activeSupports: sockets, supportPhase } = supportWindow(out.skills[target.index], support);
+    const canSwap = sockets.some(socket => listOf(support.replaces_ids).includes(normalizeSupportId(socket)));
+    if ((!canSwap && sockets.length >= MAX_SUPPORTS) || (supportPhase && supportPhase[0] > supportPhase[1])
+        || !support.id || sockets.some(socket => normalizeSupportId(socket) === String(support.id))
         || !compatibleWith(position, sockets)) return;
     if (target.exact) {
       reserved.add(target.index);
@@ -396,19 +414,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '', res
     }
     if (!Array.isArray(targetSkill.support_skills)) targetSkill.support_skills = [];
     const sockets = targetSkill.support_skills;
-    let activeSupports = activeSockets(targetSkill);
-    let supportPhase = sockets.some((support) => support?.level_interval) ? finalPhase(sockets, targetSkill) : null;
-    // For a named swap, use the last actual support phase even if the skill
-    // continues beyond it. A new socket still starts after expired phases.
-    const finalSockets = finalEntries(sockets);
-    if (!activeSupports.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))
-      && finalSockets.some((socket) => listOf(s.replaces_ids).includes(normalizeSupportId(socket)))) {
-      activeSupports = finalSockets;
-      const end = Math.max(...finalSockets.map((socket) => socket?.level_interval?.[1] || 0));
-      const throughEnd = sockets.filter((socket) => (socket?.level_interval?.[0] || 1) <= end);
-      activeSupports = finalSockets.filter((socket) => throughEnd.includes(socket));
-      supportPhase = finalPhase(throughEnd, { level_interval: [targetSkill.level_interval?.[0] || 1, end] });
-    }
+    const { activeSupports, supportPhase } = supportWindow(targetSkill, s);
     if (supportPhase && supportPhase[0] > supportPhase[1]) {
       skip('This support has no active levels in the selected phase.');
       continue;

@@ -125,7 +125,7 @@ function takeTicket(kind) {
 
 // Some answers of the main process are the saved settings alone, without what it works out from them.
 const WORKED_OUT_CONFIG_FIELDS = [
-  'guideOffline', 'guideVisits', 'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
+  'autoStartSupported', 'guideOffline', 'guideVisits', 'poe2WasdDetected', 'effectivePriceCheckHotkey', 'effectivePriceCheckHotkeyDisplay',
   'effectiveHotkeys', 'effectiveHotkeyDisplays', 'hotkeyErrors',
 ];
 function adoptClientConfig(next) {
@@ -1197,7 +1197,8 @@ async function assignUnnamedActions(name, zonesSinceLogin = []) {
     cursor = Math.max(cursor, end);
     const base = progressWithPendingRewards(saved, rewards);
     if (owner === key && checkedRewards) base.checkedRewards = checkedRewards;
-    Object.assign(questPatch, questMove(delta, { ...base, ...questPatch }, guide)?.patch);
+    const progress = { ...base, ...questPatch };
+    mergeQuestMove(questPatch, progress, questMove(delta, progress, guide)?.patch);
   }
   if (moves.length) advance(visits.length);
   unnamedActions.clear();
@@ -1375,6 +1376,11 @@ function progressWithPendingRewards(base, actions = unnamedActions.values()) {
       progress.uncheckedRewards = (progress.uncheckedRewards || []).filter(id => id !== rewardId);
       if (checked) progress.checkedRewards.push(rewardId);
       else progress.uncheckedRewards.push(rewardId);
+      if (rewardId.startsWith('pickup_')) {
+        progress.pickupCorrections = { ...progress.pickupCorrections };
+        if (checked) delete progress.pickupCorrections[rewardId];
+        else progress.pickupCorrections[rewardId] = patch.manualToggle.boundary || null;
+      }
     }
   }
   return progress;
@@ -1475,6 +1481,27 @@ async function recordVisitedZone(zoneName, matchedZone = null) {
   }
 }
 
+// Keep the pin at the time of each detour. A later move can change it
+// before the character is identified and the combined patch is saved.
+function mergeQuestMove(patch, progress, move) {
+  if (!move) return patch;
+  Object.assign(patch, move);
+  if (move.stepsMarkedDone) {
+    const detours = { ...progress.detours };
+    if (progress.optionalDetour) detours[progress.optionalDetour] = progress.detourOrder;
+    if (move.optionalDetour) detours[move.optionalDetour] = progress.manualStepOrder;
+    patch.detours = Object.fromEntries(Object.entries(detours).filter(([name]) => move.stepsMarkedDone.includes(name)));
+    delete patch.optionalDetour;
+  }
+  if (move.confirmedPickups || move.restorePickups) {
+    const confirmed = new Set(move.confirmedPickups || []);
+    const restored = [...new Set([...(progress.restorePickups || []), ...(move.restorePickups || [])])];
+    patch.restorePickups = restored.filter(id => !confirmed.has(id));
+    patch.uncheckedRewards = [...new Set([...(progress.uncheckedRewards || []), ...patch.restorePickups])].filter(id => !confirmed.has(id));
+  }
+  return patch;
+}
+
 async function nudgeQuestStep(delta) {
   if (state.previewZone) {
     state.previewZone = null;
@@ -1506,7 +1533,8 @@ async function nudgeQuestStep(delta) {
   if (pendingLogin()) {
     const previous = unnamedActions.get('quest');
     const moves = [...(previous?.moves || []), click];
-    unnamedActions.set('quest', { moves, patch: { ...previous?.patch, visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder, ...move.patch } });
+    const patch = { ...previous?.patch, visitedZones: progress.visitedZones, questProgressOrder: progress.questProgressOrder };
+    unnamedActions.set('quest', { moves, patch: mergeQuestMove(patch, progress, move.patch) });
     await persistUnnamedActions(click);
   } else {
     await saveActiveCharProgress({ ...move.patch, guideMove: click }, { charKey: getActiveCharKey() || getManualCharKey() });
@@ -4888,10 +4916,14 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
       effort: eEl ? eEl.value : draft.effort,
     };
     if (slotObj.provider === 'ollama') {
-      // Explicit edits live in the draft. A partial refresh may temporarily
-      // make the select display the first available model instead.
+      // A discovery response is not a selection. Preserve both saved IDs
+      // and edits while an incomplete list is on screen.
+      const empty = state.providerModelsCache.ollama?.length === 0;
+      const saved = mc.slots?.[i];
+      const sameServer = localServerKey(ollamaUrl()) === localServerKey(state.hubSettings?.ollamaBaseUrl);
       if (editedLocalSeats.has(i)) slotObj.model = draft.model;
-      else if (state.providerModelsCache.ollama?.length === 0) slotObj.model = '';
+      else if (empty) slotObj.model = '';
+      else if (sameServer && saved?.provider === 'ollama') slotObj.model = saved.model;
     }
     state._draftCouncilSlots[i] = slotObj;
     currentDomSlots.push(slotObj);
@@ -4905,7 +4937,7 @@ function renderPublicCouncilSettingsEditor({ resetFromSettings = false } = {}) {
     row.style.cssText = 'display:grid;grid-template-columns:52px 110px 1fr 82px;gap:5px;align-items:center;';
     const provOpts = providersList.map((p) => `<option value="${escapeHtml(p.id)}"${p.id === slot.provider ? ' selected' : ''}>${escapeHtml(p.badge || p.name)}</option>`).join('');
     const modelList = getSelectableModelsForProvider(slot.provider, slot.model);
-    const unavailable = slot.provider === 'ollama' && editedLocalSeats.has(i) && slot.model && !modelList.includes(slot.model);
+    const unavailable = slot.provider === 'ollama' && slot.model && !modelList.includes(slot.model);
     const modelOpts = [
       ...(unavailable ? ['<option selected disabled value="' + escapeHtml(slot.model) + '">' + escapeHtml(slot.model) + ' (unavailable)</option>'] : []),
       ...modelList.map((m) => `<option value="${escapeHtml(m)}"${m === slot.model ? ' selected' : ''}>${escapeHtml(m)}</option>`),
@@ -5104,9 +5136,11 @@ async function saveAiSettings() {
   // An empty test server must not prevent unrelated cloud changes.
   const isEditedAddress = isEdited('ai-ollama-url');
   const usableAddress = isEditedAddress && !pending && state.modelServer === server && state.providerModelsCache.ollama?.length > 0;
-  const localSetup = chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress;
+  const councilOnly = isCouncilEdited && !selectedSeats.length && !isEditedAddress
+    && !['ai-provider-select', ...AI_PLATFORM_FIELDS].some(isEdited);
+  const localSetup = !councilOnly && (chosenProvider === 'ollama' || selectedSeats.length > 0 || usableAddress);
   const serverEdited = localSetup && isEditedAddress;
-  let catalog = localSetup && state.providerModelsCache.ollama;
+  let catalog = localSetup ? state.providerModelsCache.ollama : null;
   const pickedDefault = isEdited('ai-model-select');
   const previousDefault = state.hubSettings?.keyStatus?.ollama?.model || state.hubSettings?.aiModel;
   const localDefaultWasActive = state.hubSettings?.aiProvider === 'ollama';
@@ -5421,7 +5455,7 @@ function safeOfficialPriceTradeUrl(raw) {
 
 async function openTradePage(url) {
   const res = await (api.openTradeUrl ? api.openTradeUrl(url) : api.openExternal?.(url));
-  if (res?.ok === false) showToast('Trade Did Not Open', res.error);
+  if (res?.ok === false && !res.superseded) showToast('Trade Did Not Open', res.error);
 }
 
 function openOfficialPriceTradeUrl(raw) {
@@ -6479,6 +6513,7 @@ function fillSettingsForm() {
   fillField('set-poe2-league', state.hubSettings?.poe2League || 'Conquerors of Wraeclast');
   fillField('set-only-in-poe2', c.onlyShowInPoe2 !== false);
   fillField('set-autostart-poe2', Boolean(c.autoStartWithPoe2));
+  $('set-autostart-poe2').disabled = c.autoStartSupported === false;
   fillField('set-trade-autoclose', c.autoCloseTradePopup !== false);
   fillSlimMode('set');
   fillField('set-autoclose-pob', Boolean(c.autoClosePobAfterImport));
@@ -6902,6 +6937,7 @@ async function init() {
   }
 
   function fillTutorialChoices() {
+    $('tut-autostart-poe2').disabled = state.clientConfig.autoStartSupported === false;
     $('tut-autostart-poe2').checked = Boolean(state.clientConfig?.autoStartWithPoe2) !== Boolean(state.clientConfig?.autoStartPending);
     fillSlimMode('tut');
     syncTutorialAiMode();
@@ -8062,6 +8098,7 @@ async function init() {
   api.onClientConfigUpdated?.((nextCfg) => {
     if (!nextCfg) return;
     adoptClientConfig(nextCfg);
+    if (state.tutorialOpen) fillTutorialChoices();
     syncHotkeyUi();
     if (state.modalOpen && state.activeTab === 'settings') fillSettingsForm();
     renderZoneGuideWidget();
@@ -8142,6 +8179,7 @@ async function init() {
       if (!questPatch) return;
       if (!ev.initial) {
         questPatch.logOffset = ev.logOffset;
+        questPatch.arrivedLater = ev.arrivedLater;
         questPatch.logSession = ev.session;
         questPatch.streamId = ev.streamId;
         questPatch.confirmedPickups = (doneZ.questDrops || [])

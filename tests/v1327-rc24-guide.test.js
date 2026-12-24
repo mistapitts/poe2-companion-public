@@ -911,3 +911,149 @@ test('A delayed island dialogue counts only for a later Arastas arrival', async 
     assert.equal(progress(page).arrivedAfterIslands, before);
   }
 });
+
+test('Buffered recreations retire each login before assigning visits and pieces, even at character select', async t => {
+  const at = (minute, ...lines) => logText(...lines).replaceAll('10:00:00', '10:0' + minute + ':00');
+  for (const logout of [true, false]) {
+    const page = await openPage(t, { clientLog: logText(login(), enter('Clearfell'), levelUp('Hero', 85)) });
+    fs.appendFileSync(page.app.logPath, at(2, login(), enter('Volcanic Warrens'), levelUp('Hero', 44), matiki)
+      + (logout ? at(3, login()) : at(4, login(), enter('The Riverbank'), levelUp('Hero', 5))));
+    await refresh(page);
+    if (logout) {
+      assert.ok(progress(page).completedDialogueZones.includes('Volcanic Warrens'));
+      assert.equal(page.app.readConfig().autoCharacter.level, 44);
+      fs.appendFileSync(page.app.logPath, at(4, enter('Kingsmarch'), levelUp('Hero', 45)));
+      await refresh(page);
+    }
+    const archives = page.app.readConfig().archivedProgress;
+    assert.deepEqual(archives.map(a => a.level), logout ? [85] : [85, 44]);
+    assert.ok(!archives[0].progress?.visitedZones.includes('Volcanic Warrens'));
+    if (!logout) assert.ok(archives[1].progress.completedDialogueZones.includes('Volcanic Warrens'));
+    assert.equal(progress(page).visitedZones.includes('Volcanic Warrens'), logout);
+    assert.equal(progress(page).completedDialogueZones.includes('Volcanic Warrens'), logout);
+  }
+});
+
+test('A rotated log closes Trade only for outgoing whispers after the listing opened', async t => {
+  for (const fresh of [false, true]) {
+    const page = await openPage(t, { clientLog: playing, config: { tradeBrowser: 'in-overlay' } });
+    const whisper = logLine('@To Seller: Hi, I would like to buy your Bow');
+    fs.renameSync(page.app.logPath, page.app.logPath + '.old');
+    fs.writeFileSync(page.app.logPath, logText(login(), whisper));
+    await page.app.invoke('overlay:open-trade-url', 'https://www.pathofexile.com/trade2/search/poe2/Standard/new');
+    const win = page.app.windows.at(-1);
+    await refresh(page, ...(fresh ? [whisper] : []));
+    assert.equal(win.isDestroyed(), fresh);
+  }
+});
+
+test('The Search remembers buffered arrivals and rechecks manual credit in Arastas', async t => {
+  const shrike = 'pickup_weapon_piece_shrike_island';
+  for (const mode of ['reconnect', 'tick', 'next', 'correction']) {
+    const config = configAt(34.4);
+    config.characterProgress.hero.completedDialogueZones = ['Solitary Confinement', mode === 'reconnect' ? 'Shrike Island' : 'Volcanic Warrens'];
+    const page = await openPage(t, { config, clientLog: logText(login(), enter('Solitary Confinement'), enter('Shrike Island'), enter('Volcanic Warrens'), levelUp('Hero', 47)) });
+    if (mode === 'correction') await tick(page, shrike);
+    if (mode === 'reconnect') await refresh(page, matiki, enter('Kingsmarch'), enter('Arastas'), login(), enter('Kingsmarch'), levelUp('Hero', 48));
+    else await refresh(page, enter('Kingsmarch'), enter('Arastas'));
+    if (mode === 'tick') await tick(page, shrike);
+    if (mode === 'next') await next(page);
+    page.evaluate('renderZoneGuideWidget()');
+    assert.match(page.text('zone-widget-body'), /The Search · Completed/, mode);
+    if (mode === 'correction') {
+      await page.evaluate("patchCharProgressAtomic('hero', { manualToggle: { rewardId: 'pickup_weapon_piece_shrike_island', checked: false } })");
+      await refresh(page, enter('Shrike Island'));
+      await tick(page, shrike);
+      await refresh(page, enter('Kingsmarch'));
+      assert.match(page.text('zone-widget-body'), /Speak to The Hooded One/);
+    }
+  }
+});
+
+test('Queued Next and Back retain an unchecked weapon piece and every pinned detour', async t => {
+  const page = await openPage(t, { config: configAt(31.5), clientLog: playing });
+  await refresh(page, login(), enter('Volcanic Warrens'));
+  await uncheckPiece(page);
+  await next(page);
+  await back(page);
+  await refresh(page, levelUp('Hero', 45));
+  assert.ok(progress(page).uncheckedRewards.includes(pieceId));
+  assert.equal(view(page), 'Volcanic Warrens');
+  const config = configAt(26);
+  config.characterProgress.hero.manualStepOrder = 26;
+  const unpinned = await openPage(t, { config: configAt(26), clientLog: playing });
+  await refresh(unpinned, login(), enter('The Molten Vault'));
+  await back(unpinned);
+  await next(unpinned);
+  await refresh(unpinned, levelUp('Hero', 45));
+  const order = progress(unpinned).manualStepOrder;
+  assert.ok(progress(unpinned).stepsMarkedDone.includes('The Molten Vault'));
+  await back(unpinned);
+  assert.equal(progress(unpinned).manualStepOrder, order);
+  assert.ok(!progress(unpinned).stepsMarkedDone.includes('The Molten Vault'));
+
+  const pinned = await openPage(t, { config, clientLog: playing });
+  await refresh(pinned, login(), enter('The Azak Bog'));
+  await next(pinned);
+  await refresh(pinned, enter('The Molten Vault'));
+  await next(pinned);
+  await refresh(pinned, levelUp('Hero', 45));
+  await back(pinned);
+  await refresh(pinned, enter('The Azak Bog'));
+  await back(pinned);
+  assert.deepEqual(progress(pinned).stepsMarkedDone, []);
+  assert.equal(progress(pinned).manualStepOrder, 26);
+});
+
+test('Party correction across restart separates repeated Farrow dialogue from inherited Vault credit', async t => {
+  const vault = { status: 'expedition', source: 'clientlog', updatedAt: '2025-01-01T00:00:00Z' };
+  const scope = 'conquerors_of_wraeclast|friend';
+  for (const legacy of [true, false]) {
+    const config = legacy ? { legacyVaultOwner: 'friend', verisiumProgress: { v_a4_vault: vault } }
+      : { verisiumProgressByScope: { [scope]: { v_a4_vault: vault } } };
+    const page = await openPage(t, { config, clientLog: playing });
+    await refresh(page, login(), enter(legacy ? 'The Grim Tangle' : 'Deserted Post'), levelUp('Friend', 47));
+    await refresh(page, logLine(legacy ? "Farrow: These inscriptions... I've never laid eyes on them before." : 'Farrow: Best we get a move on soon, eh?'));
+    const restart = await openPage(t, { config: page.app.readConfig(), clientLog: fs.readFileSync(page.app.logPath, 'utf8') });
+    await refresh(restart, levelUp('Hero', 45));
+    const records = restart.app.readConfig().verisiumProgressByScope;
+    assert.equal(records[scope]?.v_a4_vault?.updatedAt, vault.updatedAt);
+    const hero = records[scope.replace('friend', 'hero')];
+    assert.equal(hero?.v_a4_vault?.status, legacy ? undefined : 'expedition');
+    if (legacy) assert.ok(hero?.v_a1_grim_tangle);
+  }
+});
+
+test('Auto-Start respects repeated Windows disables, updates an open tutorial on retry and guards source launches', { skip: process.platform !== 'win32' }, async t => {
+  let config = { autoStartWithPoe2: true };
+  for (let n = 0; n < 3; n++) {
+    const app = await startMainApp(t, { config, loginItem: { path: process.execPath, openAtLogin: n !== 1, enabled: false } });
+    assert.deepEqual(app.loginSettings, []);
+    config = app.readConfig();
+    assert.ok(!config.autoStartPending);
+  }
+  const page = await openPage(t);
+  await page.receive('overlay:open-tutorial');
+  const apply = page.app.electronApp.setLoginItemSettings;
+  page.app.electronApp.setLoginItemSettings = () => { throw new Error('busy'); };
+  await page.click('tut-autostart-poe2');
+  page.app.electronApp.setLoginItemSettings = apply;
+  await page.app.pollFocus();
+  await page.idle();
+  assert.equal(page.el('tut-autostart-poe2').checked, true);
+  const source = await openPage(t, { packaged: false });
+  await source.receive('overlay:open-tutorial');
+  assert.equal(source.el('tut-autostart-poe2').disabled, true);
+  await source.app.invoke('overlay:save-client-config', { autoStartWithPoe2: true });
+  assert.ok(!source.app.readConfig().autoStartPending && !source.app.readConfig().autoStartWithPoe2);
+});
+
+test('Price Check ignores a closed Trade load but reports a real opening error', async t => {
+  const page = await openPage(t, { answers: { 'overlay:open-trade-url': { ok: false, superseded: true } } });
+  const open = () => page.evaluate("openTradePage('https://www.pathofexile.com/trade2/search/poe2/Standard/example')");
+  await open();
+  assert.ok(!page.toasts.some(([title]) => title === 'Trade Did Not Open'));
+  page.answer('overlay:open-trade-url', { ok: false, error: 'Unavailable' });
+  await open();
+  assert.deepEqual(page.toasts.at(-1), ['Trade Did Not Open', 'Unavailable']);
+});
