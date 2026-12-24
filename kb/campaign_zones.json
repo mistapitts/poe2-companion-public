@@ -3619,13 +3619,13 @@
       "areaLevel": 46,
       "stepOrder": 32,
       "questName": "Optional · Eye of Hinekora",
-      "requiredObjective": "Claim +5% Permanent Maximum Mana at Navali's Rest, then descend into Halls of the Dead.",
+      "requiredObjective": "Complete the 3 Tests of Mettle, then take the side path near the checkpoint into The Silent Hall and pay respects at Navali's Rest for +5% Permanent Maximum Mana before descending into Halls of the Dead.",
       "nextZone": "Halls of the Dead",
-      "exitTip": "Follow the ancestral path to Halls of the Dead. Before sailing here, free Matiki from his cage after the island boss. Check your quest log for his location.",
+      "exitTip": "Don't miss The Silent Hall (side path near the checkpoint) for Navali's Rest (+5% Maximum Mana), then descend into the Halls of the Dead and speak to Hinekora before portaling out.",
       "rewards": [
         {
           "id": "a4_navali_mana",
-          "target": "Navali's Rest (Eye of Hinekora)",
+          "target": "Navali's Rest in The Silent Hall (Eye of Hinekora)",
           "reward": "+5% Permanent Maximum Mana",
           "permanent": true,
           "priority": "must-grab"
@@ -3645,7 +3645,7 @@
       "questDrops": [
         {
           "item": "Navali's Blessing",
-          "instructions": "Visit Navali's Rest here for +5% permanent maximum Mana.",
+          "instructions": "Take the side path near the checkpoint into The Silent Hall and pay respects at Navali's Rest for +5% permanent maximum Mana.",
           "rewardId": "a4_navali_mana"
         }
       ],
