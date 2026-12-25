@@ -2,8 +2,9 @@ require('./helpers/isolated-env');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { resolvePreviousStableRelease, createReleaseInstaller, streamInstallerDownload } = require('../overlay/tray-revert');
+const { resolvePreviousStableRelease, createReleaseInstaller, readInstallerInfo, streamInstallerDownload } = require('../overlay/tray-revert');
 
 const base = 'https://github.com/mistapitts/poe2-companion-public/releases';
 const api = 'https://api.github.com/repos/mistapitts/poe2-companion-public/releases';
@@ -83,4 +84,36 @@ test('the downloader blocks redirects outside the approved GitHub asset origins'
     fetchImpl: async () => { calls++; return new Response(null, { status: 302, headers: { Location: 'https://invalid.example/setup.exe' } }); },
   }), /Blocked installer download redirect/);
   assert.equal(calls, 1);
+});
+test('the downloader follows an approved GitHub asset redirect, streams bytes to disk, and enforces maxBytes', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-tray-dl-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'PoE2-Companion-Setup.exe');
+  const payload = Buffer.from('MZ-synthetic-installer-bytes-1.3.28');
+  let step = 0;
+  await streamInstallerDownload(new URL(url('1.3.28')), target, {
+    fetchImpl: async (reqUrl) => {
+      step++;
+      if (step === 1) {
+        return new Response(null, { status: 302, headers: { Location: 'https://release-assets.githubusercontent.com/github-production-release-asset/test/PoE2-Companion-Setup.exe?token=ok' } });
+      }
+      assert.equal(reqUrl.origin, 'https://release-assets.githubusercontent.com');
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+    },
+  });
+  assert.equal(step, 2);
+  assert.deepEqual(fs.readFileSync(target), payload);
+  const oversizeTarget = path.join(dir, 'oversize.exe');
+  await assert.rejects(streamInstallerDownload(new URL(url('1.3.28')), oversizeTarget, {
+    maxBytes: 8,
+    fetchImpl: async () => new Response(payload, { status: 200 }),
+  }), /size is out of expected bounds/);
+});
+test('readInstallerInfo runs Windows PowerShell cleanly without ENOENT or parser errors', { skip: process.platform !== 'win32' }, () => {
+  const helper = path.join(__dirname, '../overlay/win-helper/poe2-win-helper.exe');
+  if (!fs.existsSync(helper)) return;
+  const info = readInstallerInfo(helper).trim();
+  const [status, subject] = info.split('|');
+  assert.match(status, /^(?:Valid|NotSigned|HashMismatch|UnknownError)$/);
+  if (status === 'Valid') assert.ok(subject.split(/,\s*/).includes('CN=Randall Pitts'));
 });

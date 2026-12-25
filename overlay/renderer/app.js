@@ -8369,7 +8369,9 @@ async function checkForPublicUpdates(manual = false) {
     }
     const rel = await res.json();
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
-    if (!latestVersion || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked) {
+    if (!latestVersion || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked
+      || /^\s*\[(?:broken|yanked)\]/i.test(String(rel?.name || ''))
+      || /<!--\s*poe2-companion:\s*(?:broken|yanked)\s*-->/i.test(String(rel?.body || ''))) {
       reportFailure('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
       return;
     }

@@ -2,6 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { Readable, Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { releases } = require('../hub/changelog.json');
 const repo = 'mistapitts/poe2-companion-public';
 const assetName = 'PoE2-Companion-Setup.exe';
@@ -81,10 +83,13 @@ function installerBlockReason(fileInfo, version) {
   return '';
 }
 function readInstallerInfo(file) {
-  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    "$p=$env:POE2_INSTALLER_TO_CHECK; $s=Get-AuthenticodeSignature -LiteralPath $p; $v=(Get-Item -LiteralPath $p).VersionInfo.ProductVersion; \"$($s.Status)|$($s.SignerCertificate.Subject)|$v\""],
-    { windowsHide: true, timeout: 15000, encoding: 'utf8', env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
-      PATH: path.join(process.env.SystemRoot, 'System32'), POE2_INSTALLER_TO_CHECK: file } });
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const psDir = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
+  const psExe = path.join(psDir, 'powershell.exe');
+  const cmd = "$p=$env:POE2_INSTALLER_TO_CHECK; $s=Get-AuthenticodeSignature -LiteralPath $p; $sub=if($s.SignerCertificate){$s.SignerCertificate.Subject}else{''}; $v=(Get-Item -LiteralPath $p).VersionInfo.ProductVersion; Write-Output ($s.Status.ToString() + '|' + $sub + '|' + $v)";
+  return execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', cmd],
+    { windowsHide: true, timeout: 15000, encoding: 'utf8', env: { SystemRoot: systemRoot, WINDIR: systemRoot,
+      PATH: [path.join(systemRoot, 'System32'), psDir].join(path.delimiter), POE2_INSTALLER_TO_CHECK: file } });
 }
 
 const MAX_INSTALLER_BYTES = 300 * 1024 * 1024;
@@ -205,4 +210,4 @@ function createReleaseInstaller({ currentVersion, canUseSettings, dialog, portab
   return { revertFromTray, revertFromSettings, updateFromSettings };
 }
 module.exports = { resolvePreviousStableRelease, resolveUpdate, isOfficialInstallerUrl, installerBlockReason,
-  streamInstallerDownload, createReleaseInstaller };
+  readInstallerInfo, streamInstallerDownload, createReleaseInstaller };
