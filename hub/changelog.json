@@ -1,12 +1,21 @@
 {
-  "latestVersion": "1.3.30",
+  "latestVersion": "1.3.31",
   "releases": [
+    {
+      "version": "1.3.31",
+      "date": "2026-12-25",
+      "changes": [
+        "Ask AI measures the named skill more reliably, including minions and triggered spells.",
+        "Build Coach keeps complete points if a long answer stops early and warns before recommending an unchecked skill swap.",
+        "Mirrored rare items can be priced separately. Improved campaign answers, saved Waystone rules, and update notices."
+      ]
+    },
     {
       "version": "1.3.30",
       "date": "2026-12-25",
       "changes": [
         "Build Coach checks which stats are active and keeps useful advice when a skill change has not been verified.",
-        "Long Build Coach answers can finish without losing complete bullets.",
+        "Build Coach keeps complete bullets if a long answer stops early.",
         "Improved saved Waystone filters, campaign rewards, and finding a previous version from the tray."
       ]
     },

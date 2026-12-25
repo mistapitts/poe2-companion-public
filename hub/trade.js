@@ -1612,7 +1612,7 @@ class Poe2TradeClient {
     const rarity = tradeItemRarity(actual);
     if (!['Normal', 'Magic', 'Rare'].includes(rarity) || rarity.toLowerCase() !== String(targetItem.rarity).toLowerCase() || actual.identified === false) return null;
     const mirrored = Boolean(actual.mirrored || actual.duplicated);
-    if (rarity === 'Rare' && mirrored) return null;
+    if (rarity === 'Rare' && mirrored && String(payload.query.filters?.misc_filters?.filters?.mirrored?.option) !== 'true') return null;
     if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || mirrored !== Boolean(targetItem.mirrored)) return null;
     const baseType = cleanPoe2Markup(actual.baseType || actual.typeLine);
     if (!baseType || (payload.query.type && baseType.toLowerCase() !== String(payload.query.type).toLowerCase())) return null;
@@ -1638,7 +1638,8 @@ class Poe2TradeClient {
       ['rune', extractTradeItemModLines(actual.runeMods)],
       ...AFFIX_ORIGINS.map(origin => [origin, affixes[origin]]),
     ];
-    const flags = ['corrupted', 'mirrored', 'sanctified', 'desecrated', 'fractured'].filter(key => actual[key] === true || affixes[key]?.length > 0);
+    const flags = ['corrupted', 'mirrored', 'sanctified', 'desecrated', 'fractured']
+      .filter(key => key === 'mirrored' ? mirrored : actual[key] === true || affixes[key]?.length > 0);
     const rawBlocks = [
       header.join('\n'),
       // Each in a section of its own: a property that the parser does not know must not cost the others.

@@ -3,14 +3,16 @@
 const plain = value => typeof value === 'string' ? value.replace(/[*_\x60]/g, '').trim().slice(0, 100) : '';
 const key = value => plain(value).toLowerCase().replace(/\s+/g, ' ');
 const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
-const core = ['Projected Mirage', 'Combat Frenzy', 'Blasphemy', 'Arctic Armour', 'Wind Dancer', 'Ghost Dance', 'Grim Feast'];
+const core = ['Archmage', 'Projected Mirage', 'Combat Frenzy', 'Blasphemy', 'Arctic Armour', 'Wind Dancer', 'Ghost Dance', 'Grim Feast'];
 const removable = /^(?:drop|remove|replace|swap|disable|unequip|unreserve|turn off|toggle)$/i;
 const verb = '(?:get rid of|getting rid of|drop(?:ping)?|remov(?:e|ing)|replac(?:e|ing)|swap(?:ping)?|disabl(?:e|ing)|unequip(?:ping)?|unreserv(?:e|ing)|turn(?:ing)? off)';
 const protection = /\b(?:Persistent|Spirit|Aura|Trigger)\b/i;
 const gameSkills = require('./skill-level-types.json');
+// Some persistent gems have no reservation metadata in saved XML.
+const savedSpiritSkills = new Set(['archmage']);
 const catalog = () => ({
   has: name => Object.hasOwn(gameSkills, name),
-  get: () => undefined,
+  get: name => savedSpiritSkills.has(name) ? { type: 'Spirit' } : undefined,
 });
 const lossName = row => key(typeof row === 'string' ? row : row?.skillName || row?.name || row?.activeSkill?.name);
 const evidenceRows = value => Array.isArray(value) ? value : [];
@@ -31,13 +33,13 @@ function affectedSkills(lookups, memory, build) {
         row.isMetaGroup || row.triggeredSkills?.length || /^Herald of |^Cast on /i.test(gem) ||
         protection.test(String(row.kind || row.type || ''))) {
       add(gem);
-      for (const child of row.triggeredSkills || []) add(child);
+      for (const child of evidenceRows(row.triggeredSkills)) add(child);
     }
-    for (const candidate of row.gems || []) if (candidate?.isSupport) types.set(key(candidate.name), 'support');
+    for (const candidate of evidenceRows(row.gems)) if (candidate?.isSupport) types.set(key(candidate.name), 'support');
   };
   add(build?.mainSkillName);
-  for (const name of build?.selectedMainSkills || []) add(name);
-  for (const row of build?.skills || []) put(row);
+  for (const name of evidenceRows(build?.selectedMainSkills)) add(name);
+  for (const row of evidenceRows(build?.skills)) put(row);
   for (const lookup of lookups || []) {
     const data = lookup?.ok && lookup.data;
     const related = !lookup.character || !build?.characterName || key(lookup.character) === key(build.characterName);
@@ -61,7 +63,7 @@ function affectedSkills(lookups, memory, build) {
       if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }
     }
   }
-  for (const row of build?.skills || []) for (const gem of row?.supports || [])
+  for (const row of evidenceRows(build?.skills)) for (const gem of evidenceRows(row?.supports))
     if (gem?.name) types.set(key(gem.name), 'support');
   return { skills, hard, types };
 }
@@ -96,7 +98,7 @@ function candidates(answer, changes, skills, types) {
         const tail = sentence.slice(hit.index + hit[0].length);
         if (negated.test(lead) || /\b(?:do not|don't|never|not worth)\b[^,]{0,70}$/i.test(lead) ||
             /^\s+(?:would|will|is|was) (?:be )?(?:a mistake|not worth it|a bad idea)\b/i.test(tail) || /(?:^|[:,])\s*if\s+(?:you|i|we)\s*$/i.test(lead) ||
-            /^(?:'s\b|\s+(?:supports?\b|(?:into|to)\s+(?:your\s+)?weapon\s+set\b))/i.test(tail)) continue;
+            /^(?:'s\b|\s+(?:supports?\b|(?:gem\s+)?(?:level|quality|damage|dps)\b|(?:staff|wand|bow|spear|mace|crossbow|weapon|gear)\b|(?:into|to)\s+(?:your\s+)?weapon\s+set\b))/i.test(tail)) continue;
         const change = key(hit[1] || hit[3]);
         const proposed = /^\s+(for|with|into|to)\s+([^,.:;!?()]{1,65})/i.exec(tail);
         let replacement = '';
@@ -126,7 +128,7 @@ function tradeOffProof(candidate, lookups, { mana = false, characterName = '' } 
       key(edit.action) === 'swap' ? key(edit.replaceGemName) === target && key(edit.gemName) === replacement :
       !replacement && (key(edit.action) === 'remove' || (key(edit.action) === 'toggle' && edit.enabled === false)) && key(edit.gemName) === target);
     if (!bound || !data || (row.legacyMeasured !== true && !baselines.some(baseline => baseline.data.measurementKey === data.measurementKey)) ||
-        data.notApplied || data.partiallyApplied || badEvidenceList(data.unappliedReasons) || badEvidenceList(data.unapplied) || badEvidenceList(data.unrecognizedMods)) return false;
+        data.notApplied || data.partiallyApplied || badEvidenceList(data.unappliedReasons) || badEvidenceList(data.unapplied) || badEvidenceList(data.unrecognizedMods) || badEvidenceList(data.lostTriggers)) return false;
     if (!Array.isArray(data.lostSkills) || !data.lostSkills.some(name => key(name) === target)) return false;
     if (replacement && !evidenceRows(data.remainingSkills).some(name => key(name) === replacement)) return false;
     const spiritFit = Number.isFinite(data.after?.spiritUnreserved) ? data.after.spiritUnreserved >= 0 : data.after?.spiritShortfall === 0;

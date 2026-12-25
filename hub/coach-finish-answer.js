@@ -6,7 +6,7 @@ function finishedPrefix(text) {
   const upto = text.slice(0, 60_000);
   const fences = [...upto.matchAll(/(?:^|\n)[ \t]*(?:\x60{3}|~{3})/g)];
   let fenceIndex = 0, boundary = 0;
-  for (const ending of upto.matchAll(/[.!?](?:["”')\]]{0,2})(?=\s|$)/g)) {
+  for (const ending of upto.matchAll(/[.!?](?:["”')\]]{0,2})(?:(?:\*\*|__|\*|_))?(?=\s|$)/g)) {
     while (fenceIndex < fences.length && fences[fenceIndex].index < ending.index) fenceIndex++;
     if (fenceIndex % 2) continue;
     if (/^\s*\d+$/m.test(upto.slice(upto.lastIndexOf('\n', ending.index - 1) + 1, ending.index))) continue;

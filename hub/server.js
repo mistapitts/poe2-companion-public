@@ -1318,14 +1318,16 @@ function createLocalHubServer({
 
       // 2. Default Local Agent Inbox mode (no API key needed!)
       if (cfg.aiMode !== 'api') {
+        const localStatText = require('../overlay/ask-pob').snapshotText(localStats);
         const qMeta = askAgent({
           feature: 'askAi',
+          askPobMeasured: Boolean(localStatText),
           question,
           zone,
           buildCard: [
             buildCard,
             require('./ask-mechanics').evidence(effectiveQuery, kb),
-            localStats ? 'Locally calculated saved-build stats: ' + require('../overlay/ask-pob').snapshotText(localStats) : '',
+            localStatText ? 'Locally calculated saved-build stats: ' + localStatText : '',
           ].filter(Boolean).join('\n\n'),
           characterName,
           league: req.body?.league || cfg.poe2League,
@@ -3069,9 +3071,15 @@ function createLocalHubServer({
 
   // A report from a model can suggest a check, but only the original requested
   // operation and a same-turn local comparison are allowed as proof.
-  function checkedCoachComparisons(results, requests, build) {
-    if (!Array.isArray(results) || !Array.isArray(requests) || !requests.length || results.length < requests.length) return [];
-    return results.slice(-requests.length).flatMap((row, index) => {
+  function checkedCoachComparisons(results, requests, build, queuedSkips = []) {
+    if (!Array.isArray(results) || !Array.isArray(requests) || !requests.length) return [];
+    // Unrun rows are for display only. Older clients may not label those
+    // rows; match only the skips the Hub itself issued for this turn.
+    const known = new Set(queuedSkips.map(({ label, error }) => JSON.stringify([label, error])));
+    const executed = results.filter(row => !(row?.ok === false && (row.notRun === true ||
+      known.has(JSON.stringify([row.label, row.error])))));
+    if (executed.length !== requests.length) return [];
+    return executed.flatMap((row, index) => {
       const request = requests[index];
       if (row?.ok !== true || row.kind !== 'whatif' || String(request?.kind || 'whatif').toLowerCase() !== 'whatif' ||
           row.label !== String(request.label || request.queryType || 'whatif').slice(0, 80) ||
@@ -3277,7 +3285,7 @@ function createLocalHubServer({
         feat,
       });
       let earlierNotes = [];
-      let verifiedRequests = [];
+      let verifiedRequests = [], verifiedSkips = [];
       const buildDigest = coachBuildDigest(build);
       if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();
@@ -3290,7 +3298,10 @@ function createLocalHubServer({
           });
         }
         earlierNotes = bound.simulationNotes || [];
-        if (bound.buildDigest === buildDigest && bound.question === question) verifiedRequests = bound.requests || [];
+        if (bound.buildDigest === buildDigest && bound.question === question) {
+          verifiedRequests = bound.requests || [];
+          verifiedSkips = bound.skips || [];
+        }
       }
       const coachPrompt = earlierNotes.length
         ? `${fullPrompt}\n\n[Not part of the calculations above. Say so if it matters for your answer]\n${earlierNotes.map((note) => `- ${note}`).join('\n')}`
@@ -3312,6 +3323,13 @@ function createLocalHubServer({
         const queued = askAgent({
           feature: 'buildCoach',
           question: fullPrompt,
+          coachTradeContext: { mainSkillName: build.mainSkillName,
+            selectedMainSkills: Array.isArray(selectedMainSkills) ? selectedMainSkills.slice(0, 12) : [],
+            skills: (Array.isArray(build.skills) ? build.skills : []).slice(0, 100).map(group => ({
+              activeSkill: group?.activeSkill?.name, enabled: group?.enabled !== false && group?.activeSkill?.enabled !== false,
+              spiritReservation: Number(group?.spiritReservation) || 0, triggeredSkills: group?.triggeredSkills,
+              isMetaGroup: group?.isMetaGroup === true, supports: group?.supports?.map(gem => ({ name: gem?.name })),
+            })) },
           zone: 'Build Coach',
           buildCard: `${build.characterName} L${build.level} ${build.ascendClassName || build.className}`,
           characterName: build.characterName || '',
@@ -3434,7 +3452,7 @@ Return STRICT JSON ONLY (no markdown fences):
         : rawFallbackText;
       const proof = checkCoachTradeOff({ answer: writtenAnswer, question, changes: parsed?.changes,
         build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
-        lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build) });
+        lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build, verifiedSkips) });
       const answer = proof.blocked ? proof.answer : writtenAnswer;
       const canRequestMoreSims = safeRound < 2;
       const askedSims = parsed?.allSimRequests || [];
@@ -3475,7 +3493,7 @@ Return STRICT JSON ONLY (no markdown fences):
           fingerprint: currentProviderFingerprint,
           hasKey,
           simulationNotes,
-          requests: [...verifiedRequests, ...rawSims], buildDigest, question,
+          requests: [...verifiedRequests, ...rawSims], skips: [...verifiedSkips, ...notRunSims], buildDigest, question,
           createdAt: Date.now(),
         });
       } else if (String(simFollowupToken || '').trim()) {

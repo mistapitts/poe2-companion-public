@@ -532,8 +532,19 @@ class KnowledgeBase {
 
   /** `inOneOfItsActs` accepts a note about several Acts whose lines do not say which Act they are about. */
   selectAutoAnswerHits(query, { zone = null, characterName = '', maxSections = 2, inOneOfItsActs = false } = {}) {
-    const effectiveQuery = String(query || '').trim();
+    const effectiveQuery = String(query || '').trim()
+      .replace(/\bpermanent\s+\+?10%\s+fire resistance\b/i, 'permanent fire resistance')
+      .replace(/\b\+?10%\s+permanent fire resistance\b/i, 'permanent fire resistance');
     if (!effectiveQuery) return [];
+    if (/^where\b[^?]{0,75}\b(?:sun|kabala) clan relic\b/i.test(effectiveQuery) &&
+        !/\b(?:not|except|instead)\b/i.test(effectiveQuery)) {
+      const actRefs = parseActRefs(effectiveQuery);
+      if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has(2)))) {
+        const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
+          /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
+        if (location) return [location];
+      }
+    }
     // Static personal KB notes must only auto-answer affirmative factual lookups (locations, quest rewards,
     // permanent buff lists, mechanics summaries) and NEVER hijack survival/readiness checks, recommended level
     // questions, personal build-choice questions, or live market/gear advice!

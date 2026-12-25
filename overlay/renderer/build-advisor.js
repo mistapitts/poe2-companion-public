@@ -1645,7 +1645,8 @@
     function currentBuildPayload(build, playstyle) {
       const level = getPobCharLevel();
       const { act } = getResistanceContext(level, playstyle);
-      return { ...buildPayloadForAi(build, playstyle), level, campaignAct: act || 7 };
+      return { ...buildPayloadForAi(build, playstyle), level, campaignAct: act || 7,
+        ...(act === 0 ? { endgameResPenalty: true } : {}) };
     }
 
     function getPobLevelInputs(level, ps) {
@@ -5678,7 +5679,7 @@
             });
           }
           for (const { label, error } of notRunSims) {
-            allSimResults.push({ ok: false, label, kind: 'whatif', error });
+            allSimResults.push({ ok: false, label, kind: 'whatif', error, notRun: true });
             verifiedSims.push({ label, kind: 'whatif', ok: false, summary: error });
           }
 

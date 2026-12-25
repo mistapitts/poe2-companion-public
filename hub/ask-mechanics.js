@@ -120,7 +120,7 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   if (checks.pobUnavailable && (offer.test(output) || !parsed.answer?.trim())) {
     // Remove only independently stated false promises (and adjacent upload requests).
     // Don't rebuild paragraphs or split text on list numbers.
-    const claim = /(^|(?<=[.!?][ \t]))(?:I (?:ran|used|checked) (?:PoB2?|Path of Building(?: 2)?)(?:[ \t]+(?:and|which|to)[^.!?\r\n]{0,180})?)[.!?](?:[ \t]+|$)/gim;
+    const claim = /(^|(?<=[.!?][ \t]))(?:I (?:ran|used|checked) (?:PoB2?|Path of Building(?: 2)?)(?:[ \t]+(?:and|which|to)(?:(?:\.(?=\d))|[^.!?\r\n]){0,180})?)[.!?](?:[ \t]+|$)/gim;
     const claimed = [parsed.answer, parsed.summary].some(value => typeof value === 'string' && (value.match(claim)?.length || 0) > 0);
     const clean = value => typeof value !== 'string' ? value : value
       .replace(claim, '$1')
@@ -137,23 +137,31 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const sanctification = /\bOmen of Sanctification\b/i;
   const differentOmen = /\bOmen of (?!Sanctification\b)[\w-]+/i;
   const recommendsOmen = sentence => {
-    // Normalize only the text being inspected, never the published markdown.
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
-    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can)\s+|i recommend (?:that you )?))*(?:us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
+    if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:works|can be used)\s+on\b/i.test(line)) return true;
+    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can|could)\s+(?:(?:safely|try)\s+)?|i(?:['’]d\s+| (?:would\s+|recommend (?:that you )?))))*(?:sanctify|us(?:e|ing)|i recommend using|buy|apply|activate|spend)\s+(.+)/i.exec(line);
     if (!positive) return false;
-    const lead = line.slice(0, line.length - positive[1].length);
-    if (/\b(?:while|with) (?:the )?Omen of Sanctification\s+(?:is\s+)?active\b/i.test(lead)) return true;
+    if (/\b(?:while|with) (?:the )?Omen of Sanctification\s+(?:is\s+)?active\b/i.test(line.slice(0, line.length - positive[1].length))) return true;
+    // Check what is actually recommended, not an Omen mentioned as the alternative.
     const recommended = positive[1].split(/,\s*not\b|\b(?:instead of|rather than|but not|avoid|because|since|whereas|over|versus|vs\.?)\b/i, 1)[0];
-    const [choice, during] = recommended.split(/\b(?:while|with)\b/i, 2);
-    if (sanctification.test(choice) || /^(?:\s*the)?\s*Omen of Sanctification\s+(?:is\s+)?active\b/i.test(during || '')) return true;
+    const [choice, during] = recommended.split(/\bwhile\b/i, 2);
+    if (sanctification.test(choice) || /\b(?:the )?Omen of Sanctification\s+is\s+active\b/i.test(during || '')) return true;
     return !differentOmen.test(recommended) && sanctification.test(q) && !differentOmen.test(q)
       && /^(?:the omen\b|it\b)/i.test(recommended);
-
   };
   const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
   const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
   const rarity = explicit || (!otherRarity.test(question) && /\b(?:my|this|the)\s+rare\s+(?!only)/i.test(question) ? 'rare' : '');
-  if (sentences.some(recommendsOmen) && !sanctificationEligible(rarity, q + ' ' + advice)) {
+  const specificIneligible = otherRarity.test(q) || /\bwidowhail\b/i.test(q + ' ' + advice);
+  const rareOnly = /\b(?:on (?:a |an )?rare items?(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare items?)\b/i;
+  const conditionalOnRare = !specificIneligible && (!explicit || explicit === 'rare') && rareOnly.test(advice);
+  const riskyOmenAdvice = sentences.some(sentence => {
+    if (!recommendsOmen(sentence)) return false;
+    const positiveAdvice = sentence.split(/,\s*not\b|\b(?:but not|instead of|rather than)\b/i, 1)[0];
+    const namesWrongBase = /\bwidowhail\b|\bon (?:a |an )?(?:unique|magic|normal) item\b/i.test(positiveAdvice);
+    return namesWrongBase || (!rareOnly.test(positiveAdvice) && !conditionalOnRare);
+  });
+  if (riskyOmenAdvice && !sanctificationEligible(rarity, q + ' ' + advice)) {
     const warning = /\bwidowhail\b/i.test(q + ' ' + advice)
       ? 'Do not use the Omen on Widowhail. Widowhail is Unique, and the Omen of Sanctification requires a Rare item.'
       : 'Do not use the Omen unless you verify that this item is Rare. Unique, Magic and Normal items are ineligible.';

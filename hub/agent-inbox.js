@@ -681,6 +681,8 @@ class AgentInboxManager extends EventEmitter {
     characterName = '',
     league = '',
     itemText = '',
+    askPobMeasured = false,
+    coachTradeContext = null,
     screenshotBase64 = null,
     screenshots = [],
     audioBase64 = null,
@@ -706,7 +708,7 @@ class AgentInboxManager extends EventEmitter {
       this._ensureWorkspace();
       ensureDir(qDir);
       this._rememberRoutes([target]);
-      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, pictures, audioBase64, audioMimeType });
+      return this._writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, pictures, audioBase64, audioMimeType });
     } catch (err) {
       // The chosen folder is the only place this question may go. Nothing half-written stays behind either.
       try { fs.rmSync(qDir, { recursive: true, force: true }); } catch { /* the drive is gone */ }
@@ -714,7 +716,7 @@ class AgentInboxManager extends EventEmitter {
     }
   }
 
-  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, pictures, audioBase64, audioMimeType }) {
+  _writeQuestion({ id, target, qDir, question, zone, buildCard, characterName, league, itemText, askPobMeasured, coachTradeContext, pictures, audioBase64, audioMimeType }) {
     const files = { item: null, screenshot: null, screenshots: [], voice: null };
     if (itemText && String(itemText).trim()) {
       const itemPath = path.join(qDir, 'item.txt');
@@ -756,6 +758,10 @@ class AgentInboxManager extends EventEmitter {
       characterName: String(characterName || '').trim() || null,
       league: String(league || '').replace(/\s+/g, ' ').trim().slice(0, 100) || null,
       hasItem: Boolean(files.item),
+      ...(target.featureKey === 'askAi' ? { askPobMeasured: askPobMeasured === true,
+        askItemRarity: /^Rarity:\s*(Normal|Magic|Rare|Unique)\b/im.exec(String(itemText))?.[1],
+        askItemWidowhail: /\bWidowhail\b/i.test(String(itemText)) } : {}),
+      ...(target.featureKey === 'buildCoach' && coachTradeContext ? { coachTradeContext } : {}),
       hasScreenshot: files.screenshots.length > 0,
       screenshotCount: files.screenshots.length,
       hasVoice: Boolean(files.voice),
@@ -897,13 +903,24 @@ class AgentInboxManager extends EventEmitter {
     // Build Coach puts the player's question behind everything about the character.
     const asked = String(q.question || '').match(/^Question: .+$/gm)?.at(-1).slice('Question: '.length) || q.question;
     const feature = q.feature || normalizeFeatureKey(payload.feature);
-    const guarded = feature === 'askAi' ? require('./ask-mechanics').guardAnswer({ answer: answerText }, asked, '') : { answer: answerText };
+    const summary = String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 300);
+    const itemContext = [q.askItemRarity && 'Rarity: ' + q.askItemRarity, q.askItemWidowhail && 'Widowhail'].filter(Boolean).join('\n');
+    let guarded = { answer: answerText, summary };
+    if (feature === 'askAi') guarded = require('./ask-mechanics').guardAnswer(guarded, asked, itemContext,
+      { pobUnavailable: q.askPobMeasured !== true });
+    if (feature === 'buildCoach') {
+      // Do not treat an agent's claimed results as locally verified work.
+      const check = require('./coach-trade-proof').checkCoachTradeOff({
+        answer: [answerText, summary].filter(Boolean).join('\n'), question: asked, build: q.coachTradeContext,
+      });
+      if (check.blocked) guarded = { answer: answerText + '\n\n' + check.caveat, summary: check.caveat };
+    }
     const record = {
       questionId: cleanId,
       feature,
       title: String(payload.title || asked || `PoE2 Answer (${cleanId})`).trim().split(/\r?\n/)[0].slice(0, 80),
       answer: guarded.answer,
-      tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
+      tldr: String(guarded.summary || guarded.answer.split(/\r?\n/).find(line => line.trim()) || '').slice(0, 170),
       zone: String(payload.zone || '').trim().replace(/^Optional zone name$/i, '') || q.zone || '',
       characterName: (q.characterName && String(q.characterName).trim()) || (payload.characterName !== undefined ? payload.characterName : null),
       league: q.league || null,

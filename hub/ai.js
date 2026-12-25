@@ -795,7 +795,17 @@ function completeCoachText(text) {
   const parsed = parseStructuredCoachJson(raw);
   if (typeof parsed?.answer === 'string') return parsed.answer.trim();
   // Recover text only, not an incomplete JSON envelope or its app actions.
-  const partial = /^\{\s*"answer"\s*:\s*"((?:\\[\s\S]|[^"\\])*)/.exec(raw);
+  let depth = 0, partial;
+  // These tokens skip string contents, including braces and fake field names.
+  for (const token of raw.matchAll(/"(?:\\[\s\S]|[^"\\])*(?:"|$)|[{}\[\]]/g)) {
+    const word = token[0];
+    if (word === '{' || word === '[') depth++;
+    else if (word === '}' || word === ']') depth--;
+    else if (depth === 1 && word === '"answer"' && /[,{]\s*$/.test(raw.slice(0, token.index))) {
+      partial = /^\s*:\s*"((?:\\[\s\S]|[^"\\])*)/.exec(raw.slice(token.index + word.length));
+      if (partial) break;
+    }
+  }
   if (partial) {
     for (let end = partial[1].length; end >= Math.max(0, partial[1].length - 6); end--) {
       try { return finishedPrefix(JSON.parse('"' + partial[1].slice(0, end) + '"')); }
@@ -980,7 +990,9 @@ async function runPublicModelCouncil({
 
   const settled = await Promise.allSettled(
     specialists.map(async (slot) => {
-      const out = await callSlot(slot, specialistSystemPrompt, userPrompt);
+      const raw = await callSlot(slot, specialistSystemPrompt, userPrompt);
+      // Recover valid completed text without starting another paid specialist call.
+      const out = coachOutput ? await finishPublicCoachReply(raw, { signal }) : raw;
       return { slot, out };
     })
   );

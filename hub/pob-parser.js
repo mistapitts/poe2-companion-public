@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 12;
+const POB_PARSER_VERSION = 13;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -637,6 +637,17 @@ function availableGear(build) {
   return Object.entries(build?.equipped || {}).filter(([slot]) => third || !/ Set 3$/.test(slot)).map(([, item]) => item);
 }
 
+function preferredWeaponSkillGroup(build, playstyle = null) {
+  const rawGroups = playstyle?.selectedSkillGroups?.length ? playstyle.selectedSkillGroups : build?.selectedSkillGroups;
+  const groups = new Set((Array.isArray(rawGroups) ? rawGroups : []).map(Number));
+  const rawNames = playstyle?.primarySkills?.length ? playstyle.primarySkills : build?.selectedMainSkills;
+  const names = new Set((Array.isArray(rawNames) ? rawNames : []).filter(name => typeof name === 'string').map(name => name.toLowerCase()));
+  const enabled = (build?.skills || []).filter(group => group?.enabled !== false && group?.activeSkill?.enabled !== false);
+  return enabled.find(group => groups.has(Number(group.index))) ||
+    enabled.find(group => [group.activeSkill?.name, group.displayLabel, ...(group.triggeredSkills || [])]
+      .some(label => typeof label === 'string' && names.has(label.toLowerCase())));
+}
+
 /** The weapons the build fights with: those its main skill needs, else those of the weapon set that is in use. */
 function mainWeaponSet(build) {
   const eq = build?.equipped || {};
@@ -646,10 +657,11 @@ function mainWeaponSet(build) {
     [eq['Weapon 1 Swap'], eq['Weapon 2 Swap']],
     [eq['Weapon 1 Set 3'], eq['Weapon 2 Set 3']],
   ].map((items, i) => ({ number: i + 1, items: items.filter(Boolean) })).filter(({ items, number }) => items.length && unlocked(number));
-  const mainGroup = (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
+  const preferred = preferredWeaponSkillGroup(build);
+  const mainGroup = preferred || (build?.skills || []).find((s) => s.index === build?.mainSocketGroup);
   const candidates = sets.filter(({ number }) => !mainGroup?.weaponSets?.length || mainGroup.weaponSets.includes(number));
   candidates.sort((a, b) => Number(b.number === build?.activeWeaponSet) - Number(a.number === build?.activeWeaponSet));
-  const needed = weaponNeededBySkill(build?.mainSkillName);
+  const needed = weaponNeededBySkill(preferred?.activeSkill?.name || build?.mainSkillName);
   const chosen = candidates.find(({ items }) => needed && items.some((item) => weaponClassOf(item)?.[0] === needed)) || candidates[0];
   return chosen || { number: mainGroup?.weaponSets?.find(unlocked) || (unlocked(build?.activeWeaponSet) && build?.activeWeaponSet) || 1, items: [] };
 }
@@ -699,6 +711,7 @@ function filterExpeditionRunesForBuild(build, { eff = null, focusTick = 4, isCi 
   const skillText = wp.skillText;
   // Inspect ONLY offensive weapon/damage mods (NEVER defensive elemental resistance affixes!) so a pure Physical build wearing Lightning Res rings doesn't get Shock/Lightning runes!
   const offensiveGearText = availableGear(build)
+    .filter(item => !coachWeaponSet(item?.slot) || coachWeaponSet(item.slot) === wp.weaponSet)
     .flatMap((it) => it?.mods || [])
     .filter((m) => !/\bresistance\b/i.test(String(m || '')) && /(?:damage|shock|ignite|freeze|chill|bleed|poison|wither|spell|attack|skill)/i.test(String(m || '')))
     .join(' ')
@@ -1368,7 +1381,8 @@ function getEffectiveActResistances(build, overrideStats = null) {
   const offset = shouldAdjust ? actPenalty - cfgPenalty : 0;
   const isNumber = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
   // The build file has no cap of its own, but a value with something left above the cap is the cap.
-  const xmlCap = (field) => (isNumber(xmlStats[`${field}Max`]) ? Number(xmlStats[`${field}Max`]) : 75);
+  const xmlCap = field => isNumber(xmlStats[`${field}Max`]) ? Number(xmlStats[`${field}Max`])
+    : Math.max(75, Number(xmlStats[field]) || 0);
   const adj = (field) => {
     const v = xmlStats[field];
     if (!isNumber(v)) return NaN;
@@ -1682,7 +1696,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const coldRes = Number(stats.ColdResist ?? -60);
   const lightningRes = Number(stats.LightningResist ?? -60);
   const chaosRes = Number(stats.ChaosResist ?? 0);
-  const activeWeaponSet = Number(slotSource?.attrs.weaponSet) || (slotSource?.attrs.useSecondWeaponSet === 'true' ? 2 : 1);
+  const savedWeaponSet = Number(slotSource?.attrs.weaponSet ?? itemsNode?.attrs.weaponSet);
+  const legacySwap = slotSource?.attrs.useSecondWeaponSet ?? itemsNode?.attrs.useSecondWeaponSet;
+  const activeWeaponSet = [1, 2, 3].includes(savedWeaponSet) ? savedWeaponSet : legacySwap === 'true' ? 2 : 1;
   // PoB selects the active set even if both hands are empty, unless the
   // measured group explicitly excludes it. Shopping can infer a weapon separately.
   const available = (set) => set !== 3 || passiveSet.has('50042'); // Manifold Master
@@ -1715,7 +1731,9 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   }
   const resistanceCap = (element) => {
     const value = Number(stats[element + 'Resist']);
-    if (Number(stats[element + 'ResistOverCap']) > 0) return Math.round(value);
+    const explicit = Number(stats[element + 'ResistMax']);
+    if (Number.isFinite(explicit)) return Math.round(explicit);
+    if (Number.isFinite(value) && (Number(stats[element + 'ResistOverCap']) > 0 || value > 75)) return Math.round(value);
     const missing = Number(stats['Missing' + element + 'Resist']);
     if (Number.isFinite(missing + value)) return Math.round(value + missing);
     // Saved builds may omit the missing amount. Only unconditional, equipped modifiers are known here.
@@ -3071,7 +3089,10 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
   if (slots.length) {
     lines.push('\nActive Equipped Gear (mods & sockets):');
     const otherWeapons = [];
-    const activeSet = coachActiveWeaponSet(build);
+    const preferred = preferredWeaponSkillGroup(build, playstyle);
+    const savedSet = coachActiveWeaponSet(preferred ? { activeWeaponSet: build.activeWeaponSet, useSecondWeaponSet: build.useSecondWeaponSet } : build);
+    const allowed = (preferred?.weaponSets || []).filter(set => set !== 3 || hasThirdWeaponSet(build));
+    const activeSet = allowed.length && !allowed.includes(savedSet) ? allowed[0] : savedSet;
     const bonded = hasBondedRunes(build);
     for (const saved of slots) {
       const set = coachWeaponSet(saved.slot);

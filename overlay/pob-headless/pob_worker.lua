@@ -239,14 +239,25 @@ end
 
 local function isTriggerGem(gem)
   local effect = gem and gem.gemData and gem.gemData.grantedEffect
+  local tags = gem and gem.gemData and gem.gemData.tags or {}
+  local name = tostring(effect and effect.name or "")
+  -- A trigger tag on a trap or cry does not make it a container.
   return effect and not effect.support and ((effect.skillTypes or {})[SkillType.Meta]
-    or (gem.gemData.tags or {}).meta or effect.name:match("^Cast [oO]n "))
+    or tags.meta or name == "Spellslinger" or name:match("^Cast [oO]n "))
 end
 
 local function triggerOf(grp, includeDisabled)
   for _, gem in ipairs(grp.gemList or {}) do
     if (includeDisabled or gem.enabled ~= false) and isTriggerGem(gem) then return gem end
   end
+end
+
+local function namedGemMatches(gem, target)
+  local data = gem and gem.gemData
+  return gem and target ~= "" and (
+    tostring((data and data.name) or gem.nameSpec or ""):lower() == target
+    or tostring(data and data.baseTypeName or ""):lower() == target
+    or tostring(data and data.grantedEffect and data.grantedEffect.name or ""):lower() == target)
 end
 
 local function hasActiveGem(grp)
@@ -559,7 +570,9 @@ local function activateBestSubSkillForGroup(gIdx, selected)
         end
       end
     end
-    if selected and bestDps < 0 then error("Path of Building 2 cannot calculate " .. selected.gemData.name, 0) end
+    if selected and bestDps < 0 then
+      error("Path of Building 2 cannot calculate " .. tostring((selected.gemData and selected.gemData.name) or selected.nameSpec or "the selected skill"), 0)
+    end
     grp.mainActiveSkill, grp.mainActiveSkillCalcs = bestIdx, bestIdx
     rebuildCalcs()
   end
@@ -622,7 +635,8 @@ local function findSocketGroupByName(skillName, measuredGroups, activating, enab
       local function compareGem(g)
         local name = (g.gemData and g.gemData.name) or g.nameSpec
         compare(name)
-        if child ~= target and name and name:lower() == child then
+        if namedGemMatches(g, target) then match = math.max(match, 2) end
+        if child ~= target and namedGemMatches(g, child) then
           local trigger = triggerOf(grp, true)
           match = math.max(match, matchesTrigger(trigger, tag) and (trigger.enabled ~= false and 4 or 3) or 1)
         end
@@ -732,7 +746,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
         local selected
         if not tonumber(rawEntry) then
           for _, gem in ipairs(grp.gemList) do
-            if gem.gemData and not isSupportGem(gem.gemData) and (gem.gemData.name or gem.nameSpec):lower() == requestedSkillName(rawEntry) then
+            if gem.gemData and not isSupportGem(gem.gemData) and namedGemMatches(gem, requestedSkillName(rawEntry)) then
               selected = gem
               if gem.enabled ~= false then break end
             end
@@ -940,6 +954,7 @@ local function whyLost(p, group)
   if not socketGroupIndexOf(group) then return "comes from an item that is taken off here" end
   if p.respectDisabled and group.enabled == false then return "is switched off here" end
   local source = p.selected or (not p.wasOff and p.source)
+  if p.requestedGem and not p.requestedGem.gemData then return "is not available here" end
   if source and source.enabled == false then return "is switched off here" end
   if p.removed then return "is removed here" end
   if p.measured and build.calcsTab.mainEnv.player.mainSkill.socketGroup ~= group then return "is removed here" end
@@ -3043,17 +3058,17 @@ local function findGemByName(nameStr, preferSupport)
   return best
 end
 
--- The place of a gem in a group: by its exact name, else by its name without the tier, else by a part of the name. Another tier
--- than the one named is another gem.
+-- Match exact gem and effect names. An omitted support tier can match
+-- its own family, but Arc cannot name Archmage or another active gem.
 local function findGemInGroup(grp, name, supportsOnly)
   local target = trimmed(name):lower()
   if target == "" then return nil end
-  local family = gemNameWithoutTier(target)
   local best, bestRank = nil, 0
   for i, g in ipairs(grp.gemList) do
     if not supportsOnly or isSupportGem(g.gemData) then
       local gn = gemInstanceName(g):lower()
-      local rank = gn == target and 3 or gemNameWithoutTier(gn) == target and 2 or gn:find(target, 1, true) and (family == target or gemNameWithoutTier(gn) ~= family) and 1 or 0
+      local rank = (gn == target or namedGemMatches(g, target)) and 3
+        or isSupportGem(g.gemData) and gemNameWithoutTier(gn) == target and 2 or 0
       if rank > 0 and g.enabled ~= false then rank = rank + 0.5 end
       if rank > bestRank then best, bestRank = i, rank end
     end
@@ -3500,7 +3515,7 @@ local function simulateWhatIf(req)
 
   -- Track the actual group and gem instance, not the spell name. Otherwise a
   -- second copy of Comet overwrites the evidence for the triggered copy.
-  local removalTargets, removalIndices, seenRemoval = {}, {}, {}
+  local removalTargets, seenRemoval = {}, {}
   for _, change in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
     local action = tostring(change.action or ""):lower()
     if action == "remove" or action == "swap" or action == "toggle" and change.enabled == false then
@@ -3513,28 +3528,34 @@ local function simulateWhatIf(req)
           (gem and gem.enabled ~= false and (not isSupportGem(gem.gemData) or isTriggerGem(gem)) or name == "") then
         local trigger = triggerOf(grp, true)
         local hooked = {}
-        if trigger and trigger.enabled ~= false and (trigger == gem or name == "") then
+        if trigger and trigger.enabled ~= false then
           for _, payload in ipairs(grp.gemList) do
-            if payload ~= trigger and payload.enabled ~= false and not isSupportGem(payload.gemData) and not isTriggerGem(payload) then
+            if payload ~= trigger and payload.enabled ~= false and not isSupportGem(payload.gemData) and not isTriggerGem(payload)
+                and (trigger == gem or name == "" or payload == gem) then
               hooked[#hooked + 1] = gemInstanceName(trigger) .. " -> " .. gemInstanceName(payload)
             end
           end
         end
-        removalTargets[#removalTargets + 1] = { group = grp, gem = gem, links = hooked, name = gem and gemInstanceName(gem) or describeSkillGroup(idx) }
-        if not seenRemoval[grp] then
-          seenRemoval[grp] = true
-          removalIndices[#removalIndices + 1] = idx
+        local identity = gem or grp
+        if not seenRemoval[identity] then
+          seenRemoval[identity] = true
+          removalTargets[#removalTargets + 1] = { group = grp, index = idx, gem = gem, links = hooked,
+            name = gem and gemInstanceName(gem) or describeSkillGroup(idx) }
         end
       end
     end
   end
-  local removalBefore = {}
-  if #removalIndices > 0 then
+  if #removalTargets > 0 then
     local saved = saveSkillSelectionState()
-    local pins, measured = pinTargetSkillGroups(removalIndices)
-    for i, pin in ipairs(pins) do removalBefore[pin.group] = measured.snaps[i] end
-    restoreSkillSelectionState(saved)
-    rebuildCalcs()
+    for _, target in ipairs(removalTargets) do
+      if not target.gem or target.gem.gemData then
+        local namedGem = target.gem and not isTriggerGem(target.gem) and target.gem or nil
+        local okMeasure, _, measured = pcall(pinTargetSkillGroups, { target.index }, nil, namedGem and { namedGem } or nil)
+        if okMeasure then target.before = measured.snaps[1] end
+      end
+      restoreSkillSelectionState(saved)
+      rebuildCalcs()
+    end
   end
 
   local configChanges = readConfigOverrides(type(req.configOverrides) == "table" and req.configOverrides or {}, notes, leaveOut)
@@ -3876,21 +3897,16 @@ local function simulateWhatIf(req)
   res.unapplied = unapplied
   res.manaSustainDelta = res.manaDelta
   res.removedSkillGroups, res.lostSkills, res.lostTriggers, res.remainingSkills = {}, {}, {}, {}
-  local byGroup, lostNames, linksSeen, remaining = {}, {}, {}, {}
+  local lostNames, linksSeen, remaining = {}, {}, {}
   for _, target in ipairs(removalTargets) do
     local group, gem = target.group, target.gem
     if not socketGroupIndexOf(group) or group.enabled == false or
         (gem and (gem.enabled == false or not isValueInTable(group.gemList, gem))) then
-      local snap = removalBefore[group]
+      local snap = target.before
       if snap then
-        local row = byGroup[group]
-        if not row then
-          row = { socketGroupIndex = snap.socketGroupIndex, skillName = snap.skillName,
-            metricLabel = snap.metricLabel, before = snap.displayVal, after = 0, lost = true, removedGemNames = {} }
-          byGroup[group] = row
-          res.removedSkillGroups[#res.removedSkillGroups + 1] = row
-        end
-        if not isValueInTable(row.removedGemNames, target.name) then table.insert(row.removedGemNames, target.name) end
+        res.removedSkillGroups[#res.removedSkillGroups + 1] = { socketGroupIndex = snap.socketGroupIndex,
+          skillName = snap.skillName, metricLabel = snap.metricLabel, before = snap.displayVal,
+          after = 0, lost = true, removedGemNames = { target.name } }
       end
       if not lostNames[target.name] then table.insert(res.lostSkills, target.name); lostNames[target.name] = true end
       for _, link in ipairs(target.links) do
@@ -3948,6 +3964,49 @@ local function takeBestMatches(results, limit)
   return best
 end
 
+-- Measure a specific enabled source, not whichever skill PoB2 selected
+-- as that group's damage headline. Its primary effect provides the gem alias.
+local function exactQuerySkill(request)
+  local target, tag = requestedSkillName(request)
+  local saved = saveSkillSelectionState()
+  local ok, stats, skill = pcall(function()
+    for index, group in ipairs(build.skillsTab.socketGroupList or {}) do
+      if group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
+        build.mainSocketGroup = index
+        build.skillsTab:ProcessSocketGroup(group)
+        rebuildCalcs()
+        local choice, score = nil, 0
+        for at, display in ipairs(group.displaySkillList or {}) do
+          local effect = display.activeEffect
+          local source = effect and effect.srcInstance
+          local granted = effect and effect.grantedEffect
+          if granted and granted.name and (not source or source.enabled ~= false) then
+            local data = source and source.gemData
+            local rank = granted.name:lower() == target and 3
+              or namedGemMatches(source, target) and (data and data.grantedEffectId == granted.id and 2 or 1) or 0
+            if rank > score then choice, score = at, rank end
+          end
+        end
+        if choice then
+          local effect = group.displaySkillList[choice].activeEffect.grantedEffect
+          group.mainActiveSkill, group.mainActiveSkillCalcs = choice, choice
+          rebuildCalcs()
+          local active = build.calcsTab.mainEnv.player.mainSkill
+          local actual = active and active.activeEffect and active.activeEffect.grantedEffect
+          if active and active.socketGroup == group and actual and actual.id == effect.id then
+            local out = extractOutput(build.calcsTab.mainOutput)
+            return out, { socketGroupIndex = index, enabled = true, activeSkill = effect.name, measuredSkill = effect.name,
+              dps = out.primaryMetricLabel == "Avg Hit" and 0 or out.combinedDps,
+              averageDamage = out.averageDamage, speed = out.speed, manaCost = out.manaCost }
+          end
+        end
+      end
+    end
+  end)
+  restoreSkillSelectionState(saved)
+  if ok then return stats, skill end
+end
+
 -- Read-only PoB2 database & live character inspector for Build Coach ("skills" | "gems" | "nodes" | "uniques" | "stats")
 local function queryPobData(req)
   if not build or not build.calcsTab then return { ok = false, error = "No build loaded" } end
@@ -3955,7 +4014,13 @@ local function queryPobData(req)
   local qStr = trimmed(req.query):lower()
   local limit = math.max(1, math.min(25, tonumber(req.limit) or 15))
 
+  local exact = type(req.exactSkill) == "string" and trimmed(req.exactSkill)
   if qType == "skills" then
+    if exact and exact ~= "" then
+      local _, skill = exactQuerySkill(exact)
+      if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
+      return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill }
+    end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
     local rows = {}
@@ -4105,23 +4170,23 @@ local function queryPobData(req)
     end
     return { ok = true, queryType = "uniques", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
   else
-    local exact = type(req.exactSkill) == "string" and trimmed(req.exactSkill)
-    local targetGroups, leftOut, named = resolveTargetSkillGroups(exact and exact ~= "" and { exact } or req.selectedSkillGroups)
-    if #targetGroups == 0 and #leftOut > 0 then return { ok = false, error = table.concat(leftOut, "; ") .. "." } end
-    local measuredSkill
+    local stats, measuredSkill
     if exact and exact ~= "" then
-      local gem = named and named[1]
-      if not gem or gem.enabled == false or gemInstanceName(gem):lower() ~= exact:lower() then
-        return { ok = false, error = "Requested skill is not enabled in this build" }
-      end
-      measuredSkill = gemInstanceName(gem)
+      local skill
+      stats, skill = exactQuerySkill(exact)
+      if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
+      measuredSkill = skill.measuredSkill
+    else
+      local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
+      if #targetGroups == 0 and #leftOut > 0 then return { ok = false, error = table.concat(leftOut, "; ") .. "." } end
+      stats = buildScenarioStatsWithPerSkill(targetGroups, named)
     end
     local equipped = {}
     for slotName, slotObj in pairs(build.itemsTab.slots) do
       local item = build.itemsTab.items[slotObj.selItemId]
       if item then equipped[slotName] = tostring(item.name or item.baseName or "Item") end
     end
-    return { ok = true, queryType = "stats", stats = buildScenarioStatsWithPerSkill(targetGroups, named), measuredSkill = measuredSkill, equipped = equipped }
+    return { ok = true, queryType = "stats", stats = stats, measuredSkill = measuredSkill, equipped = equipped }
   end
 end
 

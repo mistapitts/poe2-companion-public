@@ -2587,7 +2587,9 @@ function wireAiReadyPopup() {
 function speakAnswer(summary, answer) {
   if (!state.clientConfig?.voiceTldrEnabled || !('speechSynthesis' in window)) return;
   const isSentence = (line) => /[\p{L}\p{N}]/u.test(line || '') && !/^\s*#{1,6}\s/.test(line);
-  const words = stripMarkdownPreview([summary, ...String(answer || '').split('\n')].find(isSentence) || summary, 300);
+  const lines = String(answer || '').split('\n');
+  const correction = lines.find(line => /^(?:Do not use the Omen |Hold the refund\b|No Path of Building calculation was run\b)/i.test(line));
+  const words = stripMarkdownPreview(correction || [summary, ...lines].find(isSentence) || summary, 300);
   if (!words) return;
   try {
     window.speechSynthesis.cancel();
@@ -6427,7 +6429,7 @@ function renderRegexCreator() {
 
   const savedEl = $('regex-saved-list');
   savedEl.innerHTML = '';
-  for (const fav of state.clientConfig?.savedRegexes || []) {
+  for (const [savedIndex, fav] of (state.clientConfig?.savedRegexes || []).entries()) {
     const c = document.createElement('span');
     c.className = 'chip';
     c.innerHTML = `<button type="button" title="Copy this regex and load it into the builder">★ ${escapeHtml(fav.name)}</button><button type="button" class="regex-saved-remove" title="Remove this favorite">×</button>`;
@@ -6437,8 +6439,11 @@ function renderRegexCreator() {
     };
     c.querySelector('.regex-saved-remove').onclick = () => {
       const list = state.clientConfig?.savedRegexes || [];
-      const index = list.findIndex((x) => x.name === fav.name && x.regex === fav.regex);
-      saveRegexFavorites(list.filter((_x, i) => i !== index));
+      const pattern = value => translateSavedRegex(value?.regex ?? value?.pattern);
+      const same = row => row?.name === fav.name && pattern(row) === pattern(fav);
+      const matches = list.map((row, i) => same(row) ? i : -1).filter(i => i !== -1);
+      const index = same(list[savedIndex]) ? savedIndex : matches.length === 1 ? matches[0] : -1;
+      if (index >= 0) return saveRegexFavorites(list.filter((_x, i) => i !== index));
     };
     savedEl.appendChild(c);
   }
@@ -8382,11 +8387,16 @@ function clearPublicUpdateAdvertisement() {
 }
 async function checkForPublicUpdates(manual = false) {
   if (!manual && state.clientConfig?.autoCheckUpdatesAndGuides === false) return;
+  const sequence = state.publicUpdateSequence = (state.publicUpdateSequence || 0) + 1;
+  const current = () => state.publicUpdateSequence === sequence;
   const reportFailure = (title, detail) => {
+    if (!current()) return;
     if (manual) showToast(title, detail);
     else retryLater(checkForPublicUpdates);
   };
-  if (!(await readAppVersion())) {
+  const appVersion = await readAppVersion();
+  if (!current()) return;
+  if (!appVersion) {
     reportFailure('Update Check Unavailable', 'The app could not read its own version, so it cannot tell whether an update is newer. The latest version is listed on the GitHub Releases page.');
     return;
   }
@@ -8394,12 +8404,14 @@ async function checkForPublicUpdates(manual = false) {
     const res = await fetch('https://api.github.com/repos/mistapitts/poe2-companion-public/releases/latest', {
       headers: { Accept: 'application/vnd.github+json' },
     });
+    if (!current()) return;
     if (!res.ok) {
       if (res.status === 404 || res.status === 410) clearPublicUpdateAdvertisement();
       reportFailure('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
       return;
     }
     const rel = await res.json();
+    if (!current()) return;
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
     if (!/^\d+\.\d+\.\d+$/.test(latestVersion) || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked || rel?.withdrawn
       || /^\s*\[(?:broken|yanked|withdrawn)\]/i.test(String(rel?.name || ''))
