@@ -135,6 +135,7 @@ function adoptClientConfig(next) {
   for (const field of WORKED_OUT_CONFIG_FIELDS) {
     if (next[field] === undefined && known[field] !== undefined) state.clientConfig[field] = known[field];
   }
+  renderAskPobToggle();
   return state.clientConfig;
 }
 
@@ -3999,9 +4000,20 @@ async function submitFeedbackReview() {
 }
 window.POE2_OPEN_FEEDBACK_REVIEW = openPublicFeedbackReviewModal;
 
-function isCharacterBuildQuestion(q = '') {
+function renderAskPobToggle() {
+  const toggle = $('ask-use-pob');
+  if (!toggle) return;
+  toggle.disabled = state.clientConfig?.slimMode === true;
+  toggle.checked = !toggle.disabled && state.clientConfig?.askAiUsePob === true;
+}
+
+function isCharacterBuildQuestion(q = '', askMath = false) {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return false;
+  const routing = globalThis.POE2_ASK_ROUTING;
+  const personalMath = routing?.needsCharacterMath(s);
+  if ((routing?.route(s) && !personalMath) || /\b(?:sanctification|widowhail|morior invictus|enhanced effectiveness)\b/.test(s)) return false;
+  if (personalMath) return !(askMath && routing?.supportsSnapshot(s));
   if (/^(where is|where do i find|how do i unlock|how to reroll|what does .* do\??|who drops|verisium|trial of sekhemas|trial of chaos|campaign quest)/i.test(s) && !/\b(my |i keep|should i|upgrade|for my)\b/i.test(s)) {
     return false;
   }
@@ -4360,8 +4372,9 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
       setAskStatus('Not sent, because no character is open in the Build Advisor tab.');
       return;
     }
+    const askMath = state.clientConfig?.askAiUsePob === true && state.clientConfig?.slimMode !== true;
     const shouldUseCoach = hasBuild && !attachments.audioBase64
-      && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question));
+      && (forceCoachMode || state.askCoachMode || isCharacterBuildQuestion(question, askMath));
     const taken = usingOverride ? null : takeAskComposer();
     const optimisticAskId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const userShotNote = shots.length ? ` [📷 ${shots.length} screenshot${shots.length === 1 ? '' : 's'}]` : '';
@@ -4481,6 +4494,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           zone: reqZone,
           characterName,
           lookupCharacterName: getShownCharacterName(),
+          askAiUsePob: askMath && Boolean(characterName) && !attachments.audioBase64,
           buildCard: getEffectiveBuildContext(),
           itemText: [attachments.itemText, ...chips.map((c) => c.itemText)].filter(Boolean).join('\n\n'),
           screenshots: shots,
@@ -7264,6 +7278,14 @@ async function init() {
   $('widget-whisperBar').addEventListener('mouseleave', () => { whisperBarHovering = false; });
 
   // Ask AI events
+  renderAskPobToggle();
+  $('ask-use-pob')?.addEventListener('change', async event => {
+    const toggle = event.currentTarget;
+    toggle.disabled = true;
+    try { await saveClientConfig({ askAiUsePob: toggle.checked === true }); }
+    catch { setAskStatus('Could not save the Path of Building setting. Try again.'); }
+    finally { renderAskPobToggle(); }
+  });
   wireAiReadyPopup();
   $('mic-btn').addEventListener('click', toggleRecording);
   $('ask-live-stop-btn')?.addEventListener('click', toggleRecording);
@@ -7640,7 +7662,7 @@ async function init() {
   $('waystone-edit-filter-btn').addEventListener('click', () => switchTab('regex'));
   $('waystone-copy-regex-btn').addEventListener('click', async () => {
     const f = getActiveDangerFilter();
-    const rx = f.rules?.length ? `"!${f.rules.join('|')}"` : '';
+    const rx = f.rules?.length ? `"!${f.rules.map(rule => String(rule).trim().toLowerCase() === 'minus maximum' ? 'maximum player resistances' : rule).join('|')}"` : '';
     if (!rx) return showToast('Filter Empty', 'Add danger mods in Regex Creator first.');
     if (await copyText(rx)) showToast('Safe Waystone Regex Copied!', `Using "${f.name}" — paste into PoE2 stash (Ctrl+V).`);
   });

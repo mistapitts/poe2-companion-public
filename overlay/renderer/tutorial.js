@@ -34,7 +34,7 @@ const TUTORIAL_SLIDES = [
       '<b>No API Key Needed by Default:</b> Drops questions (with screenshots, items &amp; voice) into a local Inbox folder for your own AI agent — with a 1-click "Copy Setup Prompt" so your agent wires up its own watcher! Or switch to Direct API Key mode anytime.',
       '<b>Smart 6-Act Quest Tracker &amp; 📖 PoE2 Guide Tab:</b> Tracks your quest step per character (never reverts in town!), searchable Boss Directory &amp; Permanent Buffs Checklist, and auto-updates Act 5 &amp; Act 6 details with NO reinstall required.',
       '<b>Auto-Pause on Open &amp; Zero Injection:</b> Attempts to pause PoE2 (Esc or P) before opening and warns when pause cannot be confirmed. Keep watching the game in combat.',
-      '<b>Older or 16 GB PC?</b> Enable Slim Mode and expand the PC Requirements below to compare all three tiers. Slim Mode removes blur and animations, makes Build Lab manual-only and skips Auto-Pause OCR.',
+      '<b>Older or 16 GB PC?</b> Enable Slim Mode and expand the PC Requirements below to compare all three tiers. Slim Mode removes blur and animations, makes Build Lab manual-only and skips automatic Ask AI calculations and Auto-Pause OCR.',
     ],
     actionButton: { id: 'open-ai-setup', label: '🔑 Set Up My AI Provider & API Key Now' },
   },

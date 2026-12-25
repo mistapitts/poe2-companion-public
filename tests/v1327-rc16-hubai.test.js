@@ -125,7 +125,17 @@ test('RC16 an error or an empty text inside a successful reply is an error, not 
   ];
   for (const [provider, body, expected] of cases) await assert.rejects(ask(provider, fakeNet(() => reply(body))), expected);
   const cut = await ask('openai', fakeNet(() => reply(chatReply('Chill slows', { finish_reason: 'length' }))));
-  assert.match(cut.answer, /^Chill slows\n\n> ⚠ \*Response reached the model output token limit/);
+  assert.match(cut.answer, /^Chill slows\n\n> ⚠ \*The answer was cut off and may be incomplete/);
+});
+
+test('Public Ask handles Claude cutoff, empty replies and valid text beside a tool block', async () => {
+  const got = (content, stop_reason) => fakeNet(() => reply({ content, stop_reason }));
+  const advice = [{ type: 'text', text: 'Chill slows enemies.' }];
+  const cut = await ask('anthropic', got(advice, 'max_tokens'));
+  assert.match(cut.answer, /^Chill slows enemies\.[\s\S]+cut off/);
+  const valid = await ask('anthropic', got([...advice, { type: 'tool_use', id: 'fixture', name: 'fixture' }], 'tool_use'));
+  assert.equal(valid.answer, 'Chill slows enemies.');
+  await assert.rejects(ask('anthropic', got([], 'end_turn')), /Anthropic.*sent an empty answer/);
 });
 
 test('RC16 local AI: the address works in every usual spelling, and a stopped server is named', async () => {

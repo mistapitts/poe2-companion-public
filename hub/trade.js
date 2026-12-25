@@ -1620,6 +1620,9 @@ class Poe2TradeClient {
     if (targetItem.mods?.some(mod => mod.type === 'enchant' && /^Allocates\s+/i.test(mod.text)
         && required.has(mod.tradeStatId) && !allocated.includes(cleanAllocationText(mod.text).toLowerCase()))) return null;
     const itemClass = cleanPoe2Markup(actual.itemClass || targetItem.itemClass);
+    const wantedClass = itemClassToTradeCategory(targetItem.itemClass);
+    const actualClass = itemClassToTradeCategory(itemClass);
+    if (wantedClass && actualClass && wantedClass !== actualClass) return null;
     const header = [itemClass ? `Item Class: ${itemClass}` : '', `Rarity: ${rarity}`,
       cleanPoe2Markup(actual.name), baseType].filter(Boolean);
     const propLines = (Array.isArray(actual.properties) ? actual.properties : [])
@@ -1782,7 +1785,7 @@ class Poe2TradeClient {
       }, { maxAttempts: 1, onAttempt: () => { probesUsed += 1; } });
       if (!safeQueryId(result?.id) || !Array.isArray(result?.result)) throw new Error(UNREADABLE_ANSWER);
       const exact = hasAnointment(payload.query);
-      const ids = [...new Set(result.result.filter(safeId))].slice(0, exact ? 100 : 10);
+      const ids = [...new Set(result.result.filter(safeId))].slice(0, exact ? 100 : matchedItem.rarity === 'Rare' ? 60 : 10);
       const totalFound = Number.isSafeInteger(result.total) && result.total >= 0 ? Math.max(result.total, ids.length) : ids.length;
       const tradeUrl = `${POE2_TRADE_WEB}/${encodeURIComponent(league)}/${encodeURIComponent(result.id)}`;
       const listings = [];
@@ -1792,7 +1795,8 @@ class Poe2TradeClient {
         try {
           const fetched = await this._fetchJson(url, { signal });
           if (!Array.isArray(fetched?.result)) throw new Error(UNREADABLE_ANSWER);
-          listings.push(...fetched.result.filter(entry => batch.includes(entry?.id))
+          const remaining = new Set(batch);
+          listings.push(...fetched.result.filter(entry => remaining.delete(entry?.id))
             .map(entry => this._mapAutoPriceComparable(entry, matchedItem, { league, payload, tradeUrl }))
             .filter(Boolean));
         } catch (error) {

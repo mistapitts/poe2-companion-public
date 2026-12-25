@@ -997,17 +997,20 @@
           zDet.className = 'rx-subcat';
           zDet.open = Boolean(q);
           const isVisited = visited.has(norm(z.name));
-          const permCount = (z.rewards || []).filter(isCampaignBuff).length;
+          const permanent = (z.rewards || []).filter(isCampaignBuff);
+          const permCount = permanent.length;
+          const rewardText = [...new Set(permanent.map(r => r.reward || r.label).filter(Boolean))].join(' · ');
+          const rewardBadges = [...new Set(permanent.map(r => r.pillLabel || (/tattoo/i.test(r.type || '') ? 'Tattoos' : r.reward)).filter(Boolean))].join(' · ');
           const badges = [
             z.areaLevel ? `Lv ${z.areaLevel}` : '',
             z.questName ? z.questName : '',
-            permCount ? `★ ${permCount} Perm Buff${permCount > 1 ? 's' : ''}` : '',
+            rewardBadges || (permCount ? `★ ${permCount} Perm Buff${permCount > 1 ? 's' : ''}` : ''),
             isVisited ? '✓ Visited' : '',
           ]
             .filter(Boolean)
             .join(' · ');
 
-          zDet.innerHTML = `<summary><strong>${esc(z.name)}</strong> <span class="muted small">· ${esc(badges)}</span> ▾</summary>`;
+          zDet.innerHTML = `<summary><strong>${esc(z.name)}</strong> <span class="muted small" title="${esc(rewardText)}">· ${esc(badges)}</span> ▾</summary>`;
 
           const body = document.createElement('div');
           body.className = 'guide-card-body';

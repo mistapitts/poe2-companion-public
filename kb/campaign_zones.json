@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "patch_tag": "poe2-1.0-conquerors",
-  "updatedAt": "2026-12-24T05:04:00.000Z",
+  "patch_tag": "poe2-1.0.0c-hf5-t07-gate-a",
+  "updatedAt": "2026-12-23T00:00:00.000Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -60,10 +60,7 @@
       ],
       "bossName": "The Bloated Miller",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -107,10 +104,7 @@
         "Vastiri Outskirts"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -189,11 +183,8 @@
       ],
       "bossName": "Beira of the Rotten Pack",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -201,6 +192,11 @@
           "instructions": "Defeat Beira and consume the head here for +10% permanent Cold Resistance.",
           "rewardId": "a1_beira_cold"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/34570",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49308",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49123"
       ]
     },
     {
@@ -260,10 +256,7 @@
       ],
       "bossName": "The Devourer",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "noWaypoint": true,
       "questDrops": [
@@ -347,10 +340,7 @@
       },
       "bossName": "The Brambleghast",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -410,10 +400,7 @@
       ],
       "bossName": "The Rust King",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -476,12 +463,7 @@
       ],
       "bossName": "The Rotten Druid",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "ggg",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -536,10 +518,7 @@
       ],
       "bossName": "Lachlann of Endless Lament",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -615,10 +594,7 @@
       ],
       "bossName": "Draven, the Eternal Praetor",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -693,10 +669,7 @@
       ],
       "bossName": "Asinia, the Praetor's Consort",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -773,13 +746,7 @@
       ],
       "bossName": "The Crowbell",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -860,11 +827,8 @@
       ],
       "bossName": "The King in the Mists",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -872,6 +836,11 @@
           "instructions": "Clear the Ritual altars, defeat the King in the Mists and consume the skull for +30 Spirit. Return to Finn in Clearfell Encampment to finish Ominous Altars.",
           "rewardId": "a1_king_spirit"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/46213",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/14354",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/55625"
       ]
     },
     {
@@ -897,13 +866,7 @@
         "Ogham Village"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -978,11 +941,7 @@
       ],
       "bossName": "The Executioner",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1012,10 +971,7 @@
         "Ogham Manor"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1099,11 +1055,8 @@
       ],
       "bossName": "Count Geonor (Act 1 Boss) & Candlemass",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -1111,6 +1064,11 @@
           "instructions": "Defeat Candlemass and consume the essence here for +20 permanent maximum Life.",
           "rewardId": "a1_candlemass_life"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/17386",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/48343",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/9654"
       ]
     },
     {
@@ -1155,10 +1113,7 @@
       ],
       "bossName": "Rathbreaker",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1209,10 +1164,7 @@
         "Sandswept Marsh"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1240,10 +1192,7 @@
         "Mawdun Mine"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1312,10 +1261,7 @@
       ],
       "bossName": "Rudja, the Dread Engineer",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1378,11 +1324,7 @@
       ],
       "bossName": "Balbala, the Traitor",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1463,11 +1405,7 @@
       },
       "bossName": "Rattlecage / Hadi & Rafiq / Ashar / Zarokh",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide"
       ]
     },
     {
@@ -1520,10 +1458,7 @@
       ],
       "bossName": "Jamanra, the Risen King",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1542,10 +1477,7 @@
         "Lightless Passage"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1563,10 +1495,7 @@
         "The Well of Souls"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1583,10 +1512,7 @@
         "Lightless Passage"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1651,13 +1577,7 @@
       ],
       "bossName": "Ekbab, Ancient Steed & Iktab, the Deathlord",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1742,13 +1662,7 @@
       ],
       "bossName": "Kabala, Constrictor Queen",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1779,10 +1693,7 @@
         "Buried Shrines"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -1835,10 +1746,7 @@
       ],
       "bossName": "Azarian, the Forsaken Son",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1874,11 +1782,11 @@
         "The Titan Grotto"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/22820"
       ]
     },
     {
@@ -1931,10 +1839,7 @@
       ],
       "bossName": "Zalmarath, the Colossus",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -1970,13 +1875,8 @@
         "Path of Mourning"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide",
+        "ggg"
       ],
       "questDrops": [
         {
@@ -1984,6 +1884,9 @@
           "instructions": "Search the Fallen Dekhara. Give the letter to Shambrin on The Ardura Caravan and use the book for +2 Weapon Set Passive Skill Points.",
           "rewardId": "a2_final_letter"
         }
+      ],
+      "primarySourceIds": [
+        "ggg:feed:683:L1836"
       ]
     },
     {
@@ -2001,10 +1904,7 @@
         "The Spires of Deshar"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -2072,11 +1972,8 @@
       ],
       "bossName": "Tor Gul, the Defiler",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -2084,6 +1981,11 @@
           "instructions": "Activate the shrine here for +10% permanent Lightning Resistance.",
           "rewardId": "a2_garukhan_light"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/34570",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49308",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49123"
       ]
     },
     {
@@ -2141,7 +2043,7 @@
           }
         ]
       },
-      "endgameForeshadow": "Jamanra returns in Endgame Copper Citadels to drop the Faded Crisis Fragment (Arbiter of Ash Pinnacle key).",
+      "endgameForeshadow": "Jamanra returns in Endgame Copper Citadels. Check the fragment label on the actual drop.",
       "rewards": [
         {
           "id": "a2_jamanra",
@@ -2157,10 +2059,7 @@
       ],
       "bossName": "Jamanra, the Abomination",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -2198,10 +2097,10 @@
         "Vaal Ruins"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
+      ],
+      "aliases": [
+        "Ziggurat Encampment (Past)"
       ]
     },
     {
@@ -2285,10 +2184,7 @@
       },
       "bossName": "Rootdredge",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -2367,13 +2263,7 @@
       ],
       "bossName": "Mighty Silverfist",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -2414,13 +2304,8 @@
         "Ziggurat Encampment"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -2428,6 +2313,9 @@
           "instructions": "Search the corpse and return the vial to Servi in Ziggurat Encampment for a Venom Draught. Stone gives 25% Stun Threshold, Veil gives 30% Elemental Ailment Threshold and Clarity gives 25% Mana Regeneration Rate. Most choices can be changed for Gold via Passive Tree → Refund Passives → Campaign Character Bonus. Check in game whether Venom Draught is available there.",
           "rewardId": "a3_venom_draught"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/52660"
       ]
     },
     {
@@ -2445,10 +2333,15 @@
         "Chimeral Wetlands"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide",
+        "ggg"
+      ],
+      "incursionNote": "GGG describes six Ancient Beacons in Act 3. Energising them provides Energised Crystals and access to the Vaal Ruins, where the Temple of Atziri can be opened. After Atziri, the Red Queen is killed, her Vault has a chance to drop one of four Orb of Sacrifice currencies.",
+      "primarySourceIds": [
+        "ggg:archive:3932540:L161",
+        "ggg:archive:3980516:L61",
+        "ggg:feed:683:L1866",
+        "ggg:archive:3975218:L19"
       ]
     },
     {
@@ -2510,13 +2403,8 @@
       ],
       "bossName": "Ignagduk, the Bog Witch",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -2529,6 +2417,11 @@
           "instructions": "Return the spear to Servi in Ziggurat Encampment for a Charm of your choice.",
           "checkId": "pickup_ignagduk_s_ghastly_spear"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/46213",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/14354",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/55625"
       ]
     },
     {
@@ -2592,11 +2485,7 @@
       ],
       "bossName": "Xyclucian, the Chimera",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide"
       ],
       "questDrops": [
         {
@@ -2615,8 +2504,8 @@
       "act": 3,
       "areaLevel": 38,
       "stepOrder": 26.5,
-      "questName": "Trial of Chaos (2nd Ascendancy)",
-      "requiredObjective": "Complete the 4-room Ultimatum Trial of Chaos using your Inscribed Ultimatum for your 2nd Ascendancy (+2 Ascendancy Points).",
+      "questName": "Trial of Chaos",
+      "requiredObjective": "Use an eligible Inscribed Ultimatum. Check the tooltip for Ascendancy eligibility.",
       "nextZone": "Chimeral Wetlands",
       "exitTip": "Avoid stacking Rippy/Ruin/Blood Globule modifiers; pick manageable arena debuffs.",
       "rewards": [
@@ -2635,7 +2524,7 @@
         "boss": "Uxmal / Bahlak / Chetza / The Trialmaster",
         "damageType": "Physical / Fire / Lightning / Chaos",
         "watchOut": "Avoid Ruin trial mods (7 stacks = INSTANT FAIL!) & Petrification Statues. Bahlak: red-flash dive & pursuing tornado; Chetza: aerial drop & blood hazards; Trialmaster: dodge time-stop & crimson slams.",
-        "special": "Room 4 grants 2nd Ascendancy; Room 10 + 3 Fate pieces unlocks The Trialmaster for 4th Ascendancy.",
+        "special": "Cowardly Fate, Deadly Fate and Victorious Fate are placed in Trialmaster’s Tower to access the Trialmaster. The ten-trial continuation can award different fragments on successful runs.",
         "id": "trial-of-chaos-act3",
         "familyId": "trial-of-chaos",
         "attacks": [
@@ -2679,11 +2568,12 @@
       },
       "bossName": "Uxmal / Bahlak / Chetza / The Trialmaster",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "ggg"
+      ],
+      "primarySourceIds": [
+        "ggg:archive:3939886:L2",
+        "ggg:archive:4000864:L39"
       ]
     },
     {
@@ -2744,11 +2634,8 @@
       ],
       "bossName": "Blackjaw, the Remnant",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -2764,6 +2651,11 @@
           ],
           "checkId": "pickup_small_soul_cores"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/34570",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49308",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/49123"
       ]
     },
     {
@@ -2824,10 +2716,7 @@
       ],
       "bossName": "Zicoatl, Warden of the Core",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -2869,10 +2758,7 @@
         "Ziggurat Encampment"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -2881,7 +2767,7 @@
       "areaLevel": 40,
       "stepOrder": 27.6,
       "questName": "Legacy of the Vaal / Treasures of Utzaal",
-      "requiredObjective": "Entered from Ziggurat Encampment after draining the canal. Push to Apex of Filth (also branches to The Molten Vault for the Forgemaster's Bench!).",
+      "requiredObjective": "After draining the canal, continue to Apex of Filth. The Molten Vault is a side area.",
       "nextZone": "Apex of Filth",
       "exitTip": "Layout rotates (exit positions vary by seed) — grab the waypoint near the entrance, hug the outer ruined walls opposite your entry for The Apex of Filth, and check side plazas for The Molten Vault.",
       "rewards": [],
@@ -2891,10 +2777,7 @@
         "The Molten Vault"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -2954,13 +2837,8 @@
       ],
       "bossName": "Mektul, the Forgemaster",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide",
+        "ggg"
       ],
       "questDrops": [
         {
@@ -2968,6 +2846,13 @@
           "instructions": "Defeat Mektul. Take the hammer to Oswald in Ziggurat Encampment for the Forgemaster's Bench. Varric unlocks the 1.0 Reforging Bench in Act 1.",
           "rewardId": "a3_molten_reforge"
         }
+      ],
+      "primarySourceIds": [
+        "ggg:feed:683:L1709",
+        "ggg:archive:3862213:L125",
+        "ggg:archive:3740562:L535",
+        "ggg:archive:3740562:L537",
+        "ggg:archive:3762929:L61"
       ]
     },
     {
@@ -3028,10 +2913,7 @@
       ],
       "bossName": "The Queen of Filth",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -3090,10 +2972,7 @@
       ],
       "bossName": "Ketzuli, High Priest of the Sun",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -3146,10 +3025,7 @@
       ],
       "bossName": "Viper Napuatzi",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -3187,11 +3063,7 @@
         "The Black Chambers"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide"
       ],
       "questDrops": [
         {
@@ -3268,10 +3140,7 @@
       ],
       "bossName": "Doryani, Royal Thaumaturge (Act 3 Boss)",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -3299,10 +3168,8 @@
         "Oriath Harbour"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide",
+        "ggg"
       ],
       "verisiumNote": "Talk to Farrow. Give all four Map Pieces to Dannig in Kingsmarch, then sail with Makoru to Plunder's Point. Unlock the Verisium Anvil and 300 Verisium. You can then place Farrow in your hideout.",
       "questDrops": [
@@ -3345,6 +3212,13 @@
             "Eye of Hinekora"
           ]
         }
+      ],
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94"
       ]
     },
     {
@@ -3388,6 +3262,17 @@
           "reward": "Exchange the Blank Greater Rune with Dannig for a Greater Rune of your choice. This gives no permanent character bonus.",
           "permanent": false,
           "priority": "optional"
+        },
+        {
+          "id": "a4_blind_beast_res",
+          "target": "The Blind Beast (optional)",
+          "reward": "The Blind Beast drops a Blank Greater Rune. Exchange it with Dannig in Kingsmarch for a Greater Rune from a selection. This grants no permanent stat bonus.",
+          "permanent": false,
+          "priority": "skip",
+          "verification": "corroborated",
+          "legacyPermanentFlag": true,
+          "grantsPermanentStats": false,
+          "scope": "quest_material"
         }
       ],
       "connectedZones": [
@@ -3396,11 +3281,8 @@
       ],
       "bossName": "The Blind Beast",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "ggg"
       ],
       "verisiumNote": "Act 4 The Runeseeker (Map Piece 1/4): Loot the Torn Map Piece from the Flayed Sailor by the wreck (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
       "questDrops": [
@@ -3414,6 +3296,16 @@
           "instructions": "Defeat the Blind Beast and exchange the rune with Dannig in Kingsmarch for a Greater Rune.",
           "checkId": "pickup_blank_greater_rune"
         }
+      ],
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94",
+        "ggg:archive:3883495:L701",
+        "ggg:archive:3883495:L702",
+        "ggg:archive:3893204:L72"
       ]
     },
     {
@@ -3466,10 +3358,7 @@
       ],
       "bossName": "Krutog, Lord of Kin",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -3499,7 +3388,7 @@
         "boss": "The Great White One",
         "damageType": "Physical / Cold",
         "watchOut": "Submerges and bursts upward where water ripples converge — sprint/roll away before the breach, and sidestep sweeping fin lunges.",
-        "special": "Drops the Shark Fin quest item for Kingsmarch Tribal Medicine rewards.",
+        "special": "The Shark Fin grants a Karui Lesson choice.",
         "id": "great-white-one-act4",
         "familyId": "white-one",
         "attacks": [
@@ -3536,11 +3425,9 @@
       ],
       "bossName": "The Great White One",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "ggg",
+        "pob_027"
       ],
       "verisiumNote": "Act 4 The Runeseeker (Map Piece 2/4): Loot the Frayed Map Piece from the Petrified Pirate (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
       "questDrops": [
@@ -3555,7 +3442,16 @@
           "rewardId": "a4_shark_fin_lesson"
         }
       ],
-      "optional": true
+      "optional": true,
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/61963"
+      ],
+      "optionalBranch": true
     },
     {
       "name": "Singing Caverns",
@@ -3599,10 +3495,7 @@
       ],
       "bossName": "Diamora, Song of Death",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -3611,7 +3504,8 @@
           "checkId": "pickup_humming_pearl"
         }
       ],
-      "optional": true
+      "optional": true,
+      "optionalBranch": true
     },
     {
       "name": "Eye of Hinekora",
@@ -3636,11 +3530,8 @@
         "Halls of the Dead"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -3649,7 +3540,13 @@
           "rewardId": "a4_navali_mana"
         }
       ],
-      "optional": true
+      "optional": true,
+      "optionalBranch": true,
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/17386",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/48343",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/9654"
+      ]
     },
     {
       "name": "Halls of the Dead",
@@ -3718,11 +3615,8 @@
       },
       "bossName": "Yama The White",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -3736,7 +3630,13 @@
           "rewardId": "a4_hinekora_sp"
         }
       ],
-      "optional": true
+      "optional": true,
+      "optionalBranch": true,
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/30762",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/61559",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/7855"
+      ]
     },
     {
       "name": "Trial of the Ancestors",
@@ -3761,11 +3661,8 @@
         "Kingsmarch"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -3774,7 +3671,19 @@
           "rewardId": "a4_hinekora_sp"
         }
       ],
-      "optional": true
+      "optional": true,
+      "optionalBranch": true,
+      "primarySourceIds": [
+        "pob2:Modules/Build.lua:L83",
+        "pob2:Modules/Build.lua:L84",
+        "pob2:Modules/Build.lua:L85",
+        "pob2:Modules/Build.lua:L86",
+        "pob2:Modules/Build.lua:L87",
+        "pob2:Modules/Build.lua:L88",
+        "pob2:Modules/Build.lua:L89",
+        "pob2:Modules/Build.lua:L90",
+        "pob2:Modules/Build.lua:L93"
+      ]
     },
     {
       "name": "Kedge Bay",
@@ -3791,10 +3700,8 @@
         "Journey's End"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide",
+        "ggg"
       ],
       "verisiumNote": "Act 4 The Runeseeker (Map Piece 3/4): Loot the Ripped Map Piece from Dead Man's Chest at Smuggler's Stash (bring to Dannig in Kingsmarch for Plunder's Point & Verisium Anvil).",
       "questDrops": [
@@ -3804,7 +3711,15 @@
           "verisiumId": "v_a4_kedge_bay"
         }
       ],
-      "optional": true
+      "optional": true,
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94"
+      ],
+      "optionalBranch": true
     },
     {
       "name": "Shrike Island",
@@ -3848,10 +3763,8 @@
       },
       "bossName": "Scourge of the Skies",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide",
+        "ggg"
       ],
       "verisiumNote": "Act 4 The Runeseeker (Map Piece 4/4): Loot the Ragged Map Piece from the Impaled Karui at the Corpse Nest (bring to Dannig in Kingsmarch to sail to Plunder's Point & unlock the Verisium Anvil).",
       "questDrops": [
@@ -3872,6 +3785,13 @@
           ],
           "checkId": "pickup_weapon_piece_shrike_island"
         }
+      ],
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94"
       ]
     },
     {
@@ -3925,11 +3845,8 @@
       },
       "bossName": "Forael, the Soulkeeper",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -3937,6 +3854,9 @@
           "instructions": "Open the Chapel Door, defeat Forael and visit the Goddess of Justice. Choose 30% increased Life or Mana Recovery from Flasks. Change this choice for Gold via Passive Tree → Refund Passives → Campaign Character Bonus.",
           "rewardId": "a4_justice_flask"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/64768"
       ]
     },
     {
@@ -3991,10 +3911,7 @@
       ],
       "bossName": "The Prisoner",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ],
       "questDrops": [
         {
@@ -4061,11 +3978,8 @@
       ],
       "bossName": "Omniphobia",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault"
+        "guide",
+        "ggg"
       ],
       "questDrops": [
         {
@@ -4079,7 +3993,13 @@
           "rewardId": "a4_omniphobia_sp"
         }
       ],
-      "optional": true
+      "optional": true,
+      "primarySourceIds": [
+        "ggg:archive:3883495:L701",
+        "ggg:archive:3883495:L702",
+        "ggg:archive:3893204:L72"
+      ],
+      "optionalBranch": true
     },
     {
       "name": "Plunder's Point",
@@ -4098,12 +4018,8 @@
         "Kingsmarch"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "ggg",
-        "reddit"
+        "guide",
+        "ggg"
       ],
       "verisiumNote": "Act 4 Verisium Vault (The Runeseeker): After giving all four Map Pieces to Dannig and sailing with Makoru, clear the Expedition, enter Deserted Post, summon Farrow for Runesmithing Knowledge, then return to Farrow in Kingsmarch for 300 Verisium & the Verisium Anvil!",
       "questDrops": [
@@ -4113,7 +4029,14 @@
           "verisiumId": "v_a4_vault"
         }
       ],
-      "optional": true
+      "optional": true,
+      "primarySourceIds": [
+        "ggg:archive:4000864:L107",
+        "ggg:archive:4000864:L108",
+        "ggg:archive:4023015:L2",
+        "ggg:archive:3932540:L683",
+        "ggg:archive:3949197:L94"
+      ]
     },
     {
       "name": "Arastas",
@@ -4165,10 +4088,7 @@
       ],
       "bossName": "Torvian, Hand of the Saviour",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -4213,10 +4133,7 @@
       },
       "bossName": "Benedictus, First Herald of Utopia",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -4234,10 +4151,7 @@
         "Heart of the Tribe"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -4293,10 +4207,7 @@
       ],
       "bossName": "Tavakai, Tukohama Chieftain",
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics"
+        "guide"
       ]
     },
     {
@@ -4351,12 +4262,7 @@
       },
       "bossName": "Odyg, the Watch Sergeant",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -4412,12 +4318,7 @@
         "Slums of Theopolis"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -4476,12 +4377,7 @@
       ],
       "bossName": "Ursea, Matron of the Slumborn",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4535,12 +4431,8 @@
       "noWaypoint": false,
       "bossName": "The Vermin Lord",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -4548,6 +4440,11 @@
           "instructions": "Destroy the Roach Nests at the Waterwheel. Claim the vial from Elwynian in The Hideaway and drink it for +5% permanent maximum Life.",
           "rewardId": "a5_cisterns_life"
         }
+      ],
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/17386",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/48343",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/9654"
       ]
     },
     {
@@ -4594,12 +4491,7 @@
       ],
       "bossName": "The Profane Colossus",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4651,12 +4543,7 @@
       ],
       "bossName": "Thrax, Cyclops of Trarthus",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "optionalBranch": true,
       "questDrops": [
@@ -4710,12 +4597,7 @@
       ],
       "bossName": "Phanos, Last Disciple of Auria",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4762,12 +4644,7 @@
       },
       "bossName": "Caelus, Blighted Knight",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4813,12 +4690,7 @@
       },
       "bossName": "Anatolia, the Dawn Artist",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4838,12 +4710,7 @@
         "Den of Pleasure"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -4887,12 +4754,8 @@
       ],
       "bossName": "Blighted Revulsion",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide",
+        "pob_027"
       ],
       "questDrops": [
         {
@@ -4900,6 +4763,12 @@
           "instructions": "Defeat Blighted Revulsion and consume the skull here for +40 permanent Spirit. Report to The Hideaway to complete The Blighted.",
           "rewardId": "a5_blighted_spirit"
         }
+      ],
+      "optionalBranch": true,
+      "primarySourceIds": [
+        "pob2:TreeData/1_0/tree.json:L1/nodes/46213",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/14354",
+        "pob2:TreeData/1_0/tree.json:L1/nodes/55625"
       ]
     },
     {
@@ -4954,12 +4823,7 @@
       ],
       "bossName": "Siro, the Tortured Beast",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -4991,12 +4855,7 @@
       "bossTips": null,
       "bossName": null,
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5049,12 +4908,7 @@
       ],
       "bossName": "Armando, the Showman",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "optionalBranch": true,
       "questDrops": [
@@ -5108,12 +4962,7 @@
       ],
       "bossName": "Paulius, Protector of the Nine",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5174,12 +5023,7 @@
       ],
       "bossName": "Nero, Pontifex of Utopia",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5217,12 +5061,7 @@
       ],
       "bossName": "Magnus, Gavel of the Saviour",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5286,12 +5125,7 @@
       ],
       "bossName": "Lumerius, the Saviour (Act 5 Final Boss)",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5312,12 +5146,7 @@
         "Corrupted Expanse"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5339,12 +5168,7 @@
         "Oriana's Dream"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5381,12 +5205,7 @@
       ],
       "bossName": "Asala, the Divine Sekhema",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5436,12 +5255,7 @@
       ],
       "bossName": "Doryani, the Prodigium",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5491,12 +5305,7 @@
       ],
       "bossName": "Tavakai, the Ngakuramakoi",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5562,12 +5371,7 @@
       ],
       "bossName": "Oriana, the Fractured",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5594,12 +5398,7 @@
         "Nexus of Nightmare"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -5663,12 +5462,7 @@
       ],
       "bossName": "The Beast (Act 6 Final Campaign Boss)",
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -5688,17 +5482,21 @@
       "requiredObjective": "Endgame applies −60% to elemental resistances. Aim for 135% total per element to reach the normal 75% cap. Use the Map Device here to start the Atlas.",
       "nextZone": "The Jade Isles",
       "exitTip": "Endgame town hub (also accessible from your Hideout once unlocked).",
-      "rewards": [],
+      "rewards": [
+        {
+          "id": "a6_the_beast_sp",
+          "target": "Doryani (final Book of Specialisation)",
+          "reward": "+2 Weapon Set Passive Skill Points from the final book; only one claim for the Beast finale.",
+          "permanent": true,
+          "priority": "must-grab",
+          "weaponSetPoints": 2
+        }
+      ],
       "connectedZones": [
         "Nexus of Nightmare"
       ],
       "sources": [
-        "pathofexilegg",
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "reddit"
+        "guide"
       ],
       "questDrops": [
         {
@@ -6416,13 +6214,7 @@
         "The Grelwood"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -6442,13 +6234,7 @@
         "Valley of the Titans"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ]
     },
     {
@@ -6467,13 +6253,7 @@
         "Infested Barrens"
       ],
       "sources": [
-        "poe2db",
-        "poe2wiki",
-        "maxroll",
-        "mobalytics",
-        "poevault",
-        "ggg",
-        "reddit"
+        "guide"
       ],
       "noWaypoint": true
     },

@@ -11,6 +11,8 @@ Tags: act 1, spirit, cold resistance, life, passive points, salvage bench, refor
 - **Varric's Reforging Bench (Act 1 Conquerors 1.0):** Unlocks in Act 1. Meet Varric before his missions. In the Mausoleum of the Praetor, defeat the Sanguar Acolyte and bring the Reforging Hammer to Varric.
 - **Candlemass, the Living Rite (Ogham Manor):** +20 Flat Maximum Life (Permanent).
 
+Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93, pob2:TreeData/1_0/tree.json:L1/nodes/46213, pob2:TreeData/1_0/tree.json:L1/nodes/14354, pob2:TreeData/1_0/tree.json:L1/nodes/55625, pob2:TreeData/1_0/tree.json:L1/nodes/17386, pob2:TreeData/1_0/tree.json:L1/nodes/48343, pob2:TreeData/1_0/tree.json:L1/nodes/9654, pob2:TreeData/1_0/tree.json:L1/nodes/34570, pob2:TreeData/1_0/tree.json:L1/nodes/49308, pob2:TreeData/1_0/tree.json:L1/nodes/49123
+
 ## Act 2 - Vastiri Desert Permanent Buffs & Ancient Vows
 Zone: Traitor's Passage, Keth, Valley of the Titans, Deshar, The Spires of Deshar, The Ardura Caravan
 Tags: act 2, charm, lightning resistance, passive points, ancient vows, respec
@@ -20,10 +22,14 @@ Tags: act 2, charm, lightning resistance, passive points, ancient vows, respec
 - **Final Letter (Deshar → turn in to Shambrin on The Ardura Caravan):** +2 Weapon Set Passive Skill Points.
 - **Sisters of Garukhan Shrine (The Spires of Deshar):** +10% Lightning Resistance (Permanent).
 
+Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93, pob2:TreeData/1_0/tree.json:L1/nodes/34570, pob2:TreeData/1_0/tree.json:L1/nodes/49308, pob2:TreeData/1_0/tree.json:L1/nodes/49123, pob2:TreeData/1_0/tree.json:L1/nodes/22820
+
 ## Act 3 - The Venom Crypts Permanent Buffs (Servi's Venom Draught)
 Zone: The Venom Crypts
 Tags: act 3, permanent buffs, venom draught, stun threshold, ailment threshold, mana regeneration, respec
 - **Servi's Venom Draught (The Venom Crypts → turn in to Servi):** Stone gives **25% Stun Threshold**, Veil gives **30% Elemental Ailment Threshold** and Clarity gives **25% Mana Regeneration Rate**. Most campaign choices can be changed for Gold via Passive Tree → Refund Passives → Campaign Character Bonus. Check in game whether Venom Draught appears there.
+
+Sources: pob2:TreeData/1_0/tree.json:L1/nodes/52660, pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93, pob2:TreeData/1_0/tree.json:L1/nodes/46213, pob2:TreeData/1_0/tree.json:L1/nodes/14354, pob2:TreeData/1_0/tree.json:L1/nodes/55625, pob2:TreeData/1_0/tree.json:L1/nodes/34570, pob2:TreeData/1_0/tree.json:L1/nodes/49308, pob2:TreeData/1_0/tree.json:L1/nodes/49123, ggg:feed:683:L1709, ggg:archive:3862213:L125, ggg:archive:3740562:L535, ggg:archive:3740562:L537, ggg:archive:3762929:L61
 
 ## Act 3 - Azak Bog, Machinarium, Molten Vault & Aggorat Buffs
 Zone: Jungle Ruins, The Azak Bog, Jiquani's Machinarium, The Molten Vault, Utzaal, Aggorat
@@ -46,6 +52,8 @@ Tags: act 4, tattoos, mana, flask recovery, passive points, respec
 - **Journey's End Side Encounter (Journey's End):** Complete Dark Mists and collect Tujen’s Mist-shrouded Tome in Kingsmarch for +2 Weapon Set Passive Skill Points. The total campaign Weapon Set Passive Skill Points across Acts 1–6 is **24**, four per act.
 - **The Search:** Collect three Weapon Pieces in any order. Defeat Scourge of the Skies on Shrike Island, The Prisoner in Solitary Confinement below Abandoned Prison and Krutog in Volcanic Warrens on Isle of Kin. Speak to The Hooded One in Kingsmarch after each boss. Whakapanu Island and Singing Caverns are optional. If Arastas is peaceful, check all three pieces, speak to Missionary Lorandis or Ctrl-click the waypoint for a new instance.
 
+Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93, pob2:TreeData/1_0/tree.json:L1/nodes/17386, pob2:TreeData/1_0/tree.json:L1/nodes/48343, pob2:TreeData/1_0/tree.json:L1/nodes/9654, pob2:TreeData/1_0/tree.json:L1/nodes/30762, pob2:TreeData/1_0/tree.json:L1/nodes/61559, pob2:TreeData/1_0/tree.json:L1/nodes/7855, ggg:archive:3883495:L701, ggg:archive:3883495:L702, ggg:archive:3893204:L72, pob2:TreeData/1_0/tree.json:L1/nodes/61963, pob2:TreeData/1_0/tree.json:L1/nodes/64768
+
 ## Act 5 - Oriath Permanent Buffs
 Zone: The Cisterns, The Grand Arena, Blighted Crypt, Den of Pleasure
 Tags: act 5, oriath, spirit, gemcrust skull, max life, passive points
@@ -54,11 +62,15 @@ Tags: act 5, oriath, spirit, gemcrust skull, max life, passive points
 - **Blighted Crypt (side area off The Hallowed Tombs):** **Gemcrust Skull** → **+40 Permanent Maximum Spirit** (brings total campaign Spirit to **100**!).
 - **Armando, the Showman (Den of Pleasure):** +2 Weapon Set Passive Skill Points.
 
+Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93, pob2:TreeData/1_0/tree.json:L1/nodes/46213, pob2:TreeData/1_0/tree.json:L1/nodes/14354, pob2:TreeData/1_0/tree.json:L1/nodes/55625, pob2:TreeData/1_0/tree.json:L1/nodes/17386, pob2:TreeData/1_0/tree.json:L1/nodes/48343, pob2:TreeData/1_0/tree.json:L1/nodes/9654
+
 ## Act 6 - Dreams & The Beast Permanent Buffs
 Zone: Oriana's Dream, Nexus of Nightmare, The Ziggurat Refuge
 Tags: act 6, oriana, the beast, doryani, passive points
 - **Oriana, the Fractured (Oriana's Dream):** +2 Weapon Set Passive Skill Points.
 - **The Beast (Nexus of Nightmare → speak to Doryani at The Ziggurat Refuge):** Final +2 Weapon Set Passive Skill Points & Endgame Atlas unlock.
+
+Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Build.lua:L85, pob2:Modules/Build.lua:L86, pob2:Modules/Build.lua:L87, pob2:Modules/Build.lua:L88, pob2:Modules/Build.lua:L89, pob2:Modules/Build.lua:L90, pob2:Modules/Build.lua:L93
 
 ## Endgame - Permanent Expedition Boons
 Zone: Endgame Expedition

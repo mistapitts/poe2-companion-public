@@ -181,6 +181,31 @@ test('RC16 an Ask AI question keeps the character it was asked for, also in the 
   assert.equal(asked.characterName, 'Ranger');
 });
 
+test('Public Ask forwards opted-in local stats to either answer mode without leaking build XML', async (t) => {
+  const looked = [];
+  const { call, questions, net } = await startHub(t, {}, { pobService: {
+    async askSnapshot(input) { looked.push(input); return { life: 1234, rawXml: '<PrivateFixture />' }; },
+  } });
+  const question = 'How much life do I have?';
+  const characterName = 'FixtureHero';
+  const normal = await call('/api/ask', { question, characterName });
+  assert.equal(normal.status, 200);
+  assert.equal(looked.length, 0);
+  const optedIn = await call('/api/ask', { question, characterName, askAiUsePob: true });
+  assert.equal(optedIn.status, 200);
+  assert.deepEqual(looked, [{ question, characterName }]);
+  const local = questions().find(record => record.id === optedIn.body.questionId);
+  assert.match(local.buildCard, /Locally calculated saved-build stats: Life: 1234/);
+  assert.doesNotMatch(local.buildCard, /PrivateFixture/);
+  await call('/api/settings', WITH_AI);
+  net.ai = aiText('Your saved build has 1234 Life.');
+  const byok = await call('/api/ask', { question, characterName, askAiUsePob: true });
+  assert.equal(byok.status, 200);
+  assert.match(byok.body.answer, /1234 Life/);
+  assert.match(promptOf(net.of('ai').at(-1)), /Locally calculated saved-build stats: Life: 1234/);
+  assert.doesNotMatch(promptOf(net.of('ai').at(-1)), /PrivateFixture/);
+});
+
 test('RC16 the answers folder is watched as soon as the terms check passes', async (t) => {
   let accepted = null; // could not be read yet
   const { hub, call, inboxDir } = await startHub(t, {}, { watchAnswers: true, isLegalAccepted: () => accepted });

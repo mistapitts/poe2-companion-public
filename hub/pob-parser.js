@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 8;
+const POB_PARSER_VERSION = 9;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1315,6 +1315,7 @@ function parsePobItemBlock(rawBody = '') {
     socketCount,
     occupiedRuneSockets,
     runes: effectiveRunes,
+    runeSocketNames,
     implicits,
     corrupted,
     mirrored,
@@ -1398,6 +1399,28 @@ function getEffectiveActResistances(build, overrideStats = null) {
 }
 
 const SKILL_LEVEL_TYPES = require('./skill-level-types.json');
+
+const GRANTS_JEWEL_SOCKETS = /^Allocates \d+ .*Jewel Sockets?$/i;
+const LOCAL_IDOL_BOND = /^Other Idols socketed in this item gain the benefits of their Bonded modifiers$/i;
+
+function activeRuneItem(item, global) {
+  if (global) return item;
+  const local = [...(item.runes || []), ...(item.mods || [])].some(line => LOCAL_IDOL_BOND.test(line));
+  const hasOtherIdol = !item.runeSocketNames?.length || item.runeSocketNames.some(name => /\bIdol$/i.test(name) && !/^Fox Idol$/i.test(name));
+  const removed = new Set();
+  const out = { ...item };
+  for (const field of ['runes', 'mods', 'implicits']) {
+    if (!Array.isArray(item[field])) continue;
+    out[field] = item[field].filter(line => {
+      const bonded = /^Bonded:\s*(.*)$/i.exec(line);
+      if (!bonded || (local && hasOtherIdol && !/^\+5% to Quality of all Skills$/i.test(bonded[1]))) return true;
+      removed.add('[Inactive: requires Bonded activation] ' + line);
+      return false;
+    });
+  }
+  if (removed.size) out.inactiveRunes = [...removed];
+  return out;
+}
 
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   const root = readPob2BuildRoot(xmlText);
@@ -1553,22 +1576,27 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     if (!sla.name || !sla.itemId || sla.itemId === '0') continue;
     const item = itemsById.get(sla.itemId);
     if (!item) continue;
-    if (/jewel/i.test(sla.name)) {
-      seenJewelSockets.add(sla.name.match(/\d+$/)?.[0]);
-      jewels.push({ slot: sla.name, ...item });
-    } else if (/flask/i.test(sla.name)) {
-      flasks.push({ slot: sla.name, ...item });
-    } else if (/charm/i.test(sla.name)) {
-      charms.push({ slot: sla.name, ...item });
+    const slot = sla.name.replace(/^(Ring|Flask|Charm|Weapon)(\d)/i, '$1 $2');
+    if (/jewel/i.test(slot)) {
+      seenJewelSockets.add(slot.match(/\d+$/)?.[0]);
+      jewels.push({ slot, ...item });
+    } else if (/flask/i.test(slot)) {
+      flasks.push({ slot, ...item });
+    } else if (/charm/i.test(slot)) {
+      charms.push({ slot, ...item });
     } else {
-      equipped[sla.name] = { slot: sla.name, ...item };
+      equipped[slot] = { slot, ...item };
     }
   }
   const passiveSet = new Set(passiveNodes);
+  // A worn item such as Voices can grant sockets not listed as allocated passive nodes.
+  const socketSources = [...Object.values(equipped), ...jewels, ...jewelSocketMap
+    .filter(row => passiveSet.has(row.nodeId)).map(row => itemsById.get(row.itemId)).filter(Boolean)];
+  const grantsSockets = socketSources.some(item => item.mods?.some(line => GRANTS_JEWEL_SOCKETS.test(line)));
   // Populate jewels socketed directly in the passive tree (<Tree><Spec><Sockets><Socket nodeId=... itemId=.../>)
   for (const sock of jewelSocketMap) {
     if (!sock.itemId || sock.itemId === '0') continue;
-    if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId)) continue;
+    if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId) && !grantsSockets) continue;
     if (seenJewelSockets.has(sock.nodeId)) continue;
     const jItem = itemsById.get(sock.itemId);
     if (jItem) {
@@ -1580,7 +1608,8 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const listedEmpty = new Set(jewelSocketMap.filter((s) => s.itemId === '0').map((s) => s.nodeId));
   const filledSockets = new Set(jewelSocketMap.filter((s) => s.itemId !== '0').map((s) => s.nodeId));
   for (const { slot } of jewels) filledSockets.add(slot.match(/\d+$/)?.[0]);
-  const emptyJewelSockets = passiveNodes.filter((id) => (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id))) && !filledSockets.has(id));
+  const visibleSockets = grantsSockets ? [...new Set([...passiveNodes, ...listedEmpty])] : passiveNodes;
+  const emptyJewelSockets = visibleSockets.filter((id) => (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id))) && !filledSockets.has(id));
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
   const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills.find((s) => s.enabled && s.activeSkill.enabled) || skills[0] || null;
@@ -1598,12 +1627,13 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
     return 0;
   };
-  const combinedDps = pickPositive(
+  const usesAverage = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg) > 0 && !(pickPositive(stats.CombinedDPS, minionStats.CombinedDPS) > 0);
+  const combinedDps = usesAverage ? 0 : pickPositive(
     stats.CombinedDPS, stats.FullDPS, stats.TotalDPS,
     minionStats.CombinedDPS, minionStats.TotalDPS
   );
   // The damage of one hit is no DPS. PoB2 writes it as AverageDamage for attacks and as AverageHit for spells.
-  const averageHit = pickPositive(stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
+  const averageHit = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg, stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
   const totalEhp = Number(stats.TotalEHP || 0);
   const life = Number(stats.Life || 0);
   const es = Number(stats.EnergyShield || 0);
@@ -1630,8 +1660,12 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
   }
   const allocatedHere = (id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === measuredSet);
-  const wornMods = [...Object.values(equipped), ...jewels].filter(({ slot }) => !/^Weapon /.test(slot)
-    || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet).flatMap((item) => [...item.mods, ...item.runes]);
+  const wears = ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet;
+  const bonded = allocatedHere('42253') || [...Object.values(equipped), ...jewels].filter(wears).some(item =>
+    item.mods?.some(line => /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?)$/i.test(line)));
+  for (const [slot, item] of Object.entries(equipped)) equipped[slot] = activeRuneItem(item, bonded);
+  for (let i = 0; i < jewels.length; i++) jewels[i] = activeRuneItem(jewels[i], bonded);
+  const wornMods = [...Object.values(equipped), ...jewels].filter(wears).flatMap((item) => [...item.mods, ...item.runes]);
   // Unconditional player caps on the 1.0 tree. Anoints and tree allocations
   // grant the same passive only once. Conditional bonuses require PoB's stats.
   for (const [id, name, element] of [['9928', 'Embracing Frost', 'Cold'], ['56988', 'Electric Blood', 'Lightning']]) {
@@ -3004,6 +3038,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : '', item.sanctified ? 'Sanctified' : '', item.unmodifiable ? 'Unmodifiable' : ''].filter(Boolean).join(', ');
       const craftTag = flags ? flags : `${item.openSlots} open craft slots`;
       lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${craftTag}): ${modSummary}${runeSummary}`);
+      if (item.inactiveRunes?.length) lines.push(item.inactiveRunes.join(' ; '));
     }
   }
 
@@ -3018,7 +3053,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       lines.push('- Charms: NONE EQUIPPED');
     }
     if (build.jewels?.length) {
-      const jewelText = ({ name, mods = [] }) => `${name} (${mods.slice(0, 6).join('; ')}${mods.length > 6 ? `; ${mods.length - 6} more not listed` : ''})`;
+      const jewelText = ({ slot, name, mods = [] }) => `${slot ? `[${slot}] ` : ''}${name} (${mods.slice(0, 6).join('; ')}${mods.length > 6 ? `; ${mods.length - 6} more not listed` : ''})`;
       const unlisted = build.jewels.length - 8;
       lines.push(`- Equipped Jewels (${build.jewels.length}): ${build.jewels.slice(0, 8).map(jewelText).join(' | ')}${unlisted > 0 ? ` | ${unlisted} more not listed` : ''}`);
     }
@@ -3222,7 +3257,7 @@ async function parseTargetBuildInput(rawInput = '') {
     return {
       kind: 'pob2',
       sourceInput: input.slice(0, 120),
-      label: `Target PoB2: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className} (${targetBuild.mainSkillName})`,
+      label: `Target PoB2: Lvl ${targetBuild.level} ${targetBuild.ascendClassName || targetBuild.className}${targetBuild.mainSkillName && targetBuild.mainSkillName !== 'Unknown Skill' ? ` (${targetBuild.mainSkillName})` : ''}`,
       targetBuild,
       guideUrl: isShareLink ? input : null,
       guideExcerpt: '',

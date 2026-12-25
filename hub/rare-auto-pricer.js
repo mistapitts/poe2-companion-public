@@ -213,6 +213,7 @@ function keyOfTemplate(value) {
 }
 
 function featureWeight(key, slot) {
+  if (key.startsWith('maxRes:')) return 12;
   if (['elementalRes', 'life', 'chaosRes', 'maximumEs'].includes(key)) return slot === 'weapon' || slot === 'caster' ? 3 : 7;
   if (['pdps', 'edps', 'cdps'].includes(key)) return slot === 'weapon' ? 10 : 3;
   if (key === 'spellPower') return slot === 'caster' || slot === 'focus' ? 10 : 5;
@@ -249,7 +250,11 @@ function extractEconomicFeatures(item, { currencyRates, prospective = true } = {
     }
     if (/light radius|stun threshold|thorns|reflects.*damage|^\d+(?:\.\d+)?% (?:reduced|less) /i.test(line)) continue;
     const resistance = line.match(/^\+?(\d+(?:\.\d+)?)% to (.+) Resistances?$/i);
-    if (resistance && !/maximum/i.test(resistance[2])) {
+    if (resistance && /\bmaximum\b/i.test(resistance[2])) {
+      add('maxRes:' + lower(resistance[2]), resistance[2] + ' resistance', first, mod);
+      continue;
+    }
+    if (resistance) {
       const elements = resistance[2].match(/Fire|Cold|Lightning/gi) || [];
       const count = /all Elemental/i.test(resistance[2]) ? 3 : new Set(elements.map(lower)).size;
       if (count > 0) add('elementalRes', 'Total elemental resistance', first * count, mod, count);

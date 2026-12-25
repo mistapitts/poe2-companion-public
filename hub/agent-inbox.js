@@ -896,11 +896,13 @@ class AgentInboxManager extends EventEmitter {
     const firstLine = answerText.split('\n').find((l) => l.trim()) || '';
     // Build Coach puts the player's question behind everything about the character.
     const asked = String(q.question || '').match(/^Question: .+$/gm)?.at(-1).slice('Question: '.length) || q.question;
+    const feature = q.feature || normalizeFeatureKey(payload.feature);
+    const guarded = feature === 'askAi' ? require('./ask-mechanics').guardAnswer({ answer: answerText }, asked, '') : { answer: answerText };
     const record = {
       questionId: cleanId,
-      feature: q.feature || normalizeFeatureKey(payload.feature),
+      feature,
       title: String(payload.title || asked || `PoE2 Answer (${cleanId})`).trim().split(/\r?\n/)[0].slice(0, 80),
-      answer: answerText,
+      answer: guarded.answer,
       tldr: String(payload.tldr || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '')).slice(0, 170),
       zone: String(payload.zone || '').trim().replace(/^Optional zone name$/i, '') || q.zone || '',
       characterName: (q.characterName && String(q.characterName).trim()) || (payload.characterName !== undefined ? payload.characterName : null),

@@ -1595,7 +1595,7 @@
       const zoneApplies = !state.autoCharacter?.name || (Boolean(live) && !state.currentZoneUnconfirmed);
       const zoneName = zoneApplies ? String(state.currentZone || state.currentZoneGuide?.name || '').trim() : '';
       const lvl = Number(live?.level || bState.build?.level || 0);
-      if (/ziggurat refuge/i.test(zoneName)) {
+      if (/ziggurat refuge/i.test(zoneName) || (lvl >= 65 && /\bhideout\b/i.test(zoneName))) {
         return { inCampaign: false, actNum: 7, actLabel: '' };
       }
       const actRaw = zoneApplies ? state.currentZoneGuide?.act : undefined;

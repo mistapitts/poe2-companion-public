@@ -1,4 +1,6 @@
 const { PROVIDERS, callAiProvider } = require('./providers');
+const { evidence, guardAnswer, needsCharacterMath, rules: askMechanicsRules } = require('./ask-mechanics');
+const { snapshotText } = require('../overlay/ask-pob');
 const { isProviderReady, resolveFeatureAi, normalizeModelCouncil } = require('./config');
 const { normalizeCharacterMemory, applyMemoryOps, isGoalRecord } = require('./coach-memory');
 const { isValidCoachSimRequest } = require('./coach-sim-schema');
@@ -24,6 +26,7 @@ async function answerQuestion({
   audioBase64 = null,
   audioMimeType = 'audio/webm',
   characterName = '',
+  askSnapshot = null,
   kb,
   cfg,
   fetchImpl = fetch,
@@ -33,7 +36,8 @@ async function answerQuestion({
   const hasShots = Boolean(screenshotBase64 || (Array.isArray(screenshots) && screenshots.length));
 
   // Optional instant $0 local KB hit for pure text questions (shared gate with /api/ask)
-  if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !hasShots && !audioBase64) {
+  if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !hasShots && !audioBase64 &&
+      !needsCharacterMath(effectiveQuery)) {
     const hits = typeof kb?.selectAutoAnswerHits === 'function'
       ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName })
       : [];
@@ -72,7 +76,9 @@ async function answerQuestion({
     };
   }
 
-  const kbContext = kb.formatContext(`${effectiveQuery} ${zone || ''}`, { maxSections: 4, zone, characterName });
+  const facts = evidence(effectiveQuery, kb);
+  const stats = snapshotText(askSnapshot);
+  const kbContext = [kb.formatContext(effectiveQuery, { maxSections: 4, zone, characterName }), facts].filter(Boolean).join('\n\n');
   const blocks = [];
   if (kbContext) {
     blocks.push(`<LOCAL_POE2_KB>\n${kbContext}\n</LOCAL_POE2_KB>`);
@@ -80,6 +86,7 @@ async function answerQuestion({
   const untrusted = [
     `Current PoE2 Zone: ${zone || 'Unknown'}`,
     buildCard ? `Character / Build: ${buildCard}` : null,
+    stats ? `Locally calculated saved-build stats: ${stats}` : null,
     effectiveQuery ? `Question: ${effectiveQuery}` : 'Question: (See attached audio / screenshot / item)',
     itemText ? `Hovered PoE2 Item:\n${itemText}` : null,
   ].filter(Boolean).join('\n\n');
@@ -92,7 +99,7 @@ async function answerQuestion({
     model: feat.model,
     baseUrl: feat.baseUrl,
     reasoningEffort: feat.reasoningEffort,
-    systemPrompt: POE2_SYSTEM_PROMPT,
+    systemPrompt: POE2_SYSTEM_PROMPT + '\n' + askMechanicsRules + '\nNo further tool calls are available in this response. Do not offer to run a tool or invent a measurement.',
     userPrompt: blocks.join('\n\n'),
     screenshotBase64,
     screenshots,
@@ -109,15 +116,16 @@ async function answerQuestion({
   }
   const rawAnswer = String(res.text || '').trim();
   if (!rawAnswer && !res.truncated) {
-    throw new Error(`${meta.name} (${res.model}) sent an empty answer. Ask again, or pick another model in AI Setup.`);
+    throw new Error(`${(PROVIDERS[res.provider] || meta).name} sent an empty answer. Ask again, or pick another model in AI Setup.`);
   }
   const notices = [
-    res.truncated ? '⚠ *Response reached the model output token limit and may be incomplete.*' : '',
+    res.truncated ? '⚠ *The answer was cut off and may be incomplete.*' : '',
     audioBase64 && !meta.supportsAudio ? `Your voice clip was left out, because ${meta.name} cannot listen to recordings. Only your typed question was answered.` : '',
     audioBase64 && providerId === 'openai' && !res.transcript ? 'No words were heard in your voice clip. Only your typed question was answered.' : '',
     res.searchNotice,
   ].filter(Boolean);
-  const finalAnswer = [rawAnswer || 'The model stopped before it wrote an answer.', ...notices.map((notice) => `> ${notice}`)].join('\n\n');
+  const guarded = guardAnswer({ answer: rawAnswer, summary: '' }, effectiveQuery || res.transcript, itemText, { pobUnavailable: !stats });
+  const finalAnswer = [guarded.answer || 'The model stopped before it wrote an answer.', ...notices.map((notice) => `> ${notice}`)].join('\n\n');
   const firstLine = finalAnswer.split('\n').find((l) => l.trim()) || '';
   const tldr = firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '').slice(0, 170);
 

@@ -213,6 +213,7 @@ function getDefaultClientConfig() {
     autoCloseTradePopup: true,
     pobLabAutoMode: 'town',
     slimMode: false,
+    askAiUsePob: false,
     pobCustomDir: '',
     pobLastRunMs: 7000,
     autoClosePobAfterImport: false,
@@ -348,6 +349,7 @@ function completeClientConfig(saved) {
     if (!saved.tradeBrowser || saved.tradeBrowser === 'auto-popup') merged.tradeBrowser = 'system';
   }
   merged.slimMode = merged.slimMode === true;
+  merged.askAiUsePob = !merged.slimMode && merged.askAiUsePob === true;
   if (merged.slimMode) merged.pobLabAutoMode = 'manual';
   return merged;
 }
@@ -424,6 +426,7 @@ function applyConfigPatch(current, patch) {
       : current.hudLayout,
   };
   next.slimMode = next.slimMode === true;
+  next.askAiUsePob = !next.slimMode && next.askAiUsePob === true;
   if (next.slimMode) next.pobLabAutoMode = 'manual';
   return next;
 }
@@ -463,6 +466,9 @@ function createLocalPobService(listOpenQuestions) {
 
   return {
     getAvailability: () => pobEngine.getAvailability(),
+    askSnapshot: input => require('./ask-pob').askSnapshot(input, {
+      getConfig: loadClientConfig, loadBuild: name => pobBridge?.peekSavedBuild(name), engine: pobEngine,
+    }),
     getCharacterSnapshot: (characterName = '') => {
       const cfg = loadClientConfig();
       const { name: targetName, error } = findCharacter(characterName);
@@ -1122,6 +1128,8 @@ function describeChatFailure(value) {
       return 'Release Ctrl/Alt/Shift cleanly before sending a chat command.';
     case 'stale':
       return 'The chat command waited too long and was dropped — send it again if you still need it.';
+    case 'focus-unverified':
+      return 'Could not confirm that Path of Exile 2 is in front. Nothing was sent or copied.';
     case 'not-focused':
     case 'focus-lost-after-copy':
       return 'Keep Path of Exile 2 focused to send chat commands.';

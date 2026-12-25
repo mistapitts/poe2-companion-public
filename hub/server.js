@@ -1283,7 +1283,8 @@ function createLocalHubServer({
       if (shotError) return res.status(400).json({ error: shotError });
       const primaryShot = shotList[0] || null;
       // 1. Instant $0 Personal KB check for text-only questions (shared gate with answerQuestion)
-      if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64) {
+      if (cfg.checkLocalKbFirst !== false && effectiveQuery && !itemText && !primaryShot && !audioBase64 &&
+          !require('./ask-mechanics').needsCharacterMath(effectiveQuery)) {
         const hits = typeof kb?.selectAutoAnswerHits === 'function'
           ? kb.selectAutoAnswerHits(effectiveQuery, { zone, characterName: lookupName })
           : [];
@@ -1292,13 +1293,25 @@ function createLocalHubServer({
         }
       }
 
+      let localStats = null;
+      if (req.body?.askAiUsePob === true && characterName && !audioBase64 && pobService?.askSnapshot) {
+        if (signal.aborted) return;
+        try { localStats = await pobService.askSnapshot({ question: effectiveQuery, characterName }); }
+        catch { /* Ask can still use its normal answer path. */ }
+        if (signal.aborted) return;
+      }
+
       // 2. Default Local Agent Inbox mode (no API key needed!)
       if (cfg.aiMode !== 'api') {
         const qMeta = askAgent({
           feature: 'askAi',
           question,
           zone,
-          buildCard,
+          buildCard: [
+            buildCard,
+            require('./ask-mechanics').evidence(effectiveQuery, kb),
+            localStats ? 'Locally calculated saved-build stats: ' + require('../overlay/ask-pob').snapshotText(localStats) : '',
+          ].filter(Boolean).join('\n\n'),
           characterName,
           league: req.body?.league || cfg.poe2League,
           itemText,
@@ -1327,6 +1340,7 @@ function createLocalHubServer({
         zone,
         buildCard,
         characterName: lookupName,
+        askSnapshot: localStats,
         itemText,
         screenshotBase64: primaryShot,
         screenshots: shotList,

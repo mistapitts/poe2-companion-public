@@ -816,6 +816,14 @@ class Pob2Bridge {
     return owner?.characterName || characterName;
   }
 
+  // Ask's opt-in calculation must not claim an unnamed import or rewrite an older save.
+  peekSavedBuild(characterName = '') {
+    const requested = String(characterName || '').trim();
+    if (!requested) return null;
+    const saved = readJsonFile(this._characterFile(requested, '.json'));
+    return saved && sameCharacter(saved.characterName, requested) ? saved : null;
+  }
+
   loadSavedBuild(characterName = '') {
     const requested = String(characterName || '').trim();
     if (requested) {

@@ -785,7 +785,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     try {
       // Safety: only fire chat commands when Path of Exile 2 is focused
       const identity = await this.getForegroundPoe2Identity();
-      if (!identity) return { ok: false, value: 'not-focused' };
+      if (!identity) return { ok: false, value: this.gameRunsAsAdmin || this.isNativeHelperMissing ? 'focus-unverified' : 'not-focused' };
       this.isBorrowingClipboard = true;
       this.clipboardLoans += 1;
       this.lentText = String(command).trim();

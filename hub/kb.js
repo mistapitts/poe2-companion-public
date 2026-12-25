@@ -454,9 +454,12 @@ class KnowledgeBase {
   }
 
   /** With `characterName` (also an empty one), notes about other characters are left out. */
-  search(query, { maxSections = 4, zone = null, characterName } = {}) {
+  search(query, { maxSections = 4, zone = null, characterName, strictActScope = false } = {}) {
     this._readPersonalNotesIfNeeded();
-    const qTokens = tokenize(query);
+    const question = String(query || '').replace(/\b(to|(?:should|can|could|do|would) (?:i|we|you))\s+focus\b/gi, '$1')
+      .replace(/(?<!\b(?:a|the|my|your) )\bfocus\s+on\b/gi, '');
+    const qTokens = tokenize(question);
+    const scopes = [['amulet', 'wand', 'staff', 'focus'], ['poison', 'bleed', 'ignite', 'chill', 'shock', 'withered']];
     if (qTokens.size === 0 && !zone) {
       return this.sections.slice(0, maxSections);
     }
@@ -470,13 +473,20 @@ class KnowledgeBase {
       const sec = this.sections[idx];
       if (characterName !== undefined && !isNoteFor(sec, characterName)) continue;
       const headingLower = sec.heading.toLowerCase();
-      const secActs = extractActNumbers(`${sec.heading} ${(sec.tags || []).join(' ')}`);
+      const scope = `${sec.heading} ${(sec.tags || []).join(' ')}`;
+      const secActs = extractActNumbers(scope);
+      const labels = tokenize(scope);
+      if (sec.sourceFile !== PERSONAL_FILE && scopes.some(group => {
+        const asked = group.filter(term => qTokens.has(term) || qTokens.has(term + 's'));
+        const scoped = group.filter(term => labels.has(term) || labels.has(term + 's'));
+        return asked.length && scoped.length && !asked.some(term => scoped.includes(term));
+      })) continue;
       let sharesAct = false;
       if (unsupportedActQuery && queryActs.size === 0 && secActs.size > 0) {
         continue;
       }
       if (queryActs.size > 0 && secActs.size > 0) {
-        sharesAct = [...queryActs].some((a) => secActs.has(a));
+        sharesAct = strictActScope ? [...secActs].every((a) => queryActs.has(a)) : [...queryActs].some((a) => secActs.has(a));
         if (!sharesAct) continue;
       }
       const secTokens = tokenize(`${sec.heading} ${sec.body} ${(sec.tags || []).join(' ')}`);
@@ -624,6 +634,17 @@ class KnowledgeBase {
         if (requiresOneSource || places.length || rewards.length > 1) return [];
       }
     }
+    // For a broad elemental-resistance reward question, the per-act and Expedition
+    // sources are more complete than the mechanics summary (which lists base rewards).
+    if (!queryActs.size && /\bpermanent\b/i.test(effectiveQuery) && /\belemental resistances?\b/i.test(effectiveQuery)
+        && !/\b(?:cold|fire|lightning|chaos|endgame|atlas|expedition|penalt(?:y|ies)|boss|cap)\b/i.test(effectiveQuery)
+        && !topical.some(hit => hit.sourceFile === PERSONAL_FILE && holdsAnswer([hit]))) {
+      const rewardLines = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md')
+        .map(note => ({ ...note, body: note.body.split('\n').filter(line => !NOTE_META_RE.test(line)
+          && /\b(?:cold|fire|lightning|elemental) resistances?\b|\btattoo shrines\b/i.test(line)).join('\n') }))
+        .filter(note => note.body);
+      if (rewardLines.length) return rewardLines;
+    }
     // Life recovery from flasks isn't a bonus to maximum Life.
     const wantsLife = /\bpermanent\b/i.test(effectiveQuery) && /\blife\b/i.test(effectiveQuery) && !/\b(?:flasks?|recovery|regen\w*)\b/i.test(effectiveQuery);
     if (wantsLife && !queryActs.size && facts.flat().every((word) => ['maximum', 'life'].includes(word))) {
@@ -736,7 +757,7 @@ class KnowledgeBase {
   }
 
   formatContext(query, opts = {}) {
-    const hits = withoutCorrectedNotes(this.search(query, opts), this.sections);
+    const hits = withoutCorrectedNotes(this.search(query, { ...opts, strictActScope: true }), this.sections);
     if (!hits.length) return '';
     return hits.map((sec) => `[${sec.sourceFile} :: ${sec.heading}]\n${sec.body}`).join('\n\n');
   }

@@ -256,13 +256,12 @@ end
 
 local function extractOutput(out)
   out = out or {}
-  local dps = num(out.CombinedDPS, 0)
-  if dps <= 0 then dps = num(out.FullDPS, 0) end
-  if dps <= 0 then dps = num(out.TotalDPS, 0) end
-  if dps <= 0 and type(out.Minion) == "table" then
-    dps = num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, num(out.Minion.AverageDamage, 0)))
-  end
-  if dps <= 0 then dps = num(out.AverageDamage, 0) end
+  local score = extractSkillScore(out)
+  local average = score.rawAvg
+  local dps = score.rawDps
+  if dps <= 0 and average <= 0 then dps = num(out.FullDPS, 0) end
+  local showHit = dps <= 0 and average > 0
+  if showHit then dps = average end
   local speed = round1(num(out.Speed, 0))
   local manaCost = round1(num(out.ManaCost, 0))
   local manaCostPerSec = round1(num(out.ManaPerSecondCost, 0))
@@ -280,7 +279,10 @@ local function extractOutput(out)
     combinedDps = round1(dps),
     totalDps = round1(num(out.TotalDPS, dps)),
     fullDps = round1(num(out.FullDPS, 0)),
-    averageDamage = round1(num(out.AverageDamage, 0)),
+    averageDamage = round1(average),
+    primaryMetricLabel = showHit and "Avg Hit" or "DPS",
+    jewelLimitWarning = build and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.itemWarnings
+      and build.calcsTab.mainEnv.itemWarnings.jewelLimitWarning or nil,
     speed = speed,
     hitChance = round1(num(out.HitChance, 100)),
     critChance = round1(num(out.CritChance, 0)),
@@ -455,10 +457,8 @@ local function applyScenario(scenario, opts)
     local bossType = (wt == "t16+" or wt == "pinnacle") and "Pinnacle" or "Boss"
     cfg.enemyIsBoss = bossType
     cfg.enemyLevel = inferEnemyLevel(wt, charLvl)
-    -- A chosen area decides the level of its boss. Only without one is it guessed from the character.
-    if not (wt == "campaign" or wt == "t1-5" or wt == "t6-10" or wt == "t11-15") then
-      cfg.enemyLevel = math.max(cfg.enemyLevel, bossType == "Pinnacle" and 82 or math.floor(charLvl))
-    end
+    -- A chosen area decides the level of its boss. Only Auto guesses from the character.
+    if wt == "auto" then cfg.enemyLevel = math.min(85, math.floor(charLvl)) end
     cfg.resistancePenalty = resPen
     -- Bossing: NEVER assume "killed recently" or rare mapping-only procs!
     cfg.conditionKilledRecently = false
@@ -2488,7 +2488,7 @@ local function readSlotName(slotRaw)
 end
 
 local function slotTitle(slot)
-  return slot.nodeId and "Jewel " .. slot.label or slot.slotName
+  return slot.nodeId and "Tree Jewel " .. slot.nodeId or slot.slotName
 end
 
 -- 1 for a main hand and 2 for an off-hand. The jewel sockets of a weapon carry its weapon set too, but are no hand.
@@ -2501,6 +2501,7 @@ end
 local function slotsForItem(entry, weaponSets, taken)
   local itemsTab = build.itemsTab
   local number, weaponSet = readSlotName(entry.slot)
+  local nodeId = tonumber(trimmed(entry.slot):lower():match("^tree%s+jewel%s+(%d+)$"))
   local charmLimit = num(build.calcsTab.mainOutput.CharmLimit, 0)
   local setCount = itemsTab:GetWeaponSetCount(build.calcsTab.mainEnv.modDB)
   local named, others = {}, {}
@@ -2519,7 +2520,8 @@ local function slotsForItem(entry, weaponSets, taken)
     end
     local isFree = not taken[slot.slotName] or taken[slot.slotName] == entry
     if usable and isFree and itemsTab:IsItemValidForSlot(entry.item, slot.slotName) then
-      if slot.slotName:lower() == trimmed(entry.slot):lower() then return { slot }, true end
+      if nodeId and nodeId == tonumber(slot.nodeId) then return { slot }, true end
+      if not nodeId and slot.slotName:lower() == trimmed(entry.slot):lower() then return { slot }, true end
       local worn = itemsTab.items[slot.selItemId]
       -- Nobody who tests a weapon means to give up a shield, focus or quiver for it.
       local isOtherOffHand = handOf(slot) == 2 and number ~= 2 and isWeapon(entry.item) and worn and not isWeapon(worn)
@@ -2530,6 +2532,7 @@ local function slotsForItem(entry, weaponSets, taken)
       end
     end
   end
+  if nodeId then return {}, false end
   if #named > 0 then return named, true end
   return others, false
 end

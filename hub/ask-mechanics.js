@@ -1,0 +1,191 @@
+'use strict';
+
+// PoB2 0.27.0, Data/Skills/act_int.lua lines 1149-1188 and 22515-22554.
+// The two gems level independently. Above level 30 the steps are irregular.
+const lessByLevel = [50,50,49,49,48,48,47,47,46,46,45,45,44,44,43,43,42,42,41,41,40,40,39,39,38,38,37,37,36,36,36,35,35,35,35,34,34,34,34,33];
+const slowByLevel = [40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,69,70,70,71,71,72,72,73,73,74];
+const round = value => Math.round(value * 10000) / 10000;
+
+function blasphemy({ blasphemyLevel, curseLevel, curseIncrease, slowIncrease, auraIncrease = 0, auraApplies = false }) {
+  const less = lessByLevel[blasphemyLevel - 1];
+  const baseSlow = slowByLevel[curseLevel - 1];
+  const additive = 1 + (curseIncrease + slowIncrease + (auraApplies ? auraIncrease : 0)) / 100;
+  const multiplier = additive * (1 - less / 100);
+  return { baseSlow, less, additive: round(additive), multiplier: round(multiplier), slowPercent: round(baseSlow * multiplier),
+    note: 'Before target adjustments. Check the exact jewel text. Old generic Aura Effect has zero roll weight.' };
+}
+
+function siegePrefixes({ commonIncrease = 0, pulse = false } = {}) {
+  const conversion = pulse ? 1 : 0.6;
+  const base = (24 + 114) / 2;
+  const physical = (base + 57.25) * 2.745;
+  const elemental = base * conversion + 157.5;
+  const remaining = base * (1 - conversion);
+  const common = 1 + commonIncrease / 100;
+  const flatPhysicalAndLocalPhys = physical * common;
+  const flatLightningAndElemental = remaining * common + elemental * (common + 1.295);
+  const flip = 100 * (elemental * 1.295 / (physical - remaining - elemental) - 1);
+  return { conversionPercent: conversion * 100, flatPhysicalAndLocalPhys: round(flatPhysicalAndLocalPhys),
+    flatLightningAndElemental: round(flatLightningAndElemental), flipAtCommonIncrease: round(flip),
+    note: 'T1 midpoints on a zero-quality Siege. Physical wins above the crossover. Shock must come from elsewhere.' };
+}
+
+function meleeSuffix({ slot, ilvl, rarity, freeSuffixes, currency }) {
+  const levels = slot === 'gloves' ? [5, 41] : slot === 'amulet' ? [5, 41, 75] : [];
+  const tiers = levels.flatMap((level, i) => ilvl >= level ? [{ bonus: i + 1, level }] : []);
+  const transmute = currency === 'perfect_transmutation';
+  const step = transmute ? 'Normal to Magic with one modifier' : 'Magic with a free suffix';
+  const result = { tiers, step, minimumModifierLevel: 70 };
+  if (rarity !== (transmute ? 'normal' : 'magic') || !freeSuffixes || !tiers.length) return { ...result, status: 'ineligible' };
+  if (ilvl < 70) return { ...result, status: 'check_base', note: 'The modifier floor alone cannot prove base eligibility. Check the currency preview.' };
+  const allowed = tiers.filter(t => t.level >= 70);
+  return allowed.length ? { ...result, status: 'meets_floor', allowed }
+    : { ...result, status: 'conditional', ifWholeTypeException: tiers.at(-1),
+      note: 'Check the expanded keyword and test on expendable eligible 70+ gloves. The reported whole-type exception is unverified.' };
+}
+
+function whittling({ modifiers, intended, preview }) {
+  const removable = modifiers.filter(mod => mod.state === 'removable');
+  const minimum = Math.min(...removable.map(mod => mod.level ?? Infinity));
+  const uncertain = modifiers.some(mod => mod.state === 'unfinished' || (mod.state === 'removable' && !mod.level));
+  const lowest = uncertain ? null : removable.filter(mod => mod.level === minimum).map(mod => mod.name);
+  const stop = !preview || preview !== intended || !lowest?.includes(intended)
+    || modifiers.filter(mod => mod.name === intended).length !== 1;
+  return { lowest, stop, note: 'Revealed fractures are locked. Unfinished priority is unknown. Activate Whittling and hover Chaos. Stop on a missing, ambiguous or wrong preview.' };
+}
+
+function refund({ displayed, required, removedFlat = 0, lessRemoved = 0, rawBefore }) {
+  // Reverse a displayed rounded total only as an estimate. Exact checks require the underlying value.
+  const after = Math.round((rawBefore ?? displayed / (1 - lessRemoved / 100)) - removedFlat);
+  return { after, deficit: Math.max(0, required - after), estimate: rawBefore == null && lessRemoved > 0,
+    note: 'Check each required attribute and any lost gear bonuses. Assumes no other scaling changes.' };
+}
+
+const calculators = {
+  compare_shards_prefixes: siegePrefixes, blasphemy_slow: blasphemy, check_melee_suffix: meleeSuffix,
+  check_whittling: whittling, refund_attribute: refund,
+  scale_value: ({ base, increased = 0, more = 0, less = 0, converted = 100 }) => {
+    const value = base * (1 + increased / 100) * (1 + more / 100) * (1 - less / 100);
+    return { value: round(value), converted: round(value * converted / 100), remaining: round(value * (1 - converted / 100)) };
+  },
+  battery_gaze: ({ mana, shield, gain, increasedMana = 0, increasedShield = 0 }) => ({
+    mana: round((mana + shield) * (1 + increasedMana / 100)),
+    shield: round((mana + shield) * gain / 100 * (1 + increasedShield / 100)),
+  }),
+  flame_breath: ({ physical, fire, gain }) => ({ fire: physical + fire, physical: round((physical + fire) * gain / 100) }),
+};
+
+const rules = [
+  'Use the formula tools for hypothetical numbers and versioned skill entries for flags. Never ask for a build for these. Only request an import for a character-specific measurement that needs it.',
+  'Before recommending Sanctification verify the actual item is Rare. Never suggest its Omen on a unique, including Widowhail.',
+  'Before advising a passive refund use refund_attribute on every affected requirement. Show totals, rounding and deficits, and withhold the recommendation if any input or dependent equipment is uncertain.',
+  'Before diagnosing personal Amazon crit check get_character_profile passives for Critical Strike (9294), target evasion and actual distance. Ask for missing conditions. Accuracy falls from 2 to 9 metres, reaching 90% less at 9.',
+].join('\n');
+
+const { route, needsCharacterMath } = require('../overlay/renderer/ask-routing');
+
+const amazonQuestion = q => /\b(?:amazon|excess (?:attack )?hit)\b/i.test(q) && /\bcrit\w*|\baccuracy\b/i.test(q)
+  && /\b(?:why|discrep\w*|lower|drops?|differs?|difference|mismatch|doesn['\u2019]t match|not match|shows?|displayed|expected|from \d+%? to \d+)\b/i.test(q);
+function evidence(q, kb) {
+  const topic = route(q);
+  const notes = [];
+  if (topic && topic !== 'formula' && topic !== 'skill flags') {
+    for (const row of kb?.sections || []) {
+      if (row.sourceFile === 'poe2_ask_mechanics.md' && row.heading.includes(topic)) notes.push(row.heading + '\n' + row.body);
+    }
+  }
+  if (topic === 'skill flags') notes.push('Check the installed skill entry and version for the precise variant. Do not infer flags from a character simulation.');
+  if (topic === 'Shockburst Shards') notes.push('Projectile examples at 0% and +200% common increased damage', siegePrefixes(), siegePrefixes({ commonIncrease: 200 }));
+  if (amazonQuestion(q)) notes.push('Critical Strike adds 25% of excess attack hit chance before crit scaling. Verify the panel quantity and allocated node. Match distance and evasion first.');
+  if (/morior|enhanced effectiveness/i.test(q)) notes.push('Morior requires level 65 and 41 of each attribute. Adaptive Capability is gems only. Enhanced Effectiveness gives 20% less Attributes.');
+  return notes.length ? '\nPatch 1.0.0c HF5 mechanics (PoB2 0.27.0)\n' + notes.map(note => typeof note === 'string' ? note : JSON.stringify(note)).join('\n') : '';
+}
+
+function sanctificationEligible(rarity, name) {
+  return rarity === 'rare' && !/\bwidowhail\b/i.test(name);
+}
+
+// Apply at the publication boundary too, including summaries and retries.
+function guardAnswer(parsed, question, itemText, checks = {}) {
+  const q = [question, itemText].filter(Boolean).join('\n');
+  const output = [parsed.answer, parsed.summary].join(' ');
+  // A provider can still offer a nonexistent tool in prose after it was removed from its schema.
+  const offer = /\b(?:i can|i will|i['\u2019]ll|let me|would you like me to|i (?:ran|used|checked))\b.{0,65}\b(?:pob2?|path of building(?: 2)?|headless)\b/i;
+  const demandsBuild = /\b(?:import|upload|send|share|provide|need(?:s)?|requires?)\b.{0,26}\b(?:(?:my|your|the|a|saved|current|character)\s+build|build xml|xml|pob2?(?:\s+code)?)\b/i;
+  if ((checks.pobUnavailable && offer.test(output)) ||
+      (route(question) && !needsCharacterMath(question) && demandsBuild.test(output))) {
+    const keep = value => String(value || '').split(/(?<=[.!?])\s+|\n/).filter(line =>
+      !(checks.pobUnavailable && offer.test(line)) && !(!needsCharacterMath(question) && demandsBuild.test(line))).join('\n');
+    parsed = { ...parsed, answer: keep(parsed.answer) || 'No character calculation was run. Check the skill data and the values on the item.',
+      summary: keep(parsed.summary) };
+  }
+  const advice = [parsed.answer, parsed.summary].filter(Boolean).join('\n');
+  const append = (warning) => {
+    const add = value => String(value || '').includes(warning) ? value : [value, warning].filter(Boolean).join('\n\n');
+    parsed = { ...parsed, answer: add(parsed.answer), ...(parsed.summary ? { summary: add(parsed.summary) } : {}) };
+  };
+  const sentences = advice.split(/(?<=[.!?])\s+|\n/);
+  const recommendsOmen = sentence => {
+    return /(?:^|\b(?:you should |you can |i recommend |then |next[, ]+|yes[, ]+))(?:[-*]\s*|\d+[.)]\s*)?(?:use|buy|apply|activate|spend)\b/i.test(sentence.trim()) &&
+      (/\b(?:Omen of Sanctification|the Omen)\b/i.test(sentence) ||
+        /\b(?:use|buy|apply|activate|spend)\s+it\b/i.test(sentence) && /\bOmen of Sanctification\b/i.test(question)) &&
+      !(/\bOmen of (?!Sanctification\b)[\w-]+/i.test(sentence) ||
+        /\bthe Omen\b/i.test(sentence) && /\bOmen of (?!Sanctification\b)[\w-]+/i.test(question) && !/\bOmen of Sanctification\b/i.test(question));
+  };
+  const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
+  const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
+  const rarity = explicit || (!otherRarity.test(question) && /\b(?:my|this|the)\s+rare\s+(?!only)/i.test(question) ? 'rare' : '');
+  if (sentences.some(recommendsOmen) && !sanctificationEligible(rarity, q + ' ' + advice)) {
+    append(/\bwidowhail\b/i.test(q + ' ' + advice)
+      ? 'Do not use the Omen on Widowhail. Widowhail is Unique, and the Omen of Sanctification requires a Rare item.'
+      : 'Do not use the Omen unless you verify that this item is Rare. Unique, Magic and Normal items are ineligible.');
+  }
+
+  const personal = /\b(?:my|i|me|equipped|current|saved)\b/i.test(question);
+  const recommendsDrop = sentences.some(sentence => {
+    const action = /^\s*(?:[-*]\s*|\d+[.)]\s*)?(?:yes[, ]+|you should |you can |i recommend (?:that you )?|then )?(?:refund|unallocate|remove|drop|respec)\s+(.+)/i.exec(sentence);
+    return action && /(?:\b(?:enhanced effectiveness|(?:this|that|the|your|one)\s+(?:[\w+-]+\s+){0,5}(?:passive|node|point)\b)|(?<![\w+])\+\d+\s+(?:strength|dexterity|intelligence)\b)/i.test(action[1]);
+  });
+  const unsafe = checks.refunds?.some(r => r.deficit > 0 || r.estimate);
+  const attributeRisk = /\b(?:morior invictus|enhanced effectiveness)\b/i.test(q)
+    || (/\b(?:attribute|strength|dexterity|intelligence)\b/i.test(q) &&
+      /\b(?:require(?:s|d|ments?)?|equipped|equip|enough|at least|short)\b/i.test(q));
+  const str = q.match(/(\d+)\s*str(?:ength)?\b/i)?.[1] ?? q.match(/\bstr(?:ength)?\s*[:=]?\s*(\d+)/i)?.[1];
+  if ((personal || checks.refunds?.length) && recommendsDrop && (unsafe || (!checks.refunds?.length && attributeRisk))) {
+    if (/morior/i.test(q) && /enhanced effectiveness/i.test(q) && str && Number(str) < 41) {
+      const total = refund({ displayed: Number(str), required: 41, lessRemoved: 20 });
+      if (total.deficit) append('Hold the refund. Removing the 20% attribute penalty alone gives about ' + total.after
+        + ' Strength, still ' + total.deficit + ' short of Morior Invictus. Check all three attributes before changing this node.');
+      else append('Hold the refund until you verify all three attributes and any bonuses this node supplies.');
+    } else {
+      append('Hold the refund until you verify the remaining attributes against the requirements of your equipped gear and gems.');
+    }
+  }
+  if (amazonQuestion(q)) {
+    const allocated = checks.passives?.nodeIds?.some(id => ['9294', 'Critical Strike'].includes(String(id)))
+      || checks.passives?.nodes?.some(n => n.name === 'Critical Strike' || String(n.id) === '9294');
+    const distance = q.match(/\b(\d+(?:\.\d+)?)\s*(?:m\b|metres?|meters?)/i);
+    const excess = q.match(/\b(\d+(?:\.\d+)?)\s*%?\s*excess (?:attack )?hit/i)?.[1];
+    const status = allocated ? 'Critical Strike is already allocated.' : 'Verify whether Critical Strike is allocated on the active tree.';
+    const lines = [status, 'Compare the same attack, weapon and enemy evasion at a known distance.'];
+    if (!distance) lines.push('How many metres away was the target?');
+    else lines.push('At ' + distance[1] + ' m the distance penalty is ' + round(Math.min(1, Math.max(0, (distance[1] - 2) / 7)) * 90) + '% less accuracy.');
+    lines.push('Accuracy falls linearly from 2 to 9 metres, reaching 90% less at 9. Critical Strike adds 25% of attack hit chance above 100% to base crit before scaling. The bonus vanishes at 100% hit chance or below.');
+    if (excess > 0) {
+      const added = round(excess / 4);
+      lines.push('If ' + excess + ' points really are excess, that adds ' + added + ' points.');
+      if (excess >= 25) lines.push('The usual hit formula approaches 125%, so verify the panel quantity and any extra modifiers.');
+      const pair = q.match(/from (\d+(?:\.\d+)?)%? to (\d+(?:\.\d+)?)%/i);
+      const pob = q.match(/PoB(?:2)? (?:says |shows )?(\d+(?:\.\d+)?)%/i);
+      if (pair && added) for (const to of new Set([pob?.[1], pair[2]])) {
+        if (to) lines.push('Going from ' + pair[1] + '% to ' + to + '% would imply ' + ((to - pair[1]) / added).toFixed(2) + 'x scaling if only this bonus changed.');
+      }
+    }
+    lines.push('Those displays alone cannot establish the cause. The usual effective crit limit is 100%.');
+    const recommendsNode = sentences.some(line => /^\s*(?:[-*]\s*|you should\s+)?(?:allocate|take|add)\s+(?:the\s+)?Critical Strike\b/i.test(line));
+    if (recommendsNode || !allocated || !distance) append(lines.join(' '));
+  }
+  return parsed;
+}
+
+module.exports = { calculators, rules, route, needsCharacterMath, evidence, guardAnswer, sanctificationEligible, amazonQuestion };

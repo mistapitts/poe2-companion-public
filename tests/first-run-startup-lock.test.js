@@ -7,7 +7,7 @@ require('./helpers/isolated-env');
 const ROOT = path.resolve(__dirname, '..');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'main.js'), 'utf8');
 const preloadSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'preload.js'), 'utf8');
-const appSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 test('createWindow starts hidden, non-always-on-top, non-focusable, and click-through', () => {
   const winBlock = mainSrc.slice(mainSrc.indexOf('function createWindow()'), mainSrc.indexOf('mainWindow.on(\'blur\''));

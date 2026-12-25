@@ -69,6 +69,25 @@
 
   const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+  function dropHomePath(text, home) {
+    if (typeof home !== 'string') return text;
+    const drive = /^[A-Za-z]:[\\/]/.test(home);
+    const unc = /^[\\/]{2}[^\\/]/.test(home);
+    const windows = drive || unc;
+    const separator = windows ? /[\\/]+/ : /\/+/;
+    home = home.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+    if (!home || !(windows ? separator.test(home) : home.startsWith('/'))) return text;
+    // Keep the existing Users/<USER> and home/<USER> form for standard profiles.
+    if (windows ? /^[A-Za-z]:[\\/]+Users[\\/]+[^\\/]+$/i.test(home) : /^\/(?:Users|home)\/[^/]+$/.test(home)) return text;
+
+    const joiner = windows ? '[\\\\/]+' : '/';
+    const body = (unc ? '[\\\\/]{2,}' : '') +
+      (unc ? home.replace(separator, '') : home).split(separator).map(escapeRegExp).join(joiner);
+    const before = '(^|[\\s"\'(=,:\\[<{]|file:/{2,3})';
+    const after = '(?=$|[\\\\/\\s"\',;:)\\]}!?<>]|\\.(?![\\p{L}\\p{N}_-]))';
+    return text.replace(new RegExp(before + body + after, windows ? 'giu' : 'gu'), '$1<HOME>');
+  }
+
   function normalizeKey(key) {
     return String(key == null ? '' : key).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
@@ -178,7 +197,7 @@
    *   usernames – operating-system account names; removed anywhere in the text
    *   maxLength – longer results are cut, after everything private is gone
    */
-  function redactText(raw, { names = [], usernames = [], style = 'feedback', maxLength = Infinity } = {}) {
+  function redactText(raw, { names = [], usernames = [], homePaths = [], style = 'feedback', maxLength = Infinity } = {}) {
     let s = String(raw == null ? '' : raw);
     if (!s) return s;
     if (s.length > MAX_INPUT_CHARS) {
@@ -209,6 +228,8 @@
     // 3. Emails and GGG account handles (Name#1234), including non-Latin names
     s = s.replace(/(?<![\p{L}\p{N}_.+-])[\p{L}\p{N}_.+-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}_])/gu, () => tag.email);
     s = s.replace(/(?<![\p{L}\p{N}_])[\p{L}\p{N}_]{2,32}#\d{4,5}(?!\d)/gu, () => tag.account);
+
+    for (const homePath of homePaths) s = dropHomePath(s, homePath);
 
     // 4. Operating-system user folders, including usernames with spaces. An apostrophe belongs to the name when the
     //    path goes on after it (Mary O'Brien); otherwise it is the quote that ends the path.

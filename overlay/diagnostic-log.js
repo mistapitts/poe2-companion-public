@@ -37,7 +37,9 @@ const OS_USERNAMES = (() => {
 
 /** `names` are the character names this PC knows about; they are removed wherever they appear. */
 function redactSecretStrings(raw, names = [], maxLength = Infinity) {
-  return redactText(raw, { names, usernames: OS_USERNAMES, style: 'log', maxLength });
+  let home;
+  try { home = os.homedir(); } catch { /* the generic path filters still apply */ }
+  return redactText(raw, { names, usernames: OS_USERNAMES, homePaths: home ? [home] : [], style: 'log', maxLength });
 }
 
 function sanitizeValue(val, depth = 0, keyName = '', { names = [], identity = false } = {}) {
@@ -174,6 +176,10 @@ function sanitizeClientConfigForLog(cfg = {}, names = []) {
   out.hasCustomClientLogPath = Boolean(cfg.clientLogPath && String(cfg.clientLogPath).trim());
   out.hasBuildCard = Boolean(cfg.buildCard && String(cfg.buildCard).trim());
   out.savedRegexesCount = Array.isArray(cfg.savedRegexes) ? cfg.savedRegexes.length : 0;
+  // The fields changed name in older saves. Count both, but do not export custom regex text.
+  if (cfg.savedRegexes?.some?.(r => typeof (r?.regex || r?.pattern) === 'string')) {
+    out.savedRegexPatternsCount = cfg.savedRegexes.filter(r => typeof (r?.regex || r?.pattern) === 'string' && (r.regex || r.pattern).trim()).length;
+  }
   out.dangerFiltersCount = Array.isArray(cfg.dangerFilters) ? cfg.dangerFilters.length : 0;
   out.quickChatHotkeysCount = Array.isArray(cfg.quickChatHotkeys) ? cfg.quickChatHotkeys.length : 0;
   return out;

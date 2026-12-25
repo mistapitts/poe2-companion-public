@@ -1,7 +1,22 @@
 {
-  "patch_tag": "poe2-launch",
+  "version": 2,
+  "kb_version": "poe2-1.0.0c-hf5",
+  "patch_tag": "1.0.0c-hf5",
+  "patch": "1.0.0c Hotfix 5",
+  "pob2": "0.27.0",
   "files": [
     "poe2_campaign_buffs.md",
-    "poe2_mechanics.md"
-  ]
+    "poe2_campaign_progression.md",
+    "poe2_mechanics.md",
+    "poe2_ask_mechanics.md"
+  ],
+  "hash_encoding": "SHA-256 of UTF-8 with LF line endings. The release report includes manifest.json.",
+  "sha256": {
+    "poe2_campaign_buffs.md": "9938af2e7dec88db776d7e5eea04c1a1274ae91407796fe167038ed37e11bb75",
+    "poe2_campaign_progression.md": "dd2bf879763ab83729256914a5f5d95b66b3becc51e7f441962307e706dd2115",
+    "poe2_mechanics.md": "afa682ac032e75821e1f36deaef9c87e38fa579914bcc1f53a08dd790dd52c62",
+    "poe2_ask_mechanics.md": "31098d9a2469c1991aadedcb3afc0928bfa5c9964813db5e21bc8769134b8cbe",
+    "campaign_zones.json": "5deaba7373dab67bc6ef77dca6f73c0fb00fb4b80bf7a9f453c05faa620c7313",
+    "campaign_master_reference.json": "116184e5fd00c0ccf225ebdc1ec428f1aa40089f68197de5997d4a496a9dbd3b"
+  }
 }
