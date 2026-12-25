@@ -4310,7 +4310,15 @@
       "requiredObjective": "Free Cedrus and defeat Odyg, the Watch Sergeant to unlock The Hideaway (Act 5 town hub).",
       "nextZone": "The Hideaway",
       "exitTip": "Head up from the docks into The Hideaway safe house, then enter Slums of Theopolis.",
-      "rewards": [],
+      "rewards": [
+        {
+          "id": "a5_fair_marylene_trunk",
+          "target": "The Fair Marylene Ship — Locked Trunk (key from Admiral Korvan, the Festering inland)",
+          "reward": "Optional Loot (no permanent buff): 3 Rare Jewels + Lv 13 Uncut Skill Gem",
+          "permanent": false,
+          "priority": "optional"
+        }
+      ],
       "connectedZones": [
         "Kingsmarch",
         "The Hideaway"
