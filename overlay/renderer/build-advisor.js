@@ -7001,6 +7001,16 @@
       },
     };
     window.POE2_BUILD_COACH_BRIDGE = {
+      getAskPobContext: characterName => {
+        if (!characterName || bState.build?.characterName?.toLowerCase() !== characterName.toLowerCase()) return null;
+        return {
+          waystoneTier: getEffectiveWaystoneTier(),
+          farmingGoal: bState.playstyle.farmingGoal,
+          campaignAct: detectCampaignContext().actNum || undefined,
+          liveCharLevel: getLiveCharLevel() || undefined,
+          selectedSkillGroups: getResolvedSelectedSkillGroups(),
+        };
+      },
       hasBuild: () => Boolean(bState.build),
       getBuildInfo: () => {
         const b = bState.build;

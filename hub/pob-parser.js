@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 9;
+const POB_PARSER_VERSION = 10;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1400,20 +1400,41 @@ function getEffectiveActResistances(build, overrideStats = null) {
 
 const SKILL_LEVEL_TYPES = require('./skill-level-types.json');
 
-const GRANTS_JEWEL_SOCKETS = /^Allocates \d+ .*Jewel Sockets?$/i;
+// The five Voices slots are ordered by their named socket aliases in the 1.0 tree.
+const VOICES_SOCKETS = ['62152', '26178', '23960', '39087', '3367'];
+const GRANTS_VOICES_SOCKETS = /^Allocates (\d+) (?:additional )?(?:Sinister )?Jewel Sockets?$/i;
 const LOCAL_IDOL_BOND = /^Other Idols socketed in this item gain the benefits of their Bonded modifiers$/i;
+
+// PoB exports the socket names and a flattened list of rolled modifiers, not
+// which socket owns each line. Recognize the known Idol effects conservatively.
+const IDOL_BONDED = {
+  'snake idol': ['Remnants you create have #% increased effect', '#% increased Skill Speed while Shapeshifted'],
+  'primate idol': ['Remnants can be collected from #% further away', '#% increased Damage while Shapeshifted'],
+  'owl idol': ['#% increased effect of Archon Buffs on you', '#% increased Skill Speed while Shapeshifted'],
+  'cat idol': ['#% increased Charm Charges gained', '#% increased Critical Hit Chance while Shapeshifted'],
+  'wolf idol': ['#% reduced Magnitude of Bleeding on You', '#% increased Critical Hit Chance while Shapeshifted'],
+  'stag idol': ['Projectiles have #% chance for an additional Projectile when Forking', '#% increased Attack Damage while Shapeshifted'],
+  'boar idol': ['#% increased Warcry Cooldown Recovery Rate', '#% increased Life Regeneration rate while Shapeshifted'],
+  'bear idol': ['#% increased Reservation Efficiency of Companion Skills', '#% increased Attack Damage while Shapeshifted'],
+  'ox idol': ['#% chance for Damage of Enemies Hitting you to be Unlucky', '#% of Armour also applies to Elemental Damage while Shapeshifted'],
+  'rabbit idol': ['#% increased Quantity of Gold Dropped by Slain Enemies', 'Minions have #% increased Cooldown Recovery Rate for Command Skills'],
+  'panther idol': ['#% to Chaos Resistance', 'Minions have #% additional Physical Damage Reduction'],
+  'hawk idol': ['#% to Cold Resistance', '#% increased Attack Speed while your Companion is in your Presence'],
+  'stoat idol': ['#% to Lightning Resistance', '#% increased Damage while your Companion is in your Presence'],
+};
+const bondKey = line => line.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?/g, '#').replace(/\s+/g, ' ').trim();
 
 function activeRuneItem(item, global) {
   if (global) return item;
   const local = [...(item.runes || []), ...(item.mods || [])].some(line => LOCAL_IDOL_BOND.test(line));
-  const hasOtherIdol = !item.runeSocketNames?.length || item.runeSocketNames.some(name => /\bIdol$/i.test(name) && !/^Fox Idol$/i.test(name));
+  const localBonds = new Set((item.runeSocketNames || []).flatMap(name => IDOL_BONDED[name.toLowerCase()] || []).map(bondKey));
   const removed = new Set();
   const out = { ...item };
   for (const field of ['runes', 'mods', 'implicits']) {
     if (!Array.isArray(item[field])) continue;
     out[field] = item[field].filter(line => {
       const bonded = /^Bonded:\s*(.*)$/i.exec(line);
-      if (!bonded || (local && hasOtherIdol && !/^\+5% to Quality of all Skills$/i.test(bonded[1]))) return true;
+      if (!bonded || (local && localBonds.has(bondKey(bonded[1])))) return true;
       removed.add('[Inactive: requires Bonded activation] ' + line);
       return false;
     });
@@ -1591,27 +1612,35 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
   }
   const passiveSet = new Set(passiveNodes);
-  // A worn item such as Voices can grant sockets not listed as allocated passive nodes.
-  const socketSources = [...Object.values(equipped), ...jewels, ...jewelSocketMap
-    .filter(row => passiveSet.has(row.nodeId)).map(row => itemsById.get(row.itemId)).filter(Boolean)];
-  const grantsSockets = socketSources.some(item => item.mods?.some(line => GRANTS_JEWEL_SOCKETS.test(line)));
-  // Populate jewels socketed directly in the passive tree (<Tree><Spec><Sockets><Socket nodeId=... itemId=.../>)
-  for (const sock of jewelSocketMap) {
-    if (!sock.itemId || sock.itemId === '0') continue;
-    if (passiveSet.size > 0 && !passiveSet.has(sock.nodeId) && !grantsSockets) continue;
-    if (seenJewelSockets.has(sock.nodeId)) continue;
-    const jItem = itemsById.get(sock.itemId);
-    if (jItem) {
-      seenJewelSockets.add(sock.nodeId);
-      jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...jItem });
-    }
+  const ordinaryActive = id => passiveSet.has(id) && !VOICES_SOCKETS.includes(id);
+  const socketSources = [...jewels.filter(item => !item.nodeId || ordinaryActive(item.nodeId)), ...jewelSocketMap
+    .filter(row => ordinaryActive(row.nodeId)).map(row => itemsById.get(row.itemId)).filter(Boolean)];
+  const grantedCount = socketSources.reduce((max, item) => /^Voices$/i.test(item.name) && /^Unique$/i.test(item.rarity)
+    ? Math.max(max, ...(item.mods || []).map(line => Number(line.match(GRANTS_VOICES_SOCKETS)?.[1]) || 0)) : max, 0);
+  const grantedSockets = VOICES_SOCKETS.slice(0, grantedCount);
+  const canSocket = (id, item) => ordinaryActive(id) ||
+    (grantedSockets.includes(id) && !/^(?:Unique|Relic)$/i.test(item.rarity));
+
+  // Legacy ItemSet names and modern tree socket rows may refer to the same socket.
+  // A dormant socket is not equipped just because the exported XML retains its jewel.
+  for (let i = jewels.length - 1; i >= 0; i--) {
+    if (jewels[i].nodeId && !canSocket(jewels[i].nodeId, jewels[i])) jewels.splice(i, 1);
   }
-  // Current PoB2 versions only write down the sockets that hold a jewel, older ones also those with item 0.
-  const listedEmpty = new Set(jewelSocketMap.filter((s) => s.itemId === '0').map((s) => s.nodeId));
-  const filledSockets = new Set(jewelSocketMap.filter((s) => s.itemId !== '0').map((s) => s.nodeId));
-  for (const { slot } of jewels) filledSockets.add(slot.match(/\d+$/)?.[0]);
-  const visibleSockets = grantsSockets ? [...new Set([...passiveNodes, ...listedEmpty])] : passiveNodes;
-  const emptyJewelSockets = visibleSockets.filter((id) => (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id))) && !filledSockets.has(id));
+  seenJewelSockets.clear();
+  for (const { nodeId, slot } of jewels) {
+    const id = nodeId || slot.match(/\d+$/)?.[0];
+    if (id) seenJewelSockets.add(id);
+  }
+  for (const sock of jewelSocketMap) {
+    const item = itemsById.get(sock.itemId);
+    if (!item || seenJewelSockets.has(sock.nodeId) || !canSocket(sock.nodeId, item)) continue;
+    seenJewelSockets.add(sock.nodeId);
+    jewels.push({ slot: `Tree Jewel ${sock.nodeId}`, nodeId: sock.nodeId, ...item });
+  }
+  const listedEmpty = new Set(jewelSocketMap.filter(s => s.itemId === '0').map(s => s.nodeId));
+  const emptyJewelSockets = [...new Set([...passiveNodes.filter(id => ordinaryActive(id)
+    && (listedEmpty.has(id) || JEWEL_SOCKET_NODES.has(Number(id)))), ...grantedSockets])]
+    .filter(id => !seenJewelSockets.has(id));
 
   const mainGroupIdx = Number(buildAttrs.mainSocketGroup || 1);
   const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills.find((s) => s.enabled && s.activeSkill.enabled) || skills[0] || null;
@@ -1629,13 +1658,15 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     }
     return 0;
   };
-  const usesAverage = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg) > 0 && !(pickPositive(stats.CombinedDPS, minionStats.CombinedDPS) > 0);
-  const combinedDps = usesAverage ? 0 : pickPositive(
-    stats.CombinedDPS, stats.FullDPS, stats.TotalDPS,
-    minionStats.CombinedDPS, minionStats.TotalDPS
-  );
-  // The damage of one hit is no DPS. PoB2 writes it as AverageDamage for attacks and as AverageHit for spells.
-  const averageHit = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg, stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
+  const dot = pickPositive(stats.TotalDotDPS, minionStats.TotalDotDPS, stats.IgniteDPS, minionStats.IgniteDPS);
+  const directHit = pickPositive(stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
+  const combinedAvg = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg);
+  const combined = pickPositive(stats.CombinedDPS, minionStats.CombinedDPS);
+  const hitDps = pickPositive(stats.TotalDPS, minionStats.TotalDPS);
+  // A CombinedAvg-only export represents hit damage, unless it is only carrying an ailment.
+  const usesAverage = !dot && combinedAvg > 0 && (!combined || (directHit > 0 && combined === directHit && hitDps > 0 && hitDps !== directHit));
+  const combinedDps = usesAverage ? 0 : Math.max(dot, pickPositive(combined, stats.FullDPS, hitDps + dot));
+  const averageHit = directHit || (usesAverage ? combinedAvg : 0);
   const totalEhp = Number(stats.TotalEHP || 0);
   const life = Number(stats.Life || 0);
   const es = Number(stats.EnergyShield || 0);

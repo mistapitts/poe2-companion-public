@@ -33,8 +33,17 @@ const CANCELLED = { ok: false, cancelled: true, error: 'Calculation cancelled.' 
 function withLeftOutWarning(res) {
   const list = (value) => (Array.isArray(value) ? value : []);
   const leftOut = [...list(res?.unapplied), ...list(res?.skippedItems).map((it) => `${it.slot || `Item ${it.index}`} (${it.reason})`)];
-  if (!leftOut.length) return res;
-  return { ...res, warnings: [`Not included in these numbers: ${leftOut.join('; ')}`, ...list(res.warnings)] };
+  const jewelLimits = [res, res?.stats, res?.after, res?.unbuffed, res?.mapping, res?.bossing]
+    .flatMap(row => list(row?.jewelLimitWarning)).filter(name => typeof name === 'string' && name.trim());
+  if (!leftOut.length && !jewelLimits.length) return res;
+  const warnings = [...list(res.warnings)];
+  for (const name of new Set(jewelLimits)) {
+    if (!warnings.some(line => /exceeding jewel limit|jewel limit exceeded/i.test(line) && line.includes(name))) {
+      warnings.push('Jewel limit exceeded: ' + name);
+    }
+  }
+  if (leftOut.length) warnings.unshift('Not included in these numbers: ' + leftOut.join('; '));
+  return { ...res, warnings };
 }
 
 function encodeXmlToPobCode(xmlText = '') {

@@ -705,7 +705,7 @@ function isSafeWaystoneRegex(rule) {
 function compileWaystoneDangerRule(rawRule) {
   const rule = String(rawRule || '').trim();
   if (!rule) return null;
-  const lower = rule.toLowerCase();
+  const lower = rule.toLowerCase() === 'minus maximum' ? 'maximum player resistances' : rule.toLowerCase();
   const hasRegexSyntax = /[.*+?^${}()|[\]\\]/.test(rule);
   if (hasRegexSyntax) {
     if (!isSafeWaystoneRegex(rule)) {

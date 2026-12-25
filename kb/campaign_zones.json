@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "patch_tag": "poe2-1.0.0c-hf5-t07-gate-a",
-  "updatedAt": "2026-12-23T00:00:00.000Z",
+  "patch_tag": "1.0.0c-hf5",
+  "updatedAt": "2026-12-25T04:20:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -3262,17 +3262,6 @@
           "reward": "Exchange the Blank Greater Rune with Dannig for a Greater Rune of your choice. This gives no permanent character bonus.",
           "permanent": false,
           "priority": "optional"
-        },
-        {
-          "id": "a4_blind_beast_res",
-          "target": "The Blind Beast (optional)",
-          "reward": "The Blind Beast drops a Blank Greater Rune. Exchange it with Dannig in Kingsmarch for a Greater Rune from a selection. This grants no permanent stat bonus.",
-          "permanent": false,
-          "priority": "skip",
-          "verification": "corroborated",
-          "legacyPermanentFlag": true,
-          "grantsPermanentStats": false,
-          "scope": "quest_material"
         }
       ],
       "connectedZones": [
@@ -3563,7 +3552,8 @@
           "target": "3 Ancestral Tattoo Shrines (Tawhoa / Tasalio / Ngamahu)",
           "reward": "Choose one bonus per tattoo. Tawhoa gives +5 Dexterity or +5% Lightning Resistance, Tasalio +5 Intelligence or +5% Cold Resistance, and Ngamahu +5 Strength or +5% Fire Resistance. Change this choice for Gold via Passive Tree → Refund Passives → Campaign Character Bonus.",
           "permanent": true,
-          "priority": "must-grab"
+          "priority": "must-grab",
+          "pillLabel": "Tattoos"
         }
       ],
       "connectedZones": [

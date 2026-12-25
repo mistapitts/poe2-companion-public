@@ -878,5 +878,5 @@ function autoPriceSignature(item, league) {
 module.exports = {
   isAutoPriceEligible, normalizeProspectiveItem, extractEconomicFeatures, buildAutoPriceQuery,
   buildFallbackAutoPriceQuery, describePriceSearch, detectCraftingChassis, debiasAndPriceComparables, autoPriceSignature,
-  mergeCurrencyRates, priceInEx,
+  mergeCurrencyRates, priceInEx, sameRarityAndState,
 };

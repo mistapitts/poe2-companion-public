@@ -1000,7 +1000,12 @@
           const permanent = (z.rewards || []).filter(isCampaignBuff);
           const permCount = permanent.length;
           const rewardText = [...new Set(permanent.map(r => r.reward || r.label).filter(Boolean))].join(' · ');
-          const rewardBadges = [...new Set(permanent.map(r => r.pillLabel || (/tattoo/i.test(r.type || '') ? 'Tattoos' : r.reward)).filter(Boolean))].join(' · ');
+          const rewardBadges = [...new Set(permanent.map(r => {
+            if (/tattoo/i.test([r.id, r.type, r.target].join(' '))) return 'Tattoos';
+            if (typeof r.pillLabel === 'string' && r.pillLabel.trim().length <= 30) return r.pillLabel.trim();
+            const passive = String(r.reward || '').match(/\+\d+(?= Weapon Set Passive Skill Points?)/i)?.[0];
+            return passive ? passive + ' Passive Points' : '';
+          }).filter(Boolean))].join(' · ');
           const badges = [
             z.areaLevel ? `Lv ${z.areaLevel}` : '',
             z.questName ? z.questName : '',

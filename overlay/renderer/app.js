@@ -4011,6 +4011,7 @@ function isCharacterBuildQuestion(q = '', askMath = false) {
   const s = String(q || '').trim().toLowerCase();
   if (!s) return false;
   const routing = globalThis.POE2_ASK_ROUTING;
+  if (routing?.isGeneralQuestion(s)) return false;
   const personalMath = routing?.needsCharacterMath(s);
   if ((routing?.route(s) && !personalMath) || /\b(?:sanctification|widowhail|morior invictus|enhanced effectiveness)\b/.test(s)) return false;
   if (personalMath) return !(askMath && routing?.supportsSnapshot(s));
@@ -4495,6 +4496,7 @@ async function submitAsk({ overrideQuestion = null, forceCoachMode = false, answ
           characterName,
           lookupCharacterName: getShownCharacterName(),
           askAiUsePob: askMath && Boolean(characterName) && !attachments.audioBase64,
+          pobContext: askMath && characterName ? window.POE2_BUILD_COACH_BRIDGE?.getAskPobContext?.(characterName) : undefined,
           buildCard: getEffectiveBuildContext(),
           itemText: [attachments.itemText, ...chips.map((c) => c.itemText)].filter(Boolean).join('\n\n'),
           screenshots: shots,

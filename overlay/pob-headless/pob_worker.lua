@@ -103,25 +103,39 @@ local function pctDelta(before, after)
 end
 
 -- Extract raw unrounded single-skill offensive numbers (NEVER mixes FullDPS across groups!)
-local function extractSkillScore(out)
+local function extractSkillScore(out, showsAverage)
   out = out or {}
-  local rawDps = num(out.CombinedDPS, 0)
-  if rawDps <= 0 then rawDps = num(out.TotalDPS, 0) end
-  if rawDps <= 0 and type(out.Minion) == "table" then
-    rawDps = num(out.Minion.CombinedDPS, 0)
-    if rawDps <= 0 then rawDps = num(out.Minion.TotalDPS, 0) end
+  local calcs = build and build.calcsTab
+  if showsAverage == nil and calcs and out == calcs.mainOutput then
+    local env = calcs.mainEnv
+    local skill = env and env.player and env.player.mainSkill
+    if skill and skill.skillData then showsAverage = not not skill.skillData.showAverage end
   end
-  local rawAvg = num(out.AverageDamage, 0)
-  if rawAvg <= 0 and type(out.Minion) == "table" then
-    rawAvg = num(out.Minion.AverageDamage, 0)
+  local function read(values, averageMode)
+    local combined = num(values.CombinedDPS, 0)
+    local hit = num(values.AverageDamage, num(values.AverageHit, 0))
+    local combinedAvg = num(values.CombinedAvg, 0)
+    local hitDps = num(values.TotalDPS, 0)
+    local dot = num(values.TotalDotDPS, 0)
+    -- A pure DoT such as Incinerate has no hit to average.
+    if hit <= 0 and dot > 0 then return math.max(combined, dot), 0, false end
+    if averageMode then return 0, hit > 0 and hit or combinedAvg, true end
+    -- CombinedDPS already includes DoT in DPS mode; never add the DoT again.
+    local dps = combined > 0 and math.max(combined, dot) or hitDps + dot
+    return dps, hit, false
   end
-  return { rawDps = rawDps, rawAvg = rawAvg }
+  local rawDps, rawAvg, averageMode = read(out, showsAverage)
+  if rawDps <= 0 and not averageMode and type(out.Minion) == "table" then
+    local minionDps, minionAvg, minionAverageMode = read(out.Minion)
+    if minionDps > 0 or rawAvg <= 0 then rawDps, rawAvg, averageMode = minionDps, minionAvg, minionAverageMode end
+  end
+  return { rawDps = rawDps, rawAvg = rawAvg, averageMode = averageMode }
 end
 
 -- Consistent before/after single-skill delta on raw floats (falls back to AverageDamage cleanly for low-trigger Meta skills like Cast on Elemental Ailment -> Comet)
-local function computeSkillDelta(beforeOut, afterOut)
-  local b = extractSkillScore(beforeOut)
-  local a = extractSkillScore(afterOut)
+local function computeSkillDelta(beforeOut, afterOut, beforeAverage, afterAverage)
+  local b = extractSkillScore(beforeOut, beforeAverage)
+  local a = extractSkillScore(afterOut, afterAverage)
   if b.rawDps >= 1.0 then
     return {
       pct = round1(((a.rawDps - b.rawDps) / b.rawDps) * 100),
@@ -254,13 +268,13 @@ local function formatGroupSkillLabels(grp, activeIdx)
   return firstName, firstName, firstName
 end
 
-local function extractOutput(out)
+local function extractOutput(out, averageMode)
   out = out or {}
-  local score = extractSkillScore(out)
+  local score = extractSkillScore(out, averageMode)
   local average = score.rawAvg
   local dps = score.rawDps
-  if dps <= 0 and average <= 0 then dps = num(out.FullDPS, 0) end
-  local showHit = dps <= 0 and average > 0
+  if not score.averageMode and dps <= 0 and average <= 0 then dps = num(out.FullDPS, 0) end
+  local showHit = score.averageMode or (dps <= 0 and average > 0)
   if showHit then dps = average end
   local speed = round1(num(out.Speed, 0))
   local manaCost = round1(num(out.ManaCost, 0))
@@ -277,13 +291,15 @@ local function extractOutput(out)
   end
   return {
     combinedDps = round1(dps),
-    totalDps = round1(num(out.TotalDPS, dps)),
+    totalDps = showHit and 0 or round1(num(out.TotalDPS, dps)),
+    totalDotDps = round1(num(out.TotalDotDPS, 0)),
     fullDps = round1(num(out.FullDPS, 0)),
     averageDamage = round1(average),
     primaryMetricLabel = showHit and "Avg Hit" or "DPS",
     jewelLimitWarning = build and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.itemWarnings
       and build.calcsTab.mainEnv.itemWarnings.jewelLimitWarning or nil,
     speed = speed,
+    accuracy = round1(num(out.Accuracy, 0)),
     hitChance = round1(num(out.HitChance, 100)),
     critChance = round1(num(out.CritChance, 0)),
     critMulti = round1(num(out.CritMultiplier, 1) * 100), -- PoB2 has 2 for 200%
@@ -800,10 +816,10 @@ local function addToMeasurement(m, p, lost)
   local rawOut = build.calcsTab.mainOutput
   if p then
     if lost then
-      rawOut = setmetatable({ CombinedDPS = 0, TotalDPS = 0, FullDPS = 0, AverageDamage = 0, Minion = false, Speed = 0, ManaCost = 0, ManaPerSecondCost = 0 }, { __index = rawOut })
+      rawOut = setmetatable({ CombinedDPS = 0, CombinedAvg = 0, TotalDPS = 0, TotalDotDPS = 0, FullDPS = 0, AverageDamage = 0, AverageHit = 0, Minion = false, Speed = 0, ManaCost = 0, ManaPerSecondCost = 0 }, { __index = rawOut })
     end
     local score = extractSkillScore(rawOut)
-    local metricLabel = (score.rawDps >= 1.0 or score.rawAvg < 1.0) and "DPS" or "Avg Hit"
+    local metricLabel = (score.averageMode or (score.rawDps < 1.0 and score.rawAvg >= 1.0)) and "Avg Hit" or "DPS"
     table.insert(m.snaps, {
       socketGroupIndex = p.gIdx,
       skillName = p.skillName,
@@ -812,6 +828,7 @@ local function addToMeasurement(m, p, lost)
       displayVal = metricLabel == "DPS" and round1(score.rawDps) or round1(score.rawAvg),
       rawDps = score.rawDps,
       rawAvg = score.rawAvg,
+      averageMode = score.averageMode,
       rawOut = rawOut,
       lost = lost,
       disableReason = not lost and build.calcsTab.mainEnv.player.mainSkill.disableReason or nil,
@@ -973,9 +990,7 @@ local function buildScenarioStatsWithPerSkill(targetGroups, named)
   restoreSkillSelectionState(saved)
   if not okM then error(result, 0) end
   if #measured.snaps == 0 then
-    local out = extractOutput(build.calcsTab.mainOutput)
-    out.primaryMetricLabel = "DPS"
-    return out
+    return extractOutput(build.calcsTab.mainOutput)
   end
   local perSkill = {}
   for _, s in ipairs(measured.snaps) do
@@ -990,7 +1005,7 @@ local function buildScenarioStatsWithPerSkill(targetGroups, named)
     })
   end
   -- The DPS of the first selected skill. A character uses one skill at a time, so a sum would promise damage nobody deals.
-  local out = extractOutput(measured.rawOut)
+  local out = extractOutput(measured.rawOut, measured.snaps[1].averageMode)
   out.combinedDps = measured.snaps[1].displayVal
   out.primaryMetricLabel = measured.snaps[1].metricLabel
   out.perSkill = perSkill
@@ -1008,7 +1023,7 @@ local function compareMultiSkillSnaps(beforeSnaps, afterSnaps)
   for i, bSnap in ipairs(beforeSnaps) do
     local aSnap = afterSnaps[i]
     if aSnap then
-      local delta = computeSkillDelta(bSnap.rawOut, aSnap.rawOut)
+      local delta = computeSkillDelta(bSnap.rawOut, aSnap.rawOut, bSnap.averageMode, aSnap.averageMode)
       if delta.metricLabel == "DPS" then
         sumBeforeDps = sumBeforeDps + delta.rawBefore
         sumAfterDps = sumAfterDps + delta.rawAfter
@@ -2583,7 +2598,7 @@ local function bestSlotFor(itemObj, slots, pinned, before, focusTick)
     local preview = { snaps = {} }
     for i, p in ipairs(pinned) do
       override.mainSocketGroup = socketGroupIndexOf(p.group)
-      preview.snaps[i] = { rawOut = calcFunc(override, false, nil, false) }
+      preview.snaps[i] = { rawOut = calcFunc(override, false, nil, false), averageMode = before.snaps[i] and before.snaps[i].averageMode }
     end
     preview.rawOut = preview.snaps[1] and preview.snaps[1].rawOut or calcFunc(override, false, nil, false)
     -- At equal value the free slot wins: nothing has to come off for it.
@@ -2771,7 +2786,8 @@ end
 -- What a change does to damage, defences and mana, with everything that makes the result unusable in the game or incomplete.
 local function describeChange(before, after, test)
   local rawBefore, rawAfter = before.rawOut, after.rawOut
-  local b, a = extractOutput(rawBefore), extractOutput(rawAfter)
+  local b = extractOutput(rawBefore, before.snaps[1] and before.snaps[1].averageMode)
+  local a = extractOutput(rawAfter, after.snaps[1] and after.snaps[1].averageMode)
   local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(before.snaps, after.snaps)
   local warnings, seen = {}, {}
   local function warn(text)

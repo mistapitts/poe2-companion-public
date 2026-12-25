@@ -468,6 +468,16 @@ function createLocalPobService(listOpenQuestions) {
     getAvailability: () => pobEngine.getAvailability(),
     askSnapshot: input => require('./ask-pob').askSnapshot(input, {
       getConfig: loadClientConfig, loadBuild: name => pobBridge?.peekSavedBuild(name), engine: pobEngine,
+      getBuildSettings: (name, cfg) => {
+        const playstyle = pobBridge?.loadCharacterMemory(name)?.playstyle;
+        const current = cfg.autoCharacter;
+        const ownsLiveLevel = String(current?.name || '').trim().toLowerCase() === name.toLowerCase();
+        const furthest = ownsLiveLevel ? current.furthestAct : '';
+        const visited = cfg.characterProgress?.[name.toLowerCase()]?.visitedZones || [];
+        const campaignAct = furthest === 'Endgame' || visited.includes('The Ziggurat Refuge') ? 7 : Number(String(furthest).match(/^Act ([1-6])$/i)?.[1]);
+        return { waystoneTier: playstyle?.waystoneTier, farmingGoal: playstyle?.farmingGoal, campaignAct,
+          liveCharLevel: ownsLiveLevel ? Number(current.level) : undefined };
+      },
     }),
     getCharacterSnapshot: (characterName = '') => {
       const cfg = loadClientConfig();

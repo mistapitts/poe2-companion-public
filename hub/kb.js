@@ -286,7 +286,7 @@ function atomicWriteText(filePath, content) {
 }
 
 const PERSONAL_FILE = 'personal_notes.md';
-const NOTE_META_RE = /^(?:-\s*)?(?:\*\*)?(?:Zone|Tags|QuestionId|Revision|Character|Saved):/i;
+const NOTE_META_RE = /^(?:-\s*)?(?:\*\*)?(?:Zone|Tags|Sources|QuestionId|Revision|Character|Saved):/i;
 
 /** The text of the personal notes, '' when there are none yet. Throws when the file cannot be read right now. */
 function readPersonalNotes(filePath) {
@@ -567,6 +567,10 @@ class KnowledgeBase {
     if (isLiveMarketOrGearAdvice) {
       return [];
     }
+    if (/^(?:what (?:is|was) (?:the )?)?(?:(?:base|default|normal) duration of bleeding|bleeding's (?:base|default|normal) duration)[?.!]*$/i.test(effectiveQuery)) {
+      const base = this.sections.find(note => note.sourceFile === 'poe2_mechanics.md' && note.heading === 'Bleeding duration and damage');
+      if (base) return [base];
+    }
     const qTokens = tokenize(effectiveQuery);
     const nonActTokens = [...qTokens].filter((tok) => tok !== 'act' && tok !== 'acts' && !/^[1-6]$/.test(tok) && !/^act[1-6]$/.test(tok));
     if (nonActTokens.length < 2) return [];
@@ -755,10 +759,11 @@ class KnowledgeBase {
 
   formatAutoAnswerResponse(hits, effectiveQuery) {
     if (!Array.isArray(hits) || !hits.length) return null;
-    const primary = hits[0];
-    const answer = hits.length === 1
+    const playerHits = hits.map(sec => ({ ...sec, body: sec.body.replace(/^[ \t]*Sources:[^\r\n]*(?:\r?\n|$)/gim, '').trim() }));
+    const primary = playerHits[0];
+    const answer = playerHits.length === 1
       ? `**From Your PoE2 Knowledge Base — ${primary.heading}**\n\n${primary.body}`
-      : hits.map((sec) => `**From Your PoE2 Knowledge Base — ${sec.heading}**\n\n${sec.body}`).join('\n\n---\n\n');
+      : playerHits.map((sec) => `**From Your PoE2 Knowledge Base — ${sec.heading}**\n\n${sec.body}`).join('\n\n---\n\n');
     return {
       provider: 'local-kb',
       model: 'Personal PoE2 KB',
@@ -766,7 +771,7 @@ class KnowledgeBase {
       kbCitations: hits.map((sec) => sec.heading),
       transcript: effectiveQuery,
       answer,
-      tldr: summarizeNote(primary, effectiveQuery || '', hits),
+      tldr: summarizeNote(primary, effectiveQuery || '', playerHits),
       sources: [],
     };
   }

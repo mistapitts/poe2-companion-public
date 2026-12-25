@@ -1601,6 +1601,7 @@ class Poe2TradeClient {
 
   _mapAutoPriceComparable(entry, targetItem, { league, payload, tradeUrl }) {
     const { parsePoe2Item } = require('./item-parser');
+    const { sameRarityAndState } = require('./rare-auto-pricer');
     const actual = entry?.item;
     const price = entry?.listing?.price;
     const parsedAmount = typeof price?.amount === 'number'
@@ -1652,6 +1653,7 @@ class Poe2TradeClient {
     // Use the fetched fracture entries themselves, never a broad fractured flag
     // or a tier inferred from an absent tooltip.
     item.fracturedMods = affixes.fractured;
+    if (!sameRarityAndState(targetItem, item)) return null;
     if (Array.isArray(actual.sockets)) {
       item.runeSockets = actual.sockets.length;
       // The skill gems of a granted skill (frame type 4) are listed here too, but take up no socket.

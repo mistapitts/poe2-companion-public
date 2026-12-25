@@ -1296,7 +1296,9 @@ function createLocalHubServer({
       let localStats = null;
       if (req.body?.askAiUsePob === true && characterName && !audioBase64 && pobService?.askSnapshot) {
         if (signal.aborted) return;
-        try { localStats = await pobService.askSnapshot({ question: effectiveQuery, characterName }); }
+        try { localStats = await pobService.askSnapshot({ question: effectiveQuery, characterName,
+          ...(req.body?.pobContext && { context: req.body.pobContext }),
+        }); }
         catch { /* Ask can still use its normal answer path. */ }
         if (signal.aborted) return;
       }

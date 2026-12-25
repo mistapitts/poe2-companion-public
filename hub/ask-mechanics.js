@@ -111,26 +111,22 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const output = [parsed.answer, parsed.summary].join(' ');
   // A provider can still offer a nonexistent tool in prose after it was removed from its schema.
   const offer = /\b(?:i can|i will|i['\u2019]ll|let me|would you like me to|i (?:ran|used|checked))\b.{0,65}\b(?:pob2?|path of building(?: 2)?|headless)\b/i;
-  const demandsBuild = /\b(?:import|upload|send|share|provide|need(?:s)?|requires?)\b.{0,26}\b(?:(?:my|your|the|a|saved|current|character)\s+build|build xml|xml|pob2?(?:\s+code)?)\b/i;
-  if ((checks.pobUnavailable && offer.test(output)) ||
-      (route(question) && !needsCharacterMath(question) && demandsBuild.test(output))) {
-    const keep = value => String(value || '').split(/(?<=[.!?])\s+|\n/).filter(line =>
-      !(checks.pobUnavailable && offer.test(line)) && !(!needsCharacterMath(question) && demandsBuild.test(line))).join('\n');
-    parsed = { ...parsed, answer: keep(parsed.answer) || 'No character calculation was run. Check the skill data and the values on the item.',
-      summary: keep(parsed.summary) };
-  }
   const advice = [parsed.answer, parsed.summary].filter(Boolean).join('\n');
   const append = (warning) => {
     const add = value => String(value || '').includes(warning) ? value : [value, warning].filter(Boolean).join('\n\n');
     parsed = { ...parsed, answer: add(parsed.answer), ...(parsed.summary ? { summary: add(parsed.summary) } : {}) };
   };
+  if (checks.pobUnavailable && offer.test(output)) append('No Path of Building calculation was run for this answer.');
   const sentences = advice.split(/(?<=[.!?])\s+|\n/);
+  const sanctification = /\bOmen of Sanctification\b/i;
+  const differentOmen = /\bOmen of (?!Sanctification\b)[\w-]+/i;
   const recommendsOmen = sentence => {
-    return /(?:^|\b(?:you should |you can |i recommend |then |next[, ]+|yes[, ]+))(?:[-*]\s*|\d+[.)]\s*)?(?:use|buy|apply|activate|spend)\b/i.test(sentence.trim()) &&
-      (/\b(?:Omen of Sanctification|the Omen)\b/i.test(sentence) ||
-        /\b(?:use|buy|apply|activate|spend)\s+it\b/i.test(sentence) && /\bOmen of Sanctification\b/i.test(question)) &&
-      !(/\bOmen of (?!Sanctification\b)[\w-]+/i.test(sentence) ||
-        /\bthe Omen\b/i.test(sentence) && /\bOmen of (?!Sanctification\b)[\w-]+/i.test(question) && !/\bOmen of Sanctification\b/i.test(question));
+    // Normalize only the text being inspected, never the published markdown.
+    const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TL;DR:\s*)?/i, '');
+    if (!/^(?:yes[, ]+|you should |you can |i recommend (?:that you )?|then |next[:, ]+)?(?:use|buy|apply|activate|spend)\b/i.test(line)) return false;
+    if (differentOmen.test(line)) return false;
+    return sanctification.test(line) || (sanctification.test(q) && !differentOmen.test(q)
+      && /\b(?:the omen|(?:use|buy|apply|activate|spend)\s+it)\b/i.test(line));
   };
   const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
   const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
