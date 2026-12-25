@@ -7,11 +7,13 @@ const express = require('express');
 const cors = require('cors');
 
 const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
-const { KnowledgeBase } = require('./kb');
+const { KnowledgeBase, coachLessonsForPrompt } = require('./kb');
+const { checkCoachTradeOff } = require('./coach-trade-proof');
+const { guardCoachStats } = require('./coach-stat-evidence');
 const { AgentInboxManager } = require('./agent-inbox');
 const { AGENT_FEATURES, fallbackInboxDirs, findInvalidInboxes, resolveInboxSettings } = require('./inbox-folders');
 const { listProviderMetadata, fetchAvailableModels, callAiProvider, OPENAI_LIVE_TRANSCRIBE_MODEL, OPENAI_TRANSCRIBE_MODEL, PROVIDERS } = require('./providers');
-const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence } = require('./ai');
+const { answerQuestion, consolidateBuildMemory, filterCiShoppingPlan, isForbiddenCiLifeProse, parseStructuredCoachJson, finishPublicCoachReply, looksLikeMalformedStructuredJson, runPublicModelCouncil, scanOuterJsonEnvelope, withoutCodeFence } = require('./ai');
 const { formatMandatoryMemoryBlock, sanitizeCoreProfilePatch } = require('./coach-memory');
 const { planSimPass } = require('./coach-sim-schema');
 const {
@@ -548,10 +550,12 @@ const SELF_FOUND_NOTE = 'You play self-found, so there is no Trade search. Look 
  * Every message keeps at least its beginning.
  */
 function formatChatHistory(history) {
-  let left = 20_000;
-  return history.slice(-14).reverse().map((message) => {
+  let left = 40_000;
+  const messages = history.slice(-14).reverse();
+  return messages.map((message, index) => {
     const text = String(message?.text || '').trim();
-    const room = Math.max(650, Math.min(6000, left));
+    // Leave room for the start of each older message inside the same budget.
+    const room = Math.min(6000, left - (messages.length - index - 1) * 650);
     left -= Math.min(text.length, room);
     const shown = text.length > room ? `${text.slice(0, room)} [... ${text.length - room} more characters are left out here]` : text;
     return `${message?.role === 'user' ? 'PLAYER' : 'COACH'}: ${shown}`;
@@ -1229,7 +1233,16 @@ function createLocalHubServer({
   });
 
   app.get('/api/campaign/zones', (_req, res) => {
-    res.json(loadCampaignData());
+    const data = loadCampaignData();
+    const facts = require('../kb/campaign_master_reference.json').rewards || {};
+    const ids = new Set();
+    for (const zone of data.zones || []) for (const row of zone.rewards || []) {
+      if (Array.isArray(row.constituentRewardIds) && row.constituentRewardIds.length && facts[row.id]?.scope === 'legacy_aggregate') {
+        ids.add(row.id);
+        for (const id of row.constituentRewardIds) ids.add(id);
+      }
+    }
+    res.json({ ...data, rewardFacts: Object.fromEntries([...ids].filter(id => Object.hasOwn(facts, id)).map(id => [id, facts[id]])) });
   });
 
   app.post('/api/campaign/sync', async (_req, res) => {
@@ -3052,6 +3065,25 @@ function createLocalHubServer({
     }
   }
 
+  const coachBuildDigest = build => require('node:crypto').createHash('sha256').update(JSON.stringify(build ?? null)).digest('hex');
+
+  // A report from a model can suggest a check, but only the original requested
+  // operation and a same-turn local comparison are allowed as proof.
+  function checkedCoachComparisons(results, requests, build) {
+    if (!Array.isArray(results) || !Array.isArray(requests) || !requests.length || results.length < requests.length) return [];
+    return results.slice(-requests.length).flatMap((row, index) => {
+      const request = requests[index];
+      if (row?.ok !== true || row.kind !== 'whatif' || String(request?.kind || 'whatif').toLowerCase() !== 'whatif' ||
+          row.label !== String(request.label || request.queryType || 'whatif').slice(0, 80) ||
+          !row.before || !row.after || request.gemChanges?.length !== 1 ||
+          ['addNodeNames', 'removeNodeNames', 'items'].some(key => request[key]?.length) ||
+          ['anointNotable', 'addSupportName', 'removeSupportName', 'itemText', 'slot', 'listingId'].some(key => request[key]) ||
+          Object.keys(request.configOverrides || {}).length) return [];
+      return [{ ok: true, tool: 'run_pob_whatif', character: build.characterName, legacyMeasured: true,
+        checkedGemChanges: request.gemChanges, data: row }];
+    });
+  }
+
   app.post('/api/build/chat', requireLocalTokenIfSet, async (req, res) => {
     const signal = abortOnDisconnect(res);
     try {
@@ -3074,6 +3106,7 @@ function createLocalHubServer({
         simRound = 0,
         isSimFollowup = false,
         simFollowupToken = '',
+        allowLengthContinuation = false,
         pobEngineAvailable = true,
         focusTick = 4,
         budget = '1-5 div',
@@ -3090,7 +3123,10 @@ function createLocalHubServer({
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
-      const snapshot = summarizeBuildForAi(build, analysis, playstyle, pobLab);
+      const gearEvidence = guardCoachStats({ ...build, gear: build.equipped, equipped: undefined });
+      const snapshot = summarizeBuildForAi({ ...build, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
+        analysis, playstyle, pobLab);
+      const curatedLessons = coachLessonsForPrompt();
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
@@ -3224,6 +3260,7 @@ function createLocalHubServer({
         playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
         recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
         mandatoryMemory,
+        curatedLessons ? '[Verified Build Coach Lessons]\n' + curatedLessons : '',
         `[Exact PoB2 Stats]\n${snapshot}`,
         labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
         shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',
@@ -3240,6 +3277,8 @@ function createLocalHubServer({
         feat,
       });
       let earlierNotes = [];
+      let verifiedRequests = [];
+      const buildDigest = coachBuildDigest(build);
       if (isSimFollowup === true || Boolean(String(simFollowupToken || '').trim()) || Number(simRound || 0) >= 1) {
         pruneCoachSimTurnBindings();
         const cleanTok = String(simFollowupToken || '').trim();
@@ -3251,6 +3290,7 @@ function createLocalHubServer({
           });
         }
         earlierNotes = bound.simulationNotes || [];
+        if (bound.buildDigest === buildDigest && bound.question === question) verifiedRequests = bound.requests || [];
       }
       const coachPrompt = earlierNotes.length
         ? `${fullPrompt}\n\n[Not part of the calculations above. Say so if it matters for your answer]\n${earlierNotes.map((note) => `- ${note}`).join('\n')}`
@@ -3325,6 +3365,8 @@ Return STRICT JSON ONLY (no markdown fences):
 }
 "clarifyingQuestions" holds at most 2 questions back to the player, each written as { "question": "...", "quickReplies": ["short answer", "short answer"] }. Leave it empty when nothing important is unclear.`;
 
+      const continuationCurrent = () => !signal.aborted &&
+        computeCoachProviderFingerprint(configStore.load(), { useCouncil: useCouncil === true, councilCheck }) === currentProviderFingerprint;
       let raw;
       let councilMeta = null;
       if (useCouncil === true) {
@@ -3340,6 +3382,9 @@ Return STRICT JSON ONLY (no markdown fences):
           signal,
           expectJson: true,
           allowSimOnly: safeRound < 2,
+          coachOutput: true,
+          allowLengthContinuation: allowLengthContinuation === true,
+          continuationCurrent,
         });
         raw = {
           text: councilMeta.text,
@@ -3349,18 +3394,25 @@ Return STRICT JSON ONLY (no markdown fences):
           searchEntryPoint: councilMeta.searchEntryPoint,
         };
       } else {
-        raw = await callAiProvider({
+        const sendCoach = (prompt, continuation = false) => callAiProvider({
           provider: activeProvider,
           apiKey: activeApiKey,
           model: activeModel,
           baseUrl: activeBaseUrl,
           reasoningEffort: feat.reasoningEffort,
           systemPrompt: publicCoachSystemPrompt,
-          userPrompt: coachPrompt,
-          screenshots: safeCoachShots,
-          enableGeminiSearch: cfg.geminiSearchGrounding !== false,
+          userPrompt: prompt,
+          screenshots: continuation ? [] : safeCoachShots,
+          coachOutput: true,
+          enableGeminiSearch: !continuation && cfg.geminiSearchGrounding !== false,
           fetchImpl,
           signal,
+        });
+        raw = await finishPublicCoachReply(await sendCoach(coachPrompt), {
+          allowContinuation: allowLengthContinuation === true,
+          signal,
+          request: prefix => continuationCurrent() ? sendCoach(coachPrompt +
+            '\n\nContinue after this already published text. Return only additional complete advice, with no tools or app actions.\n' + prefix, true) : null,
         });
         if (raw?.refused) {
           throw new Error(`${activeProvider} (${activeModel || 'default'}) refused to answer. Another model may answer.`);
@@ -3377,9 +3429,13 @@ Return STRICT JSON ONLY (no markdown fences):
       if (!parsed && (!rawFallbackText || looksLikeMalformedStructuredJson(rawFallbackText))) {
         throw new Error('The answer of the AI was cut off or could not be read. Ask again, or pick another model in AI Setup.');
       }
-      const answer = parsed
+      const writtenAnswer = parsed
         ? (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer.trim() : '')
         : rawFallbackText;
+      const proof = checkCoachTradeOff({ answer: writtenAnswer, question, changes: parsed?.changes,
+        build: { ...build, selectedMainSkills, coreProfile: characterMemory?.coreProfile },
+        lookups: checkedCoachComparisons(simulationResults, verifiedRequests, build) });
+      const answer = proof.blocked ? proof.answer : writtenAnswer;
       const canRequestMoreSims = safeRound < 2;
       const askedSims = parsed?.allSimRequests || [];
       const { run: rawSims, notRun: notRunSims, dropped = [] } = planSimPass(canRequestMoreSims ? askedSims : []);
@@ -3419,6 +3475,7 @@ Return STRICT JSON ONLY (no markdown fences):
           fingerprint: currentProviderFingerprint,
           hasKey,
           simulationNotes,
+          requests: [...verifiedRequests, ...rawSims], buildDigest, question,
           createdAt: Date.now(),
         });
       } else if (String(simFollowupToken || '').trim()) {

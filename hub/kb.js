@@ -886,4 +886,12 @@ class KnowledgeBase {
   }
 }
 
-module.exports = { KnowledgeBase, atomicWriteText, sha256, extractActNumbers, stripSourceLines };
+// Bundled read-only game notes; no provider, model, or route can amend this file.
+function coachLessonsForPrompt() {
+  const guide = require('../kb/coach_lessons.json');
+  if (guide.schema !== 1 || guide.gameVersion !== '1.0' || !Array.isArray(guide.lessons)) return '';
+  return guide.lessons.map(row => row?.text).filter(text => typeof text === 'string' && text.length <= 800)
+    .slice(0, 20).map(text => '- ' + text).join('\n');
+}
+
+module.exports = { KnowledgeBase, coachLessonsForPrompt, atomicWriteText, sha256, extractActNumbers, stripSourceLines };

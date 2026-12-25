@@ -849,7 +849,7 @@ test('RC16 Build Coach sees its last answers whole and older ones shortened with
   assert.match(chat.slice(chat.indexOf('Newest.')), /Step 40: do this/);
   assert.match(chat, /Message 0\. Step 1/, 'every message keeps its beginning');
   assert.match(chat, /more characters are left out here/);
-  assert.ok(chat.length < 35_000, `${chat.length} characters`);
+  assert.ok(chat.length < 41_000, `${chat.length} characters`);
 });
 
 test('RC16 Build Coach is told what a Lab pick replaces, needs and warns about', async (t) => {

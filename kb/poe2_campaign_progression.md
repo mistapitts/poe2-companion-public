@@ -104,3 +104,11 @@ Tags: waypoint list, area codes, Client.txt, Book of Specialisation
 - The game log can say “You have received 2 Weapon Set Passive Skill Points.” or “You have received 2 Passive Skill Points.” Check the area and the book you just used to identify the reward. Entering an area alone proves no reward.
 
 Sources: campaign:overlay/client-log.js:L45, campaign:kb/campaign_master_reference.json:L740, campaign:kb/campaign_zones.json:L3824
+
+## Act 3 permanent Fire Resistance reward
+Zone: Jiquani's Machinarium
+Tags: Blackjaw, Flame Core, permanent fire resistance
+FAQ: Where do I get permanent fire resistance?
+Defeat Blackjaw, the Remnant in Jiquani's Machinarium in Act 3. Use The Flame Core to gain +10% permanent Fire Resistance.
+
+Sources: campaign:kb/campaign_zones.json:L2351

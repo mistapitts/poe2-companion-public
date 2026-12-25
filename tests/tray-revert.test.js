@@ -17,7 +17,7 @@ test('Public release discovery uses only the official stable setup and ignores b
     row('1.3.26', { name: '[Yanked] 1.3.26' }), row('1.3.25', { body: '<!-- poe2-companion: broken -->' }),
     row('1.3.24', { assets: [{ name: 'PoE2-Companion-Setup.exe', browser_download_url: 'https://invalid.example/setup.exe' }] }), row('1.3.23')];
   const fetchImpl = async (endpoint, options) => {
-    assert.equal(endpoint, api + '?per_page=15');
+    assert.equal(endpoint, api + '?per_page=30');
     assert.equal(options.redirect, 'error');
     assert.ok(options.signal);
     return Response.json(rows);

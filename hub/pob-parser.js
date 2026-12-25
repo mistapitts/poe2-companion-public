@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 11;
+const POB_PARSER_VERSION = 12;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1352,7 +1352,9 @@ function getEffectiveActResistances(build, overrideStats = null) {
   // Canonical PoE 2 campaign resistance boundaries matching pob_worker.lua inferCampaignActFromLevel:
   // <=16 (Act 1, 0), <=31 (Act 2, -10), <=44 (Act 3, -20), <=54 (Act 4, -30), <=60 (Act 5, -40), <=65 (Act 6, -50), >=66 (Endgame, -60)
   const scenarioAct = Number(build?.campaignAct);
-  const act = Number.isInteger(scenarioAct) && scenarioAct >= 1 && scenarioAct <= 7
+  const confirmedEndgame = build?.endgameResPenalty === true || /^endgame\b/i.test(build?.furthestAct || '') ||
+    overrideStats?.appliedResPenalty === -60;
+  const act = confirmedEndgame ? 7 : Number.isInteger(scenarioAct) && scenarioAct >= 1 && scenarioAct <= 7
     ? scenarioAct : 1 + CANONICAL_ACT_RESISTANCE_LEVEL_THRESHOLDS.filter((start) => level >= start).length;
   const actPenalty = act === 1 ? 0 : -10 * (act - 1);
   const target = [25, 40, 55][act - 1] || 75;
@@ -1403,7 +1405,6 @@ const SKILL_LEVEL_TYPES = require('./skill-level-types.json');
 // The five Voices slots are ordered by their named socket aliases in the 1.0 tree.
 const VOICES_SOCKETS = ['62152', '26178', '23960', '39087', '3367'];
 const GRANTS_VOICES_SOCKETS = /^Allocates (\d+) (?:additional )?(?:Sinister )?Jewel Sockets?$/i;
-const LOCAL_IDOL_BOND = /^Other Idols socketed in this item gain the benefits of their Bonded modifiers$/i;
 
 // PoB exports the socket names and a flattened list of rolled modifiers, not
 // which socket owns each line. Recognize the known Idol effects conservatively.
@@ -1411,25 +1412,56 @@ const IDOL_BONDED = require('./pob-idol-bonded.json');
 const { readSavedOffense } = require('./pob-saved-offense');
 const bondKey = line => String(line).toLowerCase().replace(/\d+(?:\.\d+)?/g, '#').replace(/\s+/g, ' ').trim();
 
-function activeRuneItem(item, global) {
-  if (global) return item;
-  const local = [...(item.runes || []), ...(item.mods || [])].some(line => LOCAL_IDOL_BOND.test(line));
-  const localBonds = new Set((item.runeSocketNames || []).flatMap(name => IDOL_BONDED[name.toLowerCase()] || []).map(bondKey));
-  const removed = new Set();
-  const out = { ...item };
-  for (const field of ['runes', 'mods', 'implicits']) {
-    if (!Array.isArray(item[field])) continue;
-    out[field] = item[field].filter(line => {
-      const bonded = /^Bonded:\s*(.*)$/i.exec(line);
-      if (!bonded || (local && localBonds.has(bondKey(bonded[1])))) return true;
-      removed.add('[Inactive: requires Bonded activation] ' + line);
-      return false;
-    });
-  }
-  if (removed.size) out.inactiveRunes = [...removed];
-  return out;
+function coachWeaponSet(slot) {
+  if (/^weapon\s*[12]\s+set 3$/i.test(slot)) return 3;
+  if (/^weapon\s*(?:[12]\s+swap|swap\s+[12])$/i.test(slot)) return 2;
+  if (/^weapon\s*[12]$/i.test(slot)) return 1;
+  return null;
 }
 
+function coachActiveWeaponSet(data) {
+  const set = data?.measuredWeaponSet ?? data?.activeWeaponSet;
+  return [1, 2, 3].includes(set) ? set : data?.useSecondWeaponSet === true ? 2 : 1;
+}
+function hasBondedRunes(build) {
+  if (build?.bondedRunesChecked === true) return build.bondedRunesActive === true;
+  if (build?.passiveNodes?.some?.(id => String(id) === '42253' || id === 'Wisdom of the Maji')) return true;
+  return Object.entries(build?.equipped || {}).some(([slot, item]) =>
+    (!coachWeaponSet(slot) || coachWeaponSet(slot) === coachActiveWeaponSet(build)) &&
+    item?.mods?.some?.(line => /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?|Runes (?:have|gain|use) (?:their )?Bonded modifiers)$/i.test(line)));
+}
+function bondedLine(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().replace(/^(?:\{[^{}\r\n]+\}\s*)+/, '');
+  return (/^Bonded\s*:\s*(.+)$/i.exec(text) || /^(.+?)\s*\(bonded\)\s*$/i.exec(text))?.[1]?.trim() || null;
+}
+
+// Read boundaries also use this on older imports. No written save is changed.
+function activeRuneItem(item, enabled, { weaponSetActive = true } = {}) {
+  if (!item || typeof item !== 'object') return item;
+  const clean = { ...item };
+  const names = (Array.isArray(item.runeSocketNames) ? item.runeSocketNames : [])
+    .filter(name => typeof name === 'string').map(name => name.trim().toLowerCase());
+  const socketEvidence = [...(Array.isArray(item.runes) ? item.runes : []), ...(Array.isArray(item.mods) ? item.mods : [])];
+  const local = weaponSetActive && names.includes('fox idol') && socketEvidence.some(line => typeof line === 'string' &&
+    /^(?:Other )?Idols socketed in this item gain the benefits of their Bonded modifiers[.]?$/i.test(line.trim().replace(/^(?:\{[^{}\r\n]+\}\s*)+/, '')));
+  const permitted = new Set(names.filter(name => name !== 'fox idol').flatMap(name =>
+    Object.hasOwn(IDOL_BONDED, name) ? IDOL_BONDED[name].map(bondKey) : []));
+  const inactive = new Set(Array.isArray(item.inactiveRunes) ? item.inactiveRunes : []);
+  for (const field of ['runes', 'mods', 'implicits', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'desecratedMods', 'sanctifiedMods', 'runeMods', 'enchantMods']) {
+    if (!Array.isArray(item[field])) continue;
+    clean[field] = item[field].flatMap(line => {
+      if (typeof line !== 'string' || /\{disabled(?:[:}])/i.test(line)) return [];
+      const bonded = bondedLine(line);
+      if (!bonded) return [line];
+      if (weaponSetActive && (enabled === true || (local && permitted.has(bondKey(bonded))))) return ['Bonded: ' + bonded];
+      inactive.add('[Inactive: requires Bonded activation] Bonded: ' + bonded);
+      return [];
+    });
+  }
+  if (inactive.size) clean.inactiveRunes = [...inactive];
+  return clean;
+}
 function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterName = '' } = {}) {
   const root = readPob2BuildRoot(xmlText);
   if (!root) return null;
@@ -1555,7 +1587,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
         label: sa.label || primaryActive.name,
         displayLabel,
         slot: sa.slot || '',
-        enabled,
+        enabled: enabled && primaryActive.enabled !== false,
         weaponSets: [1, 2, 3].filter((set) => sa[`set${set}`] !== 'false'),
         mainActiveSkill,
         isMetaGroup,
@@ -1667,7 +1699,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const wears = ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet;
   const bonded = allocatedHere('42253') || [...Object.values(equipped), ...jewels].filter(wears).some(item =>
     item.mods?.some(line => /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?)$/i.test(line)));
-  for (const [slot, item] of Object.entries(equipped)) equipped[slot] = activeRuneItem(item, bonded);
+  for (const [slot, item] of Object.entries(equipped)) {
+    const set = coachWeaponSet(slot);
+    equipped[slot] = activeRuneItem(item, bonded);
+    if (set) equipped[slot].weaponSetActive = set === measuredSet;
+  }
   for (let i = 0; i < jewels.length; i++) jewels[i] = activeRuneItem(jewels[i], bonded);
   const wornMods = [...Object.values(equipped), ...jewels].filter(wears).flatMap((item) => [...item.mods, ...item.runes]);
   // Unconditional player caps on the 1.0 tree. Anoints and tree allocations
@@ -1722,7 +1758,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
-    activeWeaponSet,
+    activeWeaponSet, measuredWeaponSet: measuredSet, bondedRunesChecked: true, bondedRunesActive: bonded,
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
@@ -3020,7 +3056,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const isSelectedMain = (sk) => (selectedGroupSet.size > 0
       ? selectedGroupSet.has(Number(sk.index))
       : selectedPrimary.some((p) => [sk.displayLabel, sk.activeSkill?.name].some((name) => p.toLowerCase() === String(name || '').toLowerCase())));
-    const enabledSkills = build.skills.filter((sk) => sk.enabled);
+    const enabledSkills = build.skills.filter((sk) => sk.enabled && sk.activeSkill?.enabled !== false);
     const mainSkills = enabledSkills.filter((sk) => isSelectedMain(sk) || sk.index === build.mainSocketGroup);
     const listed = new Set([...mainSkills, ...enabledSkills].slice(0, Math.max(12, mainSkills.length)));
     for (const sk of enabledSkills.filter((one) => listed.has(one))) {
@@ -3033,8 +3069,17 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
 
   const slots = availableGear(build);
   if (slots.length) {
-    lines.push('\nEquipped Gear (ALL mods & socketed runes):');
-    for (const item of slots) {
+    lines.push('\nActive Equipped Gear (mods & sockets):');
+    const otherWeapons = [];
+    const activeSet = coachActiveWeaponSet(build);
+    const bonded = hasBondedRunes(build);
+    for (const saved of slots) {
+      const set = coachWeaponSet(saved.slot);
+      if (set && set !== activeSet) {
+        otherWeapons.push('- [' + saved.slot + '] ' + (saved.name || saved.baseType || 'Weapon') + ' (stats not counted)');
+        continue;
+      }
+      const item = activeRuneItem(saved, bonded);
       const cleanMods = (item.mods || []).filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).slice(0, 16);
       const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
       const modSummary = cleanMods.join(' ; ');
@@ -3042,8 +3087,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
       const flags = [item.corrupted ? 'Corrupted' : '', item.mirrored ? 'Mirrored' : '', item.sanctified ? 'Sanctified' : '', item.unmodifiable ? 'Unmodifiable' : ''].filter(Boolean).join(', ');
       const craftTag = flags ? flags : `${item.openSlots} open craft slots`;
       lines.push(`- [${item.slot}] ${item.rarity} ${item.name} (${item.baseType}, ilvl ${item.itemLevel || '?'}, ${craftTag}): ${modSummary}${runeSummary}`);
-      if (item.inactiveRunes?.length) lines.push(item.inactiveRunes.join(' ; '));
+      if (item.inactiveRunes?.length) lines.push('  Inactive Bonded effects are not counted.');
     }
+    if (otherWeapons.length) lines.push('\nAlternate weapon set (inactive):', ...otherWeapons);
   }
 
   if (build.charms?.length || build.flasks?.length || build.jewels?.length || build.emptyJewelSockets?.length) {
@@ -4204,6 +4250,10 @@ function normalizeCoachAppFeedback(rawFeedback, rawSideThought, build = null, ex
   return { kind, area, severity, title, detail, evidence };
 }
 
+function normalizeSkillName(value) {
+  return String(value || '').normalize('NFKC').trim().toLowerCase();
+}
+
 function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLabels = []) {
   if (!Array.isArray(rawList) || !rawList.length || !build || !Array.isArray(build.skills)) return null;
   const enabledGroups = build.skills
@@ -4211,7 +4261,8 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
       // PoB2 also numbers groups without a gem, which are not in this list.
       socketGroupIndex: Number(sk?.index || sk?.socketGroupIndex || idx + 1),
       name: String(sk?.activeSkill?.name || '').trim(),
-      enabled: sk?.enabled !== false && !sk?.pendingNoteOnly,
+      labels: [sk?.activeSkill?.name, sk?.displayLabel, sk?.label].filter(Boolean).map(normalizeSkillName),
+      enabled: sk?.enabled !== false && sk?.activeSkill?.enabled !== false && !sk?.pendingNoteOnly,
     }))
     .filter((g) => g.enabled && g.name);
   if (!enabledGroups.length) return null;
@@ -4220,10 +4271,10 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
   const matchedIndices = [];
   const seenIdx = new Set();
   for (const raw of rawList.slice(0, 4)) {
-    const q = String(raw || '').trim().toLowerCase();
+    const q = normalizeSkillName(raw);
     if (!q) continue;
-    const hit = enabledGroups.find((g) => g.name.toLowerCase() === q)
-      || enabledGroups.find((g) => g.name.toLowerCase().includes(q) || q.includes(g.name.toLowerCase()));
+    const hit = enabledGroups.find(g => normalizeSkillName(g.name) === q)
+      || enabledGroups.find(g => g.labels.includes(q));
     if (hit && !seenIdx.has(hit.socketGroupIndex)) {
       seenIdx.add(hit.socketGroupIndex);
       matchedNames.push(hit.name);
@@ -4238,6 +4289,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 }
 
 module.exports = {
+  activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet,
   POB_PARSER_VERSION,
   isPob2BuildXml,
   hashCharacterName,

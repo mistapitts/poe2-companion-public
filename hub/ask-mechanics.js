@@ -118,12 +118,19 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     parsed = { ...parsed, answer: add(parsed.answer), ...(parsed.summary ? { summary: add(parsed.summary) } : {}) };
   };
   if (checks.pobUnavailable && (offer.test(output) || !parsed.answer?.trim())) {
-    // Delete only complete false promises; preserve normal paragraphs, lists and skill advice.
+    // Remove only independently stated false promises (and adjacent upload requests).
+    // Don't rebuild paragraphs or split text on list numbers.
+    const claim = /(^|(?<=[.!?][ \t]))(?:I (?:ran|used|checked) (?:PoB2?|Path of Building(?: 2)?)(?:[ \t]+(?:and|which|to)[^.!?\r\n]{0,180})?)[.!?](?:[ \t]+|$)/gim;
+    const claimed = [parsed.answer, parsed.summary].some(value => typeof value === 'string' && (value.match(claim)?.length || 0) > 0);
     const clean = value => typeof value !== 'string' ? value : value
+      .replace(claim, '$1')
+      .replace(/(^|(?<=[.!?][ \t]))(?:upload|send|share|paste) (?:me )?(?:your|the) (?:PoB2? |Path of Building (?:2 )?)?(?:build XML|XML build|build code|XML)[.!?][ \t]*/gim, '$1')
       .replace(/(^|(?<=[.!?][ \t]))(?:I can|I will|I['’]ll|Let me|Would you like me to) (?:run|use|open|check) (?:PoB2?|Path of Building(?: 2)?)(?: for you)?[.!?][ \t]*/gim, '$1').trimEnd();
     parsed = { ...parsed, answer: clean(parsed.answer), summary: clean(parsed.summary) };
-    if (!parsed.answer?.trim() || offer.test([parsed.answer, parsed.summary].join(' '))) {
-      append('No Path of Building calculation was run for this answer.');
+    if (claimed || !parsed.answer?.trim() || offer.test([parsed.answer, parsed.summary].join(' '))) {
+      const warning = 'No Path of Building calculation was run for this answer.';
+      append(warning);
+      if (claimed) parsed.summary = warning;
     }
   }
   const sentences = advice.replace(/\bTL;DR\b/gi, 'TLDR').split(/;[ \t]*|(?<=[.!?])[ \t]+|\r?\n/);
@@ -132,11 +139,16 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const recommendsOmen = sentence => {
     // Normalize only the text being inspected, never the published markdown.
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
-    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|while [^,;]{1,70} is active,?\s+|you (?:should|can)\s+|i recommend (?:that you )?))*(?:use|buy|apply|activate|spend)\s+(.+)/i.exec(line);
+    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can)\s+|i recommend (?:that you )?))*(?:us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
     if (!positive) return false;
-    const recommended = positive[1].split(/,\s*not\b|\b(?:instead of|rather than|but not|avoid|because|since|whereas|while|over|versus|vs\.?)\b/i, 1)[0];
-    return sanctification.test(recommended) || (!differentOmen.test(recommended) && sanctification.test(q) && !differentOmen.test(q)
-      && /^(?:the omen\b|it\b)/i.test(recommended));
+    const lead = line.slice(0, line.length - positive[1].length);
+    if (/\b(?:while|with) (?:the )?Omen of Sanctification\s+(?:is\s+)?active\b/i.test(lead)) return true;
+    const recommended = positive[1].split(/,\s*not\b|\b(?:instead of|rather than|but not|avoid|because|since|whereas|over|versus|vs\.?)\b/i, 1)[0];
+    const [choice, during] = recommended.split(/\b(?:while|with)\b/i, 2);
+    if (sanctification.test(choice) || /^(?:\s*the)?\s*Omen of Sanctification\s+(?:is\s+)?active\b/i.test(during || '')) return true;
+    return !differentOmen.test(recommended) && sanctification.test(q) && !differentOmen.test(q)
+      && /^(?:the omen\b|it\b)/i.test(recommended);
+
   };
   const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
   const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
@@ -146,7 +158,8 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
       ? 'Do not use the Omen on Widowhail. Widowhail is Unique, and the Omen of Sanctification requires a Rare item.'
       : 'Do not use the Omen unless you verify that this item is Rare. Unique, Magic and Normal items are ineligible.';
     append(warning);
-    // The renderer speaks the correction from the guarded answer instead of the original TL;DR.
+    // Speak the correction, not a potentially unguarded summary.
+    parsed.summary = warning;
   }
 
   const personal = /\b(?:my|i|me|equipped|current|saved)\b/i.test(question);

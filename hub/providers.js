@@ -446,6 +446,14 @@ function withoutThinking(text) {
  * Executes a PoE2 question against whichever AI provider + model the user chose. With `needsSpeech` the question is only
  * in the recording, so a recording without words is refused instead of sending an empty question.
  */
+// Unknown/older models retain their established provider defaults.
+function coachOutputLimit(provider, model) {
+  if (provider === 'gemini' && /^gemini-[3-9]/i.test(model)) return 32768;
+  if (provider === 'openai' && /^(?:gpt-[56]|o[134])/i.test(model)) return 32768;
+  if (provider === 'anthropic' && /^claude-(?:opus|sonnet|haiku|fable)-(?:4[-.][7-9]|[56])\b/i.test(model)) return 32768;
+}
+const validUsage = (input, output) => Number.isFinite(input) && input >= 0 && Number.isFinite(output) && output > 0;
+
 async function callAiProvider({
   provider,
   apiKey = '',
@@ -460,6 +468,7 @@ async function callAiProvider({
   needsSpeech = false,
   enableGeminiSearch = true,
   reasoningEffort = '',
+  coachOutput = false,
   fetchImpl = fetch,
   signal = undefined,
 }) {
@@ -467,6 +476,11 @@ async function callAiProvider({
   if (!meta) throw new Error(`Unsupported AI provider: ${provider}`);
   const key = String(apiKey || '').trim();
   const chosenModel = String(model || meta.defaultModel).trim();
+  const outputLimit = coachOutput ? coachOutputLimit(provider, chosenModel) : undefined;
+  if (coachOutput) {
+    const deadline = AbortSignal.timeout(295_000);
+    signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  }
   if (meta.requiresKey && !key) {
     throw new Error(`No API key saved for ${meta.name}. Open the "AI Setup" tab to add your key.`);
   }
@@ -492,7 +506,7 @@ async function callAiProvider({
       });
     }
 
-    const genCfg = { temperature: 0.25 };
+    const genCfg = { temperature: 0.25, ...(outputLimit ? { maxOutputTokens: outputLimit } : {}) };
     const effort = String(reasoningEffort || '').toLowerCase();
     if (['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
       if (/gemini-2\.5/i.test(chosenModel)) {
@@ -542,7 +556,8 @@ async function callAiProvider({
       if (sources.length >= 5) break;
     }
     const searchEntryPoint = enableGeminiSearch ? searchEntryPointFromMetadata(metadata) : null;
-    return { text, sources, searchEntryPoint, searchNotice, provider, model: chosenModel, transcript: '', truncated, refused, stopReason: finishReason || null };
+    return { text, sources, searchEntryPoint, searchNotice, provider, model: chosenModel, transcript: '', truncated, refused, stopReason: finishReason || null,
+      ...(coachOutput ? { usageConfirmed: validUsage(data?.usageMetadata?.promptTokenCount, data?.usageMetadata?.candidatesTokenCount) } : {}) };
   }
 
   // 2. ANTHROPIC CLAUDE
@@ -571,7 +586,7 @@ async function callAiProvider({
     const supportsEffort = isClaude45 || isClaude46 || isClaude47PlusOr5;
     const anthropicBody = {
       model: chosenModel,
-      max_tokens: (isClaude47PlusOr5 || (supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort))) ? 16384 : 4096,
+      max_tokens: outputLimit || ((isClaude47PlusOr5 || (supportsEffort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort))) ? 16384 : 4096),
       system: systemPrompt,
       messages: [{ role: 'user', content }],
     };
@@ -600,7 +615,8 @@ async function callAiProvider({
     const stopReason = String(data?.stop_reason || '');
     const truncated = stopReason === 'max_tokens';
     const refused = stopReason === 'refusal';
-    return { text, sources: [], provider, model: chosenModel, transcript: '', truncated, refused, stopReason: stopReason || null };
+    return { text, sources: [], provider, model: chosenModel, transcript: '', truncated, refused, stopReason: stopReason || null,
+      ...(coachOutput ? { usageConfirmed: validUsage(data?.usage?.input_tokens, data?.usage?.output_tokens) } : {}) };
   }
 
   // 3. OPENAI / XAI / OPENROUTER / OLLAMA (OpenAI-compatible Chat Completions)
@@ -663,7 +679,7 @@ async function callAiProvider({
     : (effort === 'max' ? 'xhigh' : effort);
   const body = {
     model: chosenModel,
-    ...(provider === 'openai' ? { store: false } : {}),
+    ...(provider === 'openai' ? { store: false, ...(outputLimit ? { max_completion_tokens: outputLimit } : {}) } : {}),
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userContent },
@@ -722,7 +738,8 @@ async function callAiProvider({
   const truncated = finishReason === 'length';
   const refused = Boolean(choice?.message?.refusal) || finishReason === 'content_filter';
 
-  return { text, sources: [], provider, model: chosenModel, transcript, truncated, refused, stopReason: finishReason || null };
+  return { text, sources: [], provider, model: chosenModel, transcript, truncated, refused, stopReason: finishReason || null,
+    ...(coachOutput ? { usageConfirmed: validUsage(data?.usage?.prompt_tokens, data?.usage?.completion_tokens) } : {}) };
 }
 
 module.exports = {

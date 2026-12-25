@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "1.0.0c-hf5",
-  "updatedAt": "2026-12-25T09:20:00Z",
+  "updatedAt": "2026-12-25T13:42:46Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -1522,14 +1522,14 @@
       "areaLevel": 22,
       "stepOrder": 15.7,
       "questName": "A Theft of Ivory",
-      "requiredObjective": "Defeat Iktab, the Deathlord & Ekbab, Ancient Steed to claim the Mastodon Tusks (also drops Sun Clan Relic for Valley of the Titans!).",
+      "requiredObjective": "Defeat Iktab, the Deathlord & Ekbab, Ancient Steed to claim the Mastodon Tusks. The Sun Clan Relic can drop from ordinary monsters here.",
       "nextZone": "Keth",
       "exitTip": "Explore the outer bone ridges for the dual-boss arena; farm mobs if you still need the Sun Clan Relic.",
       "bossTips": {
         "boss": "Ekbab, Ancient Steed & Iktab, the Deathlord",
         "damageType": "Physical / Lightning / Chaos",
         "watchOut": "DUAL BOSS — The survivor ENRAGES with deadlier patterns! Lower BOTH evenly before finishing one. Watch Ekbab's trample charges and Iktab's meteors & lightning circles.",
-        "special": "Drops Mastodon Tusks for the Horn of the Vastiri; trash mobs here drop the Sun Clan Relic.",
+        "special": "Drops Mastodon Tusks for the Horn of the Vastiri.",
         "id": "ekbab-iktab-act2",
         "familyId": "bone-pits",
         "attacks": [
@@ -1565,6 +1565,7 @@
       "rewards": [
         {
           "id": "a2_sun_relic",
+          "notFromBoss": true,
           "target": "Sun Clan Relic (Drop)",
           "reward": "Second half of Valley of the Titans permanent altar buff",
           "permanent": false,
@@ -1650,6 +1651,7 @@
         },
         {
           "id": "a2_kabala_relic",
+          "notFromBoss": true,
           "target": "Kabala Clan Relic (Random Drop)",
           "reward": "Half of Valley of the Titans permanent altar buff",
           "permanent": false,
@@ -1954,6 +1956,7 @@
       "rewards": [
         {
           "id": "a2_garukhan_light",
+          "notFromBoss": true,
           "target": "Sisters of Garukhan Shrine",
           "reward": "+10% Permanent Lightning Resistance",
           "permanent": true,
@@ -3552,6 +3555,7 @@
       "rewards": [
         {
           "id": "a4_tattoo_shrines",
+          "notFromBoss": true,
           "target": "3 Ancestral Tattoo Shrines (Tawhoa / Tasalio / Ngamahu)",
           "reward": "Choose one bonus per tattoo. Tawhoa gives +5 Dexterity or +5% Lightning Resistance, Tasalio +5 Intelligence or +5% Cold Resistance, and Ngamahu +5 Strength or +5% Fire Resistance. Change this choice for Gold via Passive Tree → Refund Passives → Campaign Character Bonus.",
           "permanent": true,
@@ -3799,6 +3803,7 @@
       "rewards": [
         {
           "id": "a4_justice_flask",
+          "notFromBoss": true,
           "target": "Goddess of Justice",
           "reward": "Choose 30% increased Life or Mana Recovery from Flasks. Change this choice for Gold via Passive Tree → Refund Passives → Campaign Character Bonus.",
           "permanent": true,
@@ -4411,6 +4416,7 @@
       "rewards": [
         {
           "id": "a5_cisterns_life",
+          "notFromBoss": true,
           "target": "Roach Nests / Elwynian (Mysterious Vial)",
           "reward": "+5% Increased Maximum Life (Permanent — return to Elwynian in The Hideaway)",
           "permanent": true,

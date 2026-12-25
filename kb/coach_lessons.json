@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "gameVersion": "1.0",
+  "lessons": [
+    {
+      "id": "bonded-scope",
+      "text": "Inactive Bonded modifiers contribute nothing. An identified Fox Idol on the active item enables only the Bonded modifiers of other eligible Idols on that item, not ordinary Runes. An explicit active Rune grant or allocated Wisdom of the Maji is separate.",
+      "evidence": "hub/pob-idol-bonded.json",
+      "regression": "bonded-format-active-owner"
+    },
+    {
+      "id": "persistent-gem-type",
+      "text": "A support gem, such as Clarity I, supports a compatible skill; it cannot replace a Persistent Spirit skill such as Projected Mirage.",
+      "evidence": "local PoB2 gem types",
+      "regression": "protected-replacement-type"
+    },
+    {
+      "id": "mana-tradeoff",
+      "text": "Before recommending that a core Spirit skill be removed to fix mana, verify the same-build before and after in Path of Building 2. Higher maximum Mana is not recovery per second. If net Mana per second remains negative, the change does not solve sustain.",
+      "evidence": "PoB2 what-if mana and Spirit outputs",
+      "regression": "negative-net-mana"
+    }
+  ]
+}

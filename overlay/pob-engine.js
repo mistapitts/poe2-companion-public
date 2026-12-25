@@ -778,6 +778,7 @@ if ($rc -ne 0) {
       allocatedOnly: Boolean(req.allocatedOnly),
       unallocatedOnly: Boolean(req.unallocatedOnly),
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
+      ...(typeof req.exactSkill === 'string' && req.exactSkill.length <= 100 ? { exactSkill: req.exactSkill } : {}),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,

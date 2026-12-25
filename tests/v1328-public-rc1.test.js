@@ -95,10 +95,10 @@ test('Ask snapshot is opt-in, disabled by Slim Mode, bound to the named saved bu
     waystoneTier: 't6-10', farmingGoal: 'mapping', campaignAct: 7, liveCharLevel: 65, selectedSkillGroups: [1],
   } }, { ...env, engine: { ...env.engine, queryPobData: async (xml, opts) => {
     await env.engine.queryPobData(xml, opts);
-    return { ok: true, stats: { life: 1234, blockChance: 0, speed: 1.4 } };
+    return { ok: true, measuredSkill: opts.exactSkill, stats: { life: 1234, blockChance: 0, speed: 1.4 } };
   } } });
   assert.deepEqual(received, { characterName: 'Example', queryType: 'stats', waystoneTier: 't6-10', farmingGoal: 'mapping',
-    campaignAct: 7, liveCharLevel: 65, selectedSkillGroups: ['Arc'] });
+    campaignAct: 7, liveCharLevel: 65, selectedSkillGroups: ['Arc'], exactSkill: 'Arc' });
   assert.match(snapshotText(stats), /Skill uses per second: 1\.4; Block chance: 0/);
 });
 
@@ -306,13 +306,14 @@ test('Ask uses the live scenario only as supplied, and never guesses a skill fro
     skills: [{ activeSkill: { name: 'Arc' } }, { enabled: false, activeSkill: { name: 'Spark' } }] };
   const env = { getConfig: () => cfg, loadBuild: () => build, engine: {
     getAvailability: () => ({ available: true }),
-    queryPobData: async (_xml, options) => { opts = options; return { ok: true, stats: { combinedDps: 80 } }; },
+    queryPobData: async (_xml, options) => { opts = options; return { ok: true, measuredSkill: options.exactSkill, stats: { combinedDps: 80 } }; },
   } };
-  for (const question of ['What is my build DPS?', 'What is my Spark DPS?']) {
-    await askSnapshot({ question, characterName: build.characterName }, env);
-    assert.equal(opts.selectedSkillGroups, undefined);
-    assert.equal(opts.campaignAct, undefined, 'an unset imported default is not evidence of Endgame');
-  }
+  await askSnapshot({ question: 'What is my build DPS?', characterName: build.characterName }, env);
+  assert.equal(opts.selectedSkillGroups, undefined);
+  assert.equal(opts.campaignAct, undefined, 'an unset imported default is not evidence of Endgame');
+  const general = opts;
+  assert.deepEqual(await askSnapshot({ question: 'What is my Spark DPS?', characterName: build.characterName }, env), { error: 'unsupported_query' });
+  assert.equal(opts, general, 'do not run a calculation for a switched-off skill');
   await askSnapshot({ question: 'How much damage does my Arc do?', characterName: build.characterName }, env);
   assert.deepEqual(opts.selectedSkillGroups, ['Arc']);
 });

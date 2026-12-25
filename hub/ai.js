@@ -4,6 +4,7 @@ const { snapshotText } = require('../overlay/ask-pob');
 const { isProviderReady, resolveFeatureAi, normalizeModelCouncil } = require('./config');
 const { normalizeCharacterMemory, applyMemoryOps, isGoalRecord } = require('./coach-memory');
 const { isValidCoachSimRequest } = require('./coach-sim-schema');
+const { finishedPrefix, joinCoachSections } = require('./coach-finish-answer');
 const { filterCiShoppingPlan, isForbiddenCiLifeClause, isForbiddenCiLifeProse } = require('./ci-advice');
 
 const POE2_SYSTEM_PROMPT = `You are a concise, expert Path of Exile 2 (PoE2) in-game companion assistant.
@@ -127,7 +128,7 @@ async function answerQuestion({
   const guarded = guardAnswer({ answer: rawAnswer, summary: '' }, effectiveQuery || res.transcript, itemText, { pobUnavailable: !stats });
   const finalAnswer = [guarded.answer || 'The model stopped before it wrote an answer.', ...notices.map((notice) => `> ${notice}`)].join('\n\n');
   const firstLine = finalAnswer.split('\n').find((l) => l.trim()) || '';
-  const tldr = firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '').slice(0, 170);
+  const tldr = guarded.summary || firstLine.replace(/^\*\*TL;DR:?\*\*\s*/i, '').replace(/^[-*]\s*/, '').slice(0, 170);
 
   return {
     provider: res.provider,
@@ -788,6 +789,48 @@ function formatSlotLabel(slot, idx) {
   return `Slot ${idx + 1}: ${provName} · ${slot.model}${eff}`;
 }
 
+const COACH_TRANSPORT_LIMIT = 192 * 1024;
+function completeCoachText(text) {
+  const raw = withoutCodeFence(String(text || '')).trim();
+  const parsed = parseStructuredCoachJson(raw);
+  if (typeof parsed?.answer === 'string') return parsed.answer.trim();
+  // Recover text only, not an incomplete JSON envelope or its app actions.
+  const partial = /^\{\s*"answer"\s*:\s*"((?:\\[\s\S]|[^"\\])*)/.exec(raw);
+  if (partial) {
+    for (let end = partial[1].length; end >= Math.max(0, partial[1].length - 6); end--) {
+      try { return finishedPrefix(JSON.parse('"' + partial[1].slice(0, end) + '"')); }
+      catch { /* an escape at the cut may be incomplete */ }
+    }
+    return '';
+  }
+  return /^[{\[]/.test(raw) ? '' : finishedPrefix(raw);
+}
+
+async function finishPublicCoachReply(raw, { allowContinuation = false, request, signal } = {}) {
+  if (!raw || raw.refused || (!raw.truncated && Buffer.byteLength(String(raw.text || '')) <= COACH_TRANSPORT_LIMIT)) return raw;
+  const prefix = completeCoachText(String(raw.text || '').slice(0, 60_000));
+  if (!prefix) return raw;
+  let answer = prefix;
+  let complete = false;
+  // A BYOK follow-up can cost money. Never make one implicitly or change providers.
+  if (raw.truncated && allowContinuation && raw.usageConfirmed === true && typeof request === 'function' && !signal?.aborted) {
+    try {
+      const next = await request(prefix);
+      if (next?.text && !next.refused && !signal?.aborted) {
+        const parsed = parseStructuredCoachJson(next.text);
+        const tail = next.truncated ? completeCoachText(String(next.text).slice(0, 60_000))
+          : typeof parsed?.answer === 'string' ? parsed.answer.trim()
+          : !looksLikeMalformedStructuredJson(next.text) ? String(next.text).trim() : '';
+        const joined = joinCoachSections(prefix, tail);
+        if (tail && Buffer.byteLength(joined, 'utf8') < COACH_TRANSPORT_LIMIT - 1024) {
+          answer = joined;
+          complete = !next.truncated;
+        }
+      }
+    } catch { /* keep the complete text from the original answer */ }
+  }
+  return { ...raw, text: JSON.stringify({ answer }), truncated: !complete, stopReason: complete ? null : raw.stopReason || 'length' };
+}
 async function runPublicModelCouncil({
   cfg,
   systemPrompt,
@@ -800,6 +843,9 @@ async function runPublicModelCouncil({
   slotTimeoutMs = 10 * 60_000,
   expectJson = false,
   allowSimOnly = true,
+  coachOutput = false,
+  allowLengthContinuation = false,
+  continuationCurrent = () => true,
   signal = null,
 }) {
   const baseCouncil = normalizeModelCouncil(cfg?.modelCouncil, cfg);
@@ -845,7 +891,7 @@ async function runPublicModelCouncil({
   };
 
   let searchNotice = '';
-  const callSlot = async (slot, sPrompt, uPrompt) => {
+  const callSlot = async (slot, sPrompt, uPrompt, continuation = false) => {
     signal?.throwIfAborted();
     const apiKey = cfg?.apiKeys?.[slot.provider] || '';
     const baseUrl = slot.provider === 'ollama' ? (cfg?.ollamaBaseUrl || 'http://127.0.0.1:11434/v1') : '';
@@ -858,8 +904,9 @@ async function runPublicModelCouncil({
       reasoningEffort: slot.effort,
       systemPrompt: sPrompt,
       userPrompt: uPrompt,
-      screenshots,
-      enableGeminiSearch: cfg?.geminiSearchGrounding !== false,
+      screenshots: continuation ? [] : screenshots,
+      coachOutput,
+      enableGeminiSearch: !continuation && cfg?.geminiSearchGrounding !== false,
       fetchImpl,
       signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     }).then((out) => {
@@ -883,9 +930,16 @@ async function runPublicModelCouncil({
     }
   };
 
+  const finishSlot = (raw, slot, system, prompt) => coachOutput ? finishPublicCoachReply(raw, {
+    allowContinuation: allowLengthContinuation,
+    signal,
+    request: prefix => continuationCurrent()
+      ? callSlot(slot, system, prompt + '\n\nContinue after this already published text. Return only additional, complete answer text. Do not repeat it or propose app actions.\n' + prefix, true)
+      : null,
+  }) : raw;
   // Single-model path (slotCount === 1 or only 1 ready provider configured)
   if (readySlots.length === 1) {
-    const raw = await callSlot(arbiterSlot, systemPrompt, userPrompt);
+    const raw = await finishSlot(await callSlot(arbiterSlot, systemPrompt, userPrompt), arbiterSlot, systemPrompt, userPrompt);
     const outText = String(raw?.text || '').trim();
     if (!outText || raw?.refused) {
       throw new Error(`${arbiterSlot.label} ${raw?.refused ? 'refused to answer' : 'sent an empty answer'}.`);
@@ -951,7 +1005,7 @@ async function runPublicModelCouncil({
         slot,
         label: slot.label,
         fullText: cleanText,
-        promptText: cleanText.slice(0, 6000),
+        promptText: cleanText.slice(0, coachOutput ? 16_000 : 6000),
         validStructured: isValidStructuredOutput(cleanText),
         truncated: Boolean(out?.truncated),
         stopReason: out?.stopReason || null,
@@ -996,7 +1050,8 @@ async function runPublicModelCouncil({
   let arbiterSucceeded = false;
   let fallbackUsedDraft = null;
   try {
-    const arbiterOut = await callSlot(arbiterSlot, arbiterSystemPrompt, `${userPrompt}${draftsBlock}`);
+    const arbiterPrompt = `${userPrompt}${draftsBlock}`;
+    const arbiterOut = await finishSlot(await callSlot(arbiterSlot, arbiterSystemPrompt, arbiterPrompt), arbiterSlot, arbiterSystemPrompt, arbiterPrompt);
     const trimmed = String(arbiterOut?.text || '').trim();
     if (!trimmed) throw new Error('The Arbiter sent an empty answer.');
     if (arbiterOut?.refused) throw new Error('The Arbiter refused to answer.');
@@ -1095,6 +1150,7 @@ async function runPublicModelCouncil({
 }
 
 module.exports = {
+  finishPublicCoachReply,
   answerQuestion,
   consolidateBuildMemory,
   offlineMemoryOps,

@@ -1611,7 +1611,9 @@ class Poe2TradeClient {
         typeof price.currency !== 'string' || !price.currency.trim()) return null;
     const rarity = tradeItemRarity(actual);
     if (!['Normal', 'Magic', 'Rare'].includes(rarity) || rarity.toLowerCase() !== String(targetItem.rarity).toLowerCase() || actual.identified === false) return null;
-    if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || Boolean(actual.mirrored || actual.duplicated) !== Boolean(targetItem.mirrored)) return null;
+    const mirrored = Boolean(actual.mirrored || actual.duplicated);
+    if (rarity === 'Rare' && mirrored) return null;
+    if (Boolean(actual.twiceCorrupted) !== Boolean(targetItem.twiceCorrupted) || Boolean(actual.corrupted) !== Boolean(targetItem.corrupted) || mirrored !== Boolean(targetItem.mirrored)) return null;
     const baseType = cleanPoe2Markup(actual.baseType || actual.typeLine);
     if (!baseType || (payload.query.type && baseType.toLowerCase() !== String(payload.query.type).toLowerCase())) return null;
     // A listing can change between search and fetch. Never mix a stripped

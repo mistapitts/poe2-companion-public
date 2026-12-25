@@ -23,9 +23,10 @@
   const STAT = /\b(?:stat\w*|armou?r|evasion|accuracy|hit chance|crit\w*|life|es|energy shield|mana|spirit|damage|dps|resist\w*|defen[cs]\w*|attribute\w*|strength|dexterity|intelligence|speed|block|ward|leech|regen\w*|effective hit pool|ehp)\b/i;
   const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: hit)? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
   const SUBJECT = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:build|character))\b|\b(?:how much|how many|what)\b[^?]{0,65}\b(?:do i (?:have|do|deal)|am i (?:doing|dealing))\b|\bam i\b[^?]{0,45}\b(?:resist\w*|capped|overcapped)\b|\bwhat if i\b[^?]{0,55}\b(?:allocate|unallocate|swap|remove|equip|add)\b/i;
-  const needsCoachAdvice = q => /\bmy (?:build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
+  const campaignOrVendor = /^(?:(?:which|what)\s+(?:quest|vendor)\b|where\s+(?:(?:do|can|could|should)\s+i\s+)(?:respec\b|refund\b|salvage\b|buy\b)|(?:how|where)\s+(?:do|can|could|should)\s+i\s+(?:get|obtain|unlock|claim|find)\s+(?:(?:my|the|a)\s+)?(?:[+-]?\d+\s*%\s*)?permanent\b)/i;
+  const needsCoachAdvice = q => !campaignOrVendor.test(String(q || '').trim()) && /\bmy (?:build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
     && /\b(?:faster|upgrad\w*|improve|avoid|survive|what should|where should|which|optimi[sz]\w*)\b/i.test(q);
-  const isGeneralQuestion = q => !SUBJECT.test(q)
+  const isGeneralQuestion = q => campaignOrVendor.test(String(q || '').trim()) || !SUBJECT.test(q)
     && /^(?:where\b|who\b|(?:which|what)\s+(?:quest|vendor|boss)\b|how (?:do|can|could|should) i (?:dodge|beat|fight|defeat|kill|clear|avoid|counter|unlock|buy|find|get|obtain|claim|pick up)\b)/i.test(String(q || '').trim());
 
   function needsCharacterMath(question) {

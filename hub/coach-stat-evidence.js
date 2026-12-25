@@ -1,0 +1,59 @@
+'use strict';
+
+const { activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet } = require('./pob-parser');
+
+const record = value => value && typeof value === 'object' && !Array.isArray(value);
+function rowsOf(rows) {
+  if (Array.isArray(rows)) return rows.flatMap(row => record(row) && typeof row.slot === 'string' ? [[row.slot, row]] : []);
+  return record(rows) ? Object.entries(rows) : [];
+}
+
+// Old clients use gear/equipped, sometimes inside a saved-build section. The
+// caller has already bounded and projected the incoming payload as JSON data.
+function guardCoachStats(data, passiveNodes = []) {
+  if (!record(data)) return data;
+  const out = { ...data };
+  const ownNodes = [out.passives?.nodeIds, out.passiveNodes, out.passives?.passiveNodes]
+    .flatMap(nodes => Array.isArray(nodes) ? nodes.map(node => record(node) ? node.id ?? node.nodeId : node) : []);
+  const nodeIds = [...passiveNodes, ...ownNodes];
+  const checkedActive = out.bondedRunesChecked === true && out.bondedRunesActive === true;
+  for (const key of ['stats', 'gear', 'equipment']) {
+    if (record(out[key]) && (out[key].gear || out[key].equipped || out[key].weaponSets)) {
+      out[key] = guardCoachStats({ ...out[key], activeWeaponSet: out[key].activeWeaponSet ?? out.measuredWeaponSet ?? out.activeWeaponSet }, nodeIds);
+    }
+  }
+  const set = coachActiveWeaponSet(out);
+  const rows = rowsOf(out.gear).concat(rowsOf(out.equipped), rowsOf(out.alternateWeaponGear));
+  if (rows.length) {
+    const gear = Object.create(null), alternate = Object.create(null);
+    const equipped = Object.fromEntries(rows.filter(([slot, item]) => typeof slot === 'string' && record(item)));
+    const global = checkedActive || hasBondedRunes({ equipped, passiveNodes: nodeIds, activeWeaponSet: set });
+    for (const [slot, item] of Object.entries(equipped)) {
+      const weaponSet = coachWeaponSet(slot);
+      const active = !weaponSet || weaponSet === set;
+      const row = activeRuneItem(item, global, { weaponSetActive: active });
+      if (weaponSet) row.weaponSetActive = active;
+      (active ? gear : alternate)[slot] = row;
+    }
+    delete out.equipped;
+    delete out.bondedRunesActive;
+    delete out.bondedRunesChecked;
+    if (global) {
+      out.bondedRunesChecked = true;
+      out.bondedRunesActive = true;
+    }
+    out.gear = gear;
+    out.activeWeaponSet = set;
+    if (Object.keys(alternate).length) out.alternateWeaponGear = alternate;
+    else delete out.alternateWeaponGear;
+  }
+  if (Array.isArray(out.weaponSets)) {
+    out.weaponSets = out.weaponSets.filter(row => record(row) && typeof row.slot === 'string').map(row => {
+      const weaponSet = coachWeaponSet(row.slot);
+      return { slot: row.slot, name: row.name, baseType: row.baseType, weaponSetActive: weaponSet === set };
+    });
+  }
+  return out;
+}
+
+module.exports = { guardCoachStats };

@@ -2311,11 +2311,25 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   } catch { /* ignore */ }
 }
 
+function expandCampaignRewards(zones, rewardFacts = {}) {
+  return (zones || []).map(zone => {
+    if (!Array.isArray(zone.rewards)) return zone;
+    return { ...zone, rewards: zone.rewards.flatMap(row => {
+      const parts = Array.isArray(row.constituentRewardIds) ? row.constituentRewardIds.map(id => rewardFacts[id]) : [];
+      if (rewardFacts[row.id]?.scope !== 'legacy_aggregate' || !parts?.length || !parts.every(Boolean)) return row;
+      return parts.map(part => ({
+        ...row, constituentRewardIds: undefined, id: part.rewardId, target: part.label,
+        permanent: part.permanent, scope: part.scope, notFromBoss: row.notFromBoss === true || part.notFromBoss === true,
+        reward: [part.choice?.options?.map(option => option.label).join(' / '), part.choice?.note].filter(Boolean).join(' · ') || row.reward,
+      }));
+    }) };
+  });
+}
 async function populatePreviewZonesDropdown() {
   const sel = $('hud-preview-zone-select');
   try {
     const data = await localFetch('/api/campaign/zones');
-    state.allCampaignZones = data.zones || [];
+    state.allCampaignZones = expandCampaignRewards(data.zones, data.rewardFacts || {});
     state.extraBosses = data.extraBosses || [];
     state.sourceDirectory = data.sourceDirectory || null;
     if ($('guide-sync-meta')) {
@@ -6294,19 +6308,29 @@ function splitRegexTokens(text = '') {
 
 // The builder takes over the picks of a saved regex, so that what it shows is also what "Save as Waystone Danger Filter"
 // saves. A regex it cannot take apart is only shown.
-function loadSavedRegex(regex) {
-  const original = String(regex || '');
-  regex = original.replace(/"!([^"]*)"/g, (_, rules) => '"!' + rules.split('|').map(rule =>
-    /^\s*minus maximum\s*$/i.test(rule) ? 'maximum player resistances' : rule).join('|') + '"');
+const waystoneRegexToken = rule => /^\s*minus maximum\s*$/i.test(rule) ? 'maximum player resistances' : rule;
+function translateSavedRegex(input) {
+  const text = String(input || '').trim();
+  const translate = rules => splitRegexTokens(rules).map(waystoneRegexToken).join('|');
+  if (text.startsWith('!') && !text.includes('"')) return '"!' + translate(text.slice(1)) + '"';
+  return text.replace(/"!([^"]*)"/g, (_, rules) => '"!' + translate(rules) + '"');
+}
+function loadSavedRegex(input) {
+  const regex = translateSavedRegex(input);
   const toPicks = (part) => splitRegexTokens(part).map((token) => ({ label: token, token }));
   const inc = toPicks(/"([^!"][^"]*)"/.exec(regex)?.[1]);
   const exc = toPicks(/"!([^"]*)"/.exec(regex)?.[1]);
   const isReadable = buildRegexString(inc, exc) === regex;
   state.regexInc = isReadable ? inc : [];
   state.regexExc = isReadable ? exc : [];
-  $('regex-limit-error').classList.add('hidden');
+  $('regex-limit-error').classList.toggle('hidden', regex.length <= 250);
   renderRegexOutputAndChips(regex);
   return regex;
+}
+function canCopyStashRegex(regex) {
+  if (regex.length <= 250) return true;
+  showToast('Regex Is Too Long', 'Remove a rule before copying. The stash search allows up to 250 characters.');
+  return false;
 }
 
 function tryAddRegexToken(mode, item) {
@@ -6408,8 +6432,8 @@ function renderRegexCreator() {
     c.className = 'chip';
     c.innerHTML = `<button type="button" title="Copy this regex and load it into the builder">★ ${escapeHtml(fav.name)}</button><button type="button" class="regex-saved-remove" title="Remove this favorite">×</button>`;
     c.querySelector('button').onclick = async () => {
-      const currentRegex = loadSavedRegex(fav.regex);
-      if (await copyText(currentRegex)) showToast('Saved Regex Copied', fav.name);
+      const currentRegex = loadSavedRegex(fav.regex ?? fav.pattern);
+      if (currentRegex && canCopyStashRegex(currentRegex) && await copyText(currentRegex)) showToast('Saved Regex Copied', fav.name);
     };
     c.querySelector('.regex-saved-remove').onclick = () => {
       const list = state.clientConfig?.savedRegexes || [];
@@ -7675,9 +7699,9 @@ async function init() {
   $('waystone-edit-filter-btn').addEventListener('click', () => switchTab('regex'));
   $('waystone-copy-regex-btn').addEventListener('click', async () => {
     const f = getActiveDangerFilter();
-    const rx = f.rules?.length ? `"!${f.rules.map(rule => String(rule).trim().toLowerCase() === 'minus maximum' ? 'maximum player resistances' : rule).join('|')}"` : '';
+    const rx = f.rules?.length ? `"!${f.rules.map(waystoneRegexToken).join('|')}"` : '';
     if (!rx) return showToast('Filter Empty', 'Add danger mods in Regex Creator first.');
-    if (await copyText(rx)) showToast('Safe Waystone Regex Copied!', `Using "${f.name}" — paste into PoE2 stash (Ctrl+V).`);
+    if (canCopyStashRegex(rx) && await copyText(rx)) showToast('Safe Waystone Regex Copied!', `Using "${f.name}" — paste into PoE2 stash (Ctrl+V).`);
   });
 
   // Regex Creator events
@@ -7688,7 +7712,7 @@ async function init() {
   $('load-active-danger-btn').addEventListener('click', () => {
     const f = getActiveDangerFilter();
     state.regexInc = [];
-    state.regexExc = (f.rules || []).map((t) => ({ label: t, token: t }));
+    state.regexExc = (f.rules || []).map(waystoneRegexToken).map(t => ({ label: t, token: t }));
     $('regex-limit-error').classList.add('hidden');
     $('regex-custom-name').value = f.name;
     renderRegexOutputAndChips();
@@ -7714,13 +7738,13 @@ async function init() {
     if (await saveDangerFilters({ dangerFilters: next, activeDangerFilterId: id })) showToast('Saved & Activated Waystone Danger Filter!', name);
   });
   $('regex-copy-btn').addEventListener('click', async () => {
-    const val = $('regex-output').value.trim();
+    const val = translateSavedRegex($('regex-output').value);
     if (!val) {
       showToast('Nothing to Copy Yet', 'Pick at least one mod below to build a regex first.');
       flashButtonFeedback($('regex-copy-btn'), 'Pick a mod first', { isError: true });
       return;
     }
-    if (!(await copyText(val))) return;
+    if (!canCopyStashRegex(val) || !(await copyText(val))) return;
     flashButtonFeedback($('regex-copy-btn'), '✓ Copied!');
     showToast('Regex Copied', 'Paste into any PoE2 vendor or stash search box (Ctrl+V)!');
   });
@@ -8349,6 +8373,13 @@ function isTrustedPublicReleaseUrl(url = '') {
   return /^https:\/\/github\.com\/mistapitts\/poe2-companion-public\//i.test(String(url || '').trim());
 }
 
+function clearPublicUpdateAdvertisement() {
+  state.latestRelease = null;
+  for (const id of ['zone-update-pill', 'update-banner', 'update-critical-reason']) {
+    $(id)?.classList.add('hidden');
+    $(id)?.classList.remove('critical');
+  }
+}
 async function checkForPublicUpdates(manual = false) {
   if (!manual && state.clientConfig?.autoCheckUpdatesAndGuides === false) return;
   const reportFailure = (title, detail) => {
@@ -8364,18 +8395,21 @@ async function checkForPublicUpdates(manual = false) {
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) {
+      if (res.status === 404 || res.status === 410) clearPublicUpdateAdvertisement();
       reportFailure('Update Check Unavailable', `GitHub returned HTTP ${res.status}. Try again in a minute.`);
       return;
     }
     const rel = await res.json();
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
-    if (!latestVersion || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked
-      || /^\s*\[(?:broken|yanked)\]/i.test(String(rel?.name || ''))
-      || /<!--\s*poe2-companion:\s*(?:broken|yanked)\s*-->/i.test(String(rel?.body || ''))) {
+    if (!/^\d+\.\d+\.\d+$/.test(latestVersion) || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked || rel?.withdrawn
+      || /^\s*\[(?:broken|yanked|withdrawn)\]/i.test(String(rel?.name || ''))
+      || /<!--\s*poe2-companion:\s*(?:broken|yanked|withdrawn)\s*-->/i.test(String(rel?.body || ''))) {
+      clearPublicUpdateAdvertisement();
       reportFailure('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
       return;
     }
     if (compareSemverPublic(latestVersion, state.appVersion) <= 0) {
+      clearPublicUpdateAdvertisement();
       if (manual) showToast('Up to Date', `You are running the latest version (v${state.appVersion}).`);
       return;
     }

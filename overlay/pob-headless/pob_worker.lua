@@ -588,7 +588,19 @@ local function matchesTrigger(trigger, tag)
 end
 
 -- Find a 1-based socketGroupList index by active skill name or group label. An exact name beats part of a name.
-local function findSocketGroupByName(skillName, measuredGroups, activating, enabling)
+local function containsNamedSkill(haystack, name)
+  if name == "" then return false end
+  local startAt = 1
+  while true do
+    local first, last = haystack:find(name, startAt, true)
+    if not first then return false end
+    if not haystack:sub(first - 1, first - 1):match("[%w_]") and
+        not haystack:sub(last + 1, last + 1):match("[%w_]") then return true end
+    startAt = first + 1
+  end
+end
+
+local function findSocketGroupByName(skillName, measuredGroups, activating, enabling, exactOnly)
   local target = tostring(skillName or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
   if target == "" then return nil end
   local measured = {}
@@ -603,7 +615,7 @@ local function findSocketGroupByName(skillName, measuredGroups, activating, enab
         if nl == "" then return end
         if nl == target then
           match = math.max(match, 2)
-        elseif match == 0 and (nl:find(target, 1, true) or (not isLabel and target:find(nl, 1, true))) then
+        elseif not exactOnly and match == 0 and isLabel and containsNamedSkill(nl, target) then
           match = 1
         end
       end
@@ -688,7 +700,7 @@ local function resolveTargetSkillGroups(selectedSkillGroups, allowDisabled)
 
   if type(selectedSkillGroups) == "table" and #selectedSkillGroups > 0 then
     for _, rawEntry in ipairs(selectedSkillGroups) do
-      local gIdx = tonumber(rawEntry) or findSocketGroupByName(rawEntry)
+      local gIdx = tonumber(rawEntry) or findSocketGroupByName(rawEntry, nil, nil, nil, true)
       local pending
       if not tonumber(rawEntry) and deferLimit then
         local name, tag = requestedSkillName(rawEntry)
@@ -3486,6 +3498,45 @@ local function simulateWhatIf(req)
   local test = readTestItems(entries)
   local pinned, before = pinTargetSkillGroups(targetGroups, enable, named)
 
+  -- Track the actual group and gem instance, not the spell name. Otherwise a
+  -- second copy of Comet overwrites the evidence for the triggered copy.
+  local removalTargets, removalIndices, seenRemoval = {}, {}, {}
+  for _, change in ipairs(type(req.gemChanges) == "table" and req.gemChanges or {}) do
+    local action = tostring(change.action or ""):lower()
+    if action == "remove" or action == "swap" or action == "toggle" and change.enabled == false then
+      local idx = gemChangeGroupIndex(change, targetGroups)
+      local grp = idx and build.skillsTab.socketGroupList[idx]
+      local name = trimmed(action == "swap" and change.replaceGemName or change.gemName)
+      local at = grp and name ~= "" and findGemInGroup(grp, name, change.supportsOnly)
+      local gem = at and grp.gemList[at]
+      if grp and grp.enabled ~= false and hasActiveGem(grp) and
+          (gem and gem.enabled ~= false and (not isSupportGem(gem.gemData) or isTriggerGem(gem)) or name == "") then
+        local trigger = triggerOf(grp, true)
+        local hooked = {}
+        if trigger and trigger.enabled ~= false and (trigger == gem or name == "") then
+          for _, payload in ipairs(grp.gemList) do
+            if payload ~= trigger and payload.enabled ~= false and not isSupportGem(payload.gemData) and not isTriggerGem(payload) then
+              hooked[#hooked + 1] = gemInstanceName(trigger) .. " -> " .. gemInstanceName(payload)
+            end
+          end
+        end
+        removalTargets[#removalTargets + 1] = { group = grp, gem = gem, links = hooked, name = gem and gemInstanceName(gem) or describeSkillGroup(idx) }
+        if not seenRemoval[grp] then
+          seenRemoval[grp] = true
+          removalIndices[#removalIndices + 1] = idx
+        end
+      end
+    end
+  end
+  local removalBefore = {}
+  if #removalIndices > 0 then
+    local saved = saveSkillSelectionState()
+    local pins, measured = pinTargetSkillGroups(removalIndices)
+    for i, pin in ipairs(pins) do removalBefore[pin.group] = measured.snaps[i] end
+    restoreSkillSelectionState(saved)
+    rebuildCalcs()
+  end
+
   local configChanges = readConfigOverrides(type(req.configOverrides) == "table" and req.configOverrides or {}, notes, leaveOut)
   for k, v in pairs(configChanges) do build.configTab.input[k] = v end
 
@@ -3823,6 +3874,44 @@ local function simulateWhatIf(req)
   local res = describeChange(before, after, test)
   res.notes = notes
   res.unapplied = unapplied
+  res.manaSustainDelta = res.manaDelta
+  res.removedSkillGroups, res.lostSkills, res.lostTriggers, res.remainingSkills = {}, {}, {}, {}
+  local byGroup, lostNames, linksSeen, remaining = {}, {}, {}, {}
+  for _, target in ipairs(removalTargets) do
+    local group, gem = target.group, target.gem
+    if not socketGroupIndexOf(group) or group.enabled == false or
+        (gem and (gem.enabled == false or not isValueInTable(group.gemList, gem))) then
+      local snap = removalBefore[group]
+      if snap then
+        local row = byGroup[group]
+        if not row then
+          row = { socketGroupIndex = snap.socketGroupIndex, skillName = snap.skillName,
+            metricLabel = snap.metricLabel, before = snap.displayVal, after = 0, lost = true, removedGemNames = {} }
+          byGroup[group] = row
+          res.removedSkillGroups[#res.removedSkillGroups + 1] = row
+        end
+        if not isValueInTable(row.removedGemNames, target.name) then table.insert(row.removedGemNames, target.name) end
+      end
+      if not lostNames[target.name] then table.insert(res.lostSkills, target.name); lostNames[target.name] = true end
+      for _, link in ipairs(target.links) do
+        if not linksSeen[link] then table.insert(res.lostTriggers, link); linksSeen[link] = true end
+      end
+    end
+  end
+  for _, group in ipairs(build.skillsTab.socketGroupList) do
+    if group.enabled ~= false then
+      for _, gem in ipairs(group.gemList or {}) do
+        if gem.enabled ~= false and not isSupportGem(gem.gemData) then
+          local name = gemInstanceName(gem)
+          if name and not remaining[name] then table.insert(res.remainingSkills, name); remaining[name] = true end
+        end
+      end
+    end
+  end
+  table.sort(res.lostSkills); table.sort(res.lostTriggers); table.sort(res.remainingSkills)
+  for _, link in ipairs(res.lostTriggers) do
+    table.insert(res.warnings, "Lost trigger link: " .. link)
+  end
   res.manaDelta = res.after.mana - res.before.mana
   res.exportedXml = exportedXml
   res.exportErr = exportErr
@@ -4016,14 +4105,23 @@ local function queryPobData(req)
     end
     return { ok = true, queryType = "uniques", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
   else
-    local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
+    local exact = type(req.exactSkill) == "string" and trimmed(req.exactSkill)
+    local targetGroups, leftOut, named = resolveTargetSkillGroups(exact and exact ~= "" and { exact } or req.selectedSkillGroups)
     if #targetGroups == 0 and #leftOut > 0 then return { ok = false, error = table.concat(leftOut, "; ") .. "." } end
+    local measuredSkill
+    if exact and exact ~= "" then
+      local gem = named and named[1]
+      if not gem or gem.enabled == false or gemInstanceName(gem):lower() ~= exact:lower() then
+        return { ok = false, error = "Requested skill is not enabled in this build" }
+      end
+      measuredSkill = gemInstanceName(gem)
+    end
     local equipped = {}
     for slotName, slotObj in pairs(build.itemsTab.slots) do
       local item = build.itemsTab.items[slotObj.selItemId]
       if item then equipped[slotName] = tostring(item.name or item.baseName or "Item") end
     end
-    return { ok = true, queryType = "stats", stats = buildScenarioStatsWithPerSkill(targetGroups, named), equipped = equipped }
+    return { ok = true, queryType = "stats", stats = buildScenarioStatsWithPerSkill(targetGroups, named), measuredSkill = measuredSkill, equipped = equipped }
   end
 end
 
