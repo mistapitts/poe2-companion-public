@@ -5580,12 +5580,33 @@
                 simRes = { ok: false, kind, error: 'Local Path of Building 2 engine is not installed/available' };
               } else if (kind === 'query' && api.pobEngineQuery) {
                 const qType = simSchema.normalizeQueryType(sr.queryType);
-                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() ? sr.exactSkill.trim() : '';
+                const isCompositeSkillLabel = (val) => typeof val === 'string' && /→|->|,/.test(val);
+                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() && !isCompositeSkillLabel(sr.exactSkill)
+                  ? sr.exactSkill.trim()
+                  : '';
                 const singleSkillName = qType === 'skills' && Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length === 1 &&
-                  typeof sr.selectedSkillGroups[0] === 'string' && sr.selectedSkillGroups[0].trim() && !/^\d+$/.test(sr.selectedSkillGroups[0].trim())
+                  typeof sr.selectedSkillGroups[0] === 'string' && sr.selectedSkillGroups[0].trim() && !/^\d+$/.test(sr.selectedSkillGroups[0].trim()) &&
+                  !isCompositeSkillLabel(sr.selectedSkillGroups[0])
                   ? sr.selectedSkillGroups[0].trim()
                   : '';
-                const exactSkill = explicitExact || singleSkillName;
+                const querySkillName = (() => {
+                  if (qType !== 'skills' || typeof sr.query !== 'string') return '';
+                  const qTrim = sr.query.trim();
+                  if (!qTrim || isCompositeSkillLabel(qTrim) || /^\d+$/.test(qTrim)) return '';
+                  const qLow = qTrim.toLowerCase();
+                  const skillsList = Array.isArray(turnBuild?.skills) ? turnBuild.skills : [];
+                  for (const grp of skillsList) {
+                    if (!grp || grp.enabled === false) continue;
+                    const names = [
+                      !grp.activeSkill?.isSupport && grp.activeSkill?.enabled !== false ? grp.activeSkill?.name : '',
+                      ...(Array.isArray(grp.triggeredSkills) ? grp.triggeredSkills : []),
+                      ...(Array.isArray(grp.gems) ? grp.gems.filter((g) => g && g.isSupport === false && g.enabled !== false).map((g) => g.name) : []),
+                    ];
+                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === qLow)) return qTrim;
+                  }
+                  return '';
+                })();
+                const exactSkill = explicitExact || singleSkillName || querySkillName;
                 const qRes = await api.pobEngineQuery({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,

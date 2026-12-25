@@ -3987,23 +3987,48 @@ local function exactQuerySkill(request)
             if rank > score then choice, score = at, rank end
           end
         end
-        if choice then
-          local picked = group.displaySkillList[choice]
-          local source = picked and picked.activeEffect and picked.activeEffect.srcInstance
-          local matchedTrigger = nil
-          local effect = picked and picked.activeEffect and picked.activeEffect.grantedEffect
-          if isTriggerGem(source) then
-            matchedTrigger = (source.gemData and source.gemData.name) or source.nameSpec or (effect and effect.name)
+        local gemMatchedTrigger = nil
+        if not choice then
+          for _, g in ipairs(group.gemList or {}) do
+            local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or ""):lower()
+            local isKnownTrigger = isTriggerGem(g) or gn == "spellslinger" or gn:match("^cast [oO]n ") ~= nil
+            if g.enabled ~= false and isKnownTrigger and namedGemMatches(g, target) then
+              gemMatchedTrigger = (g.gemData and g.gemData.name) or g.nameSpec
+              break
+            end
+          end
+          if gemMatchedTrigger then
             local _, bestIdx = activateBestSubSkillForGroup(index)
             local bestDisplay = (group.displaySkillList or {})[bestIdx]
             local bestEffect = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.grantedEffect
             local bestSource = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.srcInstance
-            if not bestEffect or isTriggerGem(bestSource) then return nil end
-            choice = bestIdx
-            effect = bestEffect
-          else
-            group.mainActiveSkill, group.mainActiveSkillCalcs = choice, choice
-            rebuildCalcs()
+            if bestEffect and not isTriggerGem(bestSource) then
+              choice = bestIdx
+            else
+              gemMatchedTrigger = nil
+            end
+          end
+        end
+        if choice then
+          local picked = group.displaySkillList[choice]
+          local source = picked and picked.activeEffect and picked.activeEffect.srcInstance
+          local matchedTrigger = gemMatchedTrigger
+          local effect = picked and picked.activeEffect and picked.activeEffect.grantedEffect
+          if not gemMatchedTrigger then
+            if isTriggerGem(source) then
+              matchedTrigger = (source.gemData and source.gemData.name) or source.nameSpec or (effect and effect.name)
+              local _, bestIdx = activateBestSubSkillForGroup(index)
+              local bestDisplay = (group.displaySkillList or {})[bestIdx]
+              local bestEffect = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.grantedEffect
+              local bestSource = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.srcInstance
+              if not bestEffect or isTriggerGem(bestSource) then return nil end
+              choice = bestIdx
+              effect = bestEffect
+              source = bestSource or source
+            else
+              group.mainActiveSkill, group.mainActiveSkillCalcs = choice, choice
+              rebuildCalcs()
+            end
           end
           local active = build.calcsTab.mainEnv.player.mainSkill
           local actual = active and active.activeEffect and active.activeEffect.grantedEffect
@@ -4013,8 +4038,19 @@ local function exactQuerySkill(request)
             local out = extractOutput(build.calcsTab.mainOutput, metricLabel == "Avg Hit")
             out.primaryMetricLabel = metricLabel
             out.combinedDps = metricLabel == "Avg Hit" and round1(score.rawAvg) or round1(score.rawDps)
+            local supports = {}
+            for _, g in ipairs(group.gemList or {}) do
+              local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+              local gn = tostring((g.gemData and g.gemData.name) or g.nameSpec or "")
+              if isSupp and g.enabled ~= false and gn ~= "" then table.insert(supports, gn) end
+            end
+            local gemLevel = (source and num(source.level, 0) > 0 and num(source.level, 1))
+              or (picked and picked.activeEffect and num(picked.activeEffect.level, 0) > 0 and num(picked.activeEffect.level, 1))
+              or 1
             return out, { socketGroupIndex = index, enabled = true, activeSkill = effect.name, measuredSkill = effect.name,
               matchedTrigger = matchedTrigger,
+              level = gemLevel,
+              supports = supports,
               primaryMetricLabel = metricLabel,
               dps = metricLabel == "Avg Hit" and 0 or out.combinedDps,
               averageDamage = out.averageDamage, speed = out.speed, manaCost = out.manaCost }
@@ -4065,8 +4101,25 @@ local function queryPobData(req)
           if qStr == "" or searchBlob:find(qStr, 1, true) then
             local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
             local measuredSkill = activeName
+            local isComposite = qStr:find("→", 1, true) or qStr:find("->", 1, true) or qStr:find(",", 1, true)
+            local matchedGem = nil
+            if qStr ~= "" and not isComposite then
+              for _, g in ipairs(grp.gemList) do
+                local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                if not isSupp and g.enabled ~= false and not isTriggerGem(g) and namedGemMatches(g, qStr) then
+                  matchedGem = g
+                  activeName = tostring((g.gemData and g.gemData.name) or g.nameSpec or activeName)
+                  gemLevel = num(g.level, 1)
+                  break
+                end
+              end
+            end
             if grp.enabled ~= false and activeName ~= "" then
-              activateBestSubSkillForGroup(i)
+              if matchedGem then
+                activateBestSubSkillForGroup(i, matchedGem)
+              else
+                activateBestSubSkillForGroup(i)
+              end
               local out = build.calcsTab and build.calcsTab.mainOutput or {}
               local sc = extractSkillScore(out)
               dps = math.floor(num(sc.rawDps, 0) + 0.5)

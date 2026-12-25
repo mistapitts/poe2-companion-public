@@ -16,7 +16,11 @@ const pickInt = (value, max) => Number.isInteger(value) && value > 0 && value <=
 
 const norm = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/[’‘]/g, "'");
 const SKELETAL_MINION_RE = /^(skeletal (?:sniper|arsonist|brute|frost mage|reaver|storm mage|warrior)) minion$/i;
-const measuredName = value => norm(value).replace(SKELETAL_MINION_RE, '$1');
+const MINION_PAIRS = [['Demon Magus', 'Summon Demon Magus'], ['Detonate Minion', 'Explosive Demise']];
+const measuredName = value => {
+  const name = norm(value).replace(SKELETAL_MINION_RE, '$1');
+  return MINION_PAIRS.find(pair => pair.some(alias => norm(alias) === name))?.[0].toLowerCase() || name;
+};
 const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
 function skillTarget(build, question, requested) {
   if (!Array.isArray(build.skills)) build = { ...build, skills: require('../hub/pob-parser').parsePobXml(build.rawXml)?.skills || [] };
@@ -30,8 +34,8 @@ function skillTarget(build, question, requested) {
     put(value);
     const gem = /^(Skeletal (?:Sniper|Arsonist|Brute|Frost Mage|Reaver|Storm Mage|Warrior))( Minion)?$/i.exec(value);
     if (gem) put(gem[2] ? gem[1] : gem[1] + ' Minion');
-    if (/^Detonate Minion$/i.test(value)) put('Detonate Minion');
-    if (/^Demon Magus$/i.test(value)) put('Demon Magus');
+    const special = MINION_PAIRS.find(pair => measuredName(value) === norm(pair[0]));
+    for (const alias of special || []) put(alias);
   };
   for (const group of build.skills || []) {
     if (!group) continue;
@@ -47,10 +51,11 @@ function skillTarget(build, question, requested) {
   }
   const text = norm(question);
   const stat = '(?:dps|damage(?: per second)?|average hit|(?:cast|attack) speed|reserved spirit|crit(?:ical)?(?: (?:hit|strike))? (?:chance|damage|multiplier))';
-  const modifier = '(?:(?:current|main|saved)\\s+)*';
-  const nameAfter = '(?:does my|(?:(?:do i (?:deal|do)|am i (?:dealing|doing))\\s+)?(?:(?:(?:when|while)\\s+)(?:i\\s+(?:use|cast|run|play|attack with)|using)|using|for|of|with|on)(?:\\s+my)?)';
+  const modifier = '(?:(?:current|main|saved|total|overall|combined|single[- ]target|unbuffed|average(?!\\s+hit\\b)|max(?:imum)?|full|base|raw|effective)\\s+)*';
+  const leadContext = '(?:(?:in\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|for\\s+(?:mapping|clearing|boss(?:es|ing)?|(?:a|the)\\s+(?:pinnacle\\s+|map\\s+)?boss)|(?:on|against|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?)\\s+)?';
+  const nameAfter = '(?:does(?:\\s+my)?|' + leadContext + '(?:(?:(?:do i (?:deal|do)|am i (?:dealing|doing))\\s+)?(?:(?:(?:when|while)\\s+)(?:i\\s+(?:use|cast|run|play|attack with)|(?:using|casting|channeling|triggering|running|playing|attacking with))|if\\s+i\\s+(?:use|cast|run|play|attack with)|(?:when|while)|using|for|of|with|on|from)(?:\\s+my)?))';
   // Recognized non-skill trailing context allowed after a skill name without punctuation.
-  const suffixUnit = '(?:do|in (?:maps|endgame|(?:tier |t)?\\d+\\s*maps?)|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
+  const suffixUnit = '(?:do|is active|in (?:maps|endgame|(?:tier |t)?\\d+\\s*maps?)|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|on (?:this|my) (?:character|build)|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
   const suffix = '(?:\\s+' + suffixUnit + ')*';
   const end = suffix + '\\s*(?=[?!.,;:]|$)';
   for (const name of [...known.keys()].sort((a, b) => b.length - a.length)) {
@@ -67,7 +72,7 @@ function skillTarget(build, question, requested) {
   const after = new RegExp("\\b" + stat + "\\s+" + nameAfter + "\\s+" + modifier + plainName + end, "iu").exec(text);
   const alteration = new RegExp("\\bwhat if i\\s+(?:add|remove|swap|replace|support)\\b[^?]{0,100}\\b(?:to|from|on|in|with)\\s+my\\s+" +
     modifier + plainName + "\\s*(?=[?!.]|$)", "iu").exec(text);
-  const generic = /^(?:(?:(?:my|this|that|the|a|an|equipped|current|main|saved|total|overall|combined|entire|unbuffed|single[- ]target|average|full|base|raw|effective)\s+)*(?:gear|setup|character|build|skill|(?:all )?skills|weapon|staff|wand|bow|crossbow|spear|mace|quarterstaff|everything|mapping|clearing|(?:tier |t)?\d+\s*maps?|boss(?:es|ing)?|(?:pinnacle |map )boss(?:es)?|(?:fire|cold|lightning|physical|chaos|elemental|minion|melee|ranged|spell|attack|cast)|average hit|dps|crit)|(?:(?:my|this|equipped|current|main|saved|total|overall|combined|entire|unbuffed|single[- ]target|average|full|base|raw|effective)\s*)+)(?:'s)?$/i;
+  const generic = /^(?:(?:(?:my|this|that|the|a|an|equipped|current|main|saved|total|overall|combined|entire|unbuffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s+)*(?:gear|setup|character|build|skill|(?:all )?skills|weapon|staff|wand|bow|crossbow|spear|mace|quarterstaff|everything|mapping|clearing|(?:tier |t)?\d+\s*maps?|boss(?:es|ing)?|(?:pinnacle |map )?boss(?:es)?|(?:fire|cold|lightning|physical|chaos|elemental|minion|melee|ranged|spell|attack|cast)|average hit|dps|crit)|(?:(?:my|this|equipped|current|main|saved|total|overall|combined|entire|unbuffed|single[- ]target|average|max(?:imum)?|full|base|raw|effective)\s*)+)(?:'s)?$/i;
   const multiStat = /^(?:(?:max(?:imum)? |total )?(?:life|mana|spirit|armou?r|evasion|energy shield|dps|damage|average hit|(?:fire|cold|lightning|chaos) resistance)\s+and\s*)+$/i;
   const guesses = [after?.[1], alteration?.[1], before?.[1]].filter(Boolean).map(norm);
   if (guesses.some(guess => !generic.test(guess) && !multiStat.test(guess))) return { explicit: true };

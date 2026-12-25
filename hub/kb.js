@@ -537,12 +537,27 @@ class KnowledgeBase {
       .replace(/\b\+?10%\s+permanent fire resistance\b/i, 'permanent fire resistance');
     if (!effectiveQuery) return [];
     if (/^where\b[^?]{0,75}\b(?:sun|kabala) clan relic\b/i.test(effectiveQuery) &&
-        !/\b(?:not|except|instead|place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar)\b/i.test(effectiveQuery)) {
+        !/\b(?:not|except|instead)\b/i.test(effectiveQuery)) {
       const actRefs = parseActRefs(effectiveQuery);
       if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has('2')))) {
-        const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
-          /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
-        if (location) return [location];
+        const isPlacement = /\b(?:place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar)\b/i.test(effectiveQuery);
+        if (isPlacement) {
+          const rewards = this.sections.find(section => section.sourceFile === 'poe2_mechanics.md' &&
+            section.heading === 'Clan Relic options in Ancient Vows');
+          const progression = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
+            /\bMedallion Altar near the Valley of the Titans waypoint\b/i.test(section.body));
+          if (rewards && progression) {
+            return [{
+              ...rewards,
+              body: `- Put the **Kabala Clan Relic** and **Sun Clan Relic** in the **Medallion Altar near the Valley of the Titans waypoint** (Act 2).\n${rewards.body}`,
+            }];
+          }
+          if (rewards) return [rewards];
+        } else {
+          const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
+            /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
+          if (location) return [location];
+        }
       }
     }
     // Static personal KB notes must only auto-answer affirmative factual lookups (locations, quest rewards,

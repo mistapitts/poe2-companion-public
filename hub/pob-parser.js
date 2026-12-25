@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 13;
+const POB_PARSER_VERSION = 14;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1438,10 +1438,12 @@ function coachActiveWeaponSet(data) {
   return [1, 2, 3].includes(set) ? set : data?.useSecondWeaponSet === true ? 2 : 1;
 }
 function hasBondedRunes(build) {
+  const activeSet = coachActiveWeaponSet(build);
+  if (build?.bondedRunesBySet && Object.hasOwn(build.bondedRunesBySet, activeSet)) return build.bondedRunesBySet[activeSet] === true;
   if (build?.bondedRunesChecked === true) return build.bondedRunesActive === true;
   if (build?.passiveNodes?.some?.(id => String(id) === '42253' || id === 'Wisdom of the Maji')) return true;
   return Object.entries(build?.equipped || {}).some(([slot, item]) =>
-    (!coachWeaponSet(slot) || coachWeaponSet(slot) === coachActiveWeaponSet(build)) &&
+    (!coachWeaponSet(slot) || coachWeaponSet(slot) === activeSet) &&
     item?.mods?.some?.(line => /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?|Runes (?:have|gain|use) (?:their )?Bonded modifiers)$/i.test(line)));
 }
 function bondedLine(value) {
@@ -1711,14 +1713,32 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       for (const id of specNodeIds(row)) passiveWeaponSets.set(id, set);
     }
   }
-  const allocatedHere = (id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === measuredSet);
-  const wears = ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === measuredSet;
-  const bonded = allocatedHere('42253') || [...Object.values(equipped), ...jewels].filter(wears).some(item =>
-    item.mods?.some(line => /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?)$/i.test(line)));
+  const allocatedInSet = (set, id) => passiveSet.has(id) && (!passiveWeaponSets.has(id) || passiveWeaponSets.get(id) === set);
+  const allocatedHere = (id) => allocatedInSet(measuredSet, id);
+  const wearsInSet = (set) => ({ slot }) => !/^Weapon /.test(slot) || (/ Swap$/.test(slot) ? 2 : / Set 3$/.test(slot) ? 3 : 1) === set;
+  const wears = wearsInSet(measuredSet);
+  const bondedModRe = /^(?:Allocates Wisdom of the Maji|Gain the benefits of Bonded modifiers on Runes(?: and Idols)?)$/i;
+  const bondedForSet = (set) => allocatedInSet(set, '42253') || [...Object.values(equipped), ...jewels].filter(wearsInSet(set)).some(item =>
+    item.mods?.some(line => bondedModRe.test(line)));
+  const bondedRunesBySet = { 1: bondedForSet(1), 2: bondedForSet(2), 3: bondedForSet(3) };
+  const bonded = bondedRunesBySet[measuredSet];
   for (const [slot, item] of Object.entries(equipped)) {
     const set = coachWeaponSet(slot);
-    equipped[slot] = activeRuneItem(item, bonded);
-    if (set) equipped[slot].weaponSetActive = set === measuredSet;
+    const isActive = !set || set === measuredSet;
+    const checked = activeRuneItem(item, isActive ? bonded : false, { weaponSetActive: isActive });
+    if (set && !isActive && bondedForSet(set)) {
+      const setActive = activeRuneItem(item, true, { weaponSetActive: true });
+      const savedRunes = (setActive.runes || []).some(line => bondedLine(line)) ? setActive.runes : null;
+      const savedMods = (setActive.mods || []).some(line => bondedLine(line)) ? setActive.mods : null;
+      if (savedRunes || savedMods) {
+        checked.bondedWhenSetActive = {
+          ...(savedRunes ? { runes: savedRunes } : {}),
+          ...(savedMods ? { mods: savedMods } : {}),
+        };
+      }
+    }
+    if (set) checked.weaponSetActive = isActive;
+    equipped[slot] = checked;
   }
   for (let i = 0; i < jewels.length; i++) jewels[i] = activeRuneItem(jewels[i], bonded);
   const wornMods = [...Object.values(equipped), ...jewels].filter(wears).flatMap((item) => [...item.mods, ...item.runes]);
@@ -1778,7 +1798,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     ascendClassName,
     mainSkillName,
     mainSocketGroup: mainSkillGroup?.index || mainGroupIdx,
-    activeWeaponSet, measuredWeaponSet: measuredSet, bondedRunesChecked: true, bondedRunesActive: bonded,
+    activeWeaponSet, measuredWeaponSet: measuredSet, bondedRunesChecked: true, bondedRunesActive: bonded, bondedRunesBySet,
     treeVersion,
     configResistancePenalty: readPobResistancePenalty(root),
     pobQuestBuffs: readPobQuestRewards(root, Number(buildAttrs.level || 1), { hasCharacterName: Boolean(explicitXmlCharName) }),
@@ -3095,14 +3115,30 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const savedSet = coachActiveWeaponSet(preferred ? { activeWeaponSet: build.activeWeaponSet, useSecondWeaponSet: build.useSecondWeaponSet } : build);
     const allowed = (preferred?.weaponSets || []).filter(set => set !== 3 || hasThirdWeaponSet(build));
     const activeSet = allowed.length && !allowed.includes(savedSet) ? allowed[0] : savedSet;
-    const bonded = hasBondedRunes({ ...build, activeWeaponSet: activeSet, measuredWeaponSet: activeSet });
+    const baseSet = coachActiveWeaponSet(build);
+    const bonded = build.bondedRunesBySet && Object.hasOwn(build.bondedRunesBySet, activeSet)
+      ? Boolean(build.bondedRunesBySet[activeSet])
+      : hasBondedRunes({
+          ...build,
+          activeWeaponSet: activeSet,
+          measuredWeaponSet: activeSet,
+          ...(activeSet !== baseSet ? { bondedRunesChecked: false } : {}),
+        });
     for (const saved of slots) {
       const set = coachWeaponSet(saved.slot);
       if (set && set !== activeSet) {
         otherWeapons.push('- [' + saved.slot + '] ' + (saved.name || saved.baseType || 'Weapon') + ' (stats not counted)');
         continue;
       }
-      const item = activeRuneItem(saved, bonded);
+      const restored = set && set === activeSet && bonded && saved.bondedWhenSetActive
+        ? {
+            ...saved,
+            ...(saved.bondedWhenSetActive.runes ? { runes: saved.bondedWhenSetActive.runes } : {}),
+            ...(saved.bondedWhenSetActive.mods ? { mods: saved.bondedWhenSetActive.mods } : {}),
+            inactiveRunes: [],
+          }
+        : saved;
+      const item = activeRuneItem(restored, bonded);
       const cleanMods = (item.mods || []).filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).slice(0, 16);
       const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
       const modSummary = cleanMods.join(' ; ');
@@ -4226,7 +4262,10 @@ function formatSimulationResultsForCoach(simulationResults = []) {
     if (s.kind === 'query') {
       const search = (rows) => `"${s.query || ''}"${s.matchCount > rows.length ? `, ${rows.length} of ${s.matchCount} matches` : ''}`;
       if (s.queryType === 'skills') {
-        const rows = (s.skills || []).slice(0, 14).map((r) => `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (Lv${r.level}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`);
+        const rows = (s.skills || []).slice(0, 14).map((r) => {
+          const lv = Number.isFinite(Number(r.level)) && Number(r.level) > 0 ? `Lv${r.level}` : 'Lv?';
+          return `#${r.socketGroupIndex} ${r.activeSkill}${r.measuredSkill && r.measuredSkill !== r.activeSkill ? ` (measured: ${r.measuredSkill})` : ''} (${lv}${r.enabled === false ? ', DISABLED' : ''}): DPS=${r.dps}, Avg=${r.averageDamage}, Speed=${r.speed}/s, Mana=${r.manaCost}, Supports=[${(r.supports || []).join(', ')}]`;
+        });
         return `- [${idx + 1}] PoB2 Live Skills Breakdown:\n    * ${rows.join('\n    * ') || 'None'}`;
       }
       if (s.queryType === 'gems') {

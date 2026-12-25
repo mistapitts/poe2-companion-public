@@ -258,15 +258,132 @@ function readJsonFile(filePath) {
   }
 }
 
+const STALE_MEMORY_LOCK_MS = 30_000;
+const LOCK_RETRY_CODES = new Set(['EEXIST', 'EPERM', 'EBUSY', 'EACCES']);
+
+function readLockRecord(lockPath) {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8').trim();
+    if (!raw) return { pid: 0, token: '', createdAt: 0 };
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw);
+      return {
+        pid: Number(parsed?.pid) || 0,
+        token: typeof parsed?.token === 'string' ? parsed.token : '',
+        createdAt: Number(parsed?.createdAt) || 0,
+      };
+    }
+    return { pid: Number(raw) || 0, token: '', createdAt: 0 };
+  } catch {
+    return null;
+  }
+}
+
+function isProcessDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err.code === 'ESRCH';
+  }
+}
+
+function sleepSync(ms) {
+  const wait = Math.max(1, Number(ms) || 1);
+  if (typeof SharedArrayBuffer === 'function' && typeof Atomics?.wait === 'function') {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+  } else {
+    const end = Date.now() + wait;
+    while (Date.now() < end) { /* fallback wait */ }
+  }
+}
+
+/**
+ * Serializes character memory writes across overlay processes with:
+ * - atomic exclusive lock creation (`wx`) and owner token
+ * - retries on EEXIST/EPERM/EBUSY/EACCES
+ * - safe stale-lock reaping (dead PID OR age > STALE_MEMORY_LOCK_MS to handle PID reuse)
+ *   guarded by a separate `.reap` mutex so two writers never unlink a fresh lock.
+ */
+function withMemoryFileLock(dir, action) {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, '.coach-memory.lock');
+  const rescue = `${lock}.reap`;
+  const ownerToken = crypto.randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() });
+  let fd;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      break;
+    } catch (err) {
+      if (!LOCK_RETRY_CODES.has(err.code)) throw err;
+      if (err.code === 'EEXIST') {
+        let reaper;
+        try {
+          try {
+            reaper = fs.openSync(rescue, 'wx', 0o600);
+          } catch (reapErr) {
+            if (reapErr.code === 'EEXIST') {
+              try {
+                const rInfo = fs.statSync(rescue);
+                if (Date.now() - rInfo.mtimeMs > STALE_MEMORY_LOCK_MS) {
+                  retryWhileHeld(() => fs.unlinkSync(rescue), 4, 20);
+                }
+              } catch { /* another writer already cleared rescue */ }
+            }
+            throw reapErr;
+          }
+          const info = fs.statSync(lock);
+          const rec = readLockRecord(lock);
+          const age = Date.now() - Math.min(info.mtimeMs, rec?.createdAt || info.mtimeMs);
+          const stale = age > STALE_MEMORY_LOCK_MS || (rec && isProcessDead(rec.pid));
+          if (stale) retryWhileHeld(() => fs.unlinkSync(lock), 4, 20);
+        } catch {
+          // Another writer owns or just released the lock.
+        } finally {
+          if (reaper !== undefined) {
+            try { fs.closeSync(reaper); } finally {
+              try { retryWhileHeld(() => fs.unlinkSync(rescue), 4, 20); } catch { /* next attempt recovers stale rescue */ }
+            }
+          }
+        }
+      }
+      sleepSync(20 + Math.min(80, attempt * 10));
+    }
+  }
+  if (fd === undefined) {
+    throw Object.assign(new Error('Another overlay window is saving character memory. Try again in a moment.'), { code: 'MEMORY_BUSY' });
+  }
+  try {
+    fs.writeFileSync(fd, payload, 'utf8');
+    try { fs.fsyncSync(fd); } catch { /* non-fatal on filesystems that disallow fsync */ }
+    fs.closeSync(fd);
+    fd = undefined;
+    return action();
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    try {
+      const current = readLockRecord(lock);
+      if (!current || !current.token || current.token === ownerToken) {
+        retryWhileHeld(() => fs.unlinkSync(lock), 4, 20);
+      }
+    } catch { /* preserve completed data */ }
+  }
+}
+
 /** Replaces a file in one step. `existing` is what readJsonFile found there; damaged content is kept as a copy. */
 function writeJsonFile(filePath, value, existing) {
   if (!existing && fs.existsSync(filePath)) fs.copyFileSync(filePath, `${filePath}.damaged-${Date.now()}`);
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', flush: true, flag: 'wx' });
     retryWhileHeld(() => fs.renameSync(tmp, filePath), 6, 30);
   } catch (err) {
-    fs.rmSync(tmp, { force: true });
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
     if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
     throw new Error(`${path.basename(filePath)} cannot be changed right now. Another program may be using it. Try again in a moment.`, { cause: err });
   }
@@ -943,6 +1060,10 @@ class Pob2Bridge {
   }
 
   saveCharacterMemory(requestedName = '', patch = {}) {
+    return withMemoryFileLock(this.buildsDir, () => this._saveCharacterMemoryLocked(requestedName, patch));
+  }
+
+  _saveCharacterMemoryLocked(requestedName = '', patch = {}) {
     const characterName = this._currentName(requestedName);
     const cur = this.loadCharacterMemory(characterName || 'Exile');
     if (Object.hasOwn(patch, 'upsertFeatureAnswer')) {

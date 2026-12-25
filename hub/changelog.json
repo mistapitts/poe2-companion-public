@@ -1,6 +1,15 @@
 {
-  "latestVersion": "1.3.32",
+  "latestVersion": "1.3.33",
   "releases": [
+    {
+      "version": "1.3.33",
+      "date": "2026-12-25",
+      "changes": [
+        "Ask AI handles Detonate Minion and Spellslinger accurately with local Path of Building 2, restores valid enabled-skill and general DPS phrasings, and rejects disabled-skill questions instead of substituting another skill's numbers.",
+        "Build Coach skill queries now target the requested skill accurately, keep multi-spell labels from failing, show real gem levels and linked support gems, and keep Weapon Set 2 and 3 Bonded rune bonuses consistent.",
+        "Local Agent Inbox respects active Must Keep choices with natural phrasing while ignoring retired goals, offline Clan Relic placement answers include the Act 2 Medallion Altar location, Sanctification warnings handle negative explanations and tagged Rare items accurately, fabricated measurement claims are stripped from Markdown, and saved builds automatically upgrade for raised resistance caps."
+      ]
+    },
     {
       "version": "1.3.32",
       "date": "2026-12-25",

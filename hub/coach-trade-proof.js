@@ -64,12 +64,34 @@ function affectedSkills(lookups, memory, build) {
       for (const name of evidenceRows(data.remainingSkills))
         if (key(name) && !types.has(key(name))) types.set(key(name), 'skill');
   }
-  const choices = typeof memory === 'string' ? [...memory.matchAll(/\bMust keep:\s*([^\r\n]{1,400})/gi)].map(m => m[1]) : [];
-  for (const choice of [...choices, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string')) {
+  const activeMustKeepLines = typeof memory === 'string' ? (() => {
+    const out = [];
+    let inActiveDecisions = false;
+    for (const rawLine of memory.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (/^\[ACTIVE BUILD DECISIONS\b/i.test(trimmed)) { inActiveDecisions = true; continue; }
+      if (/^\[(?:CORE CHARACTER GOALS|MANDATORY READER RULE)\b/i.test(trimmed)) { inActiveDecisions = false; continue; }
+      if (/^Question:/i.test(trimmed)) { inActiveDecisions = false; continue; }
+      if (inActiveDecisions) continue;
+      if (/^\s*[-*]?\s*Recent retired decisions\b/i.test(rawLine) || /\(do not restore\)/i.test(rawLine)) continue;
+      for (const m of rawLine.matchAll(/\bMust keep:\s*([^\r\n]{1,400})/gi)) out.push(m[1]);
+    }
+    return out;
+  })() : [];
+  const normalizeMustKeepPart = value => plain(value)
+    .replace(/\([^)]{0,120}\)/g, ' ')
+    .replace(/^(?:(?:always|please)\s+)?(?:keep|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
+    .replace(/^(?:my|the|our)\s+/i, '')
+    .replace(/[\s.!?…:;,'"]+$/g, '')
+    .replace(/^[\s.!?…:;,'"]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const choices = [...activeMustKeepLines, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string');
+  for (const choice of choices) {
     const text = key(choice);
     for (const [name] of skills) if (text.includes(name)) hard.add(name);
-    for (const part of choice.split(/[;,]|\band\b/gi)) {
-      const name = plain(part).replace(/^(?:keep|do not remove|never drop)\s+/i, '');
+    for (const part of choice.split(/[;,/]|\band\b|\bor\b/gi)) {
+      const name = normalizeMustKeepPart(part);
       if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }
     }
   }
