@@ -182,6 +182,7 @@ Sources: pob2:Modules/CalcSetup.lua:L65, pob2:TreeData/1_0/tree.json:L1/nodes/61
 Sources: ggg:feed:683:L816, ggg:feed:683:L1256, ggg:feed:683:L1588, ggg:feed:683:L1593
 
 ## Bleeding duration and damage
+FAQ: What is the base duration of Bleeding?
 - Bleeding lasts 8 seconds on monsters and 5 seconds on players and minions by default. Each second it deals 30% of the inflicting hit’s pre-mitigation Physical Damage.
 
 Sources: ggg:feed:683:L540, ggg:feed:683:L541

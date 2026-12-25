@@ -77,7 +77,7 @@ test('Ask snapshot is opt-in, disabled by Slim Mode, bound to the named saved bu
   let received;
   const env = {
     getConfig: () => cfg,
-    loadBuild: name => { loads++; return { characterName: name === 'Example' ? name : 'Another character', rawXml: '<Fixture/>' }; },
+    loadBuild: name => { loads++; return { characterName: name === 'Example' ? name : 'Another character', rawXml: '<Fixture/>', skills: [{ activeSkill: { name: 'Arc' } }], configResistancePenalty: -60 }; },
     engine: { getAvailability: () => ({ available: true }), queryPobData: async (_xml, opts) => { received = opts; runs++; return reply; } },
   };
   const query = { characterName: 'Example', question: 'How much life do I have?' };
@@ -148,7 +148,8 @@ test('the real Hub answers campaign rewards offline, hides internal citations, a
   const data = await (await fetch(base + '/api/campaign/zones')).json();
   assert.equal(data.source, 'bundled');
   assert.equal(data.patchTag, '1.0.0c-hf5');
-  assert.equal(data.updatedAt, '2026-12-25T04:20:00Z');
+  assert.equal(data.updatedAt, bundled.updatedAt);
+  assert.ok(Date.parse(bundled.updatedAt) > Date.parse('2026-12-25T04:20:00Z'));
 });
 
 test('a prior guide has one Blind Beast line and a compact Tattoos badge; legacy Waystone filters stay active', async (t) => {
@@ -269,4 +270,57 @@ test('XML from a damage-over-time skill is not labeled as an average hit', () =>
     .replace('</Build>', '<PlayerStat stat="TotalDotDPS" value="84"/><PlayerStat stat="CombinedAvg" value="112"/></Build>');
   const { stats } = parsePobXml(xml);
   assert.deepEqual([stats.combinedDps, stats.averageHit], [84, 0]);
+});
+
+test('polish preserves ordinary comparisons and catches actionable cautions after a semicolon', () => {
+  for (const answer of ['Use the Omen of Amelioration, not the Omen of Sanctification.',
+    'Use the Omen of Amelioration; avoid the Omen of Sanctification.',
+    'Use the Omen of Amelioration because the Omen of Sanctification does not work on Widowhail.']) {
+    assert.equal(guardAnswer({ answer }, 'How do I craft my Widowhail?').answer, answer);
+  }
+  for (const answer of ['Use the Omen of Amelioration; use the Omen of Sanctification on Widowhail.',
+    'While the Omen of Amelioration is active, use the Omen of Sanctification on Widowhail.']) {
+    assert.match(guardAnswer({ answer }, 'How do I craft my Widowhail?').answer, /Do not use the Omen on Widowhail/);
+  }
+  assert.match(guardAnswer({ answer: '**Refund +5 Strength**. Keep your armour.' },
+    'Can I refund +5 Strength on my build?', '', { refunds: [{ deficit: 5 }] }).answer, /Hold the refund/);
+  assert.equal(guardAnswer({ answer: 'I can open PoB2.' }, 'How is my damage?', '', { pobUnavailable: true }).answer,
+    'No Path of Building calculation was run for this answer.');
+});
+
+test('both Bleeding word orders find the base duration, and player KB rows omit citations', () => {
+  const kb = new KnowledgeBase(path.join(__dirname, '../kb'), path.join(isolated.root, 'unused-notes'));
+  for (const question of ['What is the base duration of Bleeding?', 'What is the base bleeding duration?']) {
+    const hits = kb.selectAutoAnswerHits(question);
+    assert.equal(hits[0].heading, 'Bleeding duration and damage');
+    assert.match(hits[0].body, /8 seconds[\s\S]*5 seconds/);
+  }
+  assert.ok(kb.listAll().every(row => !/^\s*Sources:/im.test(row.body)));
+});
+
+test('Ask uses the live scenario only as supplied, and never guesses a skill from an ordinary word', async () => {
+  const { askSnapshot } = require('../overlay/ask-pob');
+  let opts;
+  const cfg = { askAiUsePob: true };
+  const build = { characterName: 'Fixture Mage', rawXml: '<Fixture/>', configResistancePenalty: -60,
+    skills: [{ activeSkill: { name: 'Arc' } }, { enabled: false, activeSkill: { name: 'Spark' } }] };
+  const env = { getConfig: () => cfg, loadBuild: () => build, engine: {
+    getAvailability: () => ({ available: true }),
+    queryPobData: async (_xml, options) => { opts = options; return { ok: true, stats: { combinedDps: 80 } }; },
+  } };
+  for (const question of ['What is my build DPS?', 'What is my Spark DPS?']) {
+    await askSnapshot({ question, characterName: build.characterName }, env);
+    assert.equal(opts.selectedSkillGroups, undefined);
+    assert.equal(opts.campaignAct, undefined, 'an unset imported default is not evidence of Endgame');
+  }
+  await askSnapshot({ question: 'How much damage does my Arc do?', characterName: build.characterName }, env);
+  assert.deepEqual(opts.selectedSkillGroups, ['Arc']);
+});
+
+test('Boss Directory shows the Blind Beast rune, never the unrelated Renly quest reward', () => {
+  const zones = require('../kb/campaign_zones.json').zones;
+  const isle = zones.find(zone => zone.name === 'Isle of Kin');
+  assert.equal(isle.bossTips.dropRewardIds[0], isle.rewards.find(reward => /Blank Greater Rune/.test(reward.reward)).id);
+  const renly = zones.find(zone => zone.name === 'Ogham Village').rewards.find(reward => reward.id === 'a1_salvage_bench');
+  assert.equal(renly.notFromBoss, true);
 });

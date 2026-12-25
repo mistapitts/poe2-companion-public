@@ -319,6 +319,8 @@ function withoutCorrectedNotes(hits, sections) {
   return hits.filter((note) => !isCorrected(note));
 }
 
+const stripSourceLines = text => String(text || '').replace(/^[ \t]*(?:[-*]\s+)?(?:\*\*)?Sources:(?:\*\*)?[^\r\n]*(?:\r?\n|$)/gim, '').trim();
+
 class KnowledgeBase {
   constructor(kbDir, personalNotesPath = null) {
     this.kbDir = path.resolve(kbDir);
@@ -425,7 +427,7 @@ class KnowledgeBase {
 
   listAll() {
     this._readPersonalNotesIfNeeded();
-    return this.sections.map((s) => ({ ...s }));
+    return this.sections.map((s) => ({ ...s, body: stripSourceLines(s.body) }));
   }
 
   findByZone(zoneName) {
@@ -440,7 +442,7 @@ class KnowledgeBase {
       ? sec.zone.split(/[,;]/).some((part) => words(part) === zone)
       : words(sec.heading).includes(zone));
     const rank = (sec) => sec.sourceFile !== PERSONAL_FILE ? 2 : sec.sourceQuestionId ? 1 : 0;
-    return matches.reverse().sort((a, b) => rank(a) - rank(b));
+    return matches.reverse().sort((a, b) => rank(a) - rank(b)).map(s => ({ ...s, body: stripSourceLines(s.body) }));
   }
 
   // The browser searches literal parts of words. The coach uses separate relevance and coverage limits.
@@ -567,7 +569,7 @@ class KnowledgeBase {
     if (isLiveMarketOrGearAdvice) {
       return [];
     }
-    if (/^(?:what (?:is|was) (?:the )?)?(?:(?:base|default|normal) duration of bleeding|bleeding's (?:base|default|normal) duration)[?.!]*$/i.test(effectiveQuery)) {
+    if (/^(?:what (?:is|was) (?:the )?)?(?:(?:base|default|normal) duration of bleeding|(?:base|default|normal) bleeding duration|bleeding's (?:base|default|normal) duration)[?.!]*$/i.test(effectiveQuery)) {
       const base = this.sections.find(note => note.sourceFile === 'poe2_mechanics.md' && note.heading === 'Bleeding duration and damage');
       if (base) return [base];
     }
@@ -759,7 +761,7 @@ class KnowledgeBase {
 
   formatAutoAnswerResponse(hits, effectiveQuery) {
     if (!Array.isArray(hits) || !hits.length) return null;
-    const playerHits = hits.map(sec => ({ ...sec, body: sec.body.replace(/^[ \t]*Sources:[^\r\n]*(?:\r?\n|$)/gim, '').trim() }));
+    const playerHits = hits.map(sec => ({ ...sec, body: stripSourceLines(sec.body) }));
     const primary = playerHits[0];
     const answer = playerHits.length === 1
       ? `**From Your PoE2 Knowledge Base — ${primary.heading}**\n\n${primary.body}`
@@ -884,4 +886,4 @@ class KnowledgeBase {
   }
 }
 
-module.exports = { KnowledgeBase, atomicWriteText, sha256, extractActNumbers };
+module.exports = { KnowledgeBase, atomicWriteText, sha256, extractActNumbers, stripSourceLines };

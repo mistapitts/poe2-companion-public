@@ -1636,7 +1636,7 @@ class Poe2TradeClient {
       ['rune', extractTradeItemModLines(actual.runeMods)],
       ...AFFIX_ORIGINS.map(origin => [origin, affixes[origin]]),
     ];
-    const flags = ['corrupted', 'mirrored', 'sanctified', 'desecrated', 'fractured'].filter(key => actual[key] === true);
+    const flags = ['corrupted', 'mirrored', 'sanctified', 'desecrated', 'fractured'].filter(key => actual[key] === true || affixes[key]?.length > 0);
     const rawBlocks = [
       header.join('\n'),
       // Each in a section of its own: a property that the parser does not know must not cost the others.

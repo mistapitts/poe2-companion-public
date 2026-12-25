@@ -1,0 +1,14 @@
+{
+  "latestVersion": "1.3.29",
+  "releases": [
+    {
+      "version": "1.3.29",
+      "date": "2026-12-25",
+      "changes": [
+        "Use Revert to Previous Version in the Windows tray even if the overlay will not open.",
+        "Improved startup checks for the Zone Guide and overlay drawer.",
+        "Improved campaign tracking, Ask AI answers and Path of Building 2 calculations."
+      ]
+    }
+  ]
+}

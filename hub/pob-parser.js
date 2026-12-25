@@ -3,7 +3,7 @@ const zlib = require('zlib');
 const { redactText } = require('./privacy-sanitizer');
 const MAX_POB_XML_BYTES = 2 * 1024 * 1024;
 // Raise this whenever the same PoB2 XML reads differently: a saved build below it is read again from its own XML.
-const POB_PARSER_VERSION = 10;
+const POB_PARSER_VERSION = 11;
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
@@ -1407,22 +1407,9 @@ const LOCAL_IDOL_BOND = /^Other Idols socketed in this item gain the benefits of
 
 // PoB exports the socket names and a flattened list of rolled modifiers, not
 // which socket owns each line. Recognize the known Idol effects conservatively.
-const IDOL_BONDED = {
-  'snake idol': ['Remnants you create have #% increased effect', '#% increased Skill Speed while Shapeshifted'],
-  'primate idol': ['Remnants can be collected from #% further away', '#% increased Damage while Shapeshifted'],
-  'owl idol': ['#% increased effect of Archon Buffs on you', '#% increased Skill Speed while Shapeshifted'],
-  'cat idol': ['#% increased Charm Charges gained', '#% increased Critical Hit Chance while Shapeshifted'],
-  'wolf idol': ['#% reduced Magnitude of Bleeding on You', '#% increased Critical Hit Chance while Shapeshifted'],
-  'stag idol': ['Projectiles have #% chance for an additional Projectile when Forking', '#% increased Attack Damage while Shapeshifted'],
-  'boar idol': ['#% increased Warcry Cooldown Recovery Rate', '#% increased Life Regeneration rate while Shapeshifted'],
-  'bear idol': ['#% increased Reservation Efficiency of Companion Skills', '#% increased Attack Damage while Shapeshifted'],
-  'ox idol': ['#% chance for Damage of Enemies Hitting you to be Unlucky', '#% of Armour also applies to Elemental Damage while Shapeshifted'],
-  'rabbit idol': ['#% increased Quantity of Gold Dropped by Slain Enemies', 'Minions have #% increased Cooldown Recovery Rate for Command Skills'],
-  'panther idol': ['#% to Chaos Resistance', 'Minions have #% additional Physical Damage Reduction'],
-  'hawk idol': ['#% to Cold Resistance', '#% increased Attack Speed while your Companion is in your Presence'],
-  'stoat idol': ['#% to Lightning Resistance', '#% increased Damage while your Companion is in your Presence'],
-};
-const bondKey = line => line.toLowerCase().replace(/[+-]?\d+(?:\.\d+)?/g, '#').replace(/\s+/g, ' ').trim();
+const IDOL_BONDED = require('./pob-idol-bonded.json');
+const { readSavedOffense } = require('./pob-saved-offense');
+const bondKey = line => String(line).toLowerCase().replace(/\d+(?:\.\d+)?/g, '#').replace(/\s+/g, ' ').trim();
 
 function activeRuneItem(item, global) {
   if (global) return item;
@@ -1646,27 +1633,11 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   const mainSkillGroup = skills.find((s) => s.index === mainGroupIdx) || skills.find((s) => s.enabled && s.activeSkill.enabled) || skills[0] || null;
   const mainSkillName = mainSkillGroup?.displayLabel || mainSkillGroup?.activeSkill?.name || skillDpsBreakdown[0]?.name || 'Unknown Skill';
 
-  // Build normalized summary metrics directly from PoB2 calculations (avoid tiny/zero CombinedDPS masking TotalDPS!)
-  const pickPositive = (...vals) => {
-    for (const v of vals) {
-      const n = Number(v);
-      if (Number.isFinite(n) && n >= 1) return n;
-    }
-    for (const v of vals) {
-      const n = Number(v);
-      if (Number.isFinite(n) && n > 0) return n;
-    }
-    return 0;
-  };
-  const dot = pickPositive(stats.TotalDotDPS, minionStats.TotalDotDPS, stats.IgniteDPS, minionStats.IgniteDPS);
-  const directHit = pickPositive(stats.AverageDamage, stats.AverageHit, minionStats.AverageDamage, minionStats.AverageHit);
-  const combinedAvg = pickPositive(stats.CombinedAvg, minionStats.CombinedAvg);
-  const combined = pickPositive(stats.CombinedDPS, minionStats.CombinedDPS);
-  const hitDps = pickPositive(stats.TotalDPS, minionStats.TotalDPS);
-  // A CombinedAvg-only export represents hit damage, unless it is only carrying an ailment.
-  const usesAverage = !dot && combinedAvg > 0 && (!combined || (directHit > 0 && combined === directHit && hitDps > 0 && hitDps !== directHit));
-  const combinedDps = usesAverage ? 0 : Math.max(dot, pickPositive(combined, stats.FullDPS, hitDps + dot));
-  const averageHit = directHit || (usesAverage ? combinedAvg : 0);
+  // Keep the Public XML summary's separate DPS and average-hit fields.
+  const playerOffense = readSavedOffense(stats);
+  const offense = playerOffense.value > 0 ? playerOffense : readSavedOffense(minionStats);
+  const combinedDps = offense.usesAverage ? 0 : offense.rate;
+  const averageHit = offense.average;
   const totalEhp = Number(stats.TotalEHP || 0);
   const life = Number(stats.Life || 0);
   const es = Number(stats.EnergyShield || 0);

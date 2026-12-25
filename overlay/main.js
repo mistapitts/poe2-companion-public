@@ -64,6 +64,7 @@ const {
   formatHotkeyDisplay,
 } = require('./wasd-guard');
 const { createShortcutRegistry } = require('./shortcut-registry');
+const { createReleaseInstaller } = require('./tray-revert');
 
 const pobEngine = new Pob2HeadlessEngine();
 const clipboardIo = createClipboardIo({ clipboard, nativeImage });
@@ -181,6 +182,20 @@ let zonesOfLatestCharacter = []; // where it was in this login before the log ha
 let otherPlayersOfLogin = new Set(); // lower-case names the log showed that are not the player's
 let diagLog = null;
 let acceptedServicesStarted = false;
+let releaseStatus = '';
+const releaseInstaller = createReleaseInstaller({
+  currentVersion: () => app.getVersion(),
+  canUseSettings: () => acceptedServicesStarted && !shutdownInProgress,
+  dialog,
+  portable: () => Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+  setStatus: text => { releaseStatus = text; updateTrayStatusMenu(); },
+  makeTemp: () => fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-public-installer-')),
+  openBrowser: page => shell.openExternal(page),
+  openInstaller: closeAndOpenReleaseInstaller,
+});
+function revertTrayItem() {
+  return { label: 'Revert to Previous Version...', click: () => releaseInstaller.revertFromTray() };
+}
 let acceptedServicesStart = null;
 let legalWelcomeActive = false;
 let legalAcceptedThisLaunch = false;
@@ -1854,9 +1869,10 @@ function applyAutoStartSetting(enabled, refreshPath = false) {
 function updateTrayStatusMenu() {
   if (!tray) return;
   if (!acceptedServicesStarted) {
-    tray.setToolTip('PoE2 Companion - Review the welcome agreement');
+    tray.setToolTip(releaseStatus || 'PoE2 Companion - Review the welcome agreement');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Review Welcome Agreement', click: () => { if (legalWelcomeActive) showLegalWelcomeWindow(); } },
+      revertTrayItem(),
       { label: 'Quit PoE2 Companion', click: () => app.quit() },
     ]));
     return;
@@ -1868,11 +1884,11 @@ function updateTrayStatusMenu() {
   const statusLabel = isRunning
     ? '● Active — Path of Exile 2 Detected'
     : '○ Not Running — No Path of Exile 2 Window Detected';
-  tray.setToolTip(
+  tray.setToolTip(releaseStatus || (
     isRunning
       ? `PoE2 Companion v${app.getVersion()} — Active (Path of Exile 2 Running)`
       : `PoE2 Companion v${app.getVersion()} — Not Running (No Path of Exile 2 Window Detected)`
-  );
+  ));
 
   // Electron's hidden tray window can itself own foreground while the menu
   // is open. Its PID alone is never evidence that the game was in front.
@@ -1898,6 +1914,7 @@ function updateTrayStatusMenu() {
     { label: 'Starter Guide & Tutorial', click: fromTray(() => dispatchToRenderer('overlay:open-tutorial')) },
     { label: 'Settings', click: drawer('settings') },
     { type: 'separator' },
+    revertTrayItem(),
     {
       label: cfg.autoStartPending ? 'Auto-Start With Windows (Pending)' : 'Auto-Start With Windows (Idle Until PoE 2 Opens)',
       type: 'checkbox',
@@ -2650,6 +2667,8 @@ function registerAcceptedRuntimeIpc() {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
     return false;
   });
+  ipcMain.handle('overlay:install-public-update', (_e, version) => releaseInstaller.updateFromSettings(version));
+  ipcMain.handle('overlay:revert-public-release', () => releaseInstaller.revertFromSettings());
   ipcMain.handle('overlay:open-trade-url', async (_e, url) => {
     const cur = loadClientConfig();
     const pref = cur.tradeBrowser || 'system';
@@ -3132,22 +3151,47 @@ function abortShutdown() {
   shutdownInProgress = false;
   winInput.cancelShutdown();
   pobEngine.reopen();
-  const cfg = loadClientConfig();
-  registerPrimaryHotkeys(cfg);
-  if (!focusPollTimer) armFocusPoll(cfg);
+  if (acceptedServicesStarted) {
+    const cfg = loadClientConfig();
+    registerPrimaryHotkeys(cfg);
+    if (!focusPollTimer) armFocusPoll(cfg);
+  }
 }
 
-async function drainWorkersAndQuit() {
+async function drainWorkers() {
   const pobResult = await pobEngine.close();
   if (!pobResult?.workerExited) throw new Error('Worker exit unconfirmed.');
   if (!pobResult.profileRemoved) diagLog?.record('main', 'pob:profile-cleanup-unconfirmed');
-  const { clipboardRecoveryFailed } = await winInput.stopGracefully();
+  const { clipboardRecoveryFailed, forcedKill } = await winInput.stopGracefully();
   if (clipboardRecoveryFailed) {
     diagLog?.record('main', 'wininput:clipboard-recovery-unconfirmed');
     dialog.showErrorBox('Check your clipboard', 'PoE2 Companion could not confirm that your clipboard was put back after a chat command. It may hold the chat command instead of what you last copied, so copy your text or picture again before you paste.');
   }
+  return { forcedKill };
+}
+async function drainWorkersAndQuit() {
+  await drainWorkers();
   readyToQuit = true;
   app.quit();
+}
+
+async function closeAndOpenReleaseInstaller(file) {
+  if (shutdownInProgress) return { ok: false, error: 'PoE2 Companion is already closing. Nothing was installed.' };
+  beginShutdown();
+  try {
+    const { forcedKill } = await drainWorkers();
+    if (forcedKill) throw new Error('The Windows helper has not confirmed shutdown.');
+    configFile.flush();
+    if (configFile.hasPendingWrite()) throw new Error("Settings are not yet saved.");
+    const error = await shell.openPath(file);
+    if (error) throw new Error('The installer could not be opened. Nothing was installed.');
+    readyToQuit = true;
+    app.quit();
+    return { ok: true };
+  } catch {
+    abortShutdown();
+    return { ok: false, error: 'PoE2 Companion could not close its tools or open the installer. Nothing was installed.' };
+  }
 }
 
 app.on('before-quit', (event) => {

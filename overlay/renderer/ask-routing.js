@@ -22,9 +22,11 @@
 
   const STAT = /\b(?:stat\w*|armou?r|evasion|accuracy|hit chance|crit\w*|life|es|energy shield|mana|spirit|damage|dps|resist\w*|defen[cs]\w*|attribute\w*|strength|dexterity|intelligence|speed|block|ward|leech|regen\w*|effective hit pool|ehp)\b/i;
   const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: hit)? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
-  function isGeneralQuestion(question) {
-    return /^(?:where\b|who\b|(?:which|what)\s+(?:quest|vendor|boss)\b|how (?:do|can|could|should) i (?:dodge|beat|fight|defeat|kill|clear|avoid|counter|unlock|buy|find|get|obtain|claim|pick up)\b)/i.test(String(question || '').trim());
-  }
+  const SUBJECT = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:build|character))\b|\b(?:how much|how many|what)\b[^?]{0,65}\b(?:do i (?:have|do|deal)|am i (?:doing|dealing))\b|\bam i\b[^?]{0,45}\b(?:resist\w*|capped|overcapped)\b|\bwhat if i\b[^?]{0,55}\b(?:allocate|unallocate|swap|remove|equip|add)\b/i;
+  const needsCoachAdvice = q => /\bmy (?:build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
+    && /\b(?:faster|upgrad\w*|improve|avoid|survive|what should|where should|which|optimi[sz]\w*)\b/i.test(q);
+  const isGeneralQuestion = q => !SUBJECT.test(q)
+    && /^(?:where\b|who\b|(?:which|what)\s+(?:quest|vendor|boss)\b|how (?:do|can|could|should) i (?:dodge|beat|fight|defeat|kill|clear|avoid|counter|unlock|buy|find|get|obtain|claim|pick up)\b)/i.test(String(q || '').trim());
 
   function needsCharacterMath(question) {
     const q = String(question || '');
@@ -33,13 +35,11 @@
       && /\b(?:my|equipped|saved|imported)\b/i.test(q) && /\b(?:dps|total mana|total es|reserved spirit|average hit)\b/i.test(q)
       && !/\b(?:chain(?:s|ed|ing)?|ricochet|prefix|hypothetical|suppose|assuming)\b|\d+\s*%/i.test(q.replace(/\btemporal chains\b/gi, ''));
     if ((topic && !actualSkillStat) || /\b(?:recommend|optimi[sz]e|best build|what should i|should i (?:use|equip|take|swap)|upgrade my|build advice|how (?:do|can|could) i (?:get|gain|increase|improve|raise|stack) more)\b/i.test(q)) return false;
-    if (isGeneralQuestion(q)) return false;
-    const personal = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:character|build))\b/i.test(q)
-      || /\b(?:how much|how many|what)\b[^?]{0,65}\bdo i have\b/i.test(q);
-    return personal && (STAT.test(q) || /\b(?:simulat\w*|measure|what if|swap|allocate|unallocate)\b/i.test(q));
+    return !isGeneralQuestion(q) && !needsCoachAdvice(q) && SUBJECT.test(q) &&
+      (STAT.test(q) || /\b(?:average hit|simulat\w*|measure|what if|swap|allocate|unallocate|add|remove|equip|capped)\b/i.test(q));
   }
 
   const supportsSnapshot = question => needsCharacterMath(question) && SNAPSHOT_STAT.test(question) &&
     !/\b(?:swaps?|if i|equip|unallocate|remove|would|change|replace|ward|leech|regen\w*|enough)\b/i.test(question);
-  return { route, isGeneralQuestion, needsCharacterMath, supportsSnapshot };
+  return { route, isGeneralQuestion, needsCoachAdvice, needsCharacterMath, supportsSnapshot };
 });

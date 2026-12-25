@@ -111,7 +111,7 @@ test('RC16 a new character with the name of a deleted one starts from the beginn
   await openGuide(page, 'buffs');
   await tick(page, reward(page, COLD));
   await nextStep(page);
-  assert.equal(furthestAct(page), 'Act 6');
+  assert.equal(furthestAct(page), 'Endgame', 'a visit to the Refuge establishes Endgame before the character is replaced');
 
   const later = (line) => line.replace('10:00:00', '11:30:00');
   await logs(page, [login(), enter('The Riverbank'), levelUp('Hero', 2)].flat().map(later));

@@ -633,7 +633,7 @@ function displayBand(value, conversion) {
 function sameRarityAndState(target, candidate) {
   return candidate && lower(candidate.rarity) === lower(target.rarity) &&
     ['corrupted', 'mirrored', 'sanctified', 'fractured', 'desecrated'].every(key =>
-      typeof target[key] !== 'boolean' || typeof candidate[key] !== 'boolean' || target[key] === candidate[key]);
+      Boolean(target[key]) === Boolean(candidate[key]));
 }
 // Searches without a base restriction return other bases of the same class. Such a listing only says something about
 // the price of a rare item when it has all of the item's most valuable properties at a similar strength. The relaxed

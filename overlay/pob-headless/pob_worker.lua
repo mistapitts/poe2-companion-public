@@ -106,6 +106,7 @@ end
 local function extractSkillScore(out, showsAverage)
   out = out or {}
   local calcs = build and build.calcsTab
+  if showsAverage == nil then showsAverage = out._showAverage end
   if showsAverage == nil and calcs and out == calcs.mainOutput then
     local env = calcs.mainEnv
     local skill = env and env.player and env.player.mainSkill
@@ -113,12 +114,13 @@ local function extractSkillScore(out, showsAverage)
   end
   local function read(values, averageMode)
     local combined = num(values.CombinedDPS, 0)
-    local hit = num(values.AverageDamage, num(values.AverageHit, 0))
     local combinedAvg = num(values.CombinedAvg, 0)
+    local hit = math.max(num(values.AverageDamage, 0), averageMode and combinedAvg or 0)
+    if hit <= 0 then hit = num(values.AverageHit, 0) end
     local hitDps = num(values.TotalDPS, 0)
     local dot = num(values.TotalDotDPS, 0)
     -- A pure DoT such as Incinerate has no hit to average.
-    if hit <= 0 and dot > 0 then return math.max(combined, dot), 0, false end
+    if num(values.AverageDamage, 0) <= 0 and num(values.AverageHit, 0) <= 0 and dot > 0 then return math.max(combined, dot), 0, false end
     if averageMode then return 0, hit > 0 and hit or combinedAvg, true end
     -- CombinedDPS already includes DoT in DPS mode; never add the DoT again.
     local dps = combined > 0 and math.max(combined, dot) or hitDps + dot
@@ -130,6 +132,17 @@ local function extractSkillScore(out, showsAverage)
     if minionDps > 0 or rawAvg <= 0 then rawDps, rawAvg, averageMode = minionDps, minionAvg, minionAverageMode end
   end
   return { rawDps = rawDps, rawAvg = rawAvg, averageMode = averageMode }
+end
+
+local function miscCalculatorForSelectedSkill()
+  local average = extractSkillScore(build.calcsTab.mainOutput).averageMode
+  local calc, base = build.calcsTab:GetMiscCalculator()
+  base._showAverage = average
+  return function(...)
+    local result = calc(...)
+    if type(result) == "table" then result._showAverage = average end
+    return result
+  end, base
 end
 
 -- Consistent before/after single-skill delta on raw floats (falls back to AverageDamage cleanly for low-trigger Meta skills like Cast on Elemental Ailment -> Comet)
@@ -449,7 +462,7 @@ local function applyScenario(scenario, opts)
     resPen = num(opts.resistancePenalty, autoResPen)
   elseif campAct == 7 then
     resPen = -60
-  elseif wt == "campaign" and campAct >= 1 and campAct <= 6 then
+  elseif campAct >= 1 and campAct <= 6 then
     resPen = -10 * (campAct - 1)
   end
 
@@ -2528,6 +2541,9 @@ local function slotsForItem(entry, weaponSets, taken)
     elseif slot.parentSlot then
       local parentItem = itemsTab.items[slot.parentSlot.selItemId]
       usable = parentItem and slot.slotNum <= parentItem.jewelSocketCount
+    elseif slot.nodeId then
+      local active = build.calcsTab.mainEnv and build.calcsTab.mainEnv.allocNodes
+      usable = (active and active[tonumber(slot.nodeId)] ~= nil) or slot.shown()
     else
       usable = slot.weaponSet or slot.shown()
     end
@@ -2549,6 +2565,13 @@ local function slotsForItem(entry, weaponSets, taken)
     end
   end
   if nodeId then return {}, false end
+  if entry.item.type == "Jewel" and not number then
+    local empty = {}
+    for _, slot in ipairs(named) do
+      if slot.nodeId and not itemsTab.items[slot.selItemId] then table.insert(empty, slot) end
+    end
+    if #empty > 0 then return empty, true end
+  end
   if #named > 0 then return named, true end
   return others, false
 end
@@ -4581,7 +4604,7 @@ while true do
             local _, _, skillName = activateBestSubSkillForGroup(primaryGroup, named and named[primaryPos])
             local warnings = readPobWarnings()
             local mechanicProfile = buildMechanicProfile(build.calcsTab.mainOutput, req)
-            local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+            local calcFunc, calcBase = miscCalculatorForSelectedSkill()
             local supports = runSupportGemScan(calcFunc, calcBase, mechanicProfile)
             local treeData = runPassiveAndAnointScan(calcFunc, calcBase, req.focusTick or 4, req.includeAnoints ~= false, skillName)
             if treeData.anointProblem then
@@ -4612,7 +4635,7 @@ while true do
               if gIdx ~= activeGroupIdx or (pos ~= primaryPos and named and named[pos]) then
                 activateBestSubSkillForGroup(gIdx, named and named[pos])
                 local subProf = buildMechanicProfile(build.calcsTab.mainOutput, req)
-                local subCalc, subBase = build.calcsTab:GetMiscCalculator()
+                local subCalc, subBase = miscCalculatorForSelectedSkill()
                 local subSupps = runSupportGemScan(subCalc, subBase, subProf)
                 if subSupps.mainSkill ~= "" then
                   subSupps.socketGroupIndex = gIdx

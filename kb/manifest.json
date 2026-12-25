@@ -14,9 +14,9 @@
   "sha256": {
     "poe2_campaign_buffs.md": "25d3b029e223f1a7ec68d6d89120b164ece14fd6f5f78adddd45784fa1914cbb",
     "poe2_campaign_progression.md": "dd2bf879763ab83729256914a5f5d95b66b3becc51e7f441962307e706dd2115",
-    "poe2_mechanics.md": "0f8ccb424e8d8bed681f33f0bd227beacee428090c865b005bbf1ac178fc089e",
+    "poe2_mechanics.md": "bb74e12e77f9378214df785cdd1b5751e17306fc0ed06c2da3eb4ba7ade58075",
     "poe2_ask_mechanics.md": "31098d9a2469c1991aadedcb3afc0928bfa5c9964813db5e21bc8769134b8cbe",
-    "campaign_zones.json": "62fa8b883f393b8b12a6785b79d03918d067bf04e20a9a446403938424713c3e",
+    "campaign_zones.json": "b046745734c6e67bff1c43ec5d909933ed28aa5dd28d343799afd7ca06b85033",
     "campaign_master_reference.json": "116184e5fd00c0ccf225ebdc1ec428f1aa40089f68197de5997d4a496a9dbd3b"
   }
 }

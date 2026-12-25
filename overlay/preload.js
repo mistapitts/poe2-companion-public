@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   getLocalApiUrl: () => invoke('overlay:get-local-api-url'),
   getLocalApiToken: () => invoke('overlay:get-local-api-token'),
   openExternal: (url) => invoke('overlay:open-external', url),
+  installPublicUpdate: (version) => invoke('overlay:install-public-update', version),
+  revertPublicRelease: () => invoke('overlay:revert-public-release'),
   openTradeUrl: (url) => invoke('overlay:open-trade-url', url),
   getTradeBrowsers: () => invoke('overlay:get-trade-browsers'),
   openFolder: (dirPath) => invoke('overlay:open-folder', dirPath),

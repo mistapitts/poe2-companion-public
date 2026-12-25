@@ -8,6 +8,10 @@ A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraecl
 
 **Works 100% free with zero AI** (local Headless Path of Building 2, offline PoB2 math Upgrade Shopper blueprints & Trade search links, Price Check + Rare Auto-Pricer, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI & live Upgrade Shopper Trade listing enrichment via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
+## What’s new in 1.3.29
+- Revert to the previous stable version from the Windows tray, even when the overlay will not open.
+- Clearer campaign answers and more reliable character tracking and build calculations.
+
 ## What’s new in 1.3.28
 - The offline knowledge base now covers Patch 1.0.0c Hotfix 5, with verified campaign and mechanics notes.
 - Ask AI can use numbers calculated from your saved build by Path of Building 2. This is off by default and unavailable in Slim Mode. The build file stays on your PC; only the resulting numbers accompany the question.

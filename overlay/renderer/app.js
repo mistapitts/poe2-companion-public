@@ -640,7 +640,9 @@ function updateActiveProviderPill() {
 }
 
 // Every settings answer from the hub also lists the Agent Inbox folders that cannot be used right now.
-function applyHubSettings({ settings, agentInboxWarnings = [] }) {
+function applyHubSettings({ settings, agentInboxWarnings = [] } = {}) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
+  const warnings = Array.isArray(agentInboxWarnings) ? agentInboxWarnings : [];
   const previousLeague = state.hubSettings?.poe2League;
   state.hubSettings = settings;
   followSettingsLeague();
@@ -651,8 +653,8 @@ function applyHubSettings({ settings, agentInboxWarnings = [] }) {
   if ($('build-goal-mode-select')) $('build-goal-mode-select').value = settings.goalTriageMode || 'math';
   const box = $('agent-inbox-warnings');
   if (!box) return;
-  box.textContent = agentInboxWarnings.map((w) => w.message).join('\n');
-  box.classList.toggle('hidden', !agentInboxWarnings.length);
+  box.textContent = warnings.map(w => w?.message).filter(Boolean).join('\n');
+  box.classList.toggle('hidden', !box.textContent);
 }
 
 // Requests that read and save the settings can overlap. Saves go out one after the other, and what was read while a
@@ -1049,7 +1051,7 @@ function saveAutoCharacter(patch) {
 // Near the campaign boundary, use actual progress. A high-level character
 // can already be mapping when the companion first starts recording visits.
 function resistanceAct(character, progress, zoneAct) {
-  if (progress?.visitedZones?.includes('The Ziggurat Refuge') || Number(character?.level) >= 80) return 7;
+  if (actRank(character?.furthestAct) === 99 || progress?.visitedZones?.some(name => /\bziggurat refuge\b/i.test(name)) || Number(character?.level) >= 80) return 7;
   return Math.min(7, Math.max(actRank(zoneAct), actRank(character?.furthestAct)));
 }
 
@@ -1069,11 +1071,14 @@ function correctFurthestAct() {
   const previous = actRank(ch.furthestAct);
   const ranks = (getActiveCharProgress().visitedZones || []).filter((name) => !/\bhideout\b/i.test(name)).map((name) => {
     const zone = findCampaignZoneByName(name);
-    return zone ? actRank(zone.act) : previous === 99 ? 99 : 0;
+    return zone ? actRank(zone.progressAct || zone.act) : previous === 99 ? 99 : 0;
   });
   const reached = Math.max(0, ...ranks);
   if (reached > previous) noteReachedAct(reached === 99 ? 'Endgame' : reached);
-  else if (previous === 99 && reached > 0 && reached < 99) saveAutoCharacter({ furthestAct: `Act ${reached}` });
+  // Repair a legacy false label only when a lower-level character has known campaign visits and no Refuge/map evidence.
+  else if (previous === 99 && reached > 0 && reached < 99 && Number(ch.level) > 0 && Number(ch.level) < 65) {
+    saveAutoCharacter({ furthestAct: `Act ${reached}` });
+  }
 }
 
 // Only replay explicit choices made since this login. Older anonymous data might belong to another character.
@@ -1301,7 +1306,8 @@ function applyCharacterUpdate(update) {
   const sameCharacter = String(previous?.name || '').trim().toLowerCase() === String(ch.name).trim().toLowerCase();
   if (!sameCharacter || clearZone) clearZoneState();
   if (!sameCharacter || startedOver) {
-    state.autoCharacter = { ...ch, furthestAct: null };
+    state.autoCharacter = { ...ch, furthestAct: !previous?.name && !startedOver && ch.identityConfirmed === true &&
+      Number(ch.level) >= 65 && actRank(ch.furthestAct) === 99 ? 'Endgame' : null };
   } else {
     state.autoCharacter = { ...ch, furthestAct: actRank(previous?.furthestAct) > actRank(ch.furthestAct) ? previous.furthestAct : ch.furthestAct };
   }
@@ -1347,7 +1353,7 @@ function applyCharacterUpdate(update) {
 function recordZonesSinceLogin(names, includeProgress, recovery, owner = getActiveCharKey()) {
   const zones = (Array.isArray(names) ? names : []).map((name) => findCampaignZoneByName(name) || { name });
   if (!zones.length) return;
-  if (owner === getActiveCharKey()) for (const zone of zones) noteReachedAct(zone.act);
+  if (owner === getActiveCharKey()) for (const zone of zones) noteReachedAct(zone.progressAct || zone.act);
   const patch = { visitedZones: zones.map((zone) => zone.name) };
   if (includeProgress) {
     const saved = owner === getActiveCharKey() ? getActiveCharProgress() : state.clientConfig.characterProgress?.[owner] || {};
@@ -2299,7 +2305,7 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       }
     }
     applyHudLayout();
-    if (isOwnerPlaying()) noteReachedAct(state.currentZoneGuide?.act);
+    if (isOwnerPlaying()) noteReachedAct(state.currentZoneGuide?.progressAct || state.currentZoneGuide?.act);
     renderZoneGuideWidget();
     buildAdvisor?.onZoneChanged?.(zoneName);
   } catch { /* ignore */ }
@@ -4012,6 +4018,7 @@ function isCharacterBuildQuestion(q = '', askMath = false) {
   if (!s) return false;
   const routing = globalThis.POE2_ASK_ROUTING;
   if (routing?.isGeneralQuestion(s)) return false;
+  if (routing?.needsCoachAdvice?.(s)) return true;
   const personalMath = routing?.needsCharacterMath(s);
   if ((routing?.route(s) && !personalMath) || /\b(?:sanctification|widowhail|morior invictus|enhanced effectiveness)\b/.test(s)) return false;
   if (personalMath) return !(askMath && routing?.supportsSnapshot(s));
@@ -5266,7 +5273,7 @@ async function saveAiSettings() {
       ...AI_FEATURES.map(key => {
         const override = state.hubSettings?.aiFeatureOverrides?.[key];
         return chosenProvider === 'ollama' ? $('ai-ov-' + key + '-model').value
-          : (override?.provider || state.hubSettings.aiProvider) === 'ollama' ? override?.model : '';
+          : (override?.provider || state.hubSettings?.aiProvider) === 'ollama' ? override?.model : '';
       }),
       ...activeSeats.filter(slot => slot.provider === 'ollama').map(slot => slot.model),
     ];
@@ -5320,13 +5327,13 @@ async function saveAiSettings() {
     // Keep temporary Coach choices, but follow corrections to unedited seats.
     for (const [i, slot] of (state._inlineCouncilSlots || []).entries()) {
       const before = savedCouncil?.slots?.[i];
-      const after = state.hubSettings.modelCouncil?.slots?.[i];
+      const after = state.hubSettings?.modelCouncil?.slots?.[i];
       if (slot.provider === 'ollama' && before?.provider === 'ollama' && after
           && ollamaModelKey(slot.model) === ollamaModelKey(before.model)) slot.model = after.model;
     }
   }
   fillAiSetup({ reloadModels: false });
-  const { aiProvider, aiModel } = state.hubSettings;
+  const { aiProvider = '', aiModel = '' } = state.hubSettings || {};
   const skippedAddress = !serverEdited && server !== savedServer && isEditedAddress;
   const changedDefault = localDefaultWasActive && aiProvider === 'ollama' && !pickedDefault && catalog?.length && server === savedServer && previousDefault
     && !catalog.some(m => ollamaModelKey(m.id) === ollamaModelKey(previousDefault));
@@ -6288,6 +6295,9 @@ function splitRegexTokens(text = '') {
 // The builder takes over the picks of a saved regex, so that what it shows is also what "Save as Waystone Danger Filter"
 // saves. A regex it cannot take apart is only shown.
 function loadSavedRegex(regex) {
+  const original = String(regex || '');
+  regex = original.replace(/"!([^"]*)"/g, (_, rules) => '"!' + rules.split('|').map(rule =>
+    /^\s*minus maximum\s*$/i.test(rule) ? 'maximum player resistances' : rule).join('|') + '"');
   const toPicks = (part) => splitRegexTokens(part).map((token) => ({ label: token, token }));
   const inc = toPicks(/"([^!"][^"]*)"/.exec(regex)?.[1]);
   const exc = toPicks(/"!([^"]*)"/.exec(regex)?.[1]);
@@ -6296,6 +6306,7 @@ function loadSavedRegex(regex) {
   state.regexExc = isReadable ? exc : [];
   $('regex-limit-error').classList.add('hidden');
   renderRegexOutputAndChips(regex);
+  return regex;
 }
 
 function tryAddRegexToken(mode, item) {
@@ -6397,8 +6408,8 @@ function renderRegexCreator() {
     c.className = 'chip';
     c.innerHTML = `<button type="button" title="Copy this regex and load it into the builder">★ ${escapeHtml(fav.name)}</button><button type="button" class="regex-saved-remove" title="Remove this favorite">×</button>`;
     c.querySelector('button').onclick = async () => {
-      loadSavedRegex(fav.regex);
-      if (await copyText(fav.regex)) showToast('Saved Regex Copied', fav.name);
+      const currentRegex = loadSavedRegex(fav.regex);
+      if (await copyText(currentRegex)) showToast('Saved Regex Copied', fav.name);
     };
     c.querySelector('.regex-saved-remove').onclick = () => {
       const list = state.clientConfig?.savedRegexes || [];
@@ -6886,7 +6897,7 @@ async function init() {
     updateActiveProviderPill();
     syncInlineBuildCouncilControls();
     // With a direct API key no question goes to a folder, so there is nothing to act on.
-    const folderProblems = sRes.settings.aiMode === 'api' ? [] : (sRes.agentInboxWarnings || []);
+    const folderProblems = sRes.settings?.aiMode === 'api' ? [] : (sRes.agentInboxWarnings || []);
     if (folderProblems.length) {
       showToast('Agent Inbox Problem', `${folderProblems[0].message}${folderProblems.length > 1 ? ' Open AI Setup to see the other problems.' : ''}`);
     }
@@ -7579,7 +7590,7 @@ async function init() {
     for (const fk of AI_FEATURES) {
       const field = $('ai-ov-' + fk + '-model');
       const saved = state.hubSettings?.aiFeatureOverrides?.[fk];
-      field.value = restored && (saved?.provider || state.hubSettings.aiProvider) === 'ollama' ? saved?.model || '' : '';
+      field.value = restored && (saved?.provider || state.hubSettings?.aiProvider) === 'ollama' ? saved?.model || '' : '';
       clearEdits($('ai-direct-panel'), [field]);
     }
     for (const [i, slot] of (state._draftCouncilSlots || []).entries()) {
@@ -8358,7 +8369,7 @@ async function checkForPublicUpdates(manual = false) {
     }
     const rel = await res.json();
     const latestVersion = String(rel?.tag_name || '').replace(/^v/i, '').trim();
-    if (!latestVersion) {
+    if (!latestVersion || rel?.draft || rel?.prerelease || rel?.broken || rel?.yanked) {
       reportFailure('Update Check Unavailable', 'GitHub did not say which version is the latest. Try again later.');
       return;
     }
@@ -8434,9 +8445,23 @@ async function checkForPublicUpdates(manual = false) {
   $('update-dismiss-btn')?.addEventListener('click', () => {
     $('update-banner')?.classList.add('hidden');
   });
-  $('update-install-btn')?.addEventListener('click', () => {
-    openExternalLink(state.latestRelease?.releaseUrl || 'https://github.com/mistapitts/poe2-companion-public/releases/latest');
+  async function runReleaseAction(button, action) {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await action();
+      if (result && !result.ok && !result.cancelled) {
+        showToast(result.code === 'PORTABLE_COPY' ? 'Portable Copy' : 'Version Not Changed', result.error);
+      }
+    } catch { showToast('Version Not Changed', 'The release could not be opened. Try again later.'); }
+    finally { button.disabled = false; }
+  }
+  $('update-install-btn')?.addEventListener('click', event => {
+    const version = state.latestRelease?.latestVersion;
+    if (version) return runReleaseAction(event.currentTarget, () => api.installPublicUpdate(version));
   });
+  $('revert-public-release-btn')?.addEventListener('click', event =>
+    runReleaseAction(event.currentTarget, () => api.revertPublicRelease()));
   $('check-updates-now-btn').addEventListener('click', () => checkForPublicUpdates(true));
   checkForPublicUpdates(false);
   // Defensive failsafe: never allow an invisible transparent overlay to trap desktop clicks

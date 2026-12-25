@@ -85,7 +85,8 @@ const rules = [
 const { route, needsCharacterMath } = require('../overlay/renderer/ask-routing');
 
 const amazonQuestion = q => /\b(?:amazon|excess (?:attack )?hit)\b/i.test(q) && /\bcrit\w*|\baccuracy\b/i.test(q)
-  && /\b(?:why|discrep\w*|lower|drops?|differs?|difference|mismatch|doesn['\u2019]t match|not match|shows?|displayed|expected|from \d+%? to \d+)\b/i.test(q);
+  && /\b(?:my|mine|displayed|mismatch|discrep\w*|from \d+%? to \d+)\b/i.test(q)
+  && /\b(?:why|discrep\w*|lower|drops?|differs?|mismatch|doesn['\u2019]t match|not match|shows?|displayed|expected|from \d+%? to \d+)\b/i.test(q);
 function evidence(q, kb) {
   const topic = route(q);
   const notes = [];
@@ -116,30 +117,41 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     const add = value => String(value || '').includes(warning) ? value : [value, warning].filter(Boolean).join('\n\n');
     parsed = { ...parsed, answer: add(parsed.answer), ...(parsed.summary ? { summary: add(parsed.summary) } : {}) };
   };
-  if (checks.pobUnavailable && offer.test(output)) append('No Path of Building calculation was run for this answer.');
-  const sentences = advice.split(/(?<=[.!?])\s+|\n/);
+  if (checks.pobUnavailable && (offer.test(output) || !parsed.answer?.trim())) {
+    // Delete only complete false promises; preserve normal paragraphs, lists and skill advice.
+    const clean = value => typeof value !== 'string' ? value : value
+      .replace(/(^|(?<=[.!?][ \t]))(?:I can|I will|I['’]ll|Let me|Would you like me to) (?:run|use|open|check) (?:PoB2?|Path of Building(?: 2)?)(?: for you)?[.!?][ \t]*/gim, '$1').trimEnd();
+    parsed = { ...parsed, answer: clean(parsed.answer), summary: clean(parsed.summary) };
+    if (!parsed.answer?.trim() || offer.test([parsed.answer, parsed.summary].join(' '))) {
+      append('No Path of Building calculation was run for this answer.');
+    }
+  }
+  const sentences = advice.replace(/\bTL;DR\b/gi, 'TLDR').split(/;[ \t]*|(?<=[.!?])[ \t]+|\r?\n/);
   const sanctification = /\bOmen of Sanctification\b/i;
   const differentOmen = /\bOmen of (?!Sanctification\b)[\w-]+/i;
   const recommendsOmen = sentence => {
     // Normalize only the text being inspected, never the published markdown.
-    const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TL;DR:\s*)?/i, '');
-    if (!/^(?:yes[, ]+|you should |you can |i recommend (?:that you )?|then |next[:, ]+)?(?:use|buy|apply|activate|spend)\b/i.test(line)) return false;
-    if (differentOmen.test(line)) return false;
-    return sanctification.test(line) || (sanctification.test(q) && !differentOmen.test(q)
-      && /\b(?:the omen|(?:use|buy|apply|activate|spend)\s+it)\b/i.test(line));
+    const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
+    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|while [^,;]{1,70} is active,?\s+|you (?:should|can)\s+|i recommend (?:that you )?))*(?:use|buy|apply|activate|spend)\s+(.+)/i.exec(line);
+    if (!positive) return false;
+    const recommended = positive[1].split(/,\s*not\b|\b(?:instead of|rather than|but not|avoid|because|since|whereas|while|over|versus|vs\.?)\b/i, 1)[0];
+    return sanctification.test(recommended) || (!differentOmen.test(recommended) && sanctification.test(q) && !differentOmen.test(q)
+      && /^(?:the omen\b|it\b)/i.test(recommended));
   };
   const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
   const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
   const rarity = explicit || (!otherRarity.test(question) && /\b(?:my|this|the)\s+rare\s+(?!only)/i.test(question) ? 'rare' : '');
   if (sentences.some(recommendsOmen) && !sanctificationEligible(rarity, q + ' ' + advice)) {
-    append(/\bwidowhail\b/i.test(q + ' ' + advice)
+    const warning = /\bwidowhail\b/i.test(q + ' ' + advice)
       ? 'Do not use the Omen on Widowhail. Widowhail is Unique, and the Omen of Sanctification requires a Rare item.'
-      : 'Do not use the Omen unless you verify that this item is Rare. Unique, Magic and Normal items are ineligible.');
+      : 'Do not use the Omen unless you verify that this item is Rare. Unique, Magic and Normal items are ineligible.';
+    append(warning);
+    // The renderer speaks the correction from the guarded answer instead of the original TL;DR.
   }
 
   const personal = /\b(?:my|i|me|equipped|current|saved)\b/i.test(question);
   const recommendsDrop = sentences.some(sentence => {
-    const action = /^\s*(?:[-*]\s*|\d+[.)]\s*)?(?:yes[, ]+|you should |you can |i recommend (?:that you )?|then )?(?:refund|unallocate|remove|drop|respec)\s+(.+)/i.exec(sentence);
+    const action = /^\s*(?:[-*]\s*|\d+[.)]\s*)?(?:yes[, ]+|you should |you can |i recommend (?:that you )?|then )?(?:refund|unallocate|remove|drop|respec)\s+(.+)/i.exec(sentence.replace(/[*_\x60]/g, ''));
     return action && /(?:\b(?:enhanced effectiveness|(?:this|that|the|your|one)\s+(?:[\w+-]+\s+){0,5}(?:passive|node|point)\b)|(?<![\w+])\+\d+\s+(?:strength|dexterity|intelligence)\b)/i.test(action[1]);
   });
   const unsafe = checks.refunds?.some(r => r.deficit > 0 || r.estimate);

@@ -799,6 +799,7 @@
 
     for (const z of allZones || []) {
       if (!z.bossTips && !z.isEndgameBossMap) continue;
+      const bossRewards = new Set(z.bossTips?.dropRewardIds || []);
       const entry = {
         id: z.bossTips?.id || '',
         familyId: z.bossTips?.familyId || '',
@@ -813,7 +814,7 @@
         attacks: Array.isArray(z.bossTips?.attacks) ? z.bossTips.attacks.slice() : [],
         drops: [
           ...(z.chaseDrops || []),
-          ...(z.rewards || []).filter((r) => r.permanent && !r.notFromBoss).map((r) => `★ ${r.reward}`),
+          ...(z.rewards || []).filter(r => !r.notFromBoss && (r.permanent || bossRewards.has(r.id))).map(r => r.permanent ? `★ ${r.reward}` : r.reward),
         ],
         sources: Array.isArray(z.sources) ? z.sources.slice() : [],
         infoPending: Boolean(z.infoPending),

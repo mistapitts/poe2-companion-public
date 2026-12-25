@@ -1,7 +1,7 @@
 {
   "version": 2,
   "patch_tag": "1.0.0c-hf5",
-  "updatedAt": "2026-12-25T04:20:00Z",
+  "updatedAt": "2026-12-25T09:20:00Z",
   "zones": [
     {
       "name": "The Riverbank",
@@ -922,6 +922,7 @@
       "rewards": [
         {
           "id": "a1_salvage_bench",
+          "notFromBoss": true,
           "target": "Renly's Tools",
           "reward": "Unlocks Salvage Bench in town (Quality/Socket shards)",
           "permanent": true,
@@ -3234,7 +3235,8 @@
         "boss": "The Blind Beast",
         "damageType": "Physical / Lightning",
         "watchOut": "Physical & Lightning beast! Watch its lightning-infused ground fissures (initial crack → delayed detonation!), lunging leaps, and sulfur gas.",
-        "special": "Exchange the Blank Greater Rune with Dannig for a Greater Rune of your choice. This gives no permanent character bonus.",
+        "special": "This fight is optional for campaign progression.",
+        "dropRewardIds": ["a4_blind_beast_rune"],
         "id": "blind-beast-act4",
         "familyId": "blind-beast",
         "attacks": [
@@ -3258,6 +3260,7 @@
       },
       "rewards": [
         {
+          "id": "a4_blind_beast_rune",
           "target": "The Blind Beast (optional)",
           "reward": "Exchange the Blank Greater Rune with Dannig for a Greater Rune of your choice. This gives no permanent character bonus.",
           "permanent": false,
@@ -5465,6 +5468,7 @@
     {
       "name": "The Ziggurat Refuge",
       "act": 6,
+      "progressAct": "Endgame",
       "areaLevel": 65,
       "stepOrder": 60,
       "isTown": true,

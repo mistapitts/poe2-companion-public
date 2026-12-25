@@ -14,20 +14,34 @@ const TIERS = new Set(['auto', 'campaign', 't1-5', 't6-10', 't11-15', 't16+', 'p
 const GOALS = new Set(['balanced', 'mapping', 'bossing']);
 const pickInt = (value, max) => Number.isInteger(value) && value > 0 && value <= max ? value : undefined;
 
-function requestedSkill(question) {
-  const words = String(question || '').match(/\bmy\s+([\p{L}][\p{L}0-9'’ -]{0,46}?)\s+(?:dps|damage|average hit|(?:attack|cast) speed)\b/iu)?.[1]
-    || String(question || '').match(/\b(?:dps|damage|average hit|(?:attack|cast) speed)\s+(?:of|for|with)\s+(?:my\s+)?([\p{L}][\p{L}0-9'’ -]{0,46})(?=[?!.]|$)/iu)?.[1];
-  const name = words?.trim().replace(/^(?:(?:current|main|saved) )+(?=.)/i, '');
-  return name && !/^(?:current|total|combined|overall|main|saved|build|character|base|spell|attack|cast|fire|cold|lightning|physical|chaos|minion|melee|ranged)$/i.test(name) ? name : undefined;
+const normalized = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/[’]/g, "'");
+function requestedSkill(build, question) {
+  const groups = build.skills || require('../hub/pob-parser').parsePobXml(build.rawXml)?.skills || [];
+  const names = groups.filter(group => group?.enabled !== false).flatMap(group => [
+    group.activeSkill?.enabled !== false && !group.activeSkill?.isSupport ? group.activeSkill?.name : '',
+    ...(group.triggeredSkills || []),
+    ...(group.gems || []).filter(gem => gem?.enabled !== false && gem?.isSupport === false).map(gem => gem.name),
+  ]).filter(name => typeof name === 'string' && name.length < 100);
+  const text = normalized(question);
+  const stat = '(?:dps|damage|average hit|(?:attack|cast) speed|reserved spirit|crit(?:ical)?(?: (?:hit|strike))? (?:chance|damage|multiplier))';
+  for (const name of [...new Set(names)].sort((a, b) => b.length - a.length)) {
+    const token = normalized(name).replace(/[-[\]{}()*+?.,\\^$|#]/g, '\\$&');
+    const measured = new RegExp("(?:^|\\bmy\\s+|\\bfor\\s+|\\bwith\\s+)" + token + "(?:'s)?\\s+" + stat + "\\b"
+      + '|\\b' + stat + '\\s+(?:does my|for|of|with)\\s+(?:my\\s+)?' + token + '(?=\\s|[?!.]|$)', 'i');
+    if (measured.test(text)) return name;
+  }
+  return undefined;
 }
 
 function calculationOptions(build, fallback, context, question) {
   const number = pickInt(context?.campaignAct, 7) ?? pickInt(fallback?.campaignAct, 7);
   const waystoneTier = [context?.waystoneTier, fallback?.waystoneTier].find(value => TIERS.has(value)) || 'auto';
   const farmingGoal = [context?.farmingGoal, fallback?.farmingGoal].find(value => GOALS.has(value)) || 'balanced';
-  const campaignAct = number ?? (waystoneTier === 'auto' && build.configResistancePenalty === -60 ? 7 : undefined);
+  const savedPenalty = build.configResistancePenalty;
+  const importedAct = Number.isInteger(savedPenalty / 10) && savedPenalty > -60 && savedPenalty <= 0 ? 1 - savedPenalty / 10 : undefined;
+  const campaignAct = number ?? importedAct;
   const liveCharLevel = pickInt(context?.liveCharLevel, 100) ?? pickInt(fallback?.liveCharLevel, 100);
-  const skill = requestedSkill(question);
+  const skill = requestedSkill(build, question);
   const selectedSkillGroups = skill ? [skill] : (Array.isArray(context?.selectedSkillGroups) ? context.selectedSkillGroups : [])
     .filter(value => pickInt(value, 100) || (typeof value === 'string' && /^\d+$/.test(value) && pickInt(Number(value), 100))).slice(0, 4);
   return { waystoneTier, farmingGoal, campaignAct, liveCharLevel, ...(selectedSkillGroups?.length ? { selectedSkillGroups } : {}) };

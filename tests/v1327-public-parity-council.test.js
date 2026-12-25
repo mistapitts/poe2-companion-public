@@ -280,7 +280,7 @@ test('Public server /api/build/chat runs user-configured Model Council when useC
   }
 });
 
-test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base preservation, Arbiter fallback & version 1.3.28 sync', async (t) => {
+test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base preservation, Arbiter fallback & release version sync', async (t) => {
   const { resolveTradeStatFilter } = require('../hub/pob-parser');
   assert.equal(resolveTradeStatFilter('+60 Life/ES', null), null, 'Hybrid Life/ES must not resolve to pure Maximum Life');
 
@@ -324,6 +324,8 @@ test('Public Round 2 regressions: hybrid Life/ES filter, Runemastered base prese
 
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const html = fs.readFileSync(path.join(__dirname, '..', 'overlay', 'renderer', 'index.html'), 'utf8');
-  assert.equal(pkg.version, '1.3.28');
-  assert.match(html, /PoE2 Companion v1\.3\.28/);
+  const releaseNotes = require('../hub/changelog.json');
+  assert.equal(pkg.version, releaseNotes.latestVersion);
+  assert.equal(pkg.version, releaseNotes.releases[0].version);
+  assert.ok(html.includes('PoE2 Companion v' + pkg.version), 'the HTML fallback matches the packaged version');
 });
