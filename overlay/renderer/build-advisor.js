@@ -1588,14 +1588,16 @@
       pill.textContent = `✓ Live Local PoB2 Engine${ver} Ready ($0 AI · Read-Only)`;
     }
 
-    function detectCampaignContext() {
+    function detectCampaignContext(ps = bState.playstyle) {
       const live = bState.build ? getLiveCharForBuild() : state.autoCharacter;
       // The current zone says nothing about another character's build, nor about the last seen character
       // when it was entered before the log confirmed who is playing.
       const zoneApplies = !state.autoCharacter?.name || (Boolean(live) && !state.currentZoneUnconfirmed);
       const zoneName = zoneApplies ? String(state.currentZone || state.currentZoneGuide?.name || '').trim() : '';
       const lvl = Number(live?.level || bState.build?.level || 0);
-      if (/ziggurat refuge/i.test(zoneName) || (lvl >= 65 && /\bhideout\b/i.test(zoneName))) {
+      const tier = String(ps?.waystoneTier || 'auto').toLowerCase();
+      // Refuge is progression evidence; a level-65 hideout alone is only an Auto hint.
+      if (/ziggurat refuge/i.test(zoneName) || (tier === 'auto' && lvl >= 65 && /\bhideout\b/i.test(zoneName))) {
         return { inCampaign: false, actNum: 7, actLabel: '' };
       }
       const actRaw = zoneApplies ? state.currentZoneGuide?.act : undefined;
@@ -1617,7 +1619,7 @@
     function getEffectiveWaystoneTier(ps = bState.playstyle) {
       const raw = String(ps?.waystoneTier || 'auto').toLowerCase();
       if (raw !== 'auto') return raw;
-      return detectCampaignContext().inCampaign ? 'campaign' : 'auto';
+      return detectCampaignContext(ps).inCampaign ? 'campaign' : 'auto';
     }
 
     function getScenarioKey() {
@@ -1634,7 +1636,7 @@
     /** The campaign act PoB2 calculates for (0 = endgame), its resistance penalty, and the resistance to aim for. */
     function getResistanceContext(level, ps = bState.playstyle) {
       const tier = getEffectiveWaystoneTier(ps);
-      const { actNum } = detectCampaignContext();
+      const { actNum } = detectCampaignContext(ps);
       const actByLevel = ACT_START_LEVELS.filter((start) => level >= start).length + 1;
       const act = FIXED_ENEMY_LEVELS[tier] || actNum === 7 ? 7 : tier === 'campaign' && actNum ? actNum : actByLevel;
       return { act: act <= 6 ? act : 0, penalty: act > 1 ? -10 * (act - 1) : 0, target: [25, 40, 55][act - 1] || 75 };

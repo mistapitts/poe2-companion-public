@@ -1578,8 +1578,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     if (!item) continue;
     const slot = sla.name.replace(/^(Ring|Flask|Charm|Weapon)(\d)/i, '$1 $2');
     if (/jewel/i.test(slot)) {
-      seenJewelSockets.add(slot.match(/\d+$/)?.[0]);
-      jewels.push({ slot, ...item });
+      const nodeId = slot.match(/^(?:Tree\s+)?Jewel\s+(\d+)$/i)?.[1];
+      const seenId = nodeId || slot.match(/\d+$/)?.[0];
+      if (seenId) seenJewelSockets.add(seenId);
+      jewels.push({ slot: nodeId ? `Tree Jewel ${nodeId}` : slot, ...(nodeId ? { nodeId } : {}), ...item });
     } else if (/flask/i.test(slot)) {
       flasks.push({ slot, ...item });
     } else if (/charm/i.test(slot)) {

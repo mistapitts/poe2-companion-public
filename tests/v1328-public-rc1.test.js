@@ -1,5 +1,6 @@
 'use strict';
 
+require('./helpers/isolated-env');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -87,6 +88,10 @@ test('Fox Idol activates other idols on its own item, and Voices sockets are lis
   assert.equal(build.equipped.Boots.runes.length, 0);
   assert.ok(build.jewels.some(x => x.slot === 'Tree Jewel 99991'));
   assert.match(summarizeBuildForAi(build, null), /Tree Jewel 99991/);
+  for (const label of ['Jewel 99991', 'Tree Jewel 99991']) {
+    const legacy = parsePobXml(buildXml({ items: { [label]: jewel } }));
+    assert.deepEqual(legacy.jewels.map(({ slot, nodeId }) => [slot, nodeId]), [['Tree Jewel 99991', '99991']]);
+  }
 });
 
 test('redaction hides relocated and network homes without harming OneDrive masking or sibling names', () => {

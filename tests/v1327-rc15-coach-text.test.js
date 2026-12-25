@@ -221,6 +221,13 @@ test('RC15 Knowledge Base: a local answer holds the fact asked for, wherever the
     }
   }
   assert.deepEqual(wrong, []);
+  for (const zone of ['Isle of Kin', 'The Venom Crypts']) {
+    for (const q of ['Where do I get permanent maximum mana?', 'Which quest gives permanent maximum mana?']) {
+      assert.match(kb.selectAutoAnswerHits(q, { zone })[0]?.body || '', /Navali's Rest.*The Silent Hall.*Eye of Hinekora.*\+5%.*Maximum Mana/);
+    }
+    assert.match(kb.selectAutoAnswerHits('Where do I get permanent stun threshold?', { zone })[0]?.body || '', /Servi's Venom Draught.*25% Stun Threshold/);
+  }
+  assert.deepEqual(kb.selectAutoAnswerHits('Where do I get permanent stun threshold in Act 4?'), []);
   assert.match(kb.selectAutoAnswerHits('Where do I get permanent fire resistance?', { zone: 'Keth' })[0].body, /Blackjaw.*\+10% Fire Resistance/);
   assert.equal(kb.selectAutoAnswerHits('Where do I get permanent spirit?', { zone: 'Freythorn' })[0].zone.includes('Freythorn'), true, 'The nearest of several right answers');
   assert.deepEqual(kb.selectAutoAnswerHits('What permanent buffs are not in Act 1?'), []);

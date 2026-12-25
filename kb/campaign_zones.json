@@ -5482,16 +5482,7 @@
       "requiredObjective": "Endgame applies −60% to elemental resistances. Aim for 135% total per element to reach the normal 75% cap. Use the Map Device here to start the Atlas.",
       "nextZone": "The Jade Isles",
       "exitTip": "Endgame town hub (also accessible from your Hideout once unlocked).",
-      "rewards": [
-        {
-          "id": "a6_the_beast_sp",
-          "target": "Doryani (final Book of Specialisation)",
-          "reward": "+2 Weapon Set Passive Skill Points from the final book; only one claim for the Beast finale.",
-          "permanent": true,
-          "priority": "must-grab",
-          "weaponSetPoints": 2
-        }
-      ],
+      "rewards": [],
       "connectedZones": [
         "Nexus of Nightmare"
       ],

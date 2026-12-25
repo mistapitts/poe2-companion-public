@@ -2488,7 +2488,7 @@ local function readSlotName(slotRaw)
 end
 
 local function slotTitle(slot)
-  return slot.nodeId and "Tree Jewel " .. slot.nodeId or slot.slotName
+  return slot.nodeId and "Jewel " .. slot.nodeId or slot.slotName
 end
 
 -- 1 for a main hand and 2 for an off-hand. The jewel sockets of a weapon carry its weapon set too, but are no hand.
@@ -2501,7 +2501,8 @@ end
 local function slotsForItem(entry, weaponSets, taken)
   local itemsTab = build.itemsTab
   local number, weaponSet = readSlotName(entry.slot)
-  local nodeId = tonumber(trimmed(entry.slot):lower():match("^tree%s+jewel%s+(%d+)$"))
+  local slotText = trimmed(entry.slot):lower():gsub("^tree%s+", "")
+  local nodeId = tonumber(slotText:match("^jewel%s+(%d+)$"))
   local charmLimit = num(build.calcsTab.mainOutput.CharmLimit, 0)
   local setCount = itemsTab:GetWeaponSetCount(build.calcsTab.mainEnv.modDB)
   local named, others = {}, {}

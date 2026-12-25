@@ -598,6 +598,21 @@ class KnowledgeBase {
     const isAboutAnAct = queryActs.size > 0 && !/\bendgame\b/i.test(effectiveQuery);
     const topical = hits.filter((hit) => qualifies(hit) && !answersOppositeQuestion(effectiveQuery, hit) && !(isAboutAnAct && isEndgameNote(hit)) &&
       (inOneOfItsActs || queryActs.size !== 1 || holdsFactsForAct(facts, hit, [...queryActs][0])));
+    // The permanent campaign pickup is the answer to a location question, not
+    // a mechanic that can change the same stat (for example Chaos Inoculation).
+    const origin = effectiveQuery.match(/^(?:where (?:do|can|could) i (?:get|find|unlock)|which (?:quest|boss|encounter) (?:gives?|grants?)) (?:the )?permanent (max(?:imum)? mana|stun threshold)(?: (?:buff|bonus|reward))?(?: in act \w+)?[?.!]*$/i);
+    const soughtReward = origin && (/mana/i.test(origin[1])
+      ? { line: /\bNavali\b.*\bmaximum mana\b/i, act: '4' }
+      : { line: /\bServi\b.*\bstun threshold\b/i, act: '3' });
+    if (soughtReward && !topical.some(hit => hit.sourceFile === PERSONAL_FILE && holdsAnswer([hit]))) {
+      if (queryActs.size && !queryActs.has(soughtReward.act)) return [];
+      const reward = this.sections.filter(note => note.sourceFile === 'poe2_campaign_buffs.md'
+        && extractActNumbers(note.heading).has(soughtReward.act))
+        .map(note => ({ ...note, body: note.body.split('\n').filter(line => soughtReward.line.test(line)).join('\n') }))
+        .filter(note => note.body);
+      return reward;
+    }
+
     // Compare the actual reward lines across acts. Broad questions often
     // score incidental words in an unrelated section higher than the source.
     const rewardQuery = effectiveQuery.replace(/\bwithout (?:using |wearing )?(?:a |any )?charms?\b/gi, '');

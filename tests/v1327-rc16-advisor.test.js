@@ -1152,6 +1152,9 @@ test('Campaign Lab refreshes on first Refuge entry and retains endgame in a hide
   await page.receive('overlay:character-updated', { name: 'Hero', level: 65, className: 'Sorceress', identityConfirmed: true });
   const enterZone = zone => page.receive('overlay:zone-changed', { zone, initial: false, inSafeZone: true });
   await enterZone('Felled Hideout');
+  await page.choose('build-waystone-select', 'auto');
+  await refreshLab(page);
+  assert.equal(page.sent('pob:engine-lab-report').at(-1).campaignAct, 7, 'Auto uses the level-65 hideout hint');
   await page.choose('build-waystone-select', 'campaign');
   await refreshLab(page);
   const reports = () => page.sent('pob:engine-lab-report');
@@ -1163,6 +1166,9 @@ test('Campaign Lab refreshes on first Refuge entry and retains endgame in a hide
   await enterZone('Felled Hideout');
   await refreshLab(page);
   assert.equal(reports().at(-1).campaignAct, 7);
+  await page.choose('build-waystone-select', 'auto');
+  await refreshLab(page);
+  assert.equal(reports().at(-1).campaignAct, 7, 'Auto passes the endgame penalty marker after Refuge');
 });
 
 test('A partial local refresh still lets the saved Council send a Coach turn', async t => {

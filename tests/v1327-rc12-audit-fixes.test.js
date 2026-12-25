@@ -434,6 +434,8 @@ test('RC12 Packaging, CSP & Hygiene contracts: zero inline onclick, signing fail
   assert.equal(/Instant Replay Clipping/i.test(readmeSrc), false, 'README.md must not claim unimplemented Instant Replay Clipping');
   assert.match(privSrc, /%APPDATA%\\poe2-companion-public/);
   assert.match(contribSrc, /npm run build:helper/);
-  assert.match(noticesSrc, /Public Edition 1\.3\.27/);
+  const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const versionPattern = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(noticesSrc, new RegExp(`\\bPublic Edition ${versionPattern}(?=\\s|$)`));
   assert.match(signSrc, /ALLOW_UNSIGNED_DEV/);
 });

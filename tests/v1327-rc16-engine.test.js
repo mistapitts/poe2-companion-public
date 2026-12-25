@@ -490,10 +490,17 @@ test('RC16 engine: jewels and charms are tested in the sockets and charm slots t
     const xml = buildXml({ items: { 'Weapon 1': wand } });
     const refused = await pob.simulateItem(xml, { slot: 'Jewel', itemText: jewel });
     assert.deepEqual([refused.ok, refused.error], [false, 'Test Jewel, Emerald needs an allocated jewel socket that fits it.']);
-    const res = await pob.simulateItem(await withPassives(xml, ['Jewel Socket']), { slot: 'Jewel', itemText: jewel });
+    const withSocket = await withPassives(xml, ['Jewel Socket']);
+    const res = await pob.simulateItem(withSocket, { slot: 'Jewel', itemText: jewel });
     assert.equal(res.ok, true, res.error);
     assert.ok(res.dpsDeltaPct > 0, `${res.dpsDeltaPct}% DPS`);
-    assert.match(res.slot, /^Jewel /);
+    assert.match(res.slot, /^Jewel \d+$/);
+    for (const slot of [res.slot, 'Tree ' + res.slot]) {
+      const direct = await pob.simulateItem(withSocket, { slot, itemText: jewel });
+      assert.deepEqual([direct.ok, direct.slot], [true, res.slot], slot);
+    }
+    const wrong = await pob.simulateItem(withSocket, { slot: 'Tree Jewel 9999999', itemText: jewel });
+    assert.equal(wrong.ok, false, 'A missing named socket must not quietly pick another socket');
   });
   await t.test('charm', async () => {
     const belt = (count) => rare('Test Belt', 'Ornate Belt', ['+50 to maximum Life']).replace('Implicits: 0', `Implicits: 1\nHas ${count} Charm Slots`);

@@ -11,7 +11,7 @@ Sources: pob2:Modules/Build.lua:L83, pob2:Modules/Build.lua:L84, pob2:Modules/Bu
 Sources: pob2:TreeData/1_0/tree.json:L1/nodes/46213, pob2:TreeData/1_0/tree.json:L1/nodes/14354, pob2:TreeData/1_0/tree.json:L1/nodes/55625
 
 ## Maximum Life and Mana rewards
-- Candlemass’ Essence gives +20 maximum Life. Mysterious Vial gives 5% increased maximum Life and Eye of Hinekora gives 5% increased maximum Mana.
+- Candlemass’ Essence gives +20 maximum Life. Mysterious Vial gives 5% increased maximum Life and Navali's Rest in The Silent Hall (Eye of Hinekora, Act 4) gives 5% increased maximum Mana.
 
 Sources: pob2:TreeData/1_0/tree.json:L1/nodes/17386, pob2:TreeData/1_0/tree.json:L1/nodes/48343, pob2:TreeData/1_0/tree.json:L1/nodes/9654
 

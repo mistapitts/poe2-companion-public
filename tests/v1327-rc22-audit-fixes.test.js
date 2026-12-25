@@ -8,7 +8,7 @@ const { root, inboxDir } = require('./helpers/isolated-env');
 const { AgentInboxManager } = require('../hub/agent-inbox');
 const { fetchAvailableModels, callAiProvider } = require('../hub/providers');
 const { createLocalHubServer } = require('../hub/server');
-const { parsePobXml, getEffectiveActResistances, detectEquippedWeaponProfile, fitPlanToBudget, parseBudgetToTradeCap } = require('../hub/pob-parser');
+const { POB_PARSER_VERSION, parsePobXml, getEffectiveActResistances, detectEquippedWeaponProfile, fitPlanToBudget, parseBudgetToTradeCap } = require('../hub/pob-parser');
 const { parsePoe2Item, normalizeModTemplate } = require('../hub/item-parser');
 const { buildAutoPriceQuery, buildFallbackAutoPriceQuery } = require('../hub/rare-auto-pricer');
 const { Poe2TradeClient } = require('../hub/trade');
@@ -150,7 +150,8 @@ test('RC22 XML fallback scopes maximum resistances, transfers Forged in Flame an
   const app = await startMainApp(t);
   app.pobBridge.saveBuild({ ...parsePobXml(xml), rawXml: source, characterName: 'Hero', parserVersion: 7 });
   const updated = app.pobBridge.loadSavedBuild('Hero');
-  assert.equal(updated.parserVersion, 8);
+  assert.ok(POB_PARSER_VERSION > 7, 'The current parser supersedes the saved v7 build');
+  assert.equal(updated.parserVersion, POB_PARSER_VERSION);
   assert.equal(getEffectiveActResistances(updated).coldRes, 76);
 });
 
