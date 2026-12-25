@@ -326,7 +326,8 @@ test('RC12 P1-10, P1-14, P1-16, P2-05..P2-13, P2-19, P2-23..P2-27: Hub, AI guard
         explicitMods: ['+40% to Fire Resistance', '+80 to maximum Life'],
       },
     },
-    { rarity: 'Rare', itemClass: 'Belts', corrupted: false, mirrored: false },
+    // The sample is a fractured comparable. An unfractured target now refills with a matching listing.
+    { rarity: 'Rare', itemClass: 'Belts', corrupted: false, mirrored: false, fractured: true },
     { league: 'Conquerors of Wraeclast', payload: { query: { status: { option: 'securable' } } }, tradeUrl: 'https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast/q1' }
   );
   assert.equal(mapped?.amount, 3.5);
