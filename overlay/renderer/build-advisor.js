@@ -5316,7 +5316,7 @@
         if (res.queryType === 'gems') return `Found ${(res.results || []).length} PoB2 gems matching "${sr.query || ''}"`;
         if (res.queryType === 'nodes') return `Found ${(res.results || []).length} PoB2 tree nodes matching "${sr.query || ''}"`;
         if (res.queryType === 'uniques') return `Found ${(res.results || []).length} PoB2 uniques matching "${sr.query || ''}"`;
-        return `Read live PoB2 stats (DPS ${res.stats?.combinedDps || 0}, EHP ${res.stats?.totalEhp || 0})`;
+        return `Read live PoB2 stats (${res.stats?.primaryMetricLabel === 'Avg Hit' ? 'Average hit' : 'DPS'} ${res.stats?.combinedDps || 0}, EHP ${res.stats?.totalEhp || 0})`;
       }
       const damage = (metric, { fromZero, dpsDeltaPct }) => `${metric === 'Avg Hit' ? 'Average hit' : 'DPS'} ${fromZero ? 'from zero' : fmtDelta(dpsDeltaPct)}`;
       const per = Array.isArray(res.perSkill) && res.perSkill.length > 1
@@ -5579,13 +5579,21 @@
               } else if (!pobAvailable) {
                 simRes = { ok: false, kind, error: 'Local Path of Building 2 engine is not installed/available' };
               } else if (kind === 'query' && api.pobEngineQuery) {
+                const qType = simSchema.normalizeQueryType(sr.queryType);
+                const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() ? sr.exactSkill.trim() : '';
+                const singleSkillName = qType === 'skills' && Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length === 1 &&
+                  typeof sr.selectedSkillGroups[0] === 'string' && sr.selectedSkillGroups[0].trim() && !/^\d+$/.test(sr.selectedSkillGroups[0].trim())
+                  ? sr.selectedSkillGroups[0].trim()
+                  : '';
+                const exactSkill = explicitExact || singleSkillName;
                 const qRes = await api.pobEngineQuery({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,
-                  queryType: simSchema.normalizeQueryType(sr.queryType),
+                  queryType: qType,
                   query: typeof sr.query === 'string' ? sr.query : '',
                   limit: Number(sr.limit || 15),
                   selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                  ...(exactSkill ? { exactSkill } : {}),
                   supportOnly: Boolean(sr.supportOnly),
                   activeOnly: Boolean(sr.activeOnly),
                   allocatedOnly: Boolean(sr.allocatedOnly),

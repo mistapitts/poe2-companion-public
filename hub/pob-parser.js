@@ -1646,7 +1646,7 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
   }
   const passiveSet = new Set(passiveNodes);
   const ordinaryActive = id => passiveSet.has(id) && !VOICES_SOCKETS.includes(id);
-  const socketSources = [...jewels.filter(item => !item.nodeId || ordinaryActive(item.nodeId)), ...jewelSocketMap
+  const socketSources = [...jewels.filter(item => item.nodeId && ordinaryActive(item.nodeId)), ...jewelSocketMap
     .filter(row => ordinaryActive(row.nodeId)).map(row => itemsById.get(row.itemId)).filter(Boolean)];
   const grantedCount = socketSources.reduce((max, item) => /^Voices$/i.test(item.name) && /^Unique$/i.test(item.rarity)
     ? Math.max(max, ...(item.mods || []).map(line => Number(line.match(GRANTS_VOICES_SOCKETS)?.[1]) || 0)) : max, 0);
@@ -1733,7 +1733,6 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     const value = Number(stats[element + 'Resist']);
     const explicit = Number(stats[element + 'ResistMax']);
     if (Number.isFinite(explicit)) return Math.round(explicit);
-    if (Number.isFinite(value) && (Number(stats[element + 'ResistOverCap']) > 0 || value > 75)) return Math.round(value);
     const missing = Number(stats['Missing' + element + 'Resist']);
     if (Number.isFinite(missing + value)) return Math.round(value + missing);
     // Saved builds may omit the missing amount. Only unconditional, equipped modifiers are known here.
@@ -1744,7 +1743,10 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
       const type = (mod[2] || 'elemental').toLowerCase();
       if (type === 'elemental' || type === element.toLowerCase() || (type === 'fire' && allocatedHere('48537'))) bonus += Number(mod[1]); // Forged in Flame
     }
-    return bonus ? Math.min(90, 75 + bonus) : null;
+    const modCap = bonus ? Math.min(90, 75 + bonus) : null;
+    if (Number.isFinite(value) && Number(stats[element + 'ResistOverCap']) > 0) return Math.round(value);
+    if (Number.isFinite(value) && value > 75) return modCap && modCap > value ? modCap : Math.round(value);
+    return modCap;
   };
   const physMaxHit = Number(stats.PhysicalMaximumHitTaken || 0);
   const fireMaxHit = Number(stats.FireMaximumHitTaken || 0);
@@ -3093,7 +3095,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
     const savedSet = coachActiveWeaponSet(preferred ? { activeWeaponSet: build.activeWeaponSet, useSecondWeaponSet: build.useSecondWeaponSet } : build);
     const allowed = (preferred?.weaponSets || []).filter(set => set !== 3 || hasThirdWeaponSet(build));
     const activeSet = allowed.length && !allowed.includes(savedSet) ? allowed[0] : savedSet;
-    const bonded = hasBondedRunes(build);
+    const bonded = hasBondedRunes({ ...build, activeWeaponSet: activeSet, measuredWeaponSet: activeSet });
     for (const saved of slots) {
       const set = coachWeaponSet(saved.slot);
       if (set && set !== activeSet) {
@@ -4310,7 +4312,7 @@ function normalizeRecommendedMainSkills(rawList, build = null, currentSelectedLa
 }
 
 module.exports = {
-  activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet,
+  activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet, preferredWeaponSkillGroup,
   POB_PARSER_VERSION,
   isPob2BuildXml,
   hashCharacterName,

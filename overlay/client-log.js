@@ -228,12 +228,13 @@ const QUEST_DIALOGUE_RULES = [
   // Act 6: no individual dream establishes completion of either other dream.
   // These wild dialogue records were observed in the published 1.0 log study:
   // https://github.com/S-Borkowski/ExilePact2/blob/main/docs/quest-tracker/quest-tracker-research.md#acts-5-and-6-on-client-100
-  dialogueRule('The Hooded One', /\bfree her\b/i, ["Asala's Dream"], "Asala's Dream", 'Corrupted Expanse',
-    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterAsala_B1_Wild'),
-  dialogueRule('The Hooded One', /\buntether him\b/i, ["Doryani's Dream"], "Doryani's Dream", 'Corrupted Expanse',
-    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterDoryani_B1_Wild'),
-  dialogueRule('The Hooded One', /\bfree him\b/i, ["Tavakai's Dream"], "Tavakai's Dream", 'Corrupted Expanse',
-    ['All That Remains'], 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_AfterTavakai_B1_Wild'),
+  // These lines instruct the player to open a cocoon. They prove no rescue.
+  ...[["Asala's Dream", /\bfree her\b/i], ["Doryani's Dream", /\buntether him\b/i],
+    ["Tavakai's Dream", /\bfree him\b/i]].map(([zone, fragment]) => ({
+    ...dialogueRule('The Hooded One', fragment, [zone], 'All That Remains', zone, [],
+      'encounter', 'https://poe2db.tw/The_Hooded_One — Act 6 cocoon instructions'),
+    reason: 'Open the cocoon and speak to the rescued ally.', cocoonPending: true,
+  })),
   dialogueRule('The Hooded One', /\bFace her nightmare\b/i, ['Corrupted Expanse'], 'Corrupted Expanse', "Oriana's Dream",
     ACT6_DREAM_PREREQUISITES, 'complete', 'https://poe2db.tw/The_Hooded_One — Mentor_A6_OrianaDreamEntrance2_D1_Wild'),
   dialogueRule('The Hooded One', /\bwhat cost, Oriana\b/i, ["Oriana's Dream"], "Oriana's Dream", 'Domain of the Beast',
@@ -278,10 +279,14 @@ function parseQuestAndBuffEventLine(line, currentZone = '') {
   const dialogue = payload.slice(separator + 1).trim();
   for (const rule of QUEST_DIALOGUE_RULES) {
     if (!rule.allowedZones.some(zone => zone.toLowerCase() === zoneKey)) continue;
-    const matches = rule.re ? rule.re.test(payload) : speaker === rule.speaker && rule.fragment.test(dialogue);
+    const speakerMatches = speaker === rule.speaker ||
+      (rule.speaker === 'BlackJaw' && /^Blackjaw(?:, the Remnant)?$/i.test(speaker)) ||
+      (rule.speaker === 'Diamora, the Song of Death' && /^Diamora, (?:the )?Song of Death$/i.test(speaker));
+    const matches = rule.re ? rule.re.test(payload) : speakerMatches && rule.fragment.test(dialogue);
     if (matches) {
       return {
-        kind: 'quest-complete',
+        kind: rule.cocoonPending ? 'encounter' : 'quest-complete',
+        ...(rule.cocoonPending ? { cocoonPending: true } : {}),
         completedZone: rule.completedZone,
         nextZone: rule.nextZone,
         completedPrerequisites: [...rule.completedPrerequisites],

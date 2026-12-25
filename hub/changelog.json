@@ -1,6 +1,15 @@
 {
-  "latestVersion": "1.3.31",
+  "latestVersion": "1.3.32",
   "releases": [
+    {
+      "version": "1.3.32",
+      "date": "2026-12-25",
+      "changes": [
+        "Ask AI handles everyday damage questions, extra wording after a skill name, more minion skills, and permanent reward lookups more reliably, and rejects switched-off or missing skills instead of using another skill's numbers.",
+        "Triggered skills and Build Coach skill checks now measure the right damaging spell and label average hit correctly instead of showing a misleading zero or DPS label, and gem swap checks require matching gem names.",
+        "Raised maximum resistances, active swap-weapon Bonded bonuses, Must Keep protection in Local Agent Inbox, extra Spirit-reserving skills, sanctification warnings, Clan Relic answers, and Act 6 Dream cocoon tracking are all more accurate."
+      ]
+    },
     {
       "version": "1.3.31",
       "date": "2026-12-25",

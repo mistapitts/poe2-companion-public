@@ -537,9 +537,9 @@ class KnowledgeBase {
       .replace(/\b\+?10%\s+permanent fire resistance\b/i, 'permanent fire resistance');
     if (!effectiveQuery) return [];
     if (/^where\b[^?]{0,75}\b(?:sun|kabala) clan relic\b/i.test(effectiveQuery) &&
-        !/\b(?:not|except|instead)\b/i.test(effectiveQuery)) {
+        !/\b(?:not|except|instead|place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar)\b/i.test(effectiveQuery)) {
       const actRefs = parseActRefs(effectiveQuery);
-      if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has(2)))) {
+      if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has('2')))) {
         const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
           /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
         if (location) return [location];

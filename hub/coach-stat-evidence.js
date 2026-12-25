@@ -1,6 +1,6 @@
 'use strict';
 
-const { activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet } = require('./pob-parser');
+const { activeRuneItem, hasBondedRunes, coachWeaponSet, coachActiveWeaponSet, preferredWeaponSkillGroup, hasThirdWeaponSet } = require('./pob-parser');
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 function rowsOf(rows) {
@@ -22,7 +22,10 @@ function guardCoachStats(data, passiveNodes = []) {
       out[key] = guardCoachStats({ ...out[key], activeWeaponSet: out[key].activeWeaponSet ?? out.measuredWeaponSet ?? out.activeWeaponSet }, nodeIds);
     }
   }
-  const set = coachActiveWeaponSet(out);
+  const preferred = Array.isArray(out.skills) ? preferredWeaponSkillGroup(out) : null;
+  const savedSet = coachActiveWeaponSet(out);
+  const allowedSets = (preferred?.weaponSets || []).filter(num => num !== 3 || hasThirdWeaponSet({ ...out, passiveNodes: nodeIds }));
+  const set = allowedSets.length && !allowedSets.includes(savedSet) ? allowedSets[0] : savedSet;
   const rows = rowsOf(out.gear).concat(rowsOf(out.equipped), rowsOf(out.alternateWeaponGear));
   if (rows.length) {
     const gear = Object.create(null), alternate = Object.create(null);

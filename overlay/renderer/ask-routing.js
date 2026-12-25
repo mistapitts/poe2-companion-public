@@ -31,7 +31,7 @@
     return /\bmy (?:build|character|gear|weapon|passives?|tree|(?:next )?passive point)\b/i.test(q)
       && /\b(?:faster|upgrad\w*|improve|avoid|survive|what should|where should|which|optimi[sz]\w*)\b/i.test(q);
   };
-  const campaignOrVendor = /^(?:(?:which|what)\s+(?:quest|vendor)\b|(?:where|how)\s+(?:do|can|could|should)\s+i\s+get\s+(?:my\s+)?(?:\+?\d+%\s+)?permanent\s+(?:\+?\d+%\s+)?(?:(?:(?:maximum|max)\s+)?(?:mana|life|spirit|energy shield)|(?:(?:fire|cold|lightning|chaos|elemental|all|maximum|max)\s+){0,2}resistances?|stun threshold|movement speed|attributes?|strength|dexterity|intelligence|passive(?: skill)? points?|bonuses?|rewards?|buffs?)\b|where\s+(?:do|can|could|should)\s+i\s+(?:respec|refund|salvage|buy)\b)/i;
+  const campaignOrVendor = /^(?:(?:which|what)\s+(?:quest|vendor)\b|(?:where|how)\s+(?:do|can|could|should)\s+i\s+(?:get|obtain|unlock|claim|find)\s+(?:(?:my|the|a)\s+)?(?:\+?\d+%\s+)?permanent\s+(?:\+?\d+%\s+)?(?:(?:(?:maximum|max)\s+)?(?:mana|life|spirit|energy shield)|(?:(?:fire|cold|lightning|chaos|elemental|all|maximum|max)\s+){0,2}resistances?|stun threshold|movement speed|attributes?|strength|dexterity|intelligence|passive(?: skill)? points?|bonuses?|rewards?|buffs?)\b|where\s+(?:do|can|could|should)\s+i\s+(?:respec|refund|salvage|buy)\b)/i;
   const isGeneralQuestion = q => campaignOrVendor.test(String(q || '').trim()) || !SUBJECT.test(q)
       && /^(?:where\b|who\b|(?:which|what)\s+(?:quest|vendor|boss)\b|how (?:do|can|could|should) i (?:dodge|beat|fight|defeat|kill|clear|avoid|counter|unlock|buy|find|get|obtain|claim)\b)/i.test(String(q || '').trim());
 

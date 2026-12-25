@@ -8,6 +8,12 @@ A free community desktop overlay for **Path of Exile 2 (1.0 Conquerors of Wraecl
 
 **Works 100% free with zero AI** (local Headless Path of Building 2, offline PoB2 math Upgrade Shopper blueprints & Trade search links, Price Check + Rare Auto-Pricer, Acts 1–6 Zone/Boss Guide, Regex Creator, Economy Overview (Data via poe.ninja), and Trade Bar) — plus optional AI & live Upgrade Shopper Trade listing enrichment via your own **Local AI Agent Inbox (no API key needed)** or **Bring Your Own Key (Gemini, OpenAI, Claude, Grok, OpenRouter, or offline Ollama)**.
 
+## What’s new in 1.3.32
+
+- Ask AI answers everyday damage questions, skill questions with extra context, more minion skills, and permanent reward lookups more reliably, and avoids falling back to another skill when the named skill is turned off or missing.
+- Triggered spells and Build Coach skill checks now measure the right damaging spell, label average hit accurately, and require matching gem names when testing swaps.
+- Raised maximum resistances, swap-weapon Bonded bonuses, Must Keep protection in Local Agent Inbox, Spirit-reserving skill protection, sanctification warnings, Clan Relic lookups, Forgemaster's Bench notes, and Act 6 Dream cocoon tracking are all more reliable.
+
 ## What’s new in 1.3.31
 
 - Ask AI measures the named skill more reliably, including minions and triggered spells.

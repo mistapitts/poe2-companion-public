@@ -3,13 +3,23 @@
 const plain = value => typeof value === 'string' ? value.replace(/[*_\x60]/g, '').trim().slice(0, 100) : '';
 const key = value => plain(value).toLowerCase().replace(/\s+/g, ' ');
 const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
-const core = ['Archmage', 'Projected Mirage', 'Combat Frenzy', 'Blasphemy', 'Arctic Armour', 'Wind Dancer', 'Ghost Dance', 'Grim Feast'];
+const core = [
+  'Archmage', 'Projected Mirage', 'Combat Frenzy', 'Blasphemy', 'Arctic Armour', 'Wind Dancer', 'Ghost Dance', 'Grim Feast',
+  'Raging Spirits', 'Overwhelming Presence', 'Convalescence', 'Withering Presence', 'Scavenged Plating',
+];
 const removable = /^(?:drop|remove|replace|swap|disable|unequip|unreserve|turn off|toggle)$/i;
 const verb = '(?:get rid of|getting rid of|drop(?:ping)?|remov(?:e|ing)|replac(?:e|ing)|swap(?:ping)?|disabl(?:e|ing)|unequip(?:ping)?|unreserv(?:e|ing)|turn(?:ing)? off)';
 const protection = /\b(?:Persistent|Spirit|Aura|Trigger)\b/i;
 const gameSkills = require('./skill-level-types.json');
 // Some persistent gems have no reservation metadata in saved XML.
-const savedSpiritSkills = new Set(['archmage']);
+const savedSpiritSkills = new Set([
+  'archmage',
+  'raging spirits',
+  'overwhelming presence',
+  'convalescence',
+  'withering presence',
+  'scavenged plating',
+]);
 const catalog = () => ({
   has: name => Object.hasOwn(gameSkills, name),
   get: name => savedSpiritSkills.has(name) ? { type: 'Spirit' } : undefined,

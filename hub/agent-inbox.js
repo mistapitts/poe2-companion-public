@@ -911,7 +911,7 @@ class AgentInboxManager extends EventEmitter {
     if (feature === 'buildCoach') {
       // Do not treat an agent's claimed results as locally verified work.
       const check = require('./coach-trade-proof').checkCoachTradeOff({
-        answer: [answerText, summary].filter(Boolean).join('\n'), question: asked, build: q.coachTradeContext,
+        answer: [answerText, summary].filter(Boolean).join('\n'), question: asked, memory: q.question, build: q.coachTradeContext,
       });
       if (check.blocked) guarded = { answer: answerText + '\n\n' + check.caveat, summary: check.caveat };
     }

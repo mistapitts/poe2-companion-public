@@ -28,7 +28,8 @@ Tags: gloves, Perfect Orb of Transmutation, Perfect Orb of Augmentation, minimum
 Sources: pob2:Data/ModItem.lua:L934, ggg:0.3.0:L87, ggg:0.5.0:L585, ggg:trade:1008d425f483:L1, ggg:trade:8d4dcbcf454e:L1
 
 ## Forgemark and Omen of Whittling
-Tags: Forgemaster's Bench, fracture, Chaos Orb, unfinished mark, reveal
+Tags: Forgemaster's Bench, Reforging Bench, fracture, Chaos Orb, unfinished mark, reveal
+In PoE 2 1.0 the Forgemaster's Bench is the renamed former Reforging Bench.
 1. Separate unfinished marks from revealed fractures. Reveal first at the Forgemaster's Bench if you want the locked fracture. A revealed fractured modifier cannot be removed by Chaos with Whittling.
 2. Compare the modifier levels of removable modifiers. Whittling selects the lowest. Item level, tier number and roll value are different. Unfinished priority is unknown. A minimum level for a new roll says nothing about which old modifier is removed. Do not assume inherited level or protection.
 3. Activate Whittling, then hover with the Chaos Orb before clicking. Stop if the preview is missing, unclear or targets the wrong modifier. Other removable modifiers are at risk.

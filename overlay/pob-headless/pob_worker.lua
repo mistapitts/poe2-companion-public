@@ -3039,7 +3039,7 @@ local function findGemByName(nameStr, preferSupport)
   for _, gd in pairs(build.data.gems) do
     if gd and gd.grantedEffect then
       local gn = tostring(gd.name or ""):lower()
-      local nameScore = gn == targetLower and 100 or gemNameWithoutTier(gn) == targetLower and 70 or gn:find(targetLower, 1, true) and 0 or nil
+      local nameScore = gn == targetLower and 100 or gemNameWithoutTier(gn) == targetLower and 70 or nil
       if nameScore then
         -- Some skills exist twice: as a gem, and as a skill only an item grants.
         local isItemVariant = gd.grantedEffect.fromItem == true
@@ -3988,15 +3988,35 @@ local function exactQuerySkill(request)
           end
         end
         if choice then
-          local effect = group.displaySkillList[choice].activeEffect.grantedEffect
-          group.mainActiveSkill, group.mainActiveSkillCalcs = choice, choice
-          rebuildCalcs()
+          local picked = group.displaySkillList[choice]
+          local source = picked and picked.activeEffect and picked.activeEffect.srcInstance
+          local matchedTrigger = nil
+          local effect = picked and picked.activeEffect and picked.activeEffect.grantedEffect
+          if isTriggerGem(source) then
+            matchedTrigger = (source.gemData and source.gemData.name) or source.nameSpec or (effect and effect.name)
+            local _, bestIdx = activateBestSubSkillForGroup(index)
+            local bestDisplay = (group.displaySkillList or {})[bestIdx]
+            local bestEffect = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.grantedEffect
+            local bestSource = bestDisplay and bestDisplay.activeEffect and bestDisplay.activeEffect.srcInstance
+            if not bestEffect or isTriggerGem(bestSource) then return nil end
+            choice = bestIdx
+            effect = bestEffect
+          else
+            group.mainActiveSkill, group.mainActiveSkillCalcs = choice, choice
+            rebuildCalcs()
+          end
           local active = build.calcsTab.mainEnv.player.mainSkill
           local actual = active and active.activeEffect and active.activeEffect.grantedEffect
           if active and active.socketGroup == group and actual and actual.id == effect.id then
-            local out = extractOutput(build.calcsTab.mainOutput)
+            local score = extractSkillScore(build.calcsTab.mainOutput)
+            local metricLabel = (score.averageMode or (score.rawDps < 1.0 and score.rawAvg >= 1.0)) and "Avg Hit" or "DPS"
+            local out = extractOutput(build.calcsTab.mainOutput, metricLabel == "Avg Hit")
+            out.primaryMetricLabel = metricLabel
+            out.combinedDps = metricLabel == "Avg Hit" and round1(score.rawAvg) or round1(score.rawDps)
             return out, { socketGroupIndex = index, enabled = true, activeSkill = effect.name, measuredSkill = effect.name,
-              dps = out.primaryMetricLabel == "Avg Hit" and 0 or out.combinedDps,
+              matchedTrigger = matchedTrigger,
+              primaryMetricLabel = metricLabel,
+              dps = metricLabel == "Avg Hit" and 0 or out.combinedDps,
               averageDamage = out.averageDamage, speed = out.speed, manaCost = out.manaCost }
           end
         end
@@ -4019,7 +4039,7 @@ local function queryPobData(req)
     if exact and exact ~= "" then
       local _, skill = exactQuerySkill(exact)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
-      return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill }
+      return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
@@ -4170,12 +4190,13 @@ local function queryPobData(req)
     end
     return { ok = true, queryType = "uniques", query = req.query or "", matchCount = #results, results = takeBestMatches(results, limit) }
   else
-    local stats, measuredSkill
+    local stats, measuredSkill, matchedTrigger
     if exact and exact ~= "" then
       local skill
       stats, skill = exactQuerySkill(exact)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       measuredSkill = skill.measuredSkill
+      matchedTrigger = skill.matchedTrigger
     else
       local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
       if #targetGroups == 0 and #leftOut > 0 then return { ok = false, error = table.concat(leftOut, "; ") .. "." } end
@@ -4186,7 +4207,7 @@ local function queryPobData(req)
       local item = build.itemsTab.items[slotObj.selItemId]
       if item then equipped[slotName] = tostring(item.name or item.baseName or "Item") end
     end
-    return { ok = true, queryType = "stats", stats = stats, measuredSkill = measuredSkill, equipped = equipped }
+    return { ok = true, queryType = "stats", stats = stats, measuredSkill = measuredSkill, matchedTrigger = matchedTrigger, equipped = equipped }
   end
 end
 

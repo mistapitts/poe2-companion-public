@@ -29,6 +29,8 @@ const {
   parsePobXml,
   analyzeBuild,
   summarizeBuildForAi,
+  preferredWeaponSkillGroup,
+  coachActiveWeaponSet,
   formatShopperPlanForCoach,
   formatSimulationResultsForCoach,
   normalizeCoachAppFeedback,
@@ -3131,9 +3133,24 @@ function createLocalHubServer({
       const safeRound = Math.max(0, Math.min(2, Number(simRound || 0)));
       const isCiCoach = isChaosInoculationBuild(build, pobLab);
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiCoach, pobLab, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
-      const gearEvidence = guardCoachStats({ ...build, gear: build.equipped, equipped: undefined });
-      const snapshot = summarizeBuildForAi({ ...build, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
-        analysis, playstyle, pobLab);
+      const coachPlaystyle = playstyle
+        ? { ...playstyle, ...(playstyle.primarySkills?.length ? {} : { primarySkills: textList(selectedMainSkills) }) }
+        : { primarySkills: textList(selectedMainSkills) };
+      const preferredSkill = preferredWeaponSkillGroup(build, coachPlaystyle);
+      const savedCoachSet = coachActiveWeaponSet(preferredSkill ? { activeWeaponSet: build.activeWeaponSet, useSecondWeaponSet: build.useSecondWeaponSet } : build);
+      const allowedCoachSets = (preferredSkill?.weaponSets || []).filter(set => set !== 3 || hasThirdWeaponSet(build));
+      const activeCoachSet = allowedCoachSets.length && !allowedCoachSets.includes(savedCoachSet) ? allowedCoachSets[0] : savedCoachSet;
+      const gearEvidence = guardCoachStats({
+        ...build,
+        gear: build.equipped,
+        equipped: undefined,
+        activeWeaponSet: activeCoachSet,
+        measuredWeaponSet: activeCoachSet,
+        selectedMainSkills: textList(selectedMainSkills),
+        ...(coachPlaystyle?.selectedSkillGroups?.length ? { selectedSkillGroups: coachPlaystyle.selectedSkillGroups } : {}),
+      });
+      const snapshot = summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
+        analysis, coachPlaystyle, pobLab);
       const curatedLessons = coachLessonsForPrompt();
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
@@ -3320,10 +3337,13 @@ function createLocalHubServer({
             error: 'Your selected AI provider API key is missing or unavailable. Open Settings to configure your API key, or switch to Local Agent Inbox mode.',
           });
         }
+        const mustKeep = [characterMemory?.coreProfile?.mustKeep, playstyle?.mustKeep, build?.coreProfile?.mustKeep]
+          .find(value => typeof value === 'string' && value.trim()) || '';
         const queued = askAgent({
           feature: 'buildCoach',
           question: fullPrompt,
           coachTradeContext: { mainSkillName: build.mainSkillName,
+            ...(mustKeep ? { coreProfile: { mustKeep: mustKeep.slice(0, 400) } } : {}),
             selectedMainSkills: Array.isArray(selectedMainSkills) ? selectedMainSkills.slice(0, 12) : [],
             skills: (Array.isArray(build.skills) ? build.skills : []).slice(0, 100).map(group => ({
               activeSkill: group?.activeSkill?.name, enabled: group?.enabled !== false && group?.activeSkill?.enabled !== false,
