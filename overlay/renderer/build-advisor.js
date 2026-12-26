@@ -291,7 +291,8 @@
       if (banner) {
         if (running) {
           banner.classList.remove('hidden');
-          banner.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span><strong>Upgrade Shopper Running:</strong> ${esc(longText)}</span>`;
+          banner.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span><strong>Upgrade Shopper Running:</strong> ${esc(longText)}</span><button type="button" id="build-shopper-cancel-btn" class="btn btn-secondary btn-sm" style="margin-left:auto;">⏹ Cancel</button>`;
+          banner.querySelector('#build-shopper-cancel-btn')?.addEventListener('click', handleCancelShopper);
         } else {
           banner.classList.add('hidden');
           banner.textContent = '';
@@ -310,6 +311,7 @@
     function cancelActiveShopperUi() {
       shopperRunGen += 1;
       abortBuildRequests('/api/build/advise', '/api/trade/fetch-more');
+      stopListingChecks();
       bState.loadingPlan = false;
       bState.loadingPlanStage = '';
       bState.loadingPlanStartedAt = 0;
@@ -317,6 +319,18 @@
       stopShopperElapsedTimer();
       syncShopperGeneratingUi();
       $('build-advisor-status')?.classList.add('hidden');
+    }
+
+    function handleCancelShopper() {
+      cancelActiveShopperUi();
+      updateMainSkillGate();
+      returnToShownPlan();
+      const st = $('build-advisor-status');
+      if (st) {
+        st.textContent = 'Upgrade Shopper cancelled.';
+        st.classList.remove('hidden');
+      }
+      showToast('Upgrade Shopper cancelled.', 'No new plan was made. Any plan you already had is still here.');
     }
 
     /** Another build takes over: whatever was asked for the one before it ends here. */
@@ -1255,7 +1269,9 @@
       const previousGoal = bState.playstyle.farmingGoal;
       const saved = bState.memory?.playstyle;
       if (!saved) return;
+      const pending = bState.pendingManualPrefs || null;
       for (const key of ['farmingGoal', 'buttonComfort', 'deathPattern']) {
+        if (pending && Object.hasOwn(pending, key)) continue;
         if (Object.hasOwn(saved, key)) bState.playstyle[key] = saved[key];
       }
       if (previousGoal !== bState.playstyle.farmingGoal) {
@@ -1473,17 +1489,29 @@
       const playstyle = {};
       if (Object.hasOwn(coreProfilePatch, 'targetContent')) playstyle.farmingGoal = coreProfilePatch.targetContent;
       if (Object.hasOwn(coreProfilePatch, 'buttonComfort')) playstyle.buttonComfort = coreProfilePatch.buttonComfort;
+      const pending = (bState.pendingManualPrefs ||= {});
+      for (const [k, v] of Object.entries(playstyle)) {
+        pending[k] = v;
+        bState.playstyle[k] = v;
+      }
       const patch = completed
         ? { goalUpdate: { coreProfilePatch, expected, source: 'intake' } }
         : { playstyle, ...(Object.hasOwn(coreProfilePatch, 'targetContent') ? { coreProfile: { targetContent: coreProfilePatch.targetContent } } : {}) };
       const saved = await persistMemoryPatch(patch, character);
       if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return false;
-      if (!saved || (completed && !saved.goalChange?.applied && saved.goalChange?.reason !== 'unchanged')) {
+      if (!saved) {
+        renderCoachIntake();
+        showToast('Character Goals', 'Could not save that preference right now. Your selection is kept until it saves.');
+        return false;
+      }
+      if (completed && !saved.goalChange?.applied && saved.goalChange?.reason !== 'unchanged') {
+        for (const k of Object.keys(playstyle)) delete pending[k];
         syncSavedGoalControls();
         renderCoachIntake();
         showToast('Character Goals', 'Could not apply that preference. Your saved goals were kept.');
         return false;
       }
+      for (const k of Object.keys(playstyle)) delete pending[k];
       syncSavedGoalControls();
       if (!completed || saved.goalChange?.applied) goalUndo = null;
       if (intakeEditing && previousDraftMatches) {
@@ -5879,11 +5907,17 @@
         const pendingGoalUpdate = mayApply && coreProfilePatch
           ? { goalUpdate: { coreProfilePatch, expected: turnGoalExpected, source: 'coach' } } : {};
         const legacyStillCurrent = JSON.stringify(bState.memory?.playstyle || {}) === JSON.stringify(turnGoalExpected.playstyle);
+        const deathPatternPatch = mayApply && legacyPlaystylePatch.deathPattern &&
+          bState.memory?.playstyle?.deathPattern === turnGoalExpected.playstyle?.deathPattern
+          ? { deathPattern: legacyPlaystylePatch.deathPattern }
+          : null;
         unansweredQuestion = null;
         const saved = await persistMemoryPatch({
           ...latestTurnHistoryPatch(),
           expectedChatClearGen: turnPersistedClearGen,
-          ...(mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length ? { playstyle: legacyPlaystylePatch } : {}),
+          ...(mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length
+            ? { playstyle: legacyPlaystylePatch }
+            : (deathPatternPatch ? { playstyle: deathPatternPatch } : {})),
           ...pendingGoalUpdate,
         }, turnChar);
 
@@ -5899,9 +5933,13 @@
           } else {
             // A rejected compare-and-save leaves the disk unchanged. Keep the answer, using
             // the latest memory returned by the bridge, without replaying the rejected goal patch.
-            const answerSaved = await persistMemoryPatch(latestTurnHistoryPatch(), turnChar);
+            const keepDeathPattern = deathPatternPatch && saved?.goalChange?.reason === 'unchanged'
+              ? { playstyle: deathPatternPatch }
+              : {};
+            const answerSaved = await persistMemoryPatch({ ...latestTurnHistoryPatch(), ...keepDeathPattern }, turnChar);
             if (!isTurnCharLoaded()) return { ok: false, stale: true, reply: '', modelLabel: res.modelLabel || 'Build Coach' };
             isChatSaved = Boolean(answerSaved);
+            if (keepDeathPattern.playstyle && answerSaved) syncSavedGoalControls();
             if (saved?.goalChange?.reason === 'stale') {
               syncSavedGoalControls();
               showToast('Goals Already Changed', answerSaved ? 'Your newer saved goals were preserved. Build Coach’s answer was saved to your chat.' : 'Your newer saved goals were preserved. The answer could not be saved to disk.');
@@ -5909,7 +5947,7 @@
               showToast('Character Goals Not Confirmed', 'Could not confirm that Build Coach’s proposed change was saved.');
             }
           }
-        } else if (saved && mayApply && legacyStillCurrent && Object.keys(legacyPlaystylePatch).length) {
+        } else if (saved && mayApply && (legacyStillCurrent && Object.keys(legacyPlaystylePatch).length || deathPatternPatch)) {
           syncSavedGoalControls();
         }
         if (!isChatSaved) {
@@ -6187,12 +6225,7 @@
         if (pendingPasteIdentity && $('build-paste-input').value.trim() !== pendingPasteIdentity.code) setPasteIdentityQuestion(null);
       });
       $('build-open-saved-btn')?.addEventListener('click', () => loadSavedBuildIfAny({ byHand: true }));
-      $('build-cancel-plan-btn')?.addEventListener('click', () => {
-        cancelActiveShopperUi();
-        updateMainSkillGate();
-        returnToShownPlan();
-        showToast('Upgrade Shopper Stopped', 'No new plan was made. Any plan you already had is still here.');
-      });
+      $('build-cancel-plan-btn')?.addEventListener('click', handleCancelShopper);
 
       $('build-target-save-btn')?.addEventListener('click', handleSaveTargetBuild);
       $('build-target-clear-btn')?.addEventListener('click', async () => {
@@ -6518,9 +6551,12 @@
 
       // Playstyle Controls + Optional Slider
       $('build-waystone-select')?.addEventListener('change', async (e) => {
-        bState.playstyle.waystoneTier = e.target.value || 'auto';
+        const tier = e.target.value || 'auto';
+        bState.playstyle.waystoneTier = tier;
+        (bState.pendingManualPrefs ||= {}).waystoneTier = tier;
         bumpCalcRev();
-        await persistMemoryPatch({ playstyle: bState.playstyle });
+        const saved = await persistMemoryPatch({ playstyle: { waystoneTier: tier } });
+        if (saved) delete bState.pendingManualPrefs.waystoneTier;
         runLabAfterChange();
       });
       $('build-goal-select')?.addEventListener('change', async (e) => {
@@ -6532,8 +6568,11 @@
         await saveGuidanceGoalPatch({ buttonComfort: nextButtons });
       });
       $('build-trade-mode-select')?.addEventListener('change', async (e) => {
-        bState.playstyle.tradeMode = e.target.value || 'both';
-        await persistMemoryPatch({ playstyle: bState.playstyle });
+        const mode = e.target.value || 'both';
+        bState.playstyle.tradeMode = mode;
+        (bState.pendingManualPrefs ||= {}).tradeMode = mode;
+        const saved = await persistMemoryPatch({ playstyle: { tradeMode: mode } });
+        if (saved) delete bState.pendingManualPrefs.tradeMode;
         if (bState.aiPlan) {
           bState.tradeModeChangedNotice = bState.aiPlan._tradeMode !== bState.playstyle.tradeMode;
           renderInstantAnalysisAndPlan();
@@ -6542,11 +6581,14 @@
       });
       $('build-slider-auto-chk')?.addEventListener('change', async (e) => {
         const focusBefore = getEffectiveFocusTick();
-        bState.playstyle.sliderMode = e.target.checked ? 'auto' : 'manual';
+        const mode = e.target.checked ? 'auto' : 'manual';
+        bState.playstyle.sliderMode = mode;
+        (bState.pendingManualPrefs ||= {}).sliderMode = mode;
         syncPlaystyleControlsFromState();
         const hasFocusChanged = getEffectiveFocusTick() !== focusBefore;
         if (hasFocusChanged) bumpCalcRev();
-        await persistMemoryPatch({ playstyle: bState.playstyle });
+        const saved = await persistMemoryPatch({ playstyle: { sliderMode: mode } });
+        if (saved) delete bState.pendingManualPrefs.sliderMode;
         if (hasFocusChanged) runLabAfterChange();
       });
       $('build-focus-slider')?.addEventListener('input', (e) => {
@@ -6555,8 +6597,15 @@
         syncPlaystyleControlsFromState();
       });
       $('build-focus-slider')?.addEventListener('change', async () => {
+        const focusTick = bState.playstyle.focusTick;
+        (bState.pendingManualPrefs ||= {}).focusTick = focusTick;
+        (bState.pendingManualPrefs ||= {}).sliderMode = 'manual';
         bumpCalcRev();
-        await persistMemoryPatch({ playstyle: bState.playstyle });
+        const saved = await persistMemoryPatch({ playstyle: { focusTick, sliderMode: 'manual' } });
+        if (saved) {
+          delete bState.pendingManualPrefs.focusTick;
+          delete bState.pendingManualPrefs.sliderMode;
+        }
         runLabAfterChange();
       });
       $('build-budget-select')?.addEventListener('change', (e) => {

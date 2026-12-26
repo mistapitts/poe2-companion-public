@@ -107,7 +107,7 @@ if (!gotSingleInstanceLock) {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (legalWelcomeActive) showLegalWelcomeWindow();
-      else if (acceptedServicesStarted) dispatchToRenderer('overlay:open-drawer', { tab: 'ask' });
+      else if (acceptedServicesStarted) openDrawerWithGen('ask');
     }
   });
 }
@@ -141,6 +141,11 @@ let overlayOpenGen = 0;
 function nextOverlayOpenGen() {
   overlayOpenGen += 1;
   return overlayOpenGen;
+}
+function openDrawerWithGen(tab) {
+  newestOpenRequest += 1;
+  const openGen = nextOverlayOpenGen();
+  dispatchToRenderer('overlay:open-drawer', { tab, openGen });
 }
 
 function getOverlayHwndDecimal() {
@@ -874,7 +879,7 @@ function classifyPauseOcrResult(ocrResult, { pressesEscape = true, imageSize = n
   const pausedInfo = detectPoe2PausedFromOcrText(ocrResult, opts);
   if (pausedInfo.paused) return true;
   if (pausedInfo.uncertain) return 'unknown';
-  return pressesEscape && findOpenGamePanel(ocrText) ? 'panel-open' : false;
+  return pressesEscape && findOpenGamePanel(ocrResult, opts) ? 'panel-open' : false;
 }
 
 /** true, false, 'panel-open' if Escape would only close an open game panel, or 'unknown'. */
@@ -1061,7 +1066,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
     // The player went to another program meanwhile. This window must not take the keyboard from it. (The question about
     // screenshots is a window of the app itself, and the game need not be in front again after it.)
     if (identity && !hasAskedForConsent && await winInput.getForegroundPoe2Identity() !== identity) return;
-    if (shutdownInProgress || request !== newestOpenRequest) return;
+    if (shutdownInProgress || request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
     if (triggerKey && identity) trayOpenedOutsideGame = false;
     dispatchToRenderer('overlay:open-ask', {
       itemText,
@@ -1189,7 +1194,7 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   if (request !== newestOpenRequest || await isGameLeft()) return;
   const myOpenGen = nextOverlayOpenGen();
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
-  if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest) return;
+  if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
   if (fromHotkey && identity) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-price-check', {
     itemText,
@@ -1216,9 +1221,9 @@ async function openDrawerByHotkey() {
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   // The player left the game while its picture was read, so this window must not take the keyboard from another program.
   if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
-  if (shutdownInProgress || request !== newestOpenRequest) return;
+  if (shutdownInProgress || request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
   const inGame = identity || isPoe2GameTitle(await winInput.getActiveWindowTitle().catch(() => ''));
-  if (shutdownInProgress || request !== newestOpenRequest) return;
+  if (shutdownInProgress || request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
   if (inGame) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-drawer', { tab: 'kb', openGen: myOpenGen, gamePaused: pauseInfo.paused, inSafeZone: pauseInfo.inSafeZone, pauseReason: pauseInfo.reason });
 }
@@ -1990,7 +1995,7 @@ function updateTrayStatusMenu() {
     trayOpenedOutsideGame = owner !== 'game' && !gameBehindMenu;
     return action();
   };
-  const drawer = tab => fromTray(() => dispatchToRenderer('overlay:open-drawer', { tab }));
+  const drawer = tab => fromTray(() => openDrawerWithGen(tab));
   const menu = Menu.buildFromTemplate([
     { label: statusLabel, enabled: false },
     { type: 'separator' },
@@ -2080,7 +2085,7 @@ async function initializeAcceptedServices(cfg) {
       onBuildImported: (payload) => {
         dispatchToRenderer('overlay:pob-imported', payload);
         if (payload?.autoClosedPob && mainWindow && !mainWindow.isDestroyed()) {
-          dispatchToRenderer('overlay:open-drawer', { tab: 'build' });
+          openDrawerWithGen('build');
         }
       },
       onInstallProgress: (payload) => sendToRenderer('overlay:pob-install-progress', payload),
@@ -3141,7 +3146,7 @@ function registerAcceptedRuntimeIpc() {
   });
   ipcMain.handle('pob:load-memory', (_e, charName) => pobBridge.loadCharacterMemory(charName || ''));
   ipcMain.handle('pob:save-memory', (_e, { characterName, patch }) =>
-    pobBridge.saveCharacterMemory(characterName || '', patch || {})
+    pobBridge.saveCharacterMemoryAsync(characterName || '', patch || {})
   );
   ipcMain.handle('pob:engine-status', () => pobEngine.getAvailability());
   /** Works on the build that is sent along, else on the saved one of that character. */

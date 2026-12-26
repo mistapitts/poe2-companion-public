@@ -3989,16 +3989,32 @@ local function parseSkillGroupSelection(selected)
   return { indices = indices, names = names }
 end
 
+local function targetListContains(targetStr, needle)
+  if targetStr == needle then return true end
+  if targetStr and targetStr:find(",", 1, true) then
+    for part in targetStr:gmatch("[^,]+") do
+      if trimmed(part):lower() == needle then return true end
+    end
+  end
+  return false
+end
+
+local function groupAllowsWeaponSet(grp, ws)
+  if ws ~= 1 and ws ~= 2 and ws ~= 3 then return true end
+  if not grp then return false end
+  return grp["set" .. tostring(ws)] ~= false
+end
+
 -- Measure a specific enabled source, not whichever skill PoB2 selected
 -- as that group's damage headline. Its primary effect provides the gem alias.
-local function exactQuerySkill(request, selection)
+local function exactQuerySkill(request, selection, reqWeaponSet)
   local allowedGroups = selection and selection.indices or nil
   local target, tag, reqGroupIdx = requestedSkillName(request)
   local selectionGroupFilter = nil
   if not reqGroupIdx and selection and selection.names then
     for _, sName in ipairs(selection.names) do
       local sTarget, sTag, sGroupIdx = requestedSkillName(sName)
-      if sGroupIdx and sTarget == target and (not tag or not sTag or sTag == tag) then
+      if sGroupIdx and (targetListContains(sTarget, target) or (tag and sTag and sTag == tag)) then
         selectionGroupFilter = selectionGroupFilter or {}
         selectionGroupFilter[sGroupIdx] = true
       end
@@ -4007,7 +4023,7 @@ local function exactQuerySkill(request, selection)
   local saved = saveSkillSelectionState()
   local ok, stats, skill = pcall(function()
     for index, group in ipairs(build.skillsTab.socketGroupList or {}) do
-      if (not allowedGroups or allowedGroups[index]) and (not reqGroupIdx or index == reqGroupIdx) and (not selectionGroupFilter or selectionGroupFilter[index]) and group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
+      if (not allowedGroups or allowedGroups[index]) and (not reqGroupIdx or index == reqGroupIdx) and (not selectionGroupFilter or selectionGroupFilter[index]) and group.enabled ~= false and groupAllowsWeaponSet(group, reqWeaponSet) and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
         build.mainSocketGroup = index
         build.skillsTab:ProcessSocketGroup(group)
         rebuildCalcs()
@@ -4114,9 +4130,17 @@ local function queryPobData(req)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
-    local qGroupIdx = tonumber(qStr:match("%s*%(group%s+(%d+)%)%s*$"))
+    local qTarget, qTag, qGroupIdx = requestedSkillName(req.query or "")
     if qGroupIdx then
       qStr = qStr:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "")
+    end
+    local qTrigTag = nil
+    if qTarget and qTarget ~= "" and qTag and qTag ~= "" then
+      local hasArrow = qStr:find("→", 1, true) or qStr:find("->", 1, true)
+      if not hasArrow then
+        qStr = qTarget
+        qTrigTag = qTag
+      end
     end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
@@ -4140,7 +4164,11 @@ local function queryPobData(req)
     end
     pcall(function()
       for i, grp in ipairs(sgList) do
-        if (not qGroupIdx or i == qGroupIdx) and grp and grp.gemList and grp.gemList[1] then
+        local qTrigOk = not qTrigTag or (function()
+          local tg = triggerOf(grp, false)
+          return tg ~= nil and (matchesTrigger(tg, qTrigTag) or namedGemMatches(tg, qTrigTag))
+        end)()
+        if (not qGroupIdx or i == qGroupIdx) and qTrigOk and grp and grp.gemList and grp.gemList[1] then
           local indexHit = selection and selection.indices and selection.indices[i] or false
           local nameHitGem = nil
           if selection and selection.names then
@@ -4479,20 +4507,36 @@ local function queryPobData(req)
   else
     local savedWeaponSet = nil
     local reqWeaponSet = tonumber(req.weaponSet)
-    if (reqWeaponSet == 1 or reqWeaponSet == 2 or reqWeaponSet == 3) and build.itemsTab and build.itemsTab.activeItemSet then
-      local setCount = (build.itemsTab.GetWeaponSetCount and build.calcsTab and build.calcsTab.mainEnv and build.itemsTab:GetWeaponSetCount(build.calcsTab.mainEnv.modDB)) or 2
-      if reqWeaponSet <= setCount and build.itemsTab.activeItemSet.weaponSet ~= reqWeaponSet then
-        savedWeaponSet = build.itemsTab.activeItemSet.weaponSet
-        build.itemsTab.activeItemSet.weaponSet = reqWeaponSet
+    local activeWeaponSet = (build.itemsTab and build.itemsTab.activeItemSet and tonumber(build.itemsTab.activeItemSet.weaponSet))
+      or (build.calcsTab and build.calcsTab.mainEnv and tonumber(build.calcsTab.mainEnv.weaponSet))
+      or 1
+    local weaponSetCount = (build.itemsTab and build.itemsTab.GetWeaponSetCount and build.calcsTab and build.calcsTab.mainEnv and build.itemsTab:GetWeaponSetCount(build.calcsTab.mainEnv.modDB)) or 2
+    local weaponSetApplied = nil
+    local effectiveWeaponSet = nil
+    if reqWeaponSet == 1 or reqWeaponSet == 2 or reqWeaponSet == 3 then
+      if reqWeaponSet <= weaponSetCount and build.itemsTab and build.itemsTab.activeItemSet then
+        weaponSetApplied = true
+        effectiveWeaponSet = reqWeaponSet
+        if build.itemsTab.activeItemSet.weaponSet ~= reqWeaponSet then
+          savedWeaponSet = build.itemsTab.activeItemSet.weaponSet
+          build.itemsTab.activeItemSet.weaponSet = reqWeaponSet
+          activeWeaponSet = reqWeaponSet
+          pcall(rebuildCalcs)
+        end
+      else
+        weaponSetApplied = false
       end
     end
     local okStats, stats, measuredSkill, matchedTrigger = pcall(function()
       local outStats, outMeasured, outTrigger
       if exact and exact ~= "" then
         local skill
-        outStats, skill = exactQuerySkill(exact, selection)
-        if not skill and selection and selection.indices then
-          outStats, skill = exactQuerySkill(exact, nil)
+        outStats, skill = exactQuerySkill(exact, selection, effectiveWeaponSet)
+        if not skill and selection and selection.indices and not selection.names then
+          local hasExplicitSetFilter = effectiveWeaponSet ~= nil
+          if not hasExplicitSetFilter then
+            outStats, skill = exactQuerySkill(exact, nil, nil)
+          end
         end
         if not skill then return nil, "Requested skill is not enabled in this build" end
         outMeasured = skill.measuredSkill
@@ -4515,7 +4559,17 @@ local function queryPobData(req)
       local item = build.itemsTab.items[slotObj.selItemId]
       if item then equipped[slotName] = tostring(item.name or item.baseName or "Item") end
     end
-    return { ok = true, queryType = "stats", stats = stats, measuredSkill = measuredSkill, matchedTrigger = matchedTrigger, equipped = equipped }
+    return {
+      ok = true,
+      queryType = "stats",
+      stats = stats,
+      measuredSkill = measuredSkill,
+      matchedTrigger = matchedTrigger,
+      equipped = equipped,
+      activeWeaponSet = activeWeaponSet,
+      weaponSetCount = weaponSetCount,
+      weaponSetApplied = weaponSetApplied,
+    }
   end
 end
 

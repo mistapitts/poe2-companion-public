@@ -418,8 +418,11 @@ const GAME_PANEL_ROW_RE = new RegExp(`^(?:(?:${GAME_PANEL_TITLES.join('|').repla
  * The first game panel whose heading stands on a line of its own, or null. Windows often reads the heading after the
  * chat and after the item under the cursor, so what comes before it says nothing.
  */
-function findOpenGamePanel(ocrText) {
-  for (const row of String(ocrText || '').split(/\r?\n/)) {
+function findOpenGamePanel(ocrInput, options = {}) {
+  const rows = (ocrInput && typeof ocrInput === 'object')
+    ? normalizePauseOcrRows(ocrInput, options).kept
+    : String(ocrInput || '').split(/\r?\n/);
+  for (const row of rows) {
     const heading = stripEdgeMarks(row);
     // The game writes its headings with capitals; "stash" or "my stash" in small letters is somebody's sentence.
     if (/^[A-Z]/.test(heading) && GAME_PANEL_ROW_RE.test(heading.toUpperCase())) return heading.toUpperCase();

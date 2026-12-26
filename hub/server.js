@@ -1683,6 +1683,7 @@ function createLocalHubServer({
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
       const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
+      signal.throwIfAborted();
       if (targetBuildInfo?.kind === 'invalid') {
         return res.status(400).json({ ok: false, error: `Your target guide cannot be used. ${targetBuildInfo.error} To shop without a guide, clear it with ✕ next to Link.` });
       }
@@ -1897,6 +1898,7 @@ function createLocalHubServer({
         fetchImpl,
         signal,
       });
+      signal.throwIfAborted();
       if (raw.refused) throw new Error(`${activeProvider} (${activeModel || 'default'}) refused to make a shopping plan. Another model may answer.`);
       let plan = readJsonReply(raw.text);
       /** Wanted stats as a list. An AI also writes them as one text or object, with another key for the text, and "30%" as a minimum. */
@@ -2233,6 +2235,7 @@ function createLocalHubServer({
         }
       }
 
+      if (signal.aborted) return;
       res.json({
         ok: true,
         mode: 'byok-build-advisor',

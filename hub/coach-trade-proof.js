@@ -83,15 +83,17 @@ function affectedSkills(lookups, memory, build) {
   })() : [];
   const normalizeMustKeepPart = value => plain(value)
     .replace(/[’‘]/g, "'")
-    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep(?:\s+using)?|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
+    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:(?:really|definitely|always|just)\s+)?(?:want|would like|need)\s+to\s+keep(?:\s+using)?|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
     .replace(/^coc\s*-\s*/i, '')
-    .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
+    .replace(/(?:\s*[-–—:]\s+|\s+)(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const possessiveStatSuffixRe = /'s\s+(?:(?:boss|clear|single[- ]target)\s+)?(?:damage|dps|clear(?:ing)?|hits?|speed|cast\s+speed|attack\s+speed|chain(?:\s+count)?|freeze|ignite|shock|chill|poison|bleed|impale|burn|radius|range|area|mana|cost|spirit|projectiles?|proj|bolts?|beams?|waves?|explosions?|crit(?:ical)?|setup|build|scaling|procs?|triggers?|duration|aoe|links?|gems?|uptime|feel|playstyle|single[- ]target|cooldown|cd|effect|buff|debuff|stacks?|dot)\b.*$/i;
+  const statWordList = '(?:(?:boss|clear|single[- ]target)\\s+)?(?:damage|dps|clear(?:ing)?|hits?|speed|cast\\s+speed|attack\\s+speed|chain(?:\\s+count)?|freeze|ignite|shock|chill|poison|bleed|impale|burn|radius|range|area|mana|cost|spirit|projectiles?|proj|bolts?|beams?|waves?|explosions?|crit(?:ical)?|setup|build|scaling|procs?|triggers?|duration|aoe|links?|gems?|uptime|feel|playstyle|single[- ]target|cooldown|cd|effect|buff|debuff|stacks?|dot)';
+  const possessiveStatSuffixRe = new RegExp(`^([\\w' -]{2,60})'s\\s+${statWordList}\\b.*$`, 'i');
+  const trailingStatRe = new RegExp(`^([\\w' -]{2,60})\\s+${statWordList}$`, 'i');
   const choices = [...activeMustKeepLines, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string');
   for (const choice of choices) {
     const cleanedChoice = choice.replace(/[’‘]/g, "'").replace(/\([^)]{0,120}\)/g, ' ');
@@ -108,10 +110,26 @@ function affectedSkills(lookups, memory, build) {
         hard.add(key(rawName));
         continue;
       }
+      const statPossMatch = possessiveStatSuffixRe.exec(rawName);
+      if (statPossMatch) {
+        const stem = statPossMatch[1].trim();
+        add(stem);
+        hard.add(key(stem));
+        continue;
+      }
+      const trailingStatMatch = trailingStatRe.exec(rawName);
+      if (trailingStatMatch) {
+        const stem = trailingStatMatch[1].trim();
+        if (skills.has(key(stem)) || catalog().has(key(stem)) || /'s\b/i.test(stem)) {
+          add(stem);
+          hard.add(key(stem));
+          continue;
+        }
+      }
       const stemMatch = /^([\w' -]{2,60}?)'s\s+\S/i.exec(rawName);
       if (stemMatch) {
         const stem = stemMatch[1].trim();
-        if (skills.has(key(stem)) || catalog().has(key(stem)) || possessiveStatSuffixRe.test(rawName)) {
+        if (skills.has(key(stem)) || catalog().has(key(stem))) {
           add(stem);
           hard.add(key(stem));
           continue;

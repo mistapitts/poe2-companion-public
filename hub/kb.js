@@ -545,9 +545,15 @@ class KnowledgeBase {
     const isHowFindRelic = /^how\b/i.test(effectiveQuery) &&
       !/^how\s+much\b/i.test(effectiveQuery) &&
       !/\b(?:rewards?)\b/i.test(effectiveQuery) &&
-      /\b(?:find|get|obtain|farm|pick\s*up|loot|locate)\b(?:\s+(?:both|either|each|all|the|a|an|my|your|act\s+2|two|2|sun|kabala|and|or|&|,)){0,8}\s+(?:sun|kabala)\b/i.test(effectiveQuery);
+      /\b(?:find|get|obtain|farm|pick\s*up|loot|locate)\b(?:\s+(?:both|either|each|all|the|a|an|my|your|act\s+2|two|2|sun|kabala|and|or|&|,)){0,8}\s+(?:sun|kabala|clan\s+relics?)\b/i.test(effectiveQuery);
+    const mentionsRelicTarget =
+      /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) ||
+      (/\b(?:both|two|2)\s+clan\s+relics?\b/i.test(effectiveQuery) && (/\bancient\s+vows?\b/i.test(effectiveQuery) || isFindRelic || isPlaceRelic)) ||
+      (/\bclan\s+relics?\b/i.test(effectiveQuery) && /\bancient\s+vows?\b/i.test(effectiveQuery) && (isFindRelic || isPlaceRelic));
+    const isBothRelicsQuery = /\b(?:both|two|2)\s+clan\s+relics?\b/i.test(effectiveQuery) ||
+      (/\bclan\s+relics?\b/i.test(effectiveQuery) && /\bancient\s+vows?\b/i.test(effectiveQuery));
     if ((/^where\b/i.test(effectiveQuery) || isHowPlaceRelic || isHowFindRelic) &&
-        /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) &&
+        mentionsRelicTarget &&
         !/\b(?:not|except|instead|beat|kill|fight|defeat|survive|delete|sell|trade|price|cost|worth)\b/i.test(effectiveQuery)) {
       const actRefs = parseActRefs(effectiveQuery);
       if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has('2')))) {
@@ -557,7 +563,7 @@ class KnowledgeBase {
           /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
         const progression = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
           /\bMedallion Altar near the Valley of the Titans waypoint\b/i.test(section.body));
-        if (isFindRelic && isPlaceRelic && location && rewards) {
+        if (isFindRelic && (isPlaceRelic || isBothRelicsQuery) && location && rewards) {
           return [{
             ...rewards,
             body: `- Drop locations: **Keth** for the **Kabala Clan Relic**, **Bone Pits** for the **Sun Clan Relic** (Act 2).\n- Put the **Kabala Clan Relic** and **Sun Clan Relic** in the **Medallion Altar near the Valley of the Titans waypoint** (Act 2).\n${rewards.body}`,

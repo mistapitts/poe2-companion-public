@@ -124,14 +124,21 @@ function createFakeHelper(clipboard) {
       FOCUS_HANDOFF_STATE: '100:200|1',
       CAPTURE_PAUSE_OCR: async (arg) => {
         if (helper.foreground !== 'Path of Exile 2') return 'NOT_POE2_FOREGROUND';
+        const readFgId = () => (typeof helper.replies.POE_FOREGROUND_ID === 'function'
+          ? helper.replies.POE_FOREGROUND_ID()
+          : String(helper.replies.POE_FOREGROUND_ID || ''));
+        const expectedId = readFgId();
+        if (arg && arg !== expectedId) return 'NOT_POE2_FOREGROUND';
         const ocrReply = helper.replies.OCR_FILE;
         const rawOcr = await (typeof ocrReply === 'function' ? ocrReply('') : ocrReply);
         if (helper.foreground !== 'Path of Exile 2') return 'NOT_POE2_FOREGROUND';
+        if (arg && arg !== readFgId()) return 'NOT_POE2_FOREGROUND';
         if (rawOcr === 'OCR_UNAVAILABLE' || rawOcr === 'OCR_TIMEOUT' || rawOcr === 'OCR_ERROR') return rawOcr;
+        const id = arg && /^\d+:\d+$/.test(arg) ? arg : (expectedId || '100:200');
+        if (rawOcr === 'OCR_EMPTY') return `CAPTURE_OCR_EMPTY|${id}|1920x1080`;
         const text = typeof rawOcr === 'string' && rawOcr.startsWith('B64:')
           ? Buffer.from(rawOcr.slice(4), 'base64').toString('utf8')
           : String(rawOcr || '');
-        const id = arg && /^\d+:\d+$/.test(arg) ? arg : '100:200';
         const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
         if (!lines.length) return `CAPTURE_OCR_EMPTY|${id}|1920x1080`;
         const encoded = Buffer.from(lines.map((l) => (l.includes('\t') ? l : `-\t${l}`)).join('\n'), 'utf8').toString('base64');

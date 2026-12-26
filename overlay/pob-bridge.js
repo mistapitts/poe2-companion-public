@@ -273,9 +273,99 @@ function readLockRecord(lockPath) {
         createdAt: Number(parsed?.createdAt) || 0,
       };
     }
-    return { pid: Number(raw) || 0, token: '', createdAt: 0 };
+    return {
+      pid: Number(raw) || 0,
+      token: '',
+      createdAt: 0,
+    };
   } catch {
     return null;
+  }
+}
+
+function tryReapStaleMemoryLock(lock, rescue) {
+  let reaper;
+  try {
+    try {
+      reaper = fs.openSync(rescue, 'wx', 0o600);
+    } catch (reapErr) {
+      if (reapErr.code === 'EEXIST') {
+        try {
+          const rInfo = fs.statSync(rescue);
+          if (Date.now() - rInfo.mtimeMs > STALE_MEMORY_LOCK_MS) {
+            retryWhileHeld(() => fs.unlinkSync(rescue), 4, 20);
+          }
+        } catch { /* another writer already cleared rescue */ }
+      }
+      throw reapErr;
+    }
+    const info = fs.statSync(lock);
+    const rec = readLockRecord(lock);
+    const age = Date.now() - Math.min(info.mtimeMs, rec?.createdAt || info.mtimeMs);
+    const stale = age > STALE_MEMORY_LOCK_MS || (rec && isProcessDead(rec.pid));
+    if (stale) retryWhileHeld(() => fs.unlinkSync(lock), 4, 20);
+  } catch {
+    // Another writer owns or just released the lock.
+  } finally {
+    if (reaper !== undefined) {
+      try { fs.closeSync(reaper); } finally {
+        try { retryWhileHeld(() => fs.unlinkSync(rescue), 4, 20); } catch { /* next attempt recovers stale rescue */ }
+      }
+    }
+  }
+}
+
+function releaseMemoryLock(lock, ownerToken) {
+  try {
+    const current = readLockRecord(lock);
+    if (!current || !current.token || current.token === ownerToken) {
+      retryWhileHeld(() => fs.unlinkSync(lock), 4, 20);
+    }
+  } catch { /* preserve completed data */ }
+}
+
+function sleepAsync(ms) {
+  const wait = Math.max(1, Number(ms) || 1);
+  return new Promise((resolve) => setTimeout(resolve, wait));
+}
+
+async function withMemoryFileLockAsync(dir, action) {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, '.coach-memory.lock');
+  const rescue = `${lock}.reap`;
+  const ownerToken = crypto.randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() });
+  const assertLockOwned = () => {
+    const current = readLockRecord(lock);
+    if (!current || !current.token || current.token !== ownerToken) {
+      throw makeLockLostError();
+    }
+  };
+  let fd;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      break;
+    } catch (err) {
+      if (!LOCK_RETRY_CODES.has(err.code)) throw err;
+      if (err.code === 'EEXIST') tryReapStaleMemoryLock(lock, rescue);
+      await sleepAsync(20 + Math.min(80, attempt * 10));
+    }
+  }
+  if (fd === undefined) {
+    throw Object.assign(new Error('Another overlay window is saving character memory. Try again in a moment.'), { code: 'MEMORY_BUSY' });
+  }
+  try {
+    fs.writeFileSync(fd, payload, 'utf8');
+    try { fs.fsyncSync(fd); } catch { /* non-fatal on filesystems that disallow fsync */ }
+    fs.closeSync(fd);
+    fd = undefined;
+    return await action(assertLockOwned);
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    releaseMemoryLock(lock, ownerToken);
   }
 }
 
@@ -1098,6 +1188,18 @@ class Pob2Bridge {
 
   saveCharacterMemory(requestedName = '', patch = {}) {
     return withMemoryFileLock(this.buildsDir, (assertLockOwned) => {
+      const prevVerify = this._activeMemoryLockVerify;
+      this._activeMemoryLockVerify = assertLockOwned;
+      try {
+        return this._saveCharacterMemoryLocked(requestedName, patch);
+      } finally {
+        this._activeMemoryLockVerify = prevVerify;
+      }
+    });
+  }
+
+  saveCharacterMemoryAsync(requestedName = '', patch = {}) {
+    return withMemoryFileLockAsync(this.buildsDir, (assertLockOwned) => {
       const prevVerify = this._activeMemoryLockVerify;
       this._activeMemoryLockVerify = assertLockOwned;
       try {

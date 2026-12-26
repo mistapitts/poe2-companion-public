@@ -470,13 +470,13 @@ test('Ch5B-2 RC2 (P2-5 & P2-6): askSnapshot honors requestedSet and two-skill na
 
   const pairCallsBefore = calls.length;
   const pair = await askSnapshot({ question: 'What is my DPS from Spark and Comet on weapon set 2?', characterName: 'SetHero' }, deps);
-  assert.equal(calls.length, pairCallsBefore + 2);
+  assert.equal(calls.length, pairCallsBefore + 1);
   assert.deepEqual(pair.perSkill, [
-    { skillName: 'Spark', metricLabel: 'DPS', dps: 108.5 },
     { skillName: 'Comet', metricLabel: 'DPS', dps: 240.1 },
+    { skillName: 'Spark', unavailableReason: 'not enabled on weapon set 2' },
   ]);
   assert.equal(pair.requestedWeaponSet, 2);
-  assert.equal(snapshotText(pair), 'Spark DPS: 108.5; Comet DPS: 240.1 (weapon set 2)');
+  assert.equal(snapshotText(pair), 'Comet DPS: 240.1; Spark: not enabled on weapon set 2 (weapon set 2)');
 });
 
 // ---------------------------------------------------------------------------
@@ -797,18 +797,19 @@ Item Level: 70
 // Part C: Version bump consistency (1.3.35)
 // ---------------------------------------------------------------------------
 
-test('Ch5B-2: Public edition version bumped consistently to 1.3.35', () => {
+test('Ch5B-2: Public edition version references stay synced and include 1.3.35', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
   const changelog = JSON.parse(fs.readFileSync(path.join(ROOT, 'hub', 'changelog.json'), 'utf8'));
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'index.html'), 'utf8');
+  const escVer = pkg.version.replace(/\./g, '\\.');
 
-  assert.equal(pkg.version, '1.3.35');
-  assert.equal(lock.version, '1.3.35');
-  assert.equal(lock.packages[''].version, '1.3.35');
-  assert.equal(changelog.latestVersion, '1.3.35');
-  assert.equal(changelog.releases[0].version, '1.3.35');
-  assert.match(notices, /^PoE2 Companion Public Edition 1\.3\.35/m);
-  assert.match(html, /PoE2 Companion v1\.3\.35/);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(changelog.latestVersion, pkg.version);
+  assert.equal(changelog.releases[0].version, pkg.version);
+  assert.ok(changelog.releases.some((r) => r.version === '1.3.35'));
+  assert.match(notices, new RegExp(`^PoE2 Companion Public Edition ${escVer}`, 'm'));
+  assert.match(html, new RegExp(`PoE2 Companion v${escVer}`));
 });
