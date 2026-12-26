@@ -15,15 +15,19 @@ function pick(value, keys, project = number) {
     return item === undefined ? [] : [[key,item]];
   }));
 }
-const numericMap = value => Object.fromEntries(Object.entries(object(value) ? value : {}).filter(([key,n]) =>
-  /^[a-z][a-z0-9_]{0,28}$/i.test(key) && Number.isFinite(n)).slice(0,12));
+const numericMap = value => {
+  const entries = Object.entries(object(value) ? value : {}).filter(([key,n]) =>
+    /^[a-z][a-z0-9_]{0,28}$/i.test(key) && Number.isFinite(n)).slice(0,12);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+};
 function stats(value) {
   return { ...pick(value,['dps','avgHit','duration','cooldown']), ...pick(value,['maxHit','avoidance','recovery','control','minion'],numericMap) };
 }
 const delta = value => ({...pick(value,['dps','avgHit','weakestMaxHit','minionLife','minionLimit','duration','cooldown','block']),
   ...pick(value,['maxHit'],numericMap)});
-const gain = row => Number.isFinite(row?.conditionalLift) ? row.conditionalLift : Math.max(0,...Object.keys(delta(row?.deltaOn))
-  .map(key=>Math.abs((row.deltaOff?.[key] ?? row.deltaOn[key])-row.deltaOn[key])));
+const gain = row => Number.isFinite(row?.conditionalLift) ? row.conditionalLift : Math.max(0,...Object.entries(delta(row?.deltaOn))
+  .filter(([,v])=>Number.isFinite(v))
+  .map(([key,v])=>Math.abs((Number.isFinite(row.deltaOff?.[key]) ? row.deltaOff[key] : v)-v)));
 const bool = value => typeof value === 'boolean' ? value : undefined;
 const probe = value => typeof value === 'boolean' ? value : number(value);
 const project = {

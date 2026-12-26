@@ -12,8 +12,9 @@
     : rule[0] === 'list' ? typeof value === 'string' && rule[3].includes(value)
     : Number.isFinite(value) && value >= rule[1] && value <= rule[2] && (rule[6] === 'float' || Number.isInteger(value));
   function validate(input) {
-    if (!input || typeof input !== 'object' || Array.isArray(input) ||
-        ![null,Object.prototype].includes(Object.getPrototypeOf(input))) return null;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== null && (Object.getPrototypeOf(proto) !== null || Object.prototype.toString.call(input) !== '[object Object]')) return null;
     const out = Object.create(null);
     const entries = Object.entries(input);
     if (entries.length > 32) return null;
