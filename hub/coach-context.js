@@ -1,10 +1,11 @@
 'use strict';
 
-const { pack, getSharedPoe2LocalIndex } = require('./coach-packs/poe2-1.0');
+const { pack, getSharedPoe2LocalIndex, cardStateSignals } = require('./coach-packs/poe2-1.0');
 const { compareBossBenchmarks } = require('./coach-core/defense-comparator');
 const { solveBreakEven } = require('./coach-core/breakeven-solver');
 const { matchPatchDiffs } = require('./coach-core/state-unused-engine');
 const { habitDecision, normalizeHabitNotes } = require('./coach-core/habit-memory-bridge');
+const { compactCoachScan } = require('./coach-scan-receipt');
 
 const COACH_1_0_1_RULES = [
   'Ask why the player keeps a choice before calling it weak when the calculation finds no effect. Never nag them to remove a kept choice.',
@@ -41,10 +42,10 @@ function exactLocalPoE2Evidence(question) {
 function selectCoachCardsForPrompt({ question='', pobLab, synergyScan, mode='coach', habitNotes=[] }={}) {
   const q = clean(question, 800);
   const diagnostics = array(pobLab?.mechanicProfile?.diagnostics).slice(0,24).map(row=>clean(row?.code,65));
-  const measured = synergyScan?.ok === true && synergyScan.stateRestored === true ? synergyScan : null;
-  const states = array(measured?.states).slice(0,180).filter(s=>s?.status==='already_on' || s?.status==='build_attainable')
-    .flatMap(r=>[clean(r.switchId,100),switchLabels.get(r.switchId)]).filter(Boolean);
-  const families = array(measured?.stacks).slice(0,12).map(row=>clean(row?.family,65));
+  const measured = (Array.isArray(synergyScan) ? synergyScan : [synergyScan]).filter(scan=>scan?.ok===true && scan.stateRestored===true);
+  const states = distinct(measured.flatMap(scan=>array(scan.states)).filter(s=>s?.status==='already_on' || s?.status==='build_attainable')
+    .flatMap(r=>cardStateSignals(r.switchId,switchLabels.get(r.switchId)))).slice(0,180);
+  const families = distinct(measured.flatMap(scan=>array(scan.stacks)).map(row=>clean(row?.family,65))).slice(0,12);
   const entities = [...array(pobLab?.topPassives).slice(0,16).map(row=>clean(row?.name)),
     ...normalizeHabitNotes(habitNotes).filter(row=>row.status==='active').slice(0,8).map(row=>row.entityName)];
   return getSharedPoe2LocalIndex().query(3,{question:q,diagnosticCodes:diagnostics,states,statFamilies:families,entities,council:mode==='council'});
@@ -60,7 +61,7 @@ function filterKeptPickWarnings(rows, habitNotes) {
 function filterLabForHabits(lab, habitNotes) {
   if (!plain(lab)) return lab;
   const out = { ...lab };
-  for (const key of ['weakAllocated','weakAllocatedNotables','respecCandidates','quietPassives','worstPassives']) {
+  for (const key of ['weakAllocated','weakAllocatedNotables','respecCandidates','respecWins','quietPassives','worstPassives']) {
     if (Array.isArray(out[key])) {
       const isWeakList = !['quietPassives'].includes(key);
       out[key] = isWeakList ? out[key].filter(row => habitDecision({habitNotes},{name:row?.name || row?.nodeName,kind:'passive'}).action !== 'keep_note')
@@ -70,14 +71,54 @@ function filterLabForHabits(lab, habitNotes) {
   return out;
 }
 
-function findCoachSynergy(results) {
-  return array(results).find(row=>row?.ok===true && row.tool==='run_synergy_scan' && row.data?.stateRestored===true)?.data ||
-    array(results).find(row=>row?.ok===true && row.kind==='synergy' && row.stateRestored===true) || null;
+function findCoachSynergies(results) {
+  return array(results).flatMap(row => {
+    if (row?.ok!==true) return [];
+    const scan = row.tool==='run_synergy_scan' ? row.data : row.kind==='synergy' ? row : null;
+    if (scan?.ok!==true || scan.stateRestored!==true) return [];
+    return [scan];
+  });
+}
+const findCoachSynergy = results => findCoachSynergies(results)[0] || null;
+const characterLabel = value => clean(typeof value === 'string' ? value : value?.name || value?.characterName);
+function activeSourcesForBuild(build) {
+  const names = [];
+  const append = value => {
+    const label = clean(typeof value==='string' ? value : value?.name || value?.label || value?.nodeName);
+    if (label) names.push(label);
+  };
+  const equipment = plain(build?.equipped) ? build.equipped : build?.gear || {};
+  const activeSet = Number(build?.measuredWeaponSet || build?.activeWeaponSet || 1);
+  for (const [slot,item] of Object.entries(equipment)) {
+    if (!item || item.active===false || item.weaponSetActive===false || item.enabled===false) continue;
+    if (/^Weapon [12](?: Swap| Set [23])?$/i.test(slot)) {
+      const set = / Set ([23])$/i.exec(slot)?.[1] || (/ Swap$/i.test(slot) ? 2 : 1);
+      if (Number(set)!==activeSet) continue;
+    }
+    append(item); append(item.baseType); append(item.anointment || item.anoint || item.anointedPassive);
+  }
+  for (const group of array(build?.skills)) {
+    if (group?.enabled===false || group?.active===false) continue;
+    for (const gem of [group?.activeSkill,...array(group?.gems),...array(group?.supports)]) {
+      if (gem?.enabled!==false && gem?.active!==false) append(gem);
+    }
+  }
+  const allocated = new Set(array(build?.passiveNodes).filter(id=>Number.isSafeInteger(Number(id)) && Number(id)>0).map(Number));
+  for (const mechanic of array(pack.states.mechanics)) {
+    for (const node of [...array(mechanic.appliers),...array(mechanic.rewards),...array(mechanic.consumers)]) {
+      if (allocated.has(Number(node?.nodeId))) append(node);
+    }
+  }
+  for (const field of ['allocatedPassives','passiveNodes','notableNames','anointments','flasks','charms','jewels']) {
+    for (const row of array(build?.[field])) if (row?.allocated!==false && row?.active!==false && row?.equipped!==false) append(row);
+  }
+  return distinct(names).slice(0,150);
 }
 
 function formatClipCheck(prompt, clipContext='') {
   if (prompt?.needed !== true) return '';
   const context = clean(clipContext,600);
+  if (context === 'no_builtin_clip_control') return clean(prompt.questionForClip,200)+' You can use an existing clip to check this. Nothing is captured automatically.';
   if (/\b(?:disabled|recorder off|not recording|capture is off)\b/i.test(context)) {
     return 'The clip recorder is off. If you want to check this in a fight, use an existing clip or turn recording on yourself first.';
   }
@@ -91,17 +132,23 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
   const out=[];
   const kept = new Set(normalizeHabitNotes(habitNotes).filter(x=>x.status==='active').map(x=>nameKey(x.entityName)));
   const related = array(scan.wokeUp).slice(0,32);
-  const always = array(pobLab?.nextPassives).filter(row=>row?.unconditional===true && row.metricLabel!=='Avg Hit' && finite(row?.dpsDeltaPct) && finite(row?.points) && row.points>0)
-    .sort((a,b)=>b.dpsDeltaPct/b.points-a.dpsDeltaPct/a.points)[0];
+  const alternatives = [...array(pobLab?.nextPassives), ...array(scan.unconditionalAlternatives)].filter(row=>row?.unconditional===true && row.metricLabel!=='Avg Hit' && finite(row?.dpsDeltaPct) && finite(row?.points) && row.points>0)
+    .sort((a,b)=>b.dpsDeltaPct/b.points-a.dpsDeltaPct/a.points);
   let shown=0;
   for (const row of related) {
     if (shown>=4) break;
     const node=clean(row?.node);
-    const on=finitePct(row?.deltaOn?.dps), off=finitePct(row?.deltaOff?.dps);
-    if(!node || kept.has(nameKey(node)) || !finite(on) || !finite(off) || !finite(row.points) || row.points<=0) continue;
+    const metrics = {dps:'damage',avgHit:'average hit',weakestMaxHit:'weakest maximum hit',minionLife:'minion life',minionLimit:'minion limit'};
+    const metric = Object.keys(metrics).filter(key=>finite(finitePct(row?.deltaOn?.[key])) && finite(finitePct(row?.deltaOff?.[key])))
+      .sort((a,b)=>Math.abs(row.deltaOn[b]-row.deltaOff[b])-Math.abs(row.deltaOn[a]-row.deltaOff[a]))[0];
+    if(!node || !metric || kept.has(nameKey(node)) || !finite(row.points) || row.points<=0) continue;
+    const on=finitePct(row.deltaOn[metric]), off=finitePct(row.deltaOff[metric]);
     const label=switchLabels.get(row.state) || 'the modeled condition';
-    out.push(node + ': '+fmt(off)+' damage with the condition off; '+fmt(on)+' with '+label.replace(/\?$/,'')+' enabled. Uptime is not measured.');
-    if(always) {
+    const probe = row.probeValue ?? row.probe;
+    const at = finite(probe) ? ' at '+probe+(/stack/i.test(row.state) ? ' stacks' : '') : ' enabled';
+    out.push(node + ': '+fmt(off)+' '+metrics[metric]+' with the condition off; '+fmt(on)+' with '+label.replace(/\?$/,'')+at+'. Uptime is not measured.');
+    const always = alternatives.find(pick=>(!pick.state || pick.state===row.state) && nameKey(pick.name)!==nameKey(node));
+    if(always && metric==='dps' && row.active!==true) {
       const result=solveBreakEven({gA:always.dpsDeltaPct,gCOn:on,gCOff:off,benchmarkCost:always.points,candidateCost:row.points,
         candidate:node,benchmark:clean(always.name),isConsumed:array(scan.states).some(value=>value?.switchId===row.state && value.consumed===true)});
       if (finite(result.breakEvenUptimePct) && result.status!=='always_wins') out.push('Compared with '+clean(always.name)+', break-even is '+result.breakEvenUptimePct+'% uptime. That is a threshold, not a guarantee.');
@@ -125,9 +172,24 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     out.push(clean(row.slot)+': '+clean(row.source)+' ('+fmt(finitePct(row.percent))+'). Isolated stat check, not a complete gear swap.');
   }
   const measuredMax = scan.baseline?.maxHit;
-  if(/\b(?:boss|pinnacle|dodge|one[- ]shot|defen[cs]e|surviv)\w*/i.test(question) && plain(measuredMax)){
-    const benchmark = compareBossBenchmarks(pack,{maxHit:measuredMax}).filter(b=>b.dodgeMandatory || b.coversModel===false).slice(0,3);
-    for(const row of benchmark)out.push((clean(row.name)||clean(row.encounter)||'Boss hit')+': '+(row.dodgeMandatory?'Dodge this hit. Do not count Block, Evasion, or unverified Deflection.':'Your measured maximum hit is below this modeled reference.')+' The boss estimate is provisional.');
+  if (/\b(?:boss|pinnacle|dodge|one[- ]shot|defen[cs]e|surviv)\w*/i.test(question) && plain(measuredMax)) {
+    const phrase = value => ' '+clean(value,400).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
+    const q=phrase(question);
+    const all=compareBossBenchmarks(pack,{maxHit:measuredMax});
+    const byMove=all.filter(row=>row.name && (q.includes(phrase(row.name)) ||
+      q.includes(phrase(clean(row.name).replace(new RegExp('^'+String(row.encounter).replace(/[^a-z0-9 ]/gi,'')+'\\s+','i'),'')))));
+    const byEncounter=all.filter(row=>row.encounter && q.includes(phrase(row.encounter)) ||
+      row.name && q.includes(phrase(clean(row.name).split(/\s|:/)[0])));
+    const benchmark=(byMove.length ? byMove : byEncounter.length ? byEncounter :
+      all.filter(b=>b.dodgeMandatory || b.coversModel===false)).slice(0,3);
+    const show=value=>finite(value) ? String(Math.round(value)) : 'not available';
+    const warnings=benchmark.map(row=>{
+      const group=pack.bossBenchmarks.damageGroups?.[row.damageType];
+      const type=group?.filter(key=>finite(measuredMax[key])).sort((a,b)=>measuredMax[a]-measuredMax[b])[0] || row.damageType;
+      return (clean(row.name)||clean(row.encounter)||'Boss hit')+' ('+(clean(type)||'damage type not verified')+'): measured Max Hit '+show(row.capacity)+
+        '; modeled reference '+show(row.rawHitCeiling)+'. '+(row.dodgeMandatory?'Dodge this hit. Do not count Block, Evasion, or unverified Deflection.':'The boss estimate is provisional.');
+    });
+    out.unshift(...warnings);
     if(benchmark.length) {
       const result=solveBreakEven({lethalDefense:true});
       const clip=formatClipCheck(result.clipCheckPrompt,clipContext);
@@ -135,13 +197,44 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     }
   }
   if(scan.truncated===true)out.push('The check ended early at its time limit. Missing results do not mean zero effect.');
+  if(scan.payloadCompacted===true)out.push('The check includes the highest-ranked results. Omitted results are not zero.');
   return out;
 }
 
-function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[]}={}){
+function formatVerifiedCoachSimContext({verifiedRequests, simulationResults, ...context}={}) {
+  const submitted=array(simulationResults).filter(row=>row?.notRun!==true);
+  const verified=array(verifiedRequests).flatMap((request,i)=>{
+    if (request?.kind!=='synergy') return [];
+    const result=submitted[i];
+    const label=String(request.label || request.queryType || request.kind).slice(0,80);
+    const accepted=result?.kind==='synergy' && result.label===label && result.ok===true && result.stateRestored===true;
+    return [accepted ? compactCoachScan({...result,character:characterLabel(context.build)}) : {ok:false}];
+  });
+  return [formatCoachContext({...context,synergyScan:verified,clipContext:'no_builtin_clip_control'}),
+    verified.some(row=>row.ok!==true) ? 'A requested local synergy check did not finish. Do not infer results from the missing check.' : '']
+    .filter(Boolean).join('\n\n');
+}
+function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNotes=[],clipContext='', activeSources=[], build}={}){
   const q=clean(question,800);
-  const card=selectCoachCardsForPrompt({question:q,pobLab,synergyScan,mode,habitNotes});
-  const rows=explainSynergy({question:q,pobLab,scan:synergyScan,habitNotes,clipContext});
+  activeSources=distinct([...array(activeSources),...activeSourcesForBuild(build)]);
+  const scans=(Array.isArray(synergyScan) ? synergyScan : [synergyScan]).filter(s=>s?.ok===true && s.stateRestored===true).slice(0,8);
+  const card=selectCoachCardsForPrompt({question:q,pobLab,synergyScan:scans,mode,habitNotes});
+  const current=characterLabel(build);
+  const limit=Math.floor(2200/Math.max(1,scans.length));
+  const rows=scans.flatMap(scan=>{
+    const name=characterLabel(scan.character);
+    const sameCharacter=name && current ? name.toLowerCase()===current.toLowerCase() : scans.length===1 && !name;
+    const notes=explainSynergy({question:q,pobLab:sameCharacter?pobLab:undefined,scan,habitNotes:sameCharacter?habitNotes:[],clipContext});
+    if (!notes.length) return name ? ['Local synergy check for '+name+': no relevant findings.'] : [];
+    const title=name?'Local synergy check for '+name+':\n':'';
+    const room=limit-title.length;
+    const kept=[];
+    for (const line of notes) {
+      if ([...kept,line].join('\n').length>room-28) break;
+      kept.push(line);
+    }
+    return [title+kept.join('\n')+(kept.length<notes.length ? '\nMore local results omitted.' : '')];
+  });
   const index=getSharedPoe2LocalIndex();
   const mechanic = q.replace(/^.*\b(?:for|about|use|of)\s+/i,'').replace(/[?.!]+$/,'').trim();
   if (mechanic && mechanic.length <= 60) {
@@ -161,4 +254,4 @@ function formatCoachContext({question='',pobLab,synergyScan,mode='coach',habitNo
   return [card.prompt, evidence, rows.length?'Local conditional checks and context:\n'+rows.join('\n').slice(0,2300):''].filter(Boolean).join('\n\n');
 }
 
-module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, findCoachSynergy, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };
+module.exports = { COACH_1_0_1_RULES, exactLocalPoE2Evidence, selectCoachCardsForPrompt, formatCoachContext, formatVerifiedCoachSimContext, findCoachSynergy, findCoachSynergies, activeSourcesForBuild, filterKeptPickWarnings, filterLabForHabits, formatClipCheck };

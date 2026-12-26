@@ -9645,7 +9645,8 @@
       "allowedValues": [
         "None",
         "Boss",
-        "Pinnacle"
+        "Pinnacle",
+        "Uber"
       ],
       "defaultProbeSteps": [
         "Boss"
@@ -13651,7 +13652,7 @@
       "label": "# of Withered Stacks:",
       "description": "# of Withered Stacks",
       "min": 0,
-      "max": 15,
+      "max": 10,
       "allowedValues": null,
       "defaultProbeSteps": [
         5,

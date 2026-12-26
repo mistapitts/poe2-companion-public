@@ -720,8 +720,8 @@ test('RC16 a version word in the name of a unique says nothing about its version
   assert.match(own, /Wandering Reliquary \(Time-Lost Sapphire\).*5 ex/);
   assert.doesNotMatch(own, /⚠|Foil/, 'RC15 took it for a foil');
   assert.doesNotMatch(await lookUp('Headhunter'), /⚠/);
-  assert.match(await lookUp('Foil Headhunter'), /No exact foil variant found on poe\.ninja/);
-  assert.match(await lookUp('Foil Wandering Reliquary'), /No exact foil variant found on poe\.ninja/);
+  assert.match(await lookUp('Foil Headhunter'), /No exact foil variant price found.*reference only/i);
+  assert.match(await lookUp('Foil Wandering Reliquary'), /No exact foil variant price found.*reference only/i);
 });
 
 test('RC16 the check mark of the Zone Guide goes to the next open branch, and the back button takes it back', async (t) => {

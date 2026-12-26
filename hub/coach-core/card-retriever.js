@@ -3,6 +3,14 @@
 const { rows } = require('./pack-contract');
 const normalize = s => String(s || '').normalize('NFKC').toLowerCase().trim();
 const values = v => Array.isArray(v) ? v : [];
+const stateWords = s => normalize(s).match(/[\p{L}\p{N}]+/gu) || [];
+const statePhrase = s => stateWords(s).join(' ');
+function stateAliases(s) {
+  const parts = stateWords(s);
+  const phrases = [parts.join(' ')];
+  for (let i=0;i<parts.length;i++) for (let n=2;n<=4 && i+n<=parts.length;n++) phrases.push(parts.slice(i,i+n).join(' '));
+  return phrases.filter(Boolean);
+}
 const words = s => normalize(s).match(/[\p{L}\p{N}_'-]+/gu) || [];
 const PREAMBLE = "Judgment patterns below guide what to check and surface creator trade-offs; local calculations and the player's saved goals/habits remain authoritative.";
 const badStatus = s => ['joke','retracted'].includes(normalize(s));
@@ -28,7 +36,10 @@ function createCardRetriever(pack, { pinnedLessons = [] } = {}) {
     const signals = card.layer1?.matchSignals || {};
     for (const [kind, list] of Object.entries({ state:[...values(signals.states),...values(card.layer2.states)], diagnostic:signals.diagnosticCodes,
       family:signals.statFamilies, entity:card.layer2.worksWith, keyword:signals.keywords })) {
-      for (const value of values(list)) { index(kind,value,i); if(kind==='keyword') for(const word of words(value)) index(kind,word,i); }
+      for (const value of values(list)) {
+        if(kind==='state') for(const phrase of stateAliases(value)) index(kind,phrase,i);
+        else { index(kind,value,i); if(kind==='keyword') for(const word of words(value)) index(kind,word,i); }
+      }
     }
   }
   const knownEntities = [...inverted.keys()].filter(k=>k.startsWith('entity:')).map(k=>k.slice(7));
@@ -43,7 +54,10 @@ function createCardRetriever(pack, { pinnedLessons = [] } = {}) {
     const weights = new Map(), question = ' ' + normalize(input.question).replace(/[^\p{L}\p{N}_' -]+/gu,' ') + ' ';
     for (const [kind,list] of Object.entries({state:input.states,diagnostic:input.diagnosticCodes,family:input.statFamilies,
       entity:[...values(input.entities),...knownEntities.filter(e=>question.includes(' '+e+' '))],keyword:words(question)})) {
-      for (const key of new Set(values(list).map(normalize))) for (const i of inverted.get(kind+':'+key) || []) weights.set(i,(weights.get(i)||0)+score[kind]);
+      if(kind==='state') {
+        const matched = new Set(values(list).flatMap(value=>[...stateAliases(value),statePhrase(value)]).flatMap(key=>[...(inverted.get(kind+':'+key) || [])]));
+        for (const i of matched) weights.set(i,(weights.get(i)||0)+score[kind]);
+      } else for (const key of new Set(values(list).map(normalize))) for (const i of inverted.get(kind+':'+key) || []) weights.set(i,(weights.get(i)||0)+score[kind]);
     }
     const matches = [...weights].map(([i,n])=>({ card:cards[i], score:n+(cards[i].layer1?.hasDisagreement || values(cards[i].layer2.disagreements).length ? 10 : 0) }))
       .filter(row=>row.score>=25).sort((a,b)=>b.score-a.score || String(a.card.id).localeCompare(String(b.card.id)));

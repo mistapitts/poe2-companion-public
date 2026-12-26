@@ -57,8 +57,9 @@ function validateManifest(seal) {
 function percentile95(values){return values.length?values.slice().sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1]:null;}
 function names(rows){return list(rows).map(row=>typeof row==='string'?row:row?.name||row?.node).filter(Boolean);}
 function labResult(lab){
-  if(lab?.ok!==true||!Array.isArray(lab.respecCandidates)||!Array.isArray(lab.nextPassives))throw Error('Lab did not return the expected measured rows.');
-  return {weakEntities:names(lab.respecCandidates),rankedEntities:names(lab.nextPassives)};
+  const respecs=lab?.respecCandidates ?? lab?.respecWins;
+  if(lab?.ok!==true||!Array.isArray(respecs)||!Array.isArray(lab.nextPassives))throw Error('Lab did not return the expected measured rows.');
+  return {weakEntities:names(respecs),rankedEntities:names(lab.nextPassives)};
 }
 function newResults(lab,scan){
   const recorded=labResult(lab);
@@ -137,14 +138,16 @@ async function run(options){
   const requiredDefense=report.cases.filter(row=>row.defense!==null);
   const requiredDefenseCount=expectedCategories.defense;
   const requiredBreakEven=report.cases.filter(row=>row.breakEven!==null);
+  const cpuWithinBudget = Number.isFinite(p95CpuMs) && p95CpuMs<=(slimMode?3000:6000);
+  const wallWithinBudget = Number.isFinite(p95WallMs) && p95WallMs<=(slimMode?3000:6000);
   const pass={
     falseWeak:report.builds.every(row=>row.falseWeak===0),
     recall:mean('new')>=.8 && mean('new')-mean('old')>=.5,
     analytical:requiredBreakEven.length>0 && requiredBreakEven.every(row=>row.breakEven),
     defense:requiredDefense.length>=requiredDefenseCount && requiredDefense.every(row=>row.defense),
-    latency:report.cases.every(row=>row.stateRestored===true) && p95CpuMs<=(slimMode?3000:6000) && p95WallMs<=(slimMode?3000:6000),
+    latency:report.cases.every(row=>row.stateRestored===true) && cpuWithinBudget && wallWithinBudget,
   };
-  return {...report,summary:{oldRecallAt5:mean('old'),newRecallAt5:mean('new'),p95CpuMs,p95WallMs,pass},passed:Object.values(pass).every(Boolean)};
+  return {...report,summary:{oldRecallAt5:mean('old'),newRecallAt5:mean('new'),p95CpuMs,p95WallMs,cpuWithinBudget,wallWithinBudget,pass},passed:Object.values(pass).every(Boolean)};
 }
 if(require.main===module){
   (async()=>{

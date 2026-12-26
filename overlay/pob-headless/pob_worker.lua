@@ -5750,11 +5750,29 @@ while true do
         local opened = openRequestedBuild(req)
         if not opened.ok then return opened end
         if cmd == "COACH_SYNERGY_SCAN" then
+          local groups, unapplied, named = resolveTargetSkillGroups(req.selectedSkillGroups, true)
+          if not req.socketGroupIndex and #groups == 0 and #unapplied > 0 then return { ok=false, error=table.concat(unapplied, "; ") } end
+          local target = tonumber(req.socketGroupIndex) or groups[1]
+          local exact
+          for i, group in ipairs(groups) do if group == target then exact = named and named[i]; break end end
           local result = _G.__coachSynergyState.module.scan(_G.__coachSynergyState.pack, build, {
-            slimMode=req.slimMode == true, socketGroupIndex=req.socketGroupIndex,
+            slimMode=req.slimMode == true, socketGroupIndex=target, exactSkillInstance=exact,
+            setupScenario=function()
+              if req.farmingGoal or req.waystoneTier or req.campaignAct or req.liveCharLevel or req.resistancePenalty then
+                local goal = tostring(req.farmingGoal or "balanced"):lower()
+                applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+              end
+              local set = tonumber(req.weaponSet)
+              if set and set >= 1 and set <= 3 and build.itemsTab and build.itemsTab.activeItemSet then
+                build.itemsTab.activeItemSet.weaponSet = set
+                rebuildCalcs()
+              end
+              if calculationError then error("Synergy scenario recalculation failed") end
+            end,
             saveSelection=saveSkillSelectionState,
             restoreSelection=function(state) restoreSkillSelectionState(state, true) end,
-            rebuild=rebuildCalcs, calculator=miscCalculatorForSelectedSkill,
+            rebuild=function() rebuildCalcs(); if calculationError then error("Synergy recalculation failed") end end,
+            calculator=miscCalculatorForSelectedSkill,
             select=activateBestSubSkillForGroup,
           })
           if result.stateRestoreFailed then buildChanged = true end

@@ -121,10 +121,13 @@ test('RC17 project only legal quality and rune gains and retire missing rates af
 });
 
 test('RC17 price the right tablet and discover exchange names outside their guessed categories', async (t) => {
-  const client = new CurrencyRatesClient(temp(t));
+  const client = new CurrencyRatesClient(temp(t), { fetchImpl: async () => { throw new Error('Unexpected request'); } });
   const samples = { Forgemarks: ['Sovereign Iron'], Fragments: ["Zarokh's Reliquary Key: Against the Darkness"], Verisium: ['Starlit Ore', 'Ancient Crest', 'Raven-Touched Shard'] };
   const index = Object.fromEntries(Object.entries(samples).map(([k, names]) => [k, names.map((name) => ({ name, exaltedValue: 12 }))]));
-  client.getSearchIndex = async () => index;
+  client.getOfficialExchangeHistory = async (league) => {
+    assert.equal(league, 'Standard');
+    return { rates: Object.values(index).flat(), divineExaltedRate: 5.5, hour: 49, possiblyTruncated: false };
+  };
   client.getCategory = async (_, cat) => ({ rates: cat === 'PrecursorTablets'
     ? ['normal', 'magic', 'rare'].map((variant, i) => ({ name: 'Irradiated Tablet', variant, exaltedValue: 10 + i }))
     : index[cat] || [] });

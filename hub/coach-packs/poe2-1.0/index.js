@@ -4,7 +4,13 @@ const data = name => require(path.resolve(__dirname,'../../../kb/packs/poe2-1.0'
 const { validateGamePack } = require('../../coach-core/pack-contract');
 const { createLocalIndex } = require('../../coach-core/local-index');
 const states=data('state_map'), sources=data('sources_by_mechanic'), switches=data('pob2_switches'), patchDiffs=data('patch_diff_1_0');
-const bossBenchmarks=data('boss_benchmarks'), cards=data('cards_poe2_1_0'), rules=data('rules_1_0_1');
+const bossBenchmarks={ ...data('boss_benchmarks'), damageGroups:{ elemental:['fire','cold','lightning'] } };
+const cards=data('cards_poe2_1_0'), rules=data('rules_1_0_1');
+function cardStateSignals(id, label) {
+  const phrase = String(id || '').replace(/([a-z0-9])([A-Z])/g,'$1 $2').replace(/_/g,' ').toLowerCase()
+    .replace(/^(?:(?:condition|multiplier|override|use)\s+)+/,'').replace(/\s+stack count$/,'').trim();
+  return [phrase, phrase.replace(/^(?:enemy|minions?)\s+/,''), label].filter(Boolean);
+}
 const key=s=>String(s||'').trim().toLowerCase();
 const registry = new Map(switches.switches.map(row => [row.var,row]));
 const badKey = /^(?:__proto__|constructor|prototype)$/i;
@@ -81,4 +87,4 @@ function dataLessons(){
   return (Array.isArray(rows) ? rows : rows.lessons || []).map(row => row.lesson || row.text).filter(Boolean);
 }
 function getSharedPoe2LocalIndex() { return localIndex; }
-module.exports={pack,localIndex,getSharedPoe2LocalIndex,permitsSwitch,validateConfigOverrides};
+module.exports={cardStateSignals,pack,localIndex,getSharedPoe2LocalIndex,permitsSwitch,validateConfigOverrides};

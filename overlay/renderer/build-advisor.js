@@ -2732,7 +2732,9 @@
         ...(Array.isArray(mechProf?.diagnostics) ? mechProf.diagnostics : []),
       ];
       const nextPassives = (lab.nextPassives || []).slice(0, 10);
-      const respecWins = lab.respecWins || [];
+      const keptPassives = new Set((bState.memory?.habitNotes || []).filter(row=>row?.status==='active' && row.entityKind==='passive')
+        .map(row=>String(row.entityName || '').trim().toLowerCase()));
+      const respecWins = (lab.respecWins || []).filter(row=>!keptPassives.has(String(row?.name || row?.nodeName || '').trim().toLowerCase()));
       const explainedQuiet = Array.isArray(lab.explainedQuietPassives) ? lab.explainedQuietPassives : [];
       const noDmgWarning = lab.mainSkillNoDamageWarning || '';
       const ascOrder = lab.ascendancyOrder || [];
@@ -5414,6 +5416,7 @@
         (_, key) => key === 'conditionEnemyCursed' ? 'PoB2 cannot apply the cursed enemy setting here'
           : 'PoB2 cannot apply one of the requested settings here');
       if (!res?.ok) return playerText(res?.error || 'Calculation failed');
+      if (res.kind === 'synergy') return res.stateRestored===true ? 'Local conditional checks completed' : 'Local conditional check did not finish';
       if (res.kind === 'history') {
         const n = Array.isArray(res.matches) ? res.matches.length : 0;
         return `Found ${n} archived match${n === 1 ? '' : 'es'} for "${sr.query || ''}"`;
@@ -5505,7 +5508,7 @@
       if (bState.loadingChat || clearChatInFlight) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
       }
-      if (source === 'coach' && window.POE2_COACH_HABITS?.operationFromExplicitText?.(q)) {
+      if (['coach','ask'].includes(source) && window.POE2_COACH_HABITS?.operationFromExplicitText?.(q)) {
         const localHabitReply = await tryPlayerHabitCommand(q);
         if (localHabitReply) return localHabitReply;
       }
@@ -5702,8 +5705,11 @@
                 simRes = { ok: false, kind, error: 'Local Path of Building 2 engine is not installed/available' };
               } else if (kind === 'synergy' && api.pobEngineSynergy) {
                 const scan = await api.pobEngineSynergy({
-                  characterName: turnChar,
+                  characterName: turnChar, rawXml: turnBuild.rawXml,
                   socketGroupIndex: simSchema.normalizeGroupIndex(sr.skillGroupIndex ?? sr.socketGroupIndex) || undefined,
+                  selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                  waystoneTier: turnPlaystyle.waystoneTier, campaignAct: campCtx.actNum || undefined,
+                  liveCharLevel: liveLevel, farmingGoal: turnPlaystyle.farmingGoal,
                   slimMode: slimModeEnabled(),
                 });
                 simRes = { ...(scan || {ok:false,error:'Synergy check unavailable'}), kind:'synergy' };
@@ -6317,12 +6323,13 @@
         const status = $('build-pob-progress');
         if (status) { status.textContent = message; status.classList.remove('hidden'); }
         if (button) button.textContent = message;
-        else showToast('Update Character Sheet', message);
+        else if (!/^Could not/i.test(message)) showToast('Update Character Sheet', message);
       };
       try {
         return await window.POE2_CHARACTER_REFRESH.refreshCharacterSheet({
           build: owner, getStatus: service?.getStatus, refresh: service?.importLiveCharacter,
-          fallback, onStatus, current: () => bState.build?.characterName === owner?.characterName &&
+          fallback, onStatus, onError: message=>showToast('Update Character Sheet',message),
+          current: () => bState.build?.characterName === owner?.characterName &&
             bState.build?.memoryId === owner?.memoryId,
         });
       } finally {
@@ -6338,7 +6345,11 @@
 
       api.onZoneChanged?.(({ inSafeZone }) => { isLastZoneSafe = inSafeZone ?? null; });
 
-      $('build-smart-pob-btn')?.addEventListener('click', event => updateCharacterSheet(event?.currentTarget || $('build-smart-pob-btn')));
+      $('build-smart-pob-btn')?.addEventListener('click', async event => {
+        const button=event?.currentTarget || $('build-smart-pob-btn');
+        if (bState.status == null) await refreshStatus();
+        await updateCharacterSheet(button);
+      });
 
       $('build-paste-toggle-btn')?.addEventListener('click', () => {
         $('build-paste-box')?.classList.toggle('hidden');

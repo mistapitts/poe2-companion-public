@@ -37,7 +37,7 @@ function solveBreakEven(input = {}) {
     result.status = 'consumed_state_duty_cycle';
     result.comparisonStatus = status;
     result.dutyCycleCapPct = cap === null ? null : pct(cap);
-    result.clearsMinimumAtCap = cap === null ? null : rawThreshold !== null && (decreasing ? cap <= rawThreshold : cap >= rawThreshold);
+    result.clearsMinimumAtCap = cap === null ? null : off + cap * (on - off) >= a;
     if (cap === null) result.clipCheckPrompt = clipPrompt('RESOURCE_DUTY_CYCLE_CHECK', input, threshold);
   }
   if (!result.clipCheckPrompt && (input.unverifiedTrigger || (rawThreshold >= .10 && rawThreshold <= .85 && status === 'conditional_breakeven'))) {

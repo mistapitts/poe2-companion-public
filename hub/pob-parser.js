@@ -944,7 +944,11 @@ function parsePobShareUrl(rawUrl = '') {
   }
   // These share links are recognized to give copy/paste guidance, never to fetch their raw endpoints.
   const ninja = s.match(/^https?:\/\/(?:www\.)?poe2?\.ninja\/(poe2\/)?pob\/(?:raw\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
-  if (ninja) return { provider: 'poe.ninja', blockedImport: true, urls: [] };
+  if (ninja) {
+    const parsed = new URL(s);
+    const site = parsed.hostname.toLowerCase().replace(/^www\./,'');
+    return { provider: site, site, pageUrl: parsed.origin + parsed.pathname, blockedImport: true, urls: [] };
+  }
   return null;
 }
 
@@ -3349,7 +3353,12 @@ async function parseTargetBuildInput(rawInput = '', { signal = null } = {}) {
   if (!input) return null;
 
   // 1. Target PoB2 Code or pobb.in link -> full decoded build object for exact slot-by-slot diff!
-  const isShareLink = Boolean(parsePobShareUrl(input));
+  const shareLink = parsePobShareUrl(input);
+  if (shareLink?.blockedImport) {
+    const result = await readPobInput(input, { signal });
+    return { kind:'invalid', site:shareLink.site, pageUrl:shareLink.pageUrl, error:result.error.message };
+  }
+  const isShareLink = Boolean(shareLink);
   // A code may stand in quotes or behind a few words.
   const code = isShareLink || looksLikePobCode(input) ? input : /(?:^|[\s"'`:])([A-Za-z0-9+/_-]{100,}={0,2})(?![A-Za-z0-9+/_=-])/.exec(input)?.[1] || input;
   // The beginning or the rest of a code that was not copied completely is still no guide name.
@@ -4255,6 +4264,7 @@ function formatSimulationResultsForCoach(simulationResults = []) {
   if (!Array.isArray(simulationResults) || !simulationResults.length) return '';
   return simulationResults.map((s, idx) => {
     const label = s.label || s.slot || s.queryType || `Sim #${idx + 1}`;
+    if (s?.kind==='synergy') return `- [${idx + 1}] Local synergy check: ${s.ok && s.stateRestored===true ? 'See verified evidence below if supplied.' : 'Did not finish; no results can be inferred.'}`;
     if (!s.ok) return `- [${idx + 1}] ${label}: Failed (${s.error || 'unknown error'})`;
     if (s.kind === 'history') {
       const hits = Array.isArray(s.matches) ? s.matches : [];

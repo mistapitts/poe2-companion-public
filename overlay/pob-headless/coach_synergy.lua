@@ -207,6 +207,7 @@ function M.scan(pack, build, opts)
       and (not blocks or (cfgSet.customModsList == blocks and sameMap(blocks, savedBlocks)))
   end
   local ok, result = pcall(function()
+    if opts.setupScenario then limited(opts.setupScenario) end
     local spec, index, available = build.spec, {}, {}
     local alloc = spec.allocNodes or {}
     local controls = tab.varControls or {}
@@ -216,7 +217,7 @@ function M.scan(pack, build, opts)
       if not groups[selectedGroup] or groups[selectedGroup].enabled == false then
         return { ok=false, error="That skill group is not enabled." }
       end
-      limited(opts.select, selectedGroup)
+      limited(opts.select, selectedGroup, opts.exactSkillInstance)
     end
     -- Stage 0: current-tree index. Census identities must still match the live node.
     local registryKeys = {}
@@ -269,7 +270,14 @@ function M.scan(pack, build, opts)
     if not calculator then return {ok=true, states=available} end
     local baseline = profile(off)
     local maxStates, maxPairs = opts.slimMode and 6 or 12, opts.slimMode and 16 or 40
-    local offMemo = {}
+    local comparisonByState = {}
+    local function conditionalLift(a, b)
+      local lift = 0
+      for _, key in ipairs({ "dps", "avgHit", "weakestMaxHit", "minionLife", "minionLimit" }) do
+        if number(a[key]) and number(b[key]) then lift = math.max(lift, math.abs(a[key] - b[key])) end
+      end
+      return lift
+    end
     if build.skillsTab and build.skillsTab.socketGroupList then
       local primary = build.mainSocketGroup
       for i, group in ipairs(build.skillsTab.socketGroupList) do
@@ -293,17 +301,22 @@ function M.scan(pack, build, opts)
       -- Stage 1: only the nodes indexed under this switch; reset it between probes.
       for _, v in ipairs(state.desc[5]) do
         if expired() then break end
-        if descriptorAccepts(state.desc, v) and v ~= input[state.key] then
-          local saved = copy(input)
+        local offValue
+        if state.desc[1] == "bool" then offValue = false
+        elseif state.desc[1] == "number" then offValue = 0 end
+        if offValue ~= nil and v ~= offValue and descriptorAccepts(state.desc, v) then
+          local saved, offMemo = copy(input), {}
+          for _, key in ipairs(state.desc[6]) do input[key] = nil end
+          input[state.key] = offValue
+          limited(opts.rebuild)
           local freshOff, freshBase = limited(opts.calculator)
-          if not freshOff then break end
+          if not freshOff then replace(input, saved); break end
           freshBase = profile(freshBase)
           for j, row in ipairs(state.b) do
             if j > 24 or expired() then break end
             if not offMemo[row.node.id] then offMemo[row.node.id] = modified(freshOff, row, freshBase) or {} end
           end
-          if expired() then break end
-          for _, k in ipairs(state.desc[6]) do if on(input[k]) then input[k] = nil end end
+          if expired() then replace(input, saved); break end
           input[state.key] = v
           limited(opts.rebuild)
           local cf, out = limited(opts.calculator)
@@ -311,14 +324,19 @@ function M.scan(pack, build, opts)
           local base = profile(out)
           for j, row in ipairs(state.b) do
             if j > 24 or expired() then break end
-            local resultKey = row.node.id
-
-            if expired() then break end
+            local offGain = offMemo[row.node.id]
             local delta = modified(cf, row, base)
-            if delta and (math.abs(delta.dps or delta.avgHit or 0) >= 2 or math.abs(delta.weakestMaxHit or 0) >= 2
-                or math.abs(delta.minionLife or 0) >= 5 or math.abs(delta.minionLimit or 0) >= 5) then
-              wake[#wake + 1] = { node=row.name, active=row.active, points=row.points, state=state.key, alsoRemoves=row.active and row.points-1 or nil,
-                probe=v, deltaOff=offMemo[resultKey], deltaOn=delta, conditional=true }
+            if delta and offGain then
+              local lift = conditionalLift(delta, offGain)
+              if lift >= 2 then
+                wake[#wake + 1] = { node=row.name, active=row.active, points=row.points, state=state.key, alsoRemoves=row.active and row.points-1 or nil,
+                  probeValue=v, deltaOff=offGain, deltaOn=delta, conditional=true, conditionalLift=lift }
+              elseif not row.active and lift < 0.1 and number(offGain.dps) and offGain.dps > 0 and row.points > 0 then
+                local prior = comparisonByState[state.key]
+                if not prior or offGain.dps / row.points > prior.dpsDeltaPct / prior.points then
+                  comparisonByState[state.key] = { name=row.name, points=row.points, dpsDeltaPct=offGain.dps, state=state.key, unconditional=true }
+                end
+              end
             end
           end
           replace(input, saved); limited(opts.rebuild)
@@ -393,7 +411,15 @@ function M.scan(pack, build, opts)
       end
     end
     table.sort(nextPieces, function(a,b) return (a.percent or 0) > (b.percent or 0) end)
+    table.sort(wake, function(a,b)
+      if a.conditionalLift ~= b.conditionalLift then return a.conditionalLift > b.conditionalLift end
+      return a.node < b.node
+    end)
+    local unconditional = {}
+    for _, row in pairs(comparisonByState) do unconditional[#unconditional + 1] = row end
+    table.sort(unconditional, function(a,b) return a.state < b.state end)
     return { ok=true, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
+      unconditionalAlternatives=unconditional,
       limitations={ "Scenario switches do not prove uptime.", "Per-slot attribution is shown only where measured.", "Missing values are not zero." } }
   end)
   local cleanupOk, restored = pcall(restore)

@@ -33,11 +33,13 @@ test('v1.3.37 MIT license files and THIRD_PARTY_NOTICES include coach_pob2_fixes
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const changelog = JSON.parse(fs.readFileSync(path.join(ROOT, 'hub/changelog.json'), 'utf8'));
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
-  assert.equal(pkg.version, '1.3.37');
-  assert.equal(changelog.latestVersion, '1.3.37');
+  const [major,minor,patch] = pkg.version.split('.').map(Number);
+  assert.ok(major>1 || major===1 && (minor>3 || minor===3 && patch>=37));
+  assert.equal(changelog.latestVersion, pkg.version);
+  assert.ok(changelog.releases.some(row=>row.version==='1.3.37'));
   assert.ok(fs.existsSync(path.join(ROOT, 'overlay/pob-headless/coach_pob2_fixes.lua')));
   assert.ok(fs.existsSync(path.join(ROOT, 'overlay/pob-headless/LICENSE_PathOfBuilding.txt')));
-  assert.match(notices, /1\.3\.37/);
+  assert.ok(notices.includes('Public Edition '+pkg.version));
   assert.match(notices, /coach_pob2_fixes\.lua/);
   assert.match(notices, /Copyright \(c\) 2016 David Gowor/);
 });

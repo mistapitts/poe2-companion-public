@@ -40,7 +40,9 @@ function compareBossBenchmarks(pack, input, encounter) {
     const landing = red ? { block: false, evasion: false, deflection: null } :
       { block: row.blockable === true, evasion: row.evadable === true, deflection: row.deflectionVerified === true ? true : null };
     const physicalThreshold = row.rawHitCeiling;
-    const types = row.damageType === 'elemental' ? ['fire','cold','lightning'] : [row.damageType];
+    const groups = pack.bossBenchmarks?.damageGroups;
+    const group = groups && Object.hasOwn(groups, row.damageType) ? groups[row.damageType] : null;
+    const types = Array.isArray(group) && group.length ? group : [row.damageType];
     const capacities = types.map(t => build.maxHit[t]).filter(finite);
     const capacity = capacities.length === types.length ? Math.min(...capacities) : null;
     // Maximum hit tolerances are raw-hit capacity. Do not compare them to damage taken after mitigation.

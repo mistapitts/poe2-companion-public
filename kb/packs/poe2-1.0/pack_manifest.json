@@ -87,8 +87,8 @@
     },
     "pob2_switches.json": {
       "file": "pob2_switches.json",
-      "bytes": 842577,
-      "sha256": "03664fa835b6f61128fa4dea466543c0b4b81b5e6b2116e177a21ab62aeb5824"
+      "bytes": 842593,
+      "sha256": "d6af150bed7805ab3c597cc562ebc63f830c9f4157954a13d1ac3e2767a058b6"
     },
     "sources_by_mechanic.json": {
       "file": "sources_by_mechanic.json",

@@ -617,9 +617,12 @@ test('What-If follows distinct trigger additions and same-batch replacements in 
   const result = await simulate(full, change, { selectedSkillGroups: ['Comet', 'Arc', 'Ice Nova', 'Flameblast', 'Fireball', 'Spark'] });
   assert.deepEqual(result.perSkill.map(s => s.socketGroupIndex), [1, 2, 3, 4]);
   assert.ok(result.perSkill[0].before > 0 && result.perSkill[0].after > 0);
-  const unsupported = await simulate(full, [], { configOverrides: { conditionEnemyCursed: true } });
-  assert.match(unsupported.error, /cursed enemy/i);
-  assert.doesNotMatch(unsupported.error, /conditionEnemyCursed/);
+  const supported = await simulate(full, [], { configOverrides: { conditionEnemyCursed: true } });
+  assert.equal(supported.ok, true, supported.error);
+  const unsupported = await simulate(full, [], { configOverrides: { conditionFixtureUnknown: true } });
+  assert.equal(unsupported.ok, false);
+  assert.match(unsupported.error, /combat setting.*not supported/i);
+  assert.doesNotMatch(unsupported.error, /conditionFixtureUnknown/);
 });
 
 test('What-If binds a proposed child to the successful edit and final trigger', { skip }, async () => {

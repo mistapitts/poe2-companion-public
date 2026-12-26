@@ -16,6 +16,19 @@ function normalizeHabitNotes(values) {
   }
   return [...notes.values()];
 }
+function mergeHabitNotes(older, newer) {
+  const notes = new Map();
+  const ids = new Map();
+  for (const row of [...normalizeHabitNotes(older),...normalizeHabitNotes(newer)]) {
+    const entity = row.entityKind + ':' + key(row.entityName);
+    const index = ids.get(row.id) || entity;
+    ids.set(row.id,index);
+    const prior = notes.get(index);
+    if (!prior || (row.updatedAt || row.createdAt || '') >= (prior.updatedAt || prior.createdAt || '')) notes.set(index,row);
+  }
+  const rows = [...notes.values()];
+  return rows.length > 100 ? rows.sort((a,b)=>(b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')).slice(0,100) : rows;
+}
 function applyHabitNote(memory, action, { playerConfirmed = false, characterId, now } = {}) {
   const owner = memory?.memoryId || memory?.characterName;
   if (playerConfirmed !== true || !owner || owner !== characterId || !['add','retire'].includes(action?.op)) return memory;
@@ -41,4 +54,4 @@ function formatHabitBlock(memory, limit = 500) {
   const max=Math.max(0,Math.min(500,limit));
   return block.length<=max ? block : max>1 ? block.slice(0,max-1)+'…' : '';
 }
-module.exports={ normalizeHabitNotes,applyHabitNote,habitDecision,formatHabitBlock };
+module.exports={ normalizeHabitNotes,mergeHabitNotes,applyHabitNote,habitDecision,formatHabitBlock };

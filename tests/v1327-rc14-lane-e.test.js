@@ -1326,7 +1326,7 @@ test('RC14 small prices and low Divine rates are shown as they are, and an unkno
   const page = await openPage(t, { answers: eEconomy({ divineExaltedRate: 5.5, rates }) });
   await page.receive('overlay:open-drawer', { tab: 'ninja' });
   const prices = () => page.all('#ninja-list .currency-val').map((el) => el.textContent);
-  assert.match(page.text('ninja-meta'), / 1 Divine = 5\.5 ex /);
+  assert.match(page.text('ninja-meta'), /\b1 Divine = 5\.5 ex(?:\s|$)/);
   assert.deepEqual(prices(), ['0.004 ex', '0.02 ex', '2 div (11 ex)']);
 
   await page.click('.tab-btn[data-tab="price"]');

@@ -8,7 +8,7 @@ const cors = require('cors');
 
 const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
 const { KnowledgeBase, coachLessonsForPrompt } = require('./kb');
-const { COACH_1_0_1_RULES, formatCoachContext, filterLabForHabits } = require('./coach-context');
+const { COACH_1_0_1_RULES, formatVerifiedCoachSimContext, filterLabForHabits } = require('./coach-context');
 const { checkCoachTradeOff } = require('./coach-trade-proof');
 const { guardCoachStats } = require('./coach-stat-evidence');
 const { AgentInboxManager } = require('./agent-inbox');
@@ -3330,13 +3330,8 @@ function createLocalHubServer({
           verifiedSkips = bound.skips || [];
         }
       }
-      const wantLabel = row => String(row?.label || row?.queryType || row?.kind || '').slice(0,80);
-      const checkedSynergyRow = verifiedRequests.length && Array.isArray(simulationResults)
-        ? verifiedRequests.map((request,i)=>({request,result:simulationResults.filter(row=>row?.notRun!==true)[i]}))
-          .find(({request,result})=>request.kind==='synergy' && result?.kind==='synergy' &&
-            result.ok===true && result.stateRestored===true && result.label===wantLabel(request))?.result
-        : null;
-      const selectiveContext = formatCoachContext({question,pobLab,synergyScan:checkedSynergyRow,
+      const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,simulationResults,
+        build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
       const groundedPrompt = [fullPrompt,COACH_1_0_1_RULES,selectiveContext].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length

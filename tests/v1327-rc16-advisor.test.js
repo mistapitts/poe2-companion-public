@@ -1302,7 +1302,7 @@ test('Coach validates dynamic combat settings and translates an unsupported work
       'pob:engine-simulate-whatif': ok ? { ok, warnings: [error], dpsDeltaPct: 0, ehpDeltaPct: 0 } : { ok, error } } });
     await ask(page, 'What if the enemy is cursed?');
     const text = page.el('.coach-sim-receipt').textContent;
-    assert.match(text, /cannot apply one of the requested settings/);
+    assert.match(text, /PoB2 cannot apply one of the requested settings here/i);
     assert.doesNotMatch(text, /config key|conditionFixtureUnknown/);
   }
 });

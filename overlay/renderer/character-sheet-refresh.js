@@ -8,13 +8,14 @@
     return '';
   }
 
-  async function refreshCharacterSheet({ build, getStatus, refresh, fallback, onStatus = () => {}, current = () => true }) {
+  async function refreshCharacterSheet({ build, getStatus, refresh, fallback, onStatus = () => {}, onError = () => {}, current = () => true }) {
+    const fail = message => { onStatus(message); onError(message); };
     try {
       const status = typeof getStatus === 'function' ? await getStatus(build?.characterName || '') : { ok:true, installed:true };
       if (!current()) return { ok:false, stale:true };
       const reason = refreshPrerequisite(build,status,refresh);
       if (reason) {
-        if (reason === 'status_unavailable') { onStatus('Could not check Path of Building 2. Try again shortly.'); return {ok:false,reason}; }
+        if (reason === 'status_unavailable') { fail('Could not check Path of Building 2. Try again shortly.'); return {ok:false,reason}; }
         fallback?.(reason);
         return { ok:false,reason };
       }
@@ -22,11 +23,11 @@
       const result = await refresh(build.characterName);
       if (!current()) return {ok:false,stale:true};
       if (result?.needsReauth) { fallback?.('sign_in'); return {ok:false,reason:'sign_in'}; }
-      if (!result?.ok) { onStatus(result?.error || 'Could not update the character sheet. Try again.'); return {ok:false}; }
+      if (!result?.ok) { fail(result?.error || 'Could not update the character sheet. Try again.'); return {ok:false}; }
       onStatus('Character sheet updated.');
       return result;
     } catch {
-      if (current()) onStatus('Could not update the character sheet. Try again.');
+      if (current()) fail('Could not update the character sheet. Try again.');
       return {ok:false};
     }
   }

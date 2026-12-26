@@ -233,6 +233,11 @@ function lineageConflict(build, id, target, phase) {
 }
 
 function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
+  const invalidWeaponSet = row => row && typeof row === 'object' && Object.hasOwn(row, 'weapon_set') &&
+    (!Number.isInteger(row.weapon_set) || row.weapon_set < 0 || row.weapon_set > 2);
+  if ([...listOf(existing?.passives), ...listOf(added?.passives)].some(invalidWeaponSet)) {
+    throw new Error('This build uses a weapon set the .build format cannot store.');
+  }
   const out = {
     ...(existing && typeof existing === 'object' ? existing : {}),
     passives: Array.isArray(existing?.passives) ? [...existing.passives] : [],
@@ -295,7 +300,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       if (p.name) notAdded.push({ name: p.name, reason: 'This file uses a different Ascendancy.' });
       continue;
     }
-    if (p.weapon_set != null && ![0, 1, 2].includes(Number(p.weapon_set))) throw new Error('This build uses a weapon set the .build format cannot store.');
+    if (Object.hasOwn(p, 'weapon_set') && (!Number.isInteger(p.weapon_set) || p.weapon_set < 0 || p.weapon_set > 2)) throw new Error('This build uses a weapon set the .build format cannot store.');
     const key = String(p.id);
     const note = p.additional_text ? stripPoE2MarkupBraces(p.additional_text) : '';
     if (passiveIdx.has(key)) {
@@ -308,7 +313,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       }
       alreadyThere(p);
     } else {
-      const rec = { id: key, weapon_set: Number(p.weapon_set || 0), ...(phase && { level_interval: phase }) };
+      const rec = { id: key, weapon_set: p.weapon_set ?? 0, ...(phase && { level_interval: phase }) };
       if (note) rec.additional_text = note;
       passiveIdx.set(key, out.passives.length);
       out.passives.push(rec);
@@ -316,8 +321,8 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
     }
   }
 
-  if (out.passives.some(row => row && typeof row === 'object' && row.weapon_set != null &&
-    ![0, 1, 2].includes(Number(row.weapon_set)))) throw new Error('This build uses a weapon set the .build format cannot store.');
+  if (out.passives.some(row => row && typeof row === 'object' && Object.hasOwn(row, 'weapon_set') &&
+    (!Number.isInteger(row.weapon_set) || row.weapon_set < 0 || row.weapon_set > 2))) throw new Error('This build uses a weapon set the .build format cannot store.');
 
   // PoB2 infers the final level from the greatest remaining finite endpoint. A new path
   // carries it already. Otherwise keep an open survivor through the game's level cap.

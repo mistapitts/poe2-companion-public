@@ -1,4 +1,4 @@
-const { applyHabitNote } = require('../hub/coach-core/habit-memory-bridge');
+const { applyHabitNote, mergeHabitNotes } = require('../hub/coach-core/habit-memory-bridge');
 const { operationFromExplicitText } = require('../hub/coach-habit-command');
 
 const fs = require('fs');
@@ -1035,6 +1035,20 @@ class Pob2Bridge {
     const [oldMemory, newMemory] = [label, characterName].map((name) => this._characterFile(name, '.memory.json'));
     const hasMemoryToMove = Boolean(readJsonFile(oldMemory)) && !fs.existsSync(newMemory);
     if (hasMemoryToMove) this._writeCharacterMemory({ ...this.loadCharacterMemory(label), characterName });
+    else if (fs.existsSync(oldMemory) && fs.existsSync(newMemory)) {
+      withMemoryFileLock(this.buildsDir, assertOwned => {
+        assertOwned();
+        const prior = readJsonFile(oldMemory);
+        const live = readJsonFile(newMemory);
+        if (!prior || !live || prior.characterName && !sameCharacter(prior.characterName,label) ||
+            live.characterName && !sameCharacter(live.characterName,characterName)) return;
+        const habitNotes=mergeHabitNotes(prior.habitNotes,live.habitNotes);
+        if (JSON.stringify(habitNotes)!==JSON.stringify(live.habitNotes || [])) {
+          assertOwned();
+          this._writeCharacterMemory({...live,characterName,habitNotes});
+        }
+      });
+    }
     if (typeof this.saveBuild(build) !== 'string') return null;
     if (hasMemoryToMove) fs.rmSync(oldMemory);
     fs.rmSync(this._characterFile(label, '.json'));

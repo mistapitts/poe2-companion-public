@@ -51,11 +51,13 @@ async function runSynergySearch(pack, build, options = {}) {
   const receipt = options.receipt || (typeof adapter?.runSynergyScan === 'function'
     ? await adapter.runSynergyScan(build.xml,{ slimMode:options.slimMode === true, budgetMs:limits.budgetMs })
     : null);
-  const pairs = (receipt?.pairs || pairIdeas).slice(0,limits.pairs).map(row=>({ ...row,
-    synergyLift:synergyLift(row), measured:synergyLift(row)!==null }));
-  const nextPieces = (receipt?.nextPieces || pieces).slice(0,limits.pieces)
-    .sort((a,b)=>(b.gainPct ?? -Infinity)-(a.gainPct ?? -Infinity) || String(a.name).localeCompare(String(b.name)));
-  return { limits, states, candidates:ranked, wakes:(receipt?.wakes || []).map(row=>({ ...row,
+  const pairs = (receipt?.pairs || receipt?.synergyPairs || pairIdeas).slice(0,limits.pairs).map(row=>{
+    const lift = Number.isFinite(row.lift) ? row.lift : synergyLift(row);
+    return { ...row, synergyLift:lift, measured:lift!==null };
+  });
+  const gain = row => Number.isFinite(row.gainPct) ? row.gainPct : Number.isFinite(row.percent) ? row.percent : -Infinity;
+  const nextPieces = [...(receipt?.nextPieces || pieces)].sort((a,b)=>gain(b)-gain(a) || String(a.name ?? a.source).localeCompare(String(b.name ?? b.source))).slice(0,limits.pieces);
+  return { limits, states, candidates:ranked, wakes:(receipt?.wakes || receipt?.wokeUp || []).map(row=>({ ...row,
     ...(row.breakEven ? { breakEven:solveBreakEven(row.breakEven) } : {}) })), pairs, stocks, unused, nextPieces,
     truncated:receipt?.truncated === true, measured:receipt?.ok === true };
 }

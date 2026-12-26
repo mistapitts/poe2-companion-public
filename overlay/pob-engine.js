@@ -5,6 +5,7 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { finalPassives } = require('./build-planner-export');
 const { USABLE_TEMP_PS } = require('./powershell-temp');
+const { compactCoachScan } = require('../hub/coach-scan-receipt');
 const { isPob2BuildXml } = require('../hub/pob-parser');
 const { QUERY_TYPES, findSimProblem, normalizeGemChange, normalizeQueryType, withLists } = require('../hub/coach-sim-schema');
 
@@ -672,10 +673,16 @@ if ($rc -ne 0) {
     if (group !== undefined && (!Number.isSafeInteger(group) || group < 1 || group > 100)) {
       return { ok: false, error: 'The selected skill group is not available.' };
     }
-    return this.sendCommand({
+    const scan = await this.sendCommand({
       cmd: 'COACH_SYNERGY_SCAN', xml, characterName: opts.characterName || '',
       slimMode: opts.slimMode === true, socketGroupIndex: group,
+      selectedSkillGroups: this.normalizeSkillGroupTargets(opts.selectedSkillGroups),
+      weaponSet: Number.isInteger(opts.weaponSet) && opts.weaponSet >= 1 && opts.weaponSet <= 3 ? opts.weaponSet : undefined,
+      farmingGoal: opts.farmingGoal, waystoneTier: opts.waystoneTier,
+      campaignAct: opts.campaignAct, liveCharLevel: opts.liveCharLevel,
+      resistancePenalty: opts.endgameResPenalty === true ? -60 : undefined,
     }, opts.slimMode === true ? 7500 : 11000);
+    return compactCoachScan({ ...scan, character: opts.characterName });
   }
 
   async runLabReport(xml, opts = {}) {

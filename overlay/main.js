@@ -3194,8 +3194,7 @@ function registerAcceptedRuntimeIpc() {
   ipcMain.handle('pob:engine-simulate-whatif', onBuildXml((xml, payload) => pobEngine.simulateWhatIf(xml, payload), CALCULATION_FAILED));
   ipcMain.handle('pob:engine-query', onBuildXml((xml, payload) => pobEngine.queryPobData(xml, payload), CALCULATION_FAILED));
   ipcMain.handle('pob:engine-synergy', onBuildXml((xml, payload) => pobEngine.runSynergyScan(xml, {
-    characterName: payload.characterName, socketGroupIndex: payload.socketGroupIndex,
-    slimMode: loadClientConfig().slimMode === true,
+    ...payload, slimMode: loadClientConfig().slimMode === true,
   }), CALCULATION_FAILED));
   ipcMain.handle('pob:list-build-planner-files', () => listExistingBuildFiles());
   ipcMain.handle('pob:open-build-planner-dir', () => {
