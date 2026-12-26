@@ -135,7 +135,7 @@ test('RC14 P2 a plan that stays on screen keeps its notices and gets the rest of
       await tested[1].answer({ ok: true, slot: 'Helmet', dpsDeltaPct: 77, ehpDeltaPct: 7 });
       if (ending === 'stopped') await page.click('build-cancel-plan-btn');
       else await asking[0].answer(httpStatus(500, { ok: false, error: 'The Trade site is down.' }));
-      assert.equal(page.text('build-advisor-status'), ending === 'stopped' ? '' : 'Could not generate plan: The Trade site is down.');
+      assert.equal(page.text('build-advisor-status'), ending === 'stopped' ? 'Upgrade Shopper cancelled.' : 'Could not generate plan: The Trade site is down.');
       assert.match(page.text('build-recs-main'), /Trade Purchase Type filter changed/);
       assert.equal(testing(), '1/2');
 

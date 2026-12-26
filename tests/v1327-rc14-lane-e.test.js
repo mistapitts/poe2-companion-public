@@ -662,7 +662,7 @@ test('RC14 P2 stopping the Shopper, another character and a new import all end t
   await page.click('build-generate-btn');
   await page.click('build-cancel-plan-btn');
   assert.equal(asking[0].entry.aborted, true, 'The connection is closed, so the hub stops searching too');
-  assert.equal(page.toasts.at(-1)[0], 'Upgrade Shopper Stopped');
+  assert.equal(page.toasts.at(-1)[0], 'Upgrade Shopper cancelled.');
   assert.equal(page.el('build-generate-btn').disabled, false);
 
   await page.click('build-generate-btn');
