@@ -1,6 +1,16 @@
 {
-  "latestVersion": "1.3.33",
+  "latestVersion": "1.3.34",
   "releases": [
+    {
+      "version": "1.3.34",
+      "date": "2026-12-25",
+      "changes": [
+        "Build Coach skill queries now show all matching copies of a duplicated skill strongest-first, respect a chosen socket group index, and return enabled spells for triggered multi-spell labels.",
+        "Ask AI restores general DPS questions such as from all sources, when fully buffed, while moving, and from the passive tree, while catching more disabled-skill phrasings instead of substituting another skill's numbers.",
+        "Local Agent Inbox ignores retired Must Keep mentions in conversation history, recognizes more natural Must Keep wording including curly apostrophes, keeps Sanctification warnings accurate for both Rare explanations and unsafe Unique advice, strips fabricated calculation numbers inside Markdown formatting, includes Act 2 Medallion Altar details on more Clan Relic questions, and warns against enabling every search plugin at once.",
+        "Weapon-set Bonded rune bonuses now stay consistent on shared body armour, Idol setups, and Build Coach stat checks across weapon sets, and character memory saves now protect against a stalled window overwriting a newer completed save."
+      ]
+    },
     {
       "version": "1.3.33",
       "date": "2026-12-25",

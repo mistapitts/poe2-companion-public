@@ -536,16 +536,26 @@ class KnowledgeBase {
       .replace(/\bpermanent\s+\+?10%\s+fire resistance\b/i, 'permanent fire resistance')
       .replace(/\b\+?10%\s+permanent fire resistance\b/i, 'permanent fire resistance');
     if (!effectiveQuery) return [];
-    if (/^where\b[^?]{0,75}\b(?:sun|kabala) clan relic\b/i.test(effectiveQuery) &&
-        !/\b(?:not|except|instead)\b/i.test(effectiveQuery)) {
+    const isFindRelic = /\b(?:find|get|drop|drops|obtain|farm|pick\s*up|loot|locate)\b/i.test(effectiveQuery);
+    const isPlaceRelic = /\b(?:place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar|medallion)\b/i.test(effectiveQuery);
+    if ((/^where\b/i.test(effectiveQuery) || (/^how\b/i.test(effectiveQuery) && (isFindRelic || isPlaceRelic))) &&
+        /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) &&
+        !/\b(?:not|except|instead|beat|kill|fight|defeat|survive|delete|sell|trade|price|cost|worth)\b/i.test(effectiveQuery)) {
       const actRefs = parseActRefs(effectiveQuery);
       if (!actRefs.unsupported && (!actRefs.acts.size || (actRefs.acts.size === 1 && actRefs.acts.has('2')))) {
-        const isPlacement = /\b(?:place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar)\b/i.test(effectiveQuery);
-        if (isPlacement) {
-          const rewards = this.sections.find(section => section.sourceFile === 'poe2_mechanics.md' &&
-            section.heading === 'Clan Relic options in Ancient Vows');
-          const progression = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
-            /\bMedallion Altar near the Valley of the Titans waypoint\b/i.test(section.body));
+        const rewards = this.sections.find(section => section.sourceFile === 'poe2_mechanics.md' &&
+          section.heading === 'Clan Relic options in Ancient Vows');
+        const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
+          /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
+        const progression = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
+          /\bMedallion Altar near the Valley of the Titans waypoint\b/i.test(section.body));
+        if (isFindRelic && isPlaceRelic && location && rewards) {
+          return [{
+            ...rewards,
+            body: `- Drop locations: **Keth** for the **Kabala Clan Relic**, **Bone Pits** for the **Sun Clan Relic** (Act 2).\n- Put the **Kabala Clan Relic** and **Sun Clan Relic** in the **Medallion Altar near the Valley of the Titans waypoint** (Act 2).\n${rewards.body}`,
+          }];
+        }
+        if (isPlaceRelic) {
           if (rewards && progression) {
             return [{
               ...rewards,
@@ -553,10 +563,8 @@ class KnowledgeBase {
             }];
           }
           if (rewards) return [rewards];
-        } else {
-          const location = this.sections.find(section => section.sourceFile === 'poe2_campaign_progression.md' &&
-            /\bKeth for the Kabala Clan Relic and in the Bone Pits for the Sun Clan Relic\b/i.test(section.body));
-          if (location) return [location];
+        } else if (location) {
+          return [location];
         }
       }
     }

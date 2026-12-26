@@ -5589,12 +5589,17 @@
                   !isCompositeSkillLabel(sr.selectedSkillGroups[0])
                   ? sr.selectedSkillGroups[0].trim()
                   : '';
+                const hasExplicitNumericGroup = Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
+                  if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
+                  return typeof g === 'string' && /^\d+$/.test(g.trim());
+                });
                 const querySkillName = (() => {
-                  if (qType !== 'skills' || typeof sr.query !== 'string') return '';
+                  if (qType !== 'skills' || typeof sr.query !== 'string' || hasExplicitNumericGroup) return '';
                   const qTrim = sr.query.trim();
                   if (!qTrim || isCompositeSkillLabel(qTrim) || /^\d+$/.test(qTrim)) return '';
                   const qLow = qTrim.toLowerCase();
                   const skillsList = Array.isArray(turnBuild?.skills) ? turnBuild.skills : [];
+                  let matchedGroups = 0;
                   for (const grp of skillsList) {
                     if (!grp || grp.enabled === false) continue;
                     const names = [
@@ -5602,18 +5607,21 @@
                       ...(Array.isArray(grp.triggeredSkills) ? grp.triggeredSkills : []),
                       ...(Array.isArray(grp.gems) ? grp.gems.filter((g) => g && g.isSupport === false && g.enabled !== false).map((g) => g.name) : []),
                     ];
-                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === qLow)) return qTrim;
+                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === qLow)) matchedGroups += 1;
                   }
-                  return '';
+                  return matchedGroups === 1 ? qTrim : '';
                 })();
                 const exactSkill = explicitExact || singleSkillName || querySkillName;
+                const querySelectedGroups = (qType === 'skills' && !(Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length) && typeof sr.query === 'string' && sr.query.trim())
+                  ? undefined
+                  : resolveSimSkillTargets(sr, turnSelectedSkillGroups);
                 const qRes = await api.pobEngineQuery({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,
                   queryType: qType,
                   query: typeof sr.query === 'string' ? sr.query : '',
                   limit: Number(sr.limit || 15),
-                  selectedSkillGroups: resolveSimSkillTargets(sr, turnSelectedSkillGroups),
+                  selectedSkillGroups: querySelectedGroups,
                   ...(exactSkill ? { exactSkill } : {}),
                   supportOnly: Boolean(sr.supportOnly),
                   activeOnly: Boolean(sr.activeOnly),

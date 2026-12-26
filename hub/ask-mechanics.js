@@ -111,27 +111,32 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const q = [question, itemText].filter(Boolean).join('\n');
   const output = [parsed.answer, parsed.summary].join(' ');
   // A provider can still offer a nonexistent tool in prose after it was removed from its schema.
-  const offer = /\b(?:i can|i will|i['\u2019]ll|let me|would you like me to|i (?:ran|used|checked))\b.{0,65}\b(?:pob2?|path of building(?: 2)?|headless)\b/i;
+  const offer = /\b(?:i can|i will|i['\u2019]ll|let me|would you like me to|i (?:ran|used|checked)(?: (?:your|the|this)(?: (?:build|character|xml|code))? (?:in|through|with|on))?)\b.{0,65}\b(?:pob2?|path of building(?: 2)?|headless)\b/i;
+  const plainOutput = output.replace(/[*_\x60]/g, '');
   const advice = [parsed.answer, parsed.summary].filter(Boolean).join('\n');
   const append = (warning) => {
     const add = value => String(value || '').includes(warning) ? value : [value, warning].filter(Boolean).join('\n\n');
     parsed = { ...parsed, answer: add(parsed.answer), ...(parsed.summary ? { summary: add(parsed.summary) } : {}) };
   };
-  if (checks.pobUnavailable && (offer.test(output) || !parsed.answer?.trim())) {
+  if (checks.pobUnavailable && (offer.test(plainOutput) || !parsed.answer?.trim())) {
     // Remove only independently stated false promises (and adjacent upload requests),
-    // including Markdown bullets, blockquotes, headings, partial bold, and sentences without a trailing period.
-    const claim = /(^|(?<=[.!?][ \t])|(?<=\r?\n))(?:[ \t]*(?:>+[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+)?)?(?:[*_\x60]{1,3})?I (?:ran|used|checked) (?:[*_\x60]{1,3})?(?:PoB2?|Path of Building(?: 2)?)(?:[*_\x60]{1,3})?(?:[ \t]+(?:and|which|to)(?:(?:\.(?=\d))|[^.!?\r\n]){0,180})?(?:[*_\x60]{1,3}(?:[.!?][*_\x60]*)?|[.!?](?:[*_\x60]{1,3})?|(?=\r?\n|$))(?:[ \t]+|$)/gim;
+    // including Markdown bullets, nested blockquote bullets, headings, TL;DR labels, partial bold, colons, and punctuationless lines.
+    const claimPrefix = '(?:[ \\t]*(?:>+[ \\t]*)*(?:(?:#{1,6}|[-*+]|\\d+[.)])[ \\t]+)?)?(?:[*_\\x60]{0,3}TL;?DR:?[*_\\x60]{0,3}[ \\t]+)?';
+    const claim = new RegExp(
+      `(^|(?<=[.!?][ \\t])|(?<=\\r?\\n))${claimPrefix}(?:[*_\\x60]{1,3})?I[ \\t]+(?:[*_\\x60]{1,3})?(?:ran|used|checked)(?:[ \\t]+(?:your|the|this)(?:[ \\t]+(?:build|character|xml|code))?[ \\t]+(?:in|through|with|on))?[ \\t]+(?:[*_\\x60]{1,3})?(?:PoB2?|Path of Building(?: 2)?)(?:[*_\\x60]{1,3})?(?:(?:[ \\t]+(?:and|which|to|on|for)|[:–—-][ \\t]*)(?:(?:\\.(?=\\d))|[^.!?\\r\\n]){0,180})?(?:[*_\\x60]{1,3}(?:[.!?][*_\\x60]*)?|[.!?](?:[*_\\x60]{1,3})?|(?=\\r?\\n|$))(?:[ \\t]+|$)`,
+      'gim',
+    );
     const claimed = [parsed.answer, parsed.summary].some(value => typeof value === 'string' && (value.match(claim)?.length || 0) > 0);
     const clean = value => typeof value !== 'string' ? value : value
       .replace(claim, '$1')
-      .replace(/(^|(?<=[.!?][ \t])|(?<=\r?\n))(?:[ \t]*(?:>+[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+)?)?(?:[*_\x60]{1,3})?(?:upload|send|share|paste) (?:me )?(?:your|the) (?:[*_\x60]{1,3})?(?:PoB2? |Path of Building (?:2 )?)?(?:build XML|XML build|build code|XML)(?:[*_\x60]{1,3})?(?:[*_\x60]{1,3}(?:[.!?][*_\x60]*)?|[.!?](?:[*_\x60]{1,3})?|(?=\r?\n|$))[ \t]*/gim, '$1')
-      .replace(/(^|(?<=[.!?][ \t])|(?<=\r?\n))(?:[ \t]*(?:>+[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+)?)?(?:[*_\x60]{1,3})?(?:I can|I will|I['’]ll|Let me|Would you like me to) (?:run|use|open|check) (?:[*_\x60]{1,3})?(?:PoB2?|Path of Building(?: 2)?)(?:[*_\x60]{1,3})?(?: for you)?(?:[*_\x60]{1,3}(?:[.!?][*_\x60]*)?|[.!?](?:[*_\x60]{1,3})?|(?=\r?\n|$))[ \t]*/gim, '$1')
+      .replace(/(^|(?<=[.!?][ \t])|(?<=\r?\n))(?:[ \t]*(?:>+[ \t]*)*(?:(?:#{1,6}|[-*+]|\d+[.)])[ \t]+)?)?(?:[*_\x60]{1,3})?(?:upload|send|share|paste) (?:me )?(?:your|the) (?:[*_\x60]{1,3})?(?:PoB2? |Path of Building (?:2 )?)?(?:build XML|XML build|build code|XML)(?:[*_\x60]{1,3})?(?:[*_\x60]{1,3}(?:[.!?][*_\x60]*)?|[.!?](?:[*_\x60]{1,3})?|(?=\r?\n|$))[ \t]*/gim, '$1')
+      .replace(/(^|(?<=[.!?][ \t])|(?<=\r?\n))(?:[ \t]*(?:>+[ \t]*)*(?:(?:#{1,6}|[-*+]|\d+[.)])[ \t]+)?)?(?:[*_\x60]{1,3})?(?:I can|I will|I['’]ll|Let me|Would you like me to) (?:run|use|open|check) (?:[*_\x60]{1,3})?(?:PoB2?|Path of Building(?: 2)?)(?:[*_\x60]{1,3})?(?: for you)?(?:[*_\x60]{1,3}(?:[.!?][*_\x60]*)?|[.!?](?:[*_\x60]{1,3})?|(?=\r?\n|$))[ \t]*/gim, '$1')
       .replace(/^\s*[*_\x60]{2,}\s*$/gm, '')
-      .replace(/^\s*(?:>+|#{1,6}|[-*+]|\d+[.)])[ \t]*[*_\x60]*[ \t]*$/gm, '')
+      .replace(/^\s*(?:>+[ \t]*)*(?:(?:#{1,6}|[-*+]|\d+[.)])[ \t]*)?[*_\x60]*[ \t]*$/gm, '')
       .replace(/^\s*\n+/, '')
       .trimEnd();
     parsed = { ...parsed, answer: clean(parsed.answer), summary: clean(parsed.summary) };
-    if (claimed || !parsed.answer?.trim() || offer.test([parsed.answer, parsed.summary].join(' '))) {
+    if (claimed || !parsed.answer?.trim() || offer.test([parsed.answer, parsed.summary].join(' ').replace(/[*_\x60]/g, ''))) {
       const warning = 'No Path of Building calculation was run for this answer.';
       append(warning);
       if (claimed) parsed.summary = warning;
@@ -143,12 +148,17 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const recommendsOmen = sentence => {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
     if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:works|can be used)\s+on\b/i.test(line)) return true;
-    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can|could)\s+(?:(?:safely|try)\s+)?|i(?:['’]d\s+| (?:would\s+)?(?:recommend|suggest|advise) (?:that you )?| would\s+)))*(?:sanctify|us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
+    if (/^(?:yes[:, ]+)(?:it|this|that)\s+(?:works|can be used)\s+on\b/i.test(line) && sanctification.test(q) && !differentOmen.test(q)) return true;
+    const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can|could)\s+(?:(?:safely|try)\s+)?|i(?:['’]d\s+| (?:would\s+)?(?:recommend|suggest|advise) (?:(?:that )?you )?| would\s+)))*(?:sanctify|us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
     if (!positive) return false;
-    // Reject negative-predicate statements like "Using the Omen of Sanctification on Widowhail will not work."
-    if (/^(?:using|applying|activating|spending)\b/i.test(line.trim()) &&
-        /\b(?:will not|won['’]t|does not|doesn['’]t|cannot|can['’]t|is not|isn['’]t|are not|aren['’]t|would not|wouldn['’]t|fails?(?: to work)?|ineffective|ineligible|not eligible)\b/i.test(positive[1])) {
-      return false;
+    // Reject only genuine negative verdicts about using the Omen itself (not unrelated clauses like "is not a problem" or "does not brick it").
+    if (/^(?:using|applying|activating|spending)\b/i.test(line.trim())) {
+      const rest = positive[1];
+      if (/\b(?:will not|won['’]t|does not|doesn['’]t|cannot|can['’]t|would not|wouldn['’]t)\s+(?:work|function|apply|sanctify|be eligible|affect|help|do anything)\b/i.test(rest) ||
+          /\b(?:is not|isn['’]t|are not|aren['’]t)\s+(?:eligible|allowed|possible|safe|recommended|valid|viable|worth(?: it)?|a good idea|going to work)\b/i.test(rest) ||
+          /\b(?:fails?(?: to work)?|ineffective|ineligible|not eligible|not recommended|not allowed|not valid|bad idea|mistake|waste|cannot be used|can['’]t be used)\b/i.test(rest)) {
+        return false;
+      }
     }
     if (/\b(?:while|with) (?:the )?Omen of Sanctification\s+(?:is\s+)?active\b/i.test(line.slice(0, line.length - positive[1].length))) return true;
     // Check what is actually recommended, not an Omen mentioned as the alternative or explicitly excluded.
@@ -161,15 +171,20 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const explicit = typeof itemText === 'string' && itemText.match(/^Rarity:\s*(\w+)/im)?.[1]?.toLowerCase();
   const otherRarity = /\b(?:unique|magic|normal|not (?:a )?rare)\b/i;
   const rarity = explicit || (!otherRarity.test(question) && /\b(?:my|this|the)\s+rare\s+(?!only)/i.test(question) ? 'rare' : '');
-  const specificIneligible = otherRarity.test(q) || /\bwidowhail\b/i.test(q + ' ' + advice);
-  const rareOnly = /\b(?:(?:only\s+)?on (?:a |an |the |your |any )?(?:(?:corrupted|sanctified|crafted|eligible|good|decent|high[- ]ilvl|finished)\s+)*rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?)\b/i;
-  const conditionalOnRare = !specificIneligible && (!explicit || explicit === 'rare') && rareOnly.test(advice);
+  const plainAdvice = advice.replace(/[*_\x60]/g, '');
+  const specificIneligible = otherRarity.test(q) || /\bwidowhail\b/i.test(q + ' ' + plainAdvice);
+  const rareOnly = /\b(?:(?:only\s+)?on (?:a |an |the |your |any )?(?:(?:corrupted|sanctified|crafted|eligible|good|decent|high[- ]ilvl|finished)\s+)*rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?)\b/i;
+  const conditionalOnRare = !specificIneligible && (!explicit || explicit === 'rare') && rareOnly.test(plainAdvice);
+  const safeRarityCollocation = /\b(?:normal\s+(?:crafting|currency|hits?|attacks?|damage|mode|play|maps?|mobs?|monsters?|speed|version|rolls?|stats?|setup|use|way|method|route|path|boss(?:es)?|packs?|clear|tier|difficulty)|magic\s+(?:find|damage))\b/gi;
   let recommendsWrongBase = false;
   let missingRareCheck = false;
   for (const sentence of sentences) {
     if (!recommendsOmen(sentence)) continue;
-    const positiveAdvice = sentence.split(/,\s*(?:not|never)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\b(?:but\s+(?:not|never|does not|doesn['’]t|will not|won['’]t|cannot|can['’]t|is not|are not|isn['’]t|aren['’]t)|instead of|rather than|never|because|since|whereas)\b/i, 1)[0];
-    if (/\bwidowhail\b|\b(?:unique|magic|normal)\b/i.test(positiveAdvice)) recommendsWrongBase = true;
+    const plainSentence = sentence.replace(/[*_\x60]/g, '');
+    const positiveAdvice = plainSentence
+      .split(/,\s*(?:not|never|while|and not)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\s+(?:—|–|--)\s+(?=[^.!?]*\b(?:ineligible|not eligible|cannot|can['’]t|does not|doesn['’]t|will not|won['’]t|do not|don['’]t|not work|excluded)\b)|\b(?:and not|while|but\s+(?:not|never|does not|doesn['’]t|will not|won['’]t|cannot|can['’]t|is not|are not|isn['’]t|aren['’]t)|instead of|rather than|never|because|since|whereas)\b/i, 1)[0];
+    const rarityCheckText = positiveAdvice.replace(safeRarityCollocation, ' ');
+    if (/\bwidowhail\b|\b(?:unique|magic|normal)\b/i.test(rarityCheckText)) recommendsWrongBase = true;
     else if (!rareOnly.test(positiveAdvice) && !conditionalOnRare) missingRareCheck = true;
   }
   if (recommendsWrongBase || (missingRareCheck && !sanctificationEligible(rarity, q + ' ' + advice))) {

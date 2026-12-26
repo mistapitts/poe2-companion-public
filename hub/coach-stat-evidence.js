@@ -30,11 +30,29 @@ function guardCoachStats(data, passiveNodes = []) {
   if (rows.length) {
     const gear = Object.create(null), alternate = Object.create(null);
     const equipped = Object.fromEntries(rows.filter(([slot, item]) => typeof slot === 'string' && record(item)));
-    const global = checkedActive || hasBondedRunes({ equipped, passiveNodes: nodeIds, activeWeaponSet: set });
+    const hasPerSetMap = record(out.bondedRunesBySet) && Object.hasOwn(out.bondedRunesBySet, set);
+    const global = hasPerSetMap
+      ? out.bondedRunesBySet[set] === true
+      : (set === savedSet && checkedActive) || hasBondedRunes({
+          equipped,
+          passiveNodes: nodeIds,
+          activeWeaponSet: set,
+          ...(record(out.bondedRunesBySet) ? { bondedRunesBySet: out.bondedRunesBySet } : {}),
+        });
     for (const [slot, item] of Object.entries(equipped)) {
       const weaponSet = coachWeaponSet(slot);
       const active = !weaponSet || weaponSet === set;
-      const row = activeRuneItem(item, global, { weaponSetActive: active });
+      const canRestoreBonded = active && item.bondedWhenSetActive &&
+        (global || Boolean(weaponSet && item.bondedWhenSetActive.localOnly));
+      const restored = canRestoreBonded
+        ? {
+            ...item,
+            ...(item.bondedWhenSetActive.runes ? { runes: item.bondedWhenSetActive.runes } : {}),
+            ...(item.bondedWhenSetActive.mods ? { mods: item.bondedWhenSetActive.mods } : {}),
+            inactiveRunes: [],
+          }
+        : item;
+      const row = activeRuneItem(restored, active ? global : false, { weaponSetActive: active });
       if (weaponSet) row.weaponSetActive = active;
       (active ? gear : alternate)[slot] = row;
     }
@@ -44,6 +62,9 @@ function guardCoachStats(data, passiveNodes = []) {
     if (global) {
       out.bondedRunesChecked = true;
       out.bondedRunesActive = true;
+    } else if (hasPerSetMap) {
+      out.bondedRunesChecked = true;
+      out.bondedRunesActive = false;
     }
     out.gear = gear;
     out.activeWeaponSet = set;

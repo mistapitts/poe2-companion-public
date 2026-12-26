@@ -1722,18 +1722,22 @@ function parsePobXml(xmlText = '', { characterNameHint = '', overrideCharacterNa
     item.mods?.some(line => bondedModRe.test(line)));
   const bondedRunesBySet = { 1: bondedForSet(1), 2: bondedForSet(2), 3: bondedForSet(3) };
   const bonded = bondedRunesBySet[measuredSet];
+  const anySetBonded = bondedRunesBySet[1] || bondedRunesBySet[2] || bondedRunesBySet[3];
   for (const [slot, item] of Object.entries(equipped)) {
     const set = coachWeaponSet(slot);
     const isActive = !set || set === measuredSet;
     const checked = activeRuneItem(item, isActive ? bonded : false, { weaponSetActive: isActive });
-    if (set && !isActive && bondedForSet(set)) {
-      const setActive = activeRuneItem(item, true, { weaponSetActive: true });
+    const shouldSnapshotSetActive = (set && !isActive) || (!set && !bonded && anySetBonded);
+    if (shouldSnapshotSetActive) {
+      const enableBonded = set ? bondedForSet(set) : true;
+      const setActive = activeRuneItem(item, enableBonded, { weaponSetActive: true });
       const savedRunes = (setActive.runes || []).some(line => bondedLine(line)) ? setActive.runes : null;
       const savedMods = (setActive.mods || []).some(line => bondedLine(line)) ? setActive.mods : null;
       if (savedRunes || savedMods) {
         checked.bondedWhenSetActive = {
           ...(savedRunes ? { runes: savedRunes } : {}),
           ...(savedMods ? { mods: savedMods } : {}),
+          ...(!enableBonded ? { localOnly: true } : {}),
         };
       }
     }
@@ -3130,7 +3134,9 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
         otherWeapons.push('- [' + saved.slot + '] ' + (saved.name || saved.baseType || 'Weapon') + ' (stats not counted)');
         continue;
       }
-      const restored = set && set === activeSet && bonded && saved.bondedWhenSetActive
+      const canRestoreBonded = (!set || set === activeSet) && saved.bondedWhenSetActive &&
+        (bonded || Boolean(set && saved.bondedWhenSetActive.localOnly));
+      const restored = canRestoreBonded
         ? {
             ...saved,
             ...(saved.bondedWhenSetActive.runes ? { runes: saved.bondedWhenSetActive.runes } : {}),
@@ -3138,7 +3144,7 @@ function summarizeBuildForAi(build, analysis, playstyle = null, pobLab = null) {
             inactiveRunes: [],
           }
         : saved;
-      const item = activeRuneItem(restored, bonded);
+      const item = activeRuneItem(restored, bonded, { weaponSetActive: true });
       const cleanMods = (item.mods || []).filter((m) => m && !/^<ModRange\b/i.test(String(m).trim())).slice(0, 16);
       const runeList = (item.runes || []).filter((r) => r && !/^none$/i.test(String(r).trim())).slice(0, 6);
       const modSummary = cleanMods.join(' ; ');

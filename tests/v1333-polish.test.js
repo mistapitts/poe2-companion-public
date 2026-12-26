@@ -502,13 +502,13 @@ Attuned Wand
 });
 
 // --- 9. Release version sync check ---
-test('package.json, package-lock.json, and hub/changelog.json are synced to 1.3.33', () => {
+test('package.json, package-lock.json, and hub/changelog.json stay in sync and include 1.3.33', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
   const changelog = JSON.parse(fs.readFileSync(path.join(ROOT, 'hub/changelog.json'), 'utf8'));
-  assert.equal(pkg.version, '1.3.33');
-  assert.equal(lock.version, '1.3.33');
-  assert.equal(lock.packages[''].version, '1.3.33');
-  assert.equal(changelog.latestVersion, '1.3.33');
-  assert.equal(changelog.releases[0].version, '1.3.33');
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(changelog.latestVersion, pkg.version);
+  assert.equal(changelog.releases[0].version, pkg.version);
+  assert.ok(changelog.releases.some((r) => r.version === '1.3.33'));
 });

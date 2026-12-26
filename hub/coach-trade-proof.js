@@ -66,31 +66,36 @@ function affectedSkills(lookups, memory, build) {
   }
   const activeMustKeepLines = typeof memory === 'string' ? (() => {
     const out = [];
-    let inActiveDecisions = false;
+    // Only extract Must keep: from the active Core Goals section (or unheaded standalone lines before any bracketed section/Question:).
+    // Never extract from [ACTIVE BUILD DECISIONS], [Recent Unified Conversation History], retired decisions, or speaker lines.
+    let inAllowedSection = true;
     for (const rawLine of memory.split(/\r?\n/)) {
       const trimmed = rawLine.trim();
-      if (/^\[ACTIVE BUILD DECISIONS\b/i.test(trimmed)) { inActiveDecisions = true; continue; }
-      if (/^\[(?:CORE CHARACTER GOALS|MANDATORY READER RULE)\b/i.test(trimmed)) { inActiveDecisions = false; continue; }
-      if (/^Question:/i.test(trimmed)) { inActiveDecisions = false; continue; }
-      if (inActiveDecisions) continue;
+      if (/^\[CORE CHARACTER GOALS\b/i.test(trimmed)) { inAllowedSection = true; continue; }
+      if (/^\[[A-Z][^\]]*\]\s*$/.test(trimmed)) { inAllowedSection = false; continue; }
+      if (/^Question:/i.test(trimmed)) { inAllowedSection = false; continue; }
+      if (!inAllowedSection) continue;
+      if (/^\s*(?:PLAYER|USER|COACH|ASSISTANT)\s*:/i.test(rawLine)) continue;
       if (/^\s*[-*]?\s*Recent retired decisions\b/i.test(rawLine) || /\(do not restore\)/i.test(rawLine)) continue;
       for (const m of rawLine.matchAll(/\bMust keep:\s*([^\r\n]{1,400})/gi)) out.push(m[1]);
     }
     return out;
   })() : [];
   const normalizeMustKeepPart = value => plain(value)
-    .replace(/\([^)]{0,120}\)/g, ' ')
-    .replace(/^(?:(?:always|please)\s+)?(?:keep|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
+    .replace(/[’‘]/g, "'")
+    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep|keep|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
+    .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|single[- ]target|defense|defence|sustain|survival|utility|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   const choices = [...activeMustKeepLines, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string');
   for (const choice of choices) {
-    const text = key(choice);
+    const cleanedChoice = choice.replace(/[’‘]/g, "'").replace(/\([^)]{0,120}\)/g, ' ');
+    const text = key(cleanedChoice);
     for (const [name] of skills) if (text.includes(name)) hard.add(name);
-    for (const part of choice.split(/[;,/]|\band\b|\bor\b/gi)) {
+    for (const part of cleanedChoice.split(/[;,&+/]|\band\b|\bor\b/gi)) {
       const name = normalizeMustKeepPart(part);
       if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }
     }

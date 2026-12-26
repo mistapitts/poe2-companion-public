@@ -397,6 +397,12 @@ If your agent's built-in search struggles with fresh PoE2 launch lookups (especi
 - **Firecrawl MCP** (https://firecrawl.dev) — Converts full \`poe2db.tw\` / \`maxroll.gg/poe2\` pages into clean Markdown when snippets aren't enough.
 - **Brave Search MCP** (https://brave.com/search/api) — Solid privacy-first independent search index.
 
+### Don't Enable Every Search Tool
+Pick one tight search setup instead of turning on every search MCP at once:
+- **Models without native web search** (e.g., Claude Code, Cursor): pair **Exa + Firecrawl** (or use **Tavily** alone) for fresh lookups and clean page reading.
+- **Models with native web search** (e.g., Gemini CLI, Codex CLI / OpenAI): keep **native search only** unless you need a specific fallback.
+- Enabling every search tool simultaneously causes **tool bloat**, **redundant cost**, **slower latency**, and **conflicting snippets**.
+
 ## Agent-Specific Watcher Tips
 ${Object.values(agentGuides)
   .map((g) => `- **${g.name}:** ${g.howToWatch}${g.searchTip ? `\n  - *Search tip:* ${g.searchTip}` : ''}`)

@@ -3964,14 +3964,24 @@ local function takeBestMatches(results, limit)
   return best
 end
 
+local function numericGroupSet(selected)
+  if type(selected) ~= "table" or #selected == 0 then return nil end
+  local set, any = {}, false
+  for _, entry in ipairs(selected) do
+    local n = tonumber(entry)
+    if n and n >= 1 then set[math.floor(n)] = true; any = true end
+  end
+  return any and set or nil
+end
+
 -- Measure a specific enabled source, not whichever skill PoB2 selected
 -- as that group's damage headline. Its primary effect provides the gem alias.
-local function exactQuerySkill(request)
+local function exactQuerySkill(request, allowedGroups)
   local target, tag = requestedSkillName(request)
   local saved = saveSkillSelectionState()
   local ok, stats, skill = pcall(function()
     for index, group in ipairs(build.skillsTab.socketGroupList or {}) do
-      if group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
+      if (not allowedGroups or allowedGroups[index]) and group.enabled ~= false and (not tag or matchesTrigger(triggerOf(group, false), tag)) then
         build.mainSocketGroup = index
         build.skillsTab:ProcessSocketGroup(group)
         rebuildCalcs()
@@ -4071,18 +4081,35 @@ local function queryPobData(req)
   local limit = math.max(1, math.min(25, tonumber(req.limit) or 15))
 
   local exact = type(req.exactSkill) == "string" and trimmed(req.exactSkill)
+  local allowedGroups = numericGroupSet(req.selectedSkillGroups)
   if qType == "skills" then
     if exact and exact ~= "" then
-      local _, skill = exactQuerySkill(exact)
+      local _, skill = exactQuerySkill(exact, allowedGroups)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
     local rows = {}
+    local compTrigger, compSpells = nil, nil
+    local arrowPos, arrowEnd = qStr:find("→", 1, true)
+    if not arrowPos then arrowPos, arrowEnd = qStr:find("->", 1, true) end
+    if arrowPos then
+      local trigPart = trimmed(qStr:sub(1, arrowPos - 1)):lower()
+      local tailPart = trimmed(qStr:sub(arrowEnd + 1)):lower()
+      if trigPart ~= "" and tailPart ~= "" then
+        compTrigger = trigPart
+        compSpells = {}
+        for part in tailPart:gmatch("[^,]+") do
+          local sp = trimmed(part):lower()
+          if sp ~= "" then table.insert(compSpells, sp) end
+        end
+        if #compSpells == 0 then compTrigger, compSpells = nil, nil end
+      end
+    end
     pcall(function()
       for i, grp in ipairs(sgList) do
-        if grp and grp.gemList and grp.gemList[1] then
+        if grp and grp.gemList and grp.gemList[1] and (not allowedGroups or allowedGroups[i]) then
           local activeName = ""
           local supports = {}
           local gemLevel = 0
@@ -4098,10 +4125,69 @@ local function queryPobData(req)
               gemLevel = num(g.level, 1)
             end
           end
-          if qStr == "" or searchBlob:find(qStr, 1, true) then
+          if compTrigger and compSpells then
+            local trigGem = triggerOf(grp, true)
+            local trigOk = (trigGem and (matchesTrigger(trigGem, compTrigger) or namedGemMatches(trigGem, compTrigger)))
+              or searchBlob:find(compTrigger, 1, true) ~= nil
+            if trigOk then
+              local matchedGems, allMatched = {}, true
+              for _, sp in ipairs(compSpells) do
+                local foundGem = nil
+                for _, g in ipairs(grp.gemList) do
+                  local isSupp = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+                  if not isSupp and not isTriggerGem(g) and namedGemMatches(g, sp) then
+                    foundGem = g
+                    if g.enabled ~= false then break end
+                  end
+                end
+                if foundGem then
+                  table.insert(matchedGems, foundGem)
+                else
+                  allMatched = false
+                  break
+                end
+              end
+              if allMatched then
+                local seenSpell = {}
+                for _, mg in ipairs(matchedGems) do
+                  local mgName = tostring((mg.gemData and mg.gemData.name) or mg.nameSpec or "")
+                  if mg.enabled ~= false and grp.enabled ~= false and mgName ~= "" and not seenSpell[mgName:lower()] then
+                    seenSpell[mgName:lower()] = true
+                    local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
+                    local measuredSkill = mgName
+                    local okAct = pcall(function() activateBestSubSkillForGroup(i, mg) end)
+                    if okAct then
+                      local out = build.calcsTab and build.calcsTab.mainOutput or {}
+                      local sc = extractSkillScore(out)
+                      dps = math.floor(num(sc.rawDps, 0) + 0.5)
+                      avgDmg = math.floor(num(sc.rawAvg, 0) + 0.5)
+                      speed = math.floor(num(out.Speed, 0) * 100 + 0.5) / 100
+                      manaCost = math.floor(num(out.ManaCost, 0) + 0.5)
+                      local activeObj = build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+                      if activeObj and activeObj.activeEffect and activeObj.activeEffect.grantedEffect and activeObj.activeEffect.grantedEffect.name then
+                        measuredSkill = tostring(activeObj.activeEffect.grantedEffect.name)
+                      end
+                    end
+                    table.insert(rows, {
+                      socketGroupIndex = i,
+                      enabled = true,
+                      activeSkill = mgName,
+                      measuredSkill = measuredSkill,
+                      level = num(mg.level, 1),
+                      supports = supports,
+                      dps = dps,
+                      averageDamage = avgDmg,
+                      speed = speed,
+                      manaCost = manaCost,
+                    })
+                  end
+                end
+              end
+            end
+          elseif qStr == "" or searchBlob:find(qStr, 1, true) then
             local dps, avgDmg, speed, manaCost = 0, 0, 0, 0
             local measuredSkill = activeName
-            local isComposite = qStr:find("→", 1, true) or qStr:find("->", 1, true) or qStr:find(",", 1, true)
+            local isComposite = qStr:find(",", 1, true) ~= nil
             local matchedGem = nil
             if qStr ~= "" and not isComposite then
               for _, g in ipairs(grp.gemList) do
@@ -4246,7 +4332,7 @@ local function queryPobData(req)
     local stats, measuredSkill, matchedTrigger
     if exact and exact ~= "" then
       local skill
-      stats, skill = exactQuerySkill(exact)
+      stats, skill = exactQuerySkill(exact, allowedGroups)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       measuredSkill = skill.measuredSkill
       matchedTrigger = skill.matchedTrigger

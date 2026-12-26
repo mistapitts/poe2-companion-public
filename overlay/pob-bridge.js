@@ -299,12 +299,29 @@ function sleepSync(ms) {
   }
 }
 
+function fileFingerprint(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(raw).digest('hex');
+  } catch (err) {
+    return err.code === 'ENOENT' ? 'MISSING' : null;
+  }
+}
+
+function makeLockLostError() {
+  return Object.assign(
+    new Error('Another overlay window saved character memory while this save was waiting. Try again in a moment.'),
+    { code: 'MEMORY_LOCK_LOST' },
+  );
+}
+
 /**
  * Serializes character memory writes across overlay processes with:
  * - atomic exclusive lock creation (`wx`) and owner token
  * - retries on EEXIST/EPERM/EBUSY/EACCES
  * - safe stale-lock reaping (dead PID OR age > STALE_MEMORY_LOCK_MS to handle PID reuse)
- *   guarded by a separate `.reap` mutex so two writers never unlink a fresh lock.
+ *   guarded by a separate `.reap` mutex so two writers never unlink a fresh lock
+ * - lock-ownership verification callback so a stalled writer cannot overwrite a newer save.
  */
 function withMemoryFileLock(dir, action) {
   fs.mkdirSync(dir, { recursive: true });
@@ -312,6 +329,12 @@ function withMemoryFileLock(dir, action) {
   const rescue = `${lock}.reap`;
   const ownerToken = crypto.randomUUID();
   const payload = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() });
+  const assertLockOwned = () => {
+    const current = readLockRecord(lock);
+    if (!current || !current.token || current.token !== ownerToken) {
+      throw makeLockLostError();
+    }
+  };
   let fd;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
@@ -361,7 +384,7 @@ function withMemoryFileLock(dir, action) {
     try { fs.fsyncSync(fd); } catch { /* non-fatal on filesystems that disallow fsync */ }
     fs.closeSync(fd);
     fd = undefined;
-    return action();
+    return action(assertLockOwned);
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -376,15 +399,18 @@ function withMemoryFileLock(dir, action) {
 }
 
 /** Replaces a file in one step. `existing` is what readJsonFile found there; damaged content is kept as a copy. */
-function writeJsonFile(filePath, value, existing) {
+function writeJsonFile(filePath, value, existing, { beforeCommit = null } = {}) {
   if (!existing && fs.existsSync(filePath)) fs.copyFileSync(filePath, `${filePath}.damaged-${Date.now()}`);
   const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', flush: true, flag: 'wx' });
-    retryWhileHeld(() => fs.renameSync(tmp, filePath), 6, 30);
+    retryWhileHeld(() => {
+      if (typeof beforeCommit === 'function') beforeCommit();
+      fs.renameSync(tmp, filePath);
+    }, 6, 30);
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
-    if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+    if (err.code === 'MEMORY_LOCK_LOST' || !['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
     throw new Error(`${path.basename(filePath)} cannot be changed right now. Another program may be using it. Try again in a moment.`, { cause: err });
   }
 }
@@ -1050,26 +1076,47 @@ class Pob2Bridge {
     return normalizeCharacterMemory(saved, characterName);
   }
 
-  _writeCharacterMemory(memory) {
+  _writeCharacterMemory(memory, { expectedFingerprint = undefined } = {}) {
     const memPath = this._characterFile(memory.characterName, '.memory.json');
+    const lockVerify = this._activeMemoryLockVerify;
+    const beforeCommit = (typeof lockVerify === 'function' || expectedFingerprint !== undefined)
+      ? () => {
+          if (typeof lockVerify === 'function') lockVerify();
+          if (expectedFingerprint !== undefined && expectedFingerprint !== null) {
+            const currentFp = fileFingerprint(memPath);
+            if (currentFp !== expectedFingerprint) throw makeLockLostError();
+          }
+        }
+      : null;
+    if (typeof beforeCommit === 'function') beforeCommit();
     const existing = readJsonFile(memPath);
     if (existing?.characterName && !sameCharacter(existing.characterName, memory.characterName)) {
       throw new Error('Cannot save this character’s memory because its file name conflicts with a different character.');
     }
-    writeJsonFile(memPath, memory, existing);
+    writeJsonFile(memPath, memory, existing, { beforeCommit });
   }
 
   saveCharacterMemory(requestedName = '', patch = {}) {
-    return withMemoryFileLock(this.buildsDir, () => this._saveCharacterMemoryLocked(requestedName, patch));
+    return withMemoryFileLock(this.buildsDir, (assertLockOwned) => {
+      const prevVerify = this._activeMemoryLockVerify;
+      this._activeMemoryLockVerify = assertLockOwned;
+      try {
+        return this._saveCharacterMemoryLocked(requestedName, patch);
+      } finally {
+        this._activeMemoryLockVerify = prevVerify;
+      }
+    });
   }
 
   _saveCharacterMemoryLocked(requestedName = '', patch = {}) {
     const characterName = this._currentName(requestedName);
-    const cur = this.loadCharacterMemory(characterName || 'Exile');
+    const baselineName = characterName || 'Exile';
+    const baselineFingerprint = fileFingerprint(this._characterFile(baselineName, '.memory.json'));
+    const cur = this.loadCharacterMemory(baselineName);
     if (Object.hasOwn(patch, 'upsertFeatureAnswer')) {
       if (!String(characterName).trim()) throw new Error('An agent answer needs the character it belongs to.');
       const next = upsertFeatureAnswer(cur, patch.upsertFeatureAnswer);
-      if (next !== cur) this._writeCharacterMemory(next);
+      if (next !== cur) this._writeCharacterMemory(next, { expectedFingerprint: baselineFingerprint });
       return next;
     }
     const hasGoalUpdate = Object.hasOwn(patch, 'goalUpdate');
@@ -1833,7 +1880,7 @@ class Pob2Bridge {
     delete next.clearChatExplicit;
     delete next.isDreamConsolidation;
     delete next.expectedMemoryUpdatedAt;
-    this._writeCharacterMemory(next);
+    this._writeCharacterMemory(next, { expectedFingerprint: baselineFingerprint });
     if (!goalChange) return next;
     if (!goalChange.undone) {
       goalChange.expectedCoreProfile = structuredClone(next.coreProfile);
