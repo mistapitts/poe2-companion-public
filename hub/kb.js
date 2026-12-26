@@ -538,7 +538,15 @@ class KnowledgeBase {
     if (!effectiveQuery) return [];
     const isFindRelic = /\b(?:find|get|drop|drops|obtain|farm|pick\s*up|loot|locate)\b/i.test(effectiveQuery);
     const isPlaceRelic = /\b(?:place|put|hand\s+in|turn\s+in|use|deliver|bring|insert|socket|altar|medallion)\b/i.test(effectiveQuery);
-    if ((/^where\b/i.test(effectiveQuery) || (/^how\b/i.test(effectiveQuery) && (isFindRelic || isPlaceRelic))) &&
+    const isHowPlaceRelic = /^how\b/i.test(effectiveQuery) &&
+      !/^how\s+much\b/i.test(effectiveQuery) &&
+      !/\b(?:if\s+i\s+use|rewards?)\b/i.test(effectiveQuery) &&
+      /\b(?:place|put|hand\s+in|turn\s+in|deliver|bring|insert|socket)\b/i.test(effectiveQuery);
+    const isHowFindRelic = /^how\b/i.test(effectiveQuery) &&
+      !/^how\s+much\b/i.test(effectiveQuery) &&
+      !/\b(?:rewards?)\b/i.test(effectiveQuery) &&
+      /\b(?:find|get|obtain|farm|pick\s*up|loot)\s+(?:the\s+)?(?:sun|kabala)\b/i.test(effectiveQuery);
+    if ((/^where\b/i.test(effectiveQuery) || isHowPlaceRelic || isHowFindRelic) &&
         /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) &&
         !/\b(?:not|except|instead|beat|kill|fight|defeat|survive|delete|sell|trade|price|cost|worth)\b/i.test(effectiveQuery)) {
       const actRefs = parseActRefs(effectiveQuery);

@@ -14,7 +14,7 @@ const { checkCoachTradeOff } = require('../hub/coach-trade-proof');
 const { formatMandatoryMemoryBlock } = require('../hub/coach-memory');
 const { KnowledgeBase } = require('../hub/kb');
 const { guardAnswer } = require('../hub/ask-mechanics');
-const { parsePobXml, analyzeBuild, summarizeBuildForAi } = require('../hub/pob-parser');
+const { parsePobXml, analyzeBuild, summarizeBuildForAi, POB_PARSER_VERSION } = require('../hub/pob-parser');
 const { guardCoachStats } = require('../hub/coach-stat-evidence');
 const { askSnapshot, snapshotText, skillTarget } = require('../overlay/ask-pob');
 const { supportsSnapshot } = require('../overlay/renderer/ask-routing');
@@ -95,7 +95,7 @@ test('Real headless PoB2 returns all matching duplicate skills strongest-first, 
 test('build-advisor.js avoids collapsing multi-group or numeric-group skill queries into exactSkill', () => {
   const advisor = fs.readFileSync(path.join(ROOT, 'overlay/renderer/build-advisor.js'), 'utf8');
   assert.match(advisor, /hasExplicitNumericGroup/);
-  assert.match(advisor, /matchedGroups === 1 \? qTrim : ''/);
+  assert.match(advisor, /countMatchingEnabledGroups\(qTrim\) === 1 \? qTrim : ''/);
   assert.match(advisor, /querySelectedGroups/);
 });
 
@@ -537,4 +537,228 @@ test('All version references are synced to 1.3.34', () => {
   assert.match(html, /PoE2 Companion v1\.3\.34/);
   assert.equal(changelog.latestVersion, '1.3.34');
   assert.equal(changelog.releases[0].version, '1.3.34');
+});
+
+// --- RC2 Regression Tests (Fixes 1–6) ---
+test('RC2 #1 & #2: Real headless PoB2 prioritizes active skills over supports, handles selectedSkillGroups arrays, ignores disabled triggers, and honors stats exactSkill over mismatched UI group', { timeout: 180000 }, async (t) => {
+  const { PatientPob2Engine } = require('./helpers/patient-engine');
+  const worker = new PatientPob2Engine();
+  if (!worker.getAvailability().available) return t.skip('Local offline PoB2 fixture unavailable.');
+  t.after(() => worker.stop());
+
+  // Active skill "Arc" must beat support "Arcane Surge" on Spark even with limit:1
+  const supportTrapXml = makePobXml([
+    { gems: [['Spark', 20], ['Arcane Surge', 1]] },
+    { gems: [['Arc', 5]] },
+  ]);
+  const arcLimit1 = await worker.queryPobData(supportTrapXml, { queryType: 'skills', query: 'Arc', limit: 1 });
+  assert.equal(arcLimit1.ok, true, JSON.stringify(arcLimit1));
+  assert.equal(arcLimit1.skills.length, 1);
+  assert.equal(arcLimit1.skills[0].socketGroupIndex, 2);
+  assert.equal(arcLimit1.skills[0].measuredSkill, 'Arc');
+
+  // Querying "Arc" with higher limit should not include Spark+Arcane Surge when active Arc exists
+  const arcAll = await worker.queryPobData(supportTrapXml, { queryType: 'skills', query: 'Arc', limit: 10 });
+  assert.ok(arcAll.skills.every((s) => s.measuredSkill === 'Arc'), `support match leaked into Arc query: ${JSON.stringify(arcAll.skills)}`);
+
+  // Querying support name "Arcane Surge" directly still finds the group
+  const arcaneSupport = await worker.queryPobData(supportTrapXml, { queryType: 'skills', query: 'Arcane Surge' });
+  assert.equal(arcaneSupport.ok, true);
+  assert.equal(arcaneSupport.skills.length, 1);
+  assert.equal(arcaneSupport.skills[0].socketGroupIndex, 1);
+
+  // selectedSkillGroups: ["Arc"] returns ALL matching copies strongest-first (not only the weaker Lv5 copy)
+  const dupArcXml = makePobXml([
+    { gems: [['Spark', 10]] },
+    { gems: [['Arc', 5]] },
+    { gems: [['Arc', 15], ['Rapid Casting I', 1]] },
+  ]);
+  const namedArcSel = await worker.queryPobData(dupArcXml, { queryType: 'skills', selectedSkillGroups: ['Arc'] });
+  assert.equal(namedArcSel.ok, true, JSON.stringify(namedArcSel));
+  assert.equal(namedArcSel.skills.length, 2, `expected both Arc copies: ${JSON.stringify(namedArcSel.skills)}`);
+  assert.equal(namedArcSel.skills[0].socketGroupIndex, 3);
+  assert.equal(namedArcSel.skills[0].level, 15);
+  assert.equal(namedArcSel.skills[1].socketGroupIndex, 2);
+  assert.equal(namedArcSel.skills[1].level, 5);
+
+  // Mixed [2, "Comet"] preserves BOTH group 2 and Comet without silently dropping "Comet"
+  const mixedXml = makePobXml([
+    { gems: [['Spark', 10]] },
+    { gems: [['Arc', 12]] },
+    { gems: [['Comet', 14]] },
+  ]);
+  const mixedRes = await worker.queryPobData(mixedXml, { queryType: 'skills', selectedSkillGroups: [2, 'Comet'] });
+  assert.equal(mixedRes.ok, true, JSON.stringify(mixedRes));
+  const mixedGroups = mixedRes.skills.map((s) => s.socketGroupIndex).sort();
+  assert.deepEqual(mixedGroups, [2, 3], `expected groups 2 and 3, got ${JSON.stringify(mixedRes.skills)}`);
+
+  // Disabled trigger gem (Cast on Critical enabled="false") must NOT report Comet/Arc as enabled triggered results
+  const disabledTrigXml = `<PathOfBuilding2>
+    <Build level="50" className="Witch" ascendClassName="None" mainSocketGroup="1"/>
+    <Tree activeSpec="1"><Spec treeVersion="1_0" nodes=""/></Tree>
+    <Items activeItemSet="1"><ItemSet id="1"/></Items>
+    <Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" mainActiveSkill="1">
+      <Gem nameSpec="Cast on Critical" level="14" quality="0" enabled="false"/>
+      <Gem nameSpec="Comet" level="10" quality="0" enabled="true"/>
+      <Gem nameSpec="Arc" level="10" quality="0" enabled="true"/>
+    </Skill></SkillSet></Skills>
+  </PathOfBuilding2>`;
+  const disabledTrig = await worker.queryPobData(disabledTrigXml, { queryType: 'skills', query: 'Cast on Critical → Comet, Arc' });
+  assert.equal(disabledTrig.ok, true, JSON.stringify(disabledTrig));
+  assert.equal(disabledTrig.skills.length, 0, `disabled trigger must return empty skills, got ${JSON.stringify(disabledTrig.skills)}`);
+
+  // { queryType: "stats", exactSkill: "Spark" } still works even when another skill's group (Arc) is checked
+  const statsRes = await worker.queryPobData(dupArcXml, { queryType: 'stats', exactSkill: 'Spark', selectedSkillGroups: [2] });
+  assert.equal(statsRes.ok, true, JSON.stringify(statsRes));
+  assert.equal(statsRes.measuredSkill, 'Spark');
+  assert.ok(statsRes.stats.combinedDps > 0);
+
+  // build-advisor.js source check: no UI checkbox fallback for skills/stats+exactSkill, honors skillGroupIndex & multi-group selectedSkillGroups
+  const advisor = fs.readFileSync(path.join(ROOT, 'overlay/renderer/build-advisor.js'), 'utf8');
+  assert.match(advisor, /countMatchingEnabledGroups/);
+  assert.match(advisor, /hasExplicitRequestTarget/);
+  assert.match(advisor, /Number\.isInteger\(Number\(sr\.skillGroupIndex\)\)/);
+  assert.match(advisor, /qType === 'skills' \|\| \(qType === 'stats' && Boolean\(explicitExact\)\)/);
+});
+
+test('RC2 #3: POB_PARSER_VERSION bumped to 15 so v14 saved builds re-parse and restore Bonded runes on load', () => {
+  assert.ok(POB_PARSER_VERSION >= 15, `expected POB_PARSER_VERSION >= 15, got ${POB_PARSER_VERSION}`);
+  const xml = `<PathOfBuilding2>
+    <Build characterName="BondMigrateHero" className="Witch" ascendClassName="None" level="80" mainSocketGroup="1"/>
+    <Tree activeSpec="1"><Spec treeVersion="1_0" nodes="42253"><WeaponSet2 nodes="42253"/></Spec></Tree>
+    <Items activeItemSet="1" weaponSet="1">
+      <Item id="1">
+Rarity: Rare
+Main Staff
+Voltaic Staff
+      </Item>
+      <Item id="2">
+Rarity: Rare
+Set 2 Wand
+Attuned Wand
+--------
+{crafted}Bonded: +2% to Maximum Fire Resistance
+      </Item>
+      <Item id="3">
+Rarity: Rare
+Shared Vest
+Plate Vest
+--------
+{crafted}Bonded: +12% Cold Resistance
+      </Item>
+      <ItemSet id="1" weaponSet="1">
+        <Slot name="Weapon 1" itemId="1"/>
+        <Slot name="Weapon 1 Swap" itemId="2"/>
+        <Slot name="Body Armour" itemId="3"/>
+      </ItemSet>
+    </Items>
+    <Skills activeSkillSet="1"><SkillSet id="1">
+      <Skill enabled="true" mainActiveSkill="1" set2="false" set3="false"><Gem nameSpec="Spark" level="20" quality="20" enabled="true"/></Skill>
+      <Skill enabled="true" mainActiveSkill="1" set1="false" set3="false"><Gem nameSpec="Arc" level="20" quality="20" enabled="true"/></Skill>
+    </SkillSet></Skills>
+  </PathOfBuilding2>`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-v1334-migrate-'));
+  try {
+    const bridge = new Pob2Bridge({ userDataDir: tmpDir });
+    const fresh = parsePobXml(xml);
+    // Simulate a saved v14 build lacking bondedWhenSetActive on shared Body Armour
+    const staleV14 = {
+      ...fresh,
+      parserVersion: 14,
+      rawXml: xml,
+      equipped: {
+        ...fresh.equipped,
+        'Body Armour': { ...fresh.equipped['Body Armour'], bondedWhenSetActive: undefined },
+      },
+    };
+    bridge.saveBuild(staleV14);
+    const loaded = bridge.loadSavedBuild('BondMigrateHero');
+    assert.equal(loaded.parserVersion, POB_PARSER_VERSION);
+    assert.ok(loaded.equipped['Body Armour'].bondedWhenSetActive, 'expected shared Body Armour bondedWhenSetActive restored on v14->v15 migration');
+    const summarySet2 = summarizeBuildForAi(loaded, analyzeBuild(loaded), { primarySkills: ['Arc'], selectedSkillGroups: [2] });
+    assert.match(summarySet2, /\[Body Armour\].*Shared Vest.*Bonded: \+12% Cold Resistance/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('RC2 #4: Must Keep uses word-boundary matching so Archmage and Arctic Armour never lock Arc', () => {
+  for (const mustKeep of ['Archmage', 'Arctic Armour']) {
+    const check = checkCoachTradeOff({
+      answer: 'Remove Arc to make space for Spark.',
+      question: 'How do I make space?',
+      memory: `Player Goals:\nMust keep: ${mustKeep}\nQuestion: How do I make space?`,
+      build: { mainSkillName: 'Spark', skills: [{ activeSkill: 'Arc', enabled: true }] },
+    });
+    assert.equal(check.blocked, false, `Must Keep "${mustKeep}" falsely blocked removing Arc: ${JSON.stringify(check)}`);
+    assert.doesNotMatch(String(check.caveat || ''), /Keep Arc/i);
+  }
+  const exactCheck = checkCoachTradeOff({
+    answer: 'Remove Arc to make space for Spark.',
+    question: 'How do I make space?',
+    memory: 'Player Goals:\nMust keep: Arc\nQuestion: How do I make space?',
+    build: { mainSkillName: 'Spark', skills: [{ activeSkill: 'Arc', enabled: true }] },
+  });
+  assert.equal(exactCheck.blocked, true);
+  assert.match(exactCheck.caveat, /Keep Arc/i);
+});
+
+test('RC2 #5: Real headless PoB2 handles "How much DPS do I have right now with Arc?" and restores running maps / playing solo', { timeout: 180000 }, async (t) => {
+  const { PatientPob2Engine } = require('./helpers/patient-engine');
+  const worker = new PatientPob2Engine();
+  if (!worker.getAvailability().available) return t.skip('Local offline PoB2 fixture unavailable.');
+  t.after(() => worker.stop());
+
+  const makeAskDep = (build) => ({
+    getConfig: () => ({ askAiUsePob: true, slimMode: false }),
+    loadBuild: () => build,
+    engine: worker,
+  });
+
+  const disabledXml = makePobXml([{ gems: [['Spark', 10]] }, { enabled: false, gems: [['Arc', 10]] }]);
+  const disabledBuild = { ...parsePobXml(disabledXml, { characterNameHint: 'Rc2AskHero' }), rawXml: disabledXml };
+
+  const disabledArc = await askSnapshot({ question: 'How much DPS do I have right now with Arc?', characterName: 'Rc2AskHero' }, makeAskDep(disabledBuild));
+  assert.deepEqual(disabledArc, { error: 'unsupported_query' });
+
+  for (const q of ['What is my DPS running maps?', 'What is my DPS playing solo?']) {
+    assert.deepEqual(skillTarget(disabledBuild, q), { explicit: false }, `skillTarget failed for: ${q}`);
+    const snap = await askSnapshot({ question: q, characterName: 'Rc2AskHero' }, makeAskDep(disabledBuild));
+    assert.ok(snap && !snap.error, `expected valid stats for "${q}", got ${JSON.stringify(snap)}`);
+    assert.ok(snap.combinedDps > 0, `expected positive DPS for "${q}": ${JSON.stringify(snap)}`);
+  }
+
+  const enabledXml = makePobXml([{ gems: [['Spark', 10]] }, { enabled: true, gems: [['Arc', 12]] }]);
+  const enabledBuild = { ...parsePobXml(enabledXml, { characterNameHint: 'Rc2AskHero2' }), rawXml: enabledXml };
+  const enabledArc = await askSnapshot({ question: 'How much DPS do I have right now with Arc?', characterName: 'Rc2AskHero2' }, makeAskDep(enabledBuild));
+  assert.ok(enabledArc && !enabledArc.error, `expected Arc stats, got ${JSON.stringify(enabledArc)}`);
+  assert.equal(enabledArc.measuredSkill, 'Arc');
+});
+
+test('RC2 #6: Clan Relic How-shortcut does not hijack reward or life-if-I-use questions', () => {
+  const kb = new KnowledgeBase(path.join(ROOT, 'kb'));
+
+  // Reward question must return reward choices, NOT drop location Keth
+  const rewardHits = kb.selectAutoAnswerHits('How do I get the reward for the Kabala Clan Relic?');
+  assert.ok(rewardHits.length >= 1, 'expected offline reward hit');
+  const rewardFmt = kb.formatAutoAnswerResponse(rewardHits, 'How do I get the reward for the Kabala Clan Relic?');
+  assert.match(rewardFmt.answer, /\+1 Charm Slot/i);
+  assert.doesNotMatch(rewardFmt.answer, /Keth for the Kabala Clan Relic/i);
+
+  // "How much life does the Kabala Clan Relic give if I use it?" must NOT misfire with altar/reward text
+  const lifeHits = kb.selectAutoAnswerHits('How much life does the Kabala Clan Relic give if I use it?');
+  assert.equal(lifeHits.length, 0, `expected no misfiring offline hit, got ${JSON.stringify(lifeHits)}`);
+
+  // Placement / combined queries continue working
+  for (const q of [
+    'How do I place the Kabala Clan Relic?',
+    'How do I turn in the Sun Clan Relic?',
+    'Where do I find the Kabala Clan Relic to put in the altar?',
+    'Where do I place the Kabala and Sun Clan Relics?',
+  ]) {
+    const hits = kb.selectAutoAnswerHits(q);
+    assert.ok(hits.length >= 1, `expected offline hit for: ${q}`);
+    const fmt = kb.formatAutoAnswerResponse(hits, q);
+    assert.match(fmt.answer, /Medallion Altar/i, `expected Medallion Altar for: ${q}`);
+  }
 });

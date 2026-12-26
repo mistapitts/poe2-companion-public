@@ -94,7 +94,9 @@ function affectedSkills(lookups, memory, build) {
   for (const choice of choices) {
     const cleanedChoice = choice.replace(/[’‘]/g, "'").replace(/\([^)]{0,120}\)/g, ' ');
     const text = key(cleanedChoice);
-    for (const [name] of skills) if (text.includes(name)) hard.add(name);
+    for (const [name] of skills) {
+      if (new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`, 'i').test(text)) hard.add(name);
+    }
     for (const part of cleanedChoice.split(/[;,&+/]|\band\b|\bor\b/gi)) {
       const name = normalizeMustKeepPart(part);
       if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }

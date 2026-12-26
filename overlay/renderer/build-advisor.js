@@ -5584,22 +5584,10 @@
                 const explicitExact = typeof sr.exactSkill === 'string' && sr.exactSkill.trim() && !isCompositeSkillLabel(sr.exactSkill)
                   ? sr.exactSkill.trim()
                   : '';
-                const singleSkillName = qType === 'skills' && Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length === 1 &&
-                  typeof sr.selectedSkillGroups[0] === 'string' && sr.selectedSkillGroups[0].trim() && !/^\d+$/.test(sr.selectedSkillGroups[0].trim()) &&
-                  !isCompositeSkillLabel(sr.selectedSkillGroups[0])
-                  ? sr.selectedSkillGroups[0].trim()
-                  : '';
-                const hasExplicitNumericGroup = Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
-                  if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
-                  return typeof g === 'string' && /^\d+$/.test(g.trim());
-                });
-                const querySkillName = (() => {
-                  if (qType !== 'skills' || typeof sr.query !== 'string' || hasExplicitNumericGroup) return '';
-                  const qTrim = sr.query.trim();
-                  if (!qTrim || isCompositeSkillLabel(qTrim) || /^\d+$/.test(qTrim)) return '';
-                  const qLow = qTrim.toLowerCase();
+                const countMatchingEnabledGroups = (targetName) => {
+                  const tLow = targetName.toLowerCase();
                   const skillsList = Array.isArray(turnBuild?.skills) ? turnBuild.skills : [];
-                  let matchedGroups = 0;
+                  let count = 0;
                   for (const grp of skillsList) {
                     if (!grp || grp.enabled === false) continue;
                     const names = [
@@ -5607,14 +5595,36 @@
                       ...(Array.isArray(grp.triggeredSkills) ? grp.triggeredSkills : []),
                       ...(Array.isArray(grp.gems) ? grp.gems.filter((g) => g && g.isSupport === false && g.enabled !== false).map((g) => g.name) : []),
                     ];
-                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === qLow)) matchedGroups += 1;
+                    if (names.some((n) => typeof n === 'string' && n.trim().toLowerCase() === tLow)) count += 1;
                   }
-                  return matchedGroups === 1 ? qTrim : '';
+                  return count;
+                };
+                const hasExplicitNumericGroup = (Number.isInteger(Number(sr.skillGroupIndex)) && Number(sr.skillGroupIndex) >= 1) ||
+                  (Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.some((g) => {
+                    if (typeof g === 'number' && Number.isInteger(g) && g >= 1) return true;
+                    return typeof g === 'string' && /^\d+$/.test(g.trim());
+                  }));
+                const singleSkillName = qType === 'skills' && !hasExplicitNumericGroup && Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length === 1 &&
+                  typeof sr.selectedSkillGroups[0] === 'string' && sr.selectedSkillGroups[0].trim() && !/^\d+$/.test(sr.selectedSkillGroups[0].trim()) &&
+                  !isCompositeSkillLabel(sr.selectedSkillGroups[0]) &&
+                  countMatchingEnabledGroups(sr.selectedSkillGroups[0].trim()) === 1
+                  ? sr.selectedSkillGroups[0].trim()
+                  : '';
+                const querySkillName = (() => {
+                  if (qType !== 'skills' || typeof sr.query !== 'string' || hasExplicitNumericGroup) return '';
+                  const qTrim = sr.query.trim();
+                  if (!qTrim || isCompositeSkillLabel(qTrim) || /^\d+$/.test(qTrim)) return '';
+                  return countMatchingEnabledGroups(qTrim) === 1 ? qTrim : '';
                 })();
                 const exactSkill = explicitExact || singleSkillName || querySkillName;
-                const querySelectedGroups = (qType === 'skills' && !(Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length) && typeof sr.query === 'string' && sr.query.trim())
-                  ? undefined
-                  : resolveSimSkillTargets(sr, turnSelectedSkillGroups);
+                const hasExplicitRequestTarget = (Array.isArray(sr.selectedSkillGroups) && sr.selectedSkillGroups.length > 0) ||
+                  (Number.isInteger(Number(sr.skillGroupIndex)) && Number(sr.skillGroupIndex) >= 1) ||
+                  Boolean(typeof sr.skillGroupName === 'string' && sr.skillGroupName.trim());
+                const querySelectedGroups = hasExplicitRequestTarget
+                  ? resolveSimSkillTargets(sr, [])
+                  : (qType === 'skills' || (qType === 'stats' && Boolean(explicitExact))
+                    ? undefined
+                    : resolveSimSkillTargets(sr, turnSelectedSkillGroups));
                 const qRes = await api.pobEngineQuery({
                   characterName: turnChar,
                   rawXml: turnBuild.rawXml,
