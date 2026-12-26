@@ -3331,7 +3331,7 @@ function createLocalHubServer({
       const selectiveContext = formatVerifiedCoachSimContext({question,pobLab,verifiedRequests,simulationResults,
         build:{...build, measuredWeaponSet:activeCoachSet, equipped:gearEvidence.gear},
         mode:useCouncil===true?'council':'coach',habitNotes:savedHabitNotes});
-      const groundedPrompt = [fullPrompt,COACH_1_0_1_RULES,selectiveContext].filter(Boolean).join('\n\n');
+      const groundedPrompt = [fullPrompt,COACH_1_0_1_RULES,selectiveContext ? `[Verified Build Coach Lessons]\n${selectiveContext}` : ''].filter(Boolean).join('\n\n');
       const coachPrompt = earlierNotes.length
         ? groundedPrompt + '\n\n[Not part of the calculations above. Say so if it matters for your answer]\n' + earlierNotes.map(note=>'- '+note).join('\n')
         : groundedPrompt;
