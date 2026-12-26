@@ -309,7 +309,7 @@ test('Ch5C-2: Upgrade Shopper effort exposes Medium (Faster) and Extra High (Hig
   assert.match(advisor, /bState\.pendingManualPrefs = \{\};/);
 
   const server = fs.readFileSync(path.join(ROOT, 'hub', 'server.js'), 'utf8');
-  assert.match(server, /parseTargetBuildInput\(targetBuildInput\)[\s\S]{0,120}signal\.throwIfAborted\(\)/);
+  assert.match(server, /parseTargetBuildInput\(targetBuildInput(?:,\s*\{\s*signal\s*\})?\)[\s\S]{0,120}signal\.throwIfAborted\(\)/);
   assert.match(server, /callAiProvider\(\{[\s\S]{0,400}signal,[\s\S]{0,60}signal\.throwIfAborted\(\)/);
   assert.match(server, /if \(signal\.aborted\) return;\s*res\.json\(\{\s*ok:\s*true,\s*mode:\s*'byok-build-advisor'/);
 });
@@ -508,11 +508,14 @@ test('Ch5C-2: Public edition version bumped consistently to 1.3.36', () => {
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
   const html = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'index.html'), 'utf8');
 
-  assert.equal(pkg.version, '1.3.36');
-  assert.equal(lock.version, '1.3.36');
-  assert.equal(lock.packages[''].version, '1.3.36');
-  assert.equal(changelog.latestVersion, '1.3.36');
-  assert.equal(changelog.releases[0].version, '1.3.36');
-  assert.match(notices, /^PoE2 Companion Public Edition 1\.3\.36/m);
-  assert.match(html, /PoE2 Companion v1\.3\.36/);
+  const escVer = pkg.version.replace(/\./g, '\\.');
+  const [maj, min, pat] = pkg.version.split('.').map(Number);
+  assert.ok(maj > 1 || (maj === 1 && (min > 3 || (min === 3 && pat >= 36))), `expected >= 1.3.36, got ${pkg.version}`);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+  assert.equal(changelog.latestVersion, pkg.version);
+  assert.equal(changelog.releases[0].version, pkg.version);
+  assert.ok(changelog.releases.some((r) => r.version === '1.3.36'), '1.3.36 changelog entry preserved');
+  assert.match(notices, new RegExp(`^PoE2 Companion Public Edition ${escVer}`, 'm'));
+  assert.match(html, new RegExp(`PoE2 Companion v${escVer}`));
 });

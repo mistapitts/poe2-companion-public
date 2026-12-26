@@ -2408,15 +2408,24 @@ local function collectOfferedConfigSwitches()
   return out
 end
 
-local function collectActiveSkillComparisons()
+local function collectActiveSkillComparisons(alreadyMeasuredGroupIdx, alreadyMeasuredOut)
   local list = {}
   if not build or not build.skillsTab or not build.skillsTab.socketGroupList then return list end
+  local started = os.clock()
   local saved = saveSkillSelectionState()
   pcall(function()
     for i, grp in ipairs(build.skillsTab.socketGroupList) do
+      if #list >= 6 or (os.clock() - started) > 1.5 then break end
       if grp and grp.enabled ~= false and hasActiveGem(grp) then
-        local _, _, skillName = activateBestSubSkillForGroup(i)
-        local out = build.calcsTab and build.calcsTab.mainOutput or {}
+        local out, skillName
+        if i == alreadyMeasuredGroupIdx and type(alreadyMeasuredOut) == "table" then
+          out = alreadyMeasuredOut
+          skillName = describeSkillGroup(i)
+        else
+          local _, _, sn = activateBestSubSkillForGroup(i)
+          out = build.calcsTab and build.calcsTab.mainOutput or {}
+          skillName = sn
+        end
         local sc = extractSkillScore(out)
         local minionInfo = nil
         if type(out.Minion) == "table" then
@@ -2594,8 +2603,11 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
   local respecCandidates = {}
   local explainedQuietPassives = {}
   local bridgeNodes = {}
+  local pendingQuiet = {}
   local ascendancyOrder = {}
   local anointments = {}
+  local anointElapsed = 0
+  local anointBudgetHit = false
   local inactiveSwitches = {}
   for _, sw in ipairs(offeredSwitches or {}) do
     if sw.offered and sw.type == "check" and not sw.current then
@@ -2757,72 +2769,25 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             baseRow.needsPlayerConfirmation = false
             table.insert(explainedQuietPassives, baseRow)
           else
-            -- Probe matching inactive offered config switches first
-            local foundSwitch = nil
-            local cfgInput = build.configTab and build.configTab.input or {}
-            local probed = 0
-            for _, sw in ipairs(inactiveSwitches) do
-              if probed >= 4 then break end
-              if matchesSwitchCandidate(node.sd, sw.label, sw.var) then
-                probed = probed + 1
-                local prevVal = cfgInput[sw.var]
-                cfgInput[sw.var] = true
-                local okProbe, probeD, probeE = pcall(function()
-                  rebuildCalcs()
-                  local pCalc, pBase = miscCalculatorForSelectedSkill()
-                  local pOut = pCalc({ removeNodes = asSet(node.depends) }, false, nil, false)
-                  return num(computeSkillDelta(pBase, pOut).pct, 0), pctDelta(pBase.TotalEHP, pOut.TotalEHP)
-                end)
-                cfgInput[sw.var] = prevVal
-                pcall(rebuildCalcs)
-                if okProbe and (math.abs(probeD) > 0.5 or math.abs(probeE) > 0.5) then
-                  foundSwitch = { var = sw.var, label = sw.label, dpsLoss = round1(-probeD), ehpLoss = round1(-probeE) }
-                  break
-                end
-              end
-            end
-            if foundSwitch then
-              baseRow.zeroReason = "state_off"
-              baseRow.stateSwitch = foundSwitch.var
-              baseRow.stateLabel = foundSwitch.label
-              baseRow.stateDpsLossPct = foundSwitch.dpsLoss
-              baseRow.stateEhpLossPct = foundSwitch.ehpLoss
-              baseRow.zeroReasonDetail = "Only active when \"" .. foundSwitch.label .. "\" is on (" .. string.format("%.1f%%", foundSwitch.dpsLoss) .. " DPS / " .. string.format("%.1f%%", foundSwitch.ehpLoss) .. " EHP)."
-              baseRow.needsPlayerConfirmation = false
-              table.insert(explainedQuietPassives, baseRow)
-            else
-              local movedOther = afterOut and detectOtherStatChanges(calcBase, afterOut) or {}
-              if #movedOther > 0 then
-                baseRow.zeroReason = "moves_other_stat_or_skill"
-                baseRow.movedOtherEffects = movedOther
-                baseRow.zeroReasonDetail = "Moves: " .. table.concat(movedOther, ", ") .. "."
-                baseRow.needsPlayerConfirmation = false
-                table.insert(explainedQuietPassives, baseRow)
-              elseif isAnointNode or isStackWording(node.sd) then
-                baseRow.zeroReason = "stack_or_location"
-                baseRow.zeroReasonDetail = isAnointNode and "Anointed passive placement." or "Part of a multi-source stack or mechanic interaction."
-                baseRow.needsPlayerConfirmation = false
-                table.insert(explainedQuietPassives, baseRow)
-              else
-                baseRow.zeroReason = "no_effect_found"
-                baseRow.zeroReasonDetail = "No DPS, defense, skill, minion, or inactive toggle effect was found. Ask the player why they took it before recommending a respec."
-                baseRow.needsPlayerConfirmation = true
-                table.insert(explainedQuietPassives, baseRow)
-                if node.type == "Notable" then
-                  table.insert(respecCandidates, baseRow)
-                end
-              end
-            end
+            table.insert(pendingQuiet, {
+              node = node,
+              baseRow = baseRow,
+              afterOut = afterOut,
+              isAnointNode = isAnointNode,
+              matched = false,
+            })
           end
         elseif m and node.type == "Notable" then
           table.insert(respecCandidates, baseRow)
         end
       end
 
-      -- 3. All Anointable Notables
-      local recipe = includeAnoints and not (worn.item and worn.item.companionLocked) and not isAlloc and not wornNodes[id] and anointRecipe(node)
+      -- 3. All Anointable Notables (with clean wall-clock cap on massive builds once plenty of valid anoints are found)
+      local recipe = includeAnoints and not anointBudgetHit and not (worn.item and worn.item.companionLocked) and not isAlloc and not wornNodes[id] and anointRecipe(node)
       if recipe then
+        local _ta = os.clock()
         local m = measure({ addNodes = { [node] = true }, removeNodes = replaced and replaced.removed or nil })
+        anointElapsed = anointElapsed + (os.clock() - _ta)
         -- A swap that costs more than it gives is no advice.
         if m and m.score >= 0 and (m.dps > 0.8 or m.ehp > 0.8) then
           local emotions = {}
@@ -2841,6 +2806,101 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             esDelta = m.esDelta,
             stats = node.sd or {},
           })
+        end
+        if anointElapsed > 12.0 and #anointments >= 20 then
+          anointBudgetHit = true
+        end
+      end
+    end
+  end
+
+  -- Batched inactive-switch probing: rank switches by bucket size and flip each ONCE (max 4 switches / 2.5s budget)
+  if #pendingQuiet > 0 and #inactiveSwitches > 0 then
+    local cfgInput = build.configTab and build.configTab.input or {}
+    local probeStart = os.clock()
+    local candidates = {}
+    for _, sw in ipairs(inactiveSwitches) do
+      local bucket = {}
+      for _, pq in ipairs(pendingQuiet) do
+        if not pq.matched and matchesSwitchCandidate(pq.node.sd, sw.label, sw.var) then
+          table.insert(bucket, pq)
+        end
+      end
+      if #bucket > 0 then
+        table.insert(candidates, { sw = sw, bucket = bucket })
+      end
+    end
+    table.sort(candidates, function(a, b)
+      if #a.bucket ~= #b.bucket then return #a.bucket > #b.bucket end
+      return a.sw.var < b.sw.var
+    end)
+    local switchesFlipped = 0
+    local dirty = false
+    for _, cand in ipairs(candidates) do
+      if switchesFlipped >= 4 or (os.clock() - probeStart) > 2.5 then break end
+      local sw = cand.sw
+      local bucket = {}
+      for _, pq in ipairs(cand.bucket) do
+        if not pq.matched then table.insert(bucket, pq) end
+      end
+      if #bucket > 0 then
+        switchesFlipped = switchesFlipped + 1
+        dirty = true
+        local prevVal = cfgInput[sw.var]
+        cfgInput[sw.var] = true
+        local okBatch, pCalc, pBase = pcall(function()
+          rebuildCalcs()
+          return miscCalculatorForSelectedSkill()
+        end)
+        if okBatch and pCalc and pBase then
+          for _, pq in ipairs(bucket) do
+            local okN, pOut = pcall(pCalc, { removeNodes = asSet(pq.node.depends) }, false, nil, false)
+            if okN and pOut then
+              local probeD = num(computeSkillDelta(pBase, pOut).pct, 0)
+              local probeE = pctDelta(pBase.TotalEHP, pOut.TotalEHP)
+              if math.abs(probeD) > 0.5 or math.abs(probeE) > 0.5 then
+                local r = pq.baseRow
+                r.zeroReason = "state_off"
+                r.stateSwitch = sw.var
+                r.stateLabel = sw.label
+                r.stateDpsLossPct = round1(-probeD)
+                r.stateEhpLossPct = round1(-probeE)
+                r.zeroReasonDetail = "Only active when \"" .. sw.label .. "\" is on (" .. string.format("%.1f%%", r.stateDpsLossPct) .. " DPS / " .. string.format("%.1f%%", r.stateEhpLossPct) .. " EHP)."
+                r.needsPlayerConfirmation = false
+                table.insert(explainedQuietPassives, r)
+                pq.matched = true
+              end
+            end
+          end
+        end
+        cfgInput[sw.var] = prevVal
+      end
+    end
+    if dirty then pcall(rebuildCalcs) end
+  end
+
+  for _, pq in ipairs(pendingQuiet) do
+    if not pq.matched then
+      local r = pq.baseRow
+      local movedOther = pq.afterOut and detectOtherStatChanges(calcBase, pq.afterOut) or {}
+      if #movedOther > 0 then
+        r.zeroReason = "moves_other_stat_or_skill"
+        r.movedOtherEffects = movedOther
+        r.zeroReasonDetail = "Moves: " .. table.concat(movedOther, ", ") .. "."
+        r.needsPlayerConfirmation = false
+        table.insert(explainedQuietPassives, r)
+      elseif pq.isAnointNode or isStackWording(pq.node.sd) then
+        r.zeroReason = "stack_or_location"
+        r.zeroReasonDetail = pq.isAnointNode and "Anointed passive placement." or "Part of a multi-source stack or mechanic interaction."
+        r.needsPlayerConfirmation = false
+        table.insert(explainedQuietPassives, r)
+      else
+        r.zeroReason = "no_effect_found"
+        r.zeroReasonDetail = "No DPS, defense, skill, minion, or inactive toggle effect was found. Ask the player why they took it before recommending a respec."
+        r.needsPlayerConfirmation = true
+        table.insert(explainedQuietPassives, r)
+        if pq.node.type == "Notable" then
+          table.insert(respecCandidates, r)
         end
       end
     end
@@ -3679,21 +3739,24 @@ local function readConfigOverrides(overrides, notes, leaveOut)
         leaveOut("PoB2 does not recognise the requested boss type")
       end
     else
-      local dynOpt = getDynamicConfigMap()[k]
-      if dynOpt and dynOpt.type == "check" then
-        change(k, v == true or tostring(v):lower() == "true" or v == 1)
-      elseif dynOpt and (dynOpt.type == "count" or dynOpt.type == "integer" or dynOpt.type == "countAllowZero") then
-        local nVal = tonumber(v)
-        if nVal then
-          local lo = dynOpt.type == "countAllowZero" and 0 or 0
-          local hi = 200
-          change(k, math.max(lo, math.min(hi, math.floor(nVal + 0.5))))
-        else
-          leaveOut("The " .. k:gsub("(%u)", " %1"):lower() .. " setting needs a number")
-        end
+      if rawK == "conditionEnemyCursed" or k == "conditionEnemyCursed" then
+        leaveOut("PoB2 cannot apply the cursed enemy setting here")
       else
-        leaveOut(rawK == "conditionEnemyCursed" and "PoB2 cannot apply the cursed enemy setting here"
-          or "PoB2 cannot apply one of the requested settings here")
+        local dynOpt = getDynamicConfigMap()[k]
+        if dynOpt and dynOpt.type == "check" then
+          change(k, v == true or tostring(v):lower() == "true" or v == 1)
+        elseif dynOpt and (dynOpt.type == "count" or dynOpt.type == "integer" or dynOpt.type == "countAllowZero") then
+          local nVal = tonumber(v)
+          if nVal then
+            local lo = 0
+            local hi = 200
+            change(k, math.max(lo, math.min(hi, math.floor(nVal + 0.5))))
+          else
+            leaveOut("The " .. k:gsub("(%u)", " %1"):lower() .. " setting needs a number")
+          end
+        else
+          leaveOut("PoB2 cannot apply one of the requested settings here")
+        end
       end
     end
   end
@@ -5708,10 +5771,13 @@ while true do
             local mappingSnap = buildScenarioStatsWithPerSkill(targetGroups, named)
             applyScenario("bossing", req)
             local bossingSnap = buildScenarioStatsWithPerSkill(targetGroups, named)
-            -- Leave active scenario matching the user's requested farming goal!
-            applyScenario((goal == "mapping" or goal == "mobs") and "mapping" or "bossing", req)
+            -- Leave active scenario matching the user's requested farming goal (skip redundant rebuild when already bossing!).
+            local wantScenario = (goal == "mapping" or goal == "mobs") and "mapping" or "bossing"
+            if wantScenario ~= "bossing" then
+              applyScenario(wantScenario, req)
+            end
 
-            local activeSkillComparisons = collectActiveSkillComparisons()
+            local activeSkillComparisons = collectActiveSkillComparisons(activeGroupIdx, calcBase)
             local mainScore = extractSkillScore(calcBase)
             local mainSkillNoDamageWarning = (mainScore.rawDps <= 0 and mainScore.rawAvg <= 0)
               and ("Path of Building 2 reports 0 damage for \"" .. tostring(skillName ~= "" and skillName or describeSkillGroup(activeGroupIdx)) .. "\". Check if a utility, buff, or minion skill is selected as your main skill.")
