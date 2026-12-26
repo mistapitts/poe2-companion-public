@@ -71,3 +71,11 @@ Tags: rare item, Widowhail, Vaal Orb
 The Omen requires a Divine Orb on a Rare item. Widowhail is Unique and ineligible. Numeric corruption and Sanctification multiply current values without a preliminary Divine reroll. Other corruption outcomes can ruin the item.
 
 Sources: ggg:trade:d106cd245655:L1, ggg:0.5.0:L587, pob2:Data/Uniques/bow.lua:L148
+
+## Patch 1.0.1 — Exposure, Withered, Curse levels and Charms
+Tags: exposure, withered, curse level, enemy level, charms, spirit
+Exposure applies −30% to the relevant elemental resistance for 4 seconds unless otherwise stated. Magic, Rare, and Unique enemies take 15%, 30%, and 50% less effect, respectively. Each Withered stack increases all damage over time taken by 5% at base magnitude, up to 10 stacks. Up to six Charm Slots are possible. A level 17 Curse stops at enemy level 78; use level 18 or higher above that. Check real Spirit cost before assuming a linked skill is active.
+
+## Self Sacrificing and area-penalty uniques (Patch 1.0.1)
+Tags: Self Sacrificing, Spirit cost, Eshtera’s Path, Safrin’s Resolve, Zaida’s Longevity
+Self Sacrificing lowers Spirit Reservation Efficiency by 20%, so at base efficiency divide the original Spirit cost by 0.8 before rounding. Current drops of Eshtera’s Path, Safrin’s Resolve, and Zaida’s Longevity do not confer area-penalty immunity. Do not assume an older copy has identical wording.

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "game": "PoE 2",
+  "patchFamily": "1.0",
+  "cards": [
+    {
+      "id": "SEED-DANGER-001",
+      "layer1": {
+        "pattern": "verify_dangerous_moment",
+        "kind": "defense",
+        "role": "trade-off",
+        "questionRows": [
+          "keeps_you_alive",
+          "hidden_cost"
+        ],
+        "lesson": "Check protection at the dangerous moment instead of averaging a lethal hit over the fight.",
+        "matchSignals": {
+          "diagnosticCodes": [
+            "SITUATIONAL_DEFENSE"
+          ],
+          "keywords": [
+            "one-shot",
+            "survival"
+          ]
+        }
+      },
+      "layer2": {
+        "game": "PoE 2",
+        "patch": "1.0",
+        "verifiedStatus": "documented_scope",
+        "worksWith": [],
+        "example": "A red flash cannot be made safe by relying on Block or Evasion. The final damage estimates in the table are provisional.",
+        "citations": []
+      }
+    }
+  ]
+}

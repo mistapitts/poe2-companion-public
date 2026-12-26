@@ -853,7 +853,7 @@ Sources: ggg:archive:3611708:L8
 Sources: ggg:feed:9380:L6
 
 ## Exposure
-- Exposure applies −30% to elemental resistances unless otherwise specified.
+- In Patch 1.0.1, Exposure applies −30% to the relevant elemental resistance for 4 seconds unless otherwise specified. Magic, Rare, and Unique enemies take 15%, 30%, and 50% less effect, respectively.
 
 Sources: ggg:feed:683:L546
 
@@ -892,3 +892,13 @@ Sources: ggg:feed:683:L1709
 - A Skill Gem holds its support sockets. Ordinary supports can be reused across different skills. Check Lineage restrictions separately. Reshaping a skill gem resets added sockets to two.
 
 Sources: ggg:archive:3740562:L533, ggg:feed:12865:L68, ggg:archive:3826682:L51, ggg:archive:3883495:L383
+
+## Curse gem level and enemy level (Patch 1.0.1)
+- A level 17 Curse can affect enemies up to level 78. Use a level 18 or higher Curse above enemy level 78. Previewing a curse in Path of Building does not bypass that gate.
+
+## Spirit cost in Path of Building 2 (Patch 1.0.1)
+- Do not treat a tooltip or a skill preview as proof that a linked setup fits. Check the active skill’s actual Spirit cost. A persistent skill can become unavailable once the extra Spirit cost is applied.
+
+## Patch 1.0.1 changes to skills and passives
+- Sevira has 50% more Life, applies Corrupted Blood, and has no revive limit. Entwined Realities uses a Very Large radius. Cyclone damage increased by 28%. Shaper of Storms and Shaper of Winter merged. Enemies no longer extract Impales.
+- An open Path of Building issue does not prove it still affects this version. Check the actual calculation against Path of Building 2 v0.28.1.

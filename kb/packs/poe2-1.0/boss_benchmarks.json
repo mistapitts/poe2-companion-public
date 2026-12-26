@@ -1,0 +1,369 @@
+{
+  "schemaVersion": 1,
+  "game": "PoE 2",
+  "patchFamily": "1.0",
+  "provenance": "provisional_game_file_model",
+  "notes": [
+    "Reference hit estimates, not observed player damage. Red flashes never credit block or evasion; deflection has not been verified.",
+    "A ceiling represents the report's unreduced model. Dodge-mandatory moves should not be assigned a health target."
+  ],
+  "benchmarks": [
+    {
+      "id": "t15_ordinary_physical",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "physical",
+      "redFlash": false,
+      "rawHit": 7740,
+      "rawHitCeiling": 11908,
+      "referenceHitTaken": 6854,
+      "referenceCeilingTaken": 10985,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t15_ordinary_elemental",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "elemental",
+      "redFlash": false,
+      "rawHit": 7740,
+      "rawHitCeiling": 11908,
+      "referenceHitTaken": 1935,
+      "referenceCeilingTaken": 2977,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t15_ordinary_chaos",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "chaos",
+      "redFlash": false,
+      "rawHit": 3225,
+      "rawHitCeiling": 4961,
+      "referenceHitTaken": 3225,
+      "referenceCeilingTaken": 4961,
+      "referenceDefense": {
+        "resistancePct": 0
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t15_red_physical",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "physical",
+      "redFlash": true,
+      "rawHit": 12384,
+      "rawHitCeiling": 19052,
+      "referenceHitTaken": 11459,
+      "referenceCeilingTaken": 18102,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t15_red_elemental",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "elemental",
+      "redFlash": true,
+      "rawHit": 12900,
+      "rawHitCeiling": 19846,
+      "referenceHitTaken": 3225,
+      "referenceCeilingTaken": 4961,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t15_red_chaos",
+      "encounter": "T15",
+      "level": 79,
+      "damageType": "chaos",
+      "redFlash": true,
+      "rawHit": 4257,
+      "rawHitCeiling": 6549,
+      "referenceHitTaken": 4257,
+      "referenceCeilingTaken": 6549,
+      "referenceDefense": {
+        "resistancePct": 0
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_ordinary_physical",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "physical",
+      "redFlash": false,
+      "rawHit": 7965,
+      "rawHitCeiling": 12254,
+      "referenceHitTaken": 7076,
+      "referenceCeilingTaken": 11329,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_ordinary_elemental",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "elemental",
+      "redFlash": false,
+      "rawHit": 7965,
+      "rawHitCeiling": 12254,
+      "referenceHitTaken": 1991,
+      "referenceCeilingTaken": 3063,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_ordinary_chaos",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "chaos",
+      "redFlash": false,
+      "rawHit": 3319,
+      "rawHitCeiling": 5106,
+      "referenceHitTaken": 3319,
+      "referenceCeilingTaken": 5106,
+      "referenceDefense": {
+        "resistancePct": 0
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_red_physical",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "physical",
+      "redFlash": true,
+      "rawHit": 12744,
+      "rawHitCeiling": 19606,
+      "referenceHitTaken": 11817,
+      "referenceCeilingTaken": 18654,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_red_elemental",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "elemental",
+      "redFlash": true,
+      "rawHit": 13275,
+      "rawHitCeiling": 20423,
+      "referenceHitTaken": 3319,
+      "referenceCeilingTaken": 5106,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "t16_red_chaos",
+      "encounter": "T16",
+      "level": 80,
+      "damageType": "chaos",
+      "redFlash": true,
+      "rawHit": 4381,
+      "rawHitCeiling": 6740,
+      "referenceHitTaken": 4381,
+      "referenceCeilingTaken": 6740,
+      "referenceDefense": {
+        "resistancePct": 0
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "pinnacle_ordinary_physical",
+      "encounter": "Pinnacle",
+      "level": 82,
+      "damageType": "physical",
+      "redFlash": false,
+      "rawHit": 12141,
+      "rawHitCeiling": 18679,
+      "referenceHitTaken": 11217,
+      "referenceCeilingTaken": 17730,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "pinnacle_ordinary_elemental",
+      "encounter": "Pinnacle",
+      "level": 82,
+      "damageType": "elemental",
+      "redFlash": false,
+      "rawHit": 11382,
+      "rawHitCeiling": 17511,
+      "referenceHitTaken": 2846,
+      "referenceCeilingTaken": 4378,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "pinnacle_ordinary_chaos",
+      "encounter": "Pinnacle",
+      "level": 82,
+      "damageType": "chaos",
+      "redFlash": false,
+      "rawHit": 6779,
+      "rawHitCeiling": 10429,
+      "referenceHitTaken": 6779,
+      "referenceCeilingTaken": 10429,
+      "referenceDefense": {
+        "resistancePct": 0
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": true,
+      "evadable": true,
+      "deflectionVerified": false
+    },
+    {
+      "id": "pinnacle_red_physical",
+      "encounter": "Pinnacle",
+      "level": 82,
+      "damageType": "physical",
+      "redFlash": true,
+      "rawHit": 8094,
+      "rawHitCeiling": 12453,
+      "referenceHitTaken": 7204,
+      "referenceCeilingTaken": 11527,
+      "referenceDefense": {
+        "armour": 10000
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "pinnacle_red_elemental",
+      "encounter": "Pinnacle",
+      "level": 82,
+      "damageType": "elemental",
+      "redFlash": true,
+      "rawHit": 9359,
+      "rawHitCeiling": 14398,
+      "referenceHitTaken": 2340,
+      "referenceCeilingTaken": 3600,
+      "referenceDefense": {
+        "resistancePct": 75
+      },
+      "provenance": "provisional_game_file_model",
+      "blockable": false,
+      "evadable": false,
+      "deflectionVerified": false
+    },
+    {
+      "id": "arbiter_donut",
+      "name": "Arbiter of Ash: Donut",
+      "encounter": "Pinnacle",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    },
+    {
+      "id": "arbiter_bullet_hell",
+      "name": "Arbiter of Ash: Bullet Hell",
+      "encounter": "Pinnacle",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    },
+    {
+      "id": "aurelian_pillar",
+      "name": "Aurelian: Pillar Crush",
+      "encounter": "T16",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    },
+    {
+      "id": "atziri_flesh_bubble",
+      "name": "Atziri phase two: Flesh Bubble",
+      "encounter": "Pinnacle",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    },
+    {
+      "id": "doryani_gravity",
+      "name": "Doryani: Gravity Slam",
+      "encounter": "T16",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    },
+    {
+      "id": "phya_gravity",
+      "name": "Phya: Gravity Slam",
+      "encounter": "T16",
+      "redFlash": true,
+      "dodgeMandatory": true,
+      "provenance": "provisional_game_file_model"
+    }
+  ],
+  "waystoneMultipliers": {
+    "threeDangerousPrefixes": 1.84
+  }
+}

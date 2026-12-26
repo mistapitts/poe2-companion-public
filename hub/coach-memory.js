@@ -1,3 +1,5 @@
+'use strict';
+const { normalizeHabitNotes, formatHabitBlock } = require('./coach-core/habit-memory-bridge');
 const { createHash } = require('node:crypto');
 
 const DEFAULT_CORE_PROFILE = Object.freeze({
@@ -224,6 +226,7 @@ function normalizeCharacterMemory(raw, characterName) {
     cachedAnointments: saved.cachedAnointments ?? null,
     cachedAnointmentsAt: saved.cachedAnointmentsAt ?? null,
     memorySchemaVersion: 2,
+    habitNotes: normalizeHabitNotes(saved.habitNotes),
     coreProfile: normalizeCoreProfile(saved.coreProfile),
     decisions,
   };
@@ -451,6 +454,7 @@ function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   // The record of a goal change repeats the goals, which already stand in the first section.
   const active = newest(normalized.decisions.filter(decision => decision.status === 'active' && !(core.length && isGoalRecord(decision))));
   const retired = newest(normalized.decisions.filter(decision => decision.status === 'superseded'));
+  const habits = formatHabitBlock(normalized);
   const headers = [
     '[CORE CHARACTER GOALS & HARD CONSTRAINTS — MANDATORY]',
     '[ACTIVE BUILD DECISIONS — SUPERSEDED DECISIONS RETIRED]',
@@ -459,7 +463,8 @@ function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 6000;
   const fixed = headers.join('\n\n').length + READER_RULE.length + 5;
   if (limit < fixed) return (headers[2] + '\n' + READER_RULE).slice(0, limit);
-  const available = limit - fixed;
+  const habitBlock = habits && formatHabitBlock(normalized, Math.max(0, limit - fixed - 300));
+  const available = limit - fixed - (habitBlock ? habitBlock.length + 2 : 0);
   const retiredLabel = 'Recent retired decisions (do not restore): ';
   const retiredText = retired.length ? retiredLabel + retired.slice(0, 4).map(d => '[' + d.topic + '] ' + d.statement).join('; ') : '';
   const coreLines = core.length ? core.map(line => '- ' + line) : ['No explicit goals recorded.'];
@@ -472,13 +477,14 @@ function formatMandatoryMemoryBlock(memory, { maxChars = 6000 } = {}) {
   return [
     headers[0] + '\n' + coreText,
     headers[1] + '\n' + activeText + (retiredText && retiredSpace > retiredLabel.length ? '\n' + retiredText.slice(0, retiredSpace) : ''),
+    ...(habitBlock ? [habitBlock] : []),
     headers[2] + '\n' + READER_RULE,
   ].join('\n\n').slice(0, limit);
 }
 
 function buildCompactCouncilMemorySummary(memory, { maxChars = 1400 } = {}) {
   const normalized = normalizeCharacterMemory(memory);
-  if (!extractCoreProfileLines(normalized).length && !normalized.decisions.length) return '';
+  if (!extractCoreProfileLines(normalized).length && !normalized.decisions.length && !normalized.habitNotes.some(row => row.status === 'active')) return '';
   return formatMandatoryMemoryBlock(normalized, { maxChars });
 }
 

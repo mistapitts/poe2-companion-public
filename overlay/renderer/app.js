@@ -4104,8 +4104,8 @@ function renderAskCoachFreshness() {
     wrap.classList.add('hidden');
     touchAskCoachIdleTimer();
   });
-  wrap.querySelector('#ask-fresh-update-btn')?.addEventListener('click', () => {
-    window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.();
+  wrap.querySelector('#ask-fresh-update-btn')?.addEventListener('click', (event) => {
+    window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event.currentTarget);
     touchAskCoachIdleTimer();
   });
 }
@@ -8153,7 +8153,7 @@ async function init() {
     showToast('Item Attached to Build Coach!', chip.label || 'Copied Item');
     touchAskCoachIdleTimer();
   });
-  $('ask-coach-update-pob-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(); touchAskCoachIdleTimer(); });
+  $('ask-coach-update-pob-btn')?.addEventListener('click', (event) => { window.POE2_BUILD_COACH_BRIDGE?.triggerUpdatePob?.(event.currentTarget); touchAskCoachIdleTimer(); });
   $('ask-coach-open-lab-btn')?.addEventListener('click', () => switchTab('build'));
   $('ask-coach-dream-btn')?.addEventListener('click', () => { window.POE2_BUILD_COACH_BRIDGE?.runDream?.(); touchAskCoachIdleTimer(); });
   $('ask-coach-clear-btn')?.addEventListener('click', async () => {

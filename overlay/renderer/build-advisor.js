@@ -4430,9 +4430,7 @@
         </details>
       `;
 
-      $('build-fresh-update-btn')?.addEventListener('click', () => {
-        $('build-smart-pob-btn')?.click();
-      });
+      $('build-fresh-update-btn')?.addEventListener('click', event => updateCharacterSheet(event.currentTarget));
       $('build-fresh-ok-btn')?.addEventListener('click', () => {
         bState.freshnessConfirmedAt = Date.now();
         box.classList.add('hidden');
@@ -5677,7 +5675,7 @@
             const kind = simSchema.normalizeKind(sr.kind);
             const label = String(sr.label || sr.queryType || kind || 'PoB2 Check').slice(0, 80);
             let simRes = null;
-            const { problem, items, single } = ['history', 'query'].includes(kind) ? {} : resolveSimItems(sr, turnShopperPlan);
+            const { problem, items, single } = ['history', 'query', 'synergy'].includes(kind) ? {} : resolveSimItems(sr, turnShopperPlan);
             try {
               if (problem) {
                 simRes = { ok: false, kind, error: problem };
@@ -5686,6 +5684,13 @@
                 simRes = { ok: true, kind: 'history', query: String(sr.query || ''), matches };
               } else if (!pobAvailable) {
                 simRes = { ok: false, kind, error: 'Local Path of Building 2 engine is not installed/available' };
+              } else if (kind === 'synergy' && api.pobEngineSynergy) {
+                const scan = await api.pobEngineSynergy({
+                  characterName: turnChar,
+                  socketGroupIndex: simSchema.normalizeGroupIndex(sr.skillGroupIndex ?? sr.socketGroupIndex) || undefined,
+                  slimMode: slimModeEnabled(),
+                });
+                simRes = { ...(scan || {ok:false,error:'Synergy check unavailable'}), kind:'synergy' };
               } else if (kind === 'query' && api.pobEngineQuery) {
                 const qType = simSchema.normalizeQueryType(sr.queryType);
                 const isCompositeSkillLabel = (val) => typeof val === 'string' && /→|->|,/.test(val);
@@ -6278,6 +6283,38 @@
       }
     }
 
+    let characterRefreshPending = false;
+    async function updateCharacterSheet(button) {
+      if (characterRefreshPending) return;
+      const owner = bState.build;
+      const originalLabel = button?.textContent;
+      const service = window.poe2PobImport;
+      const fallback = () => {
+        $('build-paste-box')?.classList.remove('hidden');
+        $('build-paste-input')?.focus();
+        showToast('Update Character Sheet', 'Import a new Path of Building 2 export to update this character.');
+      };
+      if (!window.POE2_CHARACTER_REFRESH) return fallback();
+      characterRefreshPending = true;
+      if (button) button.setAttribute('aria-busy', 'true');
+      const onStatus = message => {
+        const status = $('build-pob-progress');
+        if (status) { status.textContent = message; status.classList.remove('hidden'); }
+        if (button) button.textContent = message;
+        else showToast('Update Character Sheet', message);
+      };
+      try {
+        return await window.POE2_CHARACTER_REFRESH.refreshCharacterSheet({
+          build: owner, getStatus: service?.getStatus, refresh: service?.importLiveCharacter,
+          fallback, onStatus, current: () => bState.build?.characterName === owner?.characterName &&
+            bState.build?.memoryId === owner?.memoryId,
+        });
+      } finally {
+        characterRefreshPending = false;
+        if (button) { button.removeAttribute('aria-busy'); button.textContent = originalLabel; }
+      }
+    }
+
     function wireEvents() {
       document.querySelectorAll('.build-subtab-btn').forEach((btn) => {
         btn.addEventListener('click', () => switchSubTab(btn.dataset.bsub));
@@ -6285,16 +6322,7 @@
 
       api.onZoneChanged?.(({ inSafeZone }) => { isLastZoneSafe = inSafeZone ?? null; });
 
-      $('build-smart-pob-btn')?.addEventListener('click', async () => {
-        const st = $('build-pob-progress');
-        st.textContent = 'Opening Path of Building... Open and click on your PoB window if the overlay guide does not appear.';
-        st.classList.remove('hidden');
-        const res = await api.pobSmartAction(getActiveCharHint());
-        if (!res?.ok && res?.error) {
-          st.textContent = `PoB2 Helper: ${res.error}`;
-        }
-        await refreshStatus();
-      });
+      $('build-smart-pob-btn')?.addEventListener('click', event => updateCharacterSheet(event.currentTarget));
 
       $('build-paste-toggle-btn')?.addEventListener('click', () => {
         $('build-paste-box')?.classList.toggle('hidden');
@@ -7219,9 +7247,7 @@
         bState.freshnessConfirmedAt = Date.now();
         renderCoachFreshnessBanner();
       },
-      triggerUpdatePob: () => {
-        $('build-smart-pob-btn')?.click();
-      },
+      triggerUpdatePob: updateCharacterSheet,
       runDream: () => runDreamConsolidation({ clearAfter: false, allowProvider: true }),
       clearActiveChat: (opts) => clearActiveCoachChat(opts),
       applyRecommendedMainSkills: (skillNames, opts) => applyRecommendedMainSkills(skillNames, opts),

@@ -387,3 +387,6 @@ module.exports = {
   buildQuietPassiveConfirmationQuestion,
   summarizeLayer1Context,
 };
+
+// The existing exports remain supported during the Chapter 3B transition.
+module.exports.createLocalIndex = require("./coach-core/local-index").createLocalIndex;

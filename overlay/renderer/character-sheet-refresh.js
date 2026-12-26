@@ -1,0 +1,36 @@
+'use strict';
+(function (root) {
+  function refreshPrerequisite(build, status, refresh) {
+    if (!status || status.ok === false) return 'status_unavailable';
+    if (status.headlessAvailable !== true) return 'install_or_locate';
+    if (typeof refresh !== 'function' || status.liveAuth?.available !== true || status.liveAuth?.connected !== true) return 'sign_in';
+    if (!build?.characterName || build.isReferenceBuild || build.importSource !== 'pob2-live') return 'initial_import';
+    return '';
+  }
+
+  async function refreshCharacterSheet({ build, getStatus, refresh, fallback, onStatus = () => {}, current = () => true }) {
+    try {
+      const status = typeof getStatus === 'function' ? await getStatus(build?.characterName || '') : { ok:true, installed:true };
+      if (!current()) return { ok:false, stale:true };
+      const reason = refreshPrerequisite(build,status,refresh);
+      if (reason) {
+        if (reason === 'status_unavailable') { onStatus('Could not check Path of Building 2. Try again shortly.'); return {ok:false,reason}; }
+        fallback?.(reason);
+        return { ok:false,reason };
+      }
+      onStatus('Updating character sheet…');
+      const result = await refresh(build.characterName);
+      if (!current()) return {ok:false,stale:true};
+      if (result?.needsReauth) { fallback?.('sign_in'); return {ok:false,reason:'sign_in'}; }
+      if (!result?.ok) { onStatus(result?.error || 'Could not update the character sheet. Try again.'); return {ok:false}; }
+      onStatus('Character sheet updated.');
+      return result;
+    } catch {
+      if (current()) onStatus('Could not update the character sheet. Try again.');
+      return {ok:false};
+    }
+  }
+  const api=Object.freeze({refreshCharacterSheet,refreshPrerequisite});
+  if (typeof module === 'object' && module.exports) module.exports=api;
+  if (root) root.POE2_CHARACTER_REFRESH=api;
+})(typeof window === 'object' ? window : null);

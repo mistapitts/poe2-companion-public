@@ -8,7 +8,8 @@ const { cleanAllocationText, namedAllocation, tradeCurrencyId, exaltedRateFromMa
 const POE2_TRADE_API = 'https://www.pathofexile.com/api/trade2';
 const POE2_TRADE_WEB = 'https://www.pathofexile.com/trade2/search/poe2';
 const { version } = require('../package.json');
-const USER_AGENT = `OAuth poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
+const { USER_AGENT } = require('./ggg-exchange-history');
+// The unofficial trade site is manually initiated only: no timer, background or chained searches. Keep the request pacer and manual site links.
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const AUTO_PRICE_TTL_MS = 10 * 60 * 1000;
 const AUTO_PRICE_CACHE_LIMIT = 100;

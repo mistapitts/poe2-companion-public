@@ -94,77 +94,48 @@ test('unavailable Electron encryption scrubs legacy plaintext and retains new ke
   assert.equal(store.load().apiKeys.gemini, '');
 });
 
-test('currency overview and search cache revalidate ETags and preserve fresh cache and offline fallback', async (t) => {
+test('official currency history prices completed trades only and shares one hour across categories and leagues', async (t) => {
   const dataDir = fixture(t);
   const calls = [];
-  let unavailable = false;
   const client = new CurrencyRatesClient(dataDir, { fetchImpl: async (url, options) => {
-    const index = url.includes('/search?');
-    calls.push({ url, headers: options.headers });
-    assert.equal(options.headers['User-Agent'], `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`);
-    if (unavailable) throw new Error('offline fixture');
-    if (options.headers['If-None-Match']) {
-      assert.equal(options.headers['If-None-Match'], index ? '"index-1"' : '"overview-1"');
-      return new Response(null, { status: 304 });
-    }
-    return index
-      ? jsonResponse({ items: { Currency: [{ name: 'Exalted Orb' }] } }, { ETag: '"index-1"' })
-      : jsonResponse({ lines: [{ id: 'exalted', primaryValue: 1 }], core: { primary: 'exalted', items: [{ id: 'exalted', name: 'Exalted Orb' }] } }, { ETag: '"overview-1"' });
+    calls.push(url);
+    assert.match(url, /^https:\/\/api\.pathofexile\.com\/currency-exchange\/poe2\/\d+$/);
+    const hour = Number(url.split('/').at(-1));
+    assert.equal(hour % 3600,0);
+    assert.ok((hour+3600)*1000 <= Date.now());
+    assert.equal(options.headers['User-Agent'], 'PoE2Companion/'+version+' (contact: https://github.com/mistapitts/poe2-companion-public)');
+    assert.equal(options.redirect,'error');
+    assert.equal(Object.hasOwn(options.headers,'Authorization'),false);
+    return jsonResponse({ markets: [
+      {league:'Fixture League', volume_traded:{divine:2,exalted:20},lowest_price:1},
+      {league:'Fixture League', volume_traded:{divine:1,exalted:16},lowest_price:1},
+      {league:'Other League', volume_traded:{divine:1,exalted:99}},
+      {league:'Fixture League', lowest_price:2},
+    ] });
   } });
-  const first = await client.getCategory();
-  assert.equal(first.cached, false);
-  assert.equal(first.rates[0].name, 'Exalted Orb');
-  assert.equal((await client.getCategory()).cached, true);
-  assert.equal(calls.length, 1);
-  assert.deepEqual((await client.getCategory(undefined, undefined, { forceRefresh: true })).rates, first.rates);
-  assert.equal(calls.length, 2);
-  const index = await client.getSearchIndex();
-  assert.deepEqual(await client.getSearchIndex(), index);
-  assert.deepEqual(await client.getSearchIndex(undefined, { forceRefresh: true }), index);
-  assert.equal(calls.length, 4);
-  const reloaded = new CurrencyRatesClient(dataDir, { fetchImpl: client.fetchImpl });
-  assert.equal((await reloaded.getCategory(undefined, undefined, { forceRefresh: true })).cached, true);
-  unavailable = true;
-  assert.equal((await reloaded.getCategory(undefined, undefined, { forceRefresh: true })).source, 'offline-fallback');
-  await assert.rejects(reloaded.getSearchIndex(undefined, { forceRefresh: true }), /offline fixture/);
+  const first = await client.getCategory('Fixture League');
+  assert.equal(first.divineExaltedRate,12);
+  assert.equal(first.cached,false);
+  assert.equal(first.source,'GGG Currency Exchange History');
+  assert.equal((await client.getCategory('Other League')).divineExaltedRate,99);
+  assert.equal((await client.getSearchIndex('Fixture League')).Currency.find(row=>row.name==='Divine Orb').exaltedValue,12);
+  assert.equal(calls.length,1);
 });
 
-test('late 304s preserve the latest economy payloads and validators, keyed by the requested URL', async (t) => {
+test('official currency history retries a 404, deduplicates a fetch and flags a capped response', async (t) => {
   const dataDir = fixture(t);
-  const makeResponse = (index, name, etag) => jsonResponse(index
-    ? { items: { Currency: [{ name }] } }
-    : { lines: [{ id: 'fixture', primaryValue: 1 }], core: { primary: 'exalted', items: [{ id: 'fixture', name }] } }, { ETag: etag });
-
-  for (const index of [false, true]) {
-    let pending;
-    let calls = 0;
-    const client = new CurrencyRatesClient(dataDir, { fetchImpl: async (url, options) => {
-      assert.equal(url.includes('/search?'), index);
-      calls += 1;
-      if (calls === 1) return makeResponse(index, 'Old', '"v1"');
-      if (calls === 2) {
-        assert.equal(options.headers['If-None-Match'], '"v1"');
-        return new Promise((resolve) => { pending = resolve; });
-      }
-      if (calls === 3) {
-        assert.equal(options.headers['If-None-Match'], '"v1"');
-        return makeResponse(index, 'New', '"v2"');
-      }
-      assert.equal(options.headers['If-None-Match'], undefined, 'a different league URL must not send another league’s validator');
-      return makeResponse(index, 'Other League', '"v3"');
-    } });
-    const query = (league = 'Fixture League', forceRefresh = false) => index
-      ? client.getSearchIndex(league, { forceRefresh })
-      : client.getCategory(league, 'Currency', { forceRefresh });
-    const name = (result) => index ? result.Currency[0].name : result.rates[0].name;
-    assert.equal(name(await query()), 'Old');
-    const stale = query('Fixture League', true);
-    assert.equal(name(await query('Fixture League', true)), 'New');
-    pending(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
-    assert.equal(name(await stale), 'New');
-    assert.equal(name(await query()), 'New');
-    assert.equal(name(await query('Fixture_League')), 'Other League');
-  }
+  let calls = 0;
+  const markets = Array.from({length:5000},()=>({league:'Fixture',volume_traded:{divine:1,exalted:9}}));
+  const client = new CurrencyRatesClient(dataDir, { fetchImpl: async () => {
+    calls++;
+    if (calls===1) return new Response(null,{status:404});
+    return jsonResponse({markets});
+  } });
+  assert.equal((await client.getCategory('Fixture')).unavailable,true);
+  const [a,b]=await Promise.all([client.getCategory('Fixture'),client.getCategory('Fixture')]);
+  assert.equal(a.possiblyTruncated,true);
+  assert.equal(b.divineExaltedRate,9);
+  assert.equal(calls,2);
 });
 
 test('grounding metadata is reduced to bounded Google Search suggestions, with consistent renderer validation', () => {
@@ -185,7 +156,7 @@ test('trade requests use the live app version and public contact URL', async (t)
   let called = false;
   global.fetch = async (_url, options) => {
     called = true;
-    assert.equal(options.headers['User-Agent'], `OAuth poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`);
+    assert.equal(options.headers['User-Agent'], `PoE2Companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`);
     return jsonResponse({ result: [] });
   };
   await new Poe2TradeClient(dataDir).getLeagues();

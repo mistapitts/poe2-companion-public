@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "packId": "poe2-1.0",
+  "game": "PoE 2",
+  "patchFamily": "1.0",
+  "pob2VersionBuiltAgainst": "0.28.1",
+  "generatedAt": "2026-12-26T00:00:00Z",
+  "compilerVersion": "1.0.0",
+  "lineEnding": "LF",
+  "sourceMetadata": {
+    "sourceType": "poe2_build_coach_evidence_kit_census",
+    "pob2VersionBuiltAgainst": "0.28.1",
+    "inputs": [
+      {
+        "file": "poe2_mechanics_map.csv",
+        "bytes": 95486,
+        "sha256": "3c1f7e9cdfcc1d47052505fde6a39406a7f0b90431757c6db95b1a86f8a1d0c6"
+      },
+      {
+        "file": "data/map.json",
+        "bytes": 146140,
+        "sha256": "10427e70b753c6f9c22b7ac8b725153e0aa7553b3355707a6669c47389e0ea1c"
+      },
+      {
+        "file": "data/switch_use.json",
+        "bytes": 72450,
+        "sha256": "40067fb2bec55a60a3b39b0f1ba0cde48a860140772be543d8726e9ac6e07210"
+      },
+      {
+        "file": "data/options.json",
+        "bytes": 216636,
+        "sha256": "ddaa5de68933447fe1e7766555f3b59cea05a3d0cceca31710f9597018e220b6"
+      },
+      {
+        "file": "data/diff.json",
+        "bytes": 62126,
+        "sha256": "fba060e8ce4101334cc20b223e480d69db09a7f4ccb9a21b1fe92eabe77a07a7"
+      },
+      {
+        "file": "data/uses.json",
+        "bytes": 203827,
+        "sha256": "c23727ca15889106744d7ad9c99c150e46cf58fac82a8341e79fb277e5eb0000"
+      },
+      {
+        "file": "data/by_ascendancy.json",
+        "bytes": 13627,
+        "sha256": "ba3f107f091c255a5d676ceecdf9816d82386ac5666c597e568eee6897e28979"
+      },
+      {
+        "file": "data/lines.json",
+        "bytes": 3034162,
+        "sha256": "e50564cf7434b18c5227cb10304215f850312aa06a394491bb60f4644df9010a"
+      },
+      {
+        "file": "data/shown.json",
+        "bytes": 89847,
+        "sha256": "ac9a85a6b7966201262e8bbb2d465ab277be41573ea7021e1e6cc54a21427d97"
+      }
+    ]
+  },
+  "counts": {
+    "mechanics": 185,
+    "singlePieceSwitches": 29,
+    "totalStateEntries": 214,
+    "pob2Switches": 569,
+    "pob2SwitchTypes": {
+      "bool": 339,
+      "number": 201,
+      "list": 29
+    },
+    "pob2SwitchesActiveInContent": 187,
+    "legacyAllowlistCount": 33,
+    "sourceFamilies": 34,
+    "totalSourceEntries": 1774,
+    "patchDiffs": 252,
+    "patchDiffByType": {
+      "condition": 101,
+      "wording": 94,
+      "numbers": 57
+    }
+  },
+  "artifacts": {
+    "state_map.json": {
+      "file": "state_map.json",
+      "bytes": 795106,
+      "sha256": "06f873318743f75f9080c70bef6eb1b81236e1fa0c1f0509ddbc5d47a1f2d870"
+    },
+    "pob2_switches.json": {
+      "file": "pob2_switches.json",
+      "bytes": 842577,
+      "sha256": "03664fa835b6f61128fa4dea466543c0b4b81b5e6b2116e177a21ab62aeb5824"
+    },
+    "sources_by_mechanic.json": {
+      "file": "sources_by_mechanic.json",
+      "bytes": 1358451,
+      "sha256": "56d05b0b12e28767ff00812d2590cc6eb9ccafe9d1d1a73bb8fbaa43320c47c0"
+    },
+    "patch_diff_1_0.json": {
+      "file": "patch_diff_1_0.json",
+      "bytes": 380184,
+      "sha256": "8b5d3b38e682310f5525bfbde0a1295ab794a96485d458d3a61093b3f46d5112"
+    },
+    "boss_benchmarks.json": {
+      "file": "boss_benchmarks.json",
+      "bytes": 9811,
+      "sha256": "1815f23c5566d5e881d2d2adc5093e2cab5223651763556418e8eb46befe140a"
+    },
+    "rules_1_0_1.json": {
+      "file": "rules_1_0_1.json",
+      "bytes": 2014,
+      "sha256": "afdcb2f57a06121eb59655ac5d816d59c7298f7750ce8a8b29e47297ed977f3f"
+    },
+    "cards_poe2_1_0.json": {
+      "file": "cards_poe2_1_0.json",
+      "bytes": 970,
+      "sha256": "07360f4a53b3de87cd9a0260723f9f8cb3b558d4df8ddacee6ecc5f8156b1081"
+    }
+  },
+  "hygiene": {
+    "mitClean": true,
+    "forbiddenPatternHits": 0,
+    "checkedCategories": [
+      "owner_identity",
+      "private_edition_markers",
+      "rmt_terms",
+      "third_party_wiki_scrape_domains",
+      "local_host_paths",
+      "lgpl_or_ggg_binary_refs"
+    ],
+    "bundledBinaryOrLgplFiles": 0,
+    "zeroOwnerOrPrivatePaths": true
+  }
+}

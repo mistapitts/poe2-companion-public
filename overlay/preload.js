@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('poe2Overlay', {
   pobEngineSimulateBundle: (payload) => invoke('pob:engine-simulate-bundle', payload),
   pobEngineSimulateWhatIf: (payload) => invoke('pob:engine-simulate-whatif', payload),
   pobEngineQuery: (payload) => invoke('pob:engine-query', payload),
+  pobEngineSynergy: (payload) => invoke('pob:engine-synergy', payload),
   pobListBuildPlannerFiles: () => invoke('pob:list-build-planner-files'),
   pobOpenBuildPlannerDir: () => invoke('pob:open-build-planner-dir'),
   pobExportBuildPlanner: (payload) => invoke('pob:export-build-planner', payload),

@@ -94,6 +94,8 @@ end
 
 local dkjson = require("dkjson")
 local build = __mainObject__.main.modes["BUILD"]
+local coachSynergy = dofile(headlessDir .. "/coach_synergy.lua")
+local coachPack = coachSynergy.open(headlessDir)
 
 local currentRawXml = nil
 local currentCharName = "Exile"
@@ -3802,116 +3804,9 @@ end
 
 -- The changes to the PoB2 configuration a request asks for, checked against the options PoB2 really has.
 local function readConfigOverrides(overrides, notes, leaveOut)
-  local changes = {}
-  local keyAliases = {
-    conditionEnemyElectrocute = "conditionEnemyElectrocuted",
-    enemyPhysicalDamageReduction = "enemyPhysicalReduction",
-    multiplierFrenzyCharges = "overrideFrenzyCharges",
-    multiplierPowerCharges = "overridePowerCharges",
-    multiplierEnduranceCharges = "overrideEnduranceCharges",
-  }
-  local boolKeys = {
-    useFrenzyCharges = true,
-    usePowerCharges = true,
-    useEnduranceCharges = true,
-    conditionEnemyShocked = true,
-    conditionEnemyFrozen = true,
-    conditionEnemyIgnited = true,
-    conditionEnemyArmourBroken = true,
-    conditionEnemyChilled = true,
-    conditionEnemyBleeding = true,
-    conditionEnemyPoisoned = true,
-    conditionEnemyElectrocuted = true,
-    conditionEnemyBlinded = true,
-    conditionEnemyIntimidated = true,
-    conditionEnemyPinned = true,
-    conditionEnemyFireExposure = true,
-    conditionEnemyColdExposure = true,
-    conditionEnemyLightningExposure = true,
-    conditionLeeching = true,
-    conditionLowLife = true,
-    conditionFullLife = true,
-    conditionMoving = true,
-    conditionUsingFlask = true,
-  }
-  local numBounds = {
-    enemyDistance = { 0, 150 },
-    enemyLevel = { 1, 85 },
-    enemyFireResist = { -100, 90 },
-    enemyColdResist = { -100, 90 },
-    enemyLightningResist = { -100, 90 },
-    enemyChaosResist = { -100, 90 },
-    enemyPhysicalReduction = { 0, 90 },
-    overrideFrenzyCharges = { 0, 15 },
-    overridePowerCharges = { 0, 15 },
-    overrideEnduranceCharges = { 0, 15 },
-  }
-  -- Auto-toggle matching use*Charges flag so override*Charges actually activates in PoB2 (e.g. Lightning Spear Frenzy)!
-  local chargeToggleMap = {
-    overrideFrenzyCharges = "useFrenzyCharges",
-    overridePowerCharges = "usePowerCharges",
-    overrideEnduranceCharges = "useEnduranceCharges",
-  }
-  local function change(key, value)
-    changes[key] = value
-    table.insert(notes, "Config " .. key .. "=" .. tostring(value))
-  end
-  local dynamicOpts = nil
-  local function getDynamicConfigMap()
-    if dynamicOpts ~= nil then return dynamicOpts end
-    dynamicOpts = {}
-    local okOpt, list = pcall(require, "Modules.ConfigOptions")
-    if okOpt and type(list) == "table" then
-      for _, opt in ipairs(list) do
-        if type(opt) == "table" and opt.var and opt.type then
-          dynamicOpts[tostring(opt.var)] = opt
-        end
-      end
-    end
-    return dynamicOpts
-  end
-  for rawK, v in pairs(overrides) do
-    local k = keyAliases[rawK] or rawK
-    if boolKeys[k] then
-      change(k, v == true or tostring(v):lower() == "true" or v == 1)
-    elseif numBounds[k] then
-      local nVal = tonumber(v)
-      if nVal then
-        nVal = math.max(numBounds[k][1], math.min(numBounds[k][2], math.floor(nVal + 0.5)))
-        change(k, nVal)
-        local toggleKey = chargeToggleMap[k]
-        if toggleKey and overrides[toggleKey] == nil then change(toggleKey, nVal > 0) end
-      else
-        leaveOut("The " .. k:gsub("(%u)", " %1"):lower() .. " setting needs a number")
-      end
-    elseif k == "enemyIsBoss" then
-      if v == "None" or v == "Boss" or v == "Pinnacle" or v == "Uber" then
-        change(k, v)
-      else
-        leaveOut("PoB2 does not recognise the requested boss type")
-      end
-    else
-      if rawK == "conditionEnemyCursed" or k == "conditionEnemyCursed" then
-        leaveOut("PoB2 cannot apply the cursed enemy setting here")
-      else
-        local dynOpt = getDynamicConfigMap()[k]
-        if dynOpt and dynOpt.type == "check" then
-          change(k, v == true or tostring(v):lower() == "true" or v == 1)
-        elseif dynOpt and (dynOpt.type == "count" or dynOpt.type == "integer" or dynOpt.type == "countAllowZero") then
-          local nVal = tonumber(v)
-          if nVal then
-            local lo = 0
-            local hi = 200
-            change(k, math.max(lo, math.min(hi, math.floor(nVal + 0.5))))
-          else
-            leaveOut("The " .. k:gsub("(%u)", " %1"):lower() .. " setting needs a number")
-          end
-        else
-          leaveOut("PoB2 cannot apply one of the requested settings here")
-        end
-      end
-    end
-  end
+  local changes, issues = coachSynergy.validateOverrides(coachPack, overrides)
+  for _, issue in ipairs(issues) do leaveOut(issue) end
+  for key, value in pairs(changes) do table.insert(notes, "Config " .. key .. "=" .. tostring(value)) end
   return changes
 end
 
@@ -5601,10 +5496,14 @@ local function exportPoe2BuildPayload(req)
   for id, node in pairs(spec.allocNodes) do
     if not hadBefore[id] and node.stringId then
       if node.ascendancyName then table.insert(ascendancyIds, node.stringId) end
+      local weaponSet = num(node.allocMode, 0)
+      if weaponSet < 0 or weaponSet > 2 or weaponSet ~= math.floor(weaponSet) then
+        return { ok = false, error = "This export format cannot represent one of the weapon sets." }
+      end
       table.insert(addedPassives, {
         id = node.stringId,
         name = textOf[id] and node.dn or nil,
-        weapon_set = num(node.allocMode, 0),
+        weapon_set = weaponSet,
         additional_text = textOf[id] or wayTo[id] and stripMarkupBraces("PoE2 Companion: On the Way to " .. wayTo[id]) or nil,
       })
     end
@@ -5844,7 +5743,17 @@ while true do
 
         local opened = openRequestedBuild(req)
         if not opened.ok then return opened end
-        if cmd == "LAB_REPORT" then
+        if cmd == "COACH_SYNERGY_SCAN" then
+          local result = coachSynergy.scan(coachPack, build, {
+            slimMode=req.slimMode == true, socketGroupIndex=req.socketGroupIndex,
+            saveSelection=saveSkillSelectionState,
+            restoreSelection=function(state) restoreSkillSelectionState(state, true) end,
+            rebuild=rebuildCalcs, calculator=miscCalculatorForSelectedSkill,
+            select=activateBestSubSkillForGroup,
+          })
+          if result.stateRestoreFailed then buildChanged = true end
+          return result
+        elseif cmd == "LAB_REPORT" then
           local savedSel = saveSkillSelectionState()
           local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
           local reqGroup = tonumber(req.socketGroupIndex)

@@ -667,6 +667,17 @@ if ($rc -ne 0) {
     }, 25000));
   }
 
+  async runSynergyScan(xml, opts = {}) {
+    const group = opts.socketGroupIndex;
+    if (group !== undefined && (!Number.isSafeInteger(group) || group < 1 || group > 100)) {
+      return { ok: false, error: 'The selected skill group is not available.' };
+    }
+    return this.sendCommand({
+      cmd: 'COACH_SYNERGY_SCAN', xml, characterName: opts.characterName || '',
+      slimMode: opts.slimMode === true, socketGroupIndex: group,
+    }, opts.slimMode === true ? 7500 : 11000);
+  }
+
   async runLabReport(xml, opts = {}) {
     return withLeftOutWarning(await this.sendCommand({
       cmd: 'LAB_REPORT',

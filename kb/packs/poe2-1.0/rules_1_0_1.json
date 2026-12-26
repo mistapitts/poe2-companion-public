@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "game": "PoE 2",
+  "patchFamily": "1.0",
+  "patch": "1.0.1 Hotfix 5",
+  "exposure": {
+    "defaultPct": -30,
+    "durationSeconds": 4,
+    "lessEffectPct": {
+      "magic": 15,
+      "rare": 30,
+      "unique": 50
+    }
+  },
+  "withered": {
+    "effect": "increased damage over time taken",
+    "damageTypes": "all",
+    "pctPerStack": 5,
+    "maxStacks": 10
+  },
+  "maxCharmSlots": 6,
+  "curse": {
+    "level17MaxEnemyLevel": 78,
+    "noGateFromLevel": 18
+  },
+  "buildExporter": {
+    "weaponSets": [
+      0,
+      1,
+      2
+    ]
+  },
+  "checks": {
+    "Q01": {
+      "answer": false,
+      "scope": "Current drops only; legacy copies may differ."
+    },
+    "Q02": {
+      "answer": true,
+      "spiritReservationEfficiencyPct": -20,
+      "costDivisor": 0.8,
+      "rounding": "needs_in_game_test"
+    },
+    "Q03": {
+      "status": "needs_in_game_test"
+    },
+    "Q04": {
+      "status": "needs_in_game_test"
+    },
+    "Q05": {
+      "status": "needs_in_game_test"
+    },
+    "Q06": {
+      "status": "needs_in_game_test"
+    },
+    "Q07": {
+      "status": "needs_in_game_test"
+    }
+  },
+  "changes": [
+    "Sevira has 50% more Life, Corrupted Blood on several skills, and unlimited revives.",
+    "Entwined Realities uses Very Large radius.",
+    "Cyclone base damage rose about 28%.",
+    "Shaper of Storms and Shaper of Winter were merged.",
+    "Enemies no longer extract Impales.",
+    "Eight still-open tracker issues are already fixed in PoB2 v0.28.1; check the installed version before reporting them."
+  ],
+  "patchChanges": {
+    "sevira": {
+      "lifeMorePct": 50,
+      "corruptedBlood": true,
+      "reviveLimit": null
+    },
+    "entwinedRealities": {
+      "radius": "Very Large"
+    },
+    "cyclone": {
+      "damageIncreasePct": 28
+    },
+    "stormAndWinterShapersMerged": true,
+    "enemiesExtractImpales": false,
+    "pob2IssueStatusNote": "An open issue alone is not evidence a problem remains. Check behavior against Path of Building 2 v0.28.1."
+  }
+}

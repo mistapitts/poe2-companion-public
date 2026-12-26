@@ -194,3 +194,6 @@ module.exports = {
   detectActiveStacks,
   summarizeLayer2Context,
 };
+
+// New callers can use the versioned adapter without changing older helper calls.
+module.exports.gamePack = require("./coach-packs/poe2-1.0").pack;

@@ -4,11 +4,7 @@ const { randomUUID } = require('crypto');
 const { ensureDir, atomicWriteJson } = require('./config');
 const { equipmentCategory } = require('./item-parser');
 
-const POE_NINJA_EXCHANGE = 'https://poe.ninja/poe2/api/economy/exchange/current/overview';
-const POE_NINJA_STASH = 'https://poe.ninja/poe2/api/economy/stash/current/item/overview';
-const POE_NINJA_SEARCH = 'https://poe.ninja/poe2/api/economy/exchange/current/search';
-const { version } = require('../package.json');
-const USER_AGENT = `poe2-companion/${version} (contact: https://github.com/mistapitts/poe2-companion-public)`;
+const { USER_AGENT, createExchangeHistory } = require('./ggg-exchange-history');
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const ANSWER_TIMEOUT_MS = 8000;
 const DOWNLOAD_TIMEOUT_MS = 12000;
@@ -26,11 +22,6 @@ function isFresh(record) {
   return age >= 0 && age < CACHE_TTL_MS;
 }
 
-function categoryUrl(league, category) {
-  const endpoint = category.view === 'stash' ? POE_NINJA_STASH : POE_NINJA_EXCHANGE;
-  return `${endpoint}?league=${encodeURIComponent(league)}&type=${encodeURIComponent(category.id)}`;
-}
-
 function requestHeaders(etag) {
   return {
     'User-Agent': USER_AGENT,
@@ -39,7 +30,7 @@ function requestHeaders(etag) {
   };
 }
 
-// PoE 2 economy overview categories from poe.ninja (General Exchange + Equipment Uniques + Atlas Tablets)
+// Keep the existing category selector; only exchange-listed categories have automatic prices.
 const NINJA_CATEGORIES = [
   // Group: General (Currency Exchange API)
   { id: 'Currency', label: 'Currency', slug: 'currency', icon: '🪙', group: 'General', view: 'exchange' },
@@ -186,6 +177,7 @@ function guessNinjaCategories(itemName = '', itemClass = '', rarity = '') {
 class CurrencyRatesClient {
   constructor(cacheDir, { fetchImpl = fetch, answerTimeoutMs = ANSWER_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS } = {}) {
     this.fetchImpl = fetchImpl;
+    this.getOfficialExchangeHistory = createExchangeHistory({ fetchImpl });
     this.answerTimeoutMs = answerTimeoutMs;
     this.downloadTimeoutMs = downloadTimeoutMs;
     this.cacheDir = path.resolve(cacheDir);
@@ -259,235 +251,22 @@ class CurrencyRatesClient {
     return path.join(this.cacheDir, `ninja_v3_${safeLg}_${safeType}.json`);
   }
 
-  async _getDivineExaltedRate(league) {
-    const url = categoryUrl(league, { id: 'Currency', view: 'exchange' });
-    const cached = this._readRecord(this._cachePath(league, 'Currency'));
-    if (
-      cached?.url === url &&
-      isFresh(cached) &&
-      Number(cached.data?.schemaVersion || 0) >= CACHE_SCHEMA_VERSION &&
-      cached.data?.exaltedConversionVerified === true &&
-      Number(cached.data?.divineExaltedRate || 0) > 0
-    ) {
-      return Number(cached.data.divineExaltedRate);
-    }
-    return null;
-  }
-
-  async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', { forceRefresh = false, requireConversionEvidence = false } = {}) {
-    const cat = NINJA_CATEGORIES.find((c) => c.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
-    const p = this._cachePath(league, cat.id);
-    const url = categoryUrl(league, cat);
-
-    const record = this._readRecord(p);
-    // Every reused payload must say whether its Exalted conversion was verified,
-    // so an unconverted Divine quote is never shown as Exalted.
-    const isCurrentSchema = Boolean(
-      record?.url === url &&
-      Number(record?.data?.schemaVersion || 0) >= CACHE_SCHEMA_VERSION &&
-      typeof record?.data?.exaltedConversionVerified === 'boolean'
-    );
-    const cached = isCurrentSchema && (!requireConversionEvidence || typeof record.data?.exaltedConversionVerified === 'boolean') ? record : null;
-    if (!forceRefresh && cached?.data && isFresh(cached)) {
-      return { ...cached.data, cached: true };
-    }
-
-    const requestNumber = ++this.requestCount;
+  async getCategory(league = 'Conquerors of Wraeclast', type = 'Currency', options = {}) {
+    const category = NINJA_CATEGORIES.find(row => row.id.toLowerCase() === String(type || 'Currency').toLowerCase()) || NINJA_CATEGORIES[0];
+    const base = { league, category:category.id, categoryLabel:category.label, categoryGroup:category.group,
+      categorySlug:category.slug, view:category.view, browseUrl:'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league),
+      rates:[], totalItems:0, divineExaltedRate:null, exaltedConversionVerified:false };
+    if(category.view !== 'exchange') return { ...base, unavailable:true, source:'manual-trade-site',
+      error:'This item is not listed on the Currency Exchange. Open the official trade site to check prices.' };
     try {
-      const etag = typeof cached?.etag === 'string' && cached.data ? cached.etag : null;
-      const { res, json } = await this._request(url, etag, async (answer) => {
-        if (answer.status === 304 && etag) return { res: answer };
-        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
-        return { res: answer, json: await answer.json() };
-      });
-      if (res.status === 304) {
-        return { ...this._confirmRecord(p, cached, res, requestNumber).data, cached: true };
-      }
-
-      const itemMeta = new Map();
-      for (const it of [...(json?.core?.items || []), ...(json?.items || [])]) {
-        if (it?.id) itemMeta.set(it.id, it);
-      }
-
-      const lSlug = leagueToSlug(league);
-      // One unit of core.primary buys core.rates[x] of currency x. poe.ninja flips core.primary
-      // between "exalted" (early league) and "divine" (mid/late league), and a page that does not
-      // state its own currency or its Exalted rate is left unconverted.
-      const pricePrimaryCurrency = typeof json?.core?.primary === 'string' ? json.core.primary.trim().toLowerCase() || null : null;
-      const boughtByPrimary = (currency) => {
-        if (!pricePrimaryCurrency) return null;
-        return pricePrimaryCurrency === currency ? 1 : positiveNumber(json.core.rates?.[currency]);
-      };
-      const primaryToExalted = boughtByPrimary('exalted');
-      const primaryToDivine = boughtByPrimary('divine');
-      const exaltedConversionVerified = primaryToExalted !== null;
-      let divineInEx = primaryToExalted && primaryToDivine ? roundPrice(primaryToExalted / primaryToDivine) : null;
-
-      const rawItems = [];
-      const byLower = new Map();
-
-      if (cat.view === 'stash') {
-        // Stash overview items (Unique Weapons/Armours/Accessories/Flasks/Charms/Jewels/Relics & Precursor/Unique Tablets)
-        for (const line of json?.lines || []) {
-          const name = String(line?.name || '').trim();
-          const valPrimary = positiveNumber(line?.primaryValue);
-          if (!name || !valPrimary) continue;
-          const origPrimaryVal = roundPrice(valPrimary);
-          const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
-          const baseType = line?.baseType && line.baseType !== name ? String(line.baseType).trim() : '';
-          const variant = line?.variant ? String(line.variant).trim() : '';
-          const subLabel = [baseType, variant].filter(Boolean).join(' · ');
-          const detailsId = line?.detailsId || null;
-          const entry = {
-            id: String(line.id || detailsId || name),
-            name,
-            baseType: baseType || null,
-            variant: variant || null,
-            ...(line.rarity != null ? { rarity: line.rarity } : {}),
-            subLabel: subLabel || null,
-            exaltedValue: exVal,
-            primaryValue: origPrimaryVal,
-            primaryCurrency: pricePrimaryCurrency,
-            originalValue: origPrimaryVal,
-            originalCurrency: pricePrimaryCurrency,
-            exaltedConversionVerified,
-            ...(pricePrimaryCurrency === 'divine' ? { divineValue: origPrimaryVal } : {}),
-            changePct: line?.sparkLine?.totalChange ?? line?.sparkline?.totalChange ?? null,
-            volume: line?.listingCount ? Number(line.listingCount) : null,
-            icon: line?.icon || null,
-            detailsId,
-            ninjaUrl: detailsId
-              ? `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}/${detailsId}`
-              : `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}`,
-          };
-          rawItems.push(entry);
-          const key = name.toLowerCase();
-          if (!byLower.has(key)) byLower.set(key, entry);
-        }
-      } else {
-        // Exchange overview items (Currency, Fragments, Runes, Catalysts, Verisium, Forgemarks, etc.)
-        for (const line of json?.lines || []) {
-          const meta = itemMeta.get(line.id);
-          const name = meta?.name || line.id;
-          const valPrimary = positiveNumber(line.primaryValue);
-          if (!name || !valPrimary) continue;
-          const origPrimaryVal = roundPrice(valPrimary);
-          const exVal = exaltedConversionVerified ? roundPrice(valPrimary * primaryToExalted) : null;
-          const entry = {
-            id: line.id,
-            name,
-            exaltedValue: exVal,
-            primaryValue: origPrimaryVal,
-            primaryCurrency: pricePrimaryCurrency,
-            originalValue: origPrimaryVal,
-            originalCurrency: pricePrimaryCurrency,
-            exaltedConversionVerified,
-            ...(pricePrimaryCurrency === 'divine' ? { divineValue: origPrimaryVal } : {}),
-            changePct: line?.sparkline?.totalChange ?? line?.sparkLine?.totalChange ?? null,
-            volume: line?.volumePrimaryValue ? Math.round(line.volumePrimaryValue) : null,
-            icon: meta?.image || null,
-            detailsId: meta?.detailsId || null,
-            ninjaUrl: meta?.detailsId
-              ? `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}/${meta.detailsId}`
-              : `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}`,
-          };
-          rawItems.push(entry);
-          byLower.set(name.toLowerCase(), entry);
-        }
-      }
-
-      // Ensure Divine Orb is present in Currency category even when core.primary is 'divine'
-      if (cat.id === 'Currency' && !byLower.has('divine orb') && divineInEx && divineInEx > 0) {
-        const divEntry = {
-          id: 'divine',
-          name: 'Divine Orb',
-          exaltedValue: divineInEx,
-          primaryValue: 1,
-          primaryCurrency: 'divine',
-          originalValue: 1,
-          originalCurrency: 'divine',
-          exaltedConversionVerified,
-          divineValue: 1,
-          changePct: null,
-          volume: null,
-          icon: itemMeta.get('divine')?.image || null,
-          detailsId: 'divine-orb',
-          ninjaUrl: `https://poe.ninja/poe2/economy/${lSlug}/currency/divine-orb`,
-        };
-        rawItems.push(divEntry);
-        byLower.set('divine orb', divEntry);
-      }
-
-      let hasOwnDivineRate = true;
-      if (!divineInEx) {
-        divineInEx = byLower.get('divine orb')?.exaltedValue || null;
-        if (!divineInEx && cat.id !== 'Currency') {
-          hasOwnDivineRate = false;
-          divineInEx = await this._getDivineExaltedRate(league);
-        }
-      }
-
-      let sorted = [...rawItems].sort((a, b) => Number(b.exaltedValue ?? b.primaryValue ?? 0) - Number(a.exaltedValue ?? a.primaryValue ?? 0));
-      if (cat.id === 'Currency') {
-        const pinned = [];
-        for (const keyName of KEY_CURRENCIES) {
-          const hit = byLower.get(keyName.toLowerCase());
-          if (hit) pinned.push(hit);
-        }
-        const pinnedNames = new Set(pinned.map((x) => x.name.toLowerCase()));
-        sorted = [...pinned, ...sorted.filter((x) => !pinnedNames.has(x.name.toLowerCase()))];
-      }
-
-      const enriched = sorted.map((item) => {
-        if (item.exaltedValue !== null && Number.isFinite(item.exaltedValue) && divineInEx && divineInEx > 0 && item.exaltedValue >= divineInEx) {
-          return { ...item, divineValue: roundPrice(item.exaltedValue / divineInEx) };
-        }
-        return item;
-      });
-
-      const payload = {
-        schemaVersion: CACHE_SCHEMA_VERSION,
-        league,
-        category: cat.id,
-        categoryLabel: cat.label,
-        categoryGroup: cat.group || 'General',
-        categorySlug: cat.slug,
-        view: cat.view || 'exchange',
-        browseUrl: `https://poe.ninja/poe2/economy/${lSlug}/${cat.slug}`,
-        source: 'poe.ninja (PoE2)',
-        updatedAt: new Date().toISOString(),
-        pricePrimaryCurrency,
-        exaltedConversionVerified,
-        divineExaltedRate: divineInEx,
-        totalItems: enriched.length,
-        rates: enriched,
-      };
-      if (enriched.length) {
-        // A 304 confirms only what the page itself says, not a Divine rate taken from the Currency page.
-        const etagToKeep = hasOwnDivineRate ? res.headers?.get?.('etag') || null : null;
-        const stored = this._storeRecord(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: etagToKeep, data: payload }, requestNumber);
-        if (stored.data !== payload) return { ...stored.data, cached: true };
-      }
-      return { ...payload, cached: false };
-    } catch (err) {
-      return {
-        league,
-        category: cat.id,
-        categoryLabel: cat.label,
-        categoryGroup: cat.group || 'General',
-        categorySlug: cat.slug,
-        view: cat.view || 'exchange',
-        browseUrl: `https://poe.ninja/poe2/economy/${leagueToSlug(league)}/${cat.slug}`,
-        source: 'offline-fallback',
-        updatedAt: new Date().toISOString(),
-        exaltedConversionVerified: false,
-        divineExaltedRate: null,
-        verified: false,
-        unavailable: true,
-        error: `Live poe.ninja API unavailable (${err.message}). Refresh when online.`,
-        totalItems: 0,
-        rates: [],
-      };
+      const result=await this.getOfficialExchangeHistory(league,options);
+      const rates=result.rates.filter(row=>guessNinjaCategories(row.name).includes(category.id) || category.id==='Currency' && / Orb$/.test(row.name));
+      return { ...base, ...result, rates, totalItems:rates.length, schemaVersion:CACHE_SCHEMA_VERSION,
+        source:'GGG Currency Exchange History', pricePrimaryCurrency:'exalted', exaltedConversionVerified:rates.length>0,
+        updatedAt:new Date((result.hour+3600)*1000).toISOString(), historyHour:result.hour };
+    } catch {
+      return { ...base, unavailable:true, source:'offline-fallback',
+        error:'Finished exchange prices are not available right now. Try again later or check the official trade site.' };
     }
   }
 
@@ -504,25 +283,18 @@ class CurrencyRatesClient {
     return path.join(this.cacheDir, `ninja_v3_searchindex_${safeLg}.json`);
   }
 
-  async getSearchIndex(league = 'Conquerors of Wraeclast', { forceRefresh = false } = {}) {
-    const p = this._searchIndexCachePath(league);
-    const url = `${POE_NINJA_SEARCH}?league=${encodeURIComponent(league)}`;
-    const record = this._readRecord(p);
-    const cached = record?.url === url ? record : null;
-    if (!forceRefresh && cached?.items && isFresh(cached)) {
-      return cached.items;
+  async getSearchIndex(league = 'Conquerors of Wraeclast', options = {}) {
+    const row=await this.getCategory(league,'Currency',options);
+    if(row.unavailable) return null;
+    const result = await this.getOfficialExchangeHistory(league);
+    const index = { Currency:row.rates };
+    for (const rate of result.rates) {
+      for (const category of guessNinjaCategories(rate.name)) {
+        if (category === 'Currency') continue;
+        (index[category] ||= []).push(rate);
+      }
     }
-    const etag = typeof cached?.etag === 'string' && cached.items ? cached.etag : null;
-    const requestNumber = ++this.requestCount;
-    const { res, json } = await this._request(url, etag, async (answer) => {
-      if (answer.status === 304 && etag) return { res: answer };
-      if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
-      return { res: answer, json: await answer.json() };
-    });
-    if (res.status === 304) return this._confirmRecord(p, cached, res, requestNumber).items;
-    const items = json?.items && typeof json.items === 'object' ? json.items : {};
-    if (!Object.keys(items).length) return items;
-    return this._storeRecord(p, { savedAt: Date.now(), url, generation: randomUUID(), etag: res.headers?.get?.('etag') || null, items }, requestNumber).items;
+    return index;
   }
 
   /**
@@ -567,12 +339,12 @@ class CurrencyRatesClient {
         }
       }
       if (q.length >= 3) {
-        for (const c of NINJA_CATEGORIES) if (c.view === 'stash') matchedCatIds.add(c.id);
+        // Equipment is not valued by the exchange history feed.
       }
     } else {
       // Offline/fallback: search already-cached categories on disk
       for (const c of NINJA_CATEGORIES) {
-        if (this._readRecord(this._cachePath(league, c.id))) matchedCatIds.add(c.id);
+        if (c.id === 'Currency') matchedCatIds.add(c.id);
       }
     }
 

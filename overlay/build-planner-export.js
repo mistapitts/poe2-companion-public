@@ -295,6 +295,7 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       if (p.name) notAdded.push({ name: p.name, reason: 'This file uses a different Ascendancy.' });
       continue;
     }
+    if (p.weapon_set != null && ![0, 1, 2].includes(Number(p.weapon_set))) throw new Error('This build uses a weapon set the .build format cannot store.');
     const key = String(p.id);
     const note = p.additional_text ? stripPoE2MarkupBraces(p.additional_text) : '';
     if (passiveIdx.has(key)) {
@@ -314,6 +315,9 @@ function mergeAdditionsIntoBuildJson(existing, added = {}, mainSkillId = '') {
       addedPassives += 1;
     }
   }
+
+  if (out.passives.some(row => row && typeof row === 'object' && row.weapon_set != null &&
+    ![0, 1, 2].includes(Number(row.weapon_set)))) throw new Error('This build uses a weapon set the .build format cannot store.');
 
   // PoB2 infers the final level from the greatest remaining finite endpoint. A new path
   // carries it already. Otherwise keep an open survivor through the game's level cap.
@@ -597,6 +601,10 @@ function writeOrMergeBuildFile({
       return { ok: false, error: 'The passive tree changed during export. Open the updated file and try again.' };
     }
 
+    let mergedResult;
+    try { mergedResult = mergeAdditionsIntoBuildJson(existing, addedEntries, mainSkillId); }
+    catch (error) { return { ok: false, error: error.message }; }
+
     // Require a verified backup before modifying an existing user .build file
     const backupPath = `${targetPath}.bak`;
     try {
@@ -605,7 +613,7 @@ function writeOrMergeBuildFile({
       return { ok: false, error: `Could not back up existing .build file before merging: ${err.message}` };
     }
 
-    const { merged, ...outcome } = mergeAdditionsIntoBuildJson(existing, addedEntries, mainSkillId);
+    const { merged, ...outcome } = mergedResult;
     const tmp = uniqueTmp(targetPath);
     saveWhole(tmp, targetPath, merged);
     return {
@@ -642,7 +650,10 @@ function writeOrMergeBuildFile({
   seed.name = String(buildName || seed.name || baseName).trim().slice(0, 80);
   seed.author = seed.author || 'PoE2 Companion';
 
-  const { merged, ...outcome } = mergeAdditionsIntoBuildJson(seed, addedEntries, mainSkillId);
+  let mergedResult;
+  try { mergedResult = mergeAdditionsIntoBuildJson(seed, addedEntries, mainSkillId); }
+  catch (error) { return { ok: false, error: error.message }; }
+  const { merged, ...outcome } = mergedResult;
   const tmp = uniqueTmp(targetPath);
   saveWhole(tmp, targetPath, merged);
   return {

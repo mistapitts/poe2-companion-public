@@ -833,8 +833,6 @@ const POB_SHARE_ALLOWED_HOSTS = new Set([
   'pob.codes',
   'www.pob.codes',
   'api.pob.codes',
-  'poe.ninja',
-  'www.poe.ninja',
   'poe2db.tw',
   'www.poe2db.tw',
 ]);
@@ -944,18 +942,9 @@ function parsePobShareUrl(rawUrl = '') {
       urls: [`https://poe2db.tw/pob/${poe2db[1]}/raw`],
     };
   }
-  // Real PoB2 poe.ninja share links use /poe2/pob/raw/<id> (or /pob/raw/<id>)
+  // These share links are recognized to give copy/paste guidance, never to fetch their raw endpoints.
   const ninja = s.match(/^https?:\/\/(?:www\.)?poe2?\.ninja\/(poe2\/)?pob\/(?:raw\/)?([A-Za-z0-9_-]{4,64})(?:[/?#].*)?$/i);
-  if (ninja) {
-    const prefix = ninja[1] || /poe2\.ninja/i.test(s) ? 'poe2/' : '';
-    return {
-      provider: 'poe.ninja',
-      urls: [
-        `https://poe.ninja/${prefix}pob/raw/${ninja[2]}`,
-        `https://poe.ninja/${prefix}pob/${ninja[2]}/raw`,
-      ],
-    };
-  }
+  if (ninja) return { provider: 'poe.ninja', blockedImport: true, urls: [] };
   return null;
 }
 
@@ -992,7 +981,7 @@ async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024
     try {
       const res = await fetch(currentUrl, {
         signal: reqSignal,
-        headers: { 'User-Agent': 'poe2-companion' },
+        headers: { 'User-Agent': require('./ggg-exchange-history').USER_AGENT },
         redirect: 'manual',
       });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
@@ -1046,6 +1035,7 @@ async function readPobInput(rawInput = '', { signal = null } = {}) {
   const input = String(rawInput || '').trim();
   const shareSpec = parsePobShareUrl(input);
   if (!shareSpec) return readBuildText(input);
+  if (shareSpec.blockedImport) return { xml: null, isPoe1: false, error: new Error('This site does not allow this app to download its build links. Copy the PoB2 export code and paste it here, or use a pobb.in link.') };
   let result = null;
   let error = null;
   for (const u of shareSpec.urls) {

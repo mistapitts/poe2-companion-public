@@ -7,11 +7,12 @@
  * loaded with a plain <script> tag by the sandboxed renderer (`window.POE2_COACH_SIM`).
  */
 (function attachCoachSimSchema(factory) {
-  const api = factory();
+  const switches = typeof module === 'object' && module?.exports ? require('./coach-combat-switches') : window.POE2_COMBAT_SWITCHES;
+  const api = factory(switches);
   if (typeof module === 'object' && module && module.exports) module.exports = api;
   if (typeof window === 'object' && window) window.POE2_COACH_SIM = api;
-}(function createCoachSimSchema() {
-  const SIM_KINDS = ['history', 'query', 'bundle', 'item', 'whatif'];
+}(function createCoachSimSchema(switches) {
+  const SIM_KINDS = ['history', 'query', 'bundle', 'item', 'whatif', 'synergy'];
   // The lookups the local PoB2 worker implements (`queryPobData` in pob_worker.lua).
   const QUERY_TYPES = ['skills', 'gems', 'nodes', 'uniques', 'stats'];
   const GEM_ACTIONS = ['add', 'remove', 'swap', 'toggle', 'setLevel'];
@@ -169,7 +170,8 @@
     for (const [field, [max, name]] of Object.entries(MAX_PER_CALCULATION)) {
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
-    if (!isMissing(req.configOverrides) && !isPlainObject(req.configOverrides)) return 'The combat settings for this calculation could not be read.';
+    if (!isMissing(req.configOverrides) && !switches?.validate(req.configOverrides)) return 'A combat setting for this calculation is not supported.';
+    if (normalizeKind(req.kind) === 'synergy' && !validSynergy(req)) return 'A synergy check takes only the selected skill group.';
     const gemChanges = req.gemChanges || [];
     for (const [name, entry] of [['The calculation', req], ...gemChanges.map((change, i) => [`Gem change ${i + 1}`, change])]) {
       const badGroup = isPlainObject(entry) ? findBadGroupIndex(entry) : undefined;
@@ -190,12 +192,18 @@
     return hasBadNode ? 'Passives have to be given by name.' : '';
   }
 
+  function validSynergy(req) {
+    const allowed = ['kind','label','skillGroupIndex','socketGroupIndex'];
+    return Object.keys(req).every(k => allowed.includes(k)) &&
+      (req.skillGroupIndex == null || (Number.isSafeInteger(Number(req.skillGroupIndex)) && +req.skillGroupIndex >= 1 && +req.skillGroupIndex <= 100));
+  }
   function isValidCoachSimRequest(raw) {
     if (!isPlainObject(raw)) return false;
     const sr = withLists(raw);
     // A missing kind means "whatif"; any other unknown kind is rejected.
     const kind = kindFor(sr);
     if (!kind) return false;
+    if (kind === 'synergy') return validSynergy(sr);
     if (kind === 'history') return Boolean(text(sr.query));
     if (kind === 'query') return Boolean(normalizeQueryType(sr.queryType));
     const validItems = Array.isArray(sr.items) && sr.items.length > 0 && sr.items.every(isValidItemEntry);
@@ -204,7 +212,7 @@
     // whatif: at least one concrete change (or a share-code export) that the engine can act on
     const validGemChanges = Array.isArray(sr.gemChanges) && sr.gemChanges.length > 0 &&
       sr.gemChanges.every((gc) => normalizeGemChange(gc) !== null);
-    const validConfigOverrides = isPlainObject(sr.configOverrides) &&
+    const validConfigOverrides = switches?.validate(sr.configOverrides) &&
       Object.values(sr.configOverrides).some((v) => v !== null && v !== undefined && (typeof v !== 'string' || v.trim().length > 0));
     return Boolean(
       hasTextEntry(sr.addNodeNames) || hasTextEntry(sr.removeNodeNames) || text(sr.anointNotable) ||
@@ -232,5 +240,5 @@
     return { run: usable.slice(0, MAX_PER_PASS), notRun, dropped };
   }
 
-  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, withLists, normalizeKind, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
+  return { SIM_KINDS, QUERY_TYPES, GEM_ACTIONS, withLists, normalizeKind, normalizeGroupIndex, normalizeQueryType, normalizeGemChange, isValidCoachSimRequest, findSimProblem, planSimPass };
 }));
