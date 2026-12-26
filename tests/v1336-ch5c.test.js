@@ -28,7 +28,7 @@ test('Ch5C-2: askSnapshot guards unavailable weapon set 3, set-locked single ski
     skills: [
       { index: 1, enabled: true, weaponSets: [1], activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
       { index: 2, enabled: true, weaponSets: [2], activeSkill: { name: 'Arc', enabled: true }, gems: [{ name: 'Arc', isSupport: false, enabled: true }] },
-      { index: 3, enabled: true, weaponSets: [1, 2], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
+      { index: 3, enabled: true, weaponSets: [1, 2, 3], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
     ],
   };
   const calls = [];
@@ -258,8 +258,7 @@ test('Ch5C-2: Sanctification warns on plural Unique / Widowhail contradictions a
 });
 
 test('Ch5C-2 (Astra RC3 P3-11): Offline Clan Relic acquisition answers include Keth, Bone Pits, and Medallion Altar', () => {
-  const kb = new KnowledgeBase();
-  kb.load();
+  const kb = new KnowledgeBase(path.join(ROOT, 'kb'));
   const both = kb.selectAutoAnswerHits('How do I get both Clan Relics for Ancient Vows?');
   assert.ok(both.length >= 1, 'expected hit for both Clan Relics');
   assert.match(both[0].body, /Keth/i);

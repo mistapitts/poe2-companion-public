@@ -417,11 +417,24 @@ const GAME_PANEL_ROW_RE = new RegExp(`^(?:(?:${GAME_PANEL_TITLES.join('|').repla
 /**
  * The first game panel whose heading stands on a line of its own, or null. Windows often reads the heading after the
  * chat and after the item under the cursor, so what comes before it says nothing.
+ * When OCR rows include spatial bounds and imageSize, rows inside the bottom-left chat box are excluded.
  */
 function findOpenGamePanel(ocrInput, options = {}) {
-  const rows = (ocrInput && typeof ocrInput === 'object')
-    ? normalizePauseOcrRows(ocrInput, options).kept
-    : String(ocrInput || '').split(/\r?\n/);
+  const imageSize = options?.imageSize || ocrInput?.imageSize || null;
+  const hasGeometry = Boolean(imageSize && Number(imageSize.width) > 0 && Number(imageSize.height) > 0);
+  const isInBottomLeftChatRegion = (bounds) => Boolean(
+    hasGeometry && bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) &&
+    bounds.x < imageSize.width * 0.42 && bounds.y > imageSize.height * 0.45
+  );
+  let rows;
+  if (ocrInput && typeof ocrInput === 'object' && Array.isArray(ocrInput.lines) && ocrInput.lines.length) {
+    rows = ocrInput.lines
+      .filter((row) => row && typeof row.text === 'string' && !isInBottomLeftChatRegion(row.bounds))
+      .map((row) => row.text);
+  } else {
+    const text = typeof ocrInput === 'string' ? ocrInput : String(ocrInput?.text || '');
+    rows = text.split(/\r?\n/);
+  }
   for (const row of rows) {
     const heading = stripEdgeMarks(row);
     // The game writes its headings with capitals; "stash" or "my stash" in small letters is somebody's sentence.
