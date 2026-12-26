@@ -143,17 +143,20 @@ local function extractSkillScore(out, showsAverage)
     if hit <= 0 then hit = num(values.AverageHit, 0) end
     local hitDps = num(values.TotalDPS, 0)
     local dot = num(values.TotalDotDPS, 0)
-    -- CombinedDPS already includes DoT in DPS mode; never add the DoT again.
-    local dps = combined > 0 and math.max(combined, dot) or hitDps + dot
-    -- Always score DPS whenever PoB2 produces a non-zero DPS value (>= 1), even if showAverage is set.
-    -- Fall back to Average Hit ONLY when DPS is genuinely zero/near-zero (e.g., un-energized triggered skills).
+    -- A pure DoT such as Incinerate has no hit to average.
     if num(values.AverageDamage, 0) <= 0 and num(values.AverageHit, 0) <= 0 and dot > 0 then
       return math.max(combined, dot), 0, false
     end
+    -- Respect PoB2's showAverage flag (e.g. Lightning Warp, Flameblast) and preserve CombinedAvg.
+    if averageMode then
+      return 0, hit > 0 and hit or combinedAvg, true
+    end
+    -- CombinedDPS already includes DoT in DPS mode; never add the DoT again.
+    local dps = combined > 0 and math.max(combined, dot) or hitDps + dot
     if dps >= 1.0 then
       return dps, hit, false
     end
-    if averageMode or (dps < 1.0 and (hit > 0 or combinedAvg > 0)) then
+    if hit > 0 or combinedAvg > 0 then
       return 0, hit > 0 and hit or combinedAvg, true
     end
     return dps, hit, false
@@ -2368,30 +2371,42 @@ local function collectOfferedConfigSwitches()
   local okOpt, options = pcall(require, "Modules.ConfigOptions")
   if not okOpt or type(options) ~= "table" then return out end
   local cfgInput = build and build.configTab and build.configTab.input or {}
-  local varState = build and build.configTab and build.configTab.varList or {}
-  local modDB = build and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB or nil
-  local enemyDB = build and build.calcsTab and build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemyDB or nil
+  local mainEnv = build and build.calcsTab and build.calcsTab.mainEnv or nil
+  local condUsed = (mainEnv and type(mainEnv.conditionsUsed) == "table" and mainEnv.conditionsUsed) or {}
+  local enemyCondUsed = (mainEnv and type(mainEnv.enemyConditionsUsed) == "table" and mainEnv.enemyConditionsUsed) or {}
+  local multUsed = (mainEnv and type(mainEnv.multipliersUsed) == "table" and mainEnv.multipliersUsed) or {}
+  local modDB = mainEnv and mainEnv.modDB or nil
+  local enemyDB = mainEnv and mainEnv.enemyDB or nil
+  local function dbHasKey(db, tblName, key)
+    if type(db) ~= "table" or not key then return false end
+    local tbl = db[tblName]
+    if type(tbl) == "table" and tbl[key] then return true end
+    return false
+  end
+  local function usedFlag(val)
+    if not val then return false end
+    if type(val) == "table" then return next(val) ~= nil end
+    return true
+  end
   local seen = {}
   for _, opt in ipairs(options) do
     if type(opt) == "table" and opt.var and not seen[opt.var] and (opt.type == "check" or opt.type == "count" or opt.type == "countAllowZero" or opt.type == "integer") then
       local relevant = false
-      if opt.ifCond and modDB then
-        local ok, hit = pcall(function() return modDB.HaveCondition and modDB:HaveCondition(opt.ifCond) or (modDB.conditions and modDB.conditions[opt.ifCond]) end)
-        if ok and hit then relevant = true end
+      if opt.ifCond then
+        relevant = usedFlag(condUsed[opt.ifCond]) or dbHasKey(modDB, "conditions", opt.ifCond)
       end
-      if not relevant and opt.ifEnemyCond and enemyDB then
-        local ok, hit = pcall(function() return enemyDB.HaveCondition and enemyDB:HaveCondition(opt.ifEnemyCond) or (enemyDB.conditions and enemyDB.conditions[opt.ifEnemyCond]) end)
-        if ok and hit then relevant = true end
+      if not relevant and opt.ifEnemyCond then
+        relevant = usedFlag(enemyCondUsed[opt.ifEnemyCond]) or dbHasKey(enemyDB, "conditions", opt.ifEnemyCond)
       end
-      if not relevant and opt.ifMult and modDB then
-        local ok, hit = pcall(function() return modDB.HaveMultiplier and modDB:HaveMultiplier(opt.ifMult) or (modDB.multipliers and modDB.multipliers[opt.ifMult]) end)
-        if ok and hit then relevant = true end
+      if not relevant and opt.ifMult then
+        relevant = usedFlag(multUsed[opt.ifMult]) or dbHasKey(modDB, "multipliers", opt.ifMult)
       end
-      if not relevant and opt.ifFlag and modDB then
-        local ok, hit = pcall(function() return modDB.Flag and modDB:Flag(opt.ifFlag) end)
-        if ok and hit then relevant = true end
+      if not relevant and opt.ifFlag then
+        relevant = dbHasKey(modDB, "flags", opt.ifFlag) or dbHasKey(enemyDB, "flags", opt.ifFlag)
       end
-      if not relevant and varState[opt.var] ~= nil then relevant = true end
+      if not relevant and opt.ifCond and mainEnv and type(mainEnv.player) == "table" and type(mainEnv.player.mainSkill) == "table" then
+        relevant = usedFlag(condUsed[opt.ifCond])
+      end
       if relevant or cfgInput[opt.var] ~= nil then
         seen[opt.var] = true
         table.insert(out, {
@@ -2582,11 +2597,51 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       end
     end
     if not cOk or not out then return nil end
-    local dPct, ePct = num(computeSkillDelta(calcBase, out).pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP)
+    local deltaObj = computeSkillDelta(calcBase, out)
+    local dPct, ePct = num(deltaObj.pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP)
+    -- Factor meaningful 4-dimension defense gains (recovery, avoidance, control, weakest max hit)
+    -- so defensive notables (e.g. +regen or +stun avoid with unchanged EHP) rank accurately at defense focus.
+    local defBonus = 0
+    local lifeRegenGain = num(out.LifeRegenRecovery, 0) - num(calcBase.LifeRegenRecovery, 0)
+    local esRegenGain = num(out.EnergyShieldRegenRecovery, 0) - num(calcBase.EnergyShieldRegenRecovery, 0)
+    local basePool = math.max(1, num(calcBase.Life, 0) + num(calcBase.EnergyShield, 0))
+    if lifeRegenGain + esRegenGain > 1 then
+      defBonus = defBonus + math.min(12, ((lifeRegenGain + esRegenGain) / basePool) * 150)
+    end
+    local avoidGain = (num(out.StunAvoidChance, 0) - num(calcBase.StunAvoidChance, 0))
+      + (num(out.FreezeAvoidChance, 0) - num(calcBase.FreezeAvoidChance, 0))
+      + (num(out.EffectiveBlockChance, 0) - num(calcBase.EffectiveBlockChance, 0)) * 0.6
+      + (num(out.DeflectChance, 0) - num(calcBase.DeflectChance, 0)) * 0.5
+    if avoidGain > 0.5 then
+      defBonus = defBonus + math.min(10, avoidGain * 0.08)
+    end
+    local baseMinMaxHit = math.min(
+      num(calcBase.PhysicalMaximumHitTaken, 1e9),
+      num(calcBase.FireMaximumHitTaken, 1e9),
+      num(calcBase.ColdMaximumHitTaken, 1e9),
+      num(calcBase.LightningMaximumHitTaken, 1e9)
+    )
+    local outMinMaxHit = math.min(
+      num(out.PhysicalMaximumHitTaken, 1e9),
+      num(out.FireMaximumHitTaken, 1e9),
+      num(out.ColdMaximumHitTaken, 1e9),
+      num(out.LightningMaximumHitTaken, 1e9)
+    )
+    if baseMinMaxHit > 0 and baseMinMaxHit < 1e8 and outMinMaxHit > baseMinMaxHit then
+      defBonus = defBonus + math.min(10, ((outMinMaxHit - baseMinMaxHit) / baseMinMaxHit) * 40)
+    end
+    local effectiveEhp = ePct
+    if focusTick and focusTick >= 5 and defBonus > 0 then
+      effectiveEhp = ePct + defBonus
+    elseif dPct == 0 and ePct == 0 and defBonus >= 2.0 then
+      effectiveEhp = defBonus
+    end
     return {
       dps = dPct,
       ehp = ePct,
-      score = scoreMetric(dPct, ePct, focusTick),
+      metricLabel = deltaObj.metricLabel,
+      defBonus = round1(defBonus),
+      score = scoreMetric(dPct, effectiveEhp, focusTick),
       warnings = num(out.LifeCost, 0) > 0 and num(out.LifeCost, 0) >= num(out.LifeUnreserved, out.Life)
         and { "You do not have enough Life to use " .. forSkill .. "." } or nil,
       lifeDelta = math.floor(num(out.Life, 0) - num(calcBase.Life, 0) + 0.5),
@@ -2603,6 +2658,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
   local respecCandidates = {}
   local explainedQuietPassives = {}
   local bridgeNodes = {}
+  local allocatedPassives = {}
   local pendingQuiet = {}
   local ascendancyOrder = {}
   local anointments = {}
@@ -2689,7 +2745,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       -- 1. Reachable unallocated Notables & Keystones (real path-cost DPS/pt & EHP/pt!)
       if not isAlloc and (node.type == "Notable" or node.type == "Keystone") and node.path and node.pathDist >= 1 and node.pathDist <= 8 then
         local m = measure({ addNodes = asSet(node.path) })
-        if m and (m.dps > 0.5 or m.ehp > 0.5) then
+        if m and (m.dps > 0.5 or m.ehp > 0.5 or (m.defBonus or 0) >= 2.0) then
           local pts = node.pathDist
           table.insert(nextPassives, {
             id = tostring(id),
@@ -2699,6 +2755,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             points = pts,
             dpsDeltaPct = m.dps,
             ehpDeltaPct = m.ehp,
+            metricLabel = m.metricLabel or "DPS",
             warnings = m.warnings,
             dpsPerPoint = round1(m.dps / pts),
             ehpPerPoint = round1(m.ehp / pts),
@@ -2708,6 +2765,11 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             stats = node.sd or {},
           })
         end
+      end
+
+      -- Track all allocated notables/keystones accurately for Layer 2 patch-changed & stack summaries.
+      if isAlloc and (node.type == "Notable" or node.type == "Keystone") then
+        table.insert(allocatedPassives, { id = tostring(id), name = node.dn, type = node.type, stats = node.sd or {} })
       end
 
       -- 2. Allocated notables check (strictly separating structural bridges from single-point leaves,
@@ -2726,8 +2788,9 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
           local cOk, out = pcall(calcFunc, { removeNodes = asSet(node.depends) }, false, nil, false)
           if cOk and out then
             afterOut = out
-            local dPct, ePct = num(computeSkillDelta(calcBase, out).pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP)
-            m = { dps = dPct, ehp = ePct, score = scoreMetric(dPct, ePct, focusTick) }
+            local deltaObj = computeSkillDelta(calcBase, out)
+            local dPct, ePct = num(deltaObj.pct, 0), pctDelta(calcBase.TotalEHP, out.TotalEHP)
+            m = { dps = dPct, ehp = ePct, metricLabel = deltaObj.metricLabel, score = scoreMetric(dPct, ePct, focusTick) }
           end
         end
         local dpsLoss = m and round1(-m.dps) or 0
@@ -2744,6 +2807,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
           disconnectsBranch = isBridge,
           dpsLossPct = dpsLoss,
           ehpLossPct = ehpLoss,
+          metricLabel = (m and m.metricLabel) or "DPS",
           combinedValue = m and round1(-m.score) or 0,
           valuePerPoint = m and round1(-m.score / pts) or 0,
           stats = node.sd or {},
@@ -2879,10 +2943,59 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
     if dirty then pcall(rebuildCalcs) end
   end
 
+  -- Cache up to 3 secondary enabled skill calculators ONCE outside the quiet-node loop
+  -- so passives helping another active skill (0% on main, >0.5% on secondary) never show as no_effect_found!
+  local secondaryCalcs = {}
+  local hasUnmatchedQuiet = false
+  for _, pq in ipairs(pendingQuiet) do
+    if not pq.matched then hasUnmatchedQuiet = true; break end
+  end
+  if hasUnmatchedQuiet and build and build.skillsTab and build.skillsTab.socketGroupList then
+    local savedSec = saveSkillSelectionState()
+    local secStart = os.clock()
+    local primaryGroupIdx = tonumber(build.mainSocketGroup) or 1
+    pcall(function()
+      for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
+        if #secondaryCalcs >= 3 or (os.clock() - secStart) > 1.5 then break end
+        if gIdx ~= primaryGroupIdx and grp and grp.enabled ~= false and hasActiveGem(grp) then
+          local _, _, sName = activateBestSubSkillForGroup(gIdx)
+          local okSC, sCalc, sBase = pcall(miscCalculatorForSelectedSkill)
+          if okSC and sCalc and sBase then
+            local sScore = extractSkillScore(sBase)
+            local mLife = type(sBase.Minion) == "table" and num(sBase.Minion.Life, 0) or 0
+            if sScore.rawDps >= 1.0 or sScore.rawAvg >= 1.0 or mLife > 0 then
+              table.insert(secondaryCalcs, {
+                name = sName ~= "" and sName or describeSkillGroup(gIdx),
+                calc = sCalc,
+                base = sBase,
+                minionLife = mLife,
+              })
+            end
+          end
+        end
+      end
+    end)
+    restoreSkillSelectionState(savedSec)
+  end
+
   for _, pq in ipairs(pendingQuiet) do
     if not pq.matched then
       local r = pq.baseRow
       local movedOther = pq.afterOut and detectOtherStatChanges(calcBase, pq.afterOut) or {}
+      if #movedOther == 0 and #secondaryCalcs > 0 then
+        for _, sc in ipairs(secondaryCalcs) do
+          local okS, sOut = pcall(sc.calc, { removeNodes = asSet(pq.node.depends) }, false, nil, false)
+          if okS and sOut then
+            local sdPct = num(computeSkillDelta(sc.base, sOut).pct, 0)
+            local smLife = type(sOut.Minion) == "table" and num(sOut.Minion.Life, 0) or 0
+            local mLoss = sc.minionLife > 0 and math.abs((smLife - sc.minionLife) / sc.minionLife) > 0.005
+            if math.abs(sdPct) > 0.5 or mLoss then
+              table.insert(movedOther, sc.name .. " (" .. string.format("%.1f%%", -sdPct) .. (mLoss and " / Minion Life)" or ")"))
+              break
+            end
+          end
+        end
+      end
       if #movedOther > 0 then
         r.zeroReason = "moves_other_stat_or_skill"
         r.movedOtherEffects = movedOther
@@ -2974,6 +3087,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
     respecWins = respecWins,
     explainedQuietPassives = explainedQuietPassives,
     bridgeNodes = bridgeNodes,
+    allocatedPassives = allocatedPassives,
     ascendancyOrder = takeTop(ascendancyOrder, 8),
     anointments = takeTop(anointments, 20),
     -- Who asks for no anointments shows the list of an earlier run.
@@ -5093,15 +5207,17 @@ local function queryPobData(req)
       else
         local targetGroups, leftOut, named = resolveTargetSkillGroups(req.selectedSkillGroups)
         if weaponSetApplied == false and effectiveWeaponSet ~= nil and #targetGroups > 0 then
-          local compatible = {}
-          for _, gIdx in ipairs(targetGroups) do
+          local compatible, compatibleNamed = {}, {}
+          for pos, gIdx in ipairs(targetGroups) do
             local grp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[gIdx]
             if grp and groupAllowsWeaponSet(grp, effectiveWeaponSet) then
               table.insert(compatible, gIdx)
+              table.insert(compatibleNamed, named and named[pos] or false)
             end
           end
           if #compatible > 0 then
             targetGroups = compatible
+            if named then named = compatibleNamed end
           else
             local fallback = {}
             for i, grp in ipairs(build.skillsTab and build.skillsTab.socketGroupList or {}) do
@@ -5802,6 +5918,7 @@ while true do
               respecWins = treeData.respecWins,
               explainedQuietPassives = treeData.explainedQuietPassives,
               bridgeNodes = treeData.bridgeNodes,
+              allocatedPassives = treeData.allocatedPassives,
               ascendancyOrder = treeData.ascendancyOrder,
               anointments = treeData.anointments,
               statWeights = weights,

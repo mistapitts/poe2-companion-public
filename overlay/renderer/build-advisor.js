@@ -1215,7 +1215,8 @@
         : null;
       const mergedPendingKeys = [];
       let mergedPlaystyle = patch.playstyle;
-      const previousGoalBeforeRetry = bState.playstyle?.farmingGoal;
+      let mergedCoreProfile = patch.coreProfile;
+      const previousGoalBeforeRetry = bState.pendingGoalBaseline || bState.memory?.coreProfile?.targetContent || bState.playstyle?.farmingGoal;
       if (pendingPrefs && !Object.hasOwn(patch, 'goalUpdate')) {
         const retryEntries = Object.entries(pendingPrefs);
         if (retryEntries.length) {
@@ -1226,10 +1227,17 @@
               mergedPendingKeys.push(k);
             }
           }
-          if (mergedPendingKeys.length) mergedPlaystyle = basePlaystyle;
+          if (mergedPendingKeys.length) {
+            mergedPlaystyle = basePlaystyle;
+            if (mergedPendingKeys.includes('farmingGoal') && !Object.hasOwn(mergedCoreProfile || {}, 'targetContent')) {
+              mergedCoreProfile = { ...(mergedCoreProfile && typeof mergedCoreProfile === 'object' ? mergedCoreProfile : {}), targetContent: basePlaystyle.farmingGoal };
+            }
+          }
         }
       }
-      const outgoingPatch = mergedPendingKeys.length ? { ...patch, playstyle: mergedPlaystyle } : patch;
+      const outgoingPatch = mergedPendingKeys.length
+        ? { ...patch, playstyle: mergedPlaystyle, ...(mergedCoreProfile ? { coreProfile: mergedCoreProfile } : {}) }
+        : patch;
       try {
         const saved = await api.pobSaveMemory(expectedCharacter, { ...chatToo, ...outgoingPatch });
         // A change of goals that is refused saves nothing at all.
@@ -1241,7 +1249,10 @@
           for (const k of mergedPendingKeys) {
             if (Object.is(pendingPrefs[k], mergedPlaystyle[k])) {
               delete pendingPrefs[k];
-              if (k === 'farmingGoal') retriedGoalApplied = true;
+              if (k === 'farmingGoal') {
+                retriedGoalApplied = true;
+                bState.pendingGoalBaseline = null;
+              }
             }
           }
         }
@@ -1539,6 +1550,7 @@
       const saved = await persistMemoryPatch(patch, character);
       if (bState.build?.characterName !== character || loadSeq !== savedBuildLoadSeq) return false;
       if (!saved) {
+        if (Object.hasOwn(playstyle, 'farmingGoal')) bState.pendingGoalBaseline = previousGoal;
         renderCoachIntake();
         showToast('Character Goals', 'Could not save that preference right now. Your selection is kept until it saves.');
         return false;
@@ -2219,6 +2231,7 @@
       bState.scenarios = null;
       bState.activeLabSkillGroup = null;
       bState.pendingManualPrefs = {};
+      bState.pendingGoalBaseline = null;
       bState.freshnessConfirmedAt = checkedInPobNow ? Date.now() : 0;
       bState.playstyle = createDefaultPlaystyle();
       bState.targetBuildInput = build.targetBuildInput || '';
@@ -2944,7 +2957,8 @@
               ${nextPassives.length ? nextPassives.map((n) => {
                 const pKey = String(n.name || '').toLowerCase();
                 const pChecked = bState.exportSelections.passives.has(pKey) ? 'checked' : '';
-                const pNote = joinParts(`${n.points} pts`, `${fmtDelta(n.dpsDeltaPct)} DPS / ${fmtDelta(n.ehpDeltaPct)} EHP`, formatForSkill(n));
+                const nMetric = n.metricLabel === 'Avg Hit' ? 'Avg Hit' : 'DPS';
+                const pNote = joinParts(`${n.points} pts`, `${fmtDelta(n.dpsDeltaPct)} ${nMetric} / ${fmtDelta(n.ehpDeltaPct)} EHP`, formatForSkill(n));
                 return `
                 <div class="build-lab-row-compact">
                   <div class="build-lab-row-top">
@@ -2954,7 +2968,7 @@
                       <span class="muted" style="font-size:10px;">(${n.points}pt${n.points === 1 ? '' : 's'}${n.forSkill ? ` · ${esc(formatForSkill(n))}` : ''})</span>
                     </label>
                     <div class="build-lab-metrics">
-                      ${deltaPill(n.dpsDeltaPct, `DPS (${n.dpsPerPoint}%/pt)`)}
+                      ${deltaPill(n.dpsDeltaPct, `${nMetric} (${n.dpsPerPoint}%/pt)`)}
                       ${deltaPill(n.ehpDeltaPct, 'EHP', 'neutral')}
                     </div>
                   </div>
@@ -2969,7 +2983,8 @@
                 ${respecWins.map((r) => {
                   const rKey = String(r.name || '').toLowerCase();
                   const rChecked = bState.exportSelections.respecs.has(rKey) ? 'checked' : '';
-                  const rLoss = `${fmtDelta(-r.dpsLossPct)} DPS / ${fmtDelta(-r.ehpLossPct)} EHP`;
+                  const rMetric = r.metricLabel === 'Avg Hit' ? 'Avg Hit' : 'DPS';
+                  const rLoss = `${fmtDelta(-r.dpsLossPct)} ${rMetric} / ${fmtDelta(-r.ehpLossPct)} EHP`;
                   const rFrees = r.points > 0 ? `frees ${r.points} point${r.points === 1 ? '' : 's'}${r.points > 1 ? ' with the passives behind it' : ''}` : '';
                   const rNote = r.needsPlayerConfirmation
                     ? `Ask first (no measurable effect found): ${joinParts(rLoss, rFrees)}`

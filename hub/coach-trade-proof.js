@@ -86,7 +86,7 @@ function affectedSkills(lookups, memory, build) {
     .replace(/^(?:(?:always|please)\s+)?(?:i(?:'d|\s+would)\s+(?:really\s+|definitely\s+|always\s+|just\s+)?like\s+to\s+keep(?:\s+using)?|i\s+(?:(?:really|definitely|always|just)\s+)?(?:want|would like|need)\s+to\s+keep(?:\s+using)?|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
     .replace(/^coc\s*-\s*/i, '')
-    .replace(/\s*[-–—:]\s*(?:(?:for|in|during|on)\s+)?(?:main(?:\s+skill)?|clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
+    .replace(/\s*[-–—:]\s*(?:(?:for|in|during|on)\s+)?(?:(?:my|the|our)\s+)?(?:main(?:\s+skill)?|clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')

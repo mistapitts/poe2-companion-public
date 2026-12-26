@@ -239,3 +239,114 @@ test('v1.3.37 Public RC3 polish: ask routing, disabled comma guard, Set 3 pair p
   ctrl.abort();
   await assert.rejects(() => parseTargetBuildInput('https://pobb.in/abc123', { signal: ctrl.signal }));
 });
+
+test('v1.3.37 RC2 regressions: Layer 2 ignores unallocated nextPassives, comma-after-DPS, Sanctification, Must Keep, Clan Relics, notices generator', () => {
+  // Opus P3-2 + Astra P2-3: Layer 2 MUST NOT report unallocated nextPassives as present/active stacks
+  const l2Lines = layer2.summarizeLayer2Context({
+    build: { passiveNodes: ['12345', '67890'] },
+    lab: {
+      nextPassives: [
+        { name: 'Blessing of the Moon', stats: ['20% increased Skill Effect Duration'] },
+        { name: 'Bond of the Viper', stats: ['15% increased Duration'] },
+      ],
+      allocatedPassives: [],
+      respecWins: [],
+      explainedQuietPassives: [],
+      bridgeNodes: [],
+    },
+  }).join('\n');
+  assert.doesNotMatch(l2Lines, /Blessing of the Moon|Bond of the Viper|Patch-Changed|Active Multi-Source Stacks/);
+
+  // Opus P3-3 + Astra P2-6: commas directly after DPS / right now
+  const disabledArcBuild = {
+    characterName: 'Hero',
+    rawXml: '<PathOfBuilding2/>',
+    skills: [
+      { index: 1, enabled: false, activeSkill: { name: 'Arc', enabled: false }, gems: [{ name: 'Arc', isSupport: false, enabled: false }] },
+      { index: 2, enabled: true, activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
+    ],
+  };
+  for (const q of [
+    'What is my DPS, in maps, with Arc?',
+    'What is my DPS, with Arc?',
+    'What is my DPS right now, with Arc?',
+  ]) {
+    const t = skillTarget(disabledArcBuild, q);
+    assert.equal(t.explicit, true, q);
+    assert.equal(t.name, undefined, q);
+  }
+
+  // Opus P3-1 + Astra P2-8: Sanctification applies-to edge cases
+  assert.match(
+    guardAnswer(
+      { summary: 'Yes, it will apply to Widowhail.', answer: 'Yes, it will apply to Widowhail.' },
+      'Does Omen of Sanctification work on Widowhail?',
+      'Rarity: Unique\nWidowhail',
+    ).summary,
+    /Do not use the Omen on Widowhail/,
+  );
+  for (const safeLine of [
+    'The omen applies to Rare items, not Uniques.',
+    'It applies to Rares — not to Uniques.',
+    'The Omen of Sanctification applies to your next Divine Orb.',
+  ]) {
+    assert.doesNotMatch(
+      guardAnswer(
+        { summary: safeLine, answer: safeLine },
+        'What does Omen of Sanctification work on?',
+        '',
+      ).summary,
+      /Do not use the Omen/,
+      safeLine,
+    );
+  }
+
+  // Astra P3-11: Must Keep repeated possessive after em-dash
+  const mkPoss = checkCoachTradeOff({
+    answer: 'You should drop Arc.',
+    question: 'How do I get more DPS?',
+    memory: 'Must keep: my Arc — my main skill',
+    build: { mainSkillName: 'Spark' },
+  });
+  assert.equal(mkPoss.blocked, true);
+  assert.match(mkPoss.caveat, /Must Keep list/i);
+
+  // Astra P3-12: Ordinary plural Clan Relic questions without "both"
+  const kb = new KnowledgeBase(path.join(ROOT, 'kb'));
+  for (const q of ['Where are the Clan Relics?', 'Where do I find the Clan Relics?', 'Where do I place the Clan Relics?']) {
+    const hits = kb.selectAutoAnswerHits(q);
+    assert.ok(hits.length > 0, `expected offline hit for: ${q}`);
+  }
+
+  // Astra P3-13: scripts/generate-third-party-notices.js preserves coach_pob2_fixes.lua MIT notice
+  const genSrc = fs.readFileSync(path.join(ROOT, 'scripts/generate-third-party-notices.js'), 'utf8');
+  assert.match(genSrc, /coach_pob2_fixes\.lua/);
+  assert.match(genSrc, /LICENSE_PathOfBuilding\.txt/);
+});
+
+test('v1.3.37 RC2 Astra P3-10: unavailable Set 3 fallback reports actual measuredWeaponSet on unavailable pair skill', async () => {
+  const snap = await askSnapshot({
+    question: 'What is my DPS with Comet and Spark on weapon set 3?',
+    characterName: 'Hero',
+  }, {
+    getConfig: () => ({ askAiUsePob: true, slimMode: false }),
+    loadBuild: () => ({
+      characterName: 'Hero',
+      rawXml: '<PathOfBuilding2/>',
+      skills: [
+        { index: 1, enabled: true, weaponSets: [1, 2, 3], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
+        { index: 2, enabled: true, weaponSets: [1, 3], activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
+      ],
+    }),
+    engine: {
+      getAvailability: () => ({ available: true }),
+      queryPobData: async (_xml, opts) => {
+        if (opts.exactSkill === 'Comet') return { ok: true, measuredSkill: 'Comet', activeWeaponSet: 2, weaponSetApplied: false, stats: { combinedDps: 648.6, primaryMetricLabel: 'DPS' } };
+        return { ok: false, error: 'not enabled on set 2' };
+      },
+    },
+  });
+  assert.ok(snap.perSkill.some((s) => s.skillName === 'Comet' && s.dps === 648.6));
+  const sparkEntry = snap.perSkill.find((s) => s.skillName === 'Spark');
+  assert.ok(sparkEntry && /not enabled on weapon set 2/i.test(sparkEntry.unavailableReason), JSON.stringify(sparkEntry));
+});

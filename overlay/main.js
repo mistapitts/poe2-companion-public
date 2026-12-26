@@ -1068,7 +1068,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
   if (!mainWindow || mainWindow.isDestroyed() || !acceptedServicesStarted) return;
   if (includeScreenshot && askScreenshotInFlight) return;
   const request = ++newestOpenRequest;
-  const myOpenGen = nextOverlayOpenGen();
+  let myOpenGen = nextOverlayOpenGen();
   if (includeScreenshot) askScreenshotInFlight = true;
   try {
     const identity = await winInput.getForegroundPoe2Identity();
@@ -1076,6 +1076,11 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
     const hasAskedForConsent = includeScreenshot && !loadClientConfig().jitSeen?.screenCapture;
     const frameCapturedAt = Date.now();
     const frame = includeScreenshot ? await captureGameFrameWithNotice(identity) : null;
+    // Accepting the first-run privacy consent dialog takes focus and bumps overlayOpenGen via hideOverlayCompletely().
+    // Refresh myOpenGen so the user's accepted first screenshot hotkey is not silently dropped.
+    if (hasAskedForConsent && frame?.ok && request === newestOpenRequest) {
+      myOpenGen = overlayOpenGen;
+    }
     const screenshotBase64 = frame?.ok ? frame.dataUrl : null;
     const captureError = frame && !frame.ok ? frame.code : null;
     const { text: itemText, status: copyStatus } = includeItem && !captureError && identity

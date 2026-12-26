@@ -132,16 +132,20 @@ function summarizeLayer2Context({ build = null, lab = null } = {}) {
   const passiveModLines = [];
 
   for (const row of [
-    ...(Array.isArray(lab?.nextPassives) ? lab.nextPassives : []),
+    ...(Array.isArray(lab?.allocatedPassives) ? lab.allocatedPassives : []),
     ...(Array.isArray(lab?.respecWins) ? lab.respecWins : []),
     ...(Array.isArray(lab?.explainedQuietPassives) ? lab.explainedQuietPassives : []),
+    ...(Array.isArray(lab?.bridgeNodes) ? lab.bridgeNodes : []),
   ]) {
     if (row?.name) allocatedNames.push(row.name);
     for (const st of (Array.isArray(row?.stats) ? row.stats : [])) passiveModLines.push(st);
   }
-  for (const node of (Array.isArray(build?.passiveNodes) ? build.passiveNodes : [])) {
-    if (typeof node === 'string') allocatedNames.push(node);
-    else if (node?.name) allocatedNames.push(node.name);
+  for (const node of [
+    ...(Array.isArray(build?.allocatedPassiveNames) ? build.allocatedPassiveNames : []),
+    ...(Array.isArray(build?.passiveNodes) ? build.passiveNodes : []),
+  ]) {
+    if (typeof node === 'string' && !/^\d+$/.test(node.trim())) allocatedNames.push(node);
+    else if (node && typeof node === 'object' && node.name) allocatedNames.push(node.name);
     for (const st of (Array.isArray(node?.stats) ? node.stats : [])) passiveModLines.push(st);
   }
 
