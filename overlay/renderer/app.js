@@ -2237,9 +2237,10 @@ async function refreshShownZoneGuides() {
 }
 
 function inTownOrHideout(zone) {
+  if (/\bhideout\b/i.test(zone || '')) return true;
   const safety = state.lastZoneSafety;
   if (safety?.zone === zone && typeof safety?.inSafeZone === 'boolean') return safety.inSafeZone;
-  return Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zone || '');
+  return Boolean(state.currentZoneGuide?.isTown);
 }
 
 function zoneContextKey(zoneName) {

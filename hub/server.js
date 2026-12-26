@@ -155,7 +155,7 @@ function elementalResistances(build, labStats) {
 
 const describePassive = (row) => `${row.name} (${[
   `${Number(row.pointsNeeded || row.points || 1)} pts`,
-  `${signedPct(row.dpsDeltaPct)} DPS / ${signedPct(row.ehpDeltaPct)} EHP`,
+  `${signedPct(row.dpsDeltaPct)} ${row.metricLabel === 'Avg Hit' ? 'Avg Hit' : 'DPS'} / ${signedPct(row.ehpDeltaPct)} EHP`,
   row.forSkill && `for ${row.forSkill}`,
   ...textList(row.warnings),
 ].filter(Boolean).join('; ')})`;

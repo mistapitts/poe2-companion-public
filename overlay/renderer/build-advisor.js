@@ -2843,7 +2843,7 @@
         bestNextMoves.push(`<strong>Support (${esc(activeSkillLabel)}):</strong> ${esc(topSafeSupp.name)}${tTxt} (${esc(joinParts(`${fmtDelta(topSafeSupp.dpsDeltaPct)} ${topSafeSupp.metricLabel || 'DPS'}`, formatReplaces(topSafeSupp)))})`);
       }
       const deltaText = (pct, label) => (Math.abs(pct) > 0.2 ? `${fmtDelta(pct)} ${label}` : '');
-      if (nextPassives[0] && !nextPassives[0].warnings?.length) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${esc(joinParts(`${nextPassives[0].points} pts`, deltaText(nextPassives[0].dpsDeltaPct, 'DPS'), deltaText(nextPassives[0].ehpDeltaPct, 'EHP'), formatForSkill(nextPassives[0])))})`);
+      if (nextPassives[0] && !nextPassives[0].warnings?.length) bestNextMoves.push(`<strong>Next Passive:</strong> ${esc(nextPassives[0].name)} (${esc(joinParts(`${nextPassives[0].points} pts`, deltaText(nextPassives[0].dpsDeltaPct, nextPassives[0].metricLabel === 'Avg Hit' ? 'Avg Hit' : 'DPS'), deltaText(nextPassives[0].ehpDeltaPct, 'EHP'), formatForSkill(nextPassives[0])))})`);
       if (budgetAnoint || topAnoint) {
         const pick = budgetAnoint || topAnoint;
         bestNextMoves.push(`<strong>Anoint:</strong> ${esc(pick.name)} (${esc(joinParts(pick.costLabel, formatForSkill(pick), formatReplaces(pick)))})`);

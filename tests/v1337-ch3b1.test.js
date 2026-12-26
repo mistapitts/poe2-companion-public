@@ -391,3 +391,57 @@ test('v1.3.37 RC2 showAverage rate-based DPS vs Flameblast Avg Hit contract', ()
   const fb = evalRead({ TotalDPS: 0, CombinedDPS: 550.4, CombinedAvg: 731.4, AverageDamage: 550.4, Speed: 0 }, true);
   assert.deepEqual(fb, { rawDps: 0, rawAvg: 731.4, averageMode: true });
 });
+
+test('v1.3.37 RC3 regressions: Sanctification Divine Orb + Widowhail, comma general/pair queries, Layer 2 dedup, Hideout zoneMinimized safety', () => {
+  // Opus P3-1 + Astra P2-9
+  assert.match(
+    guardAnswer(
+      { summary: 'Yes, it will apply to your next Divine Orb on Widowhail.', answer: 'Yes, it will apply to your next Divine Orb on Widowhail.' },
+      'Does Omen of Sanctification work on Widowhail?',
+      'Rarity: Unique\nWidowhail',
+    ).summary,
+    /Do not use the Omen on Widowhail/,
+  );
+
+  // Opus P3-3 + Astra P3-16
+  const b = {
+    characterName: 'Hero',
+    rawXml: '<PathOfBuilding2/>',
+    skills: [
+      { index: 1, enabled: true, weaponSets: [1, 2], activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
+      { index: 2, enabled: true, weaponSets: [1, 2], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
+    ],
+  };
+  assert.equal(skillTarget(b, 'What is my DPS, with all buffs?').explicit, false);
+  assert.equal(skillTarget(b, 'What is my DPS, when shocked?').explicit, false);
+  const pairQ = skillTarget(b, 'What is my DPS, with Spark and Comet on weapon set 2?');
+  assert.equal(pairQ.requestedSet, 2);
+  assert.deepEqual(pairQ.names, ['Spark', 'Comet']);
+
+  // Astra P3-10: Layer 2 deduplicates a single bridge appearing in multiple arrays
+  const dedupLines = layer2.summarizeLayer2Context({
+    lab: {
+      allocatedPassives: [{ name: 'One Bridge', stats: ['10% increased Duration'] }],
+      explainedQuietPassives: [{ name: 'One Bridge', stats: ['10% increased Duration'] }],
+      bridgeNodes: [{ name: 'One Bridge', stats: ['10% increased Duration'] }],
+    },
+  }).join('\n');
+  assert.doesNotMatch(dedupLines, /Active Multi-Source Stacks/);
+
+  // Astra P2-7: Hideout always selects townMinimized even without areaCode
+  const appSrc = fs.readFileSync(path.join(ROOT, 'overlay/renderer/app.js'), 'utf8');
+  assert.match(appSrc, /function inTownOrHideout\(zone\)\s*\{\s*if \(\/\\bhideout\\b\/i\.test\(zone \|\| ''\)\) return true;/);
+
+  // Opus P3-4 + Astra P3-12: metricLabel used in server.js describePassive and build-advisor.js Best Next Moves
+  const srvSrc = fs.readFileSync(path.join(ROOT, 'hub/server.js'), 'utf8');
+  const advSrc = fs.readFileSync(path.join(ROOT, 'overlay/renderer/build-advisor.js'), 'utf8');
+  assert.match(srvSrc, /row\.metricLabel === 'Avg Hit' \? 'Avg Hit' : 'DPS'/);
+  assert.match(advSrc, /nextPassives\[0\]\.metricLabel === 'Avg Hit' \? 'Avg Hit' : 'DPS'/);
+
+  // Opus P2-1/P2-2 + Astra P2-1/P3-11/P3-14 static contract checks in pob_worker.lua
+  const luaSrc = fs.readFileSync(path.join(ROOT, 'overlay/pob-headless/pob_worker.lua'), 'utf8');
+  assert.match(luaSrc, /local function selectedSkillShowAverage\(\)/);
+  assert.match(luaSrc, /mainSocketGroup = sc\.gIdx/);
+  assert.match(luaSrc, /ChaosMaximumHitTaken/);
+  assert.match(luaSrc, /ascendancy = node\.ascendancyName or ""/);
+});

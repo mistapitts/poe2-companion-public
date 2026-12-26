@@ -129,7 +129,16 @@ function detectActiveStacks(passiveLines = []) {
 function summarizeLayer2Context({ build = null, lab = null } = {}) {
   const lines = [];
   const allocatedNames = [];
+  const seenAllocated = new Set();
   const passiveModLines = [];
+  const addAllocated = (rawName, stats) => {
+    const clean = String(rawName || '').trim();
+    const key = clean.toLowerCase();
+    if (!key || seenAllocated.has(key)) return;
+    seenAllocated.add(key);
+    allocatedNames.push(clean);
+    for (const st of (Array.isArray(stats) ? stats : [])) passiveModLines.push(st);
+  };
 
   for (const row of [
     ...(Array.isArray(lab?.allocatedPassives) ? lab.allocatedPassives : []),
@@ -137,16 +146,14 @@ function summarizeLayer2Context({ build = null, lab = null } = {}) {
     ...(Array.isArray(lab?.explainedQuietPassives) ? lab.explainedQuietPassives : []),
     ...(Array.isArray(lab?.bridgeNodes) ? lab.bridgeNodes : []),
   ]) {
-    if (row?.name) allocatedNames.push(row.name);
-    for (const st of (Array.isArray(row?.stats) ? row.stats : [])) passiveModLines.push(st);
+    if (row?.name) addAllocated(row.name, row.stats);
   }
   for (const node of [
     ...(Array.isArray(build?.allocatedPassiveNames) ? build.allocatedPassiveNames : []),
     ...(Array.isArray(build?.passiveNodes) ? build.passiveNodes : []),
   ]) {
-    if (typeof node === 'string' && !/^\d+$/.test(node.trim())) allocatedNames.push(node);
-    else if (node && typeof node === 'object' && node.name) allocatedNames.push(node.name);
-    for (const st of (Array.isArray(node?.stats) ? node.stats : [])) passiveModLines.push(st);
+    if (typeof node === 'string' && !/^\d+$/.test(node.trim())) addAllocated(node, []);
+    else if (node && typeof node === 'object' && node.name) addAllocated(node.name, node.stats);
   }
 
   const changed = findChangedPassives(allocatedNames);

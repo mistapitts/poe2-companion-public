@@ -176,13 +176,21 @@ local function extractSkillScore(out, showsAverage)
   return { rawDps = rawDps, rawAvg = rawAvg, averageMode = averageMode }
 end
 
+local function selectedSkillShowAverage()
+  local env = build and build.calcsTab and build.calcsTab.mainEnv
+  local skill = env and env.player and env.player.mainSkill
+  return not not (skill and skill.skillData and skill.skillData.showAverage)
+end
+
 local function miscCalculatorForSelectedSkill()
-  local average = extractSkillScore(build.calcsTab.mainOutput).averageMode
+  -- Store PoB2's raw skillData.showAverage flag (NOT the computed averageMode boolean)
+  -- so rate-based showAverage skills stay consistent across dual-wield/item comparisons.
+  local rawShowAverage = selectedSkillShowAverage()
   local calc, base = build.calcsTab:GetMiscCalculator()
-  base._showAverage = average
+  base._showAverage = rawShowAverage
   return function(...)
     local result = calc(...)
-    if type(result) == "table" then result._showAverage = average end
+    if type(result) == "table" then result._showAverage = rawShowAverage end
     return result
   end, base
 end
@@ -1002,6 +1010,7 @@ local function addToMeasurement(m, p, lost)
       rawOut = setmetatable({ CombinedDPS = 0, CombinedAvg = 0, TotalDPS = 0, TotalDotDPS = 0, FullDPS = 0, AverageDamage = 0, AverageHit = 0, Minion = false, Speed = 0, ManaCost = 0, ManaPerSecondCost = 0 }, { __index = rawOut })
     end
     local score = extractSkillScore(rawOut)
+    local rawShowAverage = (not lost) and selectedSkillShowAverage() or false
     local metricLabel = (score.averageMode or (score.rawDps < 1.0 and score.rawAvg >= 1.0)) and "Avg Hit" or "DPS"
     table.insert(m.snaps, {
       socketGroupIndex = p.gIdx,
@@ -1012,6 +1021,7 @@ local function addToMeasurement(m, p, lost)
       rawDps = score.rawDps,
       rawAvg = score.rawAvg,
       averageMode = score.averageMode,
+      showAverage = rawShowAverage,
       rawOut = rawOut,
       lost = lost,
       disableReason = not lost and build.calcsTab.mainEnv.player.mainSkill.disableReason or nil,
@@ -1189,7 +1199,7 @@ local function buildScenarioStatsWithPerSkill(targetGroups, named)
     })
   end
   -- The DPS of the first selected skill. A character uses one skill at a time, so a sum would promise damage nobody deals.
-  local out = extractOutput(measured.rawOut, measured.snaps[1].averageMode)
+  local out = extractOutput(measured.rawOut, measured.snaps[1].showAverage)
   out.combinedDps = measured.snaps[1].displayVal
   out.primaryMetricLabel = measured.snaps[1].metricLabel
   out.perSkill = perSkill
@@ -1207,7 +1217,7 @@ local function compareMultiSkillSnaps(beforeSnaps, afterSnaps)
   for i, bSnap in ipairs(beforeSnaps) do
     local aSnap = afterSnaps[i]
     if aSnap then
-      local delta = computeSkillDelta(bSnap.rawOut, aSnap.rawOut, bSnap.averageMode, aSnap.averageMode)
+      local delta = computeSkillDelta(bSnap.rawOut, aSnap.rawOut, bSnap.showAverage, aSnap.showAverage)
       if delta.metricLabel == "DPS" then
         sumBeforeDps = sumBeforeDps + delta.rawBefore
         sumAfterDps = sumAfterDps + delta.rawAfter
@@ -1708,7 +1718,7 @@ local function buildMechanicProfile(calcBase, opts)
 
     -- Measured, because PoB2 does not say which resistances it has left the enemy.
     local function isPenetrationWasted()
-      local calcFunc, base = build.calcsTab:GetMiscCalculator()
+      local calcFunc, base = miscCalculatorForSelectedSkill()
       local dealsElementalHits = num(base.FireHitAverage, 0) + num(base.ColdHitAverage, 0) + num(base.LightningHitAverage, 0) > 0
       local out = dealsElementalHits and calcWithModifier(calcFunc, "Damage Penetrates 10% Elemental Resistances")
       return out and num(computeSkillDelta(base, out).pct, 0) <= 0
@@ -2626,13 +2636,15 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       num(calcBase.PhysicalMaximumHitTaken, 1e9),
       num(calcBase.FireMaximumHitTaken, 1e9),
       num(calcBase.ColdMaximumHitTaken, 1e9),
-      num(calcBase.LightningMaximumHitTaken, 1e9)
+      num(calcBase.LightningMaximumHitTaken, 1e9),
+      (calcBase.ChaosInoculation == true or num(calcBase.ChaosInoculation, 0) ~= 0) and 1e9 or num(calcBase.ChaosMaximumHitTaken, 1e9)
     )
     local outMinMaxHit = math.min(
       num(out.PhysicalMaximumHitTaken, 1e9),
       num(out.FireMaximumHitTaken, 1e9),
       num(out.ColdMaximumHitTaken, 1e9),
-      num(out.LightningMaximumHitTaken, 1e9)
+      num(out.LightningMaximumHitTaken, 1e9),
+      (out.ChaosInoculation == true or num(out.ChaosInoculation, 0) ~= 0) and 1e9 or num(out.ChaosMaximumHitTaken, 1e9)
     )
     if baseMinMaxHit > 0 and baseMinMaxHit < 1e8 and outMinMaxHit > baseMinMaxHit then
       defBonus = defBonus + math.min(10, ((outMinMaxHit - baseMinMaxHit) / baseMinMaxHit) * 40)
@@ -2746,6 +2758,16 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
   local replaced = includeAnoints and anointToReplace(worn, calcFunc, calcBase, focusTick)
 
   for id, node in pairs(spec.nodes) do
+    -- Track all allocated notables/keystones INCLUDING ascendancy notables for Layer 2 patch-changed & stack summaries.
+    if node.dn and node.dn ~= "" and spec.allocNodes[id] ~= nil and (node.type == "Notable" or node.type == "Keystone") then
+      table.insert(allocatedPassives, {
+        id = tostring(id),
+        name = node.dn,
+        type = node.type,
+        ascendancy = node.ascendancyName or "",
+        stats = node.sd or {},
+      })
+    end
     if node.dn and node.dn ~= "" and not node.ascendancyName then
       local isAlloc = spec.allocNodes[id] ~= nil
 
@@ -2772,11 +2794,6 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             stats = node.sd or {},
           })
         end
-      end
-
-      -- Track all allocated notables/keystones accurately for Layer 2 patch-changed & stack summaries.
-      if isAlloc and (node.type == "Notable" or node.type == "Keystone") then
-        table.insert(allocatedPassives, { id = tostring(id), name = node.dn, type = node.type, stats = node.sd or {} })
       end
 
       -- 2. Allocated notables check (strictly separating structural bridges from single-point leaves,
@@ -2972,6 +2989,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             local mLife = type(sBase.Minion) == "table" and num(sBase.Minion.Life, 0) or 0
             if sScore.rawDps >= 1.0 or sScore.rawAvg >= 1.0 or mLife > 0 then
               table.insert(secondaryCalcs, {
+                gIdx = gIdx,
                 name = sName ~= "" and sName or describeSkillGroup(gIdx),
                 calc = sCalc,
                 base = sBase,
@@ -2991,7 +3009,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       local movedOther = pq.afterOut and detectOtherStatChanges(calcBase, pq.afterOut) or {}
       if #movedOther == 0 and #secondaryCalcs > 0 then
         for _, sc in ipairs(secondaryCalcs) do
-          local okS, sOut = pcall(sc.calc, { removeNodes = asSet(pq.node.depends) }, false, nil, false)
+          local okS, sOut = pcall(sc.calc, { removeNodes = asSet(pq.node.depends), mainSocketGroup = sc.gIdx }, false, nil, false)
           if okS and sOut then
             local sdPct = num(computeSkillDelta(sc.base, sOut).pct, 0)
             local smLife = type(sOut.Minion) == "table" and num(sOut.Minion.Life, 0) or 0
@@ -3268,14 +3286,14 @@ end
 -- The slot in which an item helps most. This only compares the slots; the numbers shown come from wearing the item.
 local function bestSlotFor(itemObj, slots, pinned, before, focusTick)
   if #slots == 1 then return slots[1] end
-  local calcFunc = build.calcsTab:GetMiscCalculator()
+  local calcFunc = miscCalculatorForSelectedSkill()
   local best, bestScore = nil, nil
   for _, slot in ipairs(slots) do
     local override = { repSlotName = slot.slotName, repItem = itemObj }
     local preview = { snaps = {} }
     for i, p in ipairs(pinned) do
       override.mainSocketGroup = socketGroupIndexOf(p.group)
-      preview.snaps[i] = { rawOut = calcFunc(override, false, nil, false), averageMode = before.snaps[i] and before.snaps[i].averageMode }
+      preview.snaps[i] = { rawOut = calcFunc(override, false, nil, false), showAverage = before.snaps[i] and before.snaps[i].showAverage, averageMode = before.snaps[i] and before.snaps[i].averageMode }
     end
     preview.rawOut = preview.snaps[1] and preview.snaps[1].rawOut or calcFunc(override, false, nil, false)
     -- At equal value the free slot wins: nothing has to come off for it.
@@ -3463,8 +3481,8 @@ end
 -- What a change does to damage, defences and mana, with everything that makes the result unusable in the game or incomplete.
 local function describeChange(before, after, test)
   local rawBefore, rawAfter = before.rawOut, after.rawOut
-  local b = extractOutput(rawBefore, before.snaps[1] and before.snaps[1].averageMode)
-  local a = extractOutput(rawAfter, after.snaps[1] and after.snaps[1].averageMode)
+  local b = extractOutput(rawBefore, before.snaps[1] and before.snaps[1].showAverage)
+  local a = extractOutput(rawAfter, after.snaps[1] and after.snaps[1].showAverage)
   local perSkill, headlinePct, headlineMetric, headlineFromZero = compareMultiSkillSnaps(before.snaps, after.snaps)
   local warnings, seen = {}, {}
   local function warn(text)
@@ -4095,7 +4113,7 @@ local function applyAnoint(notableName, test, notes, leaveOut, focusTick)
   local amulet = new("Item"):Item(worn.item:BuildRaw())
   amulet.companionLocked = worn.item.companionLocked
   local line = { enchant = true, line = "Allocates " .. node.dn }
-  local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+  local calcFunc, calcBase = miscCalculatorForSelectedSkill()
   local replaced = anointToReplace(worn, calcFunc, calcBase, focusTick or 4)
   if replaced then amulet.enchantModLines[replaced.index] = line else table.insert(amulet.enchantModLines, line) end
   amulet:BuildAndParseRaw()
