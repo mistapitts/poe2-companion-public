@@ -1285,16 +1285,24 @@ test('A bare amulet retry retains its anointment warning and remaining pages', a
   }
 });
 
-test('Coach translates unsupported settings in failed calculations and warnings', async t => {
+test('Coach validates dynamic combat settings and translates an unsupported worker setting without leaking its key', async t => {
+  const { planSimPass } = require('../hub/coach-sim-schema');
+  const curse = { label: 'Cursed enemy', kind: 'whatif', configOverrides: { conditionEnemyCursed: true } };
+  assert.equal(planSimPass([curse]).run.length, 1);
+  const unsupported = { ...curse, configOverrides: { conditionFixtureUnknown: true } };
+  assert.equal(planSimPass([unsupported]).run.length, 0);
+  assert.match(planSimPass([unsupported]).dropped[0].reason, /combat setting.*not supported/i);
+
   for (const ok of [true, false]) {
-    const error = 'Ignored unsupported PoB2 config key: conditionEnemyCursed';
-    const replies = [{ ...COACH_ANSWERS, simFollowupToken: 'x', simRequests: [
-      { label: 'Cursed enemy', kind: 'whatif', configOverrides: { conditionEnemyCursed: true } }] }, COACH_ANSWERS];
+    // A worker can still reject a setting at runtime (for example, an older
+    // local data pack). The unknown key is in the worker reply, not the request.
+    const error = 'Ignored unsupported PoB2 config key: conditionFixtureUnknown';
+    const replies = [{ ...COACH_ANSWERS, simFollowupToken: 'x', simRequests: [curse] }, COACH_ANSWERS];
     const page = await openHero(t, { answers: { 'POST /api/build/chat': () => replies.shift(),
       'pob:engine-simulate-whatif': ok ? { ok, warnings: [error], dpsDeltaPct: 0, ehpDeltaPct: 0 } : { ok, error } } });
     await ask(page, 'What if the enemy is cursed?');
     const text = page.el('.coach-sim-receipt').textContent;
-    assert.match(text, /cannot apply the cursed enemy setting/);
-    assert.doesNotMatch(text, /config key|conditionEnemyCursed/);
+    assert.match(text, /cannot apply one of the requested settings/);
+    assert.doesNotMatch(text, /config key|conditionFixtureUnknown/);
   }
 });

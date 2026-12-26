@@ -47,12 +47,12 @@ test('RC16 a price lookup by name ends the reading of an item that was still und
   assert.equal(page.text('price-parse-status-bar'), '', 'It said "Reading item stats" from then on');
 });
 
-test('RC16 an item does not say for ever that its poe.ninja price is loading', async (t) => {
+test('RC16 an item stops saying its exchange price is loading after a failed follow-up', async (t) => {
   const page = await openPage(t);
   const reading = page.hold('POST /api/item/parse');
   await page.receive('overlay:open-price-check', { itemText: RING, fromHotkey: true });
   await reading[0].answer({ ok: true, item: { name: 'Doom Loop', rarity: 'Rare', raw: RING, mods: [] }, ninjaUnavailable: true });
   assert.match(page.text('price-ninja-banner'), /Still loading/);
   await reading[1].answer(httpStatus(500, { error: 'The hub is busy.' }));
-  assert.match(page.text('price-ninja-banner'), /could not be reached/);
+  assert.match(page.text('price-ninja-banner'), /Exchange prices are unavailable right now/);
 });

@@ -269,11 +269,11 @@ class CurrencyRatesClient {
           rarity:row.rarity, listingCount:Number.isFinite(row.listingCount)?row.listingCount:null,
           primaryValue:row.primaryValue, primaryCurrency:native, exactNativeValue:row.primaryValue, nativeCurrency:native, currency:native,
           originalCurrency:native, originalValue:row.primaryValue,
-          exaltedValue:quote, exactExaltedValue:quote,
+          exaltedValue:quote, exactExaltedValue:quote, exaltedConversionVerified:exact,
           divineValue:native==='divine'?row.primaryValue:(quote!==null && divineRate?quote/divineRate:null) };
       });
       return { ...base, rates, totalItems:rates.length, pricePrimaryCurrency:native,
-        divineExaltedRate:divineRate, exaltedConversionVerified:exact, source:'Configured price feed' };
+        divineExaltedRate:exact ? divineRate : null, exaltedConversionVerified:exact, source:'Configured price feed' };
     } catch {
       return { ...base, unavailable:true, source:'Configured price feed', error:'The configured price feed did not answer.' };
     }
@@ -328,13 +328,8 @@ class CurrencyRatesClient {
     return index;
   }
 
-  /**
-   * Global search across ALL 24 poe.ninja PoE 2 categories at once!
-   * Uses poe.ninja's 350ms global index to pinpoint matching categories, then fetches live prices
-   * for those (usually 1–4 categories, cached 15 min) and for the equipment and tablet categories, because the
-   * index does not know base types and variants. `unavailable` says that part of the search was not possible.
-   */
-  async searchAll(league = 'Conquerors of Wraeclast', query = '', { limit = 100 } = {}) {
+  /** Searches one finished exchange hour, or a deliberately configured price feed. */
+  async searchAll(league = 'Conquerors of Wraeclast', query = '', { limit = 100, forceRefresh = false } = {}) {
     const q = String(query || '').trim().toLowerCase();
     if (!q) {
       return { league, query: '', totalMatches: 0, matchedCategories: 0, divineExaltedRate: null, rates: [] };
@@ -343,7 +338,7 @@ class CurrencyRatesClient {
     const matchesQuery = (hay) => tokens.every((tok) => hay.includes(tok));
     if (!this.configuredPriceFeed) {
       try {
-        const val=await this.getOfficialExchangeHistory(league);
+        const val=await this.getOfficialExchangeHistory(league,{forceRefresh});
         const result=val.rates.map(row=>{
           const category=guessNinjaCategories(row.name)[0] || 'Currency';
           const meta=NINJA_CATEGORIES.find(x=>x.id===category);
@@ -358,12 +353,10 @@ class CurrencyRatesClient {
       }
     }
 
-    let indexItems = null;
-    try {
-      indexItems = await this.getSearchIndex(league);
-    } catch {
-      indexItems = null;
-    }
+    // In this path Currency is the lookup index. Hold onto its verified rate and
+    // quote rows so searching hardware does not need a second price request.
+    const currencyPage = await this.getCategory(league, 'Currency', { forceRefresh }).catch(() => null);
+    const indexItems = currencyPage && !currencyPage.unavailable ? { Currency: currencyPage.rates } : null;
 
     const catMap = new Map(NINJA_CATEGORIES.map((c) => [c.id, c]));
     const matchedCatIds = new Set();
@@ -389,22 +382,22 @@ class CurrencyRatesClient {
         // Only an explicitly configured price source may quote equipment.
         for (const c of NINJA_CATEGORIES) if(c.view!=='exchange') matchedCatIds.add(c.id);
       }
-    } else {
-      // Offline/fallback: search already-cached categories on disk
-      for (const c of NINJA_CATEGORIES) {
-        if (c.id === 'Currency') matchedCatIds.add(c.id);
-      }
+    } else if (q.length >= 3) {
+      // The index can be down while exact equipment quotes are still available.
+      for (const c of NINJA_CATEGORIES) if (c.view !== 'exchange') matchedCatIds.add(c.id);
     }
 
     const catResults = await Promise.all(
-      Array.from(matchedCatIds).map((cid) => this.getCategory(league, cid).catch(() => null))
+      Array.from(matchedCatIds).map((cid) => cid === 'Currency' ? currencyPage : this.getCategory(league, cid, { forceRefresh }).catch(() => null))
     );
 
-    let divineRate = null;
+    const verifiedRate = page => !page?.unavailable && page?.exaltedConversionVerified === true &&
+      Number.isFinite(page.divineExaltedRate) && page.divineExaltedRate > 0 ? page.divineExaltedRate : null;
+    let divineRate = verifiedRate(currencyPage);
     const hits = [];
     for (const data of catResults) {
       if (!data || !Array.isArray(data.rates)) continue;
-      if (!divineRate && data.divineExaltedRate > 0) divineRate = data.divineExaltedRate;
+      if (divineRate === null) divineRate = verifiedRate(data);
       const catMeta = catMap.get(data.category);
       const catLabel = catMeta?.label || data.categoryLabel || data.category;
       const catMatchesAll = matchesQuery(`${catLabel} ${data.category} ${catMeta?.slug || ''}`.toLowerCase());
@@ -423,8 +416,6 @@ class CurrencyRatesClient {
       }
     }
 
-    if (!divineRate) divineRate = await this._getDivineExaltedRate(league);
-
     hits.sort((a, b) => a._rank - b._rank || (b.exaltedValue || 0) - (a.exaltedValue || 0));
     const trimmed = hits.slice(0, Math.max(10, Math.min(200, Number(limit) || 100))).map(({ _rank, ...rest }) => rest);
 
@@ -439,7 +430,7 @@ class CurrencyRatesClient {
     };
   }
 
-  /** The matching quote, null when poe.ninja does not list the item, or `{ unavailable: true }` when it could not be asked. */
+  /** The matching quote, null when no exchange or configured quote matches, or `{ unavailable: true }` when it could not be asked. */
   async lookupItem(league = 'Conquerors of Wraeclast', itemName = '', itemClass = '', gemLevel = null, rarity = '', baseType = '', variantOrOptions = null) {
     const cleanName = String(itemName || '').trim();
     if (!cleanName) return null;

@@ -2787,17 +2787,43 @@ function renderNinjaOverviewMeta() {
   const d = state.ninjaData;
   const title = `${d.league} · ${d.categoryLabel || d.category}`;
   if (d.unavailable || d.error) {
-    $('ninja-meta').textContent = `${title} · exchange history is unavailable`;
+    $('ninja-meta').textContent = d.source === 'manual-trade-site'
+      ? title + ' · Check the official trade site for this category.'
+      : title + ' · Exchange prices are unavailable.';
     return;
   }
-  const divNote = d.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(d.divineExaltedRate)} ex` : '';
-  $('ninja-meta').textContent = `${title} (${d.totalItems || (d.rates || []).length} items)${divNote}${d.cached ? ' · updated recently' : ' · live'}`;
+  const divNote = d.divineExaltedRate ? ' · 1 Divine = ' + formatQuoteNumber(d.divineExaltedRate) + ' ex' : '';
+  const sourceNote = d.historyHour != null ? ' · completed exchange hour' : '';
+  const coverageNote = d.possiblyTruncated ? ' · This exchange hour may be incomplete.' : '';
+  $('ninja-meta').textContent = title + ' (' + (d.totalItems ?? d.rates?.length ?? 0) + ' items)' + divNote + sourceNote + coverageNote;
 }
 
-async function loadNinjaCategories() {
+// Price reads must finish even if the local service stops answering.
+async function exchangeFetch(endpoint, signal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  let timer;
+  try {
+    const timedOut = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('The price service took too long to answer.'));
+        controller.abort();
+      }, 22000);
+    });
+    return await Promise.race([localFetch(endpoint, {signal: controller.signal}), timedOut]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+async function loadNinjaCategories(signal) {
   if (!state.ninjaCategories.length) {
-    const meta = await localFetch('/api/ninja/categories');
-    state.ninjaCategories = meta.categories || [];
+    const meta = await exchangeFetch('/api/ninja/categories', signal);
+    if (!Array.isArray(meta.categories)) throw new Error('The price category list did not arrive.');
+    state.ninjaCategories = meta.categories;
     for (const l of meta.leagues || []) leagueOption($('ninja-league-select'), l.name);
   }
   return state.ninjaCategories;
@@ -2805,6 +2831,7 @@ async function loadNinjaCategories() {
 
 async function loadNinjaHub(forceRefresh = false) {
   clearTimeout(state.ninjaSearchTimer);
+  const reqSeq = ++state.ninjaReqSeq;
   const pillsEl = $('ninja-category-pills');
   // Without the list the most important categories are offered. The next click asks for all of them again.
   const categories = await loadNinjaCategories().catch(() => [
@@ -2812,6 +2839,7 @@ async function loadNinjaHub(forceRefresh = false) {
     { id: 'Fragments', label: 'Fragments & Keys', icon: '🗝️' },
     { id: 'LineageSupportGems', label: 'Lineage Supports', icon: '💎' },
   ]);
+  if (reqSeq !== state.ninjaReqSeq) return;
 
   if (pillsEl) {
     pillsEl.innerHTML = '';
@@ -2849,8 +2877,7 @@ async function loadNinjaHub(forceRefresh = false) {
 
   const activeSearchQ = getNinjaSearchText();
   if (activeSearchQ.length >= 2) {
-    runNinjaGlobalSearch(activeSearchQ);
-    return;
+    return runNinjaGlobalSearch(activeSearchQ, forceRefresh);
   }
   // Until the answer is here nothing on hand belongs to the selected league and category.
   state.ninjaSearchResults = null;
@@ -2859,14 +2886,15 @@ async function loadNinjaHub(forceRefresh = false) {
   const listEl = $('ninja-list');
   const metaEl = $('ninja-meta');
   if (!listEl || !metaEl) return;
-  const reqSeq = ++state.ninjaReqSeq;
+  metaEl.textContent = 'Loading prices for ' + getSelectedNinjaLeague() + '…';
   listEl.innerHTML = '<div class="muted small">⏳ Loading completed prices from the Path of Exile 2 exchange history...</div>';
 
   try {
-    const data = await localFetch(
+    const data = await exchangeFetch(
       `/api/ninja/overview?league=${encodeURIComponent(getSelectedNinjaLeague())}&type=${encodeURIComponent(state.ninjaActiveCategory)}${forceRefresh ? '&refresh=1' : ''}`
     );
     if (reqSeq !== state.ninjaReqSeq) return;
+    if (!Array.isArray(data.rates)) throw new Error('No price list was returned.');
     state.ninjaData = data;
     renderNinjaOverviewMeta();
     renderNinjaList();
@@ -2877,7 +2905,7 @@ async function loadNinjaHub(forceRefresh = false) {
   }
 }
 
-async function runNinjaGlobalSearch(q) {
+async function runNinjaGlobalSearch(q, forceRefresh = false) {
   const listEl = $('ninja-list');
   const metaEl = $('ninja-meta');
   if (!listEl || !metaEl) return;
@@ -2886,14 +2914,17 @@ async function runNinjaGlobalSearch(q) {
   metaEl.textContent = `Searching available exchange prices for "${q}"...`;
   listEl.innerHTML = '<div class="muted small">Searching completed Path of Exile 2 exchange trades...</div>';
   try {
-    const data = await localFetch(`/api/ninja/search?league=${encodeURIComponent(getSelectedNinjaLeague())}&q=${encodeURIComponent(q)}`);
+    const data = await exchangeFetch(`/api/ninja/search?league=${encodeURIComponent(getSelectedNinjaLeague())}&q=${encodeURIComponent(q)}${forceRefresh ? '&refresh=1' : ''}`);
     if (reqSeq !== state.ninjaReqSeq) return;
+    if (!Array.isArray(data.rates)) throw new Error('No search result was returned.');
     state.ninjaSearchResults = data;
     const divNote = data.divineExaltedRate ? ` · 1 Divine = ${formatQuoteNumber(data.divineExaltedRate)} ex` : '';
     const count = `${data.totalMatches || 0} match${data.totalMatches === 1 ? '' : 'es'}`;
-    metaEl.textContent = data.unavailable
-      ? `Search "${data.query}" (${data.league}) · ${count} so far. Some price groups are unavailable, so items can be missing.${divNote}`
-      : `Global Search "${data.query}" · ${count} across ${data.matchedCategories || 0} categories (${data.league})${divNote}`;
+    const noPrices = data.unavailable && !data.rates.length;
+    const availableNote = noPrices ? 'The price service did not answer.'
+      : count + (data.unavailable ? ' · Some prices were unavailable.'
+        : data.possiblyTruncated ? ' · This exchange hour may be incomplete.' : '') + divNote;
+    metaEl.textContent = `Search "${data.query}" (${data.league}) · ${availableNote}`;
     renderNinjaList();
   } catch (err) {
     if (reqSeq !== state.ninjaReqSeq) return;
@@ -2912,8 +2943,13 @@ function renderNinjaList() {
   if (!data || !Array.isArray(data.rates) || !data.rates.length) {
     listEl.innerHTML = `<div class="muted small">${escapeHtml(
       isGlobal
-        ? (data.unavailable ? `Nothing found for "${q}" yet, because exchange prices are unavailable. Click Refresh to try again.` : `No items across any poe.ninja category matched "${q}".`)
-        : !data ? 'No prices loaded yet. Click Refresh to try again.' : (data.error || 'No items returned for this category yet.')
+        ? (data.unavailable ? 'Could not load prices. Click Refresh to try again.'
+          : data.possiblyTruncated ? 'No match in the available exchange prices. This exchange hour may be incomplete.'
+          : `No exchange prices matched "${q}".`)
+        : !data ? 'No prices loaded yet. Click Refresh to try again.' : (data.error ||
+          (data.unavailable ? 'Could not load prices. Click Refresh to try again.'
+          : data.possiblyTruncated ? 'No prices from this category are shown. This exchange hour may be incomplete.'
+          : 'No completed exchange prices for this category and league.'))
     )}</div>`;
     return;
   }
@@ -4201,7 +4237,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
   showPriceReadStatus(''); // an item that was still being read is not read any more
   if (isFreshScan && $('price-ritual-name-input')) $('price-ritual-name-input').value = bestQuery;
   $('price-content')?.classList.add('hidden');
-  box.innerHTML = `<span>🔮 Looking up live prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
+  box.innerHTML = `<span>🔮 Looking up prices for <strong>${escapeHtml(bestQuery)}</strong>...</span>`;
   box.classList.remove('hidden');
 
   const league = getPriceLeague();
@@ -4257,15 +4293,21 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     return null;
   };
   const candidateLines = [bestQuery, ...cleaned.slice(1, 3)].map((s) => s.toLowerCase()).filter((c) => c.length >= 3);
-  const loadPriceList = (cat) => localFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`).catch(() => null);
-  const priceLists = await loadNinjaCategories().then((cats) => Promise.all(cats.map(loadPriceList))).catch(() => []);
+  const signal = state.priceRequests.signal;
+  const loadPriceList = (cat) => exchangeFetch(`/api/ninja/overview?league=${encodeURIComponent(league)}&type=${encodeURIComponent(cat.id)}`, signal).catch(() => null);
+  const priceLists = await loadNinjaCategories(signal).then((cats) => Promise.all(cats.map(loadPriceList))).catch(() => []);
   if (priceSeq !== state.priceParseSeq) return;
   let answeredCount = 0;
+  let someUnavailable = false;
+  let someTruncated = false;
   for (const r of priceLists) {
+    if (r?.source === 'manual-trade-site') continue; // intentionally outside the exchange
+    if (!r || r.unavailable || r.error) someUnavailable = true;
+    if (r?.possiblyTruncated) someTruncated = true;
     const list = Array.isArray(r?.rates) ? r.rates : Array.isArray(r?.items) ? r.items : [];
     if (!r || (!list.length && (r.unavailable || r.error))) continue;
     answeredCount += 1;
-    if (Number(r.divineExaltedRate) > 0) divRate = Number(r.divineExaltedRate);
+    if (r.exaltedConversionVerified === true && Number.isFinite(r.divineExaltedRate) && r.divineExaltedRate > 0) divRate = r.divineExaltedRate;
     for (const it of list) {
       let bestScore = null;
       for (let idx = 0; idx < candidateLines.length; idx += 1) {
@@ -4277,7 +4319,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
       }
     }
   }
-  const isIncomplete = answeredCount < priceLists.length;
+  const isIncomplete = someUnavailable || someTruncated;
 
   const queryJoined = candidateLines.join(' ');
   const isFoilWord = (word) => word === 'foil' || word === 'reliquary';
@@ -4338,7 +4380,7 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
     const specialMismatchHtml = uniqueMatches.some(isWantedVersion)
       ? ''
       : wantedWords.length
-        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(wantedWords.join(' / '))}</strong> variant found on poe.ninja — showing other listing(s) for reference only.</div>`
+        ? `<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ No exact <strong>${escapeHtml(wantedWords.join(' / '))}</strong> variant price found — other prices are shown for reference only.</div>`
         : '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Only special/Foil variant prices were returned by the configured source — verify the exact base type before pricing an ordinary item.</div>';
     const rows = uniqueMatches.map((m) => {
       const hasVerifiedEx = m.exaltedConversionVerified === true && m.exaltedValue !== null && m.exaltedValue !== undefined && Number.isFinite(Number(m.exaltedValue)) && Number(m.exaltedValue) > 0;
@@ -4363,19 +4405,19 @@ async function lookupRitualItemByName(rawInput = '', { isFreshScan = false } = {
         .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
       const variantMeta = [...metaParts, ...specialFromDetails].join(' · ');
       const variantHtml = variantMeta ? ` <span class="muted small">(${escapeHtml(variantMeta)})</span>` : '';
-      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'poe.ninja')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><div><strong>${escapeHtml(m.name)}</strong>${variantHtml} <span class="pill">${escapeHtml(m.categoryLabel || m.category || 'Exchange')}</span></div><strong class="gold-text">${escapeHtml(priceLabel)}</strong></div>`;
     }).join('');
     const incompleteHtml = isIncomplete
-      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ some exchange prices are unavailable, so a better match can be missing.</div>'
+      ? '<div class="small" style="color:#fcd34d;margin-bottom:4px;">⚠ Some prices are unavailable, so a better match may be missing.</div>'
       : '';
     box.innerHTML = `<div style="width:100%;"><div class="small gold-text" style="margin-bottom:4px;"><strong>🔮 Ritual / Quick Price Check — ${escapeHtml(league)}</strong></div>${incompleteHtml}${specialMismatchHtml}${rows}</div>`;
   } else {
     const name = `<strong>${escapeHtml(bestQuery)}</strong>`;
     const result = !answeredCount
-      ? `⚠ No automatic exchange quote was available for ${name}. Check your connection or open Trade directly:`
+      ? `⚠ Could not load exchange prices for ${name}. Check your connection or open Trade directly:`
       : isIncomplete
-        ? `⚠ ${name} was not found, but some exchange prices are unavailable. Try again in a moment or open Trade directly:`
-        : `No exact exchange price for ${name}:`;
+        ? `⚠ No match for ${name} in the available prices. Some prices may be missing. Try again in a moment or open Trade directly:`
+        : `No exact price found for ${name}. For equipment, check PoE 2 Trade:`;
     box.innerHTML = `<div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>${result}</span><button id="price-ritual-open-trade-btn" class="btn btn-secondary btn-sm">Open PoE 2 Trade ↗</button></div>`;
     box.querySelector('#price-ritual-open-trade-btn')?.addEventListener('click', () => {
       openTradePage(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}`);
@@ -5814,7 +5856,7 @@ async function runAutomaticRarePrice(rawText, item, league, parseSeq) {
 }
 
 const dangerFilterKey = (filter) => JSON.stringify([filter.name, filter.rules || []]);
-const NINJA_PRICE_MISSING = 'No exchange price is available here. Use the trade site for items outside the exchange.';
+const NINJA_PRICE_MISSING = 'Exchange prices are unavailable right now. Try again or check the official trade site.';
 const isNinjaUnavailable = (data) => data.ninjaUnavailable === true || data.ninjaMatch?.unavailable === true;
 
 function showPriceReadStatus(text) {
@@ -5848,7 +5890,7 @@ async function readPriceItem(rawText) {
     return;
   }
 
-  showPriceReadStatus('⏳ Reading item stats & live poe.ninja price...');
+  showPriceReadStatus('⏳ Reading item stats and checking exchange prices...');
   const activeFilter = getActiveDangerFilter();
   const league = getPriceLeague();
   try {
@@ -6025,7 +6067,7 @@ function renderParsedItem(item, data, filter) {
   $('price-min-ilvl').value = '';
 
   state.ninjaPriceMissing = isNinjaUnavailable(data);
-  renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? '⏳ Still loading the poe.ninja price...' : '');
+  renderNinjaPrice(data.ninjaMatch, state.ninjaPriceMissing ? '⏳ Still loading the exchange price...' : '');
 
   const craftBanner = $('price-craft-banner');
   if (craftBanner) {
@@ -6067,14 +6109,17 @@ function renderNinjaPrice(match, note = '') {
       : '';
   banner.innerHTML = `
     <div>
-      <div style="font-size:12.5px;"><strong>💰 Live poe.ninja (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
+      <div style="font-size:12.5px;"><strong>💰 ${match.source === 'Configured price feed' ? 'Configured price feed' : 'Exchange price'} (${escapeHtml([match.categoryLabel || match.category, match.tabletRarity, match.variant].filter(Boolean).join(' · '))}):</strong> ${unitHtml} ${trendHtml}</div>
       ${stackHtml}
     </div>
     <div class="form-actions">
-      <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">poe.ninja Chart ↗</button>
+      <button type="button" id="price-ninja-chart-btn" class="btn btn-secondary btn-sm">View price source ↗</button>
     </div>
   `;
-  if (match.ninjaUrl) $('price-ninja-chart-btn').onclick = () => openExternalLink(match.ninjaUrl);
+  const sourceButton = $('price-ninja-chart-btn');
+  if (match.ninjaUrl) sourceButton.onclick = () => openExternalLink(match.ninjaUrl);
+  else if (match.league) sourceButton.onclick = () => openTradePage('https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(match.league));
+  else sourceButton.classList.add('hidden');
 }
 
 function showItemModsNote(text) {

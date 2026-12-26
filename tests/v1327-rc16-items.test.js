@@ -382,6 +382,33 @@ test('RC16 an opt-in feed can search exact base types and variants that the exch
     assert.deepEqual(rates.map(row=>row.name),['Fixture Toe']);
   }
 });
+test('RC16 configured search shows only a verified Divine rate and does not need a separate fetch', async () => {
+  const requests = [];
+  let verified = false;
+  const client = new CurrencyRatesClient(tempDir(), {
+    configuredPriceFeed: async ({league, category, forceRefresh}) => {
+      requests.push({league, category, forceRefresh});
+      return {
+        pricePrimaryCurrency:'exalted',
+        exaltedConversionVerified:verified,
+        divineExaltedRate:120,
+        rates: category === 'UniqueArmours' ? [{ name:'Fixture Toe', primaryValue:240 }] : [],
+      };
+    },
+    fetchImpl: () => { throw new Error('Search must not ask another service for a configured quote'); },
+  });
+  const unverified = await client.searchAll(LEAGUE, 'fixture toe');
+  assert.equal(unverified.divineExaltedRate, null);
+  assert.equal(unverified.rates[0].exaltedValue, null);
+  requests.length = 0;
+  verified = true;
+  const refreshed = await client.searchAll(LEAGUE, 'fixture toe', { forceRefresh:true });
+  assert.equal(refreshed.divineExaltedRate, 120);
+  assert.equal(refreshed.rates[0].exaltedValue, 240);
+  assert.equal(requests.filter(row => row.category === 'Currency').length, 1);
+  assert.ok(requests.every(row => row.league === LEAGUE && row.forceRefresh));
+});
+
 test('RC16 all sampled Abyssal bones retain their own exchange prices',async()=>{
   const bones=['Gnawed Rib','Preserved Rib','Ancient Rib','Preserved Cranium','Preserved Vertebrae','Gnawed Collarbone','Ancient Jawbone','Altered Collarbone'];
   const {client}=exchangeClient(()=>market(150,bones.map(name=>[name.toLowerCase().replace(/ /g,'-'),'exalted',1,3])));

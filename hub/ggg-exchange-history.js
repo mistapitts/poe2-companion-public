@@ -12,7 +12,11 @@ function exchangeUrl(hour,now=Date.now()){
 }
 function displayName(id) {
   const aliases={exalted:'Exalted Orb',divine:'Divine Orb',chaos:'Chaos Orb',mirror:'Mirror of Kalandra',annul:'Orb of Annulment',aug:'Orb of Augmentation',augment:'Orb of Augmentation'};
-  return Object.hasOwn(aliases,id)?aliases[id]:id.split('-').map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(' ');
+  if (Object.hasOwn(aliases,id)) return aliases[id];
+  const lowerWords = new Set(['of','the','and','for','to','in']);
+  const name = id.split('-').map((word,index) =>
+    index > 0 && lowerWords.has(word) ? word : word.charAt(0).toUpperCase()+word.slice(1)).join(' ');
+  return name.replace(/^(Uncut (?:Skill|Spirit|Support) Gem) Level (\d+)$/i, '$1 (Level $2)');
 }
 const canonical = id => ({'exalted-orb':'exalted','divine-orb':'divine','chaos-orb':'chaos'}[id]||id);
 function aggregate(markets,league) {
@@ -44,7 +48,7 @@ function aggregate(markets,league) {
     const quote=id==='exalted'?1:(direct ?? (divine && inDivine ? inDivine*divine : null));
     if(!finite(quote)||quote<=0)continue; // do not fill in a missing price from a low offer or guess
     rates.push({id,name:displayName(id),exaltedValue:quote,exactExaltedValue:quote,
-      primaryValue:quote,exactNativeValue:quote,nativeCurrency:'exalted',currency:'exalted',
+      primaryValue:quote,primaryCurrency:'exalted',exactNativeValue:quote,nativeCurrency:'exalted',currency:'exalted',exaltedConversionVerified:true,
       divineValue:divine ? quote/divine : null});
   }
   rates.sort((a,b)=>b.exaltedValue-a.exaltedValue||a.name.localeCompare(b.name));

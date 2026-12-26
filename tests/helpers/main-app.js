@@ -187,7 +187,7 @@ function createFakeHelper(clipboard) {
  * `files` are written into the data folder first, e.g. { 'builds/hero.json': '...' }.
  * With `untilTerms` it resolves as soon as the app can ask the player to accept the terms.
  */
-async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true, untilTerms = false, refusedPorts = {}, loginItem = null } = {}) {
+async function startMainApp(t, { config = {}, files = {}, clientLog = '', packaged = true, oldSourceData = null, rendererReady = true, untilTerms = false, refusedPorts = {}, loginItem = null, configuredPriceFeed = null } = {}) {
   const dir = fs.mkdtempSync(path.join(isolated.root, 'main-app-'));
   const userData = path.join(dir, 'appdata', 'poe2-companion-public');
   const logPath = path.join(dir, 'Client.txt');
@@ -391,7 +391,15 @@ async function startMainApp(t, { config = {}, files = {}, clientLog = '', packag
   }));
   const restoreHub = replaceExports('../../hub/server', ({ createLocalHubServer }) => ({
     createLocalHubServer: (options) => {
-      const hub = createLocalHubServer(options);
+      // A fixture-only, opt-in non-exchange source. The default app still uses
+      // the mocked completed-hour HTTP route and no other market service.
+      const { CurrencyRatesClient } = require('../../hub/currency');
+      const currencyClient = configuredPriceFeed
+        ? new CurrencyRatesClient(path.join(options.dataDir, 'fixture-price-feed'), {
+          configuredPriceFeed, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+        : null;
+      const hub = createLocalHubServer(currencyClient ? { ...options, currencyClient } : options);
       const listen = hub.server.listen.bind(hub.server);
       hub.server.listen = (port, host, done) => {
         app.triedPorts.push(port);

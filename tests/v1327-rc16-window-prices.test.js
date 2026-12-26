@@ -1,13 +1,14 @@
 'use strict';
 
 // The Price and the Economy tab in the real page, with the real main process and hub behind it. Only PoE 2 Trade and
-// poe.ninja are played by the small site below, which can be slow, incomplete or down.
+// the official completed-hour exchange are played by the small site below; equipment quotes are opt-in.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 require('./helpers/isolated-env');
 
 const { httpStatus, openPage } = require('./helpers/renderer-page');
+const { isOfficialExchangeRequest, historyForLeagues } = require('./helpers/fake-internet');
 
 const LEAGUE = 'Conquerors of Wraeclast';
 const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
@@ -41,28 +42,34 @@ const listing = (id, amount) => ({
   item: { frameType: 2, identified: true, name: 'Doom Loop', typeLine: 'Gold Ring', baseType: 'Gold Ring', ilvl: 80, corrupted: true },
 });
 
-/**
- * PoE 2 Trade and poe.ninja. `prices` are the items per poe.ninja category, `listings` what Trade finds. Every name in
- * `down` does not answer: 'trade', 'ninja', a poe.ninja category, or 'search-index'. A Promise in `slow` delays 'stats'.
- */
+const NON_EXCHANGE = new Set(['UniqueCharms','UniqueWeapons','PrecursorTablets']);
+const marketId = name => ({
+  'Divine Orb':'divine', 'Chaos Orb':'chaos',
+})[name] || name.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+// One official hour serves every league. The optional fixture feed supplies
+// equipment only when the test explicitly requests it.
 function otherSites(t, { prices = {}, listings = [listing('a', 40), listing('b', 60)] } = {}) {
   const sites = { prices, listings, down: new Set(), slow: {}, searches: [], asked: [] };
   const realFetch = globalThis.fetch;
+  sites.configuredPriceFeed = async ({ league, category }) => {
+    if (!NON_EXCHANGE.has(category) || !Object.hasOwn(prices,category)) return null;
+    if (sites.down.has(category)) throw new Error('The fixture feed is unavailable.');
+    return { pricePrimaryCurrency:'exalted',exaltedConversionVerified:true,
+      rates:prices[category].map(name=>({id:marketId(name),name,primaryValue:league==='Standard'?7:5})) };
+  };
   t.mock.method(globalThis, 'fetch', async (address, options = {}) => {
-    const { hostname, pathname, searchParams } = new URL(address);
+    const { hostname, pathname } = new URL(address);
     if (hostname === '127.0.0.1') return realFetch(address, options);
-    if (hostname === 'poe.ninja') {
-      const type = pathname.endsWith('/search') ? 'search-index' : searchParams.get('type');
-      sites.asked.push(`${type} ${searchParams.get('league')}`);
-      if (sites.down.has('ninja') || sites.down.has(type)) return new Response('', { status: 503 });
-      if (type === 'search-index') return Response.json({ items: Object.fromEntries(Object.entries(sites.prices).map(([id, names]) => [id, names.map((name) => ({ name }))])) });
-      const names = sites.prices[type] || [];
-      const worth = searchParams.get('league') === 'Standard' ? 7 : 5;
-      return Response.json({
-        core: { primary: 'exalted', rates: { divine: 1 / 200 } },
-        items: names.map((name) => ({ id: name, name })),
-        lines: names.map((name) => ({ id: name, name, primaryValue: worth })),
-      });
+    if (isOfficialExchangeRequest(address, options)) {
+      sites.asked.push(pathname);
+      if (sites.down.has('exchange')) return new Response('', { status: 503 });
+      const exchangeNames = Object.entries(prices).filter(([category]) => !NON_EXCHANGE.has(category)).flatMap(([, names]) => names);
+      const priceByLeague = Object.fromEntries(LEAGUES.map(league => {
+        const quotes = exchangeNames.map(name => [marketId(name), name === 'Divine Orb' ? 200 : league === 'Standard' ? 7 : 5]);
+        return [league, Object.fromEntries(quotes)];
+      }));
+      return Response.json(historyForLeagues(priceByLeague));
     }
     assert.equal(hostname, 'www.pathofexile.com', `The app asked ${address}`);
     if (sites.down.has('trade')) return new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
@@ -95,7 +102,7 @@ async function checkItem(page, text) {
 }
 async function openPrices(t, options = {}, web = {}) {
   const sites = otherSites(t, web);
-  const page = await openPage(t, { config: { autoPauseOnOpen: false }, ...options });
+  const page = await openPage(t, { config: { autoPauseOnOpen: false }, ...(web.withPriceFeed ? {configuredPriceFeed:sites.configuredPriceFeed} : {}), ...options });
   return { page, sites };
 }
 const setLeagueInSettings = async (page, league) => {
@@ -191,18 +198,18 @@ test('RC16 what Trade sends late is added to the item without touching the filte
   assert.match(page.text('price-item-name'), /Uncut Skill Gem/);
 });
 
-test('RC16 an item without a poe.ninja price says whether poe.ninja was asked', async (t) => {
+test('RC16 an item distinguishes missing exchange prices from a completed hour with no match', async (t) => {
   const { page, sites } = await openPrices(t, {}, { prices: { UncutGems: ['Uncut Skill Gem (Level 20)'] } });
-  sites.down.add('ninja');
+  sites.down.add('exchange');
   await checkItem(page, gem(20));
-  assert.match(page.text('price-ninja-banner'), /poe\.ninja could not be reached/);
+  assert.match(page.text('price-ninja-banner'), /Exchange prices are unavailable/i);
   await checkItem(page, CORRUPTED_RING);
-  assert.equal(page.text('price-ninja-banner'), '', 'poe.ninja has no prices for a rare ring, so nothing is missing');
+  assert.equal(page.text('price-ninja-banner'), '', 'Rare equipment does not use exchange prices');
   sites.down.clear();
   await checkItem(page, gem(20));
-  assert.match(page.text('price-ninja-banner'), /Live poe\.ninja .*5/);
+  assert.match(page.text('price-ninja-banner'), /Exchange price .*5/);
   await checkItem(page, gem(3));
-  assert.equal(page.text('price-ninja-banner'), '', 'poe.ninja answered and does not list it');
+  assert.equal(page.text('price-ninja-banner'), '', 'the completed hour had no matching sale at that level');
 });
 
 // ------------------------------------------------------------------------------------------------------------
@@ -393,46 +400,52 @@ async function lookUp(page, name) {
   return page.text('price-ritual-result');
 }
 
-test('RC16 the quick price lookup finds items of every poe.ninja category', async (t) => {
-  const { page } = await openQuickLookup(t);
+test('RC16 quick lookup prices the exchange and only uses equipment quotes from an opt-in feed', async (t) => {
+  const { page } = await openQuickLookup(t, {prices:MARKET,withPriceFeed:true});
   for (const name of Object.values(MARKET).flat()) {
     const result = await lookUp(page, name);
-    assert.match(result, new RegExp(`${name.replace(/[()]/g, '\\$&')}.*5 ex`), name);
+    assert.ok(result.includes(name), name);
+    assert.match(result, name==='Divine Orb' ? /200 ex/ : /5 ex/, name);
     assert.doesNotMatch(result, /⚠|No exact/, name);
   }
-  assert.match(await lookUp(page, 'Nonexistent Thing'), /^No exact poe\.ninja match for Nonexistent Thing/);
+  assert.match(await lookUp(page, 'Nonexistent Thing'), /^No exact price found for Nonexistent Thing/);
 });
 
-test('RC16 the quick price lookup says when poe.ninja did not answer, or only in part', async (t) => {
-  const { page, sites } = await openQuickLookup(t);
-  sites.down.add('UniqueCharms');
-  const partly = await lookUp(page, 'The Fall of the Axe');
-  assert.match(partly, /was not found, but poe\.ninja did not send all of its price lists/);
-  assert.doesNotMatch(partly, /No exact/, 'RC15 said there is no such item');
-  assert.match(await lookUp(page, 'Chaos Orb'), /did not send all of its price lists.*Chaos Orb/);
+test('RC16 quick lookup distinguishes an incomplete price feed, an unavailable exchange and manual-only equipment', async (t) => {
+  const withFeed = await openQuickLookup(t, {prices:MARKET,withPriceFeed:true});
+  withFeed.sites.down.add('UniqueCharms');
+  const partly = await lookUp(withFeed.page, 'The Fall of the Axe');
+  assert.match(partly, /No match.*available prices.*Some prices may be missing/);
+  assert.doesNotMatch(partly, /No exact/);
+  assert.match(await lookUp(withFeed.page, 'Chaos Orb'), /Some prices are unavailable.*Chaos Orb/);
+  withFeed.sites.down.delete('UniqueCharms');
+  assert.match(await lookUp(withFeed.page, 'The Fall of the Axe'), /The Fall of the Axe.*5 ex/);
+});
 
-  sites.down.delete('UniqueCharms');
-  assert.match(await lookUp(page, 'The Fall of the Axe'), /The Fall of the Axe.*5 ex/);
-
-  const offline = await openQuickLookup(t);
-  offline.sites.down.add('ninja');
-  const none = await lookUp(offline.page, 'The Fall of the Axe');
-  assert.match(none, /Could not reach poe\.ninja/);
-  assert.doesNotMatch(none, /No exact|was not found/);
+test('RC16 quick lookup does not treat intentionally manual equipment as an exchange outage', async (t) => {
+  const {page,sites} = await openQuickLookup(t);
+  sites.down.add('exchange');
+  const outage = await lookUp(page, 'The Fall of the Axe');
+  assert.match(outage, /Could not load exchange prices/);
+  assert.doesNotMatch(outage, /No exact/);
+  sites.down.clear();
+  const manual = await lookUp(page, 'The Fall of the Axe');
+  assert.match(manual, /No exact price found.*For equipment, check PoE 2 Trade/);
+  assert.doesNotMatch(await lookUp(page, 'Chaos Orb'), /Some prices are unavailable/);
 });
 
 test('RC16 a quick price lookup goes on with the new league when the league changes meanwhile', async (t) => {
   const { page } = await openQuickLookup(t);
   const loading = page.hold('GET /api/ninja/overview');
   await lookUp(page, 'Chaos Orb');
-  assert.match(page.text('price-ritual-result'), /Looking up live prices/);
+  assert.match(page.text('price-ritual-result'), /Looking up prices/);
   const early = [...loading];
   loading.stop();
   await setLeagueInSettings(page, 'Standard');
   await Promise.all(early.map((request) => request.go()));
   await tab(page, 'price');
   const result = page.text('price-ritual-result');
-  assert.match(result, /Standard.*Chaos Orb.*7 ex/, 'RC15 kept "Looking up live prices" forever');
+  assert.match(result, /Standard.*Chaos Orb.*7 ex/, 'RC15 kept the loading message forever');
 });
 
 test('RC16 a finished quick price lookup shows the prices of the new league after a change', async (t) => {
@@ -441,6 +454,7 @@ test('RC16 a finished quick price lookup shows the prices of the new league afte
   await setLeagueInSettings(page, 'Standard');
   await tab(page, 'price');
   assert.doesNotMatch(page.text('price-ritual-result'), new RegExp(LEAGUE));
+  assert.match(await lookUp(page, 'Chaos Orb'), /Standard.*Chaos Orb.*7 ex/);
 });
 
 // ------------------------------------------------------------------------------------------------------------
@@ -457,7 +471,7 @@ test('RC16 all Economy categories are back as soon as their list can be loaded',
   const { page } = await openPrices(t, { answers: { 'GET /api/ninja/categories': httpStatus(503, { error: 'busy' }) } }, { prices: MARKET });
   await page.receive('overlay:open-drawer', { tab: 'ninja' });
   assert.equal(categories(page).length, 3);
-  assert.deepEqual(economy(page), ['Divine Orb', 'Chaos Orb'], 'The prices are shown nevertheless');
+  assert.deepEqual(economy(page), ['Divine Orb', 'Chaos Orb', 'Exalted Orb'], 'The prices are shown nevertheless');
 
   page.answer('GET /api/ninja/categories', async (_body, real) => real());
   await page.click('ninja-refresh-btn');
@@ -488,7 +502,7 @@ test('RC16 the Economy tab follows the league from Settings', async (t) => {
   assert.match(page.text('ninja-meta'), /^Hardcore/);
   await setLeagueInSettings(page, 'My Private League');
   await tab(page, 'ninja');
-  assert.equal(page.el('ninja-league-select').value, 'My Private League', 'also one that poe.ninja does not list');
+  assert.equal(page.el('ninja-league-select').value, 'My Private League', 'also one absent from the completed exchange hour');
   assert.match(page.text('ninja-meta'), /^My Private League/);
 });
 
@@ -504,31 +518,32 @@ test('RC16 Refresh during an Economy search shows the search again', async (t) =
   await tab(page, 'ninja');
   assert.match(page.text('ninja-meta'), /Search "omen".*Standard/);
   await searchEconomy(page, '');
-  assert.deepEqual(economy(page), ['Divine Orb', 'Chaos Orb']);
+  assert.deepEqual(economy(page), ['Divine Orb', 'Chaos Orb', 'Exalted Orb']);
   assert.match(page.text('ninja-meta'), /^Standard/);
 });
 
 test('RC16 an Economy search that did not work does not say that there is no such item', async (t) => {
   const { page, sites } = await openPrices(t, {}, { prices: MARKET });
   await page.receive('overlay:open-drawer', { tab: 'ninja' });
-  sites.down.add('ninja');
   await searchEconomy(page, 'omen');
-  assert.match(page.text('ninja-list'), /poe\.ninja could not be reached.*Click Refresh/);
+  sites.down.add('exchange');
+  await page.click('ninja-refresh-btn'); // bypass the completed-hour cache explicitly
+  assert.match(page.text('ninja-list'), /Could not load prices.*Click Refresh/);
   assert.doesNotMatch(page.text('ninja-list'), /No items/);
   sites.down.clear();
   await page.click('ninja-refresh-btn');
   assert.deepEqual(economy(page), ['Omen of Whittling']);
 
-  page.answer('GET /api/ninja/search', httpStatus(502, { error: 'poe.ninja search failed' }));
+  page.answer('GET /api/ninja/search', httpStatus(502, { error: 'Exchange history search failed' }));
   await searchEconomy(page, 'orb');
   assert.deepEqual(economy(page), [], 'Prices of another category would look like the result');
-  assert.match(page.text('ninja-list'), /Could not search poe\.ninja.*Click Refresh/);
+  assert.match(page.text('ninja-list'), /Could not search exchange history.*Click Refresh/i);
 });
 
 test('RC16 an Economy category that cannot be loaded is not shown as an empty one', async (t) => {
   const { page, sites } = await openPrices(t, {}, { prices: MARKET });
-  sites.down.add('ninja');
+  sites.down.add('exchange');
   await page.receive('overlay:open-drawer', { tab: 'ninja' });
-  assert.match(page.text('ninja-meta'), /poe\.ninja could not be reached/);
+  assert.match(page.text('ninja-meta'), /Exchange prices are unavailable/i);
   assert.doesNotMatch(page.text('ninja-meta'), /0 items|live/, 'RC15 called it "(0 items) · live"');
 });

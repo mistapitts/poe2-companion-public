@@ -17,4 +17,10 @@ function historyBody(league, rows){
     league, volume_traded:{[left]:nLeft,[right]:nRight},
   })) };
 }
-module.exports={isOfficialExchangeRequest,historyBody};
+// One completed hour contains all leagues. Emulate market identifiers, not the
+// retired per-league/per-category search endpoints.
+function historyForLeagues(leagues) {
+  return { markets:Object.entries(leagues).flatMap(([league, quotes]) =>
+    historyBody(league,Object.entries(quotes).filter(([id])=>id!=='exalted').map(([id, price])=>[id,'exalted',1,price])).markets) };
+}
+module.exports={isOfficialExchangeRequest,historyBody,historyForLeagues};

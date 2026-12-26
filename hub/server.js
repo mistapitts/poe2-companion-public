@@ -1515,7 +1515,7 @@ function createLocalHubServer({
     const q = String(req.query.q || '').trim().slice(0, 100);
     if (!q) return res.json({ ok: true, league, query: '', totalMatches: 0, matchedCategories: 0, rates: [] });
     try {
-      const data = await currency.searchAll(league, q, { limit: 120 });
+      const data = await currency.searchAll(league, q, { limit: 120, forceRefresh: req.query.refresh === '1' });
       res.json({ ok: true, ...data });
     } catch (err) {
       res.status(502).json({ ok: false, error: err.message || 'Exchange history search failed', rates: [] });
