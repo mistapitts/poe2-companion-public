@@ -147,9 +147,16 @@ local function extractSkillScore(out, showsAverage)
     if num(values.AverageDamage, 0) <= 0 and num(values.AverageHit, 0) <= 0 and dot > 0 then
       return math.max(combined, dot), 0, false
     end
-    -- Respect PoB2's showAverage flag (e.g. Lightning Warp, Flameblast) and preserve CombinedAvg.
+    -- On showAverage skills, PoB2 sets CombinedDPS = AverageDamage! Never treat that alias as DPS.
+    -- Score real rate-based DPS (TotalDPS + TotalDotDPS >= 1 with Speed >= 0.001) so cast/attack speed
+    -- scales accurately (e.g. Lightning Warp, Rolling Slam, Viper Strike); otherwise preserve CombinedAvg
+    -- and label Avg Hit (e.g. Flameblast or zero-speed triggered skills).
     if averageMode then
-      return 0, hit > 0 and hit or combinedAvg, true
+      local rateDps = hitDps + dot
+      if rateDps >= 1.0 and num(values.Speed, 0) >= 0.001 then
+        return rateDps, (hit > 0 and hit or combinedAvg), false
+      end
+      return 0, (hit > 0 and hit or combinedAvg), true
     end
     -- CombinedDPS already includes DoT in DPS mode; never add the DoT again.
     local dps = combined > 0 and math.max(combined, dot) or hitDps + dot

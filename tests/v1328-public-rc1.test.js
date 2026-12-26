@@ -248,8 +248,10 @@ test('public headless PoB2 obtains a real saved-build stat without launching its
     const whatIf = await engine.simulateItem(burn, { slot: 'Ring 1', itemText: ring });
     assert.ok(whatIf.ok && whatIf.dpsDeltaPct > 0, JSON.stringify(whatIf));
     const warp = await snapshot(buildXml({ groups: [{ gems: [['Lightning Warp', 18]] }] }), 'What is my Lightning Warp damage?');
-    assert.equal(warp?.primaryMetricLabel, 'Avg Hit', JSON.stringify(warp));
-    assert.doesNotMatch(snapshotText(warp), /\bDPS:/);
+    assert.ok(warp?.combinedDps > 0 && warp?.averageDamage > 0, JSON.stringify(warp));
+    assert.notEqual(warp?.primaryMetricLabel, 'Avg Hit', JSON.stringify(warp));
+    assert.match(snapshotText(warp), /\bDPS:/);
+    assert.match(snapshotText(warp), /\bAverage hit:/);
     const jewel = 'Rarity: UNIQUE\nThe Adorned\nDiamond\nLimited to: 1\nImplicits: 0\nCorrupted';
     // Two connected paths from the Sorceress start. PoB drops disconnected allocated nodes.
     const nodes = [44871, 56216, 9485, 60685, 1826, 39037, 11672, 40783, 15358, 10320, 14548, 3443, 55180, 28544,

@@ -350,3 +350,44 @@ test('v1.3.37 RC2 Astra P3-10: unavailable Set 3 fallback reports actual measure
   const sparkEntry = snap.perSkill.find((s) => s.skillName === 'Spark');
   assert.ok(sparkEntry && /not enabled on weapon set 2/i.test(sparkEntry.unavailableReason), JSON.stringify(sparkEntry));
 });
+
+test('v1.3.37 RC2 showAverage rate-based DPS vs Flameblast Avg Hit contract', () => {
+  const luaSrc = fs.readFileSync(path.join(ROOT, 'overlay/pob-headless/pob_worker.lua'), 'utf8');
+  const m = /local function extractSkillScore\(out, showsAverage\)[\s\S]*?return \{ rawDps = rawDps, rawAvg = rawAvg, averageMode = averageMode \}\s*end/.exec(luaSrc);
+  assert.ok(m, 'extractSkillScore found in pob_worker.lua');
+  const body = m[0];
+  assert.match(body, /local rateDps = hitDps \+ dot/);
+  assert.match(body, /rateDps >= 1\.0 and num\(values\.Speed, 0\) >= 0\.001/);
+  assert.match(body, /return rateDps, \(hit > 0 and hit or combinedAvg\), false/);
+  assert.match(body, /return 0, \(hit > 0 and hit or combinedAvg\), true/);
+
+  // Simulate exact branch logic for both cases requested in RC2 spec
+  const evalRead = (values, averageMode) => {
+    const num = (v, fb = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+    const combined = num(values.CombinedDPS, 0);
+    const combinedAvg = num(values.CombinedAvg, 0);
+    let hit = Math.max(num(values.AverageDamage, 0), averageMode ? combinedAvg : 0);
+    if (hit <= 0) hit = num(values.AverageHit, 0);
+    const hitDps = num(values.TotalDPS, 0);
+    const dot = num(values.TotalDotDPS, 0);
+    if (averageMode) {
+      const rateDps = hitDps + dot;
+      if (rateDps >= 1.0 && num(values.Speed, 0) >= 0.001) {
+        return { rawDps: rateDps, rawAvg: hit > 0 ? hit : combinedAvg, averageMode: false };
+      }
+      return { rawDps: 0, rawAvg: hit > 0 ? hit : combinedAvg, averageMode: true };
+    }
+    const dps = combined > 0 ? Math.max(combined, dot) : hitDps + dot;
+    return dps >= 1.0
+      ? { rawDps: dps, rawAvg: hit, averageMode: false }
+      : { rawDps: 0, rawAvg: hit > 0 ? hit : combinedAvg, averageMode: true };
+  };
+
+  // Case 1: Lightning Warp / cast-speed-scaled showAverage skill
+  const lw = evalRead({ TotalDPS: 911.3, Speed: 1.5, AverageDamage: 574.2 }, true);
+  assert.deepEqual(lw, { rawDps: 911.3, rawAvg: 574.2, averageMode: false });
+
+  // Case 2: Flameblast / zero-rate showAverage skill (CombinedDPS aliases AverageDamage)
+  const fb = evalRead({ TotalDPS: 0, CombinedDPS: 550.4, CombinedAvg: 731.4, AverageDamage: 550.4, Speed: 0 }, true);
+  assert.deepEqual(fb, { rawDps: 0, rawAvg: 731.4, averageMode: true });
+});
