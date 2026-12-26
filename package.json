@@ -34,7 +34,6 @@
       "output": "dist"
     },
     "files": [
-      "!tests/holdout/**",
       "overlay/**/*",
       "hub/**/*",
       "kb/**/*",

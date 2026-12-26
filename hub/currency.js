@@ -268,6 +268,7 @@ class CurrencyRatesClient {
           variant:String(row.variant||'').slice(0,120), detailsId:String(row.detailsId||'').slice(0,140),
           rarity:row.rarity, listingCount:Number.isFinite(row.listingCount)?row.listingCount:null,
           primaryValue:row.primaryValue, primaryCurrency:native, exactNativeValue:row.primaryValue, nativeCurrency:native, currency:native,
+          originalCurrency:native, originalValue:row.primaryValue,
           exaltedValue:quote, exactExaltedValue:quote,
           divineValue:native==='divine'?row.primaryValue:(quote!==null && divineRate?quote/divineRate:null) };
       });
@@ -294,7 +295,7 @@ class CurrencyRatesClient {
         source:'GGG Currency Exchange History', pricePrimaryCurrency:result.rates.length?'exalted':null, exaltedConversionVerified:result.rates.length>0,
         updatedAt:new Date((result.hour+3600)*1000).toISOString(), historyHour:result.hour };
     } catch {
-      return { ...base, unavailable:true, source:'offline-fallback',
+      return { ...base, unavailable:true, verified:false, source:'offline-fallback',
         error:'Finished exchange prices are not available right now. Try again later or check the official trade site.' };
     }
   }

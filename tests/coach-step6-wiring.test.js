@@ -82,7 +82,7 @@ test('sealed harness masks answer-bearing cards, detects accidental source reuse
 });
 test('shipping pack excludes benchmark inputs and preserves the worker restore contract',()=>{
   const pkg=require('../package.json');
-  assert.ok(pkg.build.files.includes('!tests/holdout/**'));
+  assert.ok(!pkg.build.files.some(p=>/^tests(?:\/|$)/.test(String(p))));
   const worker=fs.readFileSync(path.join(root,'overlay/pob-headless/pob_worker.lua'),'utf8');
   assert.doesNotMatch(worker,/^local coach(?:Synergy|Pack)\b/m);
   assert.match(worker,/_G\.__coachSynergyState/);
