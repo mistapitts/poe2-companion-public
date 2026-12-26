@@ -291,8 +291,13 @@
       if (banner) {
         if (running) {
           banner.classList.remove('hidden');
-          banner.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span><strong>Upgrade Shopper Running:</strong> ${esc(longText)}</span><button type="button" id="build-shopper-cancel-btn" class="btn btn-secondary btn-sm" style="margin-left:auto;">⏹ Cancel</button>`;
-          banner.querySelector('#build-shopper-cancel-btn')?.addEventListener('click', handleCancelShopper);
+          let textSpan = banner.querySelector?.('#shopper-generating-banner-text');
+          if (!textSpan || !banner.querySelector?.('#build-shopper-cancel-btn')) {
+            banner.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span><strong>Upgrade Shopper Running:</strong> <span id="shopper-generating-banner-text"></span></span><button type="button" id="build-shopper-cancel-btn" class="btn btn-secondary btn-sm" style="margin-left:auto;">⏹ Cancel</button>`;
+            banner.querySelector?.('#build-shopper-cancel-btn')?.addEventListener('click', handleCancelShopper);
+            textSpan = banner.querySelector?.('#shopper-generating-banner-text');
+          }
+          if (textSpan) textSpan.textContent = longText;
         } else {
           banner.classList.add('hidden');
           banner.textContent = '';
@@ -1205,12 +1210,38 @@
         bState.unsavedChats.set(expectedCharacter, [...unsaved, ...(bState.unsavedChats.get(expectedCharacter) || [])]);
         if (bState.memory && bState.build?.characterName === expectedCharacter) bState.memory = withUnsavedChat(bState.memory);
       };
+      const pendingPrefs = bState.pendingManualPrefs && typeof bState.pendingManualPrefs === 'object'
+        ? bState.pendingManualPrefs
+        : null;
+      const mergedPendingKeys = [];
+      let mergedPlaystyle = patch.playstyle;
+      if (pendingPrefs && !Object.hasOwn(patch, 'goalUpdate')) {
+        const allowGoalKeys = !bState.memory?.coreProfile?.intakeCompleted;
+        const retryEntries = Object.entries(pendingPrefs).filter(([k]) =>
+          allowGoalKeys || (k !== 'farmingGoal' && k !== 'buttonComfort'));
+        if (retryEntries.length) {
+          const basePlaystyle = (patch.playstyle && typeof patch.playstyle === 'object') ? { ...patch.playstyle } : {};
+          for (const [k, v] of retryEntries) {
+            if (!Object.hasOwn(basePlaystyle, k)) {
+              basePlaystyle[k] = v;
+              mergedPendingKeys.push(k);
+            }
+          }
+          if (mergedPendingKeys.length) mergedPlaystyle = basePlaystyle;
+        }
+      }
+      const outgoingPatch = mergedPendingKeys.length ? { ...patch, playstyle: mergedPlaystyle } : patch;
       try {
-        const saved = await api.pobSaveMemory(expectedCharacter, { ...chatToo, ...patch });
+        const saved = await api.pobSaveMemory(expectedCharacter, { ...chatToo, ...outgoingPatch });
         // A change of goals that is refused saves nothing at all.
         if (!saved || typeof saved !== 'object' || saved.goalChange?.applied === false) keepUnsaved();
         if (!saved || typeof saved !== 'object') return false;
         if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
+        if (mergedPendingKeys.length && saved.goalChange?.applied !== false && bState.pendingManualPrefs === pendingPrefs) {
+          for (const k of mergedPendingKeys) {
+            if (Object.is(pendingPrefs[k], mergedPlaystyle[k])) delete pendingPrefs[k];
+          }
+        }
         const { goalChange, ...savedMemory } = saved;
         adoptSavedMemory(savedMemory, saveSeq);
         return goalChange ? { ...savedMemory, goalChange } : savedMemory;
@@ -1486,6 +1517,7 @@
       // Explicit dropdown changes update the shared profile and retire older completed goal decisions.
       // Before intake is completed, keep the existing unanswered/skipped intake status.
       const completed = bState.memory.coreProfile?.intakeCompleted;
+      const previousGoal = bState.playstyle.farmingGoal;
       const playstyle = {};
       if (Object.hasOwn(coreProfilePatch, 'targetContent')) playstyle.farmingGoal = coreProfilePatch.targetContent;
       if (Object.hasOwn(coreProfilePatch, 'buttonComfort')) playstyle.buttonComfort = coreProfilePatch.buttonComfort;
@@ -1507,12 +1539,20 @@
       if (completed && !saved.goalChange?.applied && saved.goalChange?.reason !== 'unchanged') {
         for (const k of Object.keys(playstyle)) delete pending[k];
         syncSavedGoalControls();
+        if (previousGoal !== bState.playstyle.farmingGoal) {
+          bumpCalcRev();
+          runLabAfterChange();
+        }
         renderCoachIntake();
         showToast('Character Goals', 'Could not apply that preference. Your saved goals were kept.');
         return false;
       }
       for (const k of Object.keys(playstyle)) delete pending[k];
       syncSavedGoalControls();
+      if (previousGoal !== bState.playstyle.farmingGoal) {
+        bumpCalcRev();
+        runLabAfterChange();
+      }
       if (!completed || saved.goalChange?.applied) goalUndo = null;
       if (intakeEditing && previousDraftMatches) {
         // A deliberate change in Build Guidance is reflected in an already-open goal editor.
@@ -2113,6 +2153,7 @@
       clearShopperPlan();
       bState.attachments = [];
       bState.freshnessConfirmedAt = 0;
+      bState.pendingManualPrefs = {};
       bState.playstyle = createDefaultPlaystyle();
       bState.targetBuildInput = '';
       bState.targetBuildLabel = '';
@@ -7048,6 +7089,7 @@
         activeIdentity = { name: nextName, confirmed };
         if (renamed) {
           importSessionGen += 1;
+          bState.pendingManualPrefs = {};
           setPasteIdentityQuestion(null);
         }
         syncPlaystyleControlsFromState();

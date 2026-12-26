@@ -697,6 +697,7 @@ class Pob2Bridge {
     this.statusMessage = '';
     this.statusTone = '';
     this.importedName = '';
+    this._memorySaveQueues = new Map();
     // What the clipboard held at the last look; null until it could be read once.
     this.lastClipboardSnapshot = null;
     this.lastClipSeq = null;
@@ -1199,15 +1200,27 @@ class Pob2Bridge {
   }
 
   saveCharacterMemoryAsync(requestedName = '', patch = {}) {
-    return withMemoryFileLockAsync(this.buildsDir, (assertLockOwned) => {
-      const prevVerify = this._activeMemoryLockVerify;
-      this._activeMemoryLockVerify = assertLockOwned;
-      try {
-        return this._saveCharacterMemoryLocked(requestedName, patch);
-      } finally {
-        this._activeMemoryLockVerify = prevVerify;
+    const characterKey = this._characterFile(this._currentName(requestedName) || 'Exile', '.memory.json').toLowerCase();
+    const prev = this._memorySaveQueues.get(characterKey) || Promise.resolve();
+    const next = prev.catch(() => {}).then(() =>
+      withMemoryFileLockAsync(this.buildsDir, (assertLockOwned) => {
+        const prevVerify = this._activeMemoryLockVerify;
+        this._activeMemoryLockVerify = assertLockOwned;
+        try {
+          return this._saveCharacterMemoryLocked(requestedName, patch);
+        } finally {
+          this._activeMemoryLockVerify = prevVerify;
+        }
+      })
+    );
+    this._memorySaveQueues.set(characterKey, next);
+    const cleanup = () => {
+      if (this._memorySaveQueues.get(characterKey) === next) {
+        this._memorySaveQueues.delete(characterKey);
       }
-    });
+    };
+    next.then(cleanup, cleanup);
+    return next;
   }
 
   _saveCharacterMemoryLocked(requestedName = '', patch = {}) {

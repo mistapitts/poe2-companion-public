@@ -238,7 +238,17 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
       pairResult.requestedWeaponSet = target.requestedSet;
       if (appliedSet === false) {
         pairResult.weaponSetApplied = false;
-        if (measuredSet) pairResult.measuredWeaponSet = measuredSet;
+        if (measuredSet) {
+          pairResult.measuredWeaponSet = measuredSet;
+          // Ensure a skill locked to another weapon set is never labeled as measured on `measuredSet`.
+          pairResult.perSkill = perSkill.map(entry => {
+            if (entry?.unavailableReason) return entry;
+            if (!isSkillEnabledOnWeaponSet(build, entry.skillName, measuredSet)) {
+              return { skillName: entry.skillName, unavailableReason: `not enabled on weapon set ${measuredSet}` };
+            }
+            return entry;
+          });
+        }
         pairResult.scenarioNote = measuredSet
           ? `Weapon set ${target.requestedSet} is not available on this build; showing weapon set ${measuredSet} numbers.`
           : `Weapon set ${target.requestedSet} is not available on this build; showing the saved setup numbers.`;

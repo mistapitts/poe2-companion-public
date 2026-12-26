@@ -611,7 +611,7 @@ test('Ch5B-2: Sanctification guard warns on contradictory Unique claim and stays
 });
 
 // ---------------------------------------------------------------------------
-// Part B1 (P2-1 & P3-2): Real headless PoB2 tests on PC 2 Windows
+// Part B1 (P2-1 & P3-2): Real headless PoB2 tests on Windows
 // ---------------------------------------------------------------------------
 
 const makePobXml = (groups, { level = 70 } = {}) => `<PathOfBuilding2>

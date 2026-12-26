@@ -4525,6 +4525,7 @@ local function queryPobData(req)
         end
       else
         weaponSetApplied = false
+        effectiveWeaponSet = activeWeaponSet
       end
     end
     local okStats, stats, measuredSkill, matchedTrigger = pcall(function()

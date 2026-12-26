@@ -289,7 +289,7 @@ test('Ch5C-2 (Astra RC3 P3-12): fake CAPTURE_PAUSE_OCR rejects mismatched foregr
 });
 
 // ---------------------------------------------------------------------------
-// 6. Upgrade Shopper Effort Parity & Cancel Button (Randy 2026-12-26)
+// 6. Upgrade Shopper Effort Parity & Cancel Button
 // ---------------------------------------------------------------------------
 
 test('Ch5C-2: Upgrade Shopper effort exposes Medium (Faster) and Extra High (Higher Precision) and wires Cancel end-to-end', () => {
@@ -300,10 +300,13 @@ test('Ch5C-2: Upgrade Shopper effort exposes Medium (Faster) and Extra High (Hig
 
   const advisor = fs.readFileSync(path.join(ROOT, 'overlay', 'renderer', 'build-advisor.js'), 'utf8');
   assert.match(advisor, /id="build-shopper-cancel-btn"/);
+  assert.match(advisor, /id="shopper-generating-banner-text"/);
   assert.match(advisor, /function handleCancelShopper\(\)/);
   assert.match(advisor, /stopListingChecks\(\);/);
   assert.match(advisor, /Upgrade Shopper cancelled\./);
   assert.match(advisor, /abortBuildRequests\('\/api\/build\/advise',\s*'\/api\/trade\/fetch-more'\)/);
+  assert.match(advisor, /const previousGoal = bState\.playstyle\.farmingGoal;\s*const playstyle = \{\};/);
+  assert.match(advisor, /bState\.pendingManualPrefs = \{\};/);
 
   const server = fs.readFileSync(path.join(ROOT, 'hub', 'server.js'), 'utf8');
   assert.match(server, /parseTargetBuildInput\(targetBuildInput\)[\s\S]{0,120}signal\.throwIfAborted\(\)/);
@@ -312,11 +315,89 @@ test('Ch5C-2: Upgrade Shopper effort exposes Medium (Faster) and Extra High (Hig
 });
 
 // ---------------------------------------------------------------------------
-// 7. Real Headless PoB2 0.27.0 Regression Tests (PC 2 Windows only)
+// 7. RC2 Regression Tests (ordering, Set 3 consistency, Sanctification)
+// ---------------------------------------------------------------------------
+
+test('Ch5C-2 RC2: saveCharacterMemoryAsync serializes concurrent saves per character in submission order', { timeout: 10000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe2-v1336-async-order-'));
+  try {
+    const bridge = new Pob2Bridge({ userDataDir: dir });
+    const p1 = bridge.saveCharacterMemoryAsync('OrderHero', { playstyle: { farmingGoal: 'mapping', buttonComfort: 'chill' } });
+    const p2 = bridge.saveCharacterMemoryAsync('OrderHero', { playstyle: { farmingGoal: 'bossing' } });
+    const p3 = bridge.saveCharacterMemoryAsync('OrderHero', { playstyle: { waystoneTier: 't16+' } });
+    await Promise.all([p1, p2, p3]);
+    const loaded = bridge.loadCharacterMemory('OrderHero');
+    assert.equal(loaded.playstyle.farmingGoal, 'bossing');
+    assert.equal(loaded.playstyle.buttonComfort, 'chill');
+    assert.equal(loaded.playstyle.waystoneTier, 't16+');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Ch5C-2 RC2: unavailable Set 3 keeps two-skill fallback consistent with measuredWeaponSet', async () => {
+  const build = {
+    characterName: 'Set3PairHero',
+    rawXml: '<PathOfBuilding2/>',
+    skills: [
+      { index: 1, enabled: true, weaponSets: [1, 3], activeSkill: { name: 'Spark', enabled: true }, gems: [{ name: 'Spark', isSupport: false, enabled: true }] },
+      { index: 2, enabled: true, weaponSets: [1, 2, 3], activeSkill: { name: 'Comet', enabled: true }, gems: [{ name: 'Comet', isSupport: false, enabled: true }] },
+    ],
+  };
+  const deps = {
+    getConfig: () => ({ askAiUsePob: true, slimMode: false }),
+    loadBuild: () => build,
+    getBuildSettings: () => ({}),
+    engine: {
+      getAvailability: () => ({ available: true }),
+      queryPobData: async (_xml, opts) => ({
+        ok: true,
+        measuredSkill: opts.exactSkill,
+        activeWeaponSet: 2,
+        weaponSetCount: 2,
+        weaponSetApplied: false,
+        stats: { combinedDps: opts.exactSkill === 'Comet' ? 648.6 : 123.7 },
+      }),
+    },
+  };
+  const res = await askSnapshot({ question: 'What is my DPS from Spark and Comet on weapon set 3?', characterName: 'Set3PairHero' }, deps);
+  assert.equal(res.weaponSetApplied, false);
+  assert.equal(res.measuredWeaponSet, 2);
+  assert.equal(snapshotText(res), 'Spark: not enabled on weapon set 2; Comet DPS: 648.6 (Weapon set 3 is not available on this build; showing weapon set 2 numbers.)');
+});
+
+test('Ch5C-2 RC2: Sanctification catches pronoun-led positive claims and stays quiet on Rare-only exclusions', () => {
+  const q = 'Can I use Omen of Sanctification on my Unique bow?';
+  const itemText = 'Rarity: Unique\nWidowhail\nCrude Bow';
+
+  for (const bad of [
+    'It works on Widowhail.',
+    'It works on Rares and Uniques.',
+  ]) {
+    const res = guardAnswer({ answer: bad, summary: bad }, q, itemText);
+    assert.match(res.answer, /Do not use the Omen/i, `expected warning for: ${bad}`);
+    assert.match(res.summary, /Do not use the Omen/i, `expected guarded summary for: ${bad}`);
+  }
+
+  for (const good of [
+    'Unique items are ineligible, but this omen works on Rares, except Uniques.',
+    'Unique items are ineligible, but it works on Rare items and cannot be used on Unique or Magic items.',
+    'The Omen only affects Rares, but it can be used with a Divine Orb.',
+    'This omen works on Rares, not Uniques.',
+    'This omen works on both Rare rings and Rare amulets, not Uniques.',
+  ]) {
+    const res = guardAnswer({ answer: good, summary: good }, q, itemText);
+    assert.doesNotMatch(res.answer, /Do not use the Omen/i, `did NOT expect warning for: ${good}`);
+    assert.equal(res.summary, good, `summary should stay intact for: ${good}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 8. Real Headless PoB2 0.27.0 Regression Tests (Windows only)
 // ---------------------------------------------------------------------------
 
 test('Ch5C-2: Real PoB2 0.27.0 duplicate-skill Weapon Set 2, unavailable Set 3, strict combined-trigger (group 3) non-escape, and Comet (CoC) (group 3)', { timeout: 180000 }, async (t) => {
-  if (process.platform !== 'win32') return t.skip('PoB2 Windows worker runs on PC 2.');
+  if (process.platform !== 'win32') return t.skip('PoB2 Windows worker runs on Windows.');
   const worker = new PatientPob2Engine();
   if (!worker.getAvailability().available) return t.skip('Local offline PoB2 fixture unavailable.');
   t.after(() => worker.stop());
@@ -366,6 +447,19 @@ Item Level: 70
   assert.equal(cometSet3.weaponSetApplied, false);
   assert.equal(cometSet3.activeWeaponSet, undefined);
   assert.equal(cometSet3.measuredWeaponSet, 1);
+
+  // Unavailable Set 3 while Set 2 is saved active must stay on Set 2 (never falling back to Set 1 Arc!)
+  const dupSet2SavedXml = dupWsXml.replace('<ItemSet id="1" weaponSet="1">', '<ItemSet id="1" weaponSet="2">');
+  const arcSet3WithSet2Saved = await askSnapshot({
+    question: 'What is my Arc DPS on weapon set 3?',
+    characterName: 'DupWsHero',
+  }, {
+    ...deps,
+    loadBuild: () => ({ characterName: 'DupWsHero', rawXml: dupSet2SavedXml }),
+  });
+  assert.equal(arcSet3WithSet2Saved.weaponSetApplied, false);
+  assert.equal(arcSet3WithSet2Saved.measuredWeaponSet, 2);
+  assert.ok(arcSet3WithSet2Saved.combinedDps > arcSet1.combinedDps * 5, `expected Set 3 fallback to stay on Set 2 Lv 20 Arc (${arcSet3WithSet2Saved.combinedDps}) >> Set 1 (${arcSet1.combinedDps})`);
 
   // Astra RC3 P2-5 + Opus RC3 P3-3 + Astra RC3 P3-7: Combined-trigger (group 3) non-escape & Comet (CoC) (group 3)
   const trigXml = `<?xml version="1.0" encoding="UTF-8"?>

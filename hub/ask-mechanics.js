@@ -145,29 +145,33 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const sentences = advice.replace(/\bTL;DR\b/gi, 'TLDR').split(/;[ \t]*|(?<=[.!?])[ \t]+|\r?\n/);
   const sanctification = /\bOmen of Sanctification\b/i;
   const differentOmen = /\bOmen of (?!Sanctification\b)[\w-]+/i;
+  const stripExclusions = text => String(text || '')
+    .split(/,\s*(?:not|never|except(?:\s+for)?|excluding)\b|\band\s+(?:cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t)\s+(?:be\s+used|work|apply)\b|\b(?:except(?:\s+for)?|excluding|rather\s+than|instead\s+of|but\s+(?:not|never|cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t))\b/i, 1)[0];
   const recommendsOmen = sentence => {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
     if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:works?|can be used)\s+on\b/i.test(line)) return { hit: true, text: line };
-    if (/^(?:yes[:, ]+)?(?:this|the)\s+omen\s+(?:works?|applies?|can be used)\s+on\b/i.test(line) &&
+    if (/^(?:yes[:, ]+)?(?:(?:this|the)\s+omen|(?:it|this|that))\s+(?:works?|applies?|can be used)\s+on\b/i.test(line) &&
         (sanctification.test(q) || sanctification.test(advice)) && !differentOmen.test(line)) {
       return { hit: true, text: line };
     }
     const butClause = /(?:,?\s*\bbut\b|\bhowever\b)([^.!?]{0,160})/i.exec(line);
     if (butClause && (sanctification.test(q) || sanctification.test(advice))) {
+      const beforeBut = line.slice(0, butClause.index);
       const rawClause = butClause[1];
       const recommendsInClause =
         /\b(?:this|the|it)\s+(?:omen\s+)?(?:still\s+)?(?:works?|applies?|can\s+be\s+used)\b/i.test(rawClause) ||
         /\b(?:use|apply|try|activate|spend)\s+(?:the\s+|this\s+)?omen(?:\s+of\s+sanctification)?\b/i.test(rawClause);
       if (recommendsInClause) {
-        const positiveClause = rawClause
-          .split(/,\s*(?:not|never)\b|\b(?:rather than|instead of)\b/i, 1)[0];
+        const positiveClause = stripExclusions(rawClause);
+        const beforeIsRareOnly = /\bonly\s+(?:affects?|works?\s+on|applies?\s+to)\s+rares?\b|\brares?\s+only\b/i.test(beforeBut);
         const mentionsRare = /\brares?\b/i.test(positiveClause);
         const mentionsDisallowed = /\b(?:widowhail|uniques?|magic|normal|them|all\s+items|any\s+item)\b/i.test(positiveClause) ||
           (/\bboth\b/i.test(positiveClause) && !/\bboth\s+(?:armou?r|weapons?|rings?|amulets?|belts?|gloves?|boots?|helm(?:et)?s?|rares?)\b/i.test(positiveClause));
-        if (!mentionsRare || mentionsDisallowed) return { hit: true, text: positiveClause };
+        if (mentionsDisallowed) return { hit: true, text: positiveClause };
+        if (beforeIsRareOnly) return null;
+        if (!mentionsRare) return { hit: true, text: positiveClause };
       }
     }
-    if (/^(?:yes[:, ]+)(?:it|this|that)\s+(?:works|can be used)\s+on\b/i.test(line) && sanctification.test(q) && !differentOmen.test(q)) return { hit: true, text: line };
     const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can|could)\s+(?:(?:safely|try)\s+)?|i(?:['’]d\s+| (?:would\s+)?(?:recommend|suggest|advise) (?:(?:that )?you )?| would\s+)))*(?:sanctify|us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
     if (!positive) return null;
     // Reject only genuine negative verdicts about using the Omen itself (not unrelated clauses like "is not a problem" or "does not brick it").
@@ -192,7 +196,7 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const rarity = explicit || (!otherRarity.test(question) && /\b(?:my|this|the)\s+rare\s+(?!only)/i.test(question) ? 'rare' : '');
   const plainAdvice = advice.replace(/[*_\x60]/g, '');
   const specificIneligible = otherRarity.test(q) || /\bwidowhail\b/i.test(q + ' ' + plainAdvice);
-  const rareOnly = /\b(?:(?:only\s+)?on (?:a |an |the |your |any )?(?:(?:corrupted|sanctified|crafted|eligible|good|decent|high[- ]ilvl|finished)\s+)*rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?)\b/i;
+  const rareOnly = /\b(?:(?:only\s+)?on (?:a |an |the |your |any |both |only )?(?:(?:corrupted|sanctified|crafted|eligible|good|decent|high[- ]ilvl|finished)\s+)*(?:rares?|rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?)(?: only)?|the item (?:is|must be|needs to be) rare|(?:only |requires (?:a )?)rare (?:item|gear|chest|bow|ring|amulet|belt|gloves?|boots?|helm(?:et)?|armou?r|body armour|shield|focus|quiver|weapon|wand|staff|sceptre|mace|sword|axe|spear|crossbow|quarterstaff)s?(?: only)?)\b/i;
   const conditionalOnRare = !specificIneligible && (!explicit || explicit === 'rare') && rareOnly.test(plainAdvice);
   const safeRarityCollocation = /\b(?:normal\s+(?:crafting|currency|hits?|attacks?|damage|mode|play|maps?|mobs?|monsters?|speed|version|rolls?|stats?|setup|use|way|method|route|path|boss(?:es)?|packs?|clear|tier|difficulty)|magic\s+(?:find|damage))\b/gi;
   let recommendsWrongBase = false;
@@ -201,8 +205,8 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     const rec = recommendsOmen(sentence);
     if (!rec) continue;
     const plainSentence = rec.text;
-    const positiveAdvice = plainSentence
-      .split(/,\s*(?:not|never|while|and not)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\s+(?:—|–|--)\s+(?=[^.!?]*\b(?:ineligible|not eligible|cannot|can['’]t|does not|doesn['’]t|will not|won['’]t|do not|don['’]t|not work|excluded)\b)|\b(?:and not|while|but\s+(?:not|never|does not|doesn['’]t|will not|won['’]t|cannot|can['’]t|is not|are not|isn['’]t|aren['’]t)|instead of|rather than|never|because|since|whereas)\b/i, 1)[0];
+    const positiveAdvice = stripExclusions(plainSentence
+      .split(/,\s*(?:while|and not)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\s+(?:—|–|--)\s+(?=[^.!?]*\b(?:ineligible|not eligible|cannot|can['’]t|does not|doesn['’]t|will not|won['’]t|do not|don['’]t|not work|excluded)\b)|\b(?:and not|while|never|because|since|whereas)\b/i, 1)[0]);
     const rarityCheckText = positiveAdvice.replace(safeRarityCollocation, ' ');
     if (/\bwidowhail\b|\b(?:uniques?|magic|normal)\b/i.test(rarityCheckText)) recommendsWrongBase = true;
     else if (!rareOnly.test(positiveAdvice) && !conditionalOnRare) missingRareCheck = true;
