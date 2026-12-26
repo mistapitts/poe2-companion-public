@@ -4,7 +4,7 @@ const version=require('../../package.json').version;
 const UA='PoE2Companion/'+version+' (contact: https://github.com/mistapitts/poe2-companion-public)';
 function isOfficialExchangeRequest(input,options){
   const url=new URL(String(input?.url || input));
-  if(url.origin!=='https://api.pathofexile.com'||!/^\/currency-exchange\/poe2\/\d+$/.test(url.pathname))return false;
+  if(url.origin!=='https://web.poecdn.com'||!/^\/api\/currency-exchange\/poe2\/\d+$/.test(url.pathname))return false;
   const headers=new Headers(options?.headers || input?.headers);
   assert.equal(headers.get('user-agent'),UA);
   assert.equal(headers.get('authorization'),null);

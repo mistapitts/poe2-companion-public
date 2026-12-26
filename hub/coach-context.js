@@ -80,7 +80,13 @@ function findCoachSynergies(results) {
   });
 }
 const findCoachSynergy = results => findCoachSynergies(results)[0] || null;
-const characterLabel = value => clean(typeof value === 'string' ? value : value?.name || value?.characterName);
+const characterLabel = value => clean(typeof value === 'string' ? value : value?.characterName || value?.name);
+const groupIndex = value => {
+  if (typeof value!=='number' && !(typeof value==='string' && /^\d+$/.test(value.trim()))) return null;
+  const group=Number(value);
+  return Number.isSafeInteger(group) && group>=1 && group<=100 ? group : null;
+};
+const rawPct = value => finite(value) && Math.abs(value)<100000;
 function activeSourcesForBuild(build) {
   const names = [];
   const append = value => {
@@ -98,7 +104,8 @@ function activeSourcesForBuild(build) {
     append(item); append(item.baseType); append(item.anointment || item.anoint || item.anointedPassive);
   }
   for (const group of array(build?.skills)) {
-    if (group?.enabled===false || group?.active===false) continue;
+    if (group?.enabled===false || group?.active===false || group?.weaponSetActive===false ||
+        (Array.isArray(group?.weaponSets) && group.weaponSets.length && !group.weaponSets.map(Number).includes(activeSet))) continue;
     for (const gem of [group?.activeSkill,...array(group?.gems),...array(group?.supports)]) {
       if (gem?.enabled!==false && gem?.active!==false) append(gem);
     }
@@ -132,14 +139,19 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
   const out=[];
   const kept = new Set(normalizeHabitNotes(habitNotes).filter(x=>x.status==='active').map(x=>nameKey(x.entityName)));
   const related = array(scan.wokeUp).slice(0,32);
-  const alternatives = [...array(pobLab?.nextPassives), ...array(scan.unconditionalAlternatives)].filter(row=>row?.unconditional===true && row.metricLabel!=='Avg Hit' && finite(row?.dpsDeltaPct) && finite(row?.points) && row.points>0)
-    .sort((a,b)=>b.dpsDeltaPct/b.points-a.dpsDeltaPct/a.points);
+  const measuredGroup=groupIndex(scan.socketGroupIndex);
+  const inGroup=row=>measuredGroup===null || (groupIndex(row?.socketGroupIndex) ?? groupIndex(pobLab?.socketGroupIndex))===measuredGroup;
+  const gain=row=>rawPct(row?.rawDpsDeltaPct) ? row.rawDpsDeltaPct : row?.dpsDeltaPct;
+  const alternatives = [...array(pobLab?.nextPassives).filter(inGroup), ...array(scan.unconditionalAlternatives)]
+    .filter(row=>row?.unconditional===true && row.metricLabel!=='Avg Hit' && rawPct(gain(row)) && finite(row?.points) && row.points>0)
+    .sort((a,b)=>gain(b)/b.points-gain(a)/a.points);
   let shown=0;
   for (const row of related) {
     if (shown>=4) break;
     const node=clean(row?.node);
     const metrics = {dps:'damage',avgHit:'average hit',weakestMaxHit:'weakest maximum hit',minionLife:'minion life',minionLimit:'minion limit'};
-    const metric = Object.keys(metrics).filter(key=>finite(finitePct(row?.deltaOn?.[key])) && finite(finitePct(row?.deltaOff?.[key])))
+    const metric = Object.keys(metrics).filter(key=>!(key==='avgHit' && scan.baseline?.metricLabel==='DPS') &&
+      !(key==='dps' && scan.baseline?.metricLabel==='Avg Hit') && rawPct(row?.deltaOn?.[key]) && rawPct(row?.deltaOff?.[key]))
       .sort((a,b)=>Math.abs(row.deltaOn[b]-row.deltaOff[b])-Math.abs(row.deltaOn[a]-row.deltaOff[a]))[0];
     if(!node || !metric || kept.has(nameKey(node)) || !finite(row.points) || row.points<=0) continue;
     const on=finitePct(row.deltaOn[metric]), off=finitePct(row.deltaOff[metric]);
@@ -149,7 +161,7 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     out.push(node + ': '+fmt(off)+' '+metrics[metric]+' with the condition off; '+fmt(on)+' with '+label.replace(/\?$/,'')+at+'. Uptime is not measured.');
     const always = alternatives.find(pick=>(!pick.state || pick.state===row.state) && nameKey(pick.name)!==nameKey(node));
     if(always && metric==='dps' && row.active!==true) {
-      const result=solveBreakEven({gA:always.dpsDeltaPct,gCOn:on,gCOff:off,benchmarkCost:always.points,candidateCost:row.points,
+      const result=solveBreakEven({gA:gain(always),gCOn:row.deltaOn[metric],gCOff:row.deltaOff[metric],benchmarkCost:always.points,candidateCost:row.points,
         candidate:node,benchmark:clean(always.name),isConsumed:array(scan.states).some(value=>value?.switchId===row.state && value.consumed===true)});
       if (finite(result.breakEvenUptimePct) && result.status!=='always_wins') out.push('Compared with '+clean(always.name)+', break-even is '+result.breakEvenUptimePct+'% uptime. That is a threshold, not a guarantee.');
       const clip=formatClipCheck(result.clipCheckPrompt,clipContext);
@@ -172,7 +184,7 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
     out.push(clean(row.slot)+': '+clean(row.source)+' ('+fmt(finitePct(row.percent))+'). Isolated stat check, not a complete gear swap.');
   }
   const measuredMax = scan.baseline?.maxHit;
-  if (/\b(?:boss|pinnacle|dodge|one[- ]shot|defen[cs]e|surviv)\w*/i.test(question) && plain(measuredMax)) {
+  if (/\b(?:boss|pinnacle|dodge|one[- ]shot|defen[cs]e|surviv|red[- ]flash|unblockable|slam)\w*/i.test(question) && plain(measuredMax)) {
     const phrase = value => ' '+clean(value,400).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
     const q=phrase(question);
     const all=compareBossBenchmarks(pack,{maxHit:measuredMax});
@@ -180,8 +192,17 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
       q.includes(phrase(clean(row.name).replace(new RegExp('^'+String(row.encounter).replace(/[^a-z0-9 ]/gi,'')+'\\s+','i'),'')))));
     const byEncounter=all.filter(row=>row.encounter && q.includes(phrase(row.encounter)) ||
       row.name && q.includes(phrase(clean(row.name).split(/\s|:/)[0])));
-    const benchmark=(byMove.length ? byMove : byEncounter.length ? byEncounter :
-      all.filter(b=>b.dodgeMandatory || b.coversModel===false)).slice(0,3);
+    const requestsRed=/\b(?:red[- ]?flash|unblockable|slams?)\b/i.test(question);
+    const candidates=byMove.length ? byMove : byEncounter.length ? byEncounter :
+      all.filter(b=>requestsRed || b.dodgeMandatory || b.coversModel===false);
+    const red=candidates.filter(row=>row.redFlash===true);
+    const relevant=requestsRed && !byMove.length ? red : candidates;
+    const damage=Object.keys(measuredMax).find(type=>q.includes(phrase(type)));
+    const specific=damage ? relevant.filter(row=>row.damageType===damage ||
+      pack.bossBenchmarks.damageGroups?.[row.damageType]?.includes(damage)) : [];
+    const exactType=specific.filter(row=>row.damageType===damage);
+    const benchmark=(exactType.length ? exactType : specific.length ? specific : relevant).slice(0,3);
+    if (requestsRed && !benchmark.length) out.unshift('No modeled red-flash reference matched this encounter. Do not assume an ordinary hit is equivalent.');
     const show=value=>finite(value) ? String(Math.round(value)) : 'not available';
     const warnings=benchmark.map(row=>{
       const group=pack.bossBenchmarks.damageGroups?.[row.damageType];
@@ -196,8 +217,8 @@ function explainSynergy({question, pobLab, scan, habitNotes, clipContext}) {
       if(clip && !out.includes(clip))out.push(clip);
     }
   }
-  if(scan.truncated===true)out.push('The check ended early at its time limit. Missing results do not mean zero effect.');
-  if(scan.payloadCompacted===true)out.push('The check includes the highest-ranked results. Omitted results are not zero.');
+  if(scan.truncated===true)out.unshift('The check ended early at its time limit. Missing results do not mean zero effect.');
+  if(scan.payloadCompacted===true)out.unshift('The check includes the highest-ranked results. Omitted results are not zero.');
   return out;
 }
 
@@ -207,8 +228,12 @@ function formatVerifiedCoachSimContext({verifiedRequests, simulationResults, ...
     if (request?.kind!=='synergy') return [];
     const result=submitted[i];
     const label=String(request.label || request.queryType || request.kind).slice(0,80);
-    const accepted=result?.kind==='synergy' && result.label===label && result.ok===true && result.stateRestored===true;
-    return [accepted ? compactCoachScan({...result,character:characterLabel(context.build)}) : {ok:false}];
+    const requested=groupIndex(request.skillGroupIndex ?? request.socketGroupIndex);
+    const measured=groupIndex(result?.socketGroupIndex);
+    const accepted=result?.kind==='synergy' && result.label===label && result.ok===true && result.stateRestored===true &&
+      (requested===null || measured===requested);
+    const owner=characterLabel(result?.character) ? result.character : characterLabel(context.build);
+    return [accepted ? compactCoachScan({...result,character:owner,socketGroupIndex:measured ?? undefined}) : {ok:false}];
   });
   return [formatCoachContext({...context,synergyScan:verified,clipContext:'no_builtin_clip_control'}),
     verified.some(row=>row.ok!==true) ? 'A requested local synergy check did not finish. Do not infer results from the missing check.' : '']

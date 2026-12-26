@@ -8,9 +8,16 @@
     return '';
   }
 
-  async function refreshCharacterSheet({ build, getStatus, refresh, fallback, onStatus = () => {}, onError = () => {}, current = () => true }) {
+  async function refreshCharacterSheet({ build, getStatus, refresh, fallback, guidedRefresh, onStatus = () => {}, onError = () => {}, current = () => true }) {
     const fail = message => { onStatus(message); onError(message); };
     try {
+      if (typeof guidedRefresh === 'function') {
+        if (!current()) return {ok:false,stale:true};
+        const result=await guidedRefresh();
+        if (!current()) return {ok:false,stale:true};
+        if (result?.ok===false && !result.cancelled) fail(result.error || 'Could not start the guided Path of Building 2 update.');
+        return result;
+      }
       const status = typeof getStatus === 'function' ? await getStatus(build?.characterName || '') : { ok:true, installed:true };
       if (!current()) return { ok:false, stale:true };
       const reason = refreshPrerequisite(build,status,refresh);

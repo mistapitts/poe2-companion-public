@@ -171,7 +171,7 @@
       if (req[field]?.length > max) return `One calculation takes at most ${max} ${name}.`;
     }
     if (!isMissing(req.configOverrides) && !switches?.validate(req.configOverrides)) return 'A combat setting for this calculation is not supported.';
-    if (normalizeKind(req.kind) === 'synergy' && !validSynergy(req)) return 'A synergy check takes only the selected skill group.';
+    if (normalizeKind(req.kind) === 'synergy' && !validSynergy(raw)) return 'A synergy check takes only the selected skill group.';
     const gemChanges = req.gemChanges || [];
     for (const [name, entry] of [['The calculation', req], ...gemChanges.map((change, i) => [`Gem change ${i + 1}`, change])]) {
       const badGroup = isPlainObject(entry) ? findBadGroupIndex(entry) : undefined;
@@ -194,8 +194,12 @@
 
   function validSynergy(req) {
     const allowed = ['kind','label','skillGroupIndex','socketGroupIndex'];
-    return Object.keys(req).every(k => allowed.includes(k)) &&
-      (req.skillGroupIndex == null || (Number.isSafeInteger(Number(req.skillGroupIndex)) && +req.skillGroupIndex >= 1 && +req.skillGroupIndex <= 100));
+    if (!Object.keys(req).every(k => allowed.includes(k))) return false;
+    const targets=['skillGroupIndex','socketGroupIndex'].filter(k=>!isMissing(req[k])).map(k=>{
+      const value=req[k];
+      return typeof value==='number' || (typeof value==='string' && /^\d+$/.test(value.trim())) ? normalizeGroupIndex(value) : null;
+    });
+    return targets.every(group=>Number.isSafeInteger(group) && group>=1 && group<=100) && new Set(targets).size<=1;
   }
   function isValidCoachSimRequest(raw) {
     if (!isPlainObject(raw)) return false;
@@ -203,7 +207,7 @@
     // A missing kind means "whatif"; any other unknown kind is rejected.
     const kind = kindFor(sr);
     if (!kind) return false;
-    if (kind === 'synergy') return validSynergy(sr);
+    if (kind === 'synergy') return validSynergy(raw);
     if (kind === 'history') return Boolean(text(sr.query));
     if (kind === 'query') return Boolean(normalizeQueryType(sr.queryType));
     const validItems = Array.isArray(sr.items) && sr.items.length > 0 && sr.items.every(isValidItemEntry);
@@ -232,7 +236,7 @@
     const dropped = [];
     for (const sr of list) {
       const kind = isPlainObject(sr) ? kindFor(sr) : '';
-      const problem = ['item', 'bundle', 'whatif'].includes(kind) ? findSimProblem(sr) : '';
+      const problem = ['item', 'bundle', 'whatif', 'synergy'].includes(kind) ? findSimProblem(sr) : '';
       if (!problem && isValidCoachSimRequest(sr)) usable.push({ ...withLists(sr), kind });
       else dropped.push({ label: labelOf(sr), reason: problem || 'Not calculated: the request was incomplete.' });
     }

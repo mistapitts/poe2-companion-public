@@ -5508,12 +5508,12 @@
       if (bState.loadingChat || clearChatInFlight) {
         return { ok: false, busy: true, reply: 'Build Coach is already working on your previous question — give it a moment!', modelLabel: 'Build Coach' };
       }
+      const mismatch = answeringFor && findAnswerMismatch(answeringFor);
+      if (mismatch) return { ok: false, reply: mismatch, modelLabel: 'Build Coach' };
       if (['coach','ask'].includes(source) && window.POE2_COACH_HABITS?.operationFromExplicitText?.(q)) {
         const localHabitReply = await tryPlayerHabitCommand(q);
         if (localHabitReply) return localHabitReply;
       }
-      const mismatch = answeringFor && findAnswerMismatch(answeringFor);
-      if (mismatch) return { ok: false, reply: mismatch, modelLabel: 'Build Coach' };
 
       const sendBtn = $('build-ask-send-btn');
       // Pin ALL turn state synchronously BEFORE any await so mid-turn character switches never mix data!
@@ -6307,18 +6307,19 @@
 
     let characterRefreshPending = false;
     async function updateCharacterSheet(button) {
-      if (characterRefreshPending) return;
+      if (characterRefreshPending || (typeof button?.getAttribute === 'function' && button.getAttribute('aria-busy') === 'true')) return;
       const owner = bState.build;
       const originalLabel = button?.textContent;
       const service = window.poe2PobImport;
+      const activeName = getActiveCharHint();
+      const guidedRefresh = !service && typeof api.pobSmartAction === 'function' ? () => api.pobSmartAction(activeName) : null;
       const fallback = () => {
         $('build-paste-box')?.classList.remove('hidden');
         $('build-paste-input')?.focus();
         showToast('Update Character Sheet', 'Import a new Path of Building 2 export to update this character.');
       };
-      if (!window.POE2_CHARACTER_REFRESH) return fallback();
       characterRefreshPending = true;
-      if (button) button.setAttribute('aria-busy', 'true');
+      button?.setAttribute?.('aria-busy', 'true');
       const onStatus = message => {
         const status = $('build-pob-progress');
         if (status) { status.textContent = message; status.classList.remove('hidden'); }
@@ -6326,15 +6327,19 @@
         else if (!/^Could not/i.test(message)) showToast('Update Character Sheet', message);
       };
       try {
+        if (!window.POE2_CHARACTER_REFRESH) return guidedRefresh ? await guidedRefresh() : fallback();
         return await window.POE2_CHARACTER_REFRESH.refreshCharacterSheet({
-          build: owner, getStatus: service?.getStatus, refresh: service?.importLiveCharacter,
+          build: owner, getStatus: service?.getStatus, refresh: service?.importLiveCharacter, guidedRefresh,
           fallback, onStatus, onError: message=>showToast('Update Character Sheet',message),
           current: () => bState.build?.characterName === owner?.characterName &&
-            bState.build?.memoryId === owner?.memoryId,
+            bState.build?.memoryId === owner?.memoryId && activeName === getActiveCharHint(),
         });
+      } catch {
+        showToast('Update Character Sheet','Could not start the guided Path of Building 2 update. Try again or paste a build export.');
+        return {ok:false};
       } finally {
         characterRefreshPending = false;
-        if (button) { button.removeAttribute('aria-busy'); button.textContent = originalLabel; }
+        if (button) { button.removeAttribute?.('aria-busy'); button.textContent = originalLabel; }
       }
     }
 

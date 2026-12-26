@@ -21,7 +21,8 @@ const numericMap = value => {
   return entries.length ? Object.fromEntries(entries) : undefined;
 };
 function stats(value) {
-  return { ...pick(value,['dps','avgHit','duration','cooldown']), ...pick(value,['maxHit','avoidance','recovery','control','minion'],numericMap) };
+  return { ...pick(value,['dps','avgHit','duration','cooldown']), ...pick(value,['metricLabel'],label),
+    ...pick(value,['maxHit','avoidance','recovery','control','minion'],numericMap) };
 }
 const delta = value => ({...pick(value,['dps','avgHit','weakestMaxHit','minionLife','minionLimit','duration','cooldown','block']),
   ...pick(value,['maxHit'],numericMap)});
@@ -40,7 +41,7 @@ const project = {
   states: row=>({ ...pick(row,['switchId','status'],label), ...pick(row,['consumed','triggerCheck'],bool) }),
   secondary: row=>({ ...pick(row,['index']), stats:stats(row?.stats) }),
   stacks: row=>({ ...pick(row,['family','scope'],label), ...pick(row,['total','cooldown','overlap','durationSensitivity']) }),
-  unconditionalAlternatives: row=>({ ...pick(row,['name','state','metricLabel'],label), ...pick(row,['points','dpsDeltaPct']),
+  unconditionalAlternatives: row=>({ ...pick(row,['name','state','metricLabel'],label), ...pick(row,['points','dpsDeltaPct','socketGroupIndex']),
     ...pick(row,['unconditional'],bool) }),
   limitations: value=>label(value,130),
 };
@@ -57,7 +58,8 @@ function compactCoachScan(scan,maxBytes=13500) {
     ...(scan?.stateRestored===true ? {stateRestored:true} : {}),
     ...pick(scan,['budgetMsUsed']), ...pick(scan,['truncated','stateRestoreFailed'],bool),
     error:label(scan?.error,180) || 'The local synergy check did not finish with its original state restored.'};
-  const out={ok:true,stateRestored:true, ...pick(scan,['budgetMsUsed']), ...pick(scan,['truncated'],bool), baseline:stats(scan.baseline)};
+  const out={ok:true,stateRestored:true, ...pick(scan,['budgetMsUsed','socketGroupIndex']),
+    ...pick(scan,['truncated','payloadCompacted'],bool), baseline:stats(scan.baseline)};
   if (typeof scan.character === 'string') out.character=label(scan.character);
   else if (object(scan.character)) out.character={ ...pick(scan.character,['name','characterName','class','ascendancy','league'],label), ...pick(scan.character,['level']) };
   for (const [key,limit] of Object.entries(collections)) {

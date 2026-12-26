@@ -69,17 +69,37 @@ function M.validateOverrides(pack, input)
   return clean, rejected
 end
 
+-- Use the same damage units and fallback order as the ordinary worker.
+local function damage(values, averageMode)
+  local function n(key) return number(values[key]) or 0 end
+  local combined, combinedAvg = n("CombinedDPS"), n("CombinedAvg")
+  local average = math.max(n("AverageDamage"), averageMode and combinedAvg or 0)
+  if average <= 0 then average = n("AverageHit") end
+  local hitDps, dot = n("TotalDPS"), n("TotalDotDPS")
+  if n("AverageDamage") <= 0 and n("AverageHit") <= 0 and dot > 0 then
+    return math.max(combined, dot), 0, false
+  end
+  if averageMode then
+    local realDps = hitDps + dot
+    if realDps >= 1.0 and n("Speed") >= 0.001 then return realDps, average, false end
+    return 0, average, true
+  end
+  local dps = combined > 0 and math.max(combined, dot) or hitDps + dot
+  if dps >= 1.0 then return dps, average, false end
+  if average > 0 or combinedAvg > 0 then return 0, average > 0 and average or combinedAvg, true end
+  return dps, average, false
+end
+
 local function profile(out)
   out = out or {}
   local function n(k) return number(out[k]) end
-  local function maxN(keys)
-    local best = 0
-    for _, k in ipairs(keys) do best = math.max(best, n(k) or 0) end
-    return best
+  local dps, average, averageMode = damage(out, out._showAverage == true)
+  if dps <= 0 and not averageMode and type(out.Minion) == "table" then
+    local childDps, childAverage, childAverageMode = damage(out.Minion, out.Minion._showAverage == true)
+    if childDps > 0 or average <= 0 then dps, average, averageMode = childDps, childAverage, childAverageMode end
   end
   return {
-    dps = maxN({ "TotalDPS", "TotalDotDPS", "CombinedDPS" }),
-    avgHit = maxN({ "CombinedAvg", "AverageDamage", "AverageHit" }),
+    dps = dps, avgHit = average, metricLabel = averageMode and "Avg Hit" or "DPS",
     maxHit = { physical=n("PhysicalMaximumHitTaken"), fire=n("FireMaximumHitTaken"), cold=n("ColdMaximumHitTaken"),
       lightning=n("LightningMaximumHitTaken"), chaos=n("ChaosMaximumHitTaken") },
     avoidance = { evade=n("EvadeChance"), block=n("BlockChance"), spellBlock=n("SpellBlockChance") },
@@ -152,8 +172,9 @@ function M.scan(pack, build, opts)
   local observedMs = 0
   local truncated = false
   local function elapsed() return (os.clock() - started) * 1000 end
-  local function expired()
-    if elapsed() + math.max(reserveMs, observedMs * 1.5 + 350) >= capMs then truncated = true end
+  local function expired(margin)
+    local used = elapsed()
+    if used >= capMs * (margin or 0.85) or used + math.max(reserveMs, observedMs * 1.5 + 350) >= capMs then truncated = true end
     return truncated
   end
   local function limited(fn, ...)
@@ -239,7 +260,7 @@ function M.scan(pack, build, opts)
       end
     end
     for _, key in ipairs(registryKeys) do
-      if expired() then break end
+      if expired(0.78) then break end
       local ctl, desc = controls[key], pack.switches[key]
       if ctl and type(ctl.IsShown) == "function" and ctl:IsShown() then
         local a, b, sa, sb = {}, {}, {}, {}
@@ -265,9 +286,10 @@ function M.scan(pack, build, opts)
     end
     table.sort(index, function(a,b) if a.score == b.score then return a.key < b.key end return a.score > b.score end)
     local wake, pairsOut, stacks, secondary = {}, {}, {}, {}
-    if expired() then return { ok=true, states=available } end
+    local measuredGroup = tonumber(build.mainSocketGroup)
+    if expired(0.78) then return { ok=true, states=available, socketGroupIndex=measuredGroup } end
     local calculator, off = limited(opts.calculator)
-    if not calculator then return {ok=true, states=available} end
+    if not calculator then return {ok=true, states=available, socketGroupIndex=measuredGroup} end
     local baseline = profile(off)
     local maxStates, maxPairs = opts.slimMode and 6 or 12, opts.slimMode and 16 or 40
     local comparisonByState = {}
@@ -297,7 +319,7 @@ function M.scan(pack, build, opts)
       return gain(out, base)
     end
     for i, state in ipairs(index) do
-      if i > maxStates or expired() then break end
+      if i > maxStates or expired(0.78) then break end
       -- Stage 1: only the nodes indexed under this switch; reset it between probes.
       for _, v in ipairs(state.desc[5]) do
         if expired() then break end
@@ -334,7 +356,7 @@ function M.scan(pack, build, opts)
               elseif not row.active and lift < 0.1 and number(offGain.dps) and offGain.dps > 0 and row.points > 0 then
                 local prior = comparisonByState[state.key]
                 if not prior or offGain.dps / row.points > prior.dpsDeltaPct / prior.points then
-                  comparisonByState[state.key] = { name=row.name, points=row.points, dpsDeltaPct=offGain.dps, state=state.key, unconditional=true }
+                  comparisonByState[state.key] = { name=row.name, points=row.points, dpsDeltaPct=offGain.dps, state=state.key, socketGroupIndex=measuredGroup, unconditional=true }
                 end
               end
             end
@@ -344,7 +366,7 @@ function M.scan(pack, build, opts)
       end
       -- Stage 2: producer/reward candidates, never measure a fabricated toggle as earned uptime.
       for ai, a in ipairs(state.a) do
-        if ai > 5 or #pairsOut >= maxPairs or expired() then break end
+        if ai > 5 or #pairsOut >= maxPairs or expired(0.78) then break end
         for bi, b in ipairs(state.b) do
           if bi > 8 or #pairsOut >= maxPairs or expired() then break end
           if a.node ~= b.node and (not a.active or not b.active) then
@@ -386,7 +408,7 @@ function M.scan(pack, build, opts)
     if baseline.minion.limit then stacks[#stacks + 1] = { family="minions", total=baseline.minion.limit } end
     local nextPieces, seen = {}, {}
     local maxPieces = opts.slimMode and 8 or 16
-    if baseline.duration and baseline.duration > 0 then
+    if baseline.duration and baseline.duration > 0 and not expired(0.78) then
       for _, id in ipairs({ "skill_duration", "cooldown_recovery" }) do
         local row = pack.stacks[id]
         for _, candidate in ipairs(row and row[4] or {}) do
@@ -418,7 +440,7 @@ function M.scan(pack, build, opts)
     local unconditional = {}
     for _, row in pairs(comparisonByState) do unconditional[#unconditional + 1] = row end
     table.sort(unconditional, function(a,b) return a.state < b.state end)
-    return { ok=true, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
+    return { ok=true, socketGroupIndex=measuredGroup, baseline=baseline, secondary=secondary, states=available, wokeUp=wake, synergyPairs=pairsOut, stacks=stacks, nextPieces=nextPieces,
       unconditionalAlternatives=unconditional,
       limitations={ "Scenario switches do not prove uptime.", "Per-slot attribution is shown only where measured.", "Missing values are not zero." } }
   end)

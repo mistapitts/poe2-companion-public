@@ -2657,8 +2657,12 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
     elseif dPct == 0 and ePct == 0 and defBonus >= 2.0 then
       effectiveEhp = defBonus
     end
+    local rawDpsDeltaPct
+    if deltaObj.metricLabel == "DPS" and deltaObj.rawBefore > 0 then
+      rawDpsDeltaPct = 100 * (deltaObj.rawAfter - deltaObj.rawBefore) / deltaObj.rawBefore
+    end
     return {
-      dps = dPct,
+      dps = dPct, rawDpsDeltaPct = rawDpsDeltaPct,
       ehp = ePct,
       metricLabel = deltaObj.metricLabel,
       defBonus = round1(defBonus),
@@ -2790,7 +2794,7 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             type = node.type,
             forSkill = forSkill, socketGroupIndex = build.mainSocketGroup,
             points = pts,
-            dpsDeltaPct = m.dps,
+            dpsDeltaPct = m.dps, rawDpsDeltaPct = m.rawDpsDeltaPct,
             ehpDeltaPct = m.ehp,
             metricLabel = m.metricLabel or "DPS",
             warnings = m.warnings,

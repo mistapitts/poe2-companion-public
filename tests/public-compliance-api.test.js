@@ -99,7 +99,7 @@ test('official currency history prices completed trades only and shares one hour
   const calls = [];
   const client = new CurrencyRatesClient(dataDir, { fetchImpl: async (url, options) => {
     calls.push(url);
-    assert.match(url, /^https:\/\/api\.pathofexile\.com\/currency-exchange\/poe2\/\d+$/);
+    assert.match(url, /^https:\/\/web\.poecdn\.com\/api\/currency-exchange\/poe2\/\d+$/);
     const hour = Number(url.split('/').at(-1));
     assert.equal(hour % 3600,0);
     assert.ok((hour+3600)*1000 <= Date.now());
@@ -107,7 +107,7 @@ test('official currency history prices completed trades only and shares one hour
     assert.equal(options.redirect,'error');
     assert.equal(Object.hasOwn(options.headers,'Authorization'),false);
     return jsonResponse({ markets: [
-      {league:'Fixture League', volume_traded:{divine:2,exalted:20},lowest_price:1},
+      {league:'Fixture League', volume_traded:{'Metadata/Items/Currency/CurrencyModValues':2,'Metadata/Items/Currency/CurrencyAddModToRare':20},lowest_price:1},
       {league:'Fixture League', volume_traded:{divine:1,exalted:16},lowest_price:1},
       {league:'Other League', volume_traded:{divine:1,exalted:99}},
       {league:'Fixture League', lowest_price:2},

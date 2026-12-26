@@ -5,9 +5,7 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { finalPassives } = require('./build-planner-export');
 const { USABLE_TEMP_PS } = require('./powershell-temp');
-const { compactCoachScan } = require('../hub/coach-scan-receipt');
-const { isPob2BuildXml } = require('../hub/pob-parser');
-const { QUERY_TYPES, findSimProblem, normalizeGemChange, normalizeQueryType, withLists } = require('../hub/coach-sim-schema');
+const isPob2BuildXml = xml => require('../hub/pob-parser').isPob2BuildXml(xml);
 
 /**
  * Local Read-Only Headless Path of Building 2 Engine Controller.
@@ -681,8 +679,9 @@ if ($rc -ne 0) {
       farmingGoal: opts.farmingGoal, waystoneTier: opts.waystoneTier,
       campaignAct: opts.campaignAct, liveCharLevel: opts.liveCharLevel,
       resistancePenalty: opts.endgameResPenalty === true ? -60 : undefined,
-    }, opts.slimMode === true ? 7500 : 11000);
-    return compactCoachScan({ ...scan, character: opts.characterName });
+    }, opts.slimMode === true ? 15000 : 20000);
+    const { compactCoachScan } = require('../hub/coach-scan-receipt');
+    return compactCoachScan({ ...scan, character: scan?.character || opts.characterName });
   }
 
   async runLabReport(xml, opts = {}) {
@@ -740,6 +739,7 @@ if ($rc -ne 0) {
   }
 
   async simulateWhatIf(xml, request = {}) {
+    const { findSimProblem, normalizeGemChange, withLists } = require('../hub/coach-sim-schema');
     // Leaving out a change that cannot be used would return numbers for something nobody asked about.
     const problem = findSimProblem(request);
     if (problem) return { ok: false, error: problem };
@@ -783,6 +783,7 @@ if ($rc -ne 0) {
   }
 
   async queryPobData(xml, req = {}) {
+    const { normalizeQueryType, QUERY_TYPES } = require('../hub/coach-sim-schema');
     const queryType = normalizeQueryType(req.queryType || 'stats');
     if (!queryType) return { ok: false, error: `Unknown queryType. Use ${QUERY_TYPES.join(', ')}.` };
     return this.sendCommand({

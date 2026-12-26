@@ -7,7 +7,7 @@ const express = require('express');
 const cors = require('cors');
 
 const { ROOT_DIR, applyConfigPatch, normalizeOllamaUrl, atomicWriteJson, loadConfig, createConfigStore, resolveFeatureAi, toPublicConfig, normalizeModelCouncil } = require('./config');
-const { KnowledgeBase, coachLessonsForPrompt } = require('./kb');
+const { KnowledgeBase } = require('./kb');
 const { COACH_1_0_1_RULES, formatVerifiedCoachSimContext, filterLabForHabits } = require('./coach-context');
 const { checkCoachTradeOff } = require('./coach-trade-proof');
 const { guardCoachStats } = require('./coach-stat-evidence');
@@ -3157,7 +3157,6 @@ function createLocalHubServer({
       });
       const snapshot = summarizeBuildForAi({ ...build, activeWeaponSet: activeCoachSet, measuredWeaponSet: activeCoachSet, equipped: { ...gearEvidence.alternateWeaponGear, ...gearEvidence.gear } },
         analysis, coachPlaystyle, pobLab);
-      const curatedLessons = coachLessonsForPrompt();
       const mandatoryMemory = formatMandatoryMemoryBlock(characterMemory || { playstyle, dreamNotes }, { maxChars: 2400 });
       const shopperText = isPlanFromAnotherLeague(shopperPlan, league)
         ? 'The saved plan was made in another league, so it is left out. If the player asks about it, suggest running the Upgrade Shopper again.'
@@ -3295,7 +3294,6 @@ function createLocalHubServer({
         playstyle ? `Playstyle: ${JSON.stringify(playstyle)}` : '',
         recentRecs ? `[Past Saved Recommendations]\n${recentRecs}` : '',
         mandatoryMemory,
-        curatedLessons ? '[Verified Build Coach Lessons]\n' + curatedLessons : '',
         `[Exact PoB2 Stats]\n${snapshot}`,
         labBits.length ? `[Live Local PoB2 Lab]\n${labBits.join('\n')}` : '',
         shopperText ? `[Current Upgrade Shopper Recommendations (Audit & Reference These!)]\n${shopperText}` : '',

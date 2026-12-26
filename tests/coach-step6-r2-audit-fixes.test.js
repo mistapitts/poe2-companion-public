@@ -54,7 +54,7 @@ test('worker command binds scenario and preserves exact local failure', async ()
   const fake={normalizeSkillGroupTargets: names=>names,sendCommand:async (cmd,timeout)=>{
     assert.equal(cmd.cmd,'COACH_SYNERGY_SCAN');
     for(const [key,value] of Object.entries(opts)) assert.deepEqual(cmd[key],value,key);
-    assert.equal(timeout,7500);
+    assert.equal(timeout,15000);
     return {ok:false,stateRestored:true,truncated:true,budgetMsUsed:3005,error:'Path of Building took too long for this check.'};
   }};
   const result=await Pob2HeadlessEngine.prototype.runSynergyScan.call(fake,'<fixture/>',opts);
