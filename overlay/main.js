@@ -311,6 +311,8 @@ function getDefaultClientConfig() {
     zoneGuideOptions: {
       enabled: true,
       autoMinimizeInTown: true,
+      townMinimized: true,
+      zoneMinimized: false,
       leftWallMigrated: true,
       showCampaignGuide: true,
       showRewardsAdvisor: true,
@@ -376,10 +378,21 @@ function completeClientConfig(saved) {
       ? saved.quickChatHotkeys
       : defaults.quickChatHotkeys,
     zoneGuideOptions: (() => {
-      const z = { ...defaults.zoneGuideOptions, ...(saved.zoneGuideOptions || {}) };
+      const savedZ = saved.zoneGuideOptions || {};
+      const z = { ...defaults.zoneGuideOptions, ...savedZ };
       if (!saved.zoneGuideOptions || saved.zoneGuideOptions.leftWallMigrated !== true) {
         z.autoMinimizeInTown = true;
         z.leftWallMigrated = true;
+      }
+      if (savedZ.townMinimized === undefined) {
+        z.townMinimized = z.autoMinimizeInTown !== false;
+      } else {
+        z.townMinimized = Boolean(savedZ.townMinimized);
+      }
+      if (savedZ.zoneMinimized === undefined) {
+        z.zoneMinimized = false;
+      } else {
+        z.zoneMinimized = Boolean(savedZ.zoneMinimized);
       }
       return z;
     })(),
@@ -905,8 +918,17 @@ async function isPoe2ScreenAlreadyPaused(capturedFrame, { pressesEscape = true }
     tmpPath = path.join(os.tmpdir(), `poe2-pause-check-${process.pid}-${Date.now()}.png`);
     fs.writeFileSync(tmpPath, croppedPng);
 
-    const ocrText = await winInput.ocrImageFile(tmpPath, 1050);
-    return classifyPauseOcrResult(ocrText, { pressesEscape });
+    const ocrResult = await winInput.ocrImageFile(tmpPath, 1050);
+    const cropSize = { width: cropRect.width, height: cropRect.height };
+    if (ocrResult && typeof ocrResult === 'object') {
+      const preserved = {
+        ...ocrResult,
+        imageSize: ocrResult.imageSize || cropSize,
+        ...(Array.isArray(ocrResult.lines) ? { lines: ocrResult.lines } : {}),
+      };
+      return classifyPauseOcrResult(preserved, { pressesEscape, imageSize: preserved.imageSize });
+    }
+    return classifyPauseOcrResult(ocrResult, { pressesEscape, imageSize: cropSize });
   } catch {
     return 'unknown';
   } finally {
@@ -1046,6 +1068,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
   if (!mainWindow || mainWindow.isDestroyed() || !acceptedServicesStarted) return;
   if (includeScreenshot && askScreenshotInFlight) return;
   const request = ++newestOpenRequest;
+  const myOpenGen = nextOverlayOpenGen();
   if (includeScreenshot) askScreenshotInFlight = true;
   try {
     const identity = await winInput.getForegroundPoe2Identity();
@@ -1058,8 +1081,7 @@ async function triggerAskMode({ includeItem = false, includeScreenshot = false, 
     const { text: itemText, status: copyStatus } = includeItem && !captureError && identity
       ? await captureItemFromCursor('price', identity, triggerKey)
       : { text: '', status: 'skipped' };
-    if (request !== newestOpenRequest) return;
-    const myOpenGen = nextOverlayOpenGen();
+    if (request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
     const pauseInfo = captureError && identity
       ? { paused: false, inSafeZone: isSafeTownOrHideout(logWatcher?.currentZone, logWatcher?.currentAreaId), reason: 'capture-unavailable' }
       : await maybePausePoe2BeforeOpening({ capturedFrame: includeScreenshot ? screenshotBase64 : undefined, frameCapturedAt: frame?.capturedAt || frameCapturedAt, menuVersion: frame?.menuVersion, expectedIdentity: frame?.identity || identity });
@@ -1180,6 +1202,7 @@ async function captureScreenSnipFromUser() {
 async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const request = ++newestOpenRequest;
+  const myOpenGen = nextOverlayOpenGen();
   const identity = await winInput.getForegroundPoe2Identity();
   if (fromHotkey && (!identity || (expectedIdentity && identity !== expectedIdentity))) {
     warnAboutUnreachableGame();
@@ -1191,8 +1214,7 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   // An Alt+Tab while the item was copied, or the pause key pressed, must not lead to a window that takes the keyboard
   // from the other program.
   const isGameLeft = async () => fromHotkey && await winInput.getForegroundPoe2Identity() !== identity;
-  if (request !== newestOpenRequest || await isGameLeft()) return;
-  const myOpenGen = nextOverlayOpenGen();
+  if (request !== newestOpenRequest || myOpenGen !== overlayOpenGen || await isGameLeft()) return;
   const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest || myOpenGen !== overlayOpenGen) return;
   if (fromHotkey && identity) trayOpenedOutsideGame = false;

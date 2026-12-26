@@ -255,7 +255,9 @@ test('RC16 a Zone Guide that was opened in town stays open at the next hotkey', 
   assert.equal(isMinimized(page), false, 'RC15 closed it again');
   await logs(page, enter('Clearfell'));
   await logs(page, enter('Clearfell Encampment'));
-  assert.equal(isMinimized(page), true, 'The next visit to town starts minimized');
+  assert.equal(isMinimized(page), false, 'Town remembers that the player expanded it');
+  assert.equal(page.app.readConfig().zoneGuideOptions.townMinimized, false);
+  assert.equal(page.app.readConfig().zoneGuideOptions.zoneMinimized, false);
 });
 
 test('RC16 the Zone Guide is minimized in town also if a hotkey is pressed on arrival', async (t) => {

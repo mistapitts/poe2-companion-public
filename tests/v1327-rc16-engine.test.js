@@ -554,14 +554,16 @@ test('RC16 engine: a respec candidate counts with everything that is only connec
   // Open Mind does nothing for the damage of Spark, but the way to Raw Power leads through it.
   const xml = await withPassives(await withPassives(bare, ['Open Mind']), ['Raw Power']);
   const lab = await pob.runLabReport(xml, { includeAnoints: false });
-  const row = lab.respecWins.find((r) => r.name === 'Open Mind');
-  assert.ok(row, lab.respecWins.map((r) => r.name).join());
-  for (const { name, points, dpsLossPct, ehpLossPct } of lab.respecWins) {
-    const removed = await pob.simulateWhatIf(xml, { removeNodeNames: [name] });
-    near(-dpsLossPct, removed.dpsDeltaPct, `${name} DPS`);
-    near(-ehpLossPct, removed.ehpDeltaPct, `${name} EHP`);
-    assert.deepEqual(removed.notes, [`-Node: ${name} (${points} pt${points === 1 ? '' : 's'})`]);
-  }
+  const row = (lab.bridgeNodes || []).find((r) => r.name === 'Open Mind');
+  assert.ok(row, `expected Open Mind in bridgeNodes, got: ${(lab.bridgeNodes || []).map((r) => r.name).join()}`);
+  assert.equal(row.isBridge, true);
+  assert.equal(row.disconnectsBranch, true);
+  assert.equal(row.zeroReason, 'stack_or_location');
+  assert.ok(!lab.respecWins.some((r) => r.name === 'Open Mind'), 'a structural bridge node must not appear in respecWins');
+  const removed = await pob.simulateWhatIf(xml, { removeNodeNames: ['Open Mind'] });
+  near(-row.dpsLossPct, removed.dpsDeltaPct, 'Open Mind DPS');
+  near(-row.ehpLossPct, removed.ehpDeltaPct, 'Open Mind EHP');
+  assert.deepEqual(removed.notes, [`-Node: Open Mind (${row.points} pt${row.points === 1 ? '' : 's'})`]);
   assert.ok(row.points >= 3 && row.dpsLossPct > 1, JSON.stringify(row));
 
   // The same passives, taken for the other weapon set only: useless for this skill, but nobody may call them free to drop.

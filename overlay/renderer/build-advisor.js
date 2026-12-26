@@ -1215,10 +1215,9 @@
         : null;
       const mergedPendingKeys = [];
       let mergedPlaystyle = patch.playstyle;
+      const previousGoalBeforeRetry = bState.playstyle?.farmingGoal;
       if (pendingPrefs && !Object.hasOwn(patch, 'goalUpdate')) {
-        const allowGoalKeys = !bState.memory?.coreProfile?.intakeCompleted;
-        const retryEntries = Object.entries(pendingPrefs).filter(([k]) =>
-          allowGoalKeys || (k !== 'farmingGoal' && k !== 'buttonComfort'));
+        const retryEntries = Object.entries(pendingPrefs);
         if (retryEntries.length) {
           const basePlaystyle = (patch.playstyle && typeof patch.playstyle === 'object') ? { ...patch.playstyle } : {};
           for (const [k, v] of retryEntries) {
@@ -1237,13 +1236,21 @@
         if (!saved || typeof saved !== 'object' || saved.goalChange?.applied === false) keepUnsaved();
         if (!saved || typeof saved !== 'object') return false;
         if (bState.build?.characterName !== expectedCharacter || loadSeq !== savedBuildLoadSeq) return false;
+        let retriedGoalApplied = false;
         if (mergedPendingKeys.length && saved.goalChange?.applied !== false && bState.pendingManualPrefs === pendingPrefs) {
           for (const k of mergedPendingKeys) {
-            if (Object.is(pendingPrefs[k], mergedPlaystyle[k])) delete pendingPrefs[k];
+            if (Object.is(pendingPrefs[k], mergedPlaystyle[k])) {
+              delete pendingPrefs[k];
+              if (k === 'farmingGoal') retriedGoalApplied = true;
+            }
           }
         }
         const { goalChange, ...savedMemory } = saved;
         adoptSavedMemory(savedMemory, saveSeq);
+        if (retriedGoalApplied && previousGoalBeforeRetry !== bState.playstyle?.farmingGoal) {
+          bumpCalcRev();
+          runLabAfterChange();
+        }
         return goalChange ? { ...savedMemory, goalChange } : savedMemory;
       } catch {
         keepUnsaved();
@@ -2211,6 +2218,7 @@
       bState.pobLab = null;
       bState.scenarios = null;
       bState.activeLabSkillGroup = null;
+      bState.pendingManualPrefs = {};
       bState.freshnessConfirmedAt = checkedInPobNow ? Date.now() : 0;
       bState.playstyle = createDefaultPlaystyle();
       bState.targetBuildInput = build.targetBuildInput || '';
@@ -2711,6 +2719,8 @@
       ];
       const nextPassives = (lab.nextPassives || []).slice(0, 10);
       const respecWins = lab.respecWins || [];
+      const explainedQuiet = Array.isArray(lab.explainedQuietPassives) ? lab.explainedQuietPassives : [];
+      const noDmgWarning = lab.mainSkillNoDamageWarning || '';
       const ascOrder = lab.ascendancyOrder || [];
       const activeLeagueForLab = getCurrentLeague();
       const rawLabAnoints = (lab.anointments || []).slice(0, 20);
@@ -2953,6 +2963,7 @@
                 </div>
               `;
               }).join('') : '<div class="small muted">No nearby reachable notables found within 8 points.</div>'}
+              ${noDmgWarning ? `<div class="warn" style="margin-top:6px;">${esc(noDmgWarning)}</div>` : ''}
               ${respecWins.length ? `
                 <div class="small gold-text" style="margin-top:6px;"><strong>♻️ Respec Candidates (Lowest Value Allocated)</strong></div>
                 ${respecWins.map((r) => {
@@ -2960,16 +2971,29 @@
                   const rChecked = bState.exportSelections.respecs.has(rKey) ? 'checked' : '';
                   const rLoss = `${fmtDelta(-r.dpsLossPct)} DPS / ${fmtDelta(-r.ehpLossPct)} EHP`;
                   const rFrees = r.points > 0 ? `frees ${r.points} point${r.points === 1 ? '' : 's'}${r.points > 1 ? ' with the passives behind it' : ''}` : '';
-                  const rNote = `Respec candidate: ${joinParts(rLoss, rFrees)}`;
+                  const rNote = r.needsPlayerConfirmation
+                    ? `Ask first (no measurable effect found): ${joinParts(rLoss, rFrees)}`
+                    : `Respec candidate: ${joinParts(rLoss, rFrees)}`;
                   return `
                   <div class="build-lab-row">
                     <label class="export-check-label">
                       <input type="checkbox" class="export-select-chk" data-exp-kind="respecs" data-exp-key="${esc(rKey)}" data-exp-name="${esc(r.name)}" data-exp-node-id="${esc(r.id || r.nodeId || '')}" data-exp-note="${esc(rNote)}" ${rChecked} />
                       <strong>${esc(r.name)}</strong>
                     </label>
-                    <span class="muted" style="font-size:10.5px;">${esc(joinParts(rLoss, rFrees))}</span>
+                    <span class="muted" style="font-size:10.5px;">${esc(joinParts(rLoss, rFrees, r.needsPlayerConfirmation ? 'ask player why first' : ''))}</span>
                   </div>`;
                 }).join('')}
+              ` : ''}
+              ${explainedQuiet.length ? `
+                <details style="margin-top:5px;">
+                  <summary class="small muted" style="cursor:pointer;">Explained Quiet &amp; Bridge Passives (${explainedQuiet.length})</summary>
+                  ${explainedQuiet.slice(0, 12).map((q) => `
+                    <div class="build-lab-row">
+                      <strong>${esc(q.name)}</strong>
+                      <span class="muted" style="font-size:10.5px;">${esc(q.zeroReasonDetail || q.zeroReason || 'Explained')}</span>
+                    </div>
+                  `).join('')}
+                </details>
               ` : ''}
               ${ascOrder.length ? `
                 <details style="margin-top:5px;">

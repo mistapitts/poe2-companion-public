@@ -1,0 +1,2018 @@
+[
+  {
+    "name": "...and Protect me from Harm",
+    "ascendancy": "Invoker",
+    "type": "Notable",
+    "before": "Physical Damage Reduction from Armour is based on your combined Armour and Evasion Rating / 35% less Evasion Rating",
+    "after": "Physical Damage Reduction from Armour is based on your combined Armour and Evasion Rating / 25% less Evasion Rating",
+    "kind": "numbers"
+  },
+  {
+    "name": "Abasement",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Stun Recovery / Gain additional Stun Threshold equal to 30% of maximum Energy Shield",
+    "after": "20% increased Stun Recovery / Add 30% of maximum Energy Shield to your Stun Threshold",
+    "kind": "wording"
+  },
+  {
+    "name": "Acceleration",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased Movement Speed / 10% increased Skill Speed",
+    "after": "3% increased Movement Speed / 6% increased Skill Speed",
+    "kind": "numbers"
+  },
+  {
+    "name": "Adaptive Skin",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+1% to Maximum Resistances of each Elemental Damage Type you have been Hit with Recently",
+    "after": "+2% to Maximum Resistances of each Elemental Damage Type you have been Hit with Recently",
+    "kind": "numbers"
+  },
+  {
+    "name": "Aggravation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to Aggravate Bleeding on targets you Hit with Attacks",
+    "after": "Attack Hits Aggravate any Bleeding on targets which is older than 4 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Alchemical Oil",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Exposure Effect",
+    "after": "40% increased Exposure Effect",
+    "kind": "numbers"
+  },
+  {
+    "name": "Altered Brain Chemistry",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Mana Recovery from Flasks / 10% increased Mana Recovery Rate during Effect of any Mana Flask",
+    "after": "40% increased Mana Recovery from Flasks / 10% increased Mana Recovery Rate if you've used a Mana Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Altered Flesh",
+    "ascendancy": "Infernalist",
+    "type": "Notable",
+    "before": "20% of Physical Damage taken as Chaos Damage / 20% of Lightning Damage taken as Fire Damage / 20% of Cold Damage taken as Fire Damage",
+    "after": "15% of Physical Damage taken as Fire Damage / 20% of Lightning Damage taken as Fire Damage / 20% of Cold Damage taken as Fire Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Ancestral Artifice",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Melee Attack Skills have +1 to maximum number of Summoned Totems / 20% increased Totem Placement range",
+    "after": "+1 to maximum number of Summoned Totems which use Melee Attacks / 20% increased Totem Placement range",
+    "kind": "wording"
+  },
+  {
+    "name": "Arcane Alchemy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Mana Flasks gain 0.1 charges per Second / +10 to Intelligence",
+    "after": "Mana Flasks gain 0.25 charges per Second / +10 to Intelligence",
+    "kind": "numbers"
+  },
+  {
+    "name": "Arcane Mixtures",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Cast Speed if you've used a Mana Flask Recently / Mana Flasks gain 0.1 charges per Second",
+    "after": "10% increased Cast Speed if you've used a Mana Flask in the past 8 seconds / Mana Flasks gain 0.25 charges per Second",
+    "kind": "condition"
+  },
+  {
+    "name": "Arcane Remnants",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Recover 3% of Maximum Mana when you collect a Remnant",
+    "after": "Regenerate 2% of maximum Mana per second if you have collected a Remnant Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Artillery Strike",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Attack Skills have +1 to maximum number of Summoned Ballista Totems / 15% increased Area of Effect while you have a Totem",
+    "after": "+1 to Ballista Totem Limit / 15% increased Area of Effect while you have a Totem",
+    "kind": "wording"
+  },
+  {
+    "name": "Barbaric Strength",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "45% increased Critical Damage Bonus / 10% increased Mana Cost of Skills / +10 to Strength",
+    "after": "35% increased Critical Damage Bonus / 10% increased Mana Cost of Skills / +15 to Strength",
+    "kind": "numbers"
+  },
+  {
+    "name": "Bastion of Light",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Blind Enemies 3 metres in front of you every 0.25 seconds while your Shield is raised / Raise Shield inflicts Parried for 2 seconds on Hit",
+    "after": "Blind enemies 3 metres in front of you every 0.25 seconds while Blocking / Raise Shield inflicts Parried on Hit",
+    "kind": "condition"
+  },
+  {
+    "name": "Battle Fever",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% increased Skill Speed / 25% increased Physical Damage",
+    "after": "4% increased Skill Speed / 25% increased Physical Damage",
+    "kind": "numbers"
+  },
+  {
+    "name": "Behemoth",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased maximum Life / 8% increased Area of Effect for Attacks / 5% chance for Slam Skills you use yourself to cause an additional Aftershock",
+    "after": "3% increased maximum Life / 8% increased Area of Effect for Attacks / 10% Surpassing chance for Slam Skills you use yourself to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Beidat's Gaze",
+    "ascendancy": "Infernalist",
+    "type": "Notable",
+    "before": "Reserves 25% of Life / +1 to Maximum Mana per 6 Maximum Life",
+    "after": "Reserves 33% of Life / +1 to Maximum Mana per 6 Maximum Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Beidat's Hand",
+    "ascendancy": "Infernalist",
+    "type": "Notable",
+    "before": "Reserves 25% of Life / +1 to Maximum Energy Shield per 8 Maximum Life",
+    "after": "Reserves 33% of Life / +1 to Maximum Energy Shield per 8 Maximum Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Beidat's Will",
+    "ascendancy": "Infernalist",
+    "type": "Notable",
+    "before": "Reserves 25% of Life / +1 to Maximum Spirit per 25 Maximum Life",
+    "after": "Reserves 33% of Life / +1 to Maximum Spirit per 25 Maximum Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Blade Flurry",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "6% increased Attack Speed while Dual Wielding / 15% increased Attack Critical Hit Chance while Dual Wielding",
+    "after": "8% increased Attack Speed while Dual Wielding",
+    "kind": "wording"
+  },
+  {
+    "name": "Bleeding Out",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+250 to Accuracy against Bleeding Enemies / Bleeding you inflict deals Damage 10% faster",
+    "after": "Bleeding you inflict deals damage 10% faster / 15% increased Bleeding Duration",
+    "kind": "condition"
+  },
+  {
+    "name": "Blessing of the Moon",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "8% increased Skill Effect Duration per Enemy you've Frozen in the last 8 seconds, up to 40%",
+    "after": "8% increased Skill Effect Duration per Enemy you've Frozen in the past 8 seconds, up to 40%",
+    "kind": "condition"
+  },
+  {
+    "name": "Blinding Strike",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "24% increased Attack Damage / 10% chance to Blind Enemies on Hit with Attacks",
+    "after": "10% increased Stun Buildup / 20% increased Attack Damage / 10% increased Blind Effect",
+    "kind": "condition"
+  },
+  {
+    "name": "Blood Barbs",
+    "ascendancy": "Blood Mage",
+    "type": "Notable",
+    "before": "Elemental Damage also Contributes to Bleeding Magnitude / Bleeding you inflict on Cursed targets is Aggravated",
+    "after": "Grants Skill: Exsanguinate",
+    "kind": "condition"
+  },
+  {
+    "name": "Bloodletting",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to inflict Bleeding on Hit / 15% increased Magnitude of Bleeding you inflict",
+    "after": "20% increased Attack Damage against Bleeding Enemies / Bleeding you inflict deals damage 10% faster",
+    "kind": "condition"
+  },
+  {
+    "name": "Bloodthirsty",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Damage while Leeching / 10% increased Attack Speed while Leeching / 30% increased Armour and Evasion Rating while Leeching",
+    "after": "20% increased amount of Life Leeched / 15% increased Damage while Leeching / 30% increased Armour and Evasion Rating while Leeching",
+    "kind": "wording"
+  },
+  {
+    "name": "Blurred Motion",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% increased Attack Speed / 10% increased Accuracy Rating / 5% increased Dexterity",
+    "after": "5% increased Attack Speed / 10% increased Accuracy Rating / 30% increased Evasion Rating while moving",
+    "kind": "condition"
+  },
+  {
+    "name": "Bond of the Mamba",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 4% of Physical Damage as extra Chaos Damage / Companions gain 12% Damage as extra Chaos Damage",
+    "after": "Gain 4% of Physical Damage as extra Chaos Damage / Companions gain 12% Damage as Extra Chaos Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Bond of the Owl",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 6% of Damage as Extra Cold Damage / Companions gain 12% Damage as extra Cold Damage",
+    "after": "Gain 6% of Damage as Extra Cold Damage / Companions gain 12% Damage as Extra Cold Damage / +10 to Intelligence",
+    "kind": "wording"
+  },
+  {
+    "name": "Bond of the Viper",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "16% increased Skill Effect Duration / Companions have a 40% chance to Poison on Hit",
+    "after": "16% increased Skill Effect Duration / Companions have a 10% chance to Poison on Hit / 16% increased Magnitude of Poison you inflict",
+    "kind": "wording"
+  },
+  {
+    "name": "Breath of Fire",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 15% Fire Resistance / +10 to Strength",
+    "after": "15% increased Fire Damage / Damage Penetrates 15% Fire Resistance / +10 to Strength",
+    "kind": "wording"
+  },
+  {
+    "name": "Breath of Ice",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 15% Cold Resistance / +10 to Intelligence",
+    "after": "15% increased Cold Damage / Damage Penetrates 15% Cold Resistance / +10 to Intelligence",
+    "kind": "wording"
+  },
+  {
+    "name": "Breath of Lightning",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 15% Lightning Resistance / +10 to Dexterity",
+    "after": "15% increased Lightning Damage / Damage Penetrates 15% Lightning Resistance / +10 to Dexterity",
+    "kind": "wording"
+  },
+  {
+    "name": "Building Toxins",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% reduced Poison Duration / Targets can be affected by +1 of your Poisons at the same time",
+    "after": "20% reduced Poison Duration / Targets can be affected by +1 of your Poisons at the same time",
+    "kind": "numbers"
+  },
+  {
+    "name": "Burnout",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Ignites you inflict deal Damage 15% faster",
+    "after": "+1 to Level of all Fire Skills / Ignites you inflict deal Damage 15% faster",
+    "kind": "wording"
+  },
+  {
+    "name": "Calculated Hunter",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% reduced Skill Speed / 50% increased Critical Hit Chance",
+    "after": "5% reduced Skill Speed / 50% increased Critical Damage Bonus against Unique Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Chakra of Sight",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Light Radius / Cannot be Blinded / 12% chance to Blind Enemies on Hit",
+    "after": "30% increased Light Radius / Cannot be Blinded",
+    "kind": "condition"
+  },
+  {
+    "name": "Chayula's Gift",
+    "ascendancy": "Acolyte of Chayula",
+    "type": "Notable",
+    "before": "+10% to Maximum Chaos Resistance / Chaos Resistance is doubled",
+    "after": "+10% to Maximum Chaos Resistance / 20% of Physical Damage taken as Chaos Damage / Chaos Resistance is doubled",
+    "kind": "wording"
+  },
+  {
+    "name": "Clean Shot",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% chance to Pierce an Enemy / 15% increased Projectile Damage",
+    "after": "+15% Surpassing chance to Pierce a target / 15% increased Projectile Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Clever Construction",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Critical Hit Chance with Traps",
+    "after": "+1 to Level of all Trap Skills / +1 to Trap Limit",
+    "kind": "wording"
+  },
+  {
+    "name": "Climate Change",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Freeze Buildup / Gain 25% of Cold Damage as Extra Fire Damage against Frozen Enemies",
+    "after": "Gain 25% of Cold Damage as Extra Fire Damage against Frozen targets / 20% increased Freeze Buildup",
+    "kind": "condition"
+  },
+  {
+    "name": "Combat Alchemy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance for Flasks you use to not consume Charges / 20% increased Life and Mana Recovery from Flasks",
+    "after": "10% chance for Flasks you use to not consume Charges / 30% increased Life and Mana Recovery from Flasks",
+    "kind": "numbers"
+  },
+  {
+    "name": "Concussive Attack",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Attack Damage / 5% chance to Daze on Hit",
+    "after": "15% increased Stun Buildup / 25% increased Attack Damage",
+    "kind": "condition"
+  },
+  {
+    "name": "Cooked",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "60% increased Critical Damage Bonus / 25% reduced Armour, Evasion and Energy Shield",
+    "after": "50% increased Critical Damage Bonus / 25% reduced Armour, Evasion and Energy Shield",
+    "kind": "numbers"
+  },
+  {
+    "name": "Counterstancing",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Successfully Parrying a Melee Hit grants 40% increased Damage to your next Ranged Attack / Successfully Parrying a Projectile Hit grants 40% increased Damage to your next Melee Attack",
+    "after": "Successfully Parrying a Melee Hit grants 40% increased damage to your next Projectile Attack / Successfully Parrying a Projectile Hit grants 40% increased Damage to your next Melee Attack",
+    "kind": "wording"
+  },
+  {
+    "name": "Coursing Energy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Electrocute Buildup / 30% increased Shock Chance against Electrocuted Enemies",
+    "after": "Lightning Damage from Hits against enemies on Shocked Ground Contributes to Electrocution Buildup",
+    "kind": "condition"
+  },
+  {
+    "name": "Crashing Wave",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Damage if you've dealt a Critical Hit in the past 8 seconds",
+    "after": "35% increased Damage if you've dealt a Critical Hit in the past 8 seconds",
+    "kind": "numbers"
+  },
+  {
+    "name": "Critical Overload",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Critical Hit Chance for Spells / 15% increased Critical Spell Damage Bonus",
+    "after": "20% increased Critical Spell Damage Bonus / 20% increased Spell Damage if you've dealt a Critical Hit Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Cruel Fate",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Damage Bonus / 20% increased Magnitude of Non-Damaging Ailments you inflict with Critical Hits",
+    "after": "30% increased Critical Damage Bonus / 20% increased Magnitude of Non-Damaging Ailments you inflict with Critical Hits",
+    "kind": "numbers"
+  },
+  {
+    "name": "Cruel Methods",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Break 40% increased Armour / 25% increased Physical Damage",
+    "after": "Break 40% increased Armour / 15% increased Physical Damage",
+    "kind": "numbers"
+  },
+  {
+    "name": "Crystal Elixir",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Elemental Damage with Attack Skills during any Flask Effect",
+    "after": "50% increased Elemental Damage with Attack Skills if you've used a Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Crystallised Immunities",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Immune to Chill if a majority of your Socketed Support Gems are Blue / Immune to Ignite if a majority of your Socketed Support Gems are Red / Immune to Shock if a majority of your Socketed Support Gems are Green",
+    "after": "Gain immunity to an Elemental Ailment if you have more socketed Support Gems of one colour than any other: / Red: Ignite / Green: Shock / Blue: Chill",
+    "kind": "condition"
+  },
+  {
+    "name": "Cut to the Bone",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Break Armour on Critical Hit with Spells equal to 10% of Physical Damage dealt / 20% increased Magnitude of Impales inflicted with Spells / 20% increased Physical Damage",
+    "after": "25% increased Critical Spell Damage Bonus / 40% increased Magnitude of Impales inflicted with Spells",
+    "kind": "condition"
+  },
+  {
+    "name": "Dampening Shield",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "28% increased maximum Energy Shield / Gain additional Ailment Threshold equal to 12% of maximum Energy Shield / Gain additional Stun Threshold equal to 12% of maximum Energy Shield",
+    "after": "28% increased maximum Energy Shield / Add 12% of maximum Energy Shield to your Stun Threshold / Add 12% of maximum Energy Shield to your Ailment Threshold",
+    "kind": "wording"
+  },
+  {
+    "name": "Deadly Flourish",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Melee Critical Hit Chance",
+    "after": "Skills used while Readied have 50% increased Critical Damage Bonus",
+    "kind": "condition"
+  },
+  {
+    "name": "Deadly Swarm",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Minions deal 15% increased Damage / Minions have 20% increased Critical Hit Chance",
+    "after": "Minions deal 15% increased Damage / Minions gain 20% increased Movement Speed if they have dealt a Critical Hit Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Death from Afar",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Projectiles have 25% increased Critical Hit Chance against Enemies further than 6m / Projectiles deal 25% increased Damage with Hits against Enemies further than 6m",
+    "after": "Projectiles have 25% increased Critical Damage Bonus against Enemies further than 6m / Projectiles deal 25% increased Damage with Hits against Enemies further than 6m",
+    "kind": "wording"
+  },
+  {
+    "name": "Decisive Retreat",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% increased Critical Damage Bonus against Enemies that have exited your Presence Recently",
+    "after": "35% increased Critical Damage Bonus against Enemies that have exited your Presence Recently",
+    "kind": "numbers"
+  },
+  {
+    "name": "Decrepifying Curse",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased duration of Ailments you inflict against Cursed Enemies",
+    "after": "20% increased duration of Ailments you inflict against Cursed enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Delayed Danger",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Hazard Duration / 40% increased Hazard Damage",
+    "after": "30% increased Hazard Duration",
+    "kind": "wording"
+  },
+  {
+    "name": "Devastating Devices",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Trap Damage",
+    "after": "Traps Triggered by breaking Stealth gain bonuses based on order Triggered: / First Trap: +10% Surpassing chance to Rearm / Second Trap: +20% Surpassing chance to Rearm / Third Trap: +40% Surpassing chance to Rearm",
+    "kind": "condition"
+  },
+  {
+    "name": "Devastation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Attack Area Damage / 12% increased Area of Effect for Attacks",
+    "after": "30% Surpassing Chance to create an additional Fissure",
+    "kind": "wording"
+  },
+  {
+    "name": "Direct Approach",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "35% increased Critical Hit Chance against Enemies that are affected / by no Elemental Ailments",
+    "after": "40% increased Critical Damage Bonus against Unique Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Disorientation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Blind duration / 25% increased Damage with Hits against Blinded Enemies",
+    "after": "25% increased Blind Effect / 25% increased Damage with Hits against Blinded Enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Dispatch Foes",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Critical Hit Chance if you haven't dealt a Critical Hit Recently",
+    "after": "50% increased Critical Damage Bonus against Enemies that are on Low Life",
+    "kind": "condition"
+  },
+  {
+    "name": "Distracted Target",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Critical Hit Chance against Blinded Enemies",
+    "after": "20% increased Damage with Hits against Blinded Enemies / 20% increased Damage with Ambushing Skills",
+    "kind": "wording"
+  },
+  {
+    "name": "Dizzying Hits",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to Daze on Hit / 25% increased Critical Hit Chance against Dazed Enemies",
+    "after": "35% increased Daze Duration / 35% increased Magnitude of Daze",
+    "kind": "condition"
+  },
+  {
+    "name": "Dizzying Sweep",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Attack Area Damage / 10% increased Area of Effect for Attacks / 5% chance to Daze on Hit",
+    "after": "20% increased Attack Area Damage / 10% increased Area of Effect for Attacks",
+    "kind": "condition"
+  },
+  {
+    "name": "Dominion",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% reduced effect of Archon Buffs on you / Archon Buffs have no recovery period after you lose one",
+    "after": "66% less effect of Archon Buffs on you / Archon Buffs have no recovery period after you lose one",
+    "kind": "wording"
+  },
+  {
+    "name": "Earthbreaker",
+    "ascendancy": "Titan",
+    "type": "Notable",
+    "before": "25% chance for Slam Skills you use yourself to cause an additional Aftershock",
+    "after": "35% Surpassing chance for Slam Skills you use yourself to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Echoes of Ferocity",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% chance for Shapeshift Slam Skills you use yourself to cause an additional Aftershock",
+    "after": "15% Surpassing chance for Shapeshift Slam Skills you use yourself to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Efficient Alchemy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Flask and Charm Charges gained / 40% increased Life and Mana Recovery from Flasks while you have an active Charm",
+    "after": "20% increased Flask and Charm Charges gained / 60% increased Life and Mana Recovery from Flasks while you have an active Charm",
+    "kind": "numbers"
+  },
+  {
+    "name": "Efficient Contraptions",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Hazards have 15% chance to rearm after they are triggered",
+    "after": "Hazards have 15% Surpassing Chance to Rearm",
+    "kind": "wording"
+  },
+  {
+    "name": "Eldritch Will",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased maximum Life, Mana and Energy Shield / Gain additional Ailment Threshold equal to 15% of maximum Energy Shield / Gain additional Stun Threshold equal to 15% of maximum Energy Shield",
+    "after": "Add 15% of maximum Energy Shield to your Stun Threshold / Add 15% of maximum Energy Shield to your Ailment Threshold / 3% increased maximum Life, Mana and Energy Shield",
+    "kind": "wording"
+  },
+  {
+    "name": "Electrifying Daze",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% chance to Daze on Hit / Gain 12% of Physical Damage as Extra Lightning Damage against Dazed Enemies",
+    "after": "Gain 15% of Physical Damage as Extra Lightning Damage against Dazed Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Electrotherapy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% increased Skill Speed / 30% increased Electrocute Buildup",
+    "after": "30% increased Electrocute Buildup / 20% increased Electrocution Duration",
+    "kind": "wording"
+  },
+  {
+    "name": "Elemental Surge",
+    "ascendancy": "Amazon",
+    "type": "Notable",
+    "before": "When you Consume a Charge, Trigger Elemental Surge to gain 3 Lightning Surges / Grants Skill: Elemental Surge",
+    "after": "When you Consume a Charge, Trigger Elemental Surge to gain 1 Fire Surge / When you Consume a Charge, Trigger Elemental Surge to gain 1 Cold Surge / When you Consume a Charge, Trigger Elemental Surge to gain 1 Lightning Surge / Grants Skill: Elemental Surge",
+    "kind": "condition"
+  },
+  {
+    "name": "Empowering Remains",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Spell Damage if one of your Minions has died Recently",
+    "after": "40% increased Spell Damage if a Minion has been killed Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Endurance",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+2 to Maximum Endurance Charges",
+    "after": "+1 to Maximum Endurance Charges",
+    "kind": "numbers"
+  },
+  {
+    "name": "Endured Suffering",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% of Physical Damage taken Recouped as Life / 20% increased Physical Damage",
+    "after": "12% of Physical Damage taken Recouped as Life / 20% increased Physical Damage",
+    "kind": "numbers"
+  },
+  {
+    "name": "Engineered Blaze",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "4% increased Area of Effect for Attacks per Enemy you've Ignited in the last 8 seconds, up to 40%",
+    "after": "4% increased Area of Effect for Attacks per Enemy you've Ignited in the past 8 seconds, up to 40%",
+    "kind": "condition"
+  },
+  {
+    "name": "Entropic Incarnation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Minions have +13% to Chaos Resistance / Minions gain 10% of Physical Damage as Chaos Damage",
+    "after": "Minions have +13% to Chaos Resistance / Minions Gain 10% of Physical Damage as Chaos Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Entwined Realities",
+    "ascendancy": "Oracle",
+    "type": "Notable",
+    "before": "Non-Keystone Passive Skills in Medium Radius of allocated Keystone Passive Skills can be allocated without being connected to your tree",
+    "after": "Non-Keystone Passive Skills in Very Large Radius of allocated Keystone Passive Skills can be allocated without being connected to your tree",
+    "kind": "wording"
+  },
+  {
+    "name": "Escalating Mayhem",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Damage for each Hazard triggered Recently, up to 50%",
+    "after": "10% increased Damage for each Hazard triggered in the last 8 seconds, up to 50%",
+    "kind": "condition"
+  },
+  {
+    "name": "Evocational Practitioner",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Critical Hit Chance if you've Triggered a Skill Recently / Meta Skills gain 25% increased Energy if you've dealt a Critical Hit Recently",
+    "after": "5% increased Spirit Reservation Efficiency / Meta Skills gain 25% increased Energy if you've dealt a Critical Hit Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Exhaust All Power",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Archon recovery period expires 30% slower / Archon Buffs also grant 50% increased Critical Damage Bonus / Archon Buffs also grant 30% increased Critical Hit Chance",
+    "after": "Archon recovery period expires 30% slower / 15% increased effect of Archon Buffs on you / Archon Buffs also grant 30% increased Critical Damage Bonus",
+    "kind": "condition"
+  },
+  {
+    "name": "Exposed to the Inferno",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 18% Fire Resistance / 15% increased Duration of Ailments against Enemies with Exposure",
+    "after": "Damage Penetrates 18% Fire Resistance / 15% increased duration of Ailments against enemies with Exposure",
+    "kind": "wording"
+  },
+  {
+    "name": "Exposed to the Storm",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 18% Lightning Resistance / 15% increased Critical Hit Chance against enemies with Exposure",
+    "after": "Damage Penetrates 18% Lightning Resistance / 20% increased duration of Ailments against enemies with Exposure",
+    "kind": "wording"
+  },
+  {
+    "name": "Falcon Technique",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "1% increased Attack Speed per 25 Dexterity",
+    "after": "1% increased Attack Speed per 20 Dexterity, up to a maximum of 12%",
+    "kind": "condition"
+  },
+  {
+    "name": "Fervour",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+2 to Maximum Frenzy Charges",
+    "after": "+1 to Maximum Frenzy Charges",
+    "kind": "numbers"
+  },
+  {
+    "name": "Finality",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "120% increased Damage with Hits against Enemies that are on Low Life / 5% increased Damage taken while on Low Life",
+    "after": "60% increased Damage with Hits against Enemies that are on Low Life",
+    "kind": "condition"
+  },
+  {
+    "name": "Firestarter",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "80% increased Flammability Magnitude / Enemies Ignited by you have -5% to Fire Resistance",
+    "after": "80% increased Flammability Magnitude / Enemies Ignited by you have -15% to Fire Resistance",
+    "kind": "numbers"
+  },
+  {
+    "name": "First Approach",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Critical Hit Chance against Enemies that are on Full Life / Cannot be Blinded while on Full Life / 80% increased Damage with Hits against Enemies that are on Full Life",
+    "after": "Cannot be Blinded while on Full Life / Opening Blows deal 60% increased Damage",
+    "kind": "condition"
+  },
+  {
+    "name": "First Sting",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% chance to Poison on Hit against Enemies that are not Poisoned / 80% increased Magnitude of Poison you inflict on targets that are not Poisoned",
+    "after": "50% chance to Poison on Hit against Enemies that are not Poisoned / 30% increased Magnitude of Poison you inflict on targets that are not Poisoned",
+    "kind": "numbers"
+  },
+  {
+    "name": "Flamewalker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% reduced Magnitude of Ignite on you / Gain 15% of Damage as Extra Fire Damage while on Ignited Ground",
+    "after": "Gain 15% of Damage as Extra Fire Damage while on Ignited Ground / 40% reduced Magnitude of Ignite on you / 5% reduced Movement Speed Penalty from using Fire Skills while moving",
+    "kind": "condition"
+  },
+  {
+    "name": "Flare",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 2% of Damage as Extra Fire Damage per Endurance Charge consumed Recently",
+    "after": "Gain 15% of Damage as Extra Fire Damage if you've consumed an Endurance Charge in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Flow Like Water",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "8% increased Attack and Cast Speed / +5 to Dexterity and Intelligence",
+    "after": "8% increased Skill Speed / +5 to Dexterity and Intelligence",
+    "kind": "wording"
+  },
+  {
+    "name": "Flow of Life",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Debuffs on you expire 10% faster / 20% increased speed of Recoup Effects",
+    "after": "10% of Damage taken Recouped as Life / Debuffs on you expire 10% faster",
+    "kind": "wording"
+  },
+  {
+    "name": "Frantic Reach",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% reduced Accuracy Rating / 18% increased Area of Effect for Attacks",
+    "after": "20% reduced Accuracy Rating / 15% increased Area of Effect for Attacks",
+    "kind": "numbers"
+  },
+  {
+    "name": "Frantic Swings",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Enemies Blinded by you have 50% reduced Critical Hit Chance",
+    "after": "20% increased Blind Effect / Enemies Blinded by you have 30% reduced Critical Hit Chance",
+    "kind": "wording"
+  },
+  {
+    "name": "Frenetic",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance when you gain a Frenzy Charge to gain an additional Frenzy Charge / +1 to Maximum Frenzy Charges",
+    "after": "35% increased Damage if you've consumed a Frenzy Charge in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Frostwalker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% reduced Effect of Chill on you / Gain 15% of Damage as Extra Cold Damage while on Chilled Ground",
+    "after": "Gain 15% of Damage as Extra Cold Damage while on Chilled Ground / 40% reduced Effect of Chill on you / 5% reduced Movement Speed Penalty from using Cold Skills while moving",
+    "kind": "condition"
+  },
+  {
+    "name": "Gathering Winds",
+    "ascendancy": "Deadeye",
+    "type": "Notable",
+    "before": "Gain Tailwind on Skill use / Lose all Tailwind when Hit",
+    "after": "Gain Tailwind on Skill use",
+    "kind": "condition"
+  },
+  {
+    "name": "Giantslayer",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Damage with Hits against Rare and Unique Enemies / 20% increased Accuracy Rating against Rare or Unique Enemies / 20% increased chance to inflict Ailments against Rare or Unique Enemies",
+    "after": "30% increased Damage with Hits against Rare and Unique Enemies / 30% increased chance to inflict Ailments against Rare or Unique Enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Gift of the Plains",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "2% chance that if you would gain Power Charges, you instead gain up to / your maximum number of Power Charges / +1 to Maximum Power Charges",
+    "after": "10% chance that if you would gain Power Charges, you instead gain up to / your maximum number of Power Charges",
+    "kind": "wording"
+  },
+  {
+    "name": "Glazed Flesh",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% of Damage Taken Recouped as Life, Mana and Energy Shield",
+    "after": "4% of Damage Taken Recouped as Life, Mana and Energy Shield",
+    "kind": "numbers"
+  },
+  {
+    "name": "Grit",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance when you gain an Endurance Charge to gain an additional Endurance Charge / +1 to Maximum Endurance Charges",
+    "after": "20% chance when you gain an Endurance Charge to gain an additional Endurance Charge",
+    "kind": "wording"
+  },
+  {
+    "name": "Growing Peril",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "1% increased Chaos Damage over Time per Volatility",
+    "after": "1% increased Chaos Damage over Time per 1% Capped Chaos Resistance",
+    "kind": "condition"
+  },
+  {
+    "name": "Guts",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Recover 3% of maximum Life for each Endurance Charge consumed / +1 to Maximum Endurance Charges",
+    "after": "30% increased Endurance Charge Duration / Recover 3% of maximum Life for each Endurance Charge consumed",
+    "kind": "wording"
+  },
+  {
+    "name": "Hale Traveller",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Life Recovery from Flasks / Life Flasks gain 0.1 charges per Second",
+    "after": "20% increased Evasion Rating if you've used a Life Flask in the past 8 seconds / Life Flasks gain 0.25 charges per Second / 25% increased Life Flask Charges gained",
+    "kind": "condition"
+  },
+  {
+    "name": "Hallowed",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain additional Ailment Threshold equal to 20% of maximum Energy Shield / Gain additional Stun Threshold equal to 20% of maximum Energy Shield",
+    "after": "Add 20% of maximum Energy Shield to your Stun Threshold / Add 20% of maximum Energy Shield to your Ailment Threshold",
+    "kind": "wording"
+  },
+  {
+    "name": "Harmonic Generator",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Critical Hit Chance against Shocked Enemies / 40% increased Magnitude of Shock you inflict with Critical Hits",
+    "after": "40% increased Power Charge Duration / 40% increased Magnitude of Shock you inflict with Critical Hits",
+    "kind": "condition"
+  },
+  {
+    "name": "Headshot",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Projectiles have 30% increased Critical Damage Bonus against Enemies further than 6m / Projectiles have 20% increased Critical Hit Chance against Enemies further than 6m / 25% chance to inflict Daze with Hits against Enemies further than 6m",
+    "after": "30% increased Accuracy Rating / Projectiles have 50% increased Critical Damage Bonus against Enemies further than 6m",
+    "kind": "wording"
+  },
+  {
+    "name": "Heart Tissue",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Regenerate 0.5% of maximum Life per second if you have been Hit Recently / 8% of Damage taken Recouped as Life",
+    "after": "Regenerate 0.5% of maximum Life per second if you have been Hit Recently / 10% of Damage taken Recouped as Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Heavy Blade",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Damage with Swords",
+    "after": "Sword Skills have 3% increased Area of Effect per Enemy killed Recently, up to a maximum of 30%",
+    "kind": "condition"
+  },
+  {
+    "name": "Heavy Drinker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Life Recovery from Flasks / Life Flasks applied to you grant Guard for 4 seconds equal to 8% of the Life Recovery per Second they apply",
+    "after": "30% increased Life Recovery from Flasks / Life Flasks applied to you grant Guard for 4 seconds equal to 8% of the Life Recovery they apply",
+    "kind": "condition"
+  },
+  {
+    "name": "Honed Instincts",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "8% increased Projectile Speed / 8% increased Attack Speed / +10 to Dexterity",
+    "after": "10% increased Projectile Speed / 6% increased Attack Speed / +10 to Dexterity",
+    "kind": "numbers"
+  },
+  {
+    "name": "Hunter",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% increased Damage against Demons / 50% increased Duration of Ailments on Beasts / 50% increased Critical Hit Chance against Humanoids / 50% increased Immobilisation buildup against Constructs",
+    "after": "50% increased damage against Demons / 50% increased duration of Ailments on Beasts / 50% increased damage against Undead enemies / 50% increased Immobilisation buildup against Constructs",
+    "kind": "condition"
+  },
+  {
+    "name": "I am the Blizzard...",
+    "ascendancy": "Invoker",
+    "type": "Notable",
+    "before": "Gain 10% of Damage as Extra Cold Damage / On Freezing Enemies create Chilled Ground",
+    "after": "Gain 15% of Damage as Extra Cold Damage / On Freezing Enemies create Chilled Ground",
+    "kind": "numbers"
+  },
+  {
+    "name": "I am the Thunder...",
+    "ascendancy": "Invoker",
+    "type": "Notable",
+    "before": "Gain 10% of Damage as Extra Lightning Damage / 25% chance on Shocking Enemies to created Shocked Ground",
+    "after": "Gain 15% of Damage as Extra Lightning Damage / 25% chance on Shocking Enemies to created Shocked Ground",
+    "kind": "numbers"
+  },
+  {
+    "name": "Icebreaker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 50% of maximum Energy Shield as additional Freeze Threshold",
+    "after": "Add 50% of maximum Energy Shield to your Freeze Threshold",
+    "kind": "wording"
+  },
+  {
+    "name": "Imbibed Power",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "6% increased Attack Speed during any Flask Effect / 25% increased Damage during any Flask Effect",
+    "after": "6% increased Attack Speed if you've used a Flask in the past 8 seconds / 25% increased Damage if you've used a Life Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Impact Force",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Stun Buildup / 25% increased Attack Area Damage",
+    "after": "20% increased Stun Buildup / 25% increased Attack Area Damage / 5% Surpassing chance for Slam Skills you use yourself to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Impending Doom",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% faster Curse Activation / Your Curses have 20% increased Magnitudes if 50% of Curse Duration expired",
+    "after": "40% faster Curse Activation / Your Curses have 20% increased Effect if 50% of Curse Duration expired",
+    "kind": "wording"
+  },
+  {
+    "name": "In Your Face",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Melee Damage with Hits at Close Range",
+    "after": "40% increased Melee Damage with Hits on targets within 2 metres",
+    "kind": "condition"
+  },
+  {
+    "name": "Infused Flesh",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+20 to maximum Life / 8% of Damage taken Recouped as Life",
+    "after": "+20 to maximum Life / 10% of Damage taken Recouped as Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Initiative",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Melee Damage when on Full Life / 16% increased Attack Speed if you haven't Attacked Recently",
+    "after": "Skills used while Readied Gain 5% of Damage as Extra Physical Damage / Skills used while Readied have 10% increased Area of Effect",
+    "kind": "condition"
+  },
+  {
+    "name": "Inspiring Leader",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Banners also grant +25% to all Elemental Resistances affected targets",
+    "after": "Banners also grant +25% to all Elemental Resistances for affected targets",
+    "kind": "wording"
+  },
+  {
+    "name": "Lavianga's Brew",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Mana Cost Efficiency of Attacks during any Mana Flask Effect",
+    "after": "30% increased Mana Cost Efficiency of Attacks if you've / used a Mana Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Leeching Toxins",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Magnitude of Poison you inflict / Recover 2% of maximum Life on Killing a Poisoned Enemy",
+    "after": "30% increased Magnitude of Poison you inflict / Recover 3% of maximum Life on Killing a Poisoned Enemy",
+    "kind": "numbers"
+  },
+  {
+    "name": "Lightning Quick",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "14% increased Lightning Damage / 8% increased Attack and Cast Speed with Lightning Skills",
+    "after": "14% increased Lightning Damage / 6% increased Attack and Cast Speed with Lightning Skills",
+    "kind": "numbers"
+  },
+  {
+    "name": "Lingering Horror",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "23% increased Chaos Damage / 15% increased Skill Effect Duration",
+    "after": "29% increased Chaos Damage / 15% increased Skill Effect Duration",
+    "kind": "numbers"
+  },
+  {
+    "name": "Lockdown",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Attack Damage against Maimed Enemies / Enemies are Maimed for 4 seconds after becoming Unpinned",
+    "after": "60% increased Damage against Immobilised Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Locked On",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Critical Hit Chance for Attacks / 15% increased Accuracy Rating",
+    "after": "15% increased Accuracy Rating / 25% increased Damage with Hits against Rare and Unique Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Lust for Power",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance when you gain a Power Charge to gain an additional Power Charge / +1 to Maximum Power Charges",
+    "after": "20% chance when you gain a Power Charge to gain an additional Power Charge",
+    "kind": "wording"
+  },
+  {
+    "name": "Martial Artistry",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Accuracy Rating with Quarterstaves / 25% increased Critical Damage Bonus with Quarterstaves / +25 to Dexterity",
+    "after": "25% increased Accuracy Rating with Quarterstaves / 30% increased Critical Damage Bonus with Quarterstaves / +25 to Dexterity",
+    "kind": "numbers"
+  },
+  {
+    "name": "Meat Recycling",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% chance to not destroy Corpses when Consuming Corpses",
+    "after": "15% chance to not destroy Corpses when Consuming them",
+    "kind": "condition"
+  },
+  {
+    "name": "Mending Deflection",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% of Damage taken from Deflected Hits Recouped as Life / 20% faster start of Energy Shield Recharge when not on Full Life",
+    "after": "20% faster start of Energy Shield Recharge when not on Full Life / 20% of Damage taken from Deflected Hits Recouped as Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Mind Phylacteries",
+    "ascendancy": "Ritualist",
+    "type": "Notable",
+    "before": "Can instead consume 25% of maximum Mana to trigger Charms with insufficient charges",
+    "after": "Can instead consume 20% of maximum Mana to trigger Charms with insufficient charges",
+    "kind": "numbers"
+  },
+  {
+    "name": "Moment of Truth",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Critical Damage Bonus if you've dealt a Non-Critical Hit Recently / 15% increased Critical Hit Chance",
+    "after": "40% increased Critical Damage Bonus if you haven't dealt a Critical Hit Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Morning Star",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Critical Hit Chance with Flails / 20% increased Critical Damage Bonus with Flails",
+    "after": "30% increased Damage with Flails",
+    "kind": "wording"
+  },
+  {
+    "name": "Natural Immunity",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+4 to Ailment Threshold per Dexterity",
+    "after": "+2 to Stun Threshold per Strength / +2 to Ailment Threshold per Dexterity",
+    "kind": "condition"
+  },
+  {
+    "name": "Near Sighted",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Critical Hit Chance for Attacks / 30% increased penalty to Accuracy Rating at range",
+    "after": "Projectiles have 50% increased Critical Damage Bonus against Enemies within 2m / 30% increased penalty to Accuracy Rating at range",
+    "kind": "condition"
+  },
+  {
+    "name": "Necromantic Ward",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Life Regeneration rate / 30% reduced effect of Curses on you / 30% increased damage against Undead Enemies",
+    "after": "20% increased Life Regeneration rate / 30% reduced effect of Curses on you / 30% increased damage against Undead enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Necrotic Touch",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Minions have 40% increased Critical Hit Chance",
+    "after": "Enemies your Undead Minions Critically Hit have 75% reduced Life Regeneration Rate for 4 seconds",
+    "kind": "wording"
+  },
+  {
+    "name": "Now and Again",
+    "ascendancy": "Chronomancer",
+    "type": "Notable",
+    "before": "Cascadable Spells have 20% chance to Echo / Repeatable Spells have 20% chance to Repeat",
+    "after": "Cascadable Spells have 20% chance to Echo / Repeatable Spells have 20% chance to Repeat an additional time",
+    "kind": "wording"
+  },
+  {
+    "name": "One with the River",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to Daze on Hit / 30% increased Armour, Evasion and Energy Shield while wielding a Quarterstaff / 30% increased Freeze Buildup with Quarterstaves / 30% increased Stun Buildup with Quarterstaves",
+    "after": "30% increased Magnitude of Daze / 30% increased Armour, Evasion and Energy Shield while wielding a Quarterstaff / 30% increased Freeze Buildup with Quarterstaves / 30% increased Stun Buildup with Quarterstaves",
+    "kind": "condition"
+  },
+  {
+    "name": "Overexposure",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Exposure Effect",
+    "after": "40% increased Exposure Effect",
+    "kind": "numbers"
+  },
+  {
+    "name": "Overflowing Power",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+2 to Maximum Power Charges",
+    "after": "+1 to Maximum Power Charges",
+    "kind": "numbers"
+  },
+  {
+    "name": "Overwhelm",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% reduced Attack Speed / 20% increased Stun Buildup / 40% increased Damage with Two Handed Weapons",
+    "after": "15% increased Stun Buildup / 25% increased Damage with Two Handed Weapons",
+    "kind": "wording"
+  },
+  {
+    "name": "Overwhelming Strike",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Critical Hit Chance for Attacks / 20% increased Critical Damage Bonus for Attack Damage / 20% more Stun Buildup with Critical Hits",
+    "after": "25% increased Critical Damage Bonus for Attack Damage / 30% more Stun Buildup with Critical Hits",
+    "kind": "wording"
+  },
+  {
+    "name": "Pain Attunement",
+    "ascendancy": "",
+    "type": "Keystone",
+    "before": "30% less Critical Damage Bonus when on Full Life / 30% more Critical Damage Bonus when on Low Life",
+    "after": "Deal 20% more Damage for 8 seconds when you are Hit by an Enemy when on Low Life / Hits against you have 50% more Critical Damage Bonus",
+    "kind": "condition"
+  },
+  {
+    "name": "Passthrough Rounds",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Projectiles Pierce enemies with Fully Broken Armour",
+    "after": "Projectiles Pierce enemies with Fully Broken Armour / 20% increased Physical Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Perfectly Placed Knife",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Critical Hit Chance against Bleeding Enemies / 20% chance to Aggravate Bleeding on targets you Critically Hit with Attacks",
+    "after": "30% increased Attack Damage against Bleeding Enemies / 30% increased Magnitude of Bleeding you inflict with Critical Hits",
+    "kind": "condition"
+  },
+  {
+    "name": "Personal Touch",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Attack Damage / 12% increased Immobilisation buildup",
+    "after": "20% increased Attack Damage / 12% increased Immobilisation Buildup",
+    "kind": "wording"
+  },
+  {
+    "name": "Piercing Shot",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% chance to Pierce an Enemy",
+    "after": "+50% Surpassing chance to Pierce a target",
+    "kind": "wording"
+  },
+  {
+    "name": "Pin their Motivation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Pin duration / Pinned Enemies cannot deal Critical Hits",
+    "after": "20% increased Pin Duration / Enemies Pinned by you cannot deal Critical Hits",
+    "kind": "wording"
+  },
+  {
+    "name": "Pliable Flesh",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "6% of Damage taken Recouped as Life / 25% increased speed of Recoup Effects",
+    "after": "8% of Damage taken Recouped as Life / 25% increased speed of Recoup Effects",
+    "kind": "numbers"
+  },
+  {
+    "name": "Potent Incantation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Spell Damage / 5% reduced Cast Speed",
+    "after": "25% increased Spell Damage / 25% increased Mana Cost Efficiency while on Low Mana",
+    "kind": "condition"
+  },
+  {
+    "name": "Power Shots",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% reduced Attack Speed with Crossbows / 80% increased Critical Damage Bonus with Crossbows",
+    "after": "15% reduced Attack Speed with Crossbows / 50% increased Critical Damage Bonus with Crossbows",
+    "kind": "numbers"
+  },
+  {
+    "name": "Practiced Signs",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "6% increased Cast Speed",
+    "after": "8% increased Cast Speed",
+    "kind": "numbers"
+  },
+  {
+    "name": "Predatory Instinct",
+    "ascendancy": "Amazon",
+    "type": "Notable",
+    "before": "Reveal Weaknesses against Rare and Unique enemies / 50% more damage against enemies with an Open Weakness",
+    "after": "Reveal Weaknesses against Rare and Unique enemies / 25% more damage against enemies with an Open Weakness",
+    "kind": "numbers"
+  },
+  {
+    "name": "Preemptive Strike",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "100% increased Critical Damage Bonus against Enemies that are on Full Life",
+    "after": "Opening Blows have 45% increased Critical Damage Bonus",
+    "kind": "condition"
+  },
+  {
+    "name": "Price of Power",
+    "ascendancy": "Lich",
+    "type": "Notable",
+    "before": "Spells consume a Power Charge if able to deal 40% more Damage",
+    "after": "Spells which do not already consume Power Charges consume a Power Charge if able to deal 40% more Damage",
+    "kind": "wording"
+  },
+  {
+    "name": "Prize of the Hunt",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "2% chance that if you would gain Frenzy Charges, you instead gain up to your maximum number of Frenzy Charges / +1 to Maximum Frenzy Charges",
+    "after": "10% chance that if you would gain Frenzy Charges, you instead gain up to your maximum number of Frenzy Charges",
+    "kind": "wording"
+  },
+  {
+    "name": "Pyromantic Pact",
+    "ascendancy": "Infernalist",
+    "type": "Notable",
+    "before": "Maximum Mana is replaced by twice as much Maximum Infernal Flame / Gain Infernal Flame instead of spending Mana for Skill costs / Take maximum Life and Energy Shield as Fire Damage when Infernal Flame reaches maximum / Lose all Infernal Flame on reaching maximum Infernal Flame / 25% of Infernal Flame lost per second if none was gained in the past 2 seconds",
+    "after": "Gain 5% of Damage as Extra Fire Damage / Grants Skill: Pyromantic Pact",
+    "kind": "condition"
+  },
+  {
+    "name": "Quick Fingers",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+24% Surpassing chance to fire an additional Arrow",
+    "after": "Bow Attacks have +24% Surpassing chance to fire an additional Projectile",
+    "kind": "wording"
+  },
+  {
+    "name": "Radial Force",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Area of Effect / 12% increased Immobilisation buildup",
+    "after": "10% increased Area of Effect / 12% increased Immobilisation Buildup",
+    "kind": "wording"
+  },
+  {
+    "name": "Rapid Reload",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Crossbow Reload Speed",
+    "after": "40% increased Crossbow Reload speed",
+    "kind": "wording"
+  },
+  {
+    "name": "Refills",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Life Flasks gain 0.15 charges per Second",
+    "after": "Life Flasks gain 0.33 charges per Second",
+    "kind": "numbers"
+  },
+  {
+    "name": "Regenerative Flesh",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "6% of Damage taken Recouped as Life / Minions Recoup 15% of Damage taken as Life",
+    "after": "8% of Damage taken Recouped as Life / Minions Recoup 15% of Damage taken as Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Reinforced Rallying",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "+1 to maximum number of placed Banners",
+    "after": "Banner Skills have 15% increased Aura Magnitudes / Remove all Damaging Ailments on you when you place a Banner",
+    "kind": "condition"
+  },
+  {
+    "name": "Reinvigoration",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Regenerate 1% of maximum Life per Second if you've used a Life Flask in the past 10 seconds",
+    "after": "5% increased Skill Speed / 20% increased Flask Effect Duration / Regenerate 1% of maximum Life per Second if you've used a Life Flask in the past 10 seconds",
+    "kind": "wording"
+  },
+  {
+    "name": "Relentless Vindicator",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Damage / 10% increased Critical Hit Chance / +5 to Strength and Intelligence",
+    "after": "15% increased Stun Threshold if you've been Stunned Recently / 10% increased Damage / +5 to Strength and Intelligence",
+    "kind": "condition"
+  },
+  {
+    "name": "Resilient Soul",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Life Regeneration rate / 5% of Damage taken Recouped as Life",
+    "after": "20% increased Life Regeneration rate / 6% of Damage taken Recouped as Life",
+    "kind": "numbers"
+  },
+  {
+    "name": "Resolute Reach",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "18% increased Area of Effect for Attacks / 20% reduced Critical Hit Chance",
+    "after": "3% reduced Movement Speed / 15% increased Area of Effect for Attacks",
+    "kind": "wording"
+  },
+  {
+    "name": "Return to Nature",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Overgrown Plant Skills Break 50% increased Armour",
+    "after": "25% increased Damage if you've Killed Recently / 20% increased Skill Effect Duration for Plant Skills",
+    "kind": "condition"
+  },
+  {
+    "name": "Rhythm of Fire",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Fire Damage / 5% chance for Slam Skills to cause an additional Aftershock",
+    "after": "20% increased Fire Damage / 5% Surpassing chance for Slam Skills to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Rhythm of Ice",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Cold Damage / 6% increased Cast Speed per Spell Echoed Recently, up to 30%",
+    "after": "20% increased Cold Damage / 5% Surpassing chance per monster Power for Freeze you inflict to be Consumable +1 time before being removed",
+    "kind": "condition"
+  },
+  {
+    "name": "Ripping Blade",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Damage with Swords",
+    "after": "2% increased Attack Speed with Swords per Enemy killed Recently, up to a maximum of 20%",
+    "kind": "condition"
+  },
+  {
+    "name": "Running Assault",
+    "ascendancy": "Pathfinder",
+    "type": "Notable",
+    "before": "Cannot be Heavy Stunned while Sprinting / 30% less Movement Speed Penalty from using Skills while moving",
+    "after": "Cannot be Heavy Stunned while Sprinting / 40% less Movement Speed Penalty from using Skills while moving",
+    "kind": "numbers"
+  },
+  {
+    "name": "Sand in the Eyes",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Attack Speed / 15% chance to Blind Enemies on Hit with Attacks",
+    "after": "9% increased Attack Speed / Blind you inflict with Hits against Enemies is also applied to You",
+    "kind": "condition"
+  },
+  {
+    "name": "Sanguine Tides",
+    "ascendancy": "Blood Mage",
+    "type": "Notable",
+    "before": "Flasks do not recover Life / Gain 1 Life Flask Charge per 2% Life spent / On Hitting an Enemy while a Life Flask is at full Charges, 40% of its Charges are consumed / Gain 1% of damage as Physical damage for 5 seconds per Charge consumed this way",
+    "after": "Life Leech effects are not removed when Unreserved Life is Filled / Grants Skill: Blood Reservoir",
+    "kind": "condition"
+  },
+  {
+    "name": "Savagery",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% increased Evasion Rating if you've consumed a Frenzy Charge Recently / +1 to Maximum Frenzy Charges",
+    "after": "20% chance when you gain a Frenzy Charge to gain an additional Frenzy Charge",
+    "kind": "condition"
+  },
+  {
+    "name": "Scarred Faith",
+    "ascendancy": "",
+    "type": "Keystone",
+    "before": "5% of Physical Damage prevented Recouped as Energy Shield per enemy Power / Energy Shield does not Recharge / You cannot Recover Energy Shield from Regeneration / You cannot Recover Energy Shield to above Armour",
+    "after": "5% of Physical Damage prevented Recouped as Energy Shield per monster Power / Energy Shield does not Recharge / You cannot Recover Energy Shield from Regeneration / You cannot Recover Energy Shield to above Armour",
+    "kind": "condition"
+  },
+  {
+    "name": "Scent of Blood",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased Movement Speed / 20% increased Bleeding Duration / 40% chance for Attack Hits to apply Incision",
+    "after": "5% increased Movement Speed / 20% increased Bleeding Duration / 40% increased Magnitude of Bleeding you inflict with Critical Hits",
+    "kind": "wording"
+  },
+  {
+    "name": "Seeing Stars",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to Daze on Hit / 25% increased Daze Duration",
+    "after": "20% increased Stun Buildup / 20% increased Daze Duration / 20% increased Magnitude of Daze",
+    "kind": "condition"
+  },
+  {
+    "name": "Self Mortification",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain additional Stun Threshold equal to 20% of maximum Energy Shield / 20% increased Stun Threshold while on Full Life",
+    "after": "Add 20% of maximum Energy Shield to your Stun Threshold / 20% increased Stun Threshold while on Full Life",
+    "kind": "wording"
+  },
+  {
+    "name": "Shaper of Storms",
+    "ascendancy": "Stormweaver",
+    "type": "Notable",
+    "before": "All Damage from Hits Contributes to Shock Chance",
+    "after": "All Damage from Hits Contributes to Chill Magnitude / All Damage from Hits Contributes to Shock Chance",
+    "kind": "wording"
+  },
+  {
+    "name": "Shatter Palm",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Damage Bonus / 30% increased Stun Buildup",
+    "after": "30% increased Critical Damage Bonus / 30% increased Stun Buildup",
+    "kind": "numbers"
+  },
+  {
+    "name": "Shattering Blow",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Break 50% of Armour on Heavy Stunning an Enemy",
+    "after": "50% increased Melee Damage against Heavy Stunned enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Shattering Daze",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "5% chance to Daze on Hit / Gain 12% of Physical Damage as Extra Cold Damage against Dazed Enemies",
+    "after": "Gain 15% of Physical Damage as Extra Cold Damage against Dazed Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Shedding Skin",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "40% increased Elemental Ailment Threshold / 10% reduced Duration of Ailments on You",
+    "after": "40% increased Elemental Ailment Threshold / 10% reduced duration of Ailments on you",
+    "kind": "wording"
+  },
+  {
+    "name": "Shimmering Mirage",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain additional Ailment Threshold equal to 30% of maximum Energy Shield / 10% reduced Duration of Ailments on You",
+    "after": "Add 30% of maximum Energy Shield to your Ailment Threshold / 10% reduced duration of Ailments on you",
+    "kind": "wording"
+  },
+  {
+    "name": "Shrapnel",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% chance to Pierce an Enemy / Projectiles have 10% chance to Chain an additional time from terrain",
+    "after": "+30% Surpassing chance to Pierce a target / Projectiles have 10% chance to Chain an additional time from terrain",
+    "kind": "wording"
+  },
+  {
+    "name": "Shredding Force",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "15% increased Critical Hit Chance for Spells / 15% increased Critical Spell Damage Bonus / 15% increased Magnitude of Damaging Ailments you inflict with Critical Hits",
+    "after": "10% increased Critical Damage Bonus for each Enemy you've Pinned in the past 8 seconds, up to 50%",
+    "kind": "condition"
+  },
+  {
+    "name": "Sitting Duck",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "35% increased Critical Hit Chance against Immobilised enemies / Your Hits cannot be Evaded by Pinned Enemies",
+    "after": "40% increased Attack Damage against Maimed Enemies / Enemies are Maimed for 4 seconds after becoming Unpinned",
+    "kind": "condition"
+  },
+  {
+    "name": "Slippery Ice",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% reduced Effect of Chill on you / Unaffected by Chill during Dodge Roll",
+    "after": "25% reduced Effect of Chill on you / You are Unaffected by Chill while Dodge Rolling",
+    "kind": "condition"
+  },
+  {
+    "name": "Smoke Inhalation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Damage Penetrates 15% Fire Resistance / 15% increased Duration of Damaging Ailments on Enemies",
+    "after": "Ignites you inflict deal Damage 12% faster / 15% increased Duration of Damaging Ailments on Enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Sniper",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Arrows gain Critical Hit Chance as they travel farther, up to / 40% increased Critical Hit Chance after 7 metres",
+    "after": "Arrows gain Critical Damage Bonus as they travel farther, up to / 50% increased Critical Damage Bonus after 7 metres",
+    "kind": "wording"
+  },
+  {
+    "name": "Spaghettification",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased Movement Speed / 29% increased Chaos Damage / +13 to all Attributes / -7% to Chaos Resistance / 23% reduced Light Radius",
+    "after": "3% increased Movement Speed / 29% increased Chaos Damage / +13 to all Attributes / -7% to Chaos Resistance",
+    "kind": "wording"
+  },
+  {
+    "name": "Spellblade",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "32% increased Spell Damage while wielding a Melee Weapon / +10 to Dexterity",
+    "after": "40% increased Spell Damage while wielding a Martial Weapon / +10 to Dexterity",
+    "kind": "condition"
+  },
+  {
+    "name": "Spirit of the Wolf",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Hit Chance while Shapeshifted / 8% increased Skill Speed while Shapeshifted",
+    "after": "Damage Penetrates 12% of Enemy Elemental Resistances while Shapeshifted / 6% increased Skill Speed while Shapeshifted",
+    "kind": "wording"
+  },
+  {
+    "name": "Split the Earth",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance for Mace Slam Skills you use yourself to cause an additional Aftershock / Strike Skills you use yourself with Maces have 10% chance to deal Splash Damage",
+    "after": "20% Surpassing chance for Mace Slam Skills you use yourself to cause an Aftershock",
+    "kind": "wording"
+  },
+  {
+    "name": "Splitting Ground",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Skills which create Fissures have a 20% chance to create an additional Fissure",
+    "after": "20% Surpassing Chance to create an additional Fissure / +10 to Strength",
+    "kind": "wording"
+  },
+  {
+    "name": "Staggering Palm",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Knockback Distance / 10% chance to Daze on Hit / 25% increased Physical Damage",
+    "after": "25% increased Knockback Distance / 25% increased Magnitude of Daze / 25% increased Physical Damage",
+    "kind": "condition"
+  },
+  {
+    "name": "Staggering Wounds",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% chance to Knock Back Bleeding Enemies with Hits",
+    "after": "15% increased Magnitude of Bleeding you inflict / 50% chance to Knock Back Bleeding Enemies with Hits",
+    "kind": "wording"
+  },
+  {
+    "name": "Stand and Deliver",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Projectiles have 40% increased Critical Damage Bonus against Enemies within 2m / Projectiles deal 25% increased Damage with Hits against Enemies within 2m",
+    "after": "Projectiles have 25% increased Critical Damage Bonus against Enemies within 2m / Projectiles deal 25% increased Damage with Hits against Enemies within 2m",
+    "kind": "numbers"
+  },
+  {
+    "name": "Staunching",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Life Flasks gain 0.1 charges per Second / +10 to Strength",
+    "after": "Life Flasks gain 0.25 charges per Second / +10 to Strength",
+    "kind": "numbers"
+  },
+  {
+    "name": "Stimulants",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "16% increased Attack Speed during any Flask Effect",
+    "after": "10% increased Attack Speed if you've used a Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Stormwalker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 15% of Damage as Extra Lightning Damage while on Shocked Ground / 40% reduced effect of Shock on you",
+    "after": "Gain 15% of Damage as Extra Lightning Damage while on Shocked Ground / 5% reduced Movement Speed Penalty from using Lightning Skills while moving / 40% reduced effect of Shock on you",
+    "kind": "condition"
+  },
+  {
+    "name": "Strength of the Deep",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "2% chance that if you would gain Endurance Charges, you instead gain up to maximum Endurance Charges / +1 to Maximum Endurance Charges",
+    "after": "10% chance that if you would gain Endurance Charges, you instead gain up to maximum Endurance Charges",
+    "kind": "wording"
+  },
+  {
+    "name": "Strike True",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Accuracy Rating / +10 to Dexterity",
+    "after": "10% increased Area of Effect for Attacks / 25% increased Magnitude of Bleeding you inflict if you have consumed Bleeding Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Stupefy",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% chance to Daze on Hit / 30% increased Damage against Dazed Enemies",
+    "after": "40% increased Damage against Dazed Enemies",
+    "kind": "condition"
+  },
+  {
+    "name": "Succour",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Life Regeneration rate during Effect of any Life Flask",
+    "after": "40% increased Life Regeneration rate if you've used a Life Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Sudden Escalation",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "16% increased Critical Hit Chance for Spells / 8% increased Cast Speed if you've dealt a Critical Hit Recently",
+    "after": "8% increased Cast Speed if you've dealt a Critical Hit Recently / 25% increased Spell Damage if you've dealt a Critical Hit Recently",
+    "kind": "wording"
+  },
+  {
+    "name": "Sundering",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Critical Damage Bonus for Attack Damage / +25% to Critical Damage Bonus against Stunned Enemies",
+    "after": "Critical Hits Break 25% increased Armour / 40% increased Critical Damage Bonus against Enemies with Fully Broken Armour",
+    "kind": "condition"
+  },
+  {
+    "name": "Surging Avatar",
+    "ascendancy": "Amazon",
+    "type": "Notable",
+    "before": "When you Consume a Charge, Trigger Elemental Surge to gain 2 Fire Surges / When you Consume a Charge, Trigger Elemental Surge to gain 2 Cold Surges / Gain 1 fewer Lightning Surge from Triggering Elemental Surge",
+    "after": "When you Consume a Charge, Trigger Elemental Surge to gain 1 Fire Surge / When you Consume a Charge, Trigger Elemental Surge to gain 1 Cold Surge / When you Consume a Charge, Trigger Elemental Surge to gain 1 Lightning Surge",
+    "kind": "condition"
+  },
+  {
+    "name": "Sustainable Practices",
+    "ascendancy": "Pathfinder",
+    "type": "Notable",
+    "before": "50% of Evasion Rating also grants Elemental Damage reduction",
+    "after": "60% of Evasion Rating also grants Elemental Damage reduction",
+    "kind": "numbers"
+  },
+  {
+    "name": "Swift Claw",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% increased Skill Speed while Shapeshifted",
+    "after": "8% increased Skill Speed while Shapeshifted",
+    "kind": "numbers"
+  },
+  {
+    "name": "Symbol of Defiance",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Banner Skills have 30% increased Area of Effect / Banner Skills have 30% increased Duration",
+    "after": "Recover 8% of maximum Life when you place a Banner / Recover 8% of maximum Mana when you place a Banner",
+    "kind": "condition"
+  },
+  {
+    "name": "Tainted Strike",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Hit Chance for Attacks / 30% increased Magnitude of Non-Damaging Ailments you inflict with Critical Hits",
+    "after": "30% increased Critical Damage Bonus against Bleeding Enemies / 30% increased Magnitude of Non-Damaging Ailments you inflict with Critical Hits",
+    "kind": "condition"
+  },
+  {
+    "name": "The Frenzied Bear",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Damage if you've consumed a Frenzy Charge Recently / 10% increased Skill Speed if you've consumed a Frenzy Charge Recently / +10 to Strength",
+    "after": "25% increased Damage if you've consumed a Frenzy Charge in the past 8 seconds / 5% increased Skill Speed if you've consumed a Frenzy Charge in the past 8 seconds / +10 to Strength",
+    "kind": "condition"
+  },
+  {
+    "name": "The Noble Wolf",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Magnitude of Ailments you inflict against Marked Enemies / 20% increased Critical Hit Chance against Marked Enemies / +10 to Dexterity",
+    "after": "25% increased Magnitude of Ailments you inflict against Marked Enemies / 5% increased Spirit Reservation Efficiency / +10 to Dexterity",
+    "kind": "wording"
+  },
+  {
+    "name": "The Power Within",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Damage Bonus if you've gained a Power Charge Recently / +1 to Maximum Power Charges",
+    "after": "40% increased Critical Damage Bonus if you've gained a Power Charge Recently",
+    "kind": "wording"
+  },
+  {
+    "name": "The Quick Fox",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Deflection Rating while moving",
+    "after": "3% increased Movement Speed / 20% increased Deflection Rating while moving",
+    "kind": "wording"
+  },
+  {
+    "name": "The Raging Ox",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Hits against you have 30% reduced Critical Damage Bonus / 15% reduced Duration of Ailments on You / +10 to Strength",
+    "after": "Hits against you have 30% reduced Critical Damage Bonus / 25% reduced duration of Ailments on you / +10 to Strength",
+    "kind": "wording"
+  },
+  {
+    "name": "The Soul Meridian",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain Deflection Rating equal to 8% of Evasion Rating / 8% faster start of Energy Shield Recharge / 10% increased Mana Cost Efficiency / 10% increased Reservation Efficiency of Minion Skills",
+    "after": "Gain Deflection Rating equal to 8% of Evasion Rating / 8% faster start of Energy Shield Recharge / 10% increased Mana Cost Efficiency / 10% increased Reservation Efficiency of non-Minion Skills",
+    "kind": "wording"
+  },
+  {
+    "name": "Throatseeker",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "60% increased Critical Damage Bonus / 20% reduced Critical Hit Chance",
+    "after": "50% increased Critical Damage Bonus / 20% reduced Critical Hit Chance",
+    "kind": "numbers"
+  },
+  {
+    "name": "Towering Shield",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Chance to Block if you've Blocked with a raised Shield Recently / 50% increased Armour, Evasion and Energy Shield from Equipped Shield",
+    "after": "25% increased Chance to Block if you've Blocked a Hit with a Blocking Skill Recently / 50% increased Armour, Evasion and Energy Shield from Equipped Shield",
+    "kind": "condition"
+  },
+  {
+    "name": "Trained Turrets",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "25% increased Ballista Critical Damage Bonus / 20% increased Ballista Critical Hit Chance",
+    "after": "20% increased Totem Duration / 30% increased Ballista Critical Damage Bonus",
+    "kind": "wording"
+  },
+  {
+    "name": "Tukohama's Brew",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% of Skill Mana costs Converted to Life Costs during any Life Flask Effect",
+    "after": "50% of Skill Mana costs Converted to Life Costs if you've used a Life Flask in the past 8 seconds",
+    "kind": "condition"
+  },
+  {
+    "name": "Turtle Charm",
+    "ascendancy": "Warbringer",
+    "type": "Notable",
+    "before": "You take 20% of damage from Blocked Hits / Maximum Block chance is 75%",
+    "after": "You take 15% of damage from Blocked Hits / Maximum Block chance is 75%",
+    "kind": "numbers"
+  },
+  {
+    "name": "Unerring Impact",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "16% increased Accuracy Rating with One Handed Melee Weapons / 16% increased Accuracy Rating with Two Handed Melee Weapons / +0.2 metres to Melee Strike Range",
+    "after": "20% increased Accuracy Rating with Melee Weapons / +0.3 metres to Melee Strike Range",
+    "kind": "wording"
+  },
+  {
+    "name": "Unfettered",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "50% increased Armour while Bleeding / 10% increased Movement Speed while Sprinting",
+    "after": "50% increased Armour while Bleeding / Unaffected by Bleeding / 10% increased Movement Speed while Sprinting",
+    "kind": "wording"
+  },
+  {
+    "name": "Unleash Fire",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Stun Buildup with Melee Damage / Projectiles deal 75% increased Damage against Heavy Stunned Enemies",
+    "after": "Projectiles deal 75% increased Damage against Heavy Stunned Enemies",
+    "kind": "wording"
+  },
+  {
+    "name": "Unnamed Heartwood",
+    "ascendancy": "Oracle",
+    "type": "Notable",
+    "before": "+1 to maximum number of Summoned Totems / Totems die 6 seconds after their Life is reduced to 0",
+    "after": "+1 to maximum number of Summoned Totems / Totems die 6 seconds after their Life is reduced to 0 / 50% increased Cost Efficiency of Skills used by Totems",
+    "kind": "wording"
+  },
+  {
+    "name": "Unwavering Stance",
+    "ascendancy": "",
+    "type": "Keystone",
+    "before": "Cannot be Light Stunned / Cannot Dodge Roll or Sprint",
+    "after": "Cannot be Light Stunned / Hits taken while Sprinting only cause 35% Heavy Stun buildup / Movement Speed bonus from Sprinting is halved",
+    "kind": "condition"
+  },
+  {
+    "name": "Vale Shelter",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Charms gain 0.15 charges per Second",
+    "after": "Charms gain 0.2 charges per Second",
+    "kind": "numbers"
+  },
+  {
+    "name": "Viciousness",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "3% increased Attack Speed per Enemy in Close Range / +10 to Dexterity",
+    "after": "3% increased Attack Speed per Enemy within 2 metres / +10 to Dexterity",
+    "kind": "condition"
+  },
+  {
+    "name": "Vigorous Remnants",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Recover 3% of Maximum Life when you collect a Remnant",
+    "after": "Regenerate 2% of maximum Life per second if you have collected a Remnant Recently",
+    "kind": "condition"
+  },
+  {
+    "name": "Volcanic Skin",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Gain 8% of Damage as Extra Fire Damage / +20% to Fire Resistance",
+    "after": "Gain 10% of Damage as Extra Fire Damage / +20% to Fire Resistance",
+    "kind": "numbers"
+  },
+  {
+    "name": "Vulgar Methods",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% reduced maximum Mana / +10 to Strength / 30% increased Critical Hit Chance",
+    "after": "10% reduced maximum Mana / 35% increased Magnitude of Non-Damaging Ailments you inflict with Critical Hits / +15 to Strength",
+    "kind": "wording"
+  },
+  {
+    "name": "Warcaller's Bellow",
+    "ascendancy": "Warbringer",
+    "type": "Notable",
+    "before": "Warcries Explode Corpses dealing 25% of their Life as Physical Damage / Ignore Warcry Cooldowns",
+    "after": "Warcries Explode Corpses dealing 25% of their Life as Physical Damage / Warcries do not expend their Cooldown when used",
+    "kind": "condition"
+  },
+  {
+    "name": "Warding Potions",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "10% reduced Flask Charges used from Mana Flasks / Remove a Curse when you use a Mana Flask",
+    "after": "10% reduced Flask Charges used from Mana Flasks / Remove a Curse on you when you use a Mana Flask",
+    "kind": "condition"
+  },
+  {
+    "name": "Waters of Life",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "Recover 2% of maximum Life when you use a Mana Flask / Mana Flasks gain 0.1 charges per Second",
+    "after": "Recover 3% of maximum Life when you use a Mana Flask / Mana Flasks gain 0.25 charges per Second",
+    "kind": "numbers"
+  },
+  {
+    "name": "Well of Power",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "20% increased Critical Damage Bonus if you've consumed a Power Charge Recently / Recover 5% of maximum Mana when you consume a Power Charge",
+    "after": "20% increased Critical Damage Bonus if you've consumed a Power Charge in the past 8 seconds / Recover 3% of maximum Mana when you consume a Power Charge",
+    "kind": "condition"
+  },
+  {
+    "name": "Wellspring",
+    "ascendancy": "",
+    "type": "Notable",
+    "before": "30% increased Mana Recovery from Flasks / 8% increased Attack and Cast Speed during Effect of any Mana Flask",
+    "after": "40% increased Mana Recovery from Flasks / 30% of Mana Recovery from Flasks also applies to Life",
+    "kind": "condition"
+  },
+  {
+    "name": "Whoever Pays Best",
+    "ascendancy": "Tactician",
+    "type": "Notable",
+    "before": "Banners gain 5 Glory per second / There is no Limit on the number of Banners you can place",
+    "after": "Banners gain 5 Glory per second / Skills can store up to double their maximum Glory",
+    "kind": "condition"
+  },
+  {
+    "name": "Wildwood Persistence",
+    "ascendancy": "Ritualist",
+    "type": "Notable",
+    "before": "10% increased Life Recovery rate per 5% missing Unreserved Life",
+    "after": "Elemental Damage also Contributes to Bleeding Magnitude / Immune to Corrupted Blood / 10% increased Life Recovery rate per 5% missing Unreserved Life",
+    "kind": "wording"
+  },
+  {
+    "name": "Wooden Wall",
+    "ascendancy": "Warbringer",
+    "type": "Notable",
+    "before": "20% of Damage from Hits is taken from your nearest Totem's Life before you",
+    "after": "30% of Damage from Hits is taken from your nearest Totem's Life before you",
+    "kind": "numbers"
+  }
+]

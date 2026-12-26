@@ -973,9 +973,10 @@ function looksLikePobCode(text = '') {
   return false;
 }
 
-async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024 * 1024, allowedHosts = null } = {}) {
+async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024 * 1024, allowedHosts = null, signal = null } = {}) {
   let currentUrl = url;
   for (let hop = 0; hop < 3; hop += 1) {
+    signal?.throwIfAborted?.();
     const u = new URL(currentUrl);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Unsupported URL protocol');
     if (isPrivateOrBlockedHost(u.hostname)) throw new Error('Blocked private/local URL host');
@@ -983,12 +984,14 @@ async function fetchTextWithTimeout(url, { timeoutMs = 8000, maxBytes = 2 * 1024
       throw new Error(`Host not allowed: ${u.hostname}`);
     }
     await assertHostResolvesPublic(u.hostname);
+    signal?.throwIfAborted?.();
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const reqSignal = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
     try {
       const res = await fetch(currentUrl, {
-        signal: ctrl.signal,
+        signal: reqSignal,
         headers: { 'User-Agent': 'poe2-companion' },
         redirect: 'manual',
       });
@@ -1039,18 +1042,20 @@ function readBuildText(text) {
   return { xml: null, isPoe1: /<PathOfBuilding[\s>]/.test(xml || '') };
 }
 
-async function readPobInput(rawInput = '') {
+async function readPobInput(rawInput = '', { signal = null } = {}) {
   const input = String(rawInput || '').trim();
   const shareSpec = parsePobShareUrl(input);
   if (!shareSpec) return readBuildText(input);
   let result = null;
   let error = null;
   for (const u of shareSpec.urls) {
+    signal?.throwIfAborted?.();
     try {
-      const read = readBuildText((await fetchTextWithTimeout(u, { allowedHosts: POB_SHARE_ALLOWED_HOSTS })).trim());
+      const read = readBuildText((await fetchTextWithTimeout(u, { allowedHosts: POB_SHARE_ALLOWED_HOSTS, signal })).trim());
       if (read.xml) return read;
       if (!result || read.isPoe1) result = read;
     } catch (err) {
+      if (signal?.aborted) throw err;
       error = err;
     }
   }
@@ -3349,7 +3354,7 @@ function parseBudgetToTradeCap(budgetStr = '1-5 div', divineExaltedRate = null, 
  * Accepts EITHER a Target Path of Building 2 code / pobb.in link OR a web Build Guide URL
  * (Maxroll, Mobalytics, poe.ninja, YouTube, PoE forums, etc.).
  */
-async function parseTargetBuildInput(rawInput = '') {
+async function parseTargetBuildInput(rawInput = '', { signal = null } = {}) {
   const input = String(rawInput || '').trim();
   if (!input) return null;
 
@@ -3359,7 +3364,7 @@ async function parseTargetBuildInput(rawInput = '') {
   const code = isShareLink || looksLikePobCode(input) ? input : /(?:^|[\s"'`:])([A-Za-z0-9+/_-]{100,}={0,2})(?![A-Za-z0-9+/_=-])/.exec(input)?.[1] || input;
   // The beginning or the rest of a code that was not copied completely is still no guide name.
   if (code !== input || isShareLink || looksLikePobCode(input) || /^(?:<[?A-Za-z]|e[AFJN][A-Za-z0-9+/_-]{16,}(?:\s|$)|[A-Za-z0-9+/_-]{100,}={0,2}(?:\s|$))/.test(input)) {
-    const { xml, isPoe1 } = await readPobInput(code);
+    const { xml, isPoe1 } = await readPobInput(code, { signal });
     const targetBuild = xml && parsePobXml(xml, { characterNameHint: 'Target Guide Build' });
     if (!targetBuild) {
       return {
@@ -3388,6 +3393,7 @@ async function parseTargetBuildInput(rawInput = '') {
         timeoutMs: 7000,
         maxBytes: 1024 * 1024,
         allowedHosts: TARGET_BUILD_GUIDE_ALLOWED_HOSTS,
+        signal,
       });
       if (html) {
         const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -3400,7 +3406,8 @@ async function parseTargetBuildInput(rawInput = '') {
           .trim()
           .slice(0, 3500);
       }
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       // JS-rendered or blocked sites are totally fine — Gemini Google Search Grounding can still look up the URL!
     }
     return {

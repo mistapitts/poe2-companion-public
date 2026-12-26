@@ -149,8 +149,8 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     .split(/,\s*(?:not|never|except(?:\s+for)?|excluding)\b|\band\s+(?:cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t)\s+(?:be\s+used|work|apply)\b|\b(?:except(?:\s+for)?|excluding|rather\s+than|instead\s+of|but\s+(?:not|never|cannot|can['’]t|does\s+not|doesn['’]t|will\s+not|won['’]t|is\s+not|isn['’]t|are\s+not|aren['’]t))\b/i, 1)[0];
   const recommendsOmen = sentence => {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
-    if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:works?|can be used)\s+on\b/i.test(line)) return { hit: true, text: line };
-    if (/^(?:yes[:, ]+)?(?:(?:this|the)\s+omen|(?:it|this|that))\s+(?:works?|applies?|can be used)\s+on\b/i.test(line) &&
+    if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:also\s+|still\s+|will\s+)?(?:works?|applies?|can be used)\s+(?:on|to)\b/i.test(line)) return { hit: true, text: line };
+    if (/^(?:yes[:, ]+)?(?:(?:this|the)\s+omen|(?:it|this|that))\s+(?:also\s+|still\s+|will\s+)?(?:works?|applies?|can be used)\s+(?:on|to)\b/i.test(line) &&
         (sanctification.test(q) || sanctification.test(advice)) && !differentOmen.test(line)) {
       return { hit: true, text: line };
     }
@@ -206,7 +206,7 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     if (!rec) continue;
     const plainSentence = rec.text;
     const positiveAdvice = stripExclusions(plainSentence
-      .split(/,\s*(?:while|and not)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\s+(?:—|–|--)\s+(?=[^.!?]*\b(?:ineligible|not eligible|cannot|can['’]t|does not|doesn['’]t|will not|won['’]t|do not|don['’]t|not work|excluded)\b)|\b(?:and not|while|never|because|since|whereas)\b/i, 1)[0]);
+      .split(/,\s*(?:while|and not)\b|\(\s*(?:not|never)\b|\([^)]*\b(?:ineligible|not eligible|does not work|doesn['’]t work|will not work|won['’]t work|cannot|can['’]t)\b[^)]*\)|\s*(?:—|–|--)\s*(?=[^.!?]*\b(?:not\s+on\b|ineligible|not eligible|cannot|can['’]t|does not|doesn['’]t|will not|won['’]t|do not|don['’]t|not work|excluded)\b)|\b(?:and not|while|never|because|since|whereas)\b/i, 1)[0]);
     const rarityCheckText = positiveAdvice.replace(safeRarityCollocation, ' ');
     if (/\bwidowhail\b|\b(?:uniques?|magic|normal)\b/i.test(rarityCheckText)) recommendsWrongBase = true;
     else if (!rareOnly.test(positiveAdvice) && !conditionalOnRare) missingRareCheck = true;

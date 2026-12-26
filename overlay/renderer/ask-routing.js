@@ -21,7 +21,7 @@
   }
 
   const STAT = /\b(?:stat\w*|armou?r|evasion|accuracy|hit chance|crit\w*|life|es|energy shield|mana|spirit|damage|dps|resist\w*|defen[cs]\w*|attribute\w*|strength|dexterity|intelligence|speed|block|ward|leech|regen\w*|effective hit pool|ehp)\b/i;
-  const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: hit)? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
+  const SNAPSHOT_STAT = /\b(?:armou?r|evasion|(?:attack )?accuracy|hit chance|crit(?:ical)?(?: (?:hit|strike))? chance|life|es|energy shield|mana|spirit|(?:average hit|damage|dps)|resist\w*|strength|dexterity|intelligence|(?:attack |cast |skill )?speed|block(?: chance)?|effective hit pool|ehp)\b/i;
   const SUBJECT = /\b(?:my|mine|on (?:this|the) (?:saved|imported|current) (?:build|character))\b|\b(?:how much|how many|what)\b[^?]{0,65}\b(?:do i (?:have|do|deal)|am i (?:doing|dealing))\b|\bam i\b[^?]{0,45}\b(?:resist\w*|capped|overcapped)\b|\bwhat if i\b[^?]{0,55}\b(?:allocate|unallocate|swap|remove|equip|add)\b/i;
   const needsCoachAdvice = input => {
     const q = String(input || '').trim();

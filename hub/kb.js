@@ -548,7 +548,7 @@ class KnowledgeBase {
       /\b(?:find|get|obtain|farm|pick\s*up|loot|locate)\b(?:\s+(?:both|either|each|all|the|a|an|my|your|act\s+2|two|2|sun|kabala|and|or|&|,)){0,8}\s+(?:sun|kabala|clan\s+relics?)\b/i.test(effectiveQuery);
     const mentionsRelicTarget =
       /\b(?:sun|kabala)(?:\s+(?:and|or|&)\s+(?:sun|kabala))?\s+clan\s+relics?\b/i.test(effectiveQuery) ||
-      (/\b(?:both|two|2)\s+clan\s+relics?\b/i.test(effectiveQuery) && (/\bancient\s+vows?\b/i.test(effectiveQuery) || isFindRelic || isPlaceRelic)) ||
+      (/\b(?:both|two|2)\s+clan\s+relics?\b/i.test(effectiveQuery) && (/^where\b/i.test(effectiveQuery) || /\bancient\s+vows?\b/i.test(effectiveQuery) || isFindRelic || isPlaceRelic)) ||
       (/\bclan\s+relics?\b/i.test(effectiveQuery) && /\bancient\s+vows?\b/i.test(effectiveQuery) && (isFindRelic || isPlaceRelic));
     const isBothRelicsQuery = /\b(?:both|two|2)\s+clan\s+relics?\b/i.test(effectiveQuery) ||
       (/\bclan\s+relics?\b/i.test(effectiveQuery) && /\bancient\s+vows?\b/i.test(effectiveQuery));

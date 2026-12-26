@@ -2242,6 +2242,17 @@ function inTownOrHideout(zone) {
   return Boolean(state.currentZoneGuide?.isTown) || /\bhideout\b/i.test(zone || '');
 }
 
+function zoneContextKey(zoneName) {
+  return inTownOrHideout(zoneName) ? 'townMinimized' : 'zoneMinimized';
+}
+
+function savedZoneMinimizedFor(zoneName) {
+  const opts = state.clientConfig?.zoneGuideOptions || {};
+  const key = zoneContextKey(zoneName);
+  if (opts[key] !== undefined) return Boolean(opts[key]);
+  return key === 'townMinimized' ? opts.autoMinimizeInTown !== false : false;
+}
+
 async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
   if (!zoneName) return;
   const known = findCampaignZoneByName(zoneName);
@@ -2294,15 +2305,12 @@ async function loadZoneGuide(zoneName, { recordVisit = true } = {}) {
       if (reqSeq !== state.zoneReqSeq) return;
     }
     // Once per visit, whichever of its answers is the first to get here: the log reports the same zone again now and then,
-    // and a guide that the player opened in town stays open then.
+    // and each context (Town/Hideout vs Maps/Campaign) remembers its own saved minimized state independently.
     if (state.isAutoMinimizeDue) {
       state.isAutoMinimizeDue = false;
-      if (state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown) {
-        state.zoneHudAutoMinimized = inTownOrHideout(zoneName);
-        state.zoneHudPanelOverride = false;
-      } else if (state.zoneHudAutoMinimized) {
-        state.zoneHudAutoMinimized = false;
-      }
+      state.zoneHudManualMinimized = savedZoneMinimizedFor(zoneName);
+      state.zoneHudAutoMinimized = false;
+      state.zoneHudPanelOverride = false;
     }
     applyHudLayout();
     if (isOwnerPlaying()) noteReachedAct(state.currentZoneGuide?.progressAct || state.currentZoneGuide?.act);
@@ -6972,14 +6980,19 @@ async function init() {
   });
   function toggleZoneHudMinimize() {
     const currentlyMinimized = state.zoneHudManualMinimized || state.zoneHudAutoMinimized;
-    if (currentlyMinimized) {
-      state.zoneHudManualMinimized = false;
-      if (state.zoneHudAutoMinimized) {
-        state.zoneHudAutoMinimized = false;
-        state.zoneHudPanelOverride = true;
-      }
-    } else {
-      state.zoneHudManualMinimized = true;
+    const nextMinimized = !currentlyMinimized;
+    state.zoneHudManualMinimized = nextMinimized;
+    state.zoneHudAutoMinimized = false;
+    state.zoneHudPanelOverride = false;
+    const key = zoneContextKey(state.currentZone);
+    if (state.clientConfig) {
+      state.clientConfig.zoneGuideOptions = {
+        ...(state.clientConfig.zoneGuideOptions || {}),
+        [key]: nextMinimized,
+      };
+    }
+    if (typeof saveClientConfig === 'function') {
+      Promise.resolve(saveClientConfig({ zoneGuideOptions: { [key]: nextMinimized } })).catch(() => {});
     }
     applyHudLayout();
   }
@@ -7880,6 +7893,8 @@ async function init() {
     const league = isEdited('set-poe2-league') ? $('set-poe2-league').value.trim() || 'Conquerors of Wraeclast' : '';
     const wasAutoMinimizing = Boolean(state.clientConfig?.zoneGuideOptions?.autoMinimizeInTown);
 
+    const existingZoneOpts = state.clientConfig?.zoneGuideOptions || {};
+    const nextAutoMinTown = $('set-zone-automin').checked;
     const settings = {
       buildCard: $('set-build-card').value.trim(),
       clientLogPath: $('set-client-log').value.trim(),
@@ -7899,7 +7914,11 @@ async function init() {
       quickChatHotkeys: readEditorRows('quick-hotkeys-editor').map(([key, command]) => ({ key, command })),
       zoneGuideOptions: {
         enabled: $('set-zone-enabled').checked,
-        autoMinimizeInTown: $('set-zone-automin').checked,
+        autoMinimizeInTown: nextAutoMinTown,
+        townMinimized: wasAutoMinimizing !== nextAutoMinTown
+          ? nextAutoMinTown
+          : (existingZoneOpts.townMinimized !== undefined ? Boolean(existingZoneOpts.townMinimized) : nextAutoMinTown),
+        zoneMinimized: Boolean(existingZoneOpts.zoneMinimized),
         leftWallMigrated: true,
         showCampaignGuide: $('set-zone-campaign').checked,
         showRewardsAdvisor: $('set-zone-rewards').checked,
@@ -7936,8 +7955,9 @@ async function init() {
     fillSettingsForm();
     syncHotkeyUi();
     applySlimModeConfig();
-    if (wasAutoMinimizing !== settings.zoneGuideOptions.autoMinimizeInTown) {
-      state.zoneHudAutoMinimized = settings.zoneGuideOptions.autoMinimizeInTown && inTownOrHideout(state.currentZone);
+    if (wasAutoMinimizing !== settings.zoneGuideOptions.autoMinimizeInTown && inTownOrHideout(state.currentZone)) {
+      state.zoneHudManualMinimized = settings.zoneGuideOptions.townMinimized;
+      state.zoneHudAutoMinimized = false;
     }
     applyHudLayout();
     renderZoneGuideWidget();

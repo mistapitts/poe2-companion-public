@@ -1,4 +1,4 @@
-PoE2 Companion Public Edition 1.3.36 — Third-Party License Notices
+PoE2 Companion Public Edition 1.3.37 — Third-Party License Notices
 Generated from installed production npm packages and the installed Electron runtime.
 Individual components remain subject to their own license terms.
 
@@ -25,10 +25,30 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== Path of Building Community (PoE2) (independent integration, MIT License) =====
+===== Path of Building Community (PoE2) (independent integration & in-memory patches, MIT License) =====
 Copyright (c) 2016 David Gowor
 The application uses the user's separately installed Path of Building Community (PoE2). Its program and game data are not distributed with PoE2 Companion.
 Upstream MIT and component license notices: https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/dev/LICENSE.md
+
+This release also includes overlay/pob-headless/coach_pob2_fixes.lua (applied strictly in memory without modifying the user's installed Path of Building 2 folder), which contains small derivative portions of Path of Building Community under the MIT License (full copy also shipped at overlay/pob-headless/LICENSE_PathOfBuilding.txt):
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ===== Electron 45.8.2 (MIT License) =====
 Copyright (c) Electron contributors

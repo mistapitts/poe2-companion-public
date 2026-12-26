@@ -52,15 +52,15 @@ function skillTarget(build, question, requested) {
   const text = norm(question);
   const stat = '(?:dps|damage(?: per second)?|average hit|(?:cast|attack) speed|reserved spirit|crit(?:ical)?(?: (?:hit|strike))? (?:chance|damage|multiplier))';
   const modifier = '(?:(?:current|main|saved|total|overall|combined|single[- ]target|unbuffed|average(?!\\s+hit\\b)|max(?:imum)?|full|base|raw|effective)\\s+)*';
-  const leadContext = '(?:(?:right now|currently|at the moment|overall|total|combined|in\\s+(?:a|my|the)\\s+party|(?:(?:while|when)\\s+)?(?:solo|alone)|in\\s+(?:(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|endgame(?:\\s+maps)?)|(?:while|when)?\\s*(?:clearing|running)\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|for\\s+(?:mapping|clearing|boss(?:es|ing)?|(?:a|the)\\s+(?:pinnacle\\s+|map\\s+)?boss)|(?:on|against|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|(?:on|with|in|from|using)\\s+(?:(?:my|the)\\s+)?weapon\\s+set\\s+[123]\\s*[,:]?)\\s+)*';
+  const leadContext = '(?:(?:right now|currently|at the moment|overall|total|combined|in\\s+(?:a|my|the)(?:\\s+full)?\\s+party\\s*[,:]?|(?:(?:while|when)\\s+)?(?:solo|alone)\\s*[,:]?|in\\s+(?:(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps|endgame(?:\\s+maps)?)\\s*[,:]?|(?:while|when)?\\s*(?:clearing|running)\\s+(?:t\\d+\\s+|(?:tier\\s+)?\\d+\\s*)?maps\\s*[,:]?|for\\s+(?:mapping|clearing|boss(?:es|ing)?|(?:a|the)\\s+(?:pinnacle\\s+|map\\s+)?boss)\\s*[,:]?|(?:on|against|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?\\s*[,:]?|(?:on|with|in|from|using)\\s+(?:(?:my|the)\\s+)?weapon\\s+set\\s+[123]\\s*[,:]?)\\s+)*';
   const nameAfter = '(?:does(?:\\s+my)?|' + leadContext + '(?:(?:(?:do i (?:deal|do|have|get|hit|reach|output|put out)|am i (?:dealing|doing|hitting|getting))\\s+' + leadContext + ')?(?:(?:(?:when|while)\\s+)(?:i\\s+(?:use|cast|run|play|attack with)|(?:using|casting|channeling|triggering|running|playing|attacking with))|if\\s+i\\s+(?:use|cast|run|play|attack with)|(?:using|casting|channeling|triggering|running|playing|attacking with)|(?:when|while)|for|of|with|on|from)(?:\\s+my)?))';
   // Recognized non-skill trailing context allowed after a skill name without punctuation.
-  const suffixUnit = '(?:do|is active|in (?:a|my|the) party|(?:(?:while|when)\\s+)?(?:solo|alone)|in (?:maps|endgame(?:\\s+maps)?|(?:tier |t)?\\d+\\s*maps?)|(?:(?:while|when)\\s+)?(?:clearing|running)\\s+(?:(?:tier |t)?\\d+\\s*)?maps?|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|on (?:this|my) (?:character|build)|(?:on|with|in|from|using|when\\s+i(?:\'m|\\s+am)\\s+using|when\\s+i\\s+use)\\s+(?:(?:my|the)\\s+)?weapon\\s+set\\s+[123]|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
+  const suffixUnit = '(?:do|is active|in (?:a|my|the)(?: full)? party|(?:(?:while|when)\\s+)?(?:solo|alone)|in (?:maps|endgame(?:\\s+maps)?|(?:tier |t)?\\d+\\s*maps?)|(?:(?:while|when)\\s+)?(?:clearing|running)\\s+(?:(?:tier |t)?\\d+\\s*)?maps?|for (?:mapping|boss(?:ing|es)?|clearing|(?:a|the)\\s+(?:pinnacle |map )?boss|(?:tier |t)?\\d+\\s*maps?)|at level \\d+|using my (?:(?:current|saved|equipped)\\s+)?(?:gear|setup|weapon|build|items?)|on (?:this|my) (?:character|build)|(?:on|with|in|from|using|when\\s+i(?:\'m|\\s+am)\\s+using|when\\s+i\\s+use)\\s+(?:(?:my|the)\\s+)?weapon\\s+set\\s+[123]|(?:against|on|vs\\.?|versus)\\s+(?:(?:a|the|pinnacle|map)\\s+){0,2}boss(?:es)?|right now|currently|please)';
   const suffix = '(?:\\s+' + suffixUnit + ')*';
   const end = suffix + '\\s*(?=[?!.,;:]|$)';
   const equipmentSet =
     text.match(/\b(?:with|on|in|from|using|when\s+i(?:'m|\s+am)\s+using|when\s+i\s+use)\s+(?:(?:my|the)\s+)?weapon\s+set\s+([123])\b/i) ||
-    text.match(/\bweapon\s+set\s+([123])\s+(?:dps|damage|average\s+hit|cast\s+speed|attack\s+speed)\b/i);
+    text.match(/\bweapon\s+set\s+([123])\s+(?:dps|damage|average\s+hit|(?:cast|attack)\s+speed|crit(?:ical)?(?:\s+(?:hit|strike))?\s+chance)\b/i);
   const requestedSet = equipmentSet ? Number(equipmentSet[1]) : undefined;
   for (const name of [...known.keys()].sort((a, b) => b.length - a.length)) {
     const token = escape(name);
@@ -200,6 +200,10 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
       const latest = getConfig();
       if (latest?.askAiUsePob !== true || latest.slimMode === true) return null;
       if (!skillReply?.ok || (measuredName(skillReply.measuredSkill) !== measuredName(skillName) && measuredName(skillReply.matchedTrigger) !== measuredName(skillName))) {
+        if (target.requestedSet && queryNames.length > 1) {
+          unavailableNames.push(skillName);
+          continue;
+        }
         return { error: 'unsupported_query' };
       }
       if (target.requestedSet) {
@@ -227,6 +231,7 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
         });
       }
     }
+    if (!perSkill.length) return { error: 'unsupported_query' };
     for (const skillName of unavailableNames) {
       perSkill.push({
         skillName,

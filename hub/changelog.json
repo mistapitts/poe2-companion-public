@@ -1,6 +1,18 @@
 {
-  "latestVersion": "1.3.36",
+  "latestVersion": "1.3.37",
   "releases": [
+    {
+      "version": "1.3.37",
+      "date": "2026-12-26",
+      "changes": [
+        "The Zone Guide now remembers two separate states across restarts: one for Towns and Hideouts (minimized by default) and one for Maps and Campaign zones (expanded by default). Toggling the guide updates only the place you are currently in, and temporary minimizing while the overlay panel is open never overwrites your saved choices.",
+        "Build Coach now applies 28 Path of Building 2 calculation fixes strictly in memory without changing your installed Path of Building 2 folder, and reports which fixes are active, already included, or skipped.",
+        "Build Coach passive scoring now fixes three major accuracy bugs: structural pathing bridges are no longer labeled weak by dividing branch loss across multiple points, zero-effect passives are ordered consistently instead of arbitrarily, and damage-per-second is scored whenever available even when show average damage is turned on.",
+        "Instead of blindly calling quiet passives weak or respec candidates, Build Coach now explains honest reasons (an inactive toggle, another stat/skill/minion/defense gain, text Path of Building 2 cannot read, or a multi-source stack or location). When no effect is found, Build Coach asks why you picked it before suggesting a refund.",
+        "Defense analysis now scores all four dimensions alongside Effective Hit Pool: Maximum Hit Survived per damage type (highlighting your weakest hit), Avoidance (evade, block, deflect, and hits survived that actually land), Recovery, and Control, plus active skill comparisons, minion stats, dynamic Path of Building 2 toggle reading, and warnings for zero-damage main skills.",
+        "Improved Ask AI, Build Coach, and Upgrade Shopper accuracy: cleaner weapon-set fallback and two-skill comparisons, comma-aware disabled skill checks, weapon-set-prefixed crit chance, combined trigger group lookups, clearing stale unsaved preferences on pasted build imports, retrying failed goal saves, safer Sanctification warnings, broader Must Keep phrasing, plural Clan Relic offline answers, and aborting guide link downloads when cancelling Upgrade Shopper."
+      ]
+    },
     {
       "version": "1.3.36",
       "date": "2026-12-26",

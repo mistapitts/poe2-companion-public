@@ -1682,7 +1682,7 @@ function createLocalHubServer({
       const isCiBuild = isChaosInoculationBuild(build, req.body?.pobLab || null);
       const safeFocus = Math.max(1, Math.min(7, Number(focusTick || 4)));
       const analysis = analyzeBuild(build, { focusTick: safeFocus, budget, league, isCi: isCiBuild, pobLab: req.body?.pobLab || null, selectedSkillGroups: playstyle?.selectedSkillGroups, primarySkills: textList(playstyle?.primarySkills) });
-      const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput) : null;
+      const targetBuildInfo = String(targetBuildInput || '').trim() ? await parseTargetBuildInput(targetBuildInput, { signal }) : null;
       signal.throwIfAborted();
       if (targetBuildInfo?.kind === 'invalid') {
         return res.status(400).json({ ok: false, error: `Your target guide cannot be used. ${targetBuildInfo.error} To shop without a guide, clear it with ✕ next to Link.` });
@@ -3243,6 +3243,10 @@ function createLocalHubServer({
         ].filter(Boolean).join('; ')})`).join(', ')}`);
       }
       if (textList(pobLab?.warnings).length) labBits.push(`Warnings of the Lab calculation: ${textList(pobLab.warnings).join('; ')}`);
+      const { summarizeLayer1Context } = require('./coach-genius-layer1');
+      const { summarizeLayer2Context } = require('./coach-poe2-layer2');
+      for (const line of summarizeLayer1Context({ lab: pobLab })) labBits.push(line);
+      for (const line of summarizeLayer2Context({ build, lab: pobLab })) labBits.push(line);
       const councilCheck = useCouncil === true && cfg.aiMode === 'api'
         ? normalizeModelCouncil({
             ...cfg.modelCouncil,

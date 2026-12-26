@@ -157,6 +157,8 @@ function sanitizeClientConfigForLog(cfg = {}, names = []) {
     out.zoneGuideOptions = {
       enabled: Boolean(cfg.zoneGuideOptions.enabled),
       autoMinimizeInTown: Boolean(cfg.zoneGuideOptions.autoMinimizeInTown),
+      townMinimized: cfg.zoneGuideOptions.townMinimized !== undefined ? Boolean(cfg.zoneGuideOptions.townMinimized) : undefined,
+      zoneMinimized: cfg.zoneGuideOptions.zoneMinimized !== undefined ? Boolean(cfg.zoneGuideOptions.zoneMinimized) : undefined,
       showCampaignGuide: Boolean(cfg.zoneGuideOptions.showCampaignGuide),
       showRewardsAdvisor: Boolean(cfg.zoneGuideOptions.showRewardsAdvisor),
       showExitTips: Boolean(cfg.zoneGuideOptions.showExitTips),
