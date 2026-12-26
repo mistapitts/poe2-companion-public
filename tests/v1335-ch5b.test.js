@@ -508,7 +508,8 @@ test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, Co
       build: { skills: [{ activeSkill: gem, enabled: true, supports: [] }] },
     });
     assert.equal(res.blocked, true, `expected Must keep block for ${gem}, got ${JSON.stringify(res)}`);
-    assert.equal(res.reason, 'PROTECTED_SKILL');
+    assert.equal(res.code, 'PROTECTED_SKILL');
+    assert.match(res.caveat, /Must Keep/i);
   }
 });
 

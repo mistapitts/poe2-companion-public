@@ -1188,9 +1188,7 @@ async function triggerPriceCheck({ fromHotkey = false, expectedIdentity = '' } =
   const isGameLeft = async () => fromHotkey && await winInput.getForegroundPoe2Identity() !== identity;
   if (request !== newestOpenRequest || await isGameLeft()) return;
   const myOpenGen = nextOverlayOpenGen();
-  const pauseInfo = await maybePausePoe2BeforeOpening({
-    expectedIdentity: identity,
-  });
+  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   if (await isGameLeft() || shutdownInProgress || request !== newestOpenRequest) return;
   if (fromHotkey && identity) trayOpenedOutsideGame = false;
   dispatchToRenderer('overlay:open-price-check', {
@@ -1215,9 +1213,7 @@ async function openDrawerByHotkey() {
   const request = ++newestOpenRequest;
   const identity = await winInput.getForegroundPoe2Identity();
   const myOpenGen = nextOverlayOpenGen();
-  const pauseInfo = await maybePausePoe2BeforeOpening({
-    expectedIdentity: identity,
-  });
+  const pauseInfo = await maybePausePoe2BeforeOpening({ expectedIdentity: identity });
   // The player left the game while its picture was read, so this window must not take the keyboard from another program.
   if (identity && await winInput.getForegroundPoe2Identity() !== identity) return;
   if (shutdownInProgress || request !== newestOpenRequest) return;
