@@ -727,7 +727,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
   _recycleWedgedHelper(targetProc) {
     if (!targetProc || this.proc !== targetProc || this._shuttingDown) return false;
-    if (this.isBorrowingClipboard || this._clipboardAtRisk) return false;
+    if (this.isBorrowingClipboard || this._clipboardAtRisk || this._clipboardUnrestored) return false;
     this.proc = null;
     this.usingNativeHelper = false;
     this.buffer = '';
@@ -760,9 +760,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         return { ok: false, code: 'UNSUPPORTED' };
       }
       if (String(res.value || '').trim() === 'timeout') {
-        // Recycle a wedged helper (when no clipboard restore is active) so subsequent
-        // foreground checks and overlay hotkeys are never starved behind a stalled capture.
-        this._recycleWedgedHelper(sentProc);
+        // A single slow cold OCR (e.g. ~1.3s) should not kill a live helper. Probe liveness first,
+        // and only recycle if the helper is genuinely wedged AND no clipboard restore/backup is pending.
+        if (sentProc && this.proc === sentProc && !this.isBorrowingClipboard && !this._clipboardAtRisk && !this._clipboardUnrestored && !this._shuttingDown) {
+          const probe = await this._send('TITLE', '', 300);
+          if (!probe.ok && String(probe.value || '').trim() === 'timeout') {
+            this._recycleWedgedHelper(sentProc);
+          }
+        }
         return { ok: false, code: 'CAPTURE_TIMEOUT' };
       }
       return { ok: false, code: 'NATIVE_OCR_UNAVAILABLE' };

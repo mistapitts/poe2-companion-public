@@ -234,9 +234,10 @@ test('RC16 Auto-Pause says what it needs on a new install, and works once the pl
   showInGame(app);
   const capture = app.winInput.captureForegroundPoe2Frame;
   app.winInput.captureForegroundPoe2Frame = (...args) => { pictures += 1; return capture(...args); };
+  const totalPictures = () => pictures + app.helper.sent('CAPTURE_PAUSE_OCR').length;
   await bringToFront(app, GAME);
   await press(app, 'CommandOrControl+D');
-  assert.deepEqual([lastPriceCheck(app), pictures, app.questions.length], [[false, false, 'needs-screenshot-consent'], 0, 0], 'No picture without permission');
+  assert.deepEqual([lastPriceCheck(app), totalPictures(), app.questions.length], [[false, false, 'needs-screenshot-consent'], 0, 0], 'No picture without permission');
 
   app.answerQuestion = () => ({ response: 1 });
   assert.deepEqual(await app.invoke('overlay:allow-screen-capture'), { ok: false });
@@ -246,7 +247,7 @@ test('RC16 Auto-Pause says what it needs on a new install, and works once the pl
   assert.match(app.questions.at(-1).detail, /Auto-Pause needs a picture too.*read on this PC only.*deleted at once/s);
 
   await press(app, 'CommandOrControl+D');
-  assert.deepEqual([lastPriceCheck(app), pictures, app.helper.sent('PAUSE').length], [[false, false, 'pause-dispatched-unconfirmed'], 1, 1]);
+  assert.deepEqual([lastPriceCheck(app), totalPictures(), app.helper.sent('PAUSE').length], [[false, false, 'pause-dispatched-unconfirmed'], 1, 1]);
 });
 
 test('RC16 an earlier pause proves nothing once the player is back in the game', async (t) => {

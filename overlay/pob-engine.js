@@ -779,6 +779,7 @@ if ($rc -ne 0) {
       unallocatedOnly: Boolean(req.unallocatedOnly),
       selectedSkillGroups: this.normalizeSkillGroupTargets(req.selectedSkillGroups),
       ...(typeof req.exactSkill === 'string' && req.exactSkill.length <= 100 ? { exactSkill: req.exactSkill } : {}),
+      ...(Number.isInteger(Number(req.weaponSet)) && Number(req.weaponSet) >= 1 && Number(req.weaponSet) <= 3 ? { weaponSet: Number(req.weaponSet) } : {}),
       characterName: req.characterName || '',
       waystoneTier: req.waystoneTier || 'auto',
       campaignAct: req.campaignAct ? Number(req.campaignAct) : undefined,

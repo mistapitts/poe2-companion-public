@@ -1481,12 +1481,16 @@ namespace Poe2WinHelper
                     var merged = new List<WinRtOcrHelper.OcrLineEntry>();
                     bool pauseBannerOk = false;
                     bool leftPanelOk = false;
+                    bool rightPanelOk = false;
+                    int attemptedCrops = 0;
+                    int succeededCrops = 0;
                     string lastErr = "OCR_UNAVAILABLE";
 
                     for (int ci = 0; ci < crops.Length; ci++)
                     {
                         CropRegion c = crops[ci];
                         if (c.Width < 16 || c.Height < 16) continue;
+                        attemptedCrops++;
                         var rect = new System.Drawing.Rectangle(c.X, c.Y, c.Width, c.Height);
                         double scale = Math.Min(1.0, Math.Min(1280.0 / c.Width, 960.0 / c.Height));
                         int dstW = Math.Max(1, (int)Math.Round(c.Width * scale));
@@ -1520,8 +1524,10 @@ namespace Poe2WinHelper
                         string status;
                         if (WinRtOcrHelper.RecognizePngBytes(pngBytes, c.X, c.Y, scaleX, scaleY, width, height, out regionLines, out status))
                         {
+                            succeededCrops++;
                             if (ci == 0) pauseBannerOk = true;
                             if (ci == 1) leftPanelOk = true;
+                            if (ci == 2) rightPanelOk = true;
                             for (int li = 0; li < regionLines.Count; li++)
                             {
                                 WinRtOcrHelper.OcrLineEntry cand = regionLines[li];
@@ -1551,9 +1557,10 @@ namespace Poe2WinHelper
                     }
 
                     if (Native.GetForegroundWindow() != hwnd || !IsExpectedPoe2Foreground(identity)) return "NOT_POE2_FOREGROUND";
-                    // Require BOTH pauseBanner and leftPanel crops to succeed so Auto-Pause
-                    // never returns CAPTURE_OCR_OK from rightPanel alone or treats a partial OCR failure as unpaused.
-                    if (!pauseBannerOk || !leftPanelOk) return lastErr;
+                    // Require ALL three crops (pauseBanner, leftPanel, and rightPanel) to succeed so a partial
+                    // OCR failure never treats an open Inventory/panel or pause banner as unpaused combat.
+                    bool allCropsOk = pauseBannerOk && leftPanelOk && rightPanelOk && attemptedCrops == crops.Length && succeededCrops == attemptedCrops;
+                    if (!allCropsOk) return lastErr;
                     if (merged.Count == 0)
                     {
                         return string.Format(System.Globalization.CultureInfo.InvariantCulture, "CAPTURE_OCR_EMPTY|{0}|{1}x{2}", identity, width, height);

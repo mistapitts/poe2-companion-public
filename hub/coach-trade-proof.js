@@ -83,15 +83,15 @@ function affectedSkills(lookups, memory, build) {
   })() : [];
   const normalizeMustKeepPart = value => plain(value)
     .replace(/[’‘]/g, "'")
-    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
+    .replace(/^(?:(?:always|please)\s+)?(?:i\s+(?:want|would like|need)\s+to\s+keep(?:\s+using)?|keep(?:\s+using)?|do not remove|don't remove|never drop|never remove|protect)\s+(?:my\s+|the\s+|our\s+)?/i, '')
     .replace(/^(?:my|the|our)\s+/i, '')
     .replace(/^coc\s*-\s*/i, '')
-    .replace(/'s\s+(?:damage|dps|clear(?:ing)?|hits?|speed|crit(?:ical)?|setup|build|scaling|procs?|triggers?|duration|aoe|links?|gems?|uptime|feel|playstyle|single[- ]target)\b.*$/i, '')
     .replace(/\s+(?:for|in|during|on)\s+(?:clear(?:ing)?|maps?|mapping|boss(?:es|ing)?|damage|dps|single[- ]target|defense|defence|defences|survivability|mobility|sustain|survival|utility|mana|packs?|trash|crowds?|endgame|campaign|now|this\s+build)\b.*$/i, '')
     .replace(/[\s.!?…:;,'"]+$/g, '')
     .replace(/^[\s.!?…:;,'"]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  const possessiveStatSuffixRe = /'s\s+(?:(?:boss|clear|single[- ]target)\s+)?(?:damage|dps|clear(?:ing)?|hits?|speed|cast\s+speed|attack\s+speed|chain(?:\s+count)?|freeze|ignite|shock|chill|poison|bleed|impale|burn|radius|range|area|mana|cost|spirit|projectiles?|proj|bolts?|beams?|waves?|explosions?|crit(?:ical)?|setup|build|scaling|procs?|triggers?|duration|aoe|links?|gems?|uptime|feel|playstyle|single[- ]target|cooldown|cd|effect|buff|debuff|stacks?|dot)\b.*$/i;
   const choices = [...activeMustKeepLines, build?.coreProfile?.mustKeep].filter(item => typeof item === 'string');
   for (const choice of choices) {
     const cleanedChoice = choice.replace(/[’‘]/g, "'").replace(/\([^)]{0,120}\)/g, ' ');
@@ -101,8 +101,23 @@ function affectedSkills(lookups, memory, build) {
     }
     for (const part of cleanedChoice.split(/[;,&+/]|\band\b|\bor\b/gi)) {
       if (/^coc\s*-\s*/i.test(plain(part))) { add('Cast on Critical'); hard.add('cast on critical'); }
-      const name = normalizeMustKeepPart(part);
-      if (/^[\w' -]{2,60}$/.test(name)) { add(name); hard.add(key(name)); }
+      const rawName = normalizeMustKeepPart(part);
+      const isKnownFull = skills.has(key(rawName)) || catalog().has(key(rawName));
+      if (isKnownFull) {
+        add(rawName);
+        hard.add(key(rawName));
+        continue;
+      }
+      const stemMatch = /^([\w' -]{2,60}?)'s\s+\S/i.exec(rawName);
+      if (stemMatch) {
+        const stem = stemMatch[1].trim();
+        if (skills.has(key(stem)) || catalog().has(key(stem)) || possessiveStatSuffixRe.test(rawName)) {
+          add(stem);
+          hard.add(key(stem));
+          continue;
+        }
+      }
+      if (/^[\w' -]{2,60}$/.test(rawName)) { add(rawName); hard.add(key(rawName)); }
     }
   }
   for (const row of evidenceRows(build?.skills)) for (const gem of evidenceRows(row?.supports))

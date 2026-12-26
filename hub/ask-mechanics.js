@@ -148,7 +148,14 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
   const recommendsOmen = sentence => {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
     if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:works|can be used)\s+on\b/i.test(line)) return true;
-    if (/(?:,?\s*\bbut\b|\bhowever\b)(?![^.!?]{0,40}\brares?\b)[^.!?]{0,60}\b(?:this|the)\s+omen\s+(?:still\s+)?(?:works?|applies?|can\s+be\s+used)\b(?![ \t]+(?:only[ \t]+)?on[ \t]+(?:a[ \t]+|an[ \t]+|the[ \t]+)?rares?\b)/i.test(line) && (sanctification.test(q) || sanctification.test(advice))) return true;
+    const butClause = /(?:,?\s*\bbut\b|\bhowever\b)([^.!?]{0,120})/i.exec(line);
+    if (butClause && /\b(?:this|the)\s+omen\s+(?:still\s+)?(?:works?|applies?|can\s+be\s+used)\b/i.test(butClause[1]) &&
+        (sanctification.test(q) || sanctification.test(advice))) {
+      const clause = butClause[1];
+      const mentionsRare = /\brares?\b/i.test(clause);
+      const mentionsDisallowed = /\b(?:unique|magic|normal|them|both|all\s+items|any\s+item)\b/i.test(clause);
+      if (!mentionsRare || mentionsDisallowed) return true;
+    }
     if (/^(?:yes[:, ]+)(?:it|this|that)\s+(?:works|can be used)\s+on\b/i.test(line) && sanctification.test(q) && !differentOmen.test(q)) return true;
     const positive = /^(?:(?:yes[:, ]+|then\s+|next[:, ]+|for [^,]{1,60},\s*|(?:while|with) [^,;]{1,70} (?:is )?active,?\s+|you (?:should|can|could)\s+(?:(?:safely|try)\s+)?|i(?:['’]d\s+| (?:would\s+)?(?:recommend|suggest|advise) (?:(?:that )?you )?| would\s+)))*(?:sanctify|us(?:e|ing)|buy(?:ing)?|apply(?:ing)?|activat(?:e|ing)|spend(?:ing)?)\s+(.+)/i.exec(line);
     if (!positive) return false;

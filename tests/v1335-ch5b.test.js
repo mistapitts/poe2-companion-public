@@ -206,15 +206,18 @@ test('Ch5B-2: async post-pause stale-generation guard drops outdated confirmatio
   assert.deepEqual(confirmed, [gen1]);
 });
 
-test('Ch5B-2: Poe2WinHelper.cs contains in-memory CAPTURE_PAUSE_OCR, requires both pauseBanner & leftPanel crops, bounds PrintWindow, and keeps zero Defender regressions', () => {
+test('Ch5B-2: Poe2WinHelper.cs contains in-memory CAPTURE_PAUSE_OCR, requires all 3 crops (pauseBanner, leftPanel, rightPanel), bounds PrintWindow, and keeps zero Defender regressions', () => {
   const cs = fs.readFileSync(path.join(ROOT, 'overlay', 'win-helper', 'Poe2WinHelper.cs'), 'utf8');
   assert.match(cs, /case "CAPTURE_PAUSE_OCR":/);
   assert.match(cs, /case "FOCUS_HANDOFF_STATE":/);
   assert.match(cs, /bool pauseBannerOk = false;/);
   assert.match(cs, /bool leftPanelOk = false;/);
+  assert.match(cs, /bool rightPanelOk = false;/);
   assert.match(cs, /if \(ci == 0\) pauseBannerOk = true;/);
   assert.match(cs, /if \(ci == 1\) leftPanelOk = true;/);
-  assert.match(cs, /if \(!pauseBannerOk \|\| !leftPanelOk\) return lastErr;/);
+  assert.match(cs, /if \(ci == 2\) rightPanelOk = true;/);
+  assert.match(cs, /bool allCropsOk = pauseBannerOk && leftPanelOk && rightPanelOk && attemptedCrops == crops\.Length && succeededCrops == attemptedCrops;/);
+  assert.match(cs, /if \(!allCropsOk\) return lastErr;/);
   assert.match(cs, /int bitmapRefs = 2;/);
   assert.match(cs, /Interlocked\.Decrement\(ref bitmapRefs\)/);
   assert.match(cs, /capThread\.Join\(900\)/);
@@ -247,24 +250,41 @@ test('Ch5B-2 RC2 (P1-2): spatial chat exclusion keeps GAME PAUSED in chat box un
   assert.deepEqual(detectPoe2LeftPanelFromOcrText({ text: 'STASH', lines: [{ text: 'STASH', bounds: { x: 100, y: 100, width: 120, height: 28 } }] }, { imageSize: { width: 1920, height: 1080 } }), { open: true, panel: 'stash' });
 });
 
-test('Ch5B-2 RC2 (P2-4): win-input recycles a wedged helper on CAPTURE_PAUSE_OCR timeout only when clipboard is safe', async () => {
+test('Ch5B-2 RC3 (Opus P3-1): win-input keeps helper warm on slow cold OCR and recycles only when liveness probe times out and clipboard is safe', async () => {
   const bridge = new WindowsInputBridge();
   bridge.usingNativeHelper = true;
   bridge.stopping = false;
   let killed = 0;
+  let probeReply = { ok: false, value: 'timeout' };
   const fakeProc = { kill: () => { killed += 1; } };
   bridge.proc = fakeProc;
-  bridge._send = async () => ({ ok: false, value: 'timeout' });
+  bridge._send = async (cmd) => (cmd === 'TITLE' ? probeReply : { ok: false, value: 'timeout' });
 
-  // Active clipboard loan -> must NOT kill helper.
+  // Active clipboard loan -> must NOT probe-kill helper.
   bridge.isBorrowingClipboard = true;
   const busyRes = await bridge.captureAndOcrPauseScreen('12345:678');
   assert.equal(busyRes.code, 'CAPTURE_TIMEOUT');
   assert.equal(killed, 0);
   assert.equal(bridge.proc, fakeProc);
 
-  // Clipboard safe -> recycles wedged helper so next foreground check spawns a fresh one.
+  // Unrestored clipboard backup -> must NOT kill helper.
   bridge.isBorrowingClipboard = false;
+  bridge._clipboardUnrestored = true;
+  const unrestoredRes = await bridge.captureAndOcrPauseScreen('12345:678');
+  assert.equal(unrestoredRes.code, 'CAPTURE_TIMEOUT');
+  assert.equal(killed, 0);
+  assert.equal(bridge.proc, fakeProc);
+
+  // Slow cold OCR (~1.3s) where liveness probe succeeds -> keep helper warm.
+  bridge._clipboardUnrestored = false;
+  probeReply = { ok: true, value: 'Path of Exile 2' };
+  const warmRes = await bridge.captureAndOcrPauseScreen('12345:678');
+  assert.equal(warmRes.code, 'CAPTURE_TIMEOUT');
+  assert.equal(killed, 0);
+  assert.equal(bridge.proc, fakeProc);
+
+  // Truly wedged helper (both OCR and TITLE probe time out) -> recycle helper.
+  probeReply = { ok: false, value: 'timeout' };
   const timeoutRes = await bridge.captureAndOcrPauseScreen('12345:678');
   assert.equal(timeoutRes.code, 'CAPTURE_TIMEOUT');
   assert.equal(killed, 1);
@@ -430,9 +450,22 @@ test('Ch5B-2 RC2 (P2-5 & P2-6): askSnapshot honors requestedSet and two-skill na
   assert.equal(set2.combinedDps, 329.5);
   assert.equal(set2.requestedWeaponSet, 2);
   assert.equal(set2.activeWeaponSet, 2);
+  assert.equal(set2.scenarioNote, undefined);
   assert.equal(calls.at(-1).weaponSet, 2);
   assert.deepEqual(calls.at(-1).selectedSkillGroups, [2]);
   assert.match(snapshotText(set2), /Weapon set: 2/);
+
+  // Single-skill on requested weapon set must not emit a false scenarioNote.
+  const arcSet2 = await askSnapshot({ question: 'What is my Arc DPS with weapon set 2?', characterName: 'SetHero' }, deps);
+  assert.equal(arcSet2.requestedWeaponSet, 2);
+  assert.equal(arcSet2.activeWeaponSet, 2);
+  assert.equal(arcSet2.scenarioNote, undefined);
+  assert.equal(calls.at(-1).weaponSet, 2);
+  assert.match(snapshotText(arcSet2), /Weapon set: 2/);
+
+  // Confirm pob-engine.js forwards validated weaponSet (1-3) into QUERY_POB.
+  const engineSrc = fs.readFileSync(path.join(ROOT, 'overlay', 'pob-engine.js'), 'utf8');
+  assert.match(engineSrc, /weaponSet:\s*Number\(req\.weaponSet\)/);
 
   const pairCallsBefore = calls.length;
   const pair = await askSnapshot({ question: 'What is my DPS from Spark and Comet on weapon set 2?', characterName: 'SetHero' }, deps);
@@ -511,6 +544,32 @@ test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, Co
     assert.equal(res.code, 'PROTECTED_SKILL');
     assert.match(res.caveat, /Must Keep/i);
   }
+
+  for (const phrase of [
+    "Arc's cast speed",
+    'Arc’s chain count',
+    "Arc's boss damage",
+    'I want to keep using Arc for clear',
+  ]) {
+    const res = checkCoachTradeOff({
+      question: 'How can I improve my build?',
+      answer: 'Remove Arc from your setup.',
+      memory: `Player Goals:\nMust keep: ${phrase}\nQuestion: How can I improve my build?`,
+      build: { skills: [] },
+    });
+    assert.equal(res.blocked, true, `expected Must keep block for "${phrase}", got ${JSON.stringify(res)}`);
+    assert.equal(res.code, 'PROTECTED_SKILL');
+    assert.match(res.caveat, /Must Keep/i);
+  }
+  const cometFreeze = checkCoachTradeOff({
+    question: 'How can I improve my build?',
+    answer: 'Remove Comet from your setup.',
+    memory: "Player Goals:\nMust keep: Comet's freeze\nQuestion: How can I improve my build?",
+    build: { skills: [] },
+  });
+  assert.equal(cometFreeze.blocked, true);
+  assert.equal(cometFreeze.code, 'PROTECTED_SKILL');
+  assert.match(cometFreeze.caveat, /Must Keep/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -518,12 +577,20 @@ test('Ch5B-2 (P3-3): Must Keep protects possessive, keep using ... for clear, Co
 // ---------------------------------------------------------------------------
 
 test('Ch5B-2: Sanctification guard warns on contradictory Unique claim and stays quiet on clean negative statements', () => {
-  const warnReply = guardAnswer(
-    { answer: "Unique items can't be crafted normally, but this omen works on them.", summary: 'Use it.' },
-    'Can I use Omen of Sanctification on my Unique bow?',
-    '',
-  );
-  assert.match(warnReply.summary, /Do not use the Omen/i);
+  for (const badLine of [
+    "Unique items can't be crafted normally, but this omen works on them.",
+    'It normally needs a Rare, but this omen works on Rare and Unique items.',
+    'It normally needs a Rare, but this omen works on Rare and Magic items.',
+    "Unique items can't be crafted normally, but this omen works on both.",
+    'It normally needs a Rare, but this omen works on all items.',
+  ]) {
+    const warnReply = guardAnswer(
+      { answer: badLine, summary: 'Use it.' },
+      'Can I use Omen of Sanctification on my Unique bow?',
+      '',
+    );
+    assert.match(warnReply.summary, /Do not use the Omen/i, `expected warning for "${badLine}"`);
+  }
 
   for (const safeLine of [
     "Rare items only. Unique items aren't eligible.",
@@ -616,6 +683,18 @@ test('Ch5B-2 (P2-1 & P3-2): real PoB2 handles combined trigger labels, (group N)
   assert.equal(rGroupBoth.skills.length, 1, `expected single Arc group 2 row, got ${JSON.stringify(rGroupBoth.skills)}`);
   assert.equal(rGroupBoth.skills[0].socketGroupIndex, 2);
 
+  for (const qLabel of ['Cast on Critical → Comet, Arc (group 3)', 'Cast on Critical -> Comet, Arc (group 3)']) {
+    const rTrigGroup = await worker.queryPobData(fixtureXml, {
+      characterName: 'Ch5bTest',
+      queryType: 'skills',
+      query: qLabel,
+    });
+    assert.equal(rTrigGroup.ok, true, JSON.stringify(rTrigGroup));
+    const names = rTrigGroup.skills.map((s) => s.activeSkill).sort();
+    assert.ok(names.includes('Comet') && names.includes('Arc'), `expected Comet & Arc for "${qLabel}", got ${JSON.stringify(names)}`);
+    assert.ok(rTrigGroup.skills.every((s) => s.socketGroupIndex === 3), `expected ONLY group 3 for "${qLabel}", got ${JSON.stringify(rTrigGroup.skills)}`);
+  }
+
   const dupArcXml = makePobXml([
     { gems: [['Spark', 20, true]] },
     { gems: [['Arc', 5, true]] },
@@ -651,6 +730,66 @@ test('Ch5B-2 (P2-1 & P3-2): real PoB2 handles combined trigger labels, (group N)
   assert.equal(arcRow.enabled, false, `disabled Arc must report enabled:false, got ${JSON.stringify(arcRow)}`);
   assert.equal(arcRow.dps, 0, `disabled Arc must not carry Spark DPS, got ${JSON.stringify(arcRow)}`);
   assert.equal(arcRow.measuredSkill, 'Arc', `disabled Arc must not report measuredSkill=Spark, got ${JSON.stringify(arcRow)}`);
+});
+
+test('Ch5B-2 RC3 (Opus P2-1 / Astra P2-1): real PoB2 askSnapshot computes weapon set 2 DPS for unnamed, single-skill, and two-skill queries', {
+  timeout: 180000,
+}, async (t) => {
+  if (process.platform !== 'win32') return t.skip('Headless PoB2 requires Windows.');
+  const worker = new PatientPob2Engine();
+  if (!worker.getAvailability().available) return t.skip('Local offline PoB2 fixture unavailable.');
+  t.after(() => worker.stop());
+
+  const wsXml = `<PathOfBuilding2>
+  <Build level="70" className="Witch" ascendClassName="None" mainSocketGroup="1"/>
+  <Tree activeSpec="1"><Spec treeVersion="1_0" nodes=""/></Tree>
+  <Items activeItemSet="1">
+    <Item id="1">Rarity: Rare
+Basic Wand
+Attuned Wand
+Item Level: 70
+</Item>
+    <Item id="2">Rarity: Rare
+Strong Wand
+Attuned Wand
+Item Level: 70
+100% increased Spell Damage
+</Item>
+    <ItemSet id="1" weaponSet="1">
+      <Slot name="Weapon 1" itemId="1"/>
+      <Slot name="Weapon 1 Swap" itemId="2"/>
+    </ItemSet>
+  </Items>
+  <Skills activeSkillSet="1"><SkillSet id="1">
+    <Skill enabled="true" mainActiveSkill="1" set1="true" set2="false"><Gem nameSpec="Spark" level="20" quality="0" enabled="true"/></Skill>
+    <Skill enabled="true" mainActiveSkill="1" set1="false" set2="true"><Gem nameSpec="Arc" level="20" quality="0" enabled="true"/></Skill>
+    <Skill enabled="true" mainActiveSkill="1" set1="true" set2="true"><Gem nameSpec="Comet" level="20" quality="0" enabled="true"/></Skill>
+  </SkillSet></Skills>
+</PathOfBuilding2>`;
+  const deps = {
+    getConfig: () => ({ askAiUsePob: true, slimMode: false }),
+    loadBuild: () => ({ characterName: 'WsHero', rawXml: wsXml }),
+    getBuildSettings: () => ({}),
+    engine: worker,
+  };
+
+  const set1Comet = await askSnapshot({ question: 'What is my Comet DPS with weapon set 1?', characterName: 'WsHero' }, deps);
+  const set2Comet = await askSnapshot({ question: 'What is my Comet DPS with weapon set 2?', characterName: 'WsHero' }, deps);
+  assert.ok(set2Comet.combinedDps > set1Comet.combinedDps, `expected set 2 Comet DPS (${set2Comet.combinedDps}) > set 1 (${set1Comet.combinedDps})`);
+  assert.equal(set2Comet.activeWeaponSet, 2);
+  assert.equal(set2Comet.scenarioNote, undefined);
+
+  const unnamedSet2 = await askSnapshot({ question: 'What is my DPS with weapon set 2?', characterName: 'WsHero' }, deps);
+  const set1Default = await askSnapshot({ question: 'What is my DPS with weapon set 1?', characterName: 'WsHero' }, deps);
+  assert.notEqual(unnamedSet2.combinedDps, set1Default.combinedDps, 'unnamed weapon set 2 DPS must differ from set 1');
+  assert.equal(unnamedSet2.activeWeaponSet, 2);
+  assert.equal(unnamedSet2.scenarioNote, undefined);
+
+  const pairSet2 = await askSnapshot({ question: 'What is my DPS from Arc and Comet on weapon set 2?', characterName: 'WsHero' }, deps);
+  assert.equal(pairSet2.requestedWeaponSet, 2);
+  assert.equal(pairSet2.perSkill.length, 2);
+  const cometEntry = pairSet2.perSkill.find((row) => row.skillName === 'Comet');
+  assert.ok(cometEntry && (cometEntry.dps ?? cometEntry.averageDamage) > (set1Comet.combinedDps), `expected set 2 Comet in pair >= set 2 solo, got ${JSON.stringify(pairSet2)}`);
 });
 
 // ---------------------------------------------------------------------------

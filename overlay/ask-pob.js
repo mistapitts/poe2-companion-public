@@ -189,13 +189,21 @@ async function askSnapshot({ question, characterName, context }, { getConfig, lo
 
   const options = { ...baseOptions };
   let measuredRequestedSet = false;
-  if (target.requestedSet && !target.name) {
-    const groupIdx = selectRequestedWeaponSetGroup(build, target.requestedSet, baseOptions.selectedSkillGroups);
-    if (groupIdx) {
-      options.selectedSkillGroups = [groupIdx];
-      measuredRequestedSet = true;
-    }
+  if (target.requestedSet) {
     options.weaponSet = target.requestedSet;
+    if (!target.name) {
+      const groupIdx = selectRequestedWeaponSetGroup(build, target.requestedSet, baseOptions.selectedSkillGroups);
+      if (groupIdx) {
+        options.selectedSkillGroups = [groupIdx];
+        measuredRequestedSet = true;
+      }
+    } else {
+      measuredRequestedSet = (build.skills || []).some(group =>
+        group && group.enabled !== false && group.activeSkill?.enabled !== false &&
+        (!Array.isArray(group.weaponSets) || !group.weaponSets.length || group.weaponSets.includes(target.requestedSet)) &&
+        [group.activeSkill?.name, ...(group.triggeredSkills || []), ...(group.gems || []).filter(g => g?.isSupport === false && g.enabled !== false).map(g => g.name)]
+          .some(skillName => measuredName(skillName) === measuredName(target.name)));
+    }
   }
 
   const reply = await engine.queryPobData(build.rawXml, { characterName: name, queryType: 'stats', ...options });

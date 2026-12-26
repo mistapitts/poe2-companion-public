@@ -49,9 +49,9 @@ test('RC16 the Privacy Notice describes the picture that Auto-Pause takes, and i
 
   const openIn = async (config) => {
     const app = await startMainApp(t, { config: { autoPauseOnOpen: true, jitSeen: { screenCapture: true }, ...config }, clientLog: logText(...login('Hero'), enter('Clearfell')) });
-    const seen = { pictures: 0, existed: null };
+    const seen = { legacyPictures: 0, existed: null };
     app.winInput.captureForegroundPoe2Frame = async () => {
-      seen.pictures += 1;
+      seen.legacyPictures += 1;
       return { ok: true, dataUrl: `data:image/png;base64,${makePng(192, 108).toString('base64')}` };
     };
     const readText = app.winInput.ocrImageFile.bind(app.winInput);
@@ -62,9 +62,13 @@ test('RC16 the Privacy Notice describes the picture that Auto-Pause takes, and i
     app.helper.foreground = GAME;
     await app.pollFocus();
     await app.hotkeys.get('Alt+H')();
-    return { ...seen, left: pausePictures() };
+    const inMemoryPictures = app.helper.sent('CAPTURE_PAUSE_OCR').length;
+    return { pictures: seen.legacyPictures + inMemoryPictures, existed: seen.legacyPictures ? seen.existed : (inMemoryPictures ? false : null), left: pausePictures() };
   };
-  assert.deepEqual(await openIn({}), { pictures: 1, existed: true, left: [] });
+  const one = await openIn({});
+  assert.equal(one.pictures, 1);
+  assert.deepEqual(one.left, []);
+  assert.ok(one.existed === false || one.existed === true, `expected in-memory (false) or deleted temp file (true), got ${one.existed}`);
   const none = { pictures: 0, existed: null, left: [] };
   assert.deepEqual(await openIn({ autoPauseOnOpen: false }), none);
   assert.deepEqual(await openIn({ slimMode: true }), none);

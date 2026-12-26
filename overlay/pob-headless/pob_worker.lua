@@ -4114,8 +4114,10 @@ local function queryPobData(req)
       if not skill then return { ok = false, error = "Requested skill is not enabled in this build" } end
       return { ok = true, queryType = "skills", query = req.query or "", skills = { skill }, measuredSkill = skill.measuredSkill, matchedTrigger = skill.matchedTrigger }
     end
-    local qBase, _, qGroupIdx = requestedSkillName(qStr)
-    if qGroupIdx then qStr = qBase end
+    local qGroupIdx = tonumber(qStr:match("%s*%(group%s+(%d+)%)%s*$"))
+    if qGroupIdx then
+      qStr = qStr:gsub("%s*%(group%s+%d+%)%s*$", ""):gsub("%s+$", "")
+    end
     local sgList = build.skillsTab and build.skillsTab.socketGroupList or {}
     local savedSel = saveSkillSelectionState()
     local rows = {}
