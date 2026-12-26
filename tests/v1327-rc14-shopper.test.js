@@ -103,14 +103,16 @@ test('RC14 P2 cancelling the Upgrade Shopper before the AI is asked means the AI
   await quiet();
   assert.deepEqual([net.count('ai'), net.count('trade'), questions().length], [0, 0, 0], 'RC13 still paid for this plan');
 
-  release = null;
-  const help = request('/api/build/goal-triage', { goal: 'budget', budgetText: '3 div', build: BUILD, league: 'Another League' });
-  await waitFor(() => release, 'Quick Help to request the exchange rates');
+  const { net: net2, request: request2, waitFor: waitFor2, quiet: quiet2 } = await startHub(t, WITH_AI);
+  let release2;
+  net2.ninja = () => new Promise((resolve) => { release2 = () => resolve(json(ninjaPage({ divine: 400 }))); });
+  const help = request2('/api/build/goal-triage', { goal: 'budget', budgetText: '3 div', build: BUILD, league: 'Another League' });
+  await waitFor2(() => release2, 'Quick Help to request the exchange rates');
   help.cancel();
-  await quiet();
-  release();
-  await quiet();
-  assert.equal(net.count('ai'), 0);
+  await quiet2();
+  release2();
+  await quiet2();
+  assert.equal(net2.count('ai'), 0);
 });
 
 test('RC14 P2 cancelling the Upgrade Shopper stops the running AI request and all Trade searches', async (t) => {
@@ -172,13 +174,13 @@ test('RC14 P2 the items of one option together never cost more than the budget, 
   const total = native.reduce((sum, cap) => sum + cap.max, 0);
   assert.ok(total <= 5 && total >= 4.5, `The three caps add up to ${total} divine of 5`);
 
-  net.log.length = 0;
-  net.ninja = () => json(ninjaPage({ divine: 7.25 }));
-  net.ai = () => aiPlan({ B: { title: 'Bundle', items: wants(30, 'exalted') } });
-  await call('/api/build/advise', { build: BUILD, budget: '5 div', league: 'A league with cheap Divines' });
-  const exalted = net.caps().reduce((sum, cap) => sum + cap.max * (cap.option === 'divine' ? 7.25 : 1), 0);
+  const { net: net2, call: call2 } = await startHub(t, WITH_AI);
+  net2.ninja = () => json(ninjaPage({ divine: 7.25 }));
+  net2.ai = () => aiPlan({ B: { title: 'Bundle', items: wants(30, 'exalted') } });
+  await call2('/api/build/advise', { build: BUILD, budget: '5 div', league: 'A league with cheap Divines' });
+  const exalted = net2.caps().reduce((sum, cap) => sum + cap.max * (cap.option === 'divine' ? 7.25 : 1), 0);
   assert.ok(exalted <= 5 * 7.25 && exalted >= 28, `The three caps add up to ${exalted} ex of 36.25`);
-  assert.match(net.log.find((entry) => entry.kind === 'ai').body.messages.at(-1).content, /Divine ≈ 7\.25 ex/);
+  assert.match(net2.log.find((entry) => entry.kind === 'ai').body.messages.at(-1).content, /Divine ≈ 7\.25 ex/);
 });
 
 test('RC14 P2 the instant plan keeps an unknown currency too', async (t) => {

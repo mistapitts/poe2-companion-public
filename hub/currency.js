@@ -601,6 +601,7 @@ class CurrencyRatesClient {
             category: catData.category,
             categoryLabel: catData.categoryLabel,
             divineExaltedRate: catData.divineExaltedRate || null,
+            exaltedConversionVerified: catData.exaltedConversionVerified,
             league,
             source: catData.source,
           };
