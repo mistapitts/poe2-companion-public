@@ -2237,8 +2237,10 @@ async function refreshShownZoneGuides() {
 }
 
 function inTownOrHideout(zone) {
-  if (/\bhideout\b/i.test(zone || '')) return true;
   const safety = state.lastZoneSafety;
+  // When an areaCode was logged, inSafeZone is authoritative (distinguishes MapHideoutFelled_Claimable from HideoutFelled).
+  if (safety?.zone === zone && typeof safety?.inSafeZone === 'boolean' && safety?.hasAreaCode) return safety.inSafeZone;
+  if (/\bhideout\b/i.test(zone || '')) return true;
   if (safety?.zone === zone && typeof safety?.inSafeZone === 'boolean') return safety.inSafeZone;
   return Boolean(state.currentZoneGuide?.isTown);
 }
@@ -8237,7 +8239,7 @@ async function init() {
     api.onToggleZoneMinimize(() => toggleZoneHudMinimize());
   }
   api.onToggleHudEdit(() => setHudEditMode(!state.hudEditMode));
-  api.onZoneChanged(({ zone, inSafeZone, visitOffset, visits, batch, player, endedAt }) => {
+  api.onZoneChanged(({ zone, inSafeZone, hasAreaCode, visitOffset, visits, batch, player, endedAt }) => {
     const owner = player ? player.trim().toLowerCase() : getActiveCharKey();
     if (batch?.length && owner) {
       // Include the visit spanning two reads unless Back cancelled that exact visit.
@@ -8249,7 +8251,7 @@ async function init() {
     state.pendingVisits = visits || [];
     state.guideVisitOffset = visitOffset;
     if (state.lastZoneSafety?.zone === zone && state.lastZoneSafety.inSafeZone !== inSafeZone) state.isAutoMinimizeDue = true;
-    state.lastZoneSafety = { zone, inSafeZone };
+    state.lastZoneSafety = { zone, inSafeZone, hasAreaCode: Boolean(hasAreaCode) };
     // A window that was opened in town did not pause the game. By now the player can be outside.
     if (pauseAnswer && typeof inSafeZone === 'boolean' && inSafeZone !== pauseAnswer.inSafeZone) showPauseAnswer({ ...pauseAnswer, inSafeZone });
     // A visit owns its clock. Losing or learning the character changes who

@@ -428,9 +428,22 @@ test('v1.3.37 RC3 regressions: Sanctification Divine Orb + Widowhail, comma gene
   }).join('\n');
   assert.doesNotMatch(dedupLines, /Active Multi-Source Stacks/);
 
-  // Astra P2-7: Hideout always selects townMinimized even without areaCode
+  // Opus P3-1 (RC4): Divine Orb + "normal reroll" does not trigger false Sanctification warning
+  assert.doesNotMatch(
+    guardAnswer(
+      {
+        summary: 'The Omen of Sanctification applies to your next Divine Orb on a Rare item and replaces the normal reroll.',
+        answer: 'The Omen of Sanctification applies to your next Divine Orb on a Rare item and replaces the normal reroll.',
+      },
+      'What does Omen of Sanctification do?',
+      '',
+    ).summary,
+    /Do not use the Omen/,
+  );
+
+  // Astra P2-7 + RC4 Opus P2-1: authoritative areaCode wins over Hideout name; no areaCode falls back to Hideout name
   const appSrc = fs.readFileSync(path.join(ROOT, 'overlay/renderer/app.js'), 'utf8');
-  assert.match(appSrc, /function inTownOrHideout\(zone\)\s*\{\s*if \(\/\\bhideout\\b\/i\.test\(zone \|\| ''\)\) return true;/);
+  assert.match(appSrc, /safety\?\.hasAreaCode\) return safety\.inSafeZone;\s*if \(\/\\bhideout\\b\/i\.test\(zone \|\| ''\)\) return true;/);
 
   // Opus P3-4 + Astra P3-12: metricLabel used in server.js describePassive and build-advisor.js Best Next Moves
   const srvSrc = fs.readFileSync(path.join(ROOT, 'hub/server.js'), 'utf8');
@@ -438,10 +451,11 @@ test('v1.3.37 RC3 regressions: Sanctification Divine Orb + Widowhail, comma gene
   assert.match(srvSrc, /row\.metricLabel === 'Avg Hit' \? 'Avg Hit' : 'DPS'/);
   assert.match(advSrc, /nextPassives\[0\]\.metricLabel === 'Avg Hit' \? 'Avg Hit' : 'DPS'/);
 
-  // Opus P2-1/P2-2 + Astra P2-1/P3-11/P3-14 static contract checks in pob_worker.lua
+  // Opus P2-1/P2-2 + Astra P2-1/P3-11/P3-14 + RC4 trigger mainActiveSkill checks in pob_worker.lua
   const luaSrc = fs.readFileSync(path.join(ROOT, 'overlay/pob-headless/pob_worker.lua'), 'utf8');
   assert.match(luaSrc, /local function selectedSkillShowAverage\(\)/);
   assert.match(luaSrc, /mainSocketGroup = sc\.gIdx/);
+  assert.match(luaSrc, /sc\.grp\.mainActiveSkill = sc\.mainActiveSkill/);
   assert.match(luaSrc, /ChaosMaximumHitTaken/);
   assert.match(luaSrc, /ascendancy = node\.ascendancyName or ""/);
 });

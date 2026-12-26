@@ -2990,6 +2990,9 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
             if sScore.rawDps >= 1.0 or sScore.rawAvg >= 1.0 or mLife > 0 then
               table.insert(secondaryCalcs, {
                 gIdx = gIdx,
+                grp = grp,
+                mainActiveSkill = grp.mainActiveSkill,
+                mainActiveSkillCalcs = grp.mainActiveSkillCalcs,
                 name = sName ~= "" and sName or describeSkillGroup(gIdx),
                 calc = sCalc,
                 base = sBase,
@@ -3009,7 +3012,17 @@ local function runPassiveAndAnointScan(calcFunc, calcBase, focusTick, includeAno
       local movedOther = pq.afterOut and detectOtherStatChanges(calcBase, pq.afterOut) or {}
       if #movedOther == 0 and #secondaryCalcs > 0 then
         for _, sc in ipairs(secondaryCalcs) do
+          local prevActive = sc.grp and sc.grp.mainActiveSkill
+          local prevActiveCalcs = sc.grp and sc.grp.mainActiveSkillCalcs
+          if sc.grp then
+            sc.grp.mainActiveSkill = sc.mainActiveSkill
+            sc.grp.mainActiveSkillCalcs = sc.mainActiveSkillCalcs
+          end
           local okS, sOut = pcall(sc.calc, { removeNodes = asSet(pq.node.depends), mainSocketGroup = sc.gIdx }, false, nil, false)
+          if sc.grp then
+            sc.grp.mainActiveSkill = prevActive
+            sc.grp.mainActiveSkillCalcs = prevActiveCalcs
+          end
           if okS and sOut then
             local sdPct = num(computeSkillDelta(sc.base, sOut).pct, 0)
             local smLife = type(sOut.Minion) == "table" and num(sOut.Minion.Life, 0) or 0

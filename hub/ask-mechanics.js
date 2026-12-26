@@ -151,13 +151,13 @@ function guardAnswer(parsed, question, itemText, checks = {}) {
     const line = sentence.replace(/[*_\x60]/g, '').replace(/^\s*(?:>\s*)?(?:[-+]\s*|\d+[.)]\s*)?(?:TLDR\s*[:–—-]?\s*)?/i, '');
     if (/^(?:yes[:, ]+)?(?:(?:the|an) )?Omen of Sanctification\s+(?:also\s+|still\s+|will\s+)?(?:works?|appl(?:y|ies)|can be used)\s+(?:on|to)\b/i.test(line)) {
       if (/\b(?:appl(?:y|ies)\s+to)\s+(?:(?:your|the|a|an)\s+){0,2}(?:next\s+)?(?:divine|exalted|chaos|regal|alchemy|vaals?|orb|currency)\b/i.test(line) &&
-          !/\b(?:widowhail|uniques?|magic|normal)\b/i.test(stripExclusions(line))) return null;
+          !/\b(?:widowhail|uniques?|magic|normal\s+(?:item|items|gear|weapon|weapons|armour|armor|ring|amulet|belt|quiver|flask|jewel|base|bases))\b/i.test(stripExclusions(line))) return null;
       return { hit: true, text: line };
     }
     if (/^(?:yes[:, ]+)?(?:(?:this|the)\s+omen|(?:it|this|that))\s+(?:also\s+|still\s+|will\s+)?(?:works?|appl(?:y|ies)|can be used)\s+(?:on|to)\b/i.test(line) &&
         (sanctification.test(q) || sanctification.test(advice)) && !differentOmen.test(line)) {
       if (/\b(?:appl(?:y|ies)\s+to)\s+(?:(?:your|the|a|an)\s+){0,2}(?:next\s+)?(?:divine|exalted|chaos|regal|alchemy|vaals?|orb|currency)\b/i.test(line) &&
-          !/\b(?:widowhail|uniques?|magic|normal)\b/i.test(stripExclusions(line))) return null;
+          !/\b(?:widowhail|uniques?|magic|normal\s+(?:item|items|gear|weapon|weapons|armour|armor|ring|amulet|belt|quiver|flask|jewel|base|bases))\b/i.test(stripExclusions(line))) return null;
       return { hit: true, text: line };
     }
     const butClause = /(?:,?\s*\bbut\b|\bhowever\b)([^.!?]{0,160})/i.exec(line);
